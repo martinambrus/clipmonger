@@ -20,6 +20,10 @@ reserved for the release that passes all seg-11 §5 gates.
 - Settings › Databases: "Clear history…" deletes every clip in the
   history after you confirm. Pinned clips and permanent clips are kept.
   Also `clipmonger-cli clear-history --yes`.
+- Windows and macOS: Settings › Popup can hide the popup from
+  screenshots, screen recordings and screen sharing. Off by default, and
+  never applied inside a Windows remote desktop session, where the popup
+  would otherwise be invisible to the person using it.
 - The popup's status line says why the last copy was not kept (marked
   private by the app, matched a never-store pattern, strict privacy, too
   short, an ignored app, or Ignore next copy) for ten minutes or until a

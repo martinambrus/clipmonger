@@ -199,6 +199,12 @@ pub struct PopupConfig {
     pub delivery: PasteDelivery,
     #[serde(default)]
     pub restore_clipboard: bool,
+    /// Keep the popup out of screenshots, recordings and screen sharing
+    /// (Windows, macOS). Off by default: the popup must stay visible over
+    /// remote desktop and in product recordings; never applied inside a
+    /// Windows remote session.
+    #[serde(default)]
+    pub hide_from_capture: bool,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -218,6 +224,7 @@ impl Default for PopupConfig {
             delivery_dwell_ms: default_delivery_dwell_ms(),
             delivery: PasteDelivery::default(),
             restore_clipboard: false,
+            hide_from_capture: false,
             extra: BTreeMap::new(),
         }
     }

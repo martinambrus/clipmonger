@@ -199,6 +199,12 @@ pub const ROWS: &[Row] = &[
         label: "config.permanents_groups",
     },
     Row {
+        key: "popup.hide_from_capture",
+        tab: Tab::Popup,
+        kind: Kind::Bool,
+        label: "config.popup_hide_from_capture",
+    },
+    Row {
         key: "privacy.strict",
         tab: Tab::Privacy,
         kind: Kind::Bool,
@@ -280,11 +286,14 @@ pub fn visible_rows(tab: Tab) -> Vec<usize> {
 /// and the primary selection do not exist on macOS (hidden there only).
 #[must_use]
 pub fn applies_here(key: &str) -> bool {
-    !(cfg!(target_os = "macos")
+    let mac_only_absent = cfg!(target_os = "macos")
         && matches!(
             key,
             "monitor.scroll_lock_toggle" | "monitor.capture_primary"
-        ))
+        );
+    // Linux desktops offer no way to keep a window out of capture.
+    let capture_absent = cfg!(target_os = "linux") && key == "popup.hide_from_capture";
+    !(mac_only_absent || capture_absent)
 }
 
 fn row_for(key: &str) -> Option<&'static Row> {

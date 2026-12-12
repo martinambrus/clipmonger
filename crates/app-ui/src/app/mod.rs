@@ -1599,6 +1599,20 @@ impl runner::App for PopupApp {
         self.shell.desired().popup_open && self.placement_pending
     }
 
+    fn hide_popup_from_capture(&self) -> bool {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|config| {
+                config
+                    .doc
+                    .as_ref()
+                    .and_then(|doc| doc.get("popup.hide_from_capture"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false)
+    }
+
     fn provide_desktop_context(&mut self, ctx: crate::placement::DesktopContext) {
         if !self.wants_desktop_context() {
             return;

@@ -187,6 +187,24 @@ pub fn hwnd(window: &Window) -> Option<u64> {
     }
 }
 
+/// Whether this is a Windows remote desktop session (always false
+/// elsewhere).
+#[must_use]
+pub fn remote_session() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+        // SAFETY: GetSystemMetrics only reads a system value.
+        #[allow(unsafe_code)]
+        let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) };
+        remote != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// X11 window ID, when running on X11.
 #[must_use]
 pub fn x11_window(window: &Window) -> Option<u64> {

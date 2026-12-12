@@ -80,6 +80,10 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.popup_unicode_limit", "Popup unicode limit"),
     ("config.popup_delivery_dwell_ms", "Popup delivery dwell"),
     ("config.permanents_groups", "Permanent clip groups"),
+    (
+        "config.popup_hide_from_capture",
+        "Hide the popup from screenshots and screen sharing (not in remote desktop sessions)",
+    ),
     ("config.privacy_strict", "Privacy strict mode"),
     ("config.privacy_denylist", "Privacy denylist"),
     (
@@ -299,6 +303,7 @@ pub const IDS: &[&str] = &[
     "config.popup_unicode_limit",
     "config.popup_delivery_dwell_ms",
     "config.permanents_groups",
+    "config.popup_hide_from_capture",
     "config.privacy_strict",
     "config.privacy_denylist",
     "config.privacy_ignore_patterns",

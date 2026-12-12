@@ -107,6 +107,12 @@ pub trait App {
 
     /// A native geometry change can resolve a previously unavailable monitor.
     fn desktop_geometry_changed(&mut self) {}
+
+    /// Whether the popup is kept out of screen capture
+    /// (`popup.hide_from_capture`), read each time it is shown.
+    fn hide_popup_from_capture(&self) -> bool {
+        false
+    }
 }
 
 /// Window sizes and titles. Sizes are in points at zoom 1.
@@ -1091,10 +1097,16 @@ impl<A: App> Runner<A> {
     ) -> Result<(), RunError> {
         #[cfg(not(target_os = "linux"))]
         let _ = x11_time;
+        // Never inside a remote session: there the popup would be invisible
+        // to the very user driving it.
+        let protect = open
+            && self.app.as_ref().is_some_and(App::hide_popup_from_capture)
+            && !window::remote_session();
         if self.per_show {
             if open {
                 let host =
                     self.create_host(event_loop, WindowKind::Popup, true, activation_token)?;
+                host.window.set_content_protected(protect);
                 self.popup.native_input.reset();
                 self.popup.host = Some(host);
             } else {
@@ -1109,6 +1121,7 @@ impl<A: App> Runner<A> {
                 if let (Some(time), Some(window)) = (x11_time, window::x11_window(&host.window)) {
                     window::set_x11_user_time(window, time);
                 }
+                host.window.set_content_protected(protect);
                 host.visibility.show(&*host.window);
             } else {
                 host.visibility.hide(&*host.window);

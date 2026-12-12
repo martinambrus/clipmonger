@@ -197,6 +197,7 @@ MUST NOT be promised in v1.
   | popup.unicode_limit | int | 65536 | History | v1 (M-18) |
   | popup.delivery_dwell_ms | int | 1000 | History | v1 (H-02) |
   | permanents.groups | managed in UI | [] | Permanents | v1 |
+  | popup.hide_from_capture | bool | false | Popup | 0.6.0 (Windows/macOS: winit content protection at each show; skipped in Windows remote sessions; row hidden on Linux) |
   | privacy.strict | bool | false | History | v1 (H-08: text-only, no source_app, halved retention) |
   | privacy.denylist | string[] (app-ids) | [] | History | v1 |
   | privacy.ignore_patterns | string[] (regex, one per line in Settings) | [] | Privacy | 0.6.0 (a copy whose text matches any pattern is not stored and counts as a privacy skip; ≤100 patterns, ≤1000 chars each, Rust `regex` syntax) |
