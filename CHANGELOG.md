@@ -23,9 +23,10 @@ reserved for the release that passes all seg-11 §5 gates.
   commands report the published format in their JSON reply.
 - `clipmonger-cli add [--mime MIME]` stores stdin in history through the
   normal capture rules, without changing the clipboard, and prints its id.
-  It reads at most the capture size limit (a larger input is stored as a
-  "too large" entry) and leaves a pending "Ignore next copy" for the next
-  real copy.
+  It bounds stdin by both the capture size limit and the format class limit,
+  refusing a class-limit excess without uploading its payload. A larger
+  input with no tighter class limit is stored as a "too large" entry.
+  It leaves a pending "Ignore next copy" for the next real copy.
 - Settings › History: `history.max_images` gives picture-only clips a
   separate count cap, so they do not push text or mixed clips out of the
   item limit. Pinned pictures remain exempt. Zero (the default) keeps the

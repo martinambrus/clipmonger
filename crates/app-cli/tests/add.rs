@@ -37,7 +37,10 @@ fn add_uploads_binary_and_prints_daemon_id() {
         &["add", "--mime", "image/png"],
         &[0, 255, 1, 2],
         vec![
-            ("config.get", json!({"config":4})),
+            (
+                "config.get",
+                json!({"config":{"max_bytes":4,"format_limits":{}}}),
+            ),
             ("blob.put", json!({"ok":true})),
             ("history.add", json!({"id":"stored-id"})),
         ],
@@ -67,7 +70,10 @@ fn add_oversize_uploads_metadata_without_bytes() {
         &["add"],
         b"123456",
         vec![
-            ("config.get", json!({"config":4})),
+            (
+                "config.get",
+                json!({"config":{"max_bytes":4,"format_limits":{}}}),
+            ),
             ("history.add", json!({"id":"stub-id"})),
         ],
     );
@@ -102,7 +108,10 @@ fn add_refusal_exits_one_and_prints_reason_on_stderr() {
         &["add"],
         b"secret",
         vec![
-            ("config.get", Ok(json!({"config":10}))),
+            (
+                "config.get",
+                Ok(json!({"config":{"max_bytes":10,"format_limits":{}}})),
+            ),
             ("blob.put", Ok(json!({"ok":true}))),
             (
                 "history.add",
@@ -116,4 +125,67 @@ fn add_refusal_exits_one_and_prints_reason_on_stderr() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, Vec::<u8>::new());
     assert!(String::from_utf8_lossy(&output.stderr).contains("refused: history.add: pattern"));
+}
+
+#[cfg(unix)]
+#[test]
+fn add_class_limit_bounds_stdin_and_sends_only_refusal_metadata() {
+    use serde_json::json;
+    for (mime, class) in [
+        ("text/plain;charset=utf-8", "text"),
+        ("image/png", "image"),
+        ("text/html", "html"),
+    ] {
+        let (output, requests) = support::run_with_replies(
+            &["add", "--mime", mime],
+            b"1234567890123456",
+            vec![
+                (
+                    "config.get",
+                    Ok(json!({"config":{"max_bytes":64,"format_limits":{class:4}}})),
+                ),
+                (
+                    "history.add",
+                    Err(clipmonger_ipc::proto::IpcError::new(
+                        "refused",
+                        "history.add: format_limit".into(),
+                    )),
+                ),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stdout, Vec::<u8>::new());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("refused: history.add: format_limit")
+        );
+        assert_eq!(requests[1]["params"]["key"], "monitor");
+        assert_eq!(requests[2]["params"]["bytes"], 5);
+        assert!(requests[2]["params"].get("upload").is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn add_class_limit_keeps_boundary_zero_and_other_class_inputs() {
+    use serde_json::json;
+    for (class, limit) in [("image", 4), ("image", 0), ("text", 1)] {
+        let (output, requests) = support::run(
+            &["add", "--mime", "image/png"],
+            &[0, 255, 1, 2],
+            vec![
+                (
+                    "config.get",
+                    json!({"config":{"max_bytes":4,"format_limits":{class:limit}}}),
+                ),
+                ("blob.put", json!({"ok":true})),
+                ("history.add", json!({"id":"stored-id"})),
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(requests[2]["params"]["data_b64"], "AP8BAg==");
+    }
 }

@@ -37,10 +37,16 @@ pub(super) fn run(profile: &Path, mime: &str) -> ExitCode {
 }
 
 fn add(client: &Client, mime: &str, first: u8, input: impl Read) -> Result<Value, IpcError> {
-    let config = client.call("config.get", json!({"key":"monitor.max_bytes"}))?;
-    let limit = config["config"]
+    let config = client.call("config.get", json!({"key":"monitor"}))?;
+    let monitor = &config["config"];
+    let max_bytes = monitor["max_bytes"]
         .as_u64()
         .ok_or_else(|| IpcError::new("bad_config", "monitor.max_bytes is unavailable".into()))?;
+    let class_limit = clipmonger_core::config::format_class(mime)
+        .and_then(|class| monitor["format_limits"].get(class))
+        .and_then(Value::as_u64)
+        .filter(|limit| *limit > 0);
+    let limit = class_limit.map_or(max_bytes, |limit| limit.min(max_bytes));
     let (bytes, size) = read_bounded(first, input, limit)?;
     let mut params = json!({"mime":mime,"bytes":size});
     if let Some(bytes) = bytes {
