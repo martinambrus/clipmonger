@@ -7,6 +7,12 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- A number or text copied from a LibreOffice or Microsoft Office document
+  (for example a spreadsheet cell) and pasted from the popup into
+  LibreOffice Calc came in as a picture of the cell. Office apps add a
+  picture of the selection to each copy; Clipmonger now keeps only the
+  text of such a copy, so it shows as text in the popup and pastes as text.
+  A copied picture with no text is still kept as an image.
 - GNOME Wayland: a copied file list pasted from the popup into a file
   manager (Files, Nemo, Caja, Thunar, PCManFM) now pastes the files. It used to
   paste nothing there, because only the paths' text reached the clipboard.

@@ -1096,6 +1096,55 @@ fn wanted_offers(
     wanted
 }
 
+/// Whether `mime` is an office suite's own document data: the OLE embed
+/// source or object descriptor that `LibreOffice` and Microsoft Office offer
+/// with a copy (Windows names arrive `x-os/`-prefixed, `LibreOffice` on Linux
+/// uses its own MIME types).
+fn office_document_offer(mime: &str) -> bool {
+    let name = mime.strip_prefix("x-os/").unwrap_or(mime);
+    matches!(
+        name,
+        "Embed Source"
+            | "Object Descriptor"
+            | "Star Embed Source (XML)"
+            | "Star Object Descriptor (XML)"
+    ) || name.starts_with("application/x-openoffice-embed-source")
+        || name.starts_with("application/x-openoffice-objectdescriptor")
+}
+
+/// Take the image offers out of `wanted` when they only picture copied
+/// office text: an office copy (a spreadsheet cell, a text selection)
+/// offers a bitmap of the selection next to its text. Its document data is
+/// not kept, so on paste an office app takes the bitmap over the text and
+/// inserts a picture. The taken offers are returned for a fallback read.
+fn take_office_rendering(
+    event: &clipmonger_platform::types::CaptureEvent,
+    wanted: &mut Vec<OversizeEntry>,
+) -> Vec<OversizeEntry> {
+    let office = event
+        .offers
+        .iter()
+        .any(|offer| office_document_offer(&offer.mime));
+    if !office || !wanted.iter().any(|entry| capture::plain_text(&entry.mime)) {
+        return Vec::new();
+    }
+    let (images, rest) = std::mem::take(wanted)
+        .into_iter()
+        .partition(|entry| entry.mime.starts_with("image/"));
+    *wanted = rest;
+    images
+}
+
+/// Whether `payloads` hold plain text with something besides whitespace.
+fn has_visible_text(payloads: &[(String, Vec<u8>)]) -> bool {
+    payloads.iter().any(|(mime, bytes)| {
+        capture::plain_text(mime)
+            && String::from_utf8_lossy(bytes)
+                .chars()
+                .any(|c| !c.is_whitespace() && c != '\0')
+    })
+}
+
 /// Drop reads that cannot be what their format says ([`plausible_payload`])
 /// and report whether nothing is left. Windows makes its PNGs itself; other
 /// paths relay what an app served.
@@ -3373,13 +3422,16 @@ impl DaemonState {
                 "too many capture formats".to_string(),
             ));
         }
-        let wanted = wanted_offers(event, &cfg);
+        let mut wanted = wanted_offers(event, &cfg);
         if wanted.len() > MAX_CAPTURE_FORMATS {
             return Err(IpcError::new(
                 "backend",
                 "too many capture formats".to_string(),
             ));
         }
+        // Read only when the text turns out blank, so a large rendering
+        // cannot turn a text copy into an oversize stub either.
+        let rendering = take_office_rendering(event, &mut wanted);
         let known_oversize: Vec<_> = wanted
             .iter()
             .filter(|entry| {
@@ -3394,47 +3446,30 @@ impl DaemonState {
         }
         let mut payloads = Vec::new();
         let mut read_failed = false;
-        for entry in wanted {
-            match transfer.read(&entry.mime, cfg.monitor.max_bytes) {
-                Ok(bytes) => {
-                    if clipmonger_core::policy::needs_stub(
-                        bytes.len() as u64,
-                        cfg.monitor.max_bytes,
-                    ) {
-                        return self.ingest_oversize_checked(
-                            origin,
-                            &[OversizeEntry {
-                                mime: entry.mime,
-                                bytes_hint: Some(bytes.len() as u64),
-                            }],
-                        );
-                    }
-                    payloads.push((entry.mime, bytes));
-                }
-                Err(error) => {
-                    read_failed = true;
-                    if origin == "windows" && event.native_sequence.is_some() {
-                        match error {
-                            clipmonger_platform::types::Error::CaptureExcluded => {
-                                return self.record_capture_privacy_skip()
-                            }
-                            clipmonger_platform::types::Error::CaptureChanged => return Ok(false),
-                            _ => {}
-                        }
-                    }
-                    log_capture_read_skipped(&error);
-                    if matches!(error, clipmonger_platform::types::Error::TooLarge(_)) {
-                        // A native or decoder guard does not establish the final size.
-                        return self.ingest_oversize_checked(
-                            origin,
-                            &[OversizeEntry {
-                                mime: entry.mime,
-                                bytes_hint: None,
-                            }],
-                        );
-                    }
-                    log(&format!("payload read skipped ({}): {error}", entry.mime));
-                }
+        if let Some(done) = self.read_capture_entries(
+            origin,
+            event,
+            transfer,
+            cfg.monitor.max_bytes,
+            wanted,
+            &mut payloads,
+            &mut read_failed,
+            &mut log,
+        ) {
+            return done;
+        }
+        if !rendering.is_empty() && !has_visible_text(&payloads) {
+            if let Some(done) = self.read_capture_entries(
+                origin,
+                event,
+                transfer,
+                cfg.monitor.max_bytes,
+                rendering,
+                &mut payloads,
+                &mut read_failed,
+                &mut log,
+            ) {
+                return done;
             }
         }
         let implausible = nothing_plausible(origin, &mut payloads);
@@ -3448,6 +3483,66 @@ impl DaemonState {
             return Ok(false);
         }
         self.ingest_capture_checked(origin, false, &payloads)
+    }
+
+    /// Read `entries` into `payloads`. `Some` is the capture's outcome when
+    /// a read ends it early: an oversize stub, a privacy refusal or a
+    /// clipboard that changed under the read.
+    #[allow(clippy::too_many_arguments)]
+    fn read_capture_entries<T: clipmonger_platform::traits::ClipboardTransfer>(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        transfer: &T,
+        max_bytes: u64,
+        entries: Vec<OversizeEntry>,
+        payloads: &mut Vec<(String, Vec<u8>)>,
+        read_failed: &mut bool,
+        log: &mut impl FnMut(&str),
+    ) -> Option<Result<bool, IpcError>> {
+        for entry in entries {
+            match transfer.read(&entry.mime, max_bytes) {
+                Ok(bytes) => {
+                    if clipmonger_core::policy::needs_stub(bytes.len() as u64, max_bytes) {
+                        return Some(self.ingest_oversize_checked(
+                            origin,
+                            &[OversizeEntry {
+                                mime: entry.mime,
+                                bytes_hint: Some(bytes.len() as u64),
+                            }],
+                        ));
+                    }
+                    payloads.push((entry.mime, bytes));
+                }
+                Err(error) => {
+                    *read_failed = true;
+                    if origin == "windows" && event.native_sequence.is_some() {
+                        match error {
+                            clipmonger_platform::types::Error::CaptureExcluded => {
+                                return Some(self.record_capture_privacy_skip())
+                            }
+                            clipmonger_platform::types::Error::CaptureChanged => {
+                                return Some(Ok(false))
+                            }
+                            _ => {}
+                        }
+                    }
+                    log_capture_read_skipped(&error);
+                    if matches!(error, clipmonger_platform::types::Error::TooLarge(_)) {
+                        // A native or decoder guard does not establish the final size.
+                        return Some(self.ingest_oversize_checked(
+                            origin,
+                            &[OversizeEntry {
+                                mime: entry.mime,
+                                bytes_hint: None,
+                            }],
+                        ));
+                    }
+                    log(&format!("payload read skipped ({}): {error}", entry.mime));
+                }
+            }
+        }
+        None
     }
 
     fn suppress_capture(
@@ -6050,6 +6145,153 @@ mod tests {
         assert!(state
             .capture_event("x11", &event, &transfer, |_| {})
             .unwrap());
+    }
+
+    /// Capture one copy offering `offers`, served `data`, and return the
+    /// stored row's formats (`None` when nothing was stored).
+    fn office_capture_formats(
+        name: &str,
+        origin: &str,
+        offers: &[&str],
+        data: &[(&str, &[u8])],
+    ) -> Option<Vec<String>> {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        let (dir, state) = fresh_state(name);
+        let transfer = FakeTransfer::new(
+            data.iter().map(|(mime, _)| (*mime).to_string()).collect(),
+            data.iter()
+                .map(|(mime, bytes)| ((*mime).to_string(), bytes.to_vec()))
+                .collect(),
+            None,
+        );
+        let event = CaptureEvent {
+            native_sequence: None,
+            offers: offers
+                .iter()
+                .map(|mime| FormatOffer {
+                    mime: (*mime).to_string(),
+                    bytes_hint: None,
+                })
+                .collect(),
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+        };
+        let stored = state
+            .capture_event(origin, &event, &transfer, |_| {})
+            .unwrap();
+        let formats = stored.then(|| {
+            let guard = state.store.read().unwrap();
+            let row = guard.as_ref().unwrap().list_history(1, 0, false).unwrap();
+            row[0].formats.clone()
+        });
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+        formats
+    }
+
+    const OFFICE_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\0rendering";
+
+    #[test]
+    fn office_cell_copy_is_stored_as_text_without_its_rendering() {
+        // LibreOffice Calc on Windows, one numeric cell (seen 2026-12-12):
+        // pasting the stored bitmap back made Calc insert a picture.
+        let formats = office_capture_formats(
+            "office-cell-windows",
+            "windows",
+            &[
+                "x-os/DataObject",
+                "x-os/Star Embed Source (XML)",
+                "x-os/Star Object Descriptor (XML)",
+                "x-os/GDIMetaFile",
+                "image/png",
+                "image/png",
+                "text/html",
+                "text/plain",
+                "text/rtf",
+            ],
+            &[
+                ("image/png", OFFICE_PNG),
+                ("text/html", b"<table><tr><td>67890</td></tr></table>"),
+                ("text/plain", b"67890"),
+                ("text/rtf", b"{\\rtf1 67890}"),
+            ],
+        )
+        .expect("the text copy is stored");
+        assert_eq!(formats, ["text/html", "text/plain", "text/rtf"]);
+    }
+
+    #[test]
+    fn office_copy_markers_cover_linux_and_microsoft_office() {
+        let formats = office_capture_formats(
+            "office-cell-linux",
+            "x11",
+            &[
+                "application/x-openoffice-embed-source-xml;windows_formatname=\"Star Embed Source (XML)\"",
+                "image/png",
+                "text/plain;charset=utf-8",
+            ],
+            &[
+                ("image/png", OFFICE_PNG),
+                ("text/plain;charset=utf-8", b"67890"),
+            ],
+        )
+        .expect("the text copy is stored");
+        assert_eq!(formats, ["text/plain;charset=utf-8"]);
+        for name in [
+            "x-os/Embed Source",
+            "x-os/Object Descriptor",
+            "x-os/Star Object Descriptor (XML)",
+            "application/x-openoffice-objectdescriptor-xml;windows_formatname=\"Star Object Descriptor (XML)\"",
+        ] {
+            assert!(super::office_document_offer(name), "{name}");
+        }
+        for name in [
+            "x-os/DataObject",
+            "x-os/Ole Private Data",
+            "image/png",
+            "text/html",
+        ] {
+            assert!(!super::office_document_offer(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn office_copy_with_blank_text_keeps_its_picture() {
+        // An office picture copy can come with empty text: the picture is
+        // then the copy itself.
+        let formats = office_capture_formats(
+            "office-picture",
+            "windows",
+            &["x-os/Embed Source", "image/png", "text/plain"],
+            &[("image/png", OFFICE_PNG), ("text/plain", b" \r\n\0")],
+        )
+        .expect("the picture copy is stored");
+        assert!(
+            formats.iter().any(|mime| mime == "image/png"),
+            "{formats:?}"
+        );
+    }
+
+    #[test]
+    fn text_and_picture_without_office_marker_keeps_both() {
+        let formats = office_capture_formats(
+            "browser-image",
+            "windows",
+            &[
+                "x-os/Ole Private Data",
+                "image/png",
+                "text/html",
+                "text/plain",
+            ],
+            &[
+                ("image/png", OFFICE_PNG),
+                ("text/html", b"<img src=\"a.png\">"),
+                ("text/plain", b"https://example.com/a.png"),
+            ],
+        )
+        .expect("the copy is stored");
+        assert_eq!(formats, ["image/png", "text/html", "text/plain"]);
     }
 
     #[test]
