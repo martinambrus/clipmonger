@@ -123,6 +123,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Default substring compact requests omit the search mode field so an updated
+  popup can browse and search with an older daemon.
+
 - Regex smart case uses parsed literal letters, preserving insensitive matching
   for escapes, Unicode classes and named groups; inline case flags take precedence.
 

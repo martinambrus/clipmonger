@@ -55,7 +55,7 @@ pub struct HistoryListResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryCompactParams {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default_search_mode")]
     pub search_mode: clipmonger_core::search_matcher::SearchMode,
     pub owner: u64,
     pub generation: u64,
@@ -68,6 +68,9 @@ pub struct HistoryCompactParams {
     /// A new scan (no cursor) returns every pinned row first, then the rest.
     #[serde(default)]
     pub pinned_first: bool,
+}
+fn is_default_search_mode(mode: &clipmonger_core::search_matcher::SearchMode) -> bool {
+    *mode == clipmonger_core::search_matcher::SearchMode::default()
 }
 /// Compact page; an empty page with a cursor is progress, not completion.
 #[derive(Debug, Serialize, Deserialize)]
