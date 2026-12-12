@@ -110,6 +110,7 @@ Settings, Popup tab.
 | Page Up / Page Down | Move the selection ten rows |
 | Home / End | Select the first / last row |
 | Enter | Paste the selected clip (or run the selected permanent clip) |
+| The popup hotkey, again | Move the selection down one row (see below) |
 | Ctrl+Enter | Same as Enter |
 | Esc | Close the popup without pasting |
 | Delete | Delete the selected history clip |
@@ -131,6 +132,15 @@ Notes:
   Command+V work as usual in the search field.
 
 <!-- TODO verify: Ctrl+E is bound to "edit" in keymap.rs but has no effect in v1; left out on purpose. -->
+
+### Pressing the hotkey again
+
+While the popup is open on the History tab, pressing its hotkey again moves
+the selection down one row instead of reopening the popup. Hold the
+modifier keys (for example Ctrl+Alt), tap the letter to step down the list,
+and let go of the modifiers to paste the selected clip, as with Alt-Tab. If
+you press and release the whole hotkey quickly, the selection only moves;
+press Enter to paste. Holding the hotkey down does not race down the list.
 
 ## Using the mouse
 
@@ -205,6 +215,8 @@ specific message.
 | **Nothing here yet** | The history (or the group) is empty. |
 | **Loading history…** | The list is loading. |
 | **Monitoring paused** | Clipboard monitoring is paused; new copies are not recorded. See [Privacy](privacy.md). |
+| **the next copy will not be stored** | You chose **Ignore next copy**; the next copy will be skipped. See [Privacy](privacy.md). |
+| **last copy not stored: …** | Your latest copy was skipped, and why. Shown for ten minutes or until a copy is stored. See [Privacy](privacy.md). |
 | **Connection lost. Reconnecting.** | The UI lost its connection to the background daemon. |
 | **History is getting ready. Refresh to try again.** | The database is still starting. Press F5. |
 | **History is unavailable. Refresh to try again.** | The history could not be read. Press F5; see [Troubleshooting](troubleshooting.md). |

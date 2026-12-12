@@ -66,11 +66,13 @@ Windows Command Prompt:
 | `paste <ID>` | Pastes one history entry by id into the window that has the keyboard focus. |
 | `show-popup` | Opens the popup. |
 | `toggle-monitor` | Pauses clipboard monitoring, or resumes it if it is paused. |
+| `ignore-next` | The next copy is not stored; monitoring then carries on. |
 | `exec-permanent <ID>` | Pastes a permanent clip by id. |
 | `permanent-list` | Prints the permanent clips as JSON, including each clip's `id`. |
 | `permanent-create <GROUP> <NAME> <BODY> [--hotkey <HOTKEY>]` | Creates a permanent clip. |
 | `permanent-delete <ID>` | Deletes a permanent clip by id. Its hotkey is released. |
 | `purge-removed` | Permanently deletes the history entries you deleted in the popup. |
+| `clear-history --yes` | Deletes every history entry except pinned clips. Permanent clips are kept. Without `--yes` it refuses and exits with code 2. |
 | `db-info [--check]` | Prints the database size, schema version and clip counts as JSON; `--check` also runs the full integrity check (`health`: `ok` or `corrupt`). |
 | `db-compact` | Compacts the database and prints its size before and after. |
 | `stop` | Stops the background service. |
@@ -158,6 +160,18 @@ clipmonger-cli --profile-dir ~/.local/share/clipmonger purge-removed
 ```
 
 The same as **Purge removed clips** on the Databases tab of Settings.
+
+### ignore-next and clear-history
+
+```sh
+clipmonger-cli --profile-dir ~/.local/share/clipmonger ignore-next
+clipmonger-cli --profile-dir ~/.local/share/clipmonger clear-history --yes
+```
+
+`ignore-next` is the same as **Ignore next copy** in the tray menu; bind it
+to a desktop keyboard shortcut to skip a copy without reaching for the
+mouse. `clear-history --yes` is the same as **Clear history…** on the
+Databases tab of Settings, and cannot be undone.
 
 ### db-info and db-compact
 

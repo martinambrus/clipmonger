@@ -81,6 +81,8 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | **Popup paste chords** | Intended per-application paste chord. | `[{"app":"*","chord":"ctrl+v"}]` | JSON list of `{"app": ..., "chord": ...}` | In 0.4.0 the value is saved but not used. Clipmonger chooses Ctrl+V, or Ctrl+Shift+V for known Linux terminals, by itself. |
 | **Popup paste delivery** | How a picked clip is delivered: `clipboard_restore` writes the clip to the clipboard and presses Ctrl+V (Cmd+V on macOS); `unicode_inject` types the text as keystrokes. | `clipboard_restore` | `clipboard_restore`, `unicode_inject` | `unicode_inject` is used on Windows and macOS for plain text only; images, files and text over **Popup unicode limit** still use the clipboard. <!-- TODO verify: whether any Linux backend honours unicode_inject (X11 engine appears to use the clipboard route only) --> |
 | **Restore clipboard after paste** | Puts your previous clipboard content back after the paste. It is only restored if nothing else was copied in the meantime. | Off | On or off | |
+| **Paste as plain text hotkey** | Global hotkey that pastes the newest clip as plain text, without opening the popup. A file list pastes as its paths, one per line. Nothing is pasted when the latest copy was not stored (the clipboard then holds something else) or when the newest clip has no text. | Empty (off) | A chord, or empty | Works wherever per-clip hotkeys work: Windows, macOS, X11, GNOME with the Clipmonger extension, and desktops with a shortcut service such as KDE Plasma on Wayland. |
+| **Hide the popup from screenshots and screen sharing** | Keeps the popup out of screenshots, screen recordings and screen sharing. Off by default, because it would also hide the popup from anyone watching your screen on purpose, for example in a recording or a remote session. | Off | On or off | Windows and macOS only; not shown on Linux. Never applied inside a Windows remote desktop session, where the popup would otherwise be invisible to you. Takes effect the next time the popup opens. |
 
 **Popup hotkey notes:**
 
@@ -135,6 +137,7 @@ See [Privacy](privacy.md) for what these options protect against.
 | Label | What it does | Default | Valid values | Platform notes |
 |---|---|---|---|---|
 | **Privacy strict mode** | Stores plain text only (copies that offer no plain text are skipped) and halves **History maximum items**, **History maximum store bytes** and **History retention days**. | Off | On or off | |
+| **Never store copies matching** | Regular expressions, one per line. A copy whose text matches any of them is not stored. `^` and `$` match the start and end of the whole copy. | Empty | Up to 100 valid regular expressions, each up to 1000 characters | See [Privacy](privacy.md). |
 | **Privacy denylist** | Applications whose copies are never stored. Combined with **Monitor ignored apps**. | Empty | Comma-separated app names | Names are matched without regard to case: against the executable on Windows, the window class on X11, the bundle id or app name on macOS, and the app id on GNOME. |
 
 <!-- TODO verify: on Wayland without the GNOME extension (KDE, Sway, Hyprland) the data-control capture path reports no source app, so the denylist likely cannot match there. -->
@@ -193,6 +196,7 @@ Profile, database and backup actions. These act at once; **Apply** is not used.
 | **Compact** | Rewrites the database without its free space and shows the size before and after. If the popup is busy reading the history it may report that the database is busy; try again. |
 | **Open profile folder** | Opens the profile folder in your file manager. |
 | **Purge removed clips** | Permanently deletes the entries you deleted in the popup and frees their space. |
+| **Clear history…** | Asks for confirmation, then deletes every clip in the history. Pinned clips and permanent clips are kept. Shows how many clips were cleared. This cannot be undone. |
 | **Backup file path** | Path of the backup file to create or restore. Default: `backup.zip` in the profile folder. |
 | **Create backup** | Writes a backup of history, permanent clips and settings to **Backup file path**. On success: "Backup saved:" and the path. |
 | **Restore backup** | Replaces history, permanent clips and settings with the backup at **Backup file path**. On success: "Backup restored." |

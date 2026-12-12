@@ -42,6 +42,23 @@ idea is. "Plan" says whether our v2/v3 plan already has it.
 | A12 | **Richer CLI**: add/write a clip from stdin, copy without paste, read config | CopyQ | Scripting and compositor keybinds on Wayland | S |
 | A13 | **Per-format size limits** (for example drop HTML, cap images); separate cap for images so they cannot push text out | CopyQ, ArsClip | Smaller store, predictable retention | S |
 
+### Status of the small wins (2026-12-12)
+
+A1 to A8 were approved and built for 0.6.0 (CHANGELOG, Unreleased). A9 to
+A13 go to the v2 design check with sections B and C. Parts of A2, A5 and A8
+were left out and also go to the v2 design check:
+
+| Item | Shipped | Deferred to the v2 design check |
+|---|---|---|
+| A1 | Hotkey again moves down; releasing the modifiers pastes; auto-repeat ignored (90 ms gap) | — |
+| A2 | Tray item and `clipmonger-cli ignore-next`; popup status shows it armed | A global hotkey of its own (the CLI can be bound to a desktop shortcut meanwhile) |
+| A3 | `privacy.ignore_patterns`, regexes over text payloads, counted as privacy skips | Per-app patterns |
+| A4 | `popup.hide_from_capture`, off by default, skipped in Windows remote sessions; Windows and macOS only | — |
+| A5 | Settings › Databases **Clear history…** and `clipmonger-cli clear-history --yes`; pinned and permanent clips kept | Emptying the live clipboard on clear (needs a clipboard write path in every backend); putting the next entry back on the clipboard when the top entry is deleted |
+| A6 | `popup.plain_paste_hotkey` pastes the newest clip as plain text (a file list as paths), bound with the permanent chords on every backend; refused while the latest copy was not stored | Pasting the live clipboard when it differs from the newest clip |
+| A7 | Canonical pixel hash for PNG; v1 rows still dedupe through the legacy hash | — |
+| A8 | Popup status line names the reason for ten minutes: private, pattern, strict, short, app, ignore next | App-denylist skips from the Windows, X11 and macOS monitors (they filter before the daemon sees the copy, so only the GNOME extension reports them); the "sensitive data on clipboard, Clear" banner |
+
 ## B. Details that should shape planned v2 work
 
 - **Paste method per program** (F-206 / per-app rules): a user-editable table

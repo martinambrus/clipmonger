@@ -107,11 +107,48 @@ from the history still works.
 | Command line | `clipmonger-cli --profile-dir <profile> toggle-monitor` | The same command again |
 | Scroll Lock key (Windows only) | Press Scroll Lock | Press Scroll Lock again |
 
+To keep just one copy out of the history, for example a password you are
+about to copy, choose **Ignore next copy** in the tray menu (or run
+`clipmonger-cli --profile-dir <profile> ignore-next`). The next copy is not
+stored, and monitoring then carries on as before. Until that copy happens,
+the popup's status line says **the next copy will not be stored**. You can
+bind the command to a desktop keyboard shortcut.
+
 The Scroll Lock toggle is off by default. Turn on **Toggle monitoring with
 Scroll Lock** in Settings, History tab. It works on Windows only; on Linux the
 option is shown but has no effect. Some keyboards have no Scroll Lock key.
 
 <!-- TODO verify: whether a pause survives a restart of Clipmonger, and whether "Pause for one hour" still resumes if the UI is closed during the hour (the timer lives in the UI). -->
+
+## Never store copies matching a pattern
+
+Settings, Privacy tab, **Never store copies matching** takes regular
+expressions, one per line. A copy whose text matches any of them is not
+stored. `^` and `$` match the start and end of the whole copy, so
+`^\d{6}$` skips six-digit codes but keeps a sentence that contains one.
+Matching is case-sensitive; start a pattern with `(?i)` to ignore case.
+
+Examples:
+
+| Pattern | Skips |
+|---|---|
+| `^\d{6}$` | Six-digit one-time codes |
+| `^sk-[A-Za-z0-9]{20,}$` | API keys of that shape |
+| `(?i)^password:` | Copies that start with "Password:" |
+
+Settings refuses the list when a line is not a valid regular expression, or
+when there are more than 100 lines. Only text is checked; pictures and file
+lists are never matched. Skipped copies count as privacy skips, the same as
+copies an app marks private.
+
+## Why a copy was not stored
+
+When your latest copy was not stored, the popup's status line says why for
+the next ten minutes, for example **last copy not stored: it matched a
+never-store pattern**. The reasons are: the app marked it private, it
+matched a never-store pattern, strict privacy keeps text only, it was
+shorter than the minimum length, it came from an ignored app, or you chose
+**Ignore next copy**. The note goes away as soon as a copy is stored.
 
 ## Other settings that affect what is recorded
 
@@ -134,6 +171,10 @@ See [Settings](settings.md).
   hides it at once; **Purge removed clips** (Settings) or
   `clipmonger-cli --profile-dir <profile> purge-removed` removes deleted
   clips from the database for good.
+- To delete the whole history at once, use **Clear history…** on the
+  Databases tab of Settings, or `clipmonger-cli --profile-dir <profile>
+  clear-history --yes`. Pinned clips and permanent clips are kept. This
+  cannot be undone.
 - To remove everything, quit Clipmonger and delete the profile folder. On
   macOS, `clipmonger-cli --profile-dir ~/Library/Application\ Support/clipmonger
   uninstall --delete-history` does this for you.

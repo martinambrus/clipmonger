@@ -81,6 +81,7 @@ Click the icon to open the popup. Right-click it for the menu:
 - **Show popup**
 - **Pause monitoring** (shows **Resume monitoring** while paused)
 - **Pause for one hour**
+- **Ignore next copy** (the next copy is not stored)
 - **Open settings**
 - **About**
 - **Quit**
