@@ -818,7 +818,7 @@ fn t910_all_ids_resolve_nonempty_and_not_themselves() {
 #[test]
 fn tray_menu_entries_match_seg09_s7_with_separators() {
     use tray_logic::MenuEntry::{Item, Separator};
-    // Show / - / Pause / Pause 1h / - / Open config / - / About / Quit
+    // Show / - / Pause / Pause 1h / Ignore next copy / - / Open config / - / About / Quit
     assert_eq!(
         tray_logic::menu_entries(&tray_logic::TrayInputs::default()),
         vec![
@@ -826,6 +826,7 @@ fn tray_menu_entries_match_seg09_s7_with_separators() {
             Separator,
             Item("tray.pause"),
             Item("tray.pause_1h"),
+            Item("tray.skip_next"),
             Separator,
             Item("tray.config"),
             Separator,
@@ -850,6 +851,7 @@ fn tray_about_action_is_distinct_from_quit() {
     let mut tray = clipmonger_platform::fakes::FakeTray::new(vec![
         TrayEvent::MenuItem(strings::text("tray.about").to_string()),
         TrayEvent::MenuItem(strings::text("tray.pause_1h").to_string()),
+        TrayEvent::MenuItem(strings::text("tray.skip_next").to_string()),
         TrayEvent::MenuItem(strings::text("tray.quit").to_string()),
     ]);
     let actions = logic.on_events(&mut tray);
@@ -858,6 +860,7 @@ fn tray_about_action_is_distinct_from_quit() {
         vec![
             tray_logic::TrayAction::About,
             tray_logic::TrayAction::PauseFor1h,
+            tray_logic::TrayAction::SkipNextCopy,
             tray_logic::TrayAction::Quit,
         ],
         "About must not fall through to Quit; Pause 1h must exist"

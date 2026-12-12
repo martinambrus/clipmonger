@@ -1042,6 +1042,7 @@ impl PopupApp {
     /// - `TogglePause`: clear the pause deadline, send `MonitorToggle`.
     /// - `PauseFor1h`: unless paused, set the pause deadline [`PAUSE_PERIOD`]
     ///   from now and send `MonitorToggle`.
+    /// - `SkipNextCopy`: send `SkipNextCopy` (the daemon drops the next copy).
     /// - `OpenConfig`: `open_settings(None)`. `About`: `open_settings(Some("about"))`.
     /// - `Quit`: `feed(Event::Quit)`.
     fn on_tray(&mut self, action: &TrayAction) {
@@ -1066,6 +1067,7 @@ impl PopupApp {
                     self.send(UiCmd::MonitorToggle);
                 }
             }
+            TrayAction::SkipNextCopy => self.send(UiCmd::SkipNextCopy),
             TrayAction::OpenConfig => self.open_settings(None),
             TrayAction::About => self.open_settings(Some("about")),
             TrayAction::Quit => self.feed(Event::Quit),

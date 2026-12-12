@@ -55,6 +55,7 @@ fn linux_menu_swaps_pause_label_when_paused() {
             "tray.show",
             "tray.pause",
             "tray.pause_1h",
+            "tray.skip_next",
             "tray.config",
             "tray.about",
             "tray.quit",
@@ -90,6 +91,10 @@ fn linux_action_for_id_matches_shell_dispatch() {
     assert_eq!(
         linux_tray::action_for_id("tray.pause_1h"),
         tray_logic::TrayAction::PauseFor1h
+    );
+    assert_eq!(
+        linux_tray::action_for_id("tray.skip_next"),
+        tray_logic::TrayAction::SkipNextCopy
     );
     assert_eq!(
         linux_tray::action_for_id("tray.config"),

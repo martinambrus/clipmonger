@@ -136,7 +136,9 @@ buttons, opacity slider. Dock edges per config; multi-monitor aware.
 
 ## 7. Tray menu (all OSs, same items — SOLE tray definition, review M-06)
 
-Show popup / ─ / Pause monitoring (check) / Pause 1h / ─ / Permanent
+Show popup / ─ / Pause monitoring (check) / Pause 1h / Ignore next copy
+(0.6.0: the daemon drops the next copy that would be stored, then
+captures as usual; `monitor.set {skip_next}`) / ─ / Permanent
 group → (submenu, v2) / Open config / ─ / About / Quit.
 Icon states: normal / paused / attention (elevation needed, sync error,
 backend degraded). Tooltip = one-line caps summary.

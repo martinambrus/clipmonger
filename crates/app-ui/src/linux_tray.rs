@@ -48,6 +48,7 @@ pub fn action_for_id(id: &str) -> TrayAction {
         "tray.show" => TrayAction::OpenPopup,
         "tray.pause" | "tray.resume" => TrayAction::TogglePause,
         "tray.pause_1h" => TrayAction::PauseFor1h,
+        "tray.skip_next" => TrayAction::SkipNextCopy,
         "tray.config" => TrayAction::OpenConfig,
         "tray.about" => TrayAction::About,
         _ => TrayAction::Quit,

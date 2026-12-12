@@ -12,6 +12,11 @@ reserved for the release that passes all seg-11 §5 gates.
   kept in the history, for example `^\d{6}$` for six-digit one-time codes
   or a pattern for API tokens. `^` and `$` match the start and end of the
   whole copy. Also in the config file as `privacy.ignore_patterns`.
+- "Ignore next copy" in the tray menu, and `clipmonger-cli ignore-next`:
+  the next copy is not kept in the history, then copies are kept as usual
+  again. Useful for copying a single password without pausing and
+  resuming monitoring. The CLI command can be bound to a desktop keyboard
+  shortcut.
 
 ### Changed
 

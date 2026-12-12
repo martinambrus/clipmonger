@@ -2293,6 +2293,8 @@ pub struct DaemonState {
     caps: CapsAggregator,
     /// Monitor pause flag toggled by `monitor.set`.
     monitoring_paused: Mutex<bool>,
+    /// "Ignore next copy": the next copy that would be stored is dropped.
+    skip_next_copy: std::sync::atomic::AtomicBool,
     /// One coherent paste snapshot: unicode limit, dwell, delivery and restore.
     paste_limits: Mutex<(u64, u64, clipmonger_core::PasteDelivery, bool)>,
     /// Profile dir for the audit log (set once at startup).
@@ -2582,6 +2584,7 @@ impl DaemonState {
             store: RwLock::new(Some(store)),
             caps: CapsAggregator::new(),
             monitoring_paused: Mutex::new(false),
+            skip_next_copy: std::sync::atomic::AtomicBool::new(false),
             paste_limits: Mutex::new((
                 config.popup.unicode_limit,
                 config.popup.delivery_dwell_ms,
@@ -3168,7 +3171,11 @@ impl DaemonState {
         if self.xwayland_mirror(origin) {
             return Some(Ok(false));
         }
-        sensitive.then(|| self.record_capture_privacy_skip())
+        sensitive.then(|| {
+            // A copy that is not stored anyway still counts as the next copy.
+            self.take_skip_next();
+            self.record_capture_privacy_skip()
+        })
     }
 
     /// Keep the hash of a sensitive copy's text (read once, never stored).
@@ -3254,6 +3261,9 @@ impl DaemonState {
         let trimmed = trim_text_terminators(payloads);
         let payloads: &[(String, Vec<u8>)] = &trimmed;
         if self.sensitive_text_echo(payloads) {
+            return Ok(false);
+        }
+        if self.take_skip_next() {
             return Ok(false);
         }
         if self.ignored_by_pattern(payloads) {
@@ -3629,6 +3639,9 @@ impl DaemonState {
         if self.capture_paused()? {
             return Ok(false);
         }
+        if self.take_skip_next() {
+            return Ok(false);
+        }
         if cfg.privacy.strict
             && entries.iter().any(|entry| {
                 capture::wanted_format(&entry.mime, &cfg.monitor.formats)
@@ -3717,6 +3730,19 @@ impl DaemonState {
             .lock()
             .map(|flag| *flag)
             .map_err(|_| IpcError::new("internal", "monitor flag poisoned".to_string()))
+    }
+
+    /// Whether "ignore next copy" is armed.
+    fn skip_next_armed(&self) -> bool {
+        self.skip_next_copy
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Disarm "ignore next copy", returning whether it was armed: the copy
+    /// at hand is the one to ignore.
+    fn take_skip_next(&self) -> bool {
+        self.skip_next_copy
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Whether the monitor is currently paused.
@@ -4137,7 +4163,15 @@ impl DaemonState {
         }
         let paused = *flag;
         drop(flag);
-        Ok(serde_json::json!({"ok": true, "monitoring_paused": paused}))
+        if let Some(skip) = params.get("skip_next").and_then(Value::as_bool) {
+            self.skip_next_copy
+                .store(skip, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(serde_json::json!({
+            "ok": true,
+            "monitoring_paused": paused,
+            "skip_next": self.skip_next_armed(),
+        }))
     }
 
     /// Dispatch GNOME's existing capture.report contract. Decide the entire
@@ -4149,6 +4183,7 @@ impl DaemonState {
         let event = params.get("event").unwrap_or(&Value::Null);
         match event.get("sensitive") {
             Some(Value::Bool(true)) => {
+                self.take_skip_next();
                 self.record_capture_privacy_skip()?;
                 return Ok(serde_json::json!({"accepted": false}));
             }
@@ -5765,6 +5800,22 @@ impl DaemonState {
         }
     }
 
+    /// The `status` reply: health, capabilities and monitoring state.
+    fn status_reply(&self) -> Value {
+        serde_json::json!({
+            "caps": self.caps_snapshot(),
+            "helper": self.helper_route_state(),
+            "portal_bind_pending": self.portal_bind_pending(),
+            "up": true,
+            "running": true,
+            "version": DAEMON_VERSION,
+            "monitoring_paused": self.paused(),
+            "skip_next": self.skip_next_armed(),
+            "suppressed_self_writes": self.self_writes.lock().ok().map(|registry| registry.suppressed_count()),
+            "autostart_portable": self.autostart_is_portable(),
+        })
+    }
+
     /// Dispatch one IPC method to a JSON result or typed wire error.
     ///
     /// # Errors
@@ -5773,17 +5824,7 @@ impl DaemonState {
     /// skeleton `unavailable` error for `paste.execute` without a backend.
     pub fn handle(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
         match method {
-            "status" => Ok(serde_json::json!({
-                "caps": self.caps_snapshot(),
-                "helper": self.helper_route_state(),
-                "portal_bind_pending": self.portal_bind_pending(),
-                "up": true,
-                "running": true,
-                "version": DAEMON_VERSION,
-                "monitoring_paused": self.paused(),
-                "suppressed_self_writes": self.self_writes.lock().ok().map(|registry| registry.suppressed_count()),
-                "autostart_portable": self.autostart_is_portable(),
-            })),
+            "status" => Ok(self.status_reply()),
             "caps.get" | "caps.refresh" => Ok(self.caps_snapshot()),
             "ping" => Ok(serde_json::json!({"pong": true})),
             "paste.execute" => self.handle_paste_execute(params),
@@ -7466,6 +7507,54 @@ mod tests {
         set(serde_json::json!([])).expect("clear patterns");
         assert!(state
             .ingest_capture_checked("x11", false, &text(b"654321"))
+            .unwrap());
+    }
+
+    #[test]
+    fn ignore_next_copy_drops_one_copy_then_disarms() {
+        let (_dir, state) = fresh_state("skip-next");
+        let text = |t: &[u8]| vec![("text/plain;charset=utf-8".to_string(), t.to_vec())];
+        let armed = state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        assert_eq!(armed["skip_next"], true);
+        assert_eq!(armed["monitoring_paused"], false, "arming does not pause");
+        assert_eq!(
+            state.handle("status", &serde_json::json!({})).unwrap()["skip_next"],
+            true
+        );
+        assert!(!state
+            .ingest_capture_checked("x11", false, &text(b"secret"))
+            .unwrap());
+        assert_eq!(
+            state.handle("status", &serde_json::json!({})).unwrap()["skip_next"],
+            false
+        );
+        assert!(state
+            .ingest_capture_checked("x11", false, &text(b"kept"))
+            .unwrap());
+        assert_eq!(history_texts(&state), vec!["kept".to_string()]);
+
+        // A copy dropped as sensitive is the ignored copy too.
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        assert!(!state
+            .ingest_capture_checked("x11", true, &text(b"pw"))
+            .unwrap());
+        assert!(state
+            .ingest_capture_checked("x11", false, &text(b"after"))
+            .unwrap());
+
+        // Cancelled before any copy.
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": false}))
+            .unwrap();
+        assert!(state
+            .ingest_capture_checked("x11", false, &text(b"normal"))
             .unwrap());
     }
 

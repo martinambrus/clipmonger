@@ -92,6 +92,8 @@ pub enum TrayAction {
     TogglePause,
     /// Pause monitoring for one hour.
     PauseFor1h,
+    /// Do not store the next copy.
+    SkipNextCopy,
     /// Open the settings window.
     OpenConfig,
     /// Show the About view.
@@ -132,6 +134,7 @@ pub fn menu_entries(inputs: &TrayInputs) -> Vec<MenuEntry> {
         MenuEntry::Separator,
         MenuEntry::Item(pause),
         MenuEntry::Item("tray.pause_1h"),
+        MenuEntry::Item("tray.skip_next"),
         MenuEntry::Separator,
         MenuEntry::Item("tray.config"),
         MenuEntry::Separator,
@@ -219,6 +222,8 @@ impl TrayLogic {
                         TrayAction::TogglePause
                     } else if label == strings::text("tray.pause_1h") {
                         TrayAction::PauseFor1h
+                    } else if label == strings::text("tray.skip_next") {
+                        TrayAction::SkipNextCopy
                     } else if label == strings::text("tray.config") {
                         TrayAction::OpenConfig
                     } else if label == strings::text("tray.about") {

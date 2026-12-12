@@ -68,6 +68,8 @@ pub enum UiCmd {
     CapsGet,
     /// Toggle monitoring pause.
     MonitorToggle,
+    /// Arm "ignore next copy".
+    SkipNextCopy,
     /// Fetch one clip payload.
     HistoryGet(Uuid),
     /// Purge removed clips.
@@ -288,7 +290,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::ConfigGet | UiCmd::ConfigGetAfterRestore => "config.get",
         UiCmd::ConfigSet(_, _) => "config.set",
         UiCmd::CapsGet => "caps.get",
-        UiCmd::MonitorToggle => "monitor.set",
+        UiCmd::MonitorToggle | UiCmd::SkipNextCopy => "monitor.set",
         UiCmd::HistoryGet(_) => "history.get",
         UiCmd::PurgeRemoved => "history.purge_removed",
         UiCmd::ListPermanents => "permanent.list",
@@ -331,6 +333,7 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::CompactCurrent(_) => serde_json::json!({"limit": 1}),
         UiCmd::ConfigSet(key, value) => serde_json::json!({ "key": key, "value": value }),
         UiCmd::MonitorToggle => serde_json::json!({ "toggle": true }),
+        UiCmd::SkipNextCopy => serde_json::json!({ "skip_next": true }),
         UiCmd::HistoryGet(id) => serde_json::json!({ "clip": id.to_string() }),
         UiCmd::DeleteClip(id) => {
             serde_json::json!({ "clip": id.to_string() })
@@ -444,7 +447,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
                 UiEvent::Error("unconfirmed config.set".to_string())
             }
         }
-        (UiCmd::MonitorToggle, Ok(body)) => UiEvent::MonitorPaused(
+        (UiCmd::MonitorToggle | UiCmd::SkipNextCopy, Ok(body)) => UiEvent::MonitorPaused(
             body.get("monitoring_paused")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
@@ -513,6 +516,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             | UiCmd::CapsGet
             | UiCmd::HistoryGet(_)
             | UiCmd::MonitorToggle
+            | UiCmd::SkipNextCopy
             | UiCmd::PurgeRemoved
             | UiCmd::ListPermanents
             | UiCmd::PermGroups

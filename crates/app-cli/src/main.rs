@@ -41,6 +41,10 @@ enum Cmd {
     /// Toggle clipboard monitoring.
     #[command(name = "toggle-monitor")]
     ToggleMonitor,
+    /// Do not store the next copy (for example a password), then capture
+    /// as usual again.
+    #[command(name = "ignore-next")]
+    IgnoreNext,
     /// Execute a permanent clip by id.
     #[command(name = "exec-permanent")]
     ExecPermanent {
@@ -188,6 +192,7 @@ fn main() -> ExitCode {
             false,
         ),
         Cmd::ToggleMonitor => ("monitor.set", serde_json::json!({"toggle": true}), false),
+        Cmd::IgnoreNext => ("monitor.set", serde_json::json!({"skip_next": true}), false),
         Cmd::ExecPermanent { id } => ("permanent.exec", serde_json::json!({"id": id}), false),
         Cmd::PermanentList => ("permanent.list", serde_json::json!({}), false),
         Cmd::PermanentCreate {
