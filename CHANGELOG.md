@@ -26,6 +26,19 @@ reserved for the release that passes all seg-11 §5 gates.
   It reads at most the capture size limit (a larger input is stored as a
   "too large" entry) and leaves a pending "Ignore next copy" for the next
   real copy.
+- Settings › History: `history.max_images` gives picture-only clips a
+  separate count cap, so they do not push text or mixed clips out of the
+  item limit. Pinned pictures remain exempt. Zero (the default) keeps the
+  existing shared item count; byte and age caps still apply to all clips.
+  Lowering any history cap in Settings now trims the history at once.
+- Settings › History: per-format byte limits (`monitor.format_limits`) can
+  drop bulky text, HTML, RTF, pictures or file lists while keeping the other
+  formats of a copy. Enter `html=1048576, image=0`; zero or an omitted class
+  has no own limit. Too-large text also drops its HTML and RTF copies,
+  including the selection picture offered by Office apps. The popup explains
+  when every format exceeded its limit, and a pending "Ignore next copy"
+  stays armed for the next copy. An unknown class in a hand-edited config
+  file is kept and ignored instead of resetting the other settings.
 - Settings › About and Help: **Send feedback…** opens a GitHub issue form
   with the version and system filled in. Nothing is sent until you submit
   it.

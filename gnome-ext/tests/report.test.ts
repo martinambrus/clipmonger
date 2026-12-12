@@ -57,3 +57,64 @@ test('oversize production decision does not hash ordinary or oversized payloads'
   assert.ok(decision.kind === 'Report');
   assert.deepEqual(decision.truncatedOffers, [{ mime: 'image/png', bytes_hint: 5 }]);
 });
+
+test('format limit retains text bytes before whole-copy truncation', async () => {
+  const diff = new PollDiff({ maxBytes: 4, formatLimits: { html: 2 } });
+  const decision = diff.decide({ offers: [
+    { mime: 'text/plain', bytes: new TextEncoder().encode('ok') },
+    { mime: 'text/html', bytes: new Uint8Array(8) },
+  ], nowMs: 0 });
+  assert.ok(decision.kind === 'Report');
+  assert.deepEqual(decision.truncated, []);
+  const frames: Envelope[] = [];
+  await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
+  const params = frames[0].params as { payloads: object; event: { offers: object[] } };
+  assert.deepEqual(params.payloads, { 'text/plain': 'b2s=' });
+  assert.ok(params.event.offers.some((o) => (o as { mime: string }).mime === 'text/html'));
+});
+
+test('all format-limited offers still reach daemon as bounded size metadata', async () => {
+  const diff = new PollDiff({ maxBytes: 4, formatLimits: { html: 2 } });
+  const decision = diff.decide({ offers: [{ mime: 'text/html', sizeHint: 8 }], nowMs: 0 });
+  assert.ok(decision.kind === 'Report');
+  assert.deepEqual(decision.truncated, []);
+  const frames: Envelope[] = [];
+  await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
+  const params = frames[0].params as { payloads: object; event: { offers: object[] } };
+  assert.deepEqual(params.payloads, {});
+  assert.deepEqual(params.event.offers, [{ mime: 'text/html', bytes_hint: 8 }]);
+});
+
+test('format-limited self writes retain one-shot suppression', () => {
+  const diff = new PollDiff({ formatLimits: { text: 2 } });
+  const offers = [{ mime: 'text/plain', bytes: new TextEncoder().encode('long') }];
+  diff.markSelfWrite(offers, 0);
+  assert.deepEqual(diff.decide({ offers, nowMs: 1 }), { kind: 'Ignore', reason: 'self-write' });
+});
+
+
+test('oversize text removes rich-text companions before truncation and relay', async () => {
+  const decision = new PollDiff({ maxBytes: 4, formatLimits: { text: 2 } }).decide({ offers: [
+    { mime: 'text/plain', bytes: new TextEncoder().encode('long') },
+    { mime: 'text/html', sizeHint: 100 },
+    { mime: 'application/rtf', sizeHint: 100 },
+    { mime: 'image/png', bytes: new Uint8Array(2) },
+  ], nowMs: 0 });
+  assert.ok(decision.kind === 'Report');
+  assert.deepEqual(decision.truncated, []);
+  assert.deepEqual(decision.offers.filter((offer) => offer.bytes).map((offer) => offer.mime), ['image/png']);
+});
+
+
+test('office text over its limit reports no selection bitmap bytes', () => {
+  const decision = new PollDiff({ maxBytes: 4, formatLimits: { text: 2 } }).decide({ offers: [
+    { mime: 'text/plain', bytes: new TextEncoder().encode('long') },
+    { mime: 'text/html', sizeHint: 100 },
+    { mime: 'image/png', sizeHint: 100 },
+    { mime: 'x-os/Embed Source', sizeHint: 0 },
+  ], nowMs: 0 });
+  assert.ok(decision.kind === 'Report');
+  assert.deepEqual(decision.truncated, []);
+  assert.ok(decision.offers.every((offer) => !offer.bytes));
+  assert.ok(decision.offers.some((offer) => offer.mime === 'x-os/Embed Source'));
+});

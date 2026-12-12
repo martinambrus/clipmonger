@@ -24,7 +24,7 @@ fn decode_unicode_bounded(raw: &[u8], max_bytes: u64) -> Result<Vec<u8>> {
         let mut encoded = [0; 4];
         let encoded = character.encode_utf8(&mut encoded).as_bytes();
         if (out.len() as u64).saturating_add(encoded.len() as u64) > max_bytes {
-            return Err(Error::TooLarge("clipboard text over cap".to_string()));
+            return Err(Error::ReadLimit("clipboard text over cap".to_string()));
         }
         out.extend_from_slice(encoded);
     }
@@ -184,14 +184,14 @@ fn html_payload_bounded(raw: &[u8], max_bytes: u64) -> Result<Vec<u8>> {
         Err(_) => raw, // Keep the existing malformed-CF_HTML raw fallback.
     };
     if fragment.len() as u64 > max_bytes {
-        return Err(Error::TooLarge(
+        return Err(Error::ReadLimit(
             "clipboard HTML fragment over cap".to_string(),
         ));
     }
     if std::str::from_utf8(fragment).is_err() {
         fragment = raw;
         if fragment.len() as u64 > max_bytes {
-            return Err(Error::TooLarge(
+            return Err(Error::ReadLimit(
                 "clipboard malformed HTML over cap".to_string(),
             ));
         }
@@ -286,7 +286,7 @@ fn read_text_candidates(mut read: impl FnMut(u32) -> Result<Vec<u8>>) -> Result<
         // CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT
         match read(id) {
             Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
-            Err(error @ Error::TooLarge(_)) => return Err(error),
+            Err(error @ (Error::TooLarge(_) | Error::ReadLimit(_))) => return Err(error),
             _ => {}
         }
     }
@@ -306,7 +306,7 @@ fn read_dib_candidates(
         let dib = match read(id) {
             None => continue,
             Some(Ok(bytes)) => bytes,
-            Some(Err(error @ Error::TooLarge(_))) => return Err(error),
+            Some(Err(error @ (Error::TooLarge(_) | Error::ReadLimit(_)))) => return Err(error),
             Some(Err(error)) => {
                 failure = error;
                 continue;
@@ -315,7 +315,7 @@ fn read_dib_candidates(
         match crate::dib::dib_to_png_classified(&dib) {
             Ok(png) => {
                 if png.len() as u64 > max_bytes {
-                    return Err(Error::TooLarge(format!(
+                    return Err(Error::ReadLimit(format!(
                         "clipboard payload {} bytes over cap {max_bytes}",
                         png.len()
                     )));
@@ -615,7 +615,7 @@ pub(crate) mod imp {
 
     fn check_cap(len: usize, max_bytes: u64) -> Result<()> {
         if len as u64 > max_bytes {
-            return Err(Error::TooLarge(format!(
+            return Err(Error::ReadLimit(format!(
                 "clipboard payload {len} bytes over cap {max_bytes}"
             )));
         }
@@ -638,7 +638,7 @@ pub(crate) mod imp {
         }
         match read_one(png_id, "image/png", max_bytes) {
             Ok(png) if png.starts_with(PNG_SIGNATURE) => Ok(Some(png)),
-            Err(e @ Error::TooLarge(_)) => Err(e),
+            Err(e @ (Error::TooLarge(_) | Error::ReadLimit(_))) => Err(e),
             _ => Ok(None),
         }
     }
@@ -656,7 +656,12 @@ pub(crate) mod imp {
         }
         // Raw DIB size is limited by the 64 MP native allocation guard,
         // never by the normalized PNG cap: a larger DIB may compress well.
-        read_native_bounded(id, crate::dib::MAX_DIB_BYTES).map(Some)
+        read_native_bounded(id, crate::dib::MAX_DIB_BYTES)
+            .map(Some)
+            .map_err(|error| match error {
+                Error::ReadLimit(message) => Error::TooLarge(message),
+                other => other,
+            })
     }
 
     /// `text/uri-list` from the `CF_HDROP` file list.
@@ -1176,7 +1181,10 @@ mod bounded_tests {
             calls.push(id);
             Err(Error::TooLarge("synthetic".to_string()))
         });
-        assert!(matches!(result, Err(Error::TooLarge(_))));
+        assert!(matches!(
+            result,
+            Err(Error::TooLarge(_) | Error::ReadLimit(_))
+        ));
         assert_eq!(calls, [13]);
     }
 
@@ -1187,7 +1195,7 @@ mod bounded_tests {
         assert_eq!(html_payload_bounded(&raw, 5).unwrap(), b"hello");
         assert!(matches!(
             html_payload_bounded(&raw, 4),
-            Err(Error::TooLarge(_))
+            Err(Error::ReadLimit(_))
         ));
     }
 
@@ -1196,7 +1204,7 @@ mod bounded_tests {
         let raw = [0xac, 0x20, 0, 0]; // EURO SIGN: 2 native bytes, 3 UTF-8 bytes
         assert!(matches!(
             decode_unicode_bounded(&raw, 2),
-            Err(Error::TooLarge(_))
+            Err(Error::ReadLimit(_))
         ));
         assert_eq!(decode_unicode_bounded(&raw, 3).unwrap(), "€".as_bytes());
         assert_eq!(decode_unicode_bounded(&[65, 0, 0, 0], 1).unwrap(), b"A");
@@ -1350,7 +1358,7 @@ mod bounded_tests {
         assert_eq!(decoded.get_pixel(0, 0).0, [30, 20, 10, 255]);
         assert!(matches!(
             read_dib_candidates([17, 8], 1, |id| { (id == 17).then(|| Ok(dib.clone())) }),
-            Err(Error::TooLarge(_))
+            Err(Error::ReadLimit(_))
         ));
     }
 }

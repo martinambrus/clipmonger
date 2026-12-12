@@ -319,7 +319,7 @@ fn bounded_error(error: &Error) -> Error {
         Error::Unavailable(_) | Error::CaptureChanged => Error::Unavailable(MESSAGE.into()),
         Error::Denied(_) | Error::CaptureExcluded => Error::Denied(MESSAGE.into()),
         Error::Timeout(_) => Error::Timeout(MESSAGE.into()),
-        Error::TooLarge(_) => Error::TooLarge(MESSAGE.into()),
+        Error::TooLarge(_) | Error::ReadLimit(_) => Error::TooLarge(MESSAGE.into()),
         Error::Unsupported(_) => Error::Unsupported(MESSAGE.into()),
         Error::Io(_) => Error::Io(MESSAGE.into()),
         Error::Internal(_) => Error::Internal(MESSAGE.into()),

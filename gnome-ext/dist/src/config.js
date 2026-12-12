@@ -7,7 +7,7 @@ export const DEFAULT_POPUP_HOTKEY = 'ctrl+alt+h';
 export const POPUP_TITLE = 'clipmonger';
 export function defaultConfig() {
     return {
-        monitor: { formats: [...DEFAULT_FORMATS], max_bytes: DEFAULT_MAX_BYTES, ignores: [], poll_ms: DEFAULT_POLL_MS },
+        monitor: { formats: [...DEFAULT_FORMATS], format_limits: {}, max_bytes: DEFAULT_MAX_BYTES, ignores: [], poll_ms: DEFAULT_POLL_MS },
         popup: { hotkey: DEFAULT_POPUP_HOTKEY, placement: 'cursor' },
         privacy: { denylist: [], strict: false },
     };
@@ -29,6 +29,12 @@ export function mergeConfig(partial) {
     const pop = isObj(cfg.popup) ? cfg.popup : {};
     const priv = isObj(cfg.privacy) ? cfg.privacy : {};
     out.monitor.formats = strArr(mon.formats ?? cfg.formats, out.monitor.formats);
+    if (isObj(mon.format_limits)) {
+        for (const [key, value] of Object.entries(mon.format_limits)) {
+            if (['text', 'html', 'rtf', 'image', 'files'].includes(key) && typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)
+                out.monitor.format_limits[key] = value;
+        }
+    }
     out.monitor.max_bytes = posNum(mon.max_bytes ?? cfg.max_bytes, out.monitor.max_bytes);
     out.monitor.poll_ms = posNum(mon.poll_ms ?? cfg.poll_ms, out.monitor.poll_ms);
     out.monitor.ignores = strArr(mon.ignores ?? cfg.ignores, out.monitor.ignores);
@@ -129,4 +135,13 @@ export function accelToChord(accel) {
     if (!rest || rest.includes('<'))
         return null;
     return [...mods, rest.length === 1 ? rest.toLowerCase() : rest].join('+');
+}
+/** Canonical format classes shared with the daemon's monitor.format_limits. */
+export function exceedsFormatLimit(mime, size, limits) {
+    const classes = {
+        'text/plain': 'text', 'UTF8_STRING': 'text', 'text/html': 'html',
+        'text/rtf': 'rtf', 'application/rtf': 'rtf', 'image/png': 'image', 'text/uri-list': 'files',
+    };
+    const limit = limits[classes[mime.split(';')[0]]];
+    return limit > 0 && size > limit;
 }

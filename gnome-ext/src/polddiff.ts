@@ -1,6 +1,6 @@
 // Pure poll-diff: offers-set + per-format fingerprint diff -> CaptureDecision. No gi:// imports.
 import { sha256Hex } from './sha256.js';
-import { isDenylisted, withinCap, DEFAULT_MAX_BYTES, DEFAULT_FORMATS, type AppIds } from './config.js';
+import { isDenylisted, exceedsFormatLimit, withinCap, DEFAULT_MAX_BYTES, DEFAULT_FORMATS, type AppIds } from './config.js';
 
 export interface OfferInput {
   mime: string;
@@ -25,7 +25,7 @@ export function fingerprintOffers(offers: OfferInput[]): string {
   return offers.map(fingerprintOffer).sort().join('|');
 }
 
-export interface PollDiffOptions { denylist?: string[]; maxBytes?: number; selfWriteTtlMs?: number; formats?: string[]; strict?: boolean }
+export interface PollDiffOptions { denylist?: string[]; maxBytes?: number; formatLimits?: Record<string, number>; selfWriteTtlMs?: number; formats?: string[]; strict?: boolean }
 export class PollDiff {
   private lastFingerprint = '';
   private selfWriteFp = '';
@@ -33,11 +33,13 @@ export class PollDiff {
   private reading = false;
   denylist: string[];
   maxBytes: number;
+  formatLimits: Record<string, number>;
   formats: string[];
   strict: boolean;
   readonly selfWriteTtlMs: number;
   constructor(opts: PollDiffOptions = {}) {
     this.denylist = opts.denylist ?? [];
+    this.formatLimits = opts.formatLimits ?? {};
     this.maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
     this.formats = opts.formats ?? [...DEFAULT_FORMATS];
     this.strict = opts.strict ?? false;
@@ -45,9 +47,22 @@ export class PollDiff {
   }
   setReading(v: boolean): void { this.reading = v; }
   get isReading(): boolean { return this.reading; }
+  private textDropped(offers: OfferInput[]): boolean {
+    return offers.some((offer) => ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0]) &&
+      exceedsFormatLimit(offer.mime, offer.bytes?.length ?? offer.sizeHint ?? 0, this.formatLimits));
+  }
+  private retained(offers: OfferInput[], office: boolean): OfferInput[] {
+    const textDropped = this.textDropped(offers);
+    return offers.filter((offer) => !exceedsFormatLimit(offer.mime, offer.bytes?.length ?? offer.sizeHint ?? 0, this.formatLimits) &&
+      !(textDropped && (['text/html', 'text/rtf', 'application/rtf'].includes(offer.mime.split(';')[0]) ||
+        (office && offer.mime.startsWith('image/')))));
+  }
   /** Register a paste-assist self-write so the next poll of the same content is ignored (one-shot, 5 s TTL). */
   markSelfWrite(offers: OfferInput[], nowMs: number): void {
-    this.selfWriteFp = fingerprintOffers(offers);
+    const wanted = offers.filter((offer) => this.wants(offer.mime));
+    const retained = this.retained(wanted, false);
+    this.selfWriteFp = fingerprintOffers(wanted.map((offer) => retained.includes(offer)
+      ? offer : { mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint }));
     this.selfWriteExpiry = nowMs + this.selfWriteTtlMs;
   }
   private configuredWants(mime: string): boolean {
@@ -77,14 +92,16 @@ export class PollDiff {
     if (offers.length === 0) return { kind: 'Ignore', reason: 'empty' };
 
     const wanted = offers.filter((offer) => this.wants(offer.mime));
-    const truncatedOffers = wanted.filter((offer) => !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes))
+    const officeMarkers = offers.filter((offer) => officeDocumentOffer(offer.mime));
+    const retained = this.retained(wanted, officeMarkers.length > 0);
+    const truncatedOffers = retained.filter((offer) => !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes))
       .map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes?.length ?? offer.sizeHint ?? 0 }));
     const truncated = truncatedOffers.map((offer) => offer.mime);
     // Decide whole-capture truncation before hashing any payload. Oversized
     // observations need only bounded MIME/size metadata, including for diff.
     const fp = truncated.length > 0
       ? wanted.map((offer) => `${offer.mime}:${offer.bytes?.length ?? offer.sizeHint ?? '?'}:oversize`).sort().join('|')
-      : fingerprintOffers(wanted);
+      : fingerprintOffers(wanted.map((offer) => retained.includes(offer) ? offer : { mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint }));
     if (fp === this.selfWriteFp && this.selfWriteFp !== '') {
       if (nowMs <= this.selfWriteExpiry) { this.selfWriteFp = ''; return { kind: 'Ignore', reason: 'self-write' }; }
       this.selfWriteFp = '';
@@ -94,14 +111,29 @@ export class PollDiff {
     const reported: ReportedOffer[] = [];
     for (const offer of wanted) {
       const size = offer.bytes?.length ?? offer.sizeHint ?? 0;
+      if (!retained.includes(offer)) {
+        // Keep only size metadata so the daemon can report an all-dropped copy.
+        reported.push({ mime: offer.mime, bytes_hint: size, hash: '' });
+        continue;
+      }
       if (!withinCap(size, this.maxBytes)) continue;
       reported.push({ mime: offer.mime, bytes_hint: size,
         bytes: truncated.length > 0 ? undefined : offer.bytes,
         hash: truncated.length > 0 ? '' : offer.hash ?? (offer.bytes ? sha256Hex(offer.bytes) : '') });
+    }
+    if (this.textDropped(wanted)) {
+      for (const offer of officeMarkers) reported.push({ mime: offer.mime, bytes_hint: 0, hash: '' });
     }
     if (reported.length === 0 && truncated.length === 0) return { kind: 'Ignore', reason: 'empty' };
     this.lastFingerprint = fp;
     return { kind: 'Report', offers: reported, truncated, truncatedOffers };
   }
   reset(): void { this.lastFingerprint = ''; this.selfWriteFp = ''; this.reading = false; }
+}
+
+/** Document markers distinguish an Office selection picture from copied content. */
+export function officeDocumentOffer(mime: string): boolean {
+  const name = mime.replace(/^x-os\//, '');
+  return ['Embed Source', 'Object Descriptor', 'Star Embed Source (XML)', 'Star Object Descriptor (XML)'].includes(name) ||
+    name.startsWith('application/x-openoffice-embed-source') || name.startsWith('application/x-openoffice-objectdescriptor');
 }

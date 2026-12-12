@@ -446,7 +446,7 @@ fn take_property(
         .map_err(|e| Error::Io(format!("x11 get_property reply failed: {e}")))?;
     if reply.bytes_after != 0 || reply.value.len() as u64 > max_bytes {
         let _ = xproto::delete_property(conn, win, property);
-        return Err(Error::TooLarge("X11 property over cap".to_string()));
+        return Err(Error::ReadLimit("X11 property over cap".to_string()));
     }
     Ok((reply.type_, reply.value))
 }
@@ -523,7 +523,7 @@ pub(crate) fn convert_read(
                         );
                     }
                     if value.len() as u64 > max_bytes {
-                        return Err(Error::TooLarge("X11 selection over cap".to_string()));
+                        return Err(Error::ReadLimit("X11 selection over cap".to_string()));
                     }
                     return Ok((actual, value));
                 }
@@ -569,7 +569,7 @@ fn incr_receive(
     let total = u64::from(u32::from_ne_bytes(size_bytes));
     if total > max_bytes {
         let _ = xproto::delete_property(conn, requestor, property);
-        return Err(Error::TooLarge(format!(
+        return Err(Error::ReadLimit(format!(
             "INCR payload of {total} bytes exceeds {max_bytes} bytes"
         )));
     }
@@ -610,7 +610,7 @@ fn incr_receive(
                         return Ok((kind, buf));
                     }
                     if (buf.len() as u64) + (chunk.len() as u64) > max_bytes {
-                        return Err(Error::TooLarge(format!(
+                        return Err(Error::ReadLimit(format!(
                             "INCR payload exceeds {max_bytes} bytes"
                         )));
                     }

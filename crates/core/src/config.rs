@@ -20,6 +20,56 @@ pub const CANONICAL_FORMATS: [&str; 6] = [
     "text/uri-list",
 ];
 
+/// Map the canonical formats to per-format size classes: both plain-text
+/// ids -> text, text/html -> html, text/rtf -> rtf, image/png -> image,
+/// text/uri-list -> files. MIME parameters retain the base format's class;
+/// the RTF and X11 text aliases use the same policy. Unknown formats have
+/// no class limit.
+#[must_use]
+pub fn format_class(mime: &str) -> Option<&'static str> {
+    match mime.split(';').next()?.trim() {
+        "text/plain" | "UTF8_STRING" | "STRING" | "TEXT" => Some("text"),
+        "text/html" => Some("html"),
+        "text/rtf" | "application/rtf" => Some("rtf"),
+        "image/png" => Some("image"),
+        "text/uri-list" => Some("files"),
+        _ => None,
+    }
+}
+
+/// Whether this format is a rich-text copy of the plain text.
+#[must_use]
+pub fn text_companion(mime: &str) -> bool {
+    matches!(format_class(mime), Some("html" | "rtf"))
+}
+
+/// Parse a Settings or set-by-key edit: `html=1048576, image=0`.
+/// Empty text clears all own limits; zero disables a class limit.
+///
+/// # Errors
+/// Rejects unknown classes, duplicate classes and non-u64 byte counts.
+pub fn parse_format_limits(text: &str) -> Result<BTreeMap<String, u64>, String> {
+    let mut limits = BTreeMap::new();
+    if text.trim().is_empty() {
+        return Ok(limits);
+    }
+    for entry in text.split(',') {
+        let (key, value) = entry.split_once('=').ok_or("expected class=bytes")?;
+        let key = key.trim();
+        if !["text", "html", "rtf", "image", "files"].contains(&key) {
+            return Err(format!("unknown format class: {key}"));
+        }
+        let bytes = value
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| "expected non-negative byte count")?;
+        if limits.insert(key.to_string(), bytes).is_some() {
+            return Err(format!("duplicate format class: {key}"));
+        }
+    }
+    Ok(limits)
+}
+
 fn default_formats() -> Vec<String> {
     CANONICAL_FORMATS.iter().map(ToString::to_string).collect()
 }
@@ -116,6 +166,10 @@ pub struct PasteChord {
 pub struct MonitorConfig {
     #[serde(default = "default_formats")]
     pub formats: Vec<String>,
+    /// Per-class byte caps; absent or zero means no own limit.
+    /// See [`format_class`] for the canonical MIME mapping.
+    #[serde(default)]
+    pub format_limits: BTreeMap<String, u64>,
     #[serde(default = "default_max_bytes")]
     pub max_bytes: u64,
     #[serde(default)]
@@ -142,6 +196,7 @@ impl Default for MonitorConfig {
     fn default() -> Self {
         Self {
             formats: default_formats(),
+            format_limits: BTreeMap::new(),
             max_bytes: default_max_bytes(),
             min_len: 0,
             drop_blank: true,
@@ -156,7 +211,33 @@ impl Default for MonitorConfig {
 }
 
 impl MonitorConfig {
+    /// Whether a payload exceeds its own class cap, independently of `max_bytes`.
+    #[must_use]
+    pub fn exceeds_format_limit(&self, mime: &str, bytes: u64) -> bool {
+        format_class(mime)
+            .and_then(|class| self.format_limits.get(class))
+            .is_some_and(|limit| *limit > 0 && bytes > *limit)
+    }
+
+    /// Drop formats over their class caps; false means no format remains.
+    pub fn filter_format_limits(&self, payloads: &mut Vec<(String, Vec<u8>)>) -> bool {
+        let text_dropped = payloads.iter().any(|(mime, bytes)| {
+            format_class(mime) == Some("text")
+                && self.exceeds_format_limit(mime, bytes.len() as u64)
+        });
+        payloads.retain(|(mime, bytes)| {
+            !(self.exceeds_format_limit(mime, bytes.len() as u64)
+                || (text_dropped && text_companion(mime)))
+        });
+        !payloads.is_empty()
+    }
+
     fn apply_env(&mut self) {
+        if let Some(v) = env_str("CLIPMONGER_MONITOR_FORMAT_LIMITS") {
+            if let Ok(limits) = parse_format_limits(&v) {
+                self.format_limits = limits;
+            }
+        }
         if let Some(v) = env_str("CLIPMONGER_MONITOR_MAX_BYTES") {
             if let Ok(n) = v.parse::<u64>() {
                 self.max_bytes = n;
@@ -206,6 +287,9 @@ impl MonitorConfig {
 pub struct HistoryConfig {
     #[serde(default = "default_max_items")]
     pub max_items: u64,
+    /// Picture-only clip cap; zero keeps pictures in the ordinary item cap.
+    #[serde(default)]
+    pub max_images: u64,
     #[serde(default = "default_max_store_bytes")]
     pub max_store_bytes: u64,
     /// 0 = off.
@@ -222,6 +306,7 @@ impl Default for HistoryConfig {
     fn default() -> Self {
         Self {
             max_items: default_max_items(),
+            max_images: 0,
             max_store_bytes: default_max_store_bytes(),
             max_age_days: 0,
             dedupe_window: default_dedupe_window(),
@@ -462,6 +547,24 @@ impl Config {
             cfg.warned_newer_version = true;
         }
         cfg.apply_env();
+        if cfg
+            .monitor
+            .format_limits
+            .keys()
+            .any(|key| !["text", "html", "rtf", "image", "files"].contains(&key.as_str()))
+        {
+            use crate::runtime_log::{global_emit, Role, Severity};
+            if global_emit(
+                Role::Daemon,
+                Severity::Warn,
+                "config.unknown_format_class",
+                &[],
+            )
+            .is_err()
+            {
+                eprintln!("config: warning: unknown monitor.format_limits classes are preserved and ignored");
+            }
+        }
         Ok(cfg)
     }
 
@@ -503,6 +606,11 @@ impl Config {
     /// Apply `CLIPMONGER_<SECTION>_<KEY>` overrides (scalars + comma lists).
     pub fn apply_env(&mut self) {
         self.monitor.apply_env();
+        if let Some(v) = env_str("CLIPMONGER_HISTORY_MAX_IMAGES") {
+            if let Ok(n) = v.parse::<u64>() {
+                self.history.max_images = n;
+            }
+        }
         if let Some(v) = env_str("CLIPMONGER_HISTORY_MAX_ITEMS") {
             if let Ok(n) = v.parse::<u64>() {
                 self.history.max_items = n;

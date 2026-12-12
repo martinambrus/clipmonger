@@ -212,6 +212,10 @@ pub enum Error {
     /// Payload over the size cap.
     #[error("too large: {0}")]
     TooLarge(String),
+    /// A bounded read exceeded the caller's payload cap, rather than a native
+    /// allocation or decoder safety guard.
+    #[error("too large: {0}")]
+    ReadLimit(String),
     /// Operation not supported by this backend.
     #[error("unsupported: {0}")]
     Unsupported(String),
@@ -240,7 +244,7 @@ impl Error {
             ),
             Self::CaptureExcluded => (BackendKind::Denied, "capture owner excluded".into()),
             Self::Timeout(m) => (BackendKind::Timeout, m),
-            Self::TooLarge(m) => (BackendKind::TooLarge, m),
+            Self::TooLarge(m) | Self::ReadLimit(m) => (BackendKind::TooLarge, m),
             Self::Unsupported(m) => (BackendKind::Unsupported, m),
             Self::Io(m) => (BackendKind::Io, m),
             Self::Internal(m) => (BackendKind::Internal, m),

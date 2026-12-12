@@ -316,6 +316,7 @@ fn skip_reason_text_id(reason: &str) -> Option<&'static str> {
         "pattern" => "skip.pattern",
         "strict" => "skip.strict",
         "blank" => "skip.blank",
+        "format_limit" => "skip.format_limit",
         "short" => "skip.short",
         "app" => "skip.app",
         "skip_next" => "skip.skip_next",

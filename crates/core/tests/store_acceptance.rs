@@ -607,6 +607,7 @@ fn t305_store_retention_purge_pinned_exempt() {
     }
     let limits = Limits {
         max_items: 3,
+        max_images: 0,
         max_store_bytes: u64::MAX,
         max_age_days: 0,
     };
@@ -1160,6 +1161,7 @@ fn t76_retention_pinned_overage_preserves_prior_purges() {
     }
     let limits = Limits {
         max_items: 2,
+        max_images: 0,
         max_store_bytes: 10,
         max_age_days: 0,
     };
@@ -1199,6 +1201,7 @@ fn t76_retention_byte_cap_stops_oldest_first() {
         store
             .enforce_retention(&Limits {
                 max_items: 10,
+                max_images: 0,
                 max_store_bytes: 20,
                 max_age_days: 0
             })
@@ -1208,4 +1211,109 @@ fn t76_retention_byte_cap_stops_oldest_first() {
     let remaining = history_ids(&store);
     assert!(!remaining.contains(&ids[0]));
     assert!(remaining.contains(&ids[1]) && remaining.contains(&ids[2]));
+}
+
+#[test]
+fn picture_cap_separates_text_and_keeps_pinned_pictures() {
+    for max_images in [0, 1] {
+        let profile = unique_dir("picture-cap");
+        let store = Store::open(&profile).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..6 {
+            let mut clip = sample_clip(Uuid::now_v7(), "", "", 100 + i);
+            clip.pinned = i == 2;
+            let pixel = u8::try_from(i).unwrap();
+            let mut payloads = vec![("image/png".to_string(), vec![pixel])];
+            if i < 2 || i == 5 {
+                payloads.push(("text/plain".into(), format!("text {i}").into_bytes()));
+            }
+            store.insert_clip(&clip, &payloads).unwrap();
+            ids.push(clip.id);
+        }
+        let limits = Limits {
+            max_items: 2,
+            max_images,
+            max_store_bytes: u64::MAX,
+            max_age_days: 0,
+        };
+        store.enforce_retention(&limits).unwrap();
+        let present = |i| store.get_clip(ids[i]).unwrap().is_some();
+        assert!(present(2), "pinned picture");
+        assert!(!present(0), "oldest mixed clip exceeds text cap");
+        assert_eq!(
+            present(1),
+            max_images > 0,
+            "pictures cannot evict text with separate cap"
+        );
+        assert!(!present(3), "oldest unpinned picture");
+        assert!(present(4));
+        assert!(present(5), "mixed picture and text counts as text");
+        drop(store);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+}
+
+#[test]
+fn picture_retention_classification_and_stable_ties() {
+    let profile = unique_dir("picture-classification");
+    let store = Store::open(&profile).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..8u128 {
+        let id = Uuid::from_u128(10 + i);
+        let mut clip = sample_clip(id, "", "", 100);
+        clip.created_ms = if i == 0 { 101 } else { 100 };
+        let payloads = match i {
+            0 | 1 | 2 | 7 => vec![("image/png".into(), vec![u8::try_from(i).unwrap()])],
+            3 => vec![], // Stub.
+            4 => vec![("text/uri-list".into(), b"file:///a".to_vec())],
+            _ => vec![
+                ("image/png".into(), vec![u8::try_from(i).unwrap()]),
+                ("text/uri-list".into(), b"file:///b".to_vec()),
+            ],
+        };
+        store.insert_clip(&clip, &payloads).unwrap();
+        if i == 7 {
+            store.soft_delete(id).unwrap();
+        }
+        ids.push(id);
+    }
+    let limits = Limits {
+        max_items: 3,
+        max_images: 2,
+        max_store_bytes: u64::MAX,
+        max_age_days: 0,
+    };
+    assert_eq!(store.enforce_retention(&limits).unwrap(), 2);
+    // Created time resolves equal last-used time before the id tie-break.
+    assert!(store.get_clip(ids[0]).unwrap().is_some());
+    assert!(store.get_clip(ids[1]).unwrap().is_none());
+    assert!(store.get_clip(ids[2]).unwrap().is_some());
+    assert!(
+        store.get_clip(ids[3]).unwrap().is_none(),
+        "stub belongs to ordinary count"
+    );
+    for i in [4, 5, 6] {
+        assert!(
+            store.get_clip(ids[i]).unwrap().is_some(),
+            "file and mixed clips belong to ordinary count"
+        );
+    }
+    assert!(
+        store.get_clip(ids[7]).unwrap().unwrap().0.removed,
+        "tombstone does not count or get purged"
+    );
+    // With equal timestamps, id decides which remaining picture goes first.
+    assert_eq!(
+        store
+            .enforce_retention(&Limits {
+                max_images: 1,
+                ..limits
+            })
+            .unwrap(),
+        1
+    );
+    assert!(store.get_clip(ids[0]).unwrap().is_some());
+    assert!(store.get_clip(ids[2]).unwrap().is_none());
+    drop(store);
+    std::fs::remove_dir_all(profile).unwrap();
 }

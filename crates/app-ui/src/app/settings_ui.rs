@@ -593,6 +593,9 @@ pub fn render_config_viewport(
                                 response.request_focus();
                             }
                         }
+                        if key == "monitor.format_limits" {
+                            ui.label(strings::text("config.monitor_format_limits_help"));
+                        }
                         if let Some(error) = config.field_errors.get(key) {
                             ui.colored_label(ui.visuals().error_fg_color, error);
                         }

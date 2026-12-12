@@ -44,6 +44,8 @@ pub trait ClipboardTransfer: Send {
     /// # Errors
     ///
     /// Returns [`crate::types::Error`] when the backend fails.
+    /// Use [`crate::types::Error::ReadLimit`] when this cap stops the read;
+    /// native allocation and decoder guards use [`crate::types::Error::TooLarge`].
     fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>>;
 
     /// Multi-format atomic write.

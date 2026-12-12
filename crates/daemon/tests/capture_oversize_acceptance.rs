@@ -130,6 +130,7 @@ fn config(cap: u64) -> Config {
 enum Read {
     Bytes(Vec<u8>),
     TooLarge,
+    AtCap,
     Denied,
     Unavailable,
     Missing,
@@ -162,6 +163,7 @@ impl ClipboardTransfer for Transfer {
         self.reads.borrow_mut().push((mime.to_string(), cap));
         match self.script.get(mime).expect("unexpected production read") {
             Read::Bytes(bytes) => Ok(bytes.clone()),
+            Read::AtCap => Err(Error::ReadLimit("bounded class read".into())),
             Read::TooLarge => Err(Error::TooLarge(
                 "bounded synthetic native guard".to_string(),
             )),
@@ -912,4 +914,437 @@ fn windows_min_len_keeps_rich_with_boundary_plain_or_nontext() {
         assert!(capture(&fixture, &event(&[(rich, None)], false), &transfer));
         assert_eq!(fixture.history()[0]["formats"], json!([rich]));
     }
+}
+
+#[test]
+fn format_limits_drop_html_before_stub_and_report_all_dropped() {
+    for hint in [None, Some(12)] {
+        let cfg: Config = serde_json::from_value(json!({
+            "monitor": {"max_bytes": 8, "format_limits": {"html": 4, "text": 4}}
+        }))
+        .unwrap();
+        let fixture = Fixture::new(cfg);
+        let transfer = Transfer::new([
+            ("text/plain", Read::Bytes(b"ok".to_vec())),
+            ("text/html", Read::Bytes(b"<p>large</p>".to_vec())),
+        ]);
+        assert!(capture(
+            &fixture,
+            &event(&[("text/plain", Some(2)), ("text/html", hint)], false),
+            &transfer
+        ));
+        assert_eq!(fixture.history()[0]["formats"], json!(["text/plain"]));
+        if hint.is_some() {
+            assert_eq!(transfer.reads.borrow().len(), 1, "oversize HTML never read");
+        }
+        let transfer = Transfer::new([("text/html", Read::Bytes(b"<p>large</p>".to_vec()))]);
+        assert!(!capture(
+            &fixture,
+            &event(&[("text/html", hint)], false),
+            &transfer
+        ));
+        assert_eq!(fixture.history().len(), 1);
+        assert_eq!(
+            fixture.state.handle("status", &json!({})).unwrap()["last_skip"]["reason"],
+            "format_limit"
+        );
+    }
+}
+
+#[test]
+fn format_limits_shared_ingest_and_gnome_reports() {
+    let cfg: Config = serde_json::from_value(json!({
+        "monitor": {"max_bytes": 8, "format_limits": {"html": 4, "text": 4}}
+    }))
+    .unwrap();
+    let fixture = Fixture::new(cfg);
+    assert!(fixture.state.ingest_capture(
+        "macos",
+        false,
+        &[
+            ("text/plain".into(), b"ok".to_vec()),
+            ("text/html".into(), b"<p>large</p>".to_vec())
+        ]
+    ));
+    assert_eq!(fixture.history()[0]["formats"], json!(["text/plain"]));
+    let report = json!({"event": {"offers": [
+        {"mime": "text/plain", "bytes_hint": 3}, {"mime": "text/html", "bytes_hint": 12}],
+        "truncated": ["text/html"]}, "payloads": {"text/plain": "bmV3"}});
+    assert_eq!(
+        fixture.state.handle("capture.report", &report).unwrap()["accepted"],
+        true
+    );
+    assert_eq!(fixture.history()[0]["formats"], json!(["text/plain"]));
+    let report = json!({"event": {"offers": [{"mime": "text/html", "bytes_hint": 12}], "truncated": ["text/html"]}});
+    assert_eq!(
+        fixture.state.handle("capture.report", &report).unwrap()["accepted"],
+        false
+    );
+    assert_eq!(
+        fixture.state.handle("status", &json!({})).unwrap()["last_skip"]["reason"],
+        "format_limit"
+    );
+}
+
+#[test]
+fn format_limits_gnome_without_hints_and_disabled_limit() {
+    let cfg: Config = serde_json::from_value(json!({
+        "monitor": {"max_bytes": 8, "format_limits": {"html": 4, "text": 0}}
+    }))
+    .unwrap();
+    let fixture = Fixture::new(cfg);
+    let report = json!({"payloads": {"text/html": "PGI+bGFyZ2U8L2I+"}});
+    assert_eq!(
+        fixture.state.handle("capture.report", &report).unwrap()["accepted"],
+        false
+    );
+    assert_eq!(fixture.history(), [] as [Value; 0]);
+    assert_eq!(
+        fixture.state.handle("status", &json!({})).unwrap()["last_skip"]["reason"],
+        "format_limit"
+    );
+    let transfer = Transfer::new([("text/plain", Read::Bytes(b"over whole cap".to_vec()))]);
+    assert!(capture(
+        &fixture,
+        &event(&[("text/plain", None)], false),
+        &transfer
+    ));
+    fixture.assert_stub("text/plain");
+}
+
+#[test]
+fn format_limits_read_cap_never_exceeds_whole_cap() {
+    let cfg: Config = serde_json::from_value(json!({
+        "monitor": {"max_bytes": 8, "format_limits": {"html": 4, "text": 12}}
+    }))
+    .unwrap();
+    let fixture = Fixture::new(cfg);
+    let transfer = Transfer::new([
+        ("text/plain", Read::Bytes(b"ok".to_vec())),
+        ("text/html", Read::AtCap),
+    ]);
+    assert!(capture(
+        &fixture,
+        &event(&[("text/plain", None), ("text/html", None)], false),
+        &transfer
+    ));
+    assert_eq!(
+        *transfer.reads.borrow(),
+        vec![("text/plain".into(), 8), ("text/html".into(), 4)]
+    );
+    assert_eq!(fixture.history()[0]["formats"], json!(["text/plain"]));
+    let transfer = Transfer::new([("text/plain", Read::Bytes(b"123456789".to_vec()))]);
+    assert!(capture(
+        &fixture,
+        &event(&[("text/plain", None)], false),
+        &transfer
+    ));
+    assert!(fixture.history()[0]["preview"]
+        .as_str()
+        .unwrap()
+        .contains("Too large"));
+}
+
+#[test]
+fn format_limits_set_by_key_persists_table_and_zero_picture_default() {
+    let fixture = Fixture::new(Config::default());
+    fixture.state.set_profile_dir(&fixture.path);
+    fixture
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"monitor.format_limits", "value":"html=4, image=0"}),
+        )
+        .unwrap();
+    let config = fixture.state.handle("config.get", &json!({})).unwrap();
+    assert_eq!(
+        config["config"]["monitor"]["format_limits"],
+        json!({"html":4,"image":0})
+    );
+    assert_eq!(config["config"]["history"]["max_images"], 0);
+    for value in ["typo=4", "html=-1", "html=1, html=2"] {
+        assert!(fixture
+            .state
+            .handle(
+                "config.set",
+                &json!({"key":"monitor.format_limits", "value":value})
+            )
+            .is_err());
+    }
+}
+
+fn check_text_companions(office: bool, gnome: bool, hint: Option<u64>) {
+    let mut cfg = Config::default();
+    cfg.monitor.format_limits.insert("text".into(), 4);
+    let fixture = Fixture::new(cfg);
+    let mut offers = vec![
+        ("text/plain", hint),
+        ("text/html", None),
+        ("text/rtf", None),
+        ("image/png", None),
+    ];
+    if office {
+        offers.push(("x-os/Embed Source", None));
+    }
+    let stored = if gnome {
+        let report = json!({"payloads": {"text/plain":"dG9vIGxhcmdl", "text/html":"PGI+dGV4dDwvYj4=", "text/rtf":"e1xccnRmMSB0ZXh0fQ==", "image/png":"iVBORw0KGgpyZW5kZXJpbmc="}, "event":{"offers":offers.iter().map(|(mime, hint)| json!({"mime":mime,"bytes_hint":hint})).collect::<Vec<_>>()}});
+        fixture.state.handle("capture.report", &report).unwrap()["accepted"]
+            .as_bool()
+            .unwrap()
+    } else {
+        let transfer = Transfer::new([
+            ("text/plain", Read::Bytes(b"too large".to_vec())),
+            ("text/html", Read::Bytes(b"<b>text</b>".to_vec())),
+            ("text/rtf", Read::Bytes(b"{\rtf1 text}".to_vec())),
+            (
+                "image/png",
+                Read::Bytes(b"\x89PNG\r\n\x1a\nrendering".to_vec()),
+            ),
+        ]);
+        let stored = capture(&fixture, &event(&offers, false), &transfer);
+        if office {
+            assert!(
+                !transfer
+                    .reads
+                    .borrow()
+                    .iter()
+                    .any(|(mime, _)| mime == "image/png"),
+                "selection rendering must not be read"
+            );
+        }
+        stored
+    };
+    assert_eq!(
+        stored, !office,
+        "office={office}, gnome={gnome}, hint={hint:?}"
+    );
+    if office {
+        assert_eq!(
+            fixture.state.handle("status", &json!({})).unwrap()["last_skip"]["reason"],
+            "format_limit"
+        );
+        fixture.assert_empty(0);
+    } else {
+        assert_eq!(fixture.history()[0]["formats"], json!(["image/png"]));
+    }
+}
+
+#[test]
+fn format_limits_native_text_companions() {
+    for hint in [None, Some(9)] {
+        check_text_companions(false, false, hint);
+    }
+}
+#[test]
+fn format_limits_native_office_rendering() {
+    for hint in [None, Some(9)] {
+        check_text_companions(true, false, hint);
+    }
+}
+#[test]
+fn format_limits_gnome_text_companions() {
+    for hint in [None, Some(9)] {
+        check_text_companions(false, true, hint);
+    }
+}
+#[test]
+fn format_limits_gnome_office_rendering() {
+    for hint in [None, Some(9)] {
+        check_text_companions(true, true, hint);
+    }
+}
+
+#[test]
+fn format_limits_native_guard_still_creates_stub() {
+    let mut cfg = config(100);
+    cfg.monitor.format_limits.insert("image".into(), 4);
+    let fixture = Fixture::new(cfg);
+    let transfer = Transfer::new([("image/png", Read::TooLarge)]);
+    assert!(capture(
+        &fixture,
+        &event(&[("image/png", None)], false),
+        &transfer
+    ));
+    fixture.assert_stub("image/png");
+}
+
+#[test]
+fn format_limits_refusal_preserves_ignore_next_on_every_entry_path() {
+    for path in 0..4 {
+        let mut cfg = Config::default();
+        cfg.monitor.format_limits.insert("html".into(), 4);
+        let fixture = Fixture::new(cfg);
+        fixture
+            .state
+            .handle("monitor.set", &json!({"skip_next":true}))
+            .unwrap();
+        match path {
+            0 => assert!(!fixture.state.ingest_capture(
+                "macos",
+                false,
+                &[("text/html".into(), b"<b>long</b>".to_vec())]
+            )),
+            1 => assert!(!fixture.state.ingest_oversize(
+                "macos",
+                &[OversizeEntry {
+                    mime: "text/html".into(),
+                    bytes_hint: Some(12)
+                }]
+            )),
+            2 => {
+                let transfer = Transfer::new([("text/html", Read::Bytes(b"<b>long</b>".to_vec()))]);
+                assert!(!capture(
+                    &fixture,
+                    &event(&[("text/html", None)], false),
+                    &transfer
+                ));
+            }
+            _ => assert_eq!(
+                fixture
+                    .state
+                    .handle(
+                        "capture.report",
+                        &json!({"event":{"offers":[{"mime":"text/html","bytes_hint":12}]}})
+                    )
+                    .unwrap()["accepted"],
+                false
+            ),
+        }
+        let status = fixture.state.handle("status", &json!({})).unwrap();
+        assert_eq!(status["last_skip"]["reason"], "format_limit", "path={path}");
+        assert!(!fixture.state.ingest_capture(
+            "macos",
+            false,
+            &[("text/plain".into(), b"next valid copy".to_vec())]
+        ));
+        assert_eq!(
+            fixture.state.handle("status", &json!({})).unwrap()["last_skip"]["reason"],
+            "skip_next"
+        );
+    }
+}
+
+#[test]
+fn format_limits_unwanted_gnome_offer_does_not_set_skip_label() {
+    let mut cfg = Config::default();
+    cfg.monitor.formats = vec!["text/plain".into()];
+    cfg.monitor.format_limits.insert("html".into(), 4);
+    let fixture = Fixture::new(cfg);
+    assert_eq!(
+        fixture
+            .state
+            .handle(
+                "capture.report",
+                &json!({"event":{"offers":[{"mime":"text/html","bytes_hint":12}]}})
+            )
+            .unwrap()["accepted"],
+        false
+    );
+    assert!(fixture.state.handle("status", &json!({})).unwrap()["last_skip"].is_null());
+}
+
+#[test]
+fn ingest_capture_keeps_test_helper_oversize_payload_behavior() {
+    let fixture = Fixture::new(config(4));
+    assert!(fixture.state.ingest_capture(
+        "macos",
+        false,
+        &[("text/plain".into(), b"oversized fixture".to_vec())]
+    ));
+    assert_eq!(fixture.history()[0]["formats"], json!(["text/plain"]));
+}
+
+#[test]
+fn lowering_picture_cap_via_config_set_trims_immediately() {
+    let fixture = Fixture::new(Config::default());
+    fixture.state.set_profile_dir(&fixture.path);
+    for suffix in [1, 2, 3] {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.push(suffix);
+        assert!(fixture
+            .state
+            .ingest_capture("macos", false, &[("image/png".into(), png)]));
+    }
+    assert_eq!(fixture.history().len(), 3);
+    fixture
+        .state
+        .handle("config.set", &json!({"key":"history.max_images","value":1}))
+        .unwrap();
+    assert_eq!(fixture.history().len(), 1);
+}
+
+#[test]
+fn class_read_limit_at_whole_cap_and_native_guard_have_distinct_outcomes() {
+    for (class_cap, expected_cap, dropped) in [(4, 4, true), (8, 8, true), (12, 8, false)] {
+        let mut cfg = config(8);
+        cfg.monitor.format_limits.insert("html".into(), class_cap);
+        let fixture = Fixture::new(cfg);
+        let transfer = Transfer::new([("text/html", Read::AtCap)]);
+        assert_eq!(
+            capture(&fixture, &event(&[("text/html", None)], false), &transfer),
+            !dropped
+        );
+        assert_eq!(
+            *transfer.reads.borrow(),
+            vec![("text/html".into(), expected_cap)]
+        );
+        if dropped {
+            fixture.assert_empty(0);
+            assert_eq!(
+                fixture.state.handle("status", &json!({})).unwrap()["last_skip"]["reason"],
+                "format_limit"
+            );
+        } else {
+            fixture.assert_stub("text/html");
+        }
+    }
+}
+
+#[test]
+fn limited_text_precedes_rich_companion_stub_decisions() {
+    for hint in [None, Some(12)] {
+        let mut cfg = config(8);
+        cfg.monitor.format_limits.insert("text".into(), 4);
+        let fixture = Fixture::new(cfg.clone());
+        let transfer = Transfer::new([
+            ("text/plain", Read::Bytes(b"too large".to_vec())),
+            ("text/html", Read::Bytes(b"<b>large</b>".to_vec())),
+        ]);
+        assert!(!capture(
+            &fixture,
+            &event(&[("text/html", hint), ("text/plain", None)], false),
+            &transfer
+        ));
+        assert_eq!(*transfer.reads.borrow(), vec![("text/plain".into(), 4)]);
+        fixture.assert_empty(0);
+        let gnome = Fixture::new(cfg);
+        let report = json!({"payloads":{"text/plain":"dG9vIGxhcmdl", "text/html":"PGI+bGFyZ2U8L2I+"}, "event":{"offers":[{"mime":"text/plain"},{"mime":"text/html","bytes_hint":hint}],"truncated":["text/html"]}});
+        assert_eq!(
+            gnome.state.handle("capture.report", &report).unwrap()["accepted"],
+            false
+        );
+        gnome.assert_empty(0);
+        assert_eq!(
+            gnome.state.handle("status", &json!({})).unwrap()["last_skip"]["reason"],
+            "format_limit"
+        );
+    }
+}
+
+#[test]
+fn format_limits_gnome_blob_text_drops_office_selection_picture_without_hints() {
+    let mut cfg = config(100);
+    cfg.monitor.format_limits.insert("text".into(), 4);
+    let fixture = Fixture::new(cfg);
+    fixture.state.handle("blob.put", &json!({"clip":"limited-office", "mime":"text/plain", "seq":0, "eof":true, "data_b64":"dG9vIGxhcmdl"})).unwrap();
+    let report = json!({"event":{"clip":"limited-office", "offers":[{"mime":"text/plain","blob":true},{"mime":"x-os/Embed Source"},{"mime":"image/png"},{"mime":"text/html"}]}, "payloads":{"image/png":"iVBORw0KGgpyZW5kZXJpbmc=", "text/html":"PGI+dGV4dDwvYj4="}});
+    assert_eq!(
+        fixture.state.handle("capture.report", &report).unwrap()["accepted"],
+        false
+    );
+    fixture.assert_empty(0);
+    assert_eq!(
+        fixture.state.handle("status", &json!({})).unwrap()["last_skip"]["reason"],
+        "format_limit"
+    );
 }

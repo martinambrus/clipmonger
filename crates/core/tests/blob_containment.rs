@@ -752,6 +752,7 @@ fn check_tampered_preserves_sentinel(use_absolute: bool, use_retention: bool) {
     if use_retention {
         let limits = clipmonger_core::policy::Limits {
             max_items: 1,
+            max_images: 0,
             max_age_days: 0,
             max_store_bytes: u64::MAX,
         };
@@ -1241,6 +1242,7 @@ fn retention_enforces_with_real_pressure_and_preserves_on_hostile() {
     // Now enforce with max_items=1 (real pressure: 3 live >1)
     let limits = clipmonger_core::policy::Limits {
         max_items: 1,
+        max_images: 0,
         max_age_days: 0,
         max_store_bytes: u64::MAX,
     };
@@ -1336,6 +1338,7 @@ fn byte_retention_preflights_all_orphans_before_unlinking() {
         let before = db_rows(&profile);
         let limits = clipmonger_core::policy::Limits {
             max_items: u64::MAX,
+            max_images: 0,
             max_age_days: 0,
             max_store_bytes: 0,
         };

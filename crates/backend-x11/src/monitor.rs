@@ -210,7 +210,10 @@ fn property_name(generation: u8) -> String {
 
 /// Whether a failed read left the owner mid-transfer on our property.
 fn abandons_property<T>(result: &Result<T>) -> bool {
-    matches!(result, Err(Error::TooLarge(_) | Error::Timeout(_)))
+    matches!(
+        result,
+        Err(Error::TooLarge(_) | Error::ReadLimit(_) | Error::Timeout(_))
+    )
 }
 
 fn conversion_result<T>(deferred: &session::DeferredQueue, result: Result<T>) -> Result<Option<T>> {

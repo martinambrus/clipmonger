@@ -75,6 +75,12 @@ pub const ROWS: &[Row] = &[
         label: "config.monitor_formats",
     },
     Row {
+        key: "monitor.format_limits",
+        tab: Tab::History,
+        kind: Kind::Text,
+        label: "config.monitor_format_limits",
+    },
+    Row {
         key: "monitor.max_bytes",
         tab: Tab::History,
         kind: Kind::Int,
@@ -127,6 +133,12 @@ pub const ROWS: &[Row] = &[
         tab: Tab::History,
         kind: Kind::Int,
         label: "config.history_max_items",
+    },
+    Row {
+        key: "history.max_images",
+        tab: Tab::History,
+        kind: Kind::Int,
+        label: "config.history_max_images",
     },
     Row {
         key: "history.max_store_bytes",
@@ -456,6 +468,14 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
                 Ok(())
             }
         }
+        Kind::Text if key == "monitor.format_limits" => {
+            let Some(text) = value.as_str() else {
+                return Err("config.invalid_type".to_string());
+            };
+            clipmonger_core::config::parse_format_limits(text)
+                .map(|_| ())
+                .map_err(|_| "config.invalid_value".to_string())
+        }
         Kind::Text => {
             if value.is_string() {
                 Ok(())
@@ -548,6 +568,11 @@ pub fn filter_rows(query: &str) -> Vec<usize> {
 #[must_use]
 pub fn value_text(kind: Kind, value: &Value) -> String {
     match value {
+        Value::Object(map) if kind == Kind::Text => map
+            .iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect::<Vec<_>>()
+            .join(", "),
         Value::String(text) => text.clone(),
         Value::Bool(flag) => flag.to_string(),
         Value::Number(number) => number.to_string(),
@@ -632,7 +657,14 @@ impl ConfigDoc {
     /// Returns the validation string id for an invalid value.
     pub fn stage(&mut self, key: &str, value: Value) -> Result<(), String> {
         validate_inner(key, &value)?;
-        if self.get(key) == Some(&value) {
+        let comparable = if key == "monitor.format_limits" {
+            clipmonger_core::config::parse_format_limits(value.as_str().unwrap_or_default())
+                .ok()
+                .and_then(|limits| serde_json::to_value(limits).ok())
+        } else {
+            Some(value.clone())
+        };
+        if self.get(key) == comparable.as_ref() {
             self.staged.remove(key);
         } else {
             self.staged.insert(key.to_string(), value);

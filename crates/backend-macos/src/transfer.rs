@@ -126,7 +126,7 @@ fn missing(mime: &str) -> Error {
 
 fn cap(bytes: Vec<u8>, max: u64) -> Result<Vec<u8>> {
     if bytes.len() as u64 > max {
-        return Err(Error::TooLarge(format!(
+        return Err(Error::ReadLimit(format!(
             "{} bytes, limit {max}",
             bytes.len()
         )));
@@ -159,7 +159,11 @@ impl ClipboardTransfer for MacTransfer {
                 if let Some(bytes) = os::data(&names.png, max_bytes)? {
                     return Ok(bytes);
                 }
-                let tiff = os::data(&names.tiff, max_bytes.saturating_mul(TIFF_FACTOR))?
+                let tiff = os::data(&names.tiff, max_bytes.saturating_mul(TIFF_FACTOR))
+                    .map_err(|error| match error {
+                        Error::ReadLimit(message) => Error::TooLarge(message),
+                        other => other,
+                    })?
                     .ok_or_else(|| missing(mime))?;
                 let png = os::tiff_to_png(&tiff)
                     .ok_or_else(|| Error::Internal("TIFF to PNG conversion failed".into()))?;

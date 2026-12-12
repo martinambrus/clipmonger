@@ -95,7 +95,7 @@ pub(crate) fn types() -> Result<Vec<String>> {
 
 fn too_large(len: usize, max: u64) -> Result<()> {
     if len as u64 > max {
-        return Err(Error::TooLarge(format!(
+        return Err(Error::ReadLimit(format!(
             "pasteboard data is {len} bytes, limit {max}"
         )));
     }

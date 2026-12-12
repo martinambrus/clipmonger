@@ -217,6 +217,7 @@ fn c6_retention_exemption() {
         .expect("p2");
     let limits = Limits {
         max_items: 1,
+        max_images: 0,
         max_store_bytes: u64::MAX,
         max_age_days: 0,
     };

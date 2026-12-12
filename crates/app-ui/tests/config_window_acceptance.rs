@@ -69,3 +69,45 @@ fn edited_popup_hotkey_stages_for_apply() {
         vec![("popup.hotkey".to_string(), json!("ctrl+alt+j"))]
     );
 }
+
+#[test]
+fn format_limits_settings_text_roundtrip() {
+    use clipmonger_app_ui::config_model;
+    use serde_json::json;
+    let row = config_model::ROWS
+        .iter()
+        .find(|row| row.key == "monitor.format_limits")
+        .unwrap();
+    let value = json!({"html": 1024, "image": 0});
+    let text = value_text(row.kind, &value);
+    assert_eq!(text, "html=1024, image=0");
+    assert!(config_model::validate(row.key, &parse_edit(row.kind, &text).unwrap()).is_ok());
+    for invalid in ["html=-1", "typo=4", "html=many", "html=1, html=2"] {
+        assert!(config_model::validate(row.key, &json!(invalid)).is_err());
+    }
+}
+
+#[test]
+fn format_limit_skip_reason_has_popup_status_text() {
+    let mut popup = clipmonger_app_ui::popup::PopupVm::new();
+    popup.set_capture_notes(false, Some("format_limit"));
+    assert!(popup
+        .status_line()
+        .contains("Last copy not stored: too large for its format limit"));
+}
+
+#[test]
+fn format_limits_saved_text_retyped_or_reverted_is_clean() {
+    let mut doc = ConfigDoc::from_snapshot(
+        &json!({"config":{"monitor":{"format_limits":{"html":1024,"image":0}}}}),
+    );
+    doc.stage("monitor.format_limits", json!("image=0, html=1024"))
+        .unwrap();
+    assert!(!doc.is_dirty("monitor.format_limits"));
+    doc.stage("monitor.format_limits", json!("html=10"))
+        .unwrap();
+    assert!(doc.is_dirty("monitor.format_limits"));
+    doc.stage("monitor.format_limits", json!("html=1024, image=0"))
+        .unwrap();
+    assert!(!doc.is_dirty("monitor.format_limits"));
+}

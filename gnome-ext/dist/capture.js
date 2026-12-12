@@ -1,3 +1,4 @@
+import { officeDocumentOffer } from './polddiff.js';
 // Shell glue: St.Clipboard 500 ms poll feeding PollDiff. Async reads only; a
 // wedged read degrades to capture-paused (3 failures) and never blocks Shell.
 import St from 'gi://St';
@@ -224,6 +225,10 @@ export class CaptureRelay {
             const changed = this.ownerChanged || this.selectionHandler === null;
             this.ownerChanged = false;
             for (const mime of mimes) {
+                if (officeDocumentOffer(mime)) {
+                    offers.push({ mime, sizeHint: 0 });
+                    continue;
+                }
                 if (!this.diff.wants(mime))
                     continue;
                 if (mime.startsWith('text/plain') || mime === 'UTF8_STRING') {

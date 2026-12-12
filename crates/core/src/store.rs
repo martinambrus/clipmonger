@@ -3135,7 +3135,12 @@ impl Store {
         let tx = conn.transaction().map_err(|e| db_err(&e))?;
         validate_db_keys(&tx)?;
         let mut purged = 0_u64;
-        purged += enforce_count(&tx, limits.max_items)?;
+        if limits.max_images == 0 {
+            purged += enforce_count(&tx, limits.max_items, None)?;
+        } else {
+            purged += enforce_count(&tx, limits.max_items, Some(false))?;
+            purged += enforce_count(&tx, limits.max_images, Some(true))?;
+        }
         purged += enforce_age(&tx, limits.max_age_days, now_ms())?;
         purged += enforce_bytes(&tx, limits.max_store_bytes)?;
         sweep_blobs(&tx, &self.blobs)?;
@@ -3856,10 +3861,22 @@ fn referenced_keys(conn: &Connection) -> Result<HashSet<String>, CoreError> {
 }
 
 /// Delete oldest unpinned clips while the live count exceeds `max`.
-fn enforce_count(tx: &rusqlite::Transaction<'_>, max: u64) -> Result<u64, CoreError> {
+fn enforce_count(
+    tx: &rusqlite::Transaction<'_>,
+    max: u64,
+    pictures: Option<bool>,
+) -> Result<u64, CoreError> {
+    // Payload existence queries use the existing (clip_id, mime) primary key.
+    // Empty stubs and mixed copies stay in the ordinary history count.
+    let picture_only = "EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=clips.id AND p.mime LIKE 'image/%') AND NOT EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=clips.id AND p.mime NOT LIKE 'image/%')";
+    let class = match pictures {
+        None => String::new(),
+        Some(true) => format!(" AND ({picture_only})"),
+        Some(false) => format!(" AND NOT ({picture_only})"),
+    };
     let live: i64 = tx
         .query_row(
-            "SELECT COUNT(*) FROM clips WHERE removed=0 AND pinned=0",
+            &format!("SELECT COUNT(*) FROM clips WHERE removed=0 AND pinned=0{class}"),
             [],
             |r| r.get(0),
         )
@@ -3869,7 +3886,7 @@ fn enforce_count(tx: &rusqlite::Transaction<'_>, max: u64) -> Result<u64, CoreEr
         return Ok(0);
     }
     let mut stmt = tx
-        .prepare("SELECT id FROM clips WHERE removed=0 AND pinned=0 ORDER BY last_used_ms ASC, created_ms ASC, id ASC LIMIT ?1")
+        .prepare(&format!("SELECT id FROM clips WHERE removed=0 AND pinned=0{class} ORDER BY last_used_ms ASC, created_ms ASC, id ASC LIMIT ?1"))
         .map_err(|e| db_err(&e))?;
     let ids: Vec<String> = stmt
         .query_map(params![i64_from_u64(live_u - max)?], |r| r.get(0))
@@ -4387,6 +4404,7 @@ mod tests {
             .unwrap();
         let limits = Limits {
             max_items: 1,
+            max_images: 0,
             max_store_bytes: u64::MAX,
             max_age_days: 0,
         };
@@ -5860,6 +5878,7 @@ mod tests {
             let (profile, store, ids) = same_timestamp_clips("timestamp-retention");
             let limits = Limits {
                 max_items: if byte_cap { u64::MAX } else { 2 },
+                max_images: 0,
                 max_store_bytes: if byte_cap { 20 } else { u64::MAX },
                 max_age_days: 0,
             };
@@ -5899,6 +5918,7 @@ mod tests {
         }
         let limits = Limits {
             max_items: 3,
+            max_images: 0,
             max_store_bytes: u64::MAX,
             max_age_days: 0,
         };

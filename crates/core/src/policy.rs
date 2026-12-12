@@ -50,6 +50,8 @@ pub fn should_drop_blank(enabled: bool, payloads: &[(String, Vec<u8>)]) -> bool 
 pub struct Limits {
     /// Max live clips kept (pinned exempt).
     pub max_items: u64,
+    /// Separate picture-only count cap (0 = share `max_items`).
+    pub max_images: u64,
     /// Max logical bytes kept (pinned exempt from deletion).
     pub max_store_bytes: u64,
     /// Max clip age in days (0 = off).

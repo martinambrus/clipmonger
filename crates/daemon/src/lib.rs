@@ -112,7 +112,7 @@ pub fn runtime_platform_class(error: &clipmonger_platform::types::Error) -> &'st
         Error::Unavailable(_) | Error::CaptureChanged => "unavailable",
         Error::Denied(_) | Error::CaptureExcluded => "denied",
         Error::Timeout(_) => "timeout",
-        Error::TooLarge(_) => "too_large",
+        Error::TooLarge(_) | Error::ReadLimit(_) => "too_large",
         Error::Unsupported(_) => "unsupported",
         Error::Io(_) => "io",
         Error::Internal(_) => "internal",
@@ -1099,6 +1099,102 @@ fn wanted_offers(
     wanted
 }
 
+#[derive(Default)]
+struct FormatDrops {
+    any: bool,
+    text: bool,
+}
+
+impl FormatDrops {
+    fn record(&mut self, mime: &str) {
+        daemon_runtime_emit(
+            clipmonger_core::runtime_log::Severity::Info,
+            "capture.format_dropped",
+            &[(
+                "class",
+                clipmonger_core::config::format_class(mime).unwrap_or("unknown"),
+            )],
+        );
+        self.any = true;
+        self.text |= clipmonger_core::config::format_class(mime) == Some("text");
+    }
+
+    fn companion(&self, mime: &str) -> bool {
+        self.text && clipmonger_core::config::text_companion(mime)
+    }
+}
+
+fn limit_capture_offers(
+    wanted: &mut Vec<OversizeEntry>,
+    monitor: &clipmonger_core::config::MonitorConfig,
+) -> FormatDrops {
+    let mut dropped = FormatDrops::default();
+    wanted.retain(|entry| {
+        let drop = entry
+            .bytes_hint
+            .is_some_and(|bytes| monitor.exceeds_format_limit(&entry.mime, bytes));
+        if drop {
+            dropped.record(&entry.mime);
+        }
+        !drop
+    });
+    wanted.retain(|entry| !dropped.companion(&entry.mime));
+    // Decide the text policy before reading or stubbing its rich-text copies.
+    if monitor
+        .format_limits
+        .get("text")
+        .is_some_and(|limit| *limit > 0)
+    {
+        wanted.sort_by_key(|entry| !capture::plain_text(&entry.mime));
+    }
+    dropped
+}
+
+fn bounded_oversize_entries(
+    entries: &[OversizeEntry],
+    cfg: &clipmonger_core::Config,
+) -> (Vec<OversizeEntry>, FormatDrops) {
+    let mut wanted: Vec<_> = entries
+        .iter()
+        .filter(|entry| valid_capture_mime(&entry.mime) && wanted_capture_mime(&entry.mime, cfg))
+        .cloned()
+        .collect();
+    let drops = limit_capture_offers(&mut wanted, &cfg.monitor);
+    let mut bounded: Vec<OversizeEntry> = Vec::new();
+    for entry in &wanted {
+        if let Some(previous) = bounded
+            .iter_mut()
+            .find(|previous| previous.mime == entry.mime)
+        {
+            previous.bytes_hint = previous.bytes_hint.max(entry.bytes_hint);
+        } else {
+            bounded.push(entry.clone());
+        }
+    }
+    (bounded, drops)
+}
+
+fn known_capture_oversize(
+    wanted: &[OversizeEntry],
+    monitor: &clipmonger_core::config::MonitorConfig,
+) -> Vec<OversizeEntry> {
+    let text_pending = wanted.iter().any(|entry| capture::plain_text(&entry.mime))
+        && monitor
+            .format_limits
+            .get("text")
+            .is_some_and(|limit| *limit > 0);
+    wanted
+        .iter()
+        .filter(|entry| !(text_pending && clipmonger_core::config::text_companion(&entry.mime)))
+        .filter(|entry| {
+            entry
+                .bytes_hint
+                .is_some_and(|bytes| clipmonger_core::policy::needs_stub(bytes, monitor.max_bytes))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Whether `mime` is an office suite's own document data: the OLE embed
 /// source or object descriptor that `LibreOffice` and Microsoft Office offer
 /// with a copy (Windows names arrive `x-os/`-prefixed, `LibreOffice` on Linux
@@ -1291,6 +1387,7 @@ struct CaptureReportMetadata<'a> {
     truncated: &'a [Value],
     payloads: &'a Value,
     mimes: Vec<&'a str>,
+    blob_text_dropped: bool,
 }
 
 fn invalid_report_metadata() -> IpcError {
@@ -1380,6 +1477,7 @@ fn read_report_metadata(params: &Value) -> Result<CaptureReportMetadata<'_>, Ipc
         truncated,
         payloads,
         mimes,
+        blob_text_dropped: false,
     })
 }
 
@@ -1451,6 +1549,74 @@ fn report_source_ignored(app: Option<&str>, cfg: &clipmonger_core::Config) -> bo
     })
 }
 
+fn report_text_limited(meta: &CaptureReportMetadata<'_>, cfg: &clipmonger_core::Config) -> bool {
+    meta.blob_text_dropped
+        || meta.mimes.iter().any(|mime| {
+            if !wanted_capture_mime(mime, cfg) || !capture::plain_text(mime) {
+                return false;
+            }
+            if meta.offers.iter().any(|offer| {
+                offer.get("mime").and_then(Value::as_str) == Some(mime)
+                    && offer
+                        .get("bytes_hint")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|bytes| cfg.monitor.exceeds_format_limit(mime, bytes))
+            }) {
+                return true;
+            }
+            let encoded = match meta.payloads {
+                Value::Object(map) => map.get(*mime).and_then(Value::as_str),
+                Value::Array(items) => items
+                    .iter()
+                    .find(|item| item.get("mime").and_then(Value::as_str) == Some(mime))
+                    .and_then(|item| {
+                        item.get("inline_b64")
+                            .or_else(|| item.get("data_b64"))
+                            .or_else(|| item.get("b64"))
+                    })
+                    .and_then(Value::as_str),
+                _ => None,
+            };
+            encoded.is_some_and(|encoded| {
+                cfg.monitor
+                    .exceeds_format_limit(mime, decoded_report_len(encoded))
+            })
+        })
+}
+
+fn decoded_report_len(encoded: &str) -> u64 {
+    let padding = encoded
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'=')
+        .count() as u64;
+    (encoded.len() as u64)
+        .saturating_div(4)
+        .saturating_mul(3)
+        .saturating_sub(padding)
+}
+
+fn report_format_limited(
+    meta: &CaptureReportMetadata<'_>,
+    mime: &str,
+    cfg: &clipmonger_core::Config,
+) -> bool {
+    if report_text_limited(meta, cfg)
+        && (clipmonger_core::config::text_companion(mime)
+            || (mime.starts_with("image/")
+                && meta.mimes.iter().any(|mime| office_document_offer(mime))))
+    {
+        return true;
+    }
+    meta.offers.iter().any(|offer| {
+        offer.get("mime").and_then(Value::as_str) == Some(mime)
+            && offer
+                .get("bytes_hint")
+                .and_then(Value::as_u64)
+                .is_some_and(|bytes| cfg.monitor.exceeds_format_limit(mime, bytes))
+    })
+}
+
 fn report_oversize_entries(
     meta: &CaptureReportMetadata<'_>,
     cfg: &clipmonger_core::Config,
@@ -1458,7 +1624,10 @@ fn report_oversize_entries(
     let mut entries: Vec<OversizeEntry> = Vec::new();
     for value in meta.truncated {
         let mime = value.as_str().ok_or_else(invalid_report_metadata)?;
-        if !wanted_capture_mime(mime, cfg) || entries.iter().any(|entry| entry.mime == mime) {
+        if !wanted_capture_mime(mime, cfg)
+            || report_format_limited(meta, mime, cfg)
+            || entries.iter().any(|entry| entry.mime == mime)
+        {
             continue;
         }
         let bytes_hint = meta
@@ -1480,6 +1649,7 @@ fn report_oversize_entries(
             .ok_or_else(invalid_report_metadata)?;
         let hint = offer.get("bytes_hint").and_then(Value::as_u64);
         if wanted_capture_mime(mime, cfg)
+            && !report_format_limited(meta, mime, cfg)
             && hint.is_some_and(|bytes| {
                 clipmonger_core::policy::needs_stub(bytes, cfg.monitor.max_bytes)
             })
@@ -1498,8 +1668,9 @@ fn report_oversize_entries(
 }
 
 fn decode_report_payloads(
-    value: &Value,
+    meta: &CaptureReportMetadata<'_>,
     cfg: &clipmonger_core::Config,
+    format_dropped: &mut bool,
 ) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
     let mut payloads: Vec<(String, Vec<u8>)> = Vec::new();
     let mut decode = |mime: &str, encoded: Option<&str>| -> Result<(), IpcError> {
@@ -1507,7 +1678,16 @@ fn decode_report_payloads(
         {
             return Ok(());
         }
+        if report_format_limited(meta, mime, cfg) {
+            *format_dropped = true;
+            return Ok(());
+        }
         let encoded = encoded.ok_or_else(invalid_report_metadata)?;
+        let decoded_len = decoded_report_len(encoded);
+        if cfg.monitor.exceeds_format_limit(mime, decoded_len) {
+            *format_dropped = true;
+            return Ok(());
+        }
         if encoded.len() as u64
             > cfg
                 .monitor
@@ -1528,7 +1708,7 @@ fn decode_report_payloads(
         payloads.push((mime.to_string(), bytes));
         Ok(())
     };
-    match value {
+    match meta.payloads {
         Value::Object(map) => {
             for (mime, encoded) in map {
                 decode(mime, encoded.as_str())?;
@@ -1772,6 +1952,14 @@ fn apply_config_key(
     if key.trim().is_empty() {
         return Err("config.set: empty key".to_string());
     }
+    let parsed;
+    let value = if key == "monitor.format_limits" && value.is_string() {
+        let limits = clipmonger_core::config::parse_format_limits(value.as_str().unwrap())?;
+        parsed = serde_json::to_value(limits).map_err(|e| e.to_string())?;
+        &parsed
+    } else {
+        value
+    };
     let mut root = serde_json::to_value(&*config).map_err(|e| e.to_string())?;
     let parts: Vec<&str> = key.split('.').collect();
     if parts.iter().any(|part| part.is_empty()) {
@@ -2010,6 +2198,11 @@ fn retention_limits(config: &clipmonger_core::Config) -> clipmonger_core::policy
     let age = config.history.max_age_days;
     clipmonger_core::policy::Limits {
         max_items: cap(config.history.max_items),
+        max_images: if config.history.max_images == 0 {
+            0
+        } else {
+            cap(config.history.max_images)
+        },
         max_store_bytes: cap(config.history.max_store_bytes),
         max_age_days: if age == 0 { 0 } else { cap(age) },
     }
@@ -2409,12 +2602,12 @@ struct WindowsWriteObserver<'a>(&'a DaemonState);
 impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteObserver<'_> {
     fn begin(&self, payloads: &[(String, Vec<u8>)]) -> Option<u64> {
         let cfg = self.0.config.lock().ok()?;
-        let projected = clipmonger_backend_windows::transfer::project_write_payloads_filtered(
+        let mut projected = clipmonger_backend_windows::transfer::project_write_payloads_filtered(
             payloads,
             cfg.monitor.max_bytes,
             |mime| wanted_capture_mime(mime, &cfg),
         )?;
-        if projected.is_empty() {
+        if !cfg.monitor.filter_format_limits(&mut projected) {
             return None;
         }
         let hash = clipmonger_core::hash::content_hash(&projected);
@@ -2454,13 +2647,14 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         saved_file_list: Option<&[u8]>,
     ) -> Option<u64> {
         let cfg = self.0.config.lock().ok()?;
-        let projected = clipmonger_backend_windows::transfer::project_saved_snapshot_with_file(
+        let mut projected = clipmonger_backend_windows::transfer::project_saved_snapshot_with_file(
             saved,
             name_for_id,
             cfg.monitor.max_bytes,
             |mime| wanted_capture_mime(mime, &cfg),
             saved_file_list,
         )?;
+        cfg.monitor.filter_format_limits(&mut projected);
         let hash = clipmonger_core::hash::content_hash(&projected);
         drop(cfg);
         self.0
@@ -2530,8 +2724,16 @@ impl DaemonState {
                     return None;
                 }
                 let mut wanted = Vec::new();
-                for (mime, bytes) in items {
-                    if !valid_capture_mime(mime) || !wanted_capture_mime(mime, &cfg) {
+                let mut limited = items.to_vec();
+                limited.retain(|(mime, _)| {
+                    valid_capture_mime(mime) && wanted_capture_mime(mime, &cfg)
+                });
+                cfg.monitor.filter_format_limits(&mut limited);
+                for (mime, bytes) in &limited {
+                    if !valid_capture_mime(mime)
+                        || !wanted_capture_mime(mime, &cfg)
+                        || cfg.monitor.exceeds_format_limit(mime, bytes.len() as u64)
+                    {
                         continue;
                     }
                     if mime.starts_with("x-os/")
@@ -3389,11 +3591,30 @@ impl DaemonState {
             return skipped
                 .map(|_| IngestOutcome::Skipped(if sensitive { "private" } else { "mirror" }));
         }
-        let trimmed = trim_text_terminators(payloads);
+        let mut trimmed = trim_text_terminators(payloads);
         let payloads: &[(String, Vec<u8>)] = &trimmed;
         if self.sensitive_text_echo(payloads) {
             return Ok(IngestOutcome::Skipped("private"));
         }
+        let cfg = self
+            .config
+            .lock()
+            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
+            .clone();
+        let had_payloads = !payloads.is_empty();
+        if trimmed
+            .iter()
+            .any(|(mime, bytes)| cfg.monitor.exceeds_format_limit(mime, bytes.len() as u64))
+        {
+            cfg.monitor.filter_format_limits(trimmed.to_mut());
+        }
+        if trimmed.is_empty() && had_payloads {
+            if capture {
+                self.note_format_limit();
+            }
+            return Ok(IngestOutcome::Skipped("format_limit"));
+        }
+        let payloads: &[(String, Vec<u8>)] = &trimmed;
         if self.blank_capture(payloads, capture)? {
             return Ok(IngestOutcome::Skipped("blank"));
         }
@@ -3406,6 +3627,16 @@ impl DaemonState {
                 .record_privacy_skip("pattern", capture)
                 .map(|_| IngestOutcome::Skipped("pattern"));
         }
+        self.store_capture_payloads(origin, sensitive, payloads, capture)
+    }
+
+    fn store_capture_payloads(
+        &self,
+        origin: &str,
+        sensitive: bool,
+        payloads: &[(String, Vec<u8>)],
+        capture: bool,
+    ) -> Result<IngestOutcome, IpcError> {
         let gate = self
             .profile_op
             .lock()
@@ -3491,6 +3722,12 @@ impl DaemonState {
             .profile_op
             .lock()
             .map_err(|_| IpcError::new("internal", "profile op poisoned".to_string()))?;
+        self.enforce_retention_locked()
+    }
+
+    /// The caller holds `profile_op`, so config publication and retention
+    /// use one coherent profile without recursively locking it.
+    fn enforce_retention_locked(&self) -> Result<u64, IpcError> {
         let limits = self
             .config
             .lock()
@@ -3547,6 +3784,10 @@ impl DaemonState {
                 .map_err(|error| IpcError::new(error.code(), error.to_string()))
         })?;
         Ok(false)
+    }
+
+    fn note_format_limit(&self) {
+        self.note_skip("format_limit");
     }
 
     /// Remember why the latest copy was not stored (see `last_skip`).
@@ -3620,15 +3861,8 @@ impl DaemonState {
         // Read only when the text turns out blank, so a large rendering
         // cannot turn a text copy into an oversize stub either.
         let rendering = take_office_rendering(event, &mut wanted);
-        let known_oversize: Vec<_> = wanted
-            .iter()
-            .filter(|entry| {
-                entry.bytes_hint.is_some_and(|bytes| {
-                    clipmonger_core::policy::needs_stub(bytes, cfg.monitor.max_bytes)
-                })
-            })
-            .cloned()
-            .collect();
+        let mut format_dropped = limit_capture_offers(&mut wanted, &cfg.monitor);
+        let known_oversize = known_capture_oversize(&wanted, &cfg.monitor);
         if !known_oversize.is_empty() {
             return self.ingest_oversize_checked(origin, &known_oversize);
         }
@@ -3638,27 +3872,38 @@ impl DaemonState {
             origin,
             event,
             transfer,
-            cfg.monitor.max_bytes,
+            &cfg.monitor,
             wanted,
             &mut payloads,
             &mut read_failed,
+            &mut format_dropped,
             &mut log,
         ) {
             return done;
         }
-        if !rendering.is_empty() && !has_visible_text(&payloads, cfg.monitor.drop_blank) {
+        if !rendering.is_empty()
+            && !format_dropped.text
+            && !has_visible_text(&payloads, cfg.monitor.drop_blank)
+        {
             if let Some(done) = self.read_capture_entries(
                 origin,
                 event,
                 transfer,
-                cfg.monitor.max_bytes,
+                &cfg.monitor,
                 rendering,
                 &mut payloads,
                 &mut read_failed,
+                &mut format_dropped,
                 &mut log,
             ) {
                 return done;
             }
+        }
+        payloads.retain(|(mime, _)| !format_dropped.companion(mime));
+        if payloads.is_empty() && format_dropped.any {
+            self.note_capture_unread();
+            self.note_format_limit();
+            return Ok(false);
         }
         let implausible = nothing_plausible(origin, &mut payloads);
         if implausible || payloads.is_empty() {
@@ -3688,16 +3933,36 @@ impl DaemonState {
         origin: &str,
         event: &clipmonger_platform::types::CaptureEvent,
         transfer: &T,
-        max_bytes: u64,
+        monitor: &clipmonger_core::config::MonitorConfig,
         entries: Vec<OversizeEntry>,
         payloads: &mut Vec<(String, Vec<u8>)>,
         read_failed: &mut bool,
+        format_dropped: &mut FormatDrops,
         log: &mut impl FnMut(&str),
     ) -> Option<Result<bool, IpcError>> {
         for entry in entries {
-            match transfer.read(&entry.mime, max_bytes) {
+            if format_dropped.companion(&entry.mime) {
+                continue;
+            }
+            if entry
+                .bytes_hint
+                .is_some_and(|bytes| clipmonger_core::policy::needs_stub(bytes, monitor.max_bytes))
+            {
+                return Some(self.ingest_oversize_checked(origin, &[entry]));
+            }
+            let own_limit = clipmonger_core::config::format_class(&entry.mime)
+                .and_then(|class| monitor.format_limits.get(class))
+                .copied()
+                .filter(|limit| *limit > 0);
+            let read_limit =
+                own_limit.map_or(monitor.max_bytes, |limit| limit.min(monitor.max_bytes));
+            match transfer.read(&entry.mime, read_limit) {
                 Ok(bytes) => {
-                    if clipmonger_core::policy::needs_stub(bytes.len() as u64, max_bytes) {
+                    if monitor.exceeds_format_limit(&entry.mime, bytes.len() as u64) {
+                        format_dropped.record(&entry.mime);
+                        continue;
+                    }
+                    if clipmonger_core::policy::needs_stub(bytes.len() as u64, monitor.max_bytes) {
                         return Some(self.ingest_oversize_checked(
                             origin,
                             &[OversizeEntry {
@@ -3709,7 +3974,6 @@ impl DaemonState {
                     payloads.push((entry.mime, bytes));
                 }
                 Err(error) => {
-                    *read_failed = true;
                     if origin == "windows" && event.native_sequence.is_some() {
                         match error {
                             clipmonger_platform::types::Error::CaptureExcluded => {
@@ -3721,8 +3985,18 @@ impl DaemonState {
                             _ => {}
                         }
                     }
+                    if matches!(error, clipmonger_platform::types::Error::ReadLimit(_))
+                        && own_limit.is_some_and(|limit| limit <= monitor.max_bytes)
+                    {
+                        format_dropped.record(&entry.mime);
+                        continue;
+                    }
                     log_capture_read_skipped(&error);
-                    if matches!(error, clipmonger_platform::types::Error::TooLarge(_)) {
+                    if matches!(
+                        error,
+                        clipmonger_platform::types::Error::TooLarge(_)
+                            | clipmonger_platform::types::Error::ReadLimit(_)
+                    ) {
                         // A native or decoder guard does not establish the final size.
                         return Some(self.ingest_oversize_checked(
                             origin,
@@ -3732,6 +4006,7 @@ impl DaemonState {
                             }],
                         ));
                     }
+                    *read_failed = true;
                     log(&format!("payload read skipped ({}): {error}", entry.mime));
                 }
             }
@@ -3817,6 +4092,13 @@ impl DaemonState {
         if self.capture_paused()? {
             return Ok(IngestOutcome::Skipped("monitoring paused"));
         }
+        let (bounded, drops) = bounded_oversize_entries(entries, &cfg);
+        if bounded.is_empty() && drops.any {
+            if capture {
+                self.note_format_limit();
+            }
+            return Ok(IngestOutcome::Skipped("format_limit"));
+        }
         if capture && self.take_skip_next() {
             self.note_skip("skip_next");
             return Ok(IngestOutcome::Skipped("skip_next"));
@@ -3840,23 +4122,6 @@ impl DaemonState {
                 "backend",
                 "invalid oversize metadata".to_string(),
             ));
-        }
-        let mut bounded: Vec<OversizeEntry> = Vec::new();
-        for entry in entries {
-            if !valid_capture_mime(&entry.mime)
-                || !capture::wanted_format(&entry.mime, &cfg.monitor.formats)
-                || (cfg.privacy.strict && !capture::plain_text(&entry.mime))
-            {
-                continue;
-            }
-            if let Some(previous) = bounded
-                .iter_mut()
-                .find(|previous| previous.mime == entry.mime)
-            {
-                previous.bytes_hint = previous.bytes_hint.max(entry.bytes_hint);
-            } else {
-                bounded.push(entry.clone());
-            }
         }
         if bounded.is_empty() {
             return Ok(IngestOutcome::Skipped("format disabled"));
@@ -4453,7 +4718,7 @@ impl DaemonState {
         if self.capture_paused()? {
             return Ok(serde_json::json!({"accepted": false}));
         }
-        let meta = read_report_metadata(params)?;
+        let mut meta = read_report_metadata(params)?;
         if report_source_ignored(meta.source_app, &cfg) {
             self.note_skip("app");
             return Ok(serde_json::json!({"accepted": false}));
@@ -4471,17 +4736,27 @@ impl DaemonState {
             self.record_capture_privacy_skip("strict")?;
             return Ok(serde_json::json!({"accepted": false}));
         }
+        let clip = event
+            .get("clip")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        meta.blob_text_dropped = self.report_blob_text_limited(clip, &meta, &cfg)?;
         let oversize = report_oversize_entries(&meta, &cfg)?;
         if !oversize.is_empty() {
             let accepted = self.ingest_oversize_checked("gnome", &oversize)?;
             return Ok(serde_json::json!({"accepted": accepted}));
         }
-        let mut payloads = decode_report_payloads(meta.payloads, &cfg)?;
-        let clip = event
-            .get("clip")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        payloads.extend(self.claim_report_blobs(clip, meta.offers, &cfg)?);
+        let mut format_dropped = false;
+        let mut payloads = decode_report_payloads(&meta, &cfg, &mut format_dropped)?;
+        payloads.extend(self.claim_report_blobs(clip, &meta, &cfg)?);
+        if payloads.is_empty()
+            && (format_dropped
+                || meta.mimes.iter().any(|mime| {
+                    wanted_capture_mime(mime, &cfg) && report_format_limited(&meta, mime, &cfg)
+                }))
+        {
+            self.note_format_limit();
+        }
         if payloads.is_empty() || self.report_is_paste_echo(&payloads) {
             return Ok(serde_json::json!({"accepted": false}));
         }
@@ -4524,13 +4799,41 @@ impl DaemonState {
         }
     }
 
+    fn report_blob_text_limited(
+        &self,
+        clip: &str,
+        meta: &CaptureReportMetadata<'_>,
+        cfg: &clipmonger_core::Config,
+    ) -> Result<bool, IpcError> {
+        let guard = self
+            .blob_buf
+            .lock()
+            .map_err(|_| IpcError::new("internal", "blob state poisoned".into()))?;
+        Ok(meta.offers.iter().any(|offer| {
+            let Some(mime) = offer.get("mime").and_then(Value::as_str) else {
+                return false;
+            };
+            offer.get("blob").and_then(Value::as_bool) == Some(true)
+                && wanted_capture_mime(mime, cfg)
+                && capture::plain_text(mime)
+                && guard
+                    .get(&(clip.to_string(), mime.to_string()))
+                    .is_some_and(|asm| {
+                        asm.done
+                            && cfg
+                                .monitor
+                                .exceeds_format_limit(mime, asm.data.len() as u64)
+                    })
+        }))
+    }
+
     /// Take the finished `blob.put` payloads that a report's offers name
     /// (`"blob": true`) for its `clip`. Formats the config does not want, or
     /// a blob that never finished, contribute nothing.
     fn claim_report_blobs(
         &self,
         clip: &str,
-        offers: &[Value],
+        meta: &CaptureReportMetadata<'_>,
         cfg: &clipmonger_core::Config,
     ) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
         let mut guard = self
@@ -4538,7 +4841,7 @@ impl DaemonState {
             .lock()
             .map_err(|_| IpcError::new("internal", "blob state poisoned".to_string()))?;
         let mut claimed = Vec::new();
-        for offer in offers {
+        for offer in meta.offers {
             if offer.get("blob").and_then(Value::as_bool) != Some(true) {
                 continue;
             }
@@ -4548,7 +4851,7 @@ impl DaemonState {
             let key = (clip.to_string(), mime.to_string());
             if guard.get(&key).is_some_and(|asm| asm.done) {
                 if let Some(asm) = guard.remove(&key) {
-                    if wanted_capture_mime(mime, cfg) {
+                    if wanted_capture_mime(mime, cfg) && !report_format_limited(meta, mime, cfg) {
                         claimed.push((key.1, asm.data));
                     }
                 }
@@ -4735,6 +5038,7 @@ impl DaemonState {
             .map_err(|_| IpcError::new("internal", "config state poisoned".into()))?
             .clone();
         let old_enabled = current.autostart.enabled;
+        let previous_limits = retention_limits(&current);
         let mut candidate = current;
         apply_config_key(&mut candidate, key, &value)
             .map_err(|e| IpcError::new("backend", format!("config.set: {e}")))?;
@@ -4783,8 +5087,26 @@ impl DaemonState {
                 .save(&profile.join("config.toml"))
                 .map_err(|e| IpcError::new("backend", format!("config.set: {e}")))?;
         }
+        let retention_changed = previous_limits != retention_limits(&candidate);
         self.publish_config(candidate);
+        if retention_changed {
+            self.retain_after_config_set();
+        }
         Ok(serde_json::json!({"ok": true}))
+    }
+
+    /// Apply changed retention caps at once. The setting is already saved
+    /// and live, so a failing purge is logged like the capture path does and
+    /// the hourly worker tries again.
+    fn retain_after_config_set(&self) {
+        if let Err(e) = self.enforce_retention_locked() {
+            daemon_runtime_emit(
+                clipmonger_core::runtime_log::Severity::Warn,
+                "retention.failed",
+                &[("operation", "config_set"), ("code", e.code.as_str())],
+            );
+            eprintln!("daemon: retention after config.set failed: {}", e.message);
+        }
     }
 
     /// Dispatch `db.info`: the Databases tab diagnostics. With
@@ -6544,6 +6866,87 @@ mod tests {
     }
 
     #[test]
+    fn format_limit_drop_preserves_paste_echo_suppression() {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        struct LimitedTransfer(FakeTransfer);
+        impl clipmonger_platform::traits::ClipboardTransfer for LimitedTransfer {
+            const AFFINITY: clipmonger_platform::types::Affinity =
+                clipmonger_platform::types::Affinity::Worker;
+            fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+                self.0.formats()
+            }
+            fn read(&self, mime: &str, cap: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+                if mime == "text/html" {
+                    return Err(clipmonger_platform::types::Error::ReadLimit(
+                        "class read cap".into(),
+                    ));
+                }
+                self.0.read(mime, cap)
+            }
+            fn write(
+                &self,
+                _: &clipmonger_platform::types::PayloadMap,
+            ) -> clipmonger_platform::types::Result<()> {
+                unreachable!()
+            }
+            fn unchanged_indicator(&self) -> Option<String> {
+                None
+            }
+        }
+        let (_dir, state) = fresh_state("limited-self-write");
+        state
+            .config
+            .lock()
+            .unwrap()
+            .monitor
+            .format_limits
+            .insert("html".into(), 4);
+        let payloads = vec![("text/plain".to_string(), b"temporary value".to_vec())];
+        state.self_writes.lock().unwrap().register(
+            clipmonger_core::hash::content_hash(&payloads),
+            None,
+            state.self_write_now(),
+        );
+        let mut data = payloads;
+        data.push(("text/html".into(), b"<b>temporary value</b>".to_vec()));
+        let event = CaptureEvent {
+            native_sequence: None,
+            offers: data
+                .iter()
+                .map(|(mime, _)| FormatOffer {
+                    mime: mime.clone(),
+                    bytes_hint: None,
+                })
+                .collect(),
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+        };
+        let transfer = LimitedTransfer(FakeTransfer::new(
+            data.iter().map(|(mime, _)| mime.clone()).collect(),
+            data.into_iter().collect(),
+            None,
+        ));
+        assert!(!state
+            .capture_event("x11", &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
+    }
+
+    #[test]
+    fn picture_retention_mapping_includes_strict_halving() {
+        let mut cfg = clipmonger_core::Config::default();
+        assert_eq!(super::retention_limits(&cfg).max_images, 0);
+        cfg.privacy.strict = true;
+        assert_eq!(super::retention_limits(&cfg).max_images, 0);
+        for (images, strict, expected) in [(7, false, 7), (7, true, 3), (1, true, 1)] {
+            cfg.history.max_images = images;
+            cfg.privacy.strict = strict;
+            assert_eq!(super::retention_limits(&cfg).max_images, expected);
+        }
+    }
+
+    #[test]
     fn many_advertised_formats_still_capture_the_wanted_ones() {
         use clipmonger_platform::fakes::FakeTransfer;
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
@@ -6852,6 +7255,46 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[cfg(linux_wayland)]
+    #[test]
+    fn unwanted_text_does_not_drop_wanted_companions_from_paste_hash() {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        let (_dir, state) = fresh_state("limited-unwanted-text-paste");
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.monitor.formats = vec!["text/html".into()];
+            cfg.monitor.format_limits.insert("text".into(), 2);
+        }
+        let payloads = vec![
+            ("text/plain".to_string(), b"large".to_vec()),
+            ("text/html".to_string(), b"<b>value</b>".to_vec()),
+        ];
+        let transfer = FakeTransfer::new(
+            vec!["text/html".into()],
+            payloads.clone().into_iter().collect(),
+            None,
+        );
+        let event = CaptureEvent {
+            native_sequence: None,
+            offers: vec![FormatOffer {
+                mime: "text/html".into(),
+                bytes_hint: None,
+            }],
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+        };
+        state
+            .wayland_self_write(&payloads, || -> Result<(), ()> {
+                assert!(!state
+                    .capture_event("wayland", &event, &transfer, |_| {})
+                    .unwrap());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
     }
 
     #[cfg(linux_wayland)]

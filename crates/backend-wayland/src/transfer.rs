@@ -22,7 +22,7 @@ fn read_bounded(reader: impl std::io::Read, max_bytes: u64) -> Result<Vec<u8>> {
         .read_to_end(&mut out)
         .map_err(|error| Error::Unavailable(format!("wayland read body: {error}")))?;
     if out.len() as u64 > max_bytes {
-        return Err(Error::TooLarge("wayland payload over cap".to_string()));
+        return Err(Error::ReadLimit("wayland payload over cap".to_string()));
     }
     Ok(out)
 }
@@ -168,7 +168,7 @@ mod bounded_tests {
             remaining: 12,
             read_bytes: &read,
         };
-        assert!(matches!(read_bounded(reader, 4), Err(Error::TooLarge(_))));
+        assert!(matches!(read_bounded(reader, 4), Err(Error::ReadLimit(_))));
         assert_eq!(read.get(), 5);
         assert_eq!(read_bounded(&b"abcd"[..], 4).unwrap(), b"abcd");
     }
