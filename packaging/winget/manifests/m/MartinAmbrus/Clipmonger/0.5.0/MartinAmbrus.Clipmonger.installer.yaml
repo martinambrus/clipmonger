@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+PackageIdentifier: MartinAmbrus.Clipmonger
+PackageVersion: 0.5.0
+InstallerType: nullsoft
+Scope: machine
+ElevationRequirement: elevatesSelf
+InstallModes:
+  - interactive
+  - silent
+UpgradeBehavior: uninstallPrevious
+ReleaseDate: 2026-11-15
+AppsAndFeaturesEntries:
+  - DisplayName: Clipmonger
+    Publisher: Martin Ambrus
+    DisplayVersion: 0.5.0
+    ProductCode: Clipmonger
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/martinambrus/clipmonger/releases/download/0.5.0/clipmonger-0.5.0-windows-x86_64-setup.exe
+    InstallerSha256: 595DDEF24F917363B72EA5F63E7015EF487C46E7AE79140C2770804064AF6B67
+ManifestType: installer
+ManifestVersion: 1.10.0

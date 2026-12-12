@@ -1,0 +1,27 @@
+pkgbase = clipmonger-bin
+	pkgdesc = Clipboard history manager with a hotkey popup, search, images, files and snippet hotkeys (X11, Wayland, GNOME, KDE)
+	pkgver = 0.5.0
+	pkgrel = 1
+	url = https://github.com/martinambrus/clipmonger
+	install = clipmonger-bin.install
+	arch = x86_64
+	license = MIT
+	depends = glibc
+	depends = libgcc
+	depends = hicolor-icon-theme
+	depends = fontconfig
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = wayland
+	depends = libx11
+	depends = libxcb
+	depends = libxcursor
+	depends = libxi
+	provides = clipmonger
+	conflicts = clipmonger
+	options = !strip
+	options = !debug
+	source = https://github.com/martinambrus/clipmonger/releases/download/0.5.0/clipmonger_0.5.0-1_amd64.deb
+	sha256sums = 6b7d77de199680750dfbecf250082f34fcf2296fd9d262d514bcf6d4d1132c0d
+
+pkgname = clipmonger-bin

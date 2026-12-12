@@ -1,0 +1,17 @@
+_note() {
+  cat <<'MSG'
+==> Start Clipmonger from the applications menu or run `clipmonger`;
+    the popup opens with Ctrl+Alt+H.
+==> GNOME on Wayland: log out and back in once, then enable the extension:
+      gnome-extensions enable clipmonger@extensions.clipmonger.dev
+    Clipmonger records nothing on GNOME Wayland until it is enabled.
+MSG
+}
+
+post_install() {
+  _note
+}
+
+post_upgrade() {
+  echo "==> Quit and restart Clipmonger to use the new version."
+}

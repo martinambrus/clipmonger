@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: MartinAmbrus.Clipmonger
+PackageVersion: 0.5.0
+PackageLocale: en-US
+Publisher: Martin Ambrus
+PublisherUrl: https://github.com/martinambrus
+PublisherSupportUrl: https://github.com/martinambrus/clipmonger/issues
+PackageName: Clipmonger
+PackageUrl: https://github.com/martinambrus/clipmonger
+License: MIT
+LicenseUrl: https://github.com/martinambrus/clipmonger/blob/main/LICENSE
+ShortDescription: Clipboard history manager with a hotkey popup, search and snippet hotkeys.
+Description: |-
+  Clipmonger remembers everything you copy (text, images and file lists), opens a popup on a global
+  hotkey (Ctrl+Alt+H) and pastes the clip you pick into the window you came from. Save snippets you
+  use often as permanent clips with their own hotkeys, filter out passwords and other private copies,
+  and keep the history in a local SQLite database. Free and open source; also runs on macOS and Linux.
+Moniker: clipmonger
+Tags:
+  - clipboard
+  - clipboard-history
+  - clipboard-manager
+  - hotkeys
+  - paste
+  - productivity
+  - snippets
+ReleaseNotesUrl: https://github.com/martinambrus/clipmonger/releases/tag/0.5.0
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

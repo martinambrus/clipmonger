@@ -1,0 +1,24 @@
+# Maintainer: Martin Ambrus <martin@martinambrus.com>
+pkgname=clipmonger-bin
+pkgver=0.5.0
+pkgrel=1
+pkgdesc="Clipboard history manager with a hotkey popup, search, images, files and snippet hotkeys (X11, Wayland, GNOME, KDE)"
+arch=('x86_64')
+url="https://github.com/martinambrus/clipmonger"
+license=('MIT')
+# The binaries link glibc and libgcc; the window and input libraries are
+# loaded at run time, so they are listed here instead of being found by ldd.
+depends=('glibc' 'libgcc' 'hicolor-icon-theme' 'fontconfig' 'libxkbcommon'
+         'libxkbcommon-x11' 'wayland' 'libx11' 'libxcb' 'libxcursor' 'libxi')
+provides=('clipmonger')
+conflicts=('clipmonger')
+options=('!strip' '!debug')
+install=clipmonger-bin.install
+source=("https://github.com/martinambrus/clipmonger/releases/download/${pkgver}/clipmonger_${pkgver}-1_amd64.deb")
+sha256sums=('6b7d77de199680750dfbecf250082f34fcf2296fd9d262d514bcf6d4d1132c0d')
+
+package() {
+  bsdtar -xf data.tar.xz -C "${pkgdir}"
+  install -Dm644 "${pkgdir}/usr/share/doc/clipmonger/LICENSE" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
