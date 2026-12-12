@@ -234,56 +234,106 @@ fn numeric_entity(digits: &str, radix: u32) -> Option<char> {
     char::from_u32(value)
 }
 
+#[derive(Default)]
+struct RtfGroup {
+    field: bool,
+    has_instruction: bool,
+    instruction: Option<String>,
+}
+
 fn rtf(text: &str) -> bool {
     let text = text.trim();
-    if !text.starts_with("{\\rtf1") {
+    let Some(header) = text.strip_prefix(r"{\rtf") else {
+        return false;
+    };
+    if !header.starts_with(|c: char| c.is_ascii_digit()) {
         return false;
     }
-    let mut groups = Vec::new();
-    let mut ignored = false;
+    let mut groups: Vec<RtfGroup> = Vec::new();
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '{' => groups.push(ignored),
-            '}' => {
-                let Some(parent) = groups.pop() else {
+            '{' => {
+                // Formatting nested inside an instruction is uncertain.
+                if groups.last().is_some_and(|g| g.instruction.is_some()) {
                     return false;
-                };
-                ignored = parent;
+                }
+                groups.push(RtfGroup::default());
+            }
+            '}' => {
+                if !finish_rtf_group(&mut groups) {
+                    return false;
+                }
                 if groups.is_empty() {
                     return chars.peek().is_none();
                 }
             }
             '\\' => {
-                if !rtf_control(&mut chars, &mut ignored) {
+                let Some(group) = groups.last_mut() else {
+                    return false;
+                };
+                if !rtf_control(&mut chars, group) {
                     return false;
                 }
             }
-            // Raw non-ASCII bytes depend on the RTF code page, unlike its
-            // Unicode escapes. Preserve them when the encoding is uncertain.
-            c if ignored || (c.is_ascii() && blank(c)) => {}
-            _ => return false,
+            c => {
+                if let Some(instruction) = groups.last_mut().and_then(|g| g.instruction.as_mut()) {
+                    instruction.push(c);
+                }
+            }
         }
     }
     false
 }
 
-fn rtf_control(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, ignored: &mut bool) -> bool {
+fn finish_rtf_group(groups: &mut Vec<RtfGroup>) -> bool {
+    let Some(group) = groups.pop() else {
+        return false;
+    };
+    if group.field && !group.has_instruction {
+        return false;
+    }
+    if let Some(instruction) = group.instruction {
+        let keyword = instruction.split_whitespace().next().unwrap_or_default();
+        if keyword.is_empty()
+            || !keyword.chars().all(|c| c.is_ascii_alphabetic())
+            || keyword.eq_ignore_ascii_case("INCLUDEPICTURE")
+        {
+            return false;
+        }
+        let Some(field) = groups.iter_mut().rev().find(|g| g.field) else {
+            return false;
+        };
+        field.has_instruction = true;
+    }
+    true
+}
+
+fn rtf_control(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, group: &mut RtfGroup) -> bool {
     let Some(c) = chars.next() else {
         return false;
     };
     if !c.is_ascii_alphabetic() {
-        return match c {
-            '*' | '~' | '\r' | '\n' => true,
+        let decoded = match c {
             '\'' => {
                 let hex: String = chars.take(2).collect();
-                hex.len() == 2
-                    && u8::from_str_radix(&hex, 16)
-                        .is_ok_and(|b| *ignored || (b.is_ascii() && blank(char::from(b))))
+                let Ok(byte) = u8::from_str_radix(&hex, 16) else {
+                    return false;
+                };
+                if hex.len() != 2 || (group.instruction.is_some() && !byte.is_ascii()) {
+                    return false;
+                }
+                char::from(byte)
             }
-            '\\' | '{' | '}' => *ignored,
-            _ => false,
+            c => c,
         };
+        if let Some(instruction) = &mut group.instruction {
+            match c {
+                '\'' | '\\' | '{' | '}' => instruction.push(decoded),
+                _ => return false,
+            }
+        }
+        return true;
     }
     let mut word = String::from(c);
     while chars.peek().is_some_and(char::is_ascii_alphabetic) {
@@ -298,72 +348,23 @@ fn rtf_control(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, ignored: &m
     if chars.peek() == Some(&' ') {
         chars.next();
     }
-    match word.as_str() {
-        "pict" | "object" | "shp" | "bin" => false,
-        "fonttbl" | "colortbl" | "stylesheet" | "info" | "generator" => {
-            *ignored = true;
-            true
-        }
-        _ if *ignored => true,
-        // Unknown controls may emit visible text (symbols, fields, Unicode
-        // escapes). Keep them until their rendering can be established.
-        _ => matches!(
+    // Plain text already decides whether text is blank. Only embedded content
+    // in the RTF alternative can change that decision, including hidden groups.
+    if word.starts_with("shp")
+        || matches!(
             word.as_str(),
-            "rtf"
-                | "ansi"
-                | "ansicpg"
-                | "deff"
-                | "deflang"
-                | "deflangfe"
-                | "viewkind"
-                | "uc"
-                | "pard"
-                | "plain"
-                | "f"
-                | "af"
-                | "fs"
-                | "b"
-                | "i"
-                | "ul"
-                | "ulnone"
-                | "strike"
-                | "cf"
-                | "highlight"
-                | "lang"
-                | "langfe"
-                | "loch"
-                | "hich"
-                | "dbch"
-                | "ltrch"
-                | "rtlch"
-                | "ltrpar"
-                | "rtlpar"
-                | "ql"
-                | "qc"
-                | "qr"
-                | "qj"
-                | "li"
-                | "ri"
-                | "fi"
-                | "sb"
-                | "sa"
-                | "sl"
-                | "slmult"
-                | "keep"
-                | "keepn"
-                | "widctlpar"
-                | "nowidctlpar"
-                | "expnd"
-                | "expndtw"
-                | "kerning"
-                | "super"
-                | "sub"
-                | "nosupersub"
-                | "par"
-                | "line"
-                | "tab"
-        ),
+            "pict" | "object" | "objdata" | "nonshppict" | "bin" | "do"
+        )
+        || group.instruction.is_some()
+    {
+        return false;
     }
+    match word.as_str() {
+        "field" => group.field = true,
+        "fldinst" => group.instruction = Some(String::new()),
+        _ => {}
+    }
+    true
 }
 
 #[cfg(test)]
@@ -425,5 +426,76 @@ mod html_tests {
         for html in ["<?xml unfinished", "<![if unfinished", "<![unknown]>"] {
             assert!(!drops(html), "{html}");
         }
+    }
+}
+
+#[cfg(test)]
+mod rtf_tests {
+    fn drops(rtf: &str) -> bool {
+        super::capture(&[
+            ("text/plain".into(), b" ".to_vec()),
+            ("text/rtf".into(), rtf.as_bytes().to_vec()),
+        ])
+    }
+
+    #[test]
+    fn rtf_uses_plain_payload_instead_of_formatting_or_text() {
+        for rtf in [
+            r"{\rtf1\adeflang1025\ansi\ansicpg1252\uc1\adeff31507\deff0{\fonttbl{\f0 Arial;}}\paperw12240\margl1440\sectd\pard\plain \par}",
+            r"{\rtf1\ansi\ansicpg1252\cocoartf2761\cocoatextscaling0{\fonttbl\f0\fswiss Helvetica;}\f0\fs24 \cf0  }",
+            r"{\rtf1\ansi\deff0\adeflang1025{\fonttbl{\f0\froman Times New Roman;}}\deftab709\viewscale100\nouicompat\pard\plain\ltrpar\lang1033 \par}",
+            r"{\rtf1\info visible}",
+            r"{\rtf1\fonttbl visible}",
+            r"{\rtf1\emdash\'78\u120?\unknown visible}",
+            r"{\rtf1{\*\unknown visible}}",
+            r"{\rtf1\dobx100\doby100}",
+            r"{\rtf1{\field{\*\fldinst DATE}{\fldrslt today}}}",
+            r"{\rtf1\\pict \{object\} \'5cobject}",
+        ] {
+            assert!(drops(rtf), "{rtf}");
+        }
+    }
+
+    #[test]
+    fn rtf_keeps_embedded_content_in_any_group() {
+        for word in [
+            "pict",
+            "object",
+            "objdata",
+            "shp",
+            "shppict",
+            "shpinst",
+            "shpunknown",
+            "nonshppict",
+            "bin",
+            "do",
+        ] {
+            for rtf in [
+                format!(r"{{\rtf1\{word} }}"),
+                format!(r"{{\rtf1{{\*\info{{\{word}123 }}}}}}"),
+            ] {
+                assert!(!drops(&rtf), "{rtf}");
+            }
+        }
+        for rtf in [
+            r"{\rtf1{\*\shppict{\pict 0011}}}",
+            r"{\rtf1{\object\objemb{\*\objdata 0011}}}",
+            r"{\rtf1{\field{\*\fldinst INCLUDEPICTURE image.png}{\fldrslt }}}",
+            r"{\rtf1{\field{\*\fldinst includepicture image.png}}}",
+            r"{\rtf1{\field{\*\fldinst INCLU\'44EPICTURE image.png}}}",
+            r"{\rtf1{\field{\*\fldinst \u73?NCLUDEPICTURE image.png}}}",
+            r"{\rtf1{\field}}",
+            r"{\rtf1\'zz}",
+            r"{\rtf1\par",
+        ] {
+            assert!(!drops(rtf), "{rtf}");
+        }
+        assert!(!super::capture(&[
+            ("text/plain".into(), b" ".to_vec()),
+            (
+                "text/rtf".into(),
+                vec![b'{', b'\\', b'r', b't', b'f', b'1', 0xff, b'}']
+            ),
+        ]));
     }
 }

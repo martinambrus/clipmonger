@@ -161,12 +161,7 @@ mod drop_blank_tests {
             ("text/rtf", r"{\rtf1{\pict 0011}}"),
             ("application/rtf", r"{\rtf1{\object }}"),
             ("text/rtf", r"{\rtf1{\shp }}"),
-            ("text/rtf", r"{\rtf1\emdash}"),
-            ("text/rtf", r"{\rtf1\'78}"),
-            ("text/rtf", r"{\rtf1\u120?}"),
-            ("text/rtf", r"{\rtf1\unknown}"),
             ("text/rtf", r"{\rtf1\par"),
-            ("text/rtf", r"{\rtf1{\*\unknown visible}}"),
             ("text/x-unknown", " "),
             ("text/uri-list", " "),
             ("application/octet-stream", " "),
@@ -222,20 +217,6 @@ mod drop_blank_tests {
                 "{html}"
             );
         }
-    }
-
-    #[test]
-    fn drop_blank_keeps_uncertain_rtf_encoding() {
-        assert!(!super::should_drop_blank(
-            true,
-            &[
-                ("text/plain".into(), b" ".to_vec()),
-                (
-                    "text/rtf".into(),
-                    "{\\rtf1\\ansi \u{a0}}".as_bytes().to_vec()
-                ),
-            ]
-        ));
     }
 
     #[test]
