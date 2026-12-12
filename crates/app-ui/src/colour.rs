@@ -4,10 +4,10 @@
 /// Hue angles wrap around the colour wheel; other components must be in range.
 #[must_use]
 pub fn parse(text: &str) -> Option<[u8; 4]> {
+    let text = text.trim();
     if text.contains(['\n', '\r']) {
         return None;
     }
-    let text = text.trim();
     if let Some(hex) = text.strip_prefix('#') {
         return parse_hex(hex.as_bytes());
     }
@@ -18,7 +18,7 @@ pub fn parse(text: &str) -> Option<[u8; 4]> {
         "hsl" | "hsla" => true,
         _ => return None,
     };
-    let (channels, alpha) = components(body, name.ends_with('a'))?;
+    let (channels, alpha) = components(body)?;
     let alpha = alpha.map_or(Some(1.0), parse_alpha)?;
     let rgb = if hsl {
         parse_hsl(channels)?
@@ -63,10 +63,10 @@ fn hex_digit(digit: u8) -> Option<u8> {
     }
 }
 
-fn components(body: &str, legacy_alpha: bool) -> Option<([&str; 3], Option<&str>)> {
+fn components(body: &str) -> Option<([&str; 3], Option<&str>)> {
     if body.contains(',') {
         let parts: Vec<_> = body.split(',').map(str::trim).collect();
-        if parts.len() != if legacy_alpha { 4 } else { 3 } {
+        if !matches!(parts.len(), 3 | 4) {
             return None;
         }
         return Some(([parts[0], parts[1], parts[2]], parts.get(3).copied()));
@@ -152,6 +152,9 @@ mod tests {
             ("#1e90FF", [30, 144, 255, 255]),
             ("#1E90ff80", [30, 144, 255, 128]),
             (" \t#fff \t", [255; 4]),
+            ("#ff0000\n", [255, 0, 0, 255]),
+            ("\r\n#ff0000\r\n", [255, 0, 0, 255]),
+            ("\r#fff", [255; 4]),
         ] {
             assert_eq!(parse(text), Some(expected), "{text}");
         }
@@ -167,6 +170,10 @@ mod tests {
             ("rgb(30 144 255 / 50%)", [30, 144, 255, 128]),
             ("rgb(100% 0% 50% / 0.5)", [255, 0, 128, 128]),
             ("rgba(0 128 255)", [0, 128, 255, 255]),
+            ("rgba(1,2,3)", [1, 2, 3, 255]),
+            ("rgb(1,2,3,0.5)", [1, 2, 3, 128]),
+            ("rgba(1 2 3 / .5)", [1, 2, 3, 128]),
+            ("rgb(50% 0 0)", [128, 0, 0, 255]),
             ("rgb(1\t2 3 / 0)", [1, 2, 3, 0]),
         ] {
             assert_eq!(parse(text), Some(expected), "{text}");
@@ -182,6 +189,9 @@ mod tests {
             ("hsl(300 100% 50%)", [255, 0, 255, 255]),
             ("hsl(240deg 100% 50% / 25%)", [0, 0, 255, 64]),
             ("hsla(0 0% 50%)", [128, 128, 128, 255]),
+            ("hsla(0, 100%, 50%)", [255, 0, 0, 255]),
+            ("hsl(0, 100%, 50%, .5)", [255, 0, 0, 128]),
+            ("hsla(0 100% 50% / .5)", [255, 0, 0, 128]),
             ("hsl(-120deg 100% 50%)", [0, 0, 255, 255]),
             ("hsl(480 100% 50%)", [0, 255, 0, 255]),
             ("hsl(60 100% 50% / 100%)", [255, 255, 0, 255]),
@@ -206,9 +216,12 @@ mod tests {
             "rgb(10%, 0, 0)",
             "hsl(1deg2 100% 50%)",
             "#fff extra",
-            "#fff\n",
-            "\r#fff",
             "#fff\n#000",
+            "#ff\r0000",
+            "rgb(1,2,3,)",
+            "rgba(1,2)",
+            "rgb(1,2,3,.5,.5)",
+            "rgba(10%,0,0)",
             "rgb(300,0,0)",
             "rgb(-1,0,0)",
             "rgb(1.5,0,0)",
@@ -218,8 +231,6 @@ mod tests {
             "rgb(1,2,3)junk",
             "rgb(1, 2 3)",
             "rgb(1,2,3 / .5)",
-            "rgba(1,2,3)",
-            "rgb(1,2,3,.5)",
             "rgba(1,2,3,1.1)",
             "rgba(1,2,3,-.1)",
             "rgb(1 2 3 / 101%)",
@@ -234,8 +245,6 @@ mod tests {
             "hsl(0rad 100% 50%)",
             "hsl(NaN 100% 50%)",
             "hsl(0 100% 50% / 2)",
-            "hsla(0, 100%, 50%)",
-            "hsl(0, 100%, 50%, .5)",
         ] {
             assert_eq!(parse(text), None, "{text:?}");
         }

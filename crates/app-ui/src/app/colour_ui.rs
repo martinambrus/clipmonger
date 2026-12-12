@@ -148,7 +148,13 @@ mod tests {
         );
         assert_eq!(
             crate::strings::colour_value([255, 0, 0, 128]),
-            "#FF000080 · rgba(255, 0, 0, 0.502)"
+            "#FF000080 · rgba(255, 0, 0, 0.5)"
         );
+        for (alpha, value) in [(0, "0"), (1, "0"), (64, "0.25"), (254, "1")] {
+            assert_eq!(
+                crate::strings::colour_value([255, 0, 0, alpha]),
+                format!("#FF0000{alpha:02X} · rgba(255, 0, 0, {value})")
+            );
+        }
     }
 }

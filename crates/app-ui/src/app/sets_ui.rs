@@ -388,7 +388,9 @@ impl PopupApp {
                     }
                 })
             }
-            (_, _, _, Some(rgba)) => response.on_hover_text(strings::colour_value(rgba)),
+            (_, _, _, Some(rgba)) => {
+                response.on_hover_text(strings::colour_tooltip(rgba, &preview, cut))
+            }
             _ if cut => response.on_hover_text(&preview),
             _ => response,
         };
@@ -677,7 +679,9 @@ mod tests {
                 (" \t#ff0000 ".to_owned(), "text", false, true),
                 ("rgb(255, 0, 0)".to_owned(), "html", false, true),
                 ("#ff0000 extra".to_owned(), "text", false, false),
-                ("#ff0000\n".to_owned(), "text", false, false),
+                ("#ff0000\n".to_owned(), "text", false, true),
+                ("\r\n#ff0000\r\n".to_owned(), "text", false, true),
+                ("#ff0000\n#000000".to_owned(), "text", false, false),
                 ("#ff0000".to_owned(), "text", true, false),
                 (format!("{}#ff0000", " ".repeat(193)), "text", false, false),
                 ("#ff0000".to_owned(), "file", false, false),
@@ -706,6 +710,91 @@ mod tests {
                     "tabs={tabs}, raw={raw:?}, kind={kind}, capped={capped}"
                 );
                 assert_eq!(app.vm.compact_rows().unwrap()[0].preview, raw);
+            }
+        }
+    }
+
+    #[test]
+    fn colour_permanent_search_rows_draw_no_swatch_in_both_layouts() {
+        for tabs in [false, true] {
+            let (mut app, rx) = rig();
+            if tabs {
+                app = app.with_tabs_layout();
+            }
+            let first = compact_request(&rx);
+            let mut item = row(1, false);
+            item["preview"] = "#ff0000".into();
+            app.on_bridge(reply(&first, &[item], true, Some(1)));
+            let mut rows = app.vm.compact_rows().unwrap().to_vec();
+            rows[0].group = Some("Design".into());
+            app.vm.set_compact_rows(rows.clone());
+            app.sets.reset(true);
+            app.sets.extend(rows, false);
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.ui(ui, crate::runner::WindowKind::Popup);
+            });
+            output.textures_delta.clear();
+            let labels = whitespace_labels(&output.shapes);
+            assert!(labels.iter().any(|label| label == "[Design] #ff0000"));
+            assert!(
+                !output.shapes.iter().any(|s| has_red_swatch(&s.shape)),
+                "tabs={tabs}"
+            );
+        }
+    }
+
+    #[test]
+    fn colour_hover_keeps_full_text_when_cut_in_both_layouts() {
+        let raw = "rgba(255, 0, 0, 0.5)";
+        let value = "#FF000080 · rgba(255, 0, 0, 0.5)";
+        for tabs in [false, true] {
+            for width in [4, 512] {
+                let (mut app, rx) = rig();
+                if tabs {
+                    app = app.with_tabs_layout();
+                }
+                app.preview_width = width;
+                let first = compact_request(&rx);
+                let mut item = row(1, false);
+                item["preview"] = raw.into();
+                app.on_bridge(reply(&first, &[item], true, Some(1)));
+                let ctx = egui::Context::default();
+                ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+                let mut position = None;
+                let mut labels = Vec::new();
+                for time in [0.0, 0.5, 1.0, 1.5] {
+                    let mut input = egui::RawInput {
+                        time: Some(time),
+                        ..Default::default()
+                    };
+                    if let Some(position) = position {
+                        input.events.push(egui::Event::PointerMoved(position));
+                    }
+                    let mut output = ctx.run_ui(input, |ui| {
+                        app.ui(ui, crate::runner::WindowKind::Popup);
+                    });
+                    output.textures_delta.clear();
+                    if position.is_none() {
+                        position = output.shapes.iter().find_map(|s| match &s.shape {
+                            egui::Shape::Text(text) if text.galley.text().starts_with("rgb") => {
+                                Some(text.pos + text.galley.size() / 2.0)
+                            }
+                            _ => None,
+                        });
+                        assert!(position.is_some(), "colour row was rendered");
+                    }
+                    labels = whitespace_labels(&output.shapes);
+                }
+                let expected = if width == 4 {
+                    format!("{raw}\n{value}")
+                } else {
+                    value.to_owned()
+                };
+                assert!(
+                    labels.contains(&expected),
+                    "tabs={tabs}, width={width}: {labels:?}"
+                );
             }
         }
     }

@@ -777,9 +777,9 @@ impl PopupApp {
                                             }
                                         })
                                     }
-                                    (_, _, Some(rgba)) => {
-                                        response.on_hover_text(strings::colour_value(rgba))
-                                    }
+                                    (_, _, Some(rgba)) => response.on_hover_text(
+                                        strings::colour_tooltip(rgba, &preview, cut),
+                                    ),
                                     _ if cut => response.on_hover_text(&preview),
                                     _ => response,
                                 };

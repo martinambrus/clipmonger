@@ -494,6 +494,7 @@ pub fn colour_value(rgba: [u8; 4]) -> String {
     } else {
         format!("{red:02X}{green:02X}{blue:02X}{alpha:02X}")
     };
+    let alpha_value = (f64::from(alpha) / 255.0 * 100.0).round() / 100.0;
     text(if alpha == 255 {
         "popup.colour_opaque"
     } else {
@@ -503,7 +504,18 @@ pub fn colour_value(rgba: [u8; 4]) -> String {
     .replace("{r}", &red.to_string())
     .replace("{g}", &green.to_string())
     .replace("{b}", &blue.to_string())
-    .replace("{a}", &format!("{:.3}", f64::from(alpha) / 255.0))
+    .replace("{a}", &alpha_value.to_string())
+}
+
+/// Keep a cut row's full text above its normalised colour value.
+#[must_use]
+pub fn colour_tooltip(rgba: [u8; 4], preview: &str, cut: bool) -> String {
+    let value = colour_value(rgba);
+    if cut {
+        format!("{preview}\n{value}")
+    } else {
+        value
+    }
 }
 
 /// Look up the English text for an id, echoing unknown ids back.
