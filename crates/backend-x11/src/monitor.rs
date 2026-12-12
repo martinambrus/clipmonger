@@ -737,6 +737,7 @@ impl Worker {
             // over CLIPBOARD so the persisted copy stays readable.
             let _ = session::send_selection_notify(
                 &self.conn,
+                x11rb14::CURRENT_TIME,
                 owner,
                 self.atoms.manager,
                 self.atoms.save_targets,
@@ -748,6 +749,7 @@ impl Worker {
             // Deadline path: refuse (`None` property), discard partials.
             let _ = session::send_selection_notify(
                 &self.conn,
+                x11rb14::CURRENT_TIME,
                 owner,
                 self.atoms.manager,
                 self.atoms.save_targets,

@@ -1223,6 +1223,62 @@ fn t505_incr_send_as_owner() {
     assert_eq!(read, png, "bytes must match");
 }
 
+/// Xt requestors such as xterm match a `SelectionNotify` on the time of
+/// their request and drop any other reply, so the owner must echo it.
+#[test]
+fn t505_owner_echoes_request_time() {
+    const REQUEST_TIME: u32 = 0x1234_5678;
+    let Some((_guard, xvfb)) = fixture("t505_owner_echoes_request_time") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let owner = X11Transfer::connect(Some(display.as_str())).expect("owner connect");
+    owner
+        .write(&[(
+            "text/plain;charset=utf-8".to_string(),
+            b"echo-time".to_vec(),
+        )])
+        .expect("owner write");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    let intern = |name: &[u8]| {
+        conn.intern_atom(false, name)
+            .expect("intern")
+            .reply()
+            .expect("intern reply")
+            .atom
+    };
+    let (clipboard, utf8, prop) = (
+        intern(b"CLIPBOARD"),
+        intern(b"UTF8_STRING"),
+        intern(b"_XT_SELECTION_0"),
+    );
+    conn.convert_selection(win, clipboard, utf8, prop, REQUEST_TIME)
+        .expect("convert")
+        .check()
+        .expect("convert check");
+    conn.flush().expect("flush");
+    let notify = poll_until(Duration::from_secs(5), || {
+        if let Some(Event::SelectionNotify(notify)) = conn.poll_for_event().expect("poll") {
+            return Some(notify);
+        }
+        thread::sleep(Duration::from_millis(5));
+        None
+    })
+    .expect("SelectionNotify for the conversion");
+    assert_eq!(notify.property, prop, "the conversion must succeed");
+    assert_eq!(
+        notify.time, REQUEST_TIME,
+        "the reply must echo the request's time"
+    );
+    let value = conn
+        .get_property(true, win, prop, xproto::AtomEnum::ANY, 0, 1024)
+        .expect("get_property")
+        .reply()
+        .expect("get_property reply")
+        .value;
+    assert_eq!(value, b"echo-time");
+}
+
 // ---------------------------------------------------------------------------
 // t505 SAVE_TARGETS: dying owner asks the backend-as-manager to persist
 // ---------------------------------------------------------------------------

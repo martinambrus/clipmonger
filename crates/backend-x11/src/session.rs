@@ -397,9 +397,18 @@ pub(crate) fn atom_name(conn: &RustConnection, atom: Atom) -> Option<String> {
 }
 
 /// Raw `SelectionNotify` bytes for `requestor` (trailing pad is zeroes).
-fn notify_bytes(requestor: Window, selection: Atom, target: Atom, property: Atom) -> [u8; 32] {
+/// `time` echoes the request's time: Xt requestors such as xterm match
+/// replies on it and drop a reply that carries another time.
+fn notify_bytes(
+    time: u32,
+    requestor: Window,
+    selection: Atom,
+    target: Atom,
+    property: Atom,
+) -> [u8; 32] {
     let mut bytes = [0u8; 32];
     bytes[0] = 31; // SelectionNotify
+    bytes[4..8].copy_from_slice(&time.to_ne_bytes());
     bytes[8..12].copy_from_slice(&requestor.to_ne_bytes());
     bytes[12..16].copy_from_slice(&selection.to_ne_bytes());
     bytes[16..20].copy_from_slice(&target.to_ne_bytes());
@@ -410,6 +419,7 @@ fn notify_bytes(requestor: Window, selection: Atom, target: Atom, property: Atom
 /// Answer one conversion with `SelectionNotify` (`property = 0` refuses).
 pub(crate) fn send_selection_notify(
     conn: &RustConnection,
+    time: u32,
     requestor: Window,
     selection: Atom,
     target: Atom,
@@ -420,7 +430,7 @@ pub(crate) fn send_selection_notify(
         false,
         requestor,
         EventMask::NO_EVENT,
-        notify_bytes(requestor, selection, target, property),
+        notify_bytes(time, requestor, selection, target, property),
     )
     .map_err(|e| Error::Io(format!("x11 send notify failed: {e}")))?
     .check()
@@ -786,7 +796,14 @@ pub(crate) fn serve_selection_request(
         )
         .ok()
         .and_then(|cookie| cookie.check().ok());
-        let _ = send_selection_notify(conn, req.requestor, req.selection, req.target, req.property);
+        let _ = send_selection_notify(
+            conn,
+            req.time,
+            req.requestor,
+            req.selection,
+            req.target,
+            req.property,
+        );
         return;
     }
     if req.target == atoms.timestamp {
@@ -803,11 +820,18 @@ pub(crate) fn serve_selection_request(
         )
         .ok()
         .and_then(|cookie| cookie.check().ok());
-        let _ = send_selection_notify(conn, req.requestor, req.selection, req.target, req.property);
+        let _ = send_selection_notify(
+            conn,
+            req.time,
+            req.requestor,
+            req.selection,
+            req.target,
+            req.property,
+        );
         return;
     }
     let Some((_mime, bytes)) = state.store.for_target(&name) else {
-        let _ = send_selection_notify(conn, req.requestor, req.selection, req.target, 0);
+        let _ = send_selection_notify(conn, req.time, req.requestor, req.selection, req.target, 0);
         return;
     };
     let reply_type = match name.as_str() {
@@ -836,7 +860,14 @@ pub(crate) fn serve_selection_request(
         )
         .ok()
         .and_then(|cookie| cookie.check().ok());
-        let _ = send_selection_notify(conn, req.requestor, req.selection, req.target, req.property);
+        let _ = send_selection_notify(
+            conn,
+            req.time,
+            req.requestor,
+            req.selection,
+            req.target,
+            req.property,
+        );
         return;
     }
     // INCR send: announce, then feed chunks as the requestor deletes. The
@@ -869,7 +900,7 @@ pub(crate) fn serve_selection_request(
     .and_then(|cookie| cookie.check().ok())
     .is_some();
     if !ok {
-        let _ = send_selection_notify(conn, req.requestor, req.selection, req.target, 0);
+        let _ = send_selection_notify(conn, req.time, req.requestor, req.selection, req.target, 0);
         return;
     }
     state.pending.insert(
@@ -882,7 +913,14 @@ pub(crate) fn serve_selection_request(
             target: req.target,
         },
     );
-    let _ = send_selection_notify(conn, req.requestor, req.selection, req.target, req.property);
+    let _ = send_selection_notify(
+        conn,
+        req.time,
+        req.requestor,
+        req.selection,
+        req.target,
+        req.property,
+    );
 }
 
 /// Advance INCR sends when a requestor deletes our property.

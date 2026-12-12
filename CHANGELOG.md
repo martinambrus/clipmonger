@@ -125,6 +125,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- X11: xterm and other Xt programs pasted nothing when Clipmonger held the
+  clipboard, for example after picking a clip from the popup. Clipmonger
+  now stamps its selection replies with the time of the request, which
+  these programs require.
 - Two copies made within the same millisecond on Windows or macOS could replace
   each other in the history.
 - GNOME Wayland: the popup now hides after losing focus even when another
