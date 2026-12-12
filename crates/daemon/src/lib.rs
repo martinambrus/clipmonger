@@ -2295,6 +2295,9 @@ pub struct DaemonState {
     monitoring_paused: Mutex<bool>,
     /// "Ignore next copy": the next copy that would be stored is dropped.
     skip_next_copy: std::sync::atomic::AtomicBool,
+    /// Why the latest copy was not stored and when (unix ms); cleared when
+    /// a copy is stored. Reported in `status` for the popup.
+    last_skip: Mutex<Option<(&'static str, i64)>>,
     /// One coherent paste snapshot: unicode limit, dwell, delivery and restore.
     paste_limits: Mutex<(u64, u64, clipmonger_core::PasteDelivery, bool)>,
     /// Profile dir for the audit log (set once at startup).
@@ -2585,6 +2588,7 @@ impl DaemonState {
             caps: CapsAggregator::new(),
             monitoring_paused: Mutex::new(false),
             skip_next_copy: std::sync::atomic::AtomicBool::new(false),
+            last_skip: Mutex::new(None),
             paste_limits: Mutex::new((
                 config.popup.unicode_limit,
                 config.popup.delivery_dwell_ms,
@@ -3174,7 +3178,7 @@ impl DaemonState {
         sensitive.then(|| {
             // A copy that is not stored anyway still counts as the next copy.
             self.take_skip_next();
-            self.record_capture_privacy_skip()
+            self.record_capture_privacy_skip("private")
         })
     }
 
@@ -3264,10 +3268,11 @@ impl DaemonState {
             return Ok(false);
         }
         if self.take_skip_next() {
+            self.note_skip("skip_next");
             return Ok(false);
         }
         if self.ignored_by_pattern(payloads) {
-            return self.record_capture_privacy_skip();
+            return self.record_capture_privacy_skip("pattern");
         }
         let gate = self
             .profile_op
@@ -3316,6 +3321,7 @@ impl DaemonState {
             return Err(IpcError::new("backend", "capture store failed".to_string()));
         }
         if stored {
+            self.clear_skip();
             match store.enforce_retention(&limits) {
                 Ok(0) => {}
                 Ok(purged) => {
@@ -3400,13 +3406,28 @@ impl DaemonState {
         }
     }
 
-    fn record_capture_privacy_skip(&self) -> Result<bool, IpcError> {
+    fn record_capture_privacy_skip(&self, reason: &'static str) -> Result<bool, IpcError> {
+        self.note_skip(reason);
         self.with_store(|store| {
             store
                 .record_privacy_skip()
                 .map_err(|error| IpcError::new(error.code(), error.to_string()))
         })?;
         Ok(false)
+    }
+
+    /// Remember why the latest copy was not stored (see `last_skip`).
+    fn note_skip(&self, reason: &'static str) {
+        if let Ok(mut slot) = self.last_skip.lock() {
+            *slot = Some((reason, now_ms()));
+        }
+    }
+
+    /// A copy was stored: the last skip no longer describes the latest copy.
+    fn clear_skip(&self) {
+        if let Ok(mut slot) = self.last_skip.lock() {
+            *slot = None;
+        }
     }
 
     /// Record that the latest capture read nothing (see `last_capture_read`).
@@ -3446,7 +3467,7 @@ impl DaemonState {
             return Ok(false);
         }
         if strict_capture_requires_skip(event, &cfg) {
-            return self.record_capture_privacy_skip();
+            return self.record_capture_privacy_skip("strict");
         }
         // Qt offers an image in some 35 formats; only the wanted ones count
         // against MAX_CAPTURE_FORMATS, the raw list only against a sanity cap.
@@ -3510,7 +3531,11 @@ impl DaemonState {
         if implausible || payloads.is_empty() {
             self.note_capture_unread();
         }
-        if implausible || short_windows_capture(origin, cfg.monitor.min_len, &payloads) {
+        if implausible {
+            return Ok(false);
+        }
+        if short_windows_capture(origin, cfg.monitor.min_len, &payloads) {
+            self.note_skip("short");
             return Ok(false);
         }
         if !read_failed && self.suppress_capture(origin, event, &payloads) {
@@ -3553,7 +3578,7 @@ impl DaemonState {
                     if origin == "windows" && event.native_sequence.is_some() {
                         match error {
                             clipmonger_platform::types::Error::CaptureExcluded => {
-                                return Some(self.record_capture_privacy_skip())
+                                return Some(self.record_capture_privacy_skip("private"))
                             }
                             clipmonger_platform::types::Error::CaptureChanged => {
                                 return Some(Ok(false))
@@ -3640,6 +3665,7 @@ impl DaemonState {
             return Ok(false);
         }
         if self.take_skip_next() {
+            self.note_skip("skip_next");
             return Ok(false);
         }
         if cfg.privacy.strict
@@ -3652,7 +3678,7 @@ impl DaemonState {
                     && capture::plain_text(&entry.mime)
             })
         {
-            return self.record_capture_privacy_skip();
+            return self.record_capture_privacy_skip("strict");
         }
         if entries.len() > MAX_CAPTURE_FORMATS || origin.len() > 16 || !origin.is_ascii() {
             return Err(IpcError::new(
@@ -3706,6 +3732,7 @@ impl DaemonState {
         store
             .enforce_retention(&retention_limits(&cfg))
             .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
+        self.clear_skip();
         self.notify_history_changed();
         Ok(true)
     }
@@ -4205,7 +4232,7 @@ impl DaemonState {
         match event.get("sensitive") {
             Some(Value::Bool(true)) => {
                 self.take_skip_next();
-                self.record_capture_privacy_skip()?;
+                self.record_capture_privacy_skip("private")?;
                 return Ok(serde_json::json!({"accepted": false}));
             }
             None | Some(Value::Bool(false)) => {}
@@ -4221,6 +4248,7 @@ impl DaemonState {
         }
         let meta = read_report_metadata(params)?;
         if report_source_ignored(meta.source_app, &cfg) {
+            self.note_skip("app");
             return Ok(serde_json::json!({"accepted": false}));
         }
         if cfg.privacy.strict
@@ -4233,7 +4261,7 @@ impl DaemonState {
                 .iter()
                 .any(|mime| wanted_capture_mime(mime, &cfg))
         {
-            self.record_capture_privacy_skip()?;
+            self.record_capture_privacy_skip("strict")?;
             return Ok(serde_json::json!({"accepted": false}));
         }
         let oversize = report_oversize_entries(&meta, &cfg)?;
@@ -5832,6 +5860,9 @@ impl DaemonState {
             "version": DAEMON_VERSION,
             "monitoring_paused": self.paused(),
             "skip_next": self.skip_next_armed(),
+            "last_skip": self.last_skip.lock().ok().and_then(|slot| {
+                slot.map(|(reason, at_ms)| serde_json::json!({"reason": reason, "at_ms": at_ms}))
+            }),
             "suppressed_self_writes": self.self_writes.lock().ok().map(|registry| registry.suppressed_count()),
             "autostart_portable": self.autostart_is_portable(),
         })
@@ -7514,10 +7545,18 @@ mod tests {
         assert!(!state
             .ingest_capture_checked("x11", false, &text(b"123456"))
             .unwrap());
+        let status = state.handle("status", &serde_json::json!({})).unwrap();
+        assert_eq!(status["last_skip"]["reason"], "pattern");
+        assert!(status["last_skip"]["at_ms"].as_i64().unwrap() > 0);
         assert!(state
             .ingest_capture_checked("x11", false, &text(b"call 123456"))
             .unwrap());
         assert_eq!(history_texts(&state), vec!["call 123456".to_string()]);
+        let status = state.handle("status", &serde_json::json!({})).unwrap();
+        assert!(
+            status["last_skip"].is_null(),
+            "a stored copy clears the note"
+        );
         let skips: String = rusqlite::Connection::open(dir.join("clipstore.sqlite3"))
             .unwrap()
             .query_row("SELECT v FROM meta WHERE k='privacy_skips'", [], |r| {

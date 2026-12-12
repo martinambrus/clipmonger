@@ -220,11 +220,27 @@ pub struct PopupVm {
     offline: bool,
     target_valid: bool,
     paused: bool,
+    /// String id of the capture note: "ignore next copy" armed, or why the
+    /// latest copy was not stored, while recent.
+    capture_note: Option<&'static str>,
     /// Banner text for a popup chord another application holds.
     hotkey_conflict: String,
     keymap: keymap::Keymap,
     /// Target session wired to the paste guard.
     pub target_session: target_session::TargetSession,
+}
+
+/// String id for a daemon skip reason (`status.last_skip.reason`).
+fn skip_reason_text_id(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "private" => "skip.private",
+        "pattern" => "skip.pattern",
+        "strict" => "skip.strict",
+        "short" => "skip.short",
+        "app" => "skip.app",
+        "skip_next" => "skip.skip_next",
+        _ => return None,
+    })
 }
 
 impl Default for PopupVm {
@@ -247,6 +263,7 @@ impl PopupVm {
             offline: false,
             target_valid: true,
             paused: false,
+            capture_note: None,
             hotkey_conflict: String::new(),
             keymap: keymap::Keymap::defaults(),
             target_session: target_session::TargetSession::new(),
@@ -366,6 +383,17 @@ impl PopupVm {
         self.paused = paused;
     }
 
+    /// The daemon's capture notes for the status line: whether "ignore next
+    /// copy" is armed, and the reason (`status.last_skip.reason`) the latest
+    /// copy was not stored, or `None` when it was stored or long ago.
+    pub fn set_capture_notes(&mut self, skip_next: bool, last_skip: Option<&str>) {
+        self.capture_note = if skip_next {
+            Some("popup.skip_next_armed")
+        } else {
+            last_skip.and_then(skip_reason_text_id)
+        };
+    }
+
     /// Drop one clip after the server confirms the delete.
     pub fn remove_clip(&mut self, id: Uuid) {
         self.clips.retain(|clip| clip.id != id);
@@ -462,12 +490,14 @@ impl PopupVm {
         }
     }
 
-    /// Status line: paused note or item count.
+    /// Status line: paused note, or item count followed by a capture note
+    /// ("ignore next copy" armed, or why the latest copy was not stored).
     #[must_use]
     pub fn status_line(&self) -> String {
         if self.paused {
-            strings::text("popup.paused").to_string()
-        } else if let Some(total) = self.result_total {
+            return strings::text("popup.paused").to_string();
+        }
+        let count = if let Some(total) = self.result_total {
             strings::text("popup.results").replace("{count}", &total.to_string())
         } else {
             strings::text("popup.count").replace(
@@ -478,6 +508,10 @@ impl PopupVm {
                     .map_or(self.clips.len(), Vec::len)
                     .to_string(),
             )
+        };
+        match self.capture_note {
+            Some(id) => format!("{count} · {}", strings::text(id)),
+            None => count,
         }
     }
 
@@ -582,6 +616,29 @@ impl PopupVm {
 #[cfg(test)]
 mod compact_row_tests {
     use super::*;
+
+    #[test]
+    fn status_line_carries_the_capture_note() {
+        let mut vm = PopupVm::new();
+        let count = strings::text("popup.count").replace("{count}", "0");
+        assert_eq!(vm.status_line(), count);
+        vm.set_capture_notes(false, Some("pattern"));
+        assert_eq!(
+            vm.status_line(),
+            format!("{count} · {}", strings::text("skip.pattern"))
+        );
+        vm.set_capture_notes(true, Some("pattern"));
+        assert_eq!(
+            vm.status_line(),
+            format!("{count} · {}", strings::text("popup.skip_next_armed")),
+            "an armed skip is the more useful note"
+        );
+        vm.set_capture_notes(false, Some("no-such-reason"));
+        assert_eq!(vm.status_line(), count);
+        vm.set_paused(true);
+        vm.set_capture_notes(true, Some("app"));
+        assert_eq!(vm.status_line(), strings::text("popup.paused"));
+    }
     #[test]
     fn server_matches_are_not_filtered_by_preview_and_actions_use_row_id() {
         let id = Uuid::from_u128(42);

@@ -20,6 +20,10 @@ reserved for the release that passes all seg-11 §5 gates.
 - Settings › Databases: "Clear history…" deletes every clip in the
   history after you confirm. Pinned clips and permanent clips are kept.
   Also `clipmonger-cli clear-history --yes`.
+- The popup's status line says why the last copy was not kept (marked
+  private by the app, matched a never-store pattern, strict privacy, too
+  short, an ignored app, or Ignore next copy) for ten minutes or until a
+  copy is kept, and says when the next copy will be ignored.
 
 ### Changed
 

@@ -605,6 +605,12 @@ impl PopupApp {
                     .unwrap_or(false);
                 self.paused = paused;
                 self.vm.set_paused(paused);
+                self.vm.set_capture_notes(
+                    body.get("skip_next")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    recent_skip_reason(&body),
+                );
                 self.vm.set_hotkey_conflict(
                     body.pointer("/caps/popup_hotkey_conflict")
                         .and_then(Value::as_str),
@@ -1663,6 +1669,23 @@ impl FocusTracker {
         self.lost_at
             .map(|at| at.saturating_add(FOCUS_LOSS_GRACE_MS))
     }
+}
+
+/// How long the popup keeps saying why a copy was not stored.
+const SKIP_NOTICE_FOR_MS: i64 = 10 * 60 * 1000;
+
+/// The reason in a `status` reply's `last_skip`, unless it is older than
+/// [`SKIP_NOTICE_FOR_MS`].
+fn recent_skip_reason(status: &Value) -> Option<&str> {
+    let skip = status.get("last_skip")?;
+    let at_ms = skip.get("at_ms")?.as_i64()?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())?;
+    (now_ms.saturating_sub(at_ms) < SKIP_NOTICE_FOR_MS)
+        .then(|| skip.get("reason").and_then(Value::as_str))
+        .flatten()
 }
 
 #[cfg(test)]
