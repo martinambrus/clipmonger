@@ -17,9 +17,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - Popup search offers substring (default), all words, fuzzy and smart-case
   regular expressions through Settings › Popup. History, file names and
-  permanents use the same mode. Words, fuzzy and regex match the clip text,
-  each file name and the source app separately, so `^` and `$` anchor to the
-  clip text itself. Regex searches the first 1 MiB of each text and shows an
+  permanents use the same mode. Words, fuzzy and regex match the clip text and
+  each file name separately, so `^` and `$` anchor to
+  each part. Regex searches the first 1 MiB of each text and shows an
   invalid pattern's error on one line above the status.
 
 - Colour codes in popup history rows show a small swatch in both layouts,

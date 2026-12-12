@@ -14,7 +14,6 @@ const MAX_STEP: usize = 64 * 1024;
 #[derive(Clone, Copy)]
 pub(crate) enum TextColumn {
     SearchText,
-    SourceApp,
     Preview,
     Id,
     Mime,
@@ -26,7 +25,6 @@ impl TextColumn {
     fn name(self) -> &'static str {
         match self {
             Self::SearchText => "search_text",
-            Self::SourceApp => "source_app",
             Self::Preview => "preview",
             Self::Id => "id",
             Self::Mime => "mime",
@@ -44,7 +42,6 @@ impl TextColumn {
     fn type_sql(self) -> &'static str {
         match self {
             Self::SearchText => "SELECT typeof(search_text) FROM main.clips WHERE rowid = ?1",
-            Self::SourceApp => "SELECT typeof(source_app) FROM main.clips WHERE rowid = ?1",
             Self::Preview => "SELECT typeof(preview) FROM main.clips WHERE rowid = ?1",
             Self::Id => "SELECT typeof(id) FROM main.clips WHERE rowid = ?1",
             Self::Mime => "SELECT typeof(mime) FROM main.clip_payloads WHERE rowid = ?1",

@@ -123,27 +123,6 @@ impl PartialRow {
         self.parts
             .absorb(std::mem::replace(&mut self.matcher, pattern.matcher()));
     }
-
-    fn start_source(
-        &mut self,
-        conn: &rusqlite::Connection,
-        mode: SearchMode,
-    ) -> Result<bool, ScanError> {
-        if mode != SearchMode::Substring
-            && conn.query_row(
-                "SELECT source_app IS NOT NULL FROM main.clips WHERE rowid=?1",
-                [self.rowid],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            self.phase = Phase::SourceApp;
-            self.cursor = TextCursor::new(conn, self.rowid, TextColumn::SourceApp)?;
-            Ok(true)
-        } else {
-            self.phase = Phase::Done;
-            Ok(false)
-        }
-    }
 }
 
 /// Rows a scan visits, newest first within each pass.
@@ -174,7 +153,6 @@ enum Phase {
     Search,
     Preview,
     UriNames,
-    SourceApp,
     Done,
 }
 impl ScanState {
@@ -433,7 +411,7 @@ impl ScanState {
                                         invalid_id = true;
                                     }
                                 }
-                                Phase::Search | Phase::SourceApp => row.matcher.feed(c),
+                                Phase::Search => row.matcher.feed(c),
                                 Phase::Preview => {
                                     row.matcher.feed(c);
                                     if !row.truncated {
@@ -508,7 +486,8 @@ impl ScanState {
                         if let Some(uri_row) = uri_row {
                             row.phase = Phase::UriNames;
                             row.cursor = TextCursor::new(conn, uri_row, TextColumn::UriNames)?;
-                        } else if !row.start_source(conn, self.mode)? {
+                        } else {
+                            row.phase = Phase::Done;
                             break;
                         }
                     }
@@ -516,12 +495,6 @@ impl ScanState {
                         if self.mode != SearchMode::Substring {
                             row.finish_part(&self.pattern);
                         }
-                        if !row.start_source(conn, self.mode)? {
-                            break;
-                        }
-                    }
-                    Phase::SourceApp => {
-                        row.finish_part(&self.pattern);
                         row.phase = Phase::Done;
                         break;
                     }
@@ -691,6 +664,24 @@ mod tests {
         (rows, empty)
     }
     #[test]
+    fn fix2_all_modes_ignore_source_app() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "alpha", "alpha", false);
+        db.lock()
+            .execute("UPDATE clips SET source_app='Editor' WHERE id=?1", [id(1)])
+            .unwrap();
+        for mode in [
+            SearchMode::Substring,
+            SearchMode::Words,
+            SearchMode::Fuzzy,
+            SearchMode::Regex,
+        ] {
+            let token = db.begin_compact_scan_mode(1, "Editor", mode).unwrap();
+            assert!(collect(&db, token, 1, 1, 1).0.is_empty(), "{mode:?}");
+        }
+    }
+
+    #[test]
     fn fix1_absent_parts_never_match_empty_regex() {
         let (_scratch, db) = setup();
         insert(&db, 1, 1, "a", "a", false);
@@ -733,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn fix1_uri_names_and_source_are_independent_parts() {
+    fn fix1_uri_names_are_independent_parts_and_ignore_source() {
         let (_scratch, db) = setup();
         insert(&db, 1, 1, "abc", "abc", false);
         db.lock()
@@ -756,8 +747,8 @@ mod tests {
             (SearchMode::Regex, r"def\s+ghi", false),
             (SearchMode::Regex, r"^def$", true),
             (SearchMode::Regex, r"\Aghi\z", true),
-            (SearchMode::Regex, r"^Editor$", true),
-            (SearchMode::Words, "abc def Editor", true),
+            (SearchMode::Regex, r"^Editor$", false),
+            (SearchMode::Words, "abc def Editor", false),
             (SearchMode::Words, "bc ef hi", true),
         ] {
             let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
@@ -800,16 +791,10 @@ mod tests {
     }
 
     #[test]
-    fn fix1_regex_bound_resets_at_uri_and_source_parts() {
+    fn fix1_regex_bound_resets_at_uri_parts() {
         let (_scratch, db) = setup();
         let long = "x".repeat(crate::search_matcher::REGEX_TEXT_LIMIT + 10);
         insert(&db, 1, 1, &long, "", false);
-        db.lock()
-            .execute(
-                "UPDATE clips SET source_app='sourcehit' WHERE id=?1",
-                [id(1)],
-            )
-            .unwrap();
         let uris = format!("file:///tmp/{long}\nfile:///tmp/hit");
         db.lock()
             .execute(
@@ -820,12 +805,10 @@ mod tests {
         for _ in 0..3 {
             db.maintain_uri_search().unwrap();
         }
-        for query in ["^hit$", "^sourcehit$"] {
-            let token = db
-                .begin_compact_scan_mode(1, query, SearchMode::Regex)
-                .unwrap();
-            assert_eq!(collect(&db, token, MAX_BYTES, 1, 1).0.len(), 1, "{query}");
-        }
+        let token = db
+            .begin_compact_scan_mode(1, "^hit$", SearchMode::Regex)
+            .unwrap();
+        assert_eq!(collect(&db, token, MAX_BYTES, 1, 1).0.len(), 1);
     }
 
     #[test]
@@ -833,7 +816,7 @@ mod tests {
         let (_scratch, db) = setup();
         insert(&db, 1, 1, "xxhit", "xxhit", false);
         db.lock()
-            .execute("UPDATE clips SET source_app='hit app' WHERE id=?1", [id(1)])
+            .execute("INSERT INTO uri_search(clip_id,version,parser_version,names) VALUES(?1,0,3,'hit app')", [id(1)])
             .unwrap();
         for mode in [SearchMode::Words, SearchMode::Fuzzy, SearchMode::Regex] {
             let token = db.begin_compact_scan_mode(1, "hit", mode).unwrap();
