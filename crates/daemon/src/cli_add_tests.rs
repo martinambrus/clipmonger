@@ -284,3 +284,60 @@ fn shared_ingest_script_format_limit_payload_preserves_capture_state() {
 fn shared_ingest_script_format_limit_oversize_preserves_capture_state() {
     assert_shared_ingest_script_limit(true);
 }
+
+fn assert_add_limit_contract(mime: &str, bytes: &[u8]) {
+    let state = state("limit-boundary");
+    state
+        .config
+        .lock()
+        .unwrap()
+        .monitor
+        .format_limits
+        .insert("text".into(), 4);
+    let result = add(&state, mime, bytes).unwrap();
+    let id = uuid::Uuid::parse_str(result["id"].as_str().unwrap()).unwrap();
+    let (_, payloads) = state
+        .store_read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .get_clip(id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(payloads, [(mime.to_string(), bytes.to_vec())]);
+}
+
+#[test]
+fn add_limit_contract_exact_boundary_is_stored() {
+    assert_add_limit_contract("text/plain", b"four");
+}
+
+#[test]
+fn add_limit_contract_other_class_is_unlimited() {
+    assert_add_limit_contract("text/html", b"<b>unlimited</b>");
+}
+
+#[test]
+fn add_limit_contract_images_obey_picture_retention() {
+    let state = state("image-retention");
+    {
+        let mut cfg = state.config.lock().unwrap();
+        cfg.monitor.format_limits.insert("image".into(), 8);
+        cfg.history.max_images = 1;
+        cfg.history.max_items = 1;
+    }
+    let text = add(&state, "text/plain", b"keep text").unwrap();
+    let old = add(&state, "image/png", &[0, 255, 1, 2]).unwrap();
+    let newest = add(&state, "image/png", &[0, 255, 3, 4]).unwrap();
+    let guard = state.store_read().unwrap();
+    let store = guard.as_ref().unwrap();
+    let get = |value: &Value| {
+        store
+            .get_clip(uuid::Uuid::parse_str(value["id"].as_str().unwrap()).unwrap())
+            .unwrap()
+    };
+    assert!(get(&old).is_none());
+    assert!(get(&text).is_some());
+    let (_, payloads) = get(&newest).unwrap();
+    assert_eq!(payloads, [("image/png".into(), vec![0, 255, 3, 4])]);
+}
