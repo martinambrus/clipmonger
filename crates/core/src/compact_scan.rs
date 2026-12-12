@@ -117,11 +117,37 @@ struct PartialRow {
     original_match: Option<u8>,
     parts: PartMatches,
     uri_label: bool,
+    match_preview: bool,
 }
 impl PartialRow {
     fn finish_part(&mut self, pattern: &SearchPattern) {
         self.parts
             .absorb(std::mem::replace(&mut self.matcher, pattern.matcher()));
+    }
+
+    fn preview_fallback(&self, conn: &rusqlite::Connection) -> Result<bool, ScanError> {
+        // Older file-only rows can have names only in their preview until the
+        // URI index is populated. A text preview is a truncated duplicate.
+        Ok(self.cursor.len() == 0 && uri_row(conn, &self.id)?.is_none())
+    }
+}
+
+fn uri_row(conn: &rusqlite::Connection, id: &str) -> Result<Option<i64>, ScanError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='uri_search')",
+        [],
+        |r| r.get(0),
+    )?;
+    if exists {
+        Ok(conn
+            .query_row(
+                "SELECT rowid FROM uri_search WHERE clip_id=?1 AND parser_version=3",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    } else {
+        Ok(None)
     }
 }
 
@@ -390,6 +416,7 @@ impl ScanState {
                     original_match: None,
                     parts: PartMatches::default(),
                     uri_label: false,
+                    match_preview: false,
                 });
             }
             chunk.candidates += 1;
@@ -413,7 +440,18 @@ impl ScanState {
                                 }
                                 Phase::Search => row.matcher.feed(c),
                                 Phase::Preview => {
-                                    row.matcher.feed(c);
+                                    if self.mode == SearchMode::Substring {
+                                        row.matcher.feed(c);
+                                    } else if row.match_preview {
+                                        if c == '\n' {
+                                            row.parts.absorb(std::mem::replace(
+                                                &mut row.matcher,
+                                                self.pattern.matcher(),
+                                            ));
+                                        } else {
+                                            row.matcher.feed(c);
+                                        }
+                                    }
                                     if !row.truncated {
                                         if row.preview.len() + c.len_utf8() <= PREVIEW_BYTES {
                                             row.preview.push(c);
@@ -463,6 +501,7 @@ impl ScanState {
                         if self.mode == SearchMode::Substring {
                             row.matcher.feed('\n');
                         } else {
+                            row.match_preview = row.preview_fallback(conn)?;
                             row.finish_part(&self.pattern);
                         }
                         row.phase = Phase::Preview;
@@ -477,13 +516,7 @@ impl ScanState {
                             row.finish_part(&self.pattern);
                         }
                         row.uri_label = row.preview.is_empty() && !row.truncated;
-                        let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='uri_search')", [], |r| r.get(0))?;
-                        let uri_row = if exists {
-                            conn.query_row("SELECT rowid FROM uri_search WHERE clip_id=?1 AND parser_version=3", params![row.id], |r| r.get(0)).optional()?
-                        } else {
-                            None
-                        };
-                        if let Some(uri_row) = uri_row {
+                        if let Some(uri_row) = uri_row(conn, &row.id)? {
                             row.phase = Phase::UriNames;
                             row.cursor = TextCursor::new(conn, uri_row, TextColumn::UriNames)?;
                         } else {
@@ -682,6 +715,87 @@ mod tests {
     }
 
     #[test]
+    fn fix2_regex_does_not_anchor_to_a_truncated_preview() {
+        let (_scratch, db) = setup();
+        let preview = format!("{}foo", "é".repeat(197));
+        assert_eq!(preview.chars().count(), 200);
+        insert(&db, 1, 1, &format!("{preview} tail"), &preview, false);
+        insert(&db, 2, 2, &format!("{preview} tail foo"), &preview, false);
+        for query in [r"foo$", r"foo\z"] {
+            let token = db
+                .begin_compact_scan_mode(1, query, SearchMode::Regex)
+                .unwrap();
+            let rows = collect(&db, token, 1, 1, 1).0;
+            assert_eq!(
+                rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+                [id(2)],
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn fix2_file_preview_fallback_matches_each_line_only_without_other_parts() {
+        let (_scratch, db) = setup();
+        let names = crate::uri_search::basenames(b"file:///tmp/a.txt\nfile:///tmp/b.txt").unwrap();
+        // Missing URI indexes occur before the maintenance sweep of older rows.
+        insert(&db, 1, 1, "", &names, false);
+        db.lock()
+            .execute(
+                "INSERT INTO clip_payloads(clip_id,mime,data) VALUES(?1,'text/uri-list',?2)",
+                params![id(1), b"file:///tmp/a.txt\nfile:///tmp/b.txt".as_slice()],
+            )
+            .unwrap();
+        let indexed: bool = db
+            .lock()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM uri_search WHERE clip_id=?1)",
+                [id(1)],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!indexed);
+        insert(&db, 2, 2, "", &names, false);
+        db.lock()
+            .execute("INSERT INTO uri_search(clip_id,version,parser_version,names) VALUES(?1,0,3,'actual.txt')", [id(2)])
+            .unwrap();
+        for (mode, query, expected) in [
+            (SearchMode::Regex, r"^b\.txt$", vec![id(1)]),
+            (SearchMode::Regex, r"^actual\.txt$", vec![id(2)]),
+            (SearchMode::Regex, r"a\.txt\s+b\.txt", vec![]),
+            (SearchMode::Fuzzy, "ab", vec![]),
+            (SearchMode::Words, "a.txt b.txt", vec![id(1)]),
+        ] {
+            let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
+            let rows = collect(&db, token, 1, 1, 1).0;
+            assert_eq!(
+                rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+                expected,
+                "{mode:?} {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn fix2_indexed_file_names_match_the_second_name() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "", "a.txt\nb.txt", false);
+        db.lock()
+            .execute(
+                "INSERT INTO clip_payloads(clip_id,mime,data) VALUES(?1,'text/uri-list',?2)",
+                params![id(1), b"file:///tmp/a.txt\nfile:///tmp/b.txt".as_slice()],
+            )
+            .unwrap();
+        for _ in 0..3 {
+            db.maintain_uri_search().unwrap();
+        }
+        let token = db
+            .begin_compact_scan_mode(1, r"^b\.txt$", SearchMode::Regex)
+            .unwrap();
+        assert_eq!(collect(&db, token, 1, 1, 1).0[0].id, id(1));
+    }
+
+    #[test]
     fn fix1_absent_parts_never_match_empty_regex() {
         let (_scratch, db) = setup();
         insert(&db, 1, 1, "a", "a", false);
@@ -772,14 +886,14 @@ mod tests {
     }
 
     #[test]
-    fn fix1_distinct_preview_is_an_independent_part() {
+    fn fix2_preview_is_ignored_when_text_exists() {
         let (_scratch, db) = setup();
         insert(&db, 1, 1, "abc", "def", false);
         for (mode, query, expected) in [
             (SearchMode::Fuzzy, "ad", false),
             (SearchMode::Regex, r"abc\s+def", false),
-            (SearchMode::Regex, r"^def$", true),
-            (SearchMode::Words, "abc def", true),
+            (SearchMode::Regex, r"^def$", false),
+            (SearchMode::Words, "abc def", false),
         ] {
             let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
             assert_eq!(
