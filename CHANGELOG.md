@@ -42,6 +42,9 @@ reserved for the release that passes all seg-11 §5 gates.
   keeps the established Ctrl+V chord driver and sends Insert as an extended key.
   KWin reports no injection for clipboard-only delivery.
   Shift+Insert publishes the clip to X11 PRIMARY as well as CLIPBOARD.
+  X11 creates its PRIMARY owner lazily, releases served payloads on release,
+  replaces cached engines when either serving connection dies, and consumes
+  each resolved method once. A missing Insert key falls back to Ctrl+V with one warning.
   When restore is enabled, each selection restores independently after the dwell;
   PRIMARY releases when no readable selection preceded it. Own PRIMARY writes
   use selection-aware capture reads and self-write suppression.

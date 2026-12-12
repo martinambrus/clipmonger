@@ -83,16 +83,16 @@ fn wait_modifier_state(
 
 /// X11 paste engine (`ClipboardRestore` only).
 pub struct X11Paste {
-    method: Option<PasteMethod>,
+    method: std::cell::Cell<Option<PasteMethod>>,
     transfer: X11Transfer,
-    primary: X11Transfer,
+    primary: std::sync::Mutex<Option<X11Transfer>>,
     display: Option<String>,
 }
 
 impl X11Paste {
     /// Set the method resolved by the daemon for this operation.
     pub fn set_method(&mut self, method: PasteMethod) {
-        self.method = Some(method);
+        self.method.set(Some(method));
     }
 
     /// Report health of the retained clipboard-serving connection.
@@ -100,7 +100,15 @@ impl X11Paste {
     /// # Errors
     /// Returns an error when health cannot be determined.
     pub fn serving_health(&self) -> Result<bool> {
-        Ok(self.transfer.serving_health()? && self.primary.serving_health()?)
+        let primary = self.primary.lock().map_err(|e| Error::Io(e.to_string()))?;
+        let clipboard_health = self.transfer.serving_health();
+        let primary_health = primary
+            .as_ref()
+            .map_or(Ok(true), X11Transfer::serving_health);
+        if matches!(clipboard_health, Ok(false)) || matches!(primary_health, Ok(false)) {
+            return Ok(false);
+        }
+        Ok(clipboard_health? && primary_health?)
     }
 
     /// Stop and join the serving worker only after its connection is known dead.
@@ -108,15 +116,22 @@ impl X11Paste {
     /// # Errors
     /// Refuses to discard a healthy or unknown clipboard owner.
     pub fn close_dead_serving(&mut self) -> Result<()> {
-        let clipboard_dead = !self.transfer.serving_health()?;
-        let primary_dead = !self.primary.serving_health()?;
-        if !clipboard_dead || !primary_dead {
-            return Err(Error::Denied(
-                "X11 selection owners are not both known dead".into(),
-            ));
+        if self.serving_health()? {
+            return Err(Error::Denied("X11 selection owners are healthy".into()));
         }
-        self.transfer.close_dead_serving()?;
-        self.primary.close_dead_serving()
+        if matches!(self.transfer.serving_health(), Ok(false)) {
+            self.transfer.close_dead_serving()?;
+        }
+        let primary = self
+            .primary
+            .get_mut()
+            .map_err(|e| Error::Io(e.to_string()))?;
+        if let Some(primary) = primary.as_mut() {
+            if matches!(primary.serving_health(), Ok(false)) {
+                primary.close_dead_serving()?;
+            }
+        }
+        Ok(())
     }
 
     /// Connect to `display` (or `$DISPLAY`).
@@ -135,9 +150,9 @@ impl X11Paste {
         #[cfg(unix)]
         {
             Ok(Self {
-                method: None,
+                method: std::cell::Cell::new(None),
                 transfer: X11Transfer::connect(display)?,
-                primary: X11Transfer::connect_primary(display)?,
+                primary: std::sync::Mutex::new(None),
                 display: session::display_name(display),
             })
         }
@@ -223,19 +238,26 @@ impl X11Paste {
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<()> {
         let _ = clip;
+        let method = self
+            .method
+            .take()
+            .unwrap_or_else(|| resolve_paste_method(&[], &[target.app.exe.as_str()]));
         if payloads.is_empty() {
             return Err(Error::Unsupported("nothing to paste".to_string()));
         }
-        if self.method == Some(PasteMethod::None) {
+        if method == PasteMethod::None {
             return write(false, payloads, &mut || self.transfer.write(payloads));
         }
         self.revalidate_target(target)?;
 
-        let method = self
-            .method
-            .unwrap_or_else(|| resolve_paste_method(&[], &[target.app.exe.as_str()]));
-        let mut primary = (method == PasteMethod::ShiftInsert)
-            .then(|| SelectionPaste::snapshot(&self.primary, payloads, restore, true));
+        let mut primary_transfer = self.primary.lock().map_err(|e| Error::Io(e.to_string()))?;
+        prepare_primary(&mut primary_transfer, method, || {
+            X11Transfer::connect_primary(self.display.as_deref())
+        });
+        let mut primary = primary_transfer
+            .as_ref()
+            .filter(|_| method == PasteMethod::ShiftInsert)
+            .map(|transfer| SelectionPaste::snapshot(transfer, payloads, restore, true));
         let mut clipboard = SelectionPaste::snapshot(&self.transfer, payloads, restore, false);
         clipboard.publish(payloads, write)?;
         if let Some(primary) = primary.as_mut() {
@@ -266,6 +288,31 @@ impl X11Paste {
 
         Ok(())
     }
+}
+
+fn prepare_primary(
+    primary: &mut Option<X11Transfer>,
+    method: PasteMethod,
+    connect: impl FnOnce() -> Result<X11Transfer>,
+) {
+    if method == PasteMethod::ShiftInsert && primary.is_none() {
+        match connect() {
+            Ok(transfer) => *primary = Some(transfer),
+            Err(_) => warn_primary_unavailable(),
+        }
+    }
+}
+
+fn warn_primary_unavailable() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        let _ = clipmonger_core::runtime_log::global_emit(
+            clipmonger_core::runtime_log::Role::Daemon,
+            clipmonger_core::runtime_log::Severity::Warn,
+            "paste.primary_unsupported",
+            &[("backend", "x11"), ("class", "connect")],
+        );
+    });
 }
 
 /// Each selection has an independent owner and snapshot: a user selection
@@ -468,6 +515,29 @@ fn chord_keysyms(method: PasteMethod) -> Vec<u32> {
     }
 }
 
+fn mapped_chord(mut method: PasteMethod, min: u8, per: usize, map: &[u32]) -> Result<Vec<u8>> {
+    if method == PasteMethod::ShiftInsert && keycode_in(min, per, map, XK_INSERT).is_none() {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            let _ = clipmonger_core::runtime_log::global_emit(
+                clipmonger_core::runtime_log::Role::Daemon,
+                clipmonger_core::runtime_log::Severity::Warn,
+                "paste.method_unsupported",
+                &[("backend", "x11"), ("class", "insert_keycode")],
+            );
+        });
+        method = PasteMethod::CtrlV;
+    }
+    chord_keysyms(method)
+        .into_iter()
+        .map(|keysym| {
+            keycode_in(min, per, map, keysym).ok_or_else(|| {
+                Error::Unavailable(format!("no keycode mapped to keysym {keysym:#x}"))
+            })
+        })
+        .collect()
+}
+
 fn send_paste_chord(display: Option<&str>, method: PasteMethod) -> Result<()> {
     use x11rb14::protocol::xtest::ConnectionExt as _;
 
@@ -481,14 +551,7 @@ fn send_paste_chord(display: Option<&str>, method: PasteMethod) -> Result<()> {
         .reply()
         .map_err(|e| Error::Io(format!("x11 keymap reply failed: {e}")))?;
     let per = usize::from(map.keysyms_per_keycode);
-    let code = |keysym: u32| {
-        keycode_in(min, per, &map.keysyms, keysym)
-            .ok_or_else(|| Error::Unavailable(format!("no keycode mapped to keysym {keysym:#x}")))
-    };
-    let chord = chord_keysyms(method)
-        .into_iter()
-        .map(code)
-        .collect::<Result<Vec<_>>>()?;
+    let chord = mapped_chord(method, min, per, &map.keysyms)?;
     let sent = press_and_release(&chord, |press, keycode| {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
@@ -557,6 +620,32 @@ mod chord_tests {
         })
         .is_ok());
         assert_eq!(events, [(true, 37), (true, 55), (false, 55), (false, 37)]);
+    }
+
+    #[test]
+    fn primary_connect_is_lazy_and_failure_keeps_clipboard_delivery_available() {
+        let mut primary = None;
+        prepare_primary(&mut primary, PasteMethod::CtrlV, || {
+            panic!("Ctrl+V never connects PRIMARY")
+        });
+        prepare_primary(&mut primary, PasteMethod::ShiftInsert, || {
+            Err(Error::Unavailable("PRIMARY connect".into()))
+        });
+        assert!(primary.is_none());
+    }
+
+    #[test]
+    fn missing_insert_uses_ctrl_v_from_the_actual_keymap() {
+        let map = [XK_CONTROL_L, XK_SHIFT_L, XK_V];
+        assert_eq!(
+            mapped_chord(PasteMethod::ShiftInsert, 8, 1, &map).unwrap(),
+            [8, 10]
+        );
+        let map = [XK_CONTROL_L, XK_SHIFT_L, XK_V, XK_INSERT];
+        assert_eq!(
+            mapped_chord(PasteMethod::ShiftInsert, 8, 1, &map).unwrap(),
+            [9, 11]
+        );
     }
 
     #[test]

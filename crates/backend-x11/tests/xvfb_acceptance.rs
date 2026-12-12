@@ -2840,6 +2840,7 @@ fn primary_guard_keeps_user_selection_and_releases_when_previously_empty() {
         "no previous PRIMARY owner: release after paste"
     );
     let user = X11Transfer::connect_primary(Some(&display)).unwrap();
+    engine.set_method(PasteMethod::ShiftInsert);
     engine
         .paste_payloads_restoring(
             &target,
@@ -2860,6 +2861,7 @@ fn primary_guard_keeps_user_selection_and_releases_when_previously_empty() {
         b"picked clip",
         "an identical new user selection wins"
     );
+    engine.set_method(PasteMethod::ShiftInsert);
     engine
         .paste_payloads_restoring(
             &target,
@@ -2956,5 +2958,103 @@ fn primary_transfer_uses_existing_incr_server_and_capture_selection_reads() {
     assert_eq!(
         clipboard.read("text/plain;charset=utf-8", 1024).unwrap(),
         b"different clipboard"
+    );
+}
+
+#[test]
+fn engine_creates_only_the_clipboard_owner_until_shift_insert() {
+    let Some((_guard, xvfb)) = fixture("lazy_primary") else {
+        return;
+    };
+    let (conn, _) = make_scratch(xvfb.addr()).unwrap();
+    let root = conn.setup().roots[0].root;
+    let before = conn
+        .query_tree(root)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .children
+        .len();
+    let _engine = X11Paste::connect(Some(xvfb.addr())).unwrap();
+    let after = conn
+        .query_tree(root)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .children
+        .len();
+    assert_eq!(after - before, 1, "PRIMARY connection must be lazy");
+}
+
+#[test]
+fn either_dead_selection_allows_engine_replacement() {
+    let Some((_guard, xvfb)) = fixture("partial_owner_death") else {
+        return;
+    };
+    let (conn, scratch) = make_scratch(xvfb.addr()).unwrap();
+    let atoms = Atoms::intern(&conn).unwrap();
+    let target = PasteTarget {
+        app: AppId {
+            exe: "editor".into(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: PlatformHandle::X11Window(u64::from(scratch)),
+        captured_ms: now_ms(),
+    };
+    for selection in [atoms.primary, atoms.clipboard] {
+        let mut engine = X11Paste::connect(Some(xvfb.addr())).unwrap();
+        engine.set_method(clipmonger_platform::paste_policy::PasteMethod::ShiftInsert);
+        engine
+            .paste_payloads_restoring(
+                &target,
+                &ClipRef(uuid::Uuid::now_v7()),
+                &[("text/plain;charset=utf-8".into(), b"picked".to_vec())],
+                false,
+                &mut |_, _, action| action(),
+            )
+            .unwrap();
+        let owner = conn
+            .get_selection_owner(selection)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .owner;
+        assert_ne!(owner, 0);
+        conn.kill_client(owner).unwrap().check().unwrap();
+        assert!(poll_until(Duration::from_secs(3), || matches!(
+            engine.serving_health(),
+            Ok(false)
+        )
+        .then_some(()))
+        .is_some());
+        engine
+            .close_dead_serving()
+            .expect("one dead serving side is enough to replace the engine");
+    }
+}
+
+#[test]
+fn method_override_is_consumed_even_when_the_paste_returns_early() {
+    let Some((_guard, xvfb)) = fixture("one_paste_method") else {
+        return;
+    };
+    let mut engine = X11Paste::connect(Some(xvfb.addr())).unwrap();
+    let target = PasteTarget {
+        app: AppId {
+            exe: "editor".into(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: PlatformHandle::X11Window(0),
+        captured_ms: now_ms(),
+    };
+    let clip = ClipRef(uuid::Uuid::now_v7());
+    let payloads = [("text/plain;charset=utf-8".into(), b"picked".to_vec())];
+    engine.set_method(clipmonger_platform::paste_policy::PasteMethod::None);
+    engine.paste_payloads(&target, &clip, &payloads).unwrap();
+    assert!(
+        engine.paste_payloads(&target, &clip, &payloads).is_err(),
+        "next paste must revalidate its target using default delivery"
     );
 }

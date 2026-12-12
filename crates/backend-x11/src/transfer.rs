@@ -216,6 +216,13 @@ impl X11Transfer {
         if session::selection_owner(&conn, selection) == self.win {
             session::claim_selection(&conn, 0, selection)?;
         }
+        self.shared
+            .lock()
+            .map_err(|e| Error::Io(e.to_string()))?
+            .server
+            .store
+            .payloads
+            .clear();
         Ok(())
     }
 

@@ -5849,9 +5849,13 @@ impl DaemonState {
                             })
                     },
                     |target, payloads| {
-                        self.deliver_x11_with_factory(id, target, payloads, || {
-                            Ok(Box::new(clipmonger_backend_x11::X11Paste::connect(None)?))
-                        })
+                        self.deliver_x11_resolved_with_factory(
+                            id,
+                            target,
+                            payloads,
+                            self.x11_paste_method(target),
+                            || Ok(Box::new(clipmonger_backend_x11::X11Paste::connect(None)?)),
+                        )
                     },
                 );
             },
@@ -5859,7 +5863,7 @@ impl DaemonState {
         let _ = id;
     }
 
-    #[cfg(linux_x11)]
+    #[cfg(all(test, linux_x11))]
     fn deliver_x11_with_factory(
         &self,
         id: uuid::Uuid,
@@ -5867,8 +5871,25 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         factory: impl FnOnce() -> clipmonger_platform::types::Result<Box<dyn PermanentX11Engine>>,
     ) -> clipmonger_platform::types::Result<()> {
+        self.deliver_x11_resolved_with_factory(
+            id,
+            target,
+            payloads,
+            self.x11_paste_method(target),
+            factory,
+        )
+    }
+
+    #[cfg(linux_x11)]
+    fn deliver_x11_resolved_with_factory(
+        &self,
+        id: uuid::Uuid,
+        target: &clipmonger_platform::types::PasteTarget,
+        payloads: &[(String, Vec<u8>)],
+        method: clipmonger_platform::paste_policy::PasteMethod,
+        factory: impl FnOnce() -> clipmonger_platform::types::Result<Box<dyn PermanentX11Engine>>,
+    ) -> clipmonger_platform::types::Result<()> {
         let restore = self.paste_budget().3;
-        let method = self.x11_paste_method(target);
         let mut engine = self.permanent_x11_engine.lock().map_err(|_| {
             clipmonger_platform::types::Error::Unavailable(
                 "permanent X11 engine state unavailable".into(),
@@ -6387,7 +6408,8 @@ impl DaemonState {
             None => foreground.capture_target(),
         }
         .map_err(unavailable)?;
-        if self.x11_paste_method(&target) == clipmonger_platform::paste_policy::PasteMethod::None {
+        let method = self.x11_paste_method(&target);
+        if method == clipmonger_platform::paste_policy::PasteMethod::None {
             return self.copy_for_paste(clip, payloads);
         }
         // The UI sends the pick as it hides the popup, which may still be in
@@ -6401,7 +6423,7 @@ impl DaemonState {
         {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        self.deliver_x11_with_factory(clip.0, &target, payloads, || {
+        self.deliver_x11_resolved_with_factory(clip.0, &target, payloads, method, || {
             Ok(Box::new(clipmonger_backend_x11::X11Paste::connect(None)?))
         })
         .map_err(|e| {
