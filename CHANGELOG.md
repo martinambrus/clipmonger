@@ -73,6 +73,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Two copies made within the same millisecond on Windows or macOS could replace
+  each other in the history.
 - GNOME Wayland: the popup now hides after losing focus even when another
   window covers it completely.
 - A number or text copied from a LibreOffice or Microsoft Office document

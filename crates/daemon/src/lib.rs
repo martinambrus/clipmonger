@@ -1024,15 +1024,9 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
 }
 
-/// Fresh random id string for a replayed clip.
-fn new_id(index: u64) -> String {
-    if let Ok(raw) = fs::read_to_string("/proc/sys/kernel/random/uuid") {
-        let trimmed = raw.trim().to_string();
-        if !trimmed.is_empty() {
-            return trimmed;
-        }
-    }
-    format!("01900000-0000-7000-8000-{index:012x}")
+/// Fresh capture ID, ordered within this process even in the same millisecond.
+fn new_id() -> uuid::Uuid {
+    uuid::Uuid::now_v7()
 }
 
 /// Trivial hex fingerprint of bytes for the stored `content_hash` field.
@@ -1824,9 +1818,6 @@ impl StoreFailure {
     }
 }
 
-/// Store real monitor payloads: sensitive events only bump `privacy_skips`,
-/// everything else becomes a clip row. `origin` names the capture backend
-/// (`windows`, `x11`, ...); `id_seed` feeds id generation.
 /// The popup chord another application holds, for the popup banner: a
 /// backend note `hotkey Degraded: <chord>: denied: ...` (`set_hotkey_status`
 /// with a refused registration) or the extension's `hotkey conflict: <chord>`
@@ -1898,12 +1889,14 @@ fn trim_text_terminators(
     )
 }
 
+/// Store monitor payloads with an independent ID and the capture time as metadata.
+/// Sensitive events only bump `privacy_skips`.
 fn store_payloads(
     store: &Store,
     origin: &str,
     sensitive: bool,
     payloads: &[(String, Vec<u8>)],
-    id_seed: u64,
+    now: i64,
 ) -> (StoreDecision, Option<StoreFailure>) {
     if sensitive {
         let _ = store.record_privacy_skip();
@@ -1915,7 +1908,6 @@ fn store_payloads(
             Some(StoreFailure::fixed("no_payload")),
         );
     }
-    let now = now_ms();
     let text = payloads
         .iter()
         .find(|(mime, _)| mime.split(';').next().map(str::trim) == Some("text/plain"))
@@ -1934,7 +1926,7 @@ fn store_payloads(
     let formats: Vec<String> = payloads.iter().map(|(mime, _)| mime.clone()).collect();
     let bytes_total: u64 = payloads.iter().map(|(_, bytes)| bytes.len() as u64).sum();
     let clip_json = serde_json::json!({
-        "id": new_id(id_seed),
+        "id": new_id(),
         "created_ms": now,
         "source_os": origin,
         "pinned": false,
@@ -2165,7 +2157,7 @@ fn process_capture(store: &Store, line: &str, index: u64) -> String {
         .to_string();
     let payload = format!("headless replay {index}").into_bytes();
     let clip_json = serde_json::json!({
-        "id": new_id(index),
+        "id": new_id(),
         "created_ms": now,
         "source_os": "linux",
         "pinned": false,
@@ -3370,8 +3362,7 @@ impl DaemonState {
                 }
             }
         }
-        let seed = u64::try_from(now_ms().max(0)).unwrap_or_default();
-        let (decision, reason) = store_payloads(store, origin, sensitive, payloads, seed);
+        let (decision, reason) = store_payloads(store, origin, sensitive, payloads, now_ms());
         let stored = matches!(decision, StoreDecision::Stored);
         if matches!(decision, StoreDecision::Failed) {
             let failure = reason.unwrap_or_else(|| StoreFailure::fixed("store_failed"));
@@ -7140,6 +7131,75 @@ mod tests {
             .capture_event("x11", &event, &transfer, |_| {})
             .unwrap());
         assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
+    }
+
+    #[test]
+    fn captures_in_the_same_millisecond_keep_both_payloads() {
+        let (_dir, state) = fresh_state("same-millisecond-captures");
+        let guard = state.store.read().unwrap();
+        let store = guard.as_ref().unwrap();
+        let capture_ms = 1_700_000_000_000;
+        for text in ["first copy", "second copy"] {
+            let (decision, failure) = super::store_payloads(
+                store,
+                "test",
+                false,
+                &[("text/plain".into(), text.as_bytes().to_vec())],
+                capture_ms,
+            );
+            assert!(matches!(decision, super::StoreDecision::Stored));
+            assert!(failure.is_none());
+        }
+        let rows = store.list_history(10, 0, false).unwrap();
+        assert_eq!(rows.len(), 2, "distinct copies must not replace each other");
+        assert_ne!(rows[0].id, rows[1].id);
+        let mut previews: Vec<&str> = rows.iter().map(|row| row.preview.as_str()).collect();
+        previews.sort_unstable();
+        assert_eq!(previews, ["first copy", "second copy"]);
+        for row in rows {
+            assert_eq!(row.created_ms, capture_ms);
+            assert_eq!(row.last_used_ms, capture_ms);
+            let (stored, payloads) = store.get_clip(row.id).unwrap().unwrap();
+            assert_eq!(stored.preview, row.preview);
+            assert_eq!(
+                payloads,
+                [("text/plain".to_string(), row.preview.as_bytes().to_vec())]
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_capture_id_remains_readable_after_reopen() {
+        let (dir, state) = fresh_state("legacy-capture-id");
+        let id = uuid::Uuid::parse_str("01900000-0000-7000-8000-000000000001").unwrap();
+        let payloads = vec![("text/plain".to_string(), b"legacy copy".to_vec())];
+        let clip = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "created_ms": 1234,
+            "source_os": "windows",
+            "preview": "legacy copy",
+            "search_text": "legacy copy",
+            "formats": ["text/plain"],
+            "rev": {"wall_ms": 1234, "dev": "test"},
+            "last_used_ms": 5678,
+        }))
+        .unwrap();
+        state
+            .with_store(|store| {
+                store.insert_clip(&clip, &payloads).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        drop(state);
+        let reopened = clipmonger_core::Store::open(&dir).unwrap();
+        let (stored, stored_payloads) = reopened.get_clip(id).unwrap().unwrap();
+        assert_eq!(stored.id, id);
+        assert_eq!(stored.created_ms, 1234);
+        assert_eq!(stored.last_used_ms, 5678);
+        assert_eq!(stored_payloads, payloads);
+        assert_eq!(reopened.list_history(10, 0, false).unwrap()[0].id, id);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
