@@ -322,6 +322,9 @@ it does not close the native gates or the Linux release.
   passthrough of the app's own formats (seg-03 §2), given Klipper's and
   Maccy's link-format problems; a hidden picture behind a "paste as
   picture" mode (F-206) is a fallback if the split clutters history.
+  Wider design-reopen input: [ideas from other clipboard managers](v2-ideas-from-other-managers.md)
+  (feature-by-feature comparison with ArsClip, Ditto, CopyQ, Klipper,
+  GPaste and Maccy, 2026-12-12).
 - **9. v3 (after design-reopen gate).** Re-validate trust/keys/merge/
   manifest/quota/file-list semantics, then: sync LAN (v3a) + user-cloud
   (v3b) (seg-10), extras (seg-01 §10),
