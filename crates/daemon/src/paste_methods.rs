@@ -1,0 +1,198 @@
+//! Per-program policy at target capture boundaries, before any focus or input.
+use super::{DaemonState, IpcError, Value};
+use clipmonger_platform::paste_policy::{resolve_paste_method, PasteMethod};
+
+pub(super) fn supported_method(method: PasteMethod, can_type: bool) -> PasteMethod {
+    if method == PasteMethod::Type && !can_type {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            super::daemon_runtime_emit(
+                clipmonger_core::runtime_log::Severity::Warn,
+                "paste.method_unsupported",
+                &[("class", "type")],
+            );
+        }
+        PasteMethod::CtrlV
+    } else {
+        method
+    }
+}
+
+impl DaemonState {
+    pub(super) fn resolved_paste_method(&self, ids: &[&str], can_type: bool) -> PasteMethod {
+        let method = self.config.lock().map_or_else(
+            |_| resolve_paste_method(&[], ids),
+            |cfg| resolve_paste_method(&cfg.popup.paste_chords, ids),
+        );
+        supported_method(method, can_type)
+    }
+
+    #[cfg(linux_x11)]
+    pub(super) fn x11_paste_method(
+        &self,
+        target: &clipmonger_platform::types::PasteTarget,
+    ) -> PasteMethod {
+        let ids = clipmonger_backend_x11::X11Foreground::connect(None).map_or_else(
+            |_| vec![target.app.exe.clone()],
+            |f| f.identities_for_target(target),
+        );
+        let refs: Vec<_> = ids.iter().map(String::as_str).collect();
+        self.resolved_paste_method(&refs, false)
+    }
+
+    #[cfg(linux_wayland)]
+    pub(super) fn extension_paste_rules(&self) -> Value {
+        let entries = self
+            .config
+            .lock()
+            .map(|cfg| cfg.popup.paste_chords.clone())
+            .unwrap_or_default();
+        serde_json::to_value(clipmonger_platform::paste_policy::paste_method_rules(
+            &entries,
+        ))
+        .unwrap_or_default()
+    }
+
+    #[cfg(linux_wayland)]
+    pub(super) fn wayland_paste_method(&self) -> PasteMethod {
+        let ids = self
+            .focus
+            .lock()
+            .ok()
+            .and_then(|f| f.target.clone())
+            .unwrap_or_default();
+        let refs: Vec<_> = ids.iter().map(String::as_str).collect();
+        self.resolved_paste_method(&refs, false)
+    }
+
+    pub(super) fn copy_for_paste(
+        &self,
+        clip: clipmonger_platform::types::ClipRef,
+        payloads: &[(String, Vec<u8>)],
+    ) -> Result<Value, IpcError> {
+        let mut result = self.copy_clip_with(clip, || self.copy_payloads(payloads))?;
+        result["toast"] = Value::from("paste.manual");
+        #[cfg(linux_wayland)]
+        super::notify::manual_paste();
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn config_rejects_unknown_methods_without_changing_the_document() {
+        let mut cfg = clipmonger_core::Config::default();
+        let before = cfg.clone();
+        assert!(super::super::apply_config_key(
+            &mut cfg,
+            "popup.paste_chords",
+            &serde_json::json!([{"app":"x", "chord":"ctrl+x"}])
+        )
+        .is_err());
+        assert_eq!(cfg, before);
+        for chord in ["ctrl+v", "ctrl+shift+v", "shift+insert", "type", "none"] {
+            super::super::apply_config_key(
+                &mut cfg,
+                "popup.paste_chords",
+                &serde_json::json!([{"app":"x", "chord":chord}]),
+            )
+            .unwrap();
+        }
+    }
+    #[test]
+    fn linux_type_falls_back_while_native_typing_and_none_remain_intact() {
+        assert_eq!(
+            supported_method(PasteMethod::Type, false),
+            PasteMethod::CtrlV
+        );
+        assert_eq!(supported_method(PasteMethod::Type, true), PasteMethod::Type);
+        assert_eq!(
+            supported_method(PasteMethod::None, false),
+            PasteMethod::None
+        );
+    }
+}
+
+#[cfg(all(test, linux_x11))]
+mod x11_tests {
+    use super::*;
+    use clipmonger_platform::types::{AppId, PasteTarget, PlatformHandle, Result};
+    use std::sync::{Arc, Mutex};
+
+    struct Engine {
+        method: PasteMethod,
+        calls: Arc<Mutex<Vec<(PasteMethod, bool)>>>,
+    }
+    impl super::super::PermanentX11Engine for Engine {
+        fn serving_health(&self) -> Result<bool> {
+            Ok(true)
+        }
+        fn set_method(&mut self, method: PasteMethod) {
+            self.method = method;
+        }
+        fn deliver(&self, _: &PasteTarget, _: uuid::Uuid, _: &[(String, Vec<u8>)]) -> Result<()> {
+            self.calls.lock().unwrap().push((self.method, false));
+            Ok(())
+        }
+        fn copy(
+            &self,
+            _: &[(String, Vec<u8>)],
+            _: &mut clipmonger_backend_x11::paste::ClipboardWriteHook<'_>,
+        ) -> Result<()> {
+            self.calls.lock().unwrap().push((self.method, true));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn configured_app_reaches_cached_engine_and_none_uses_only_copy() {
+        let dir = std::env::temp_dir().join(format!("cm-paste-method-{}", uuid::Uuid::now_v7()));
+        let state = DaemonState::new(clipmonger_core::Store::open(&dir).unwrap());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let target = PasteTarget {
+            app: AppId {
+                exe: "Editor.EXE".into(),
+                title_hash: 0,
+            },
+            window_title_hash: 0,
+            handle: PlatformHandle::X11Window(42),
+            captured_ms: 0,
+        };
+        let payloads = [("text/plain".into(), b"hello".to_vec())];
+        for (index, chord) in ["shift+insert", "none", "ctrl+shift+v"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut cfg = clipmonger_core::Config::default();
+            cfg.popup.paste_chords = vec![clipmonger_core::config::PasteChord {
+                app: "editor".into(),
+                chord: chord.into(),
+            }];
+            state.set_config(cfg);
+            state
+                .deliver_x11_with_factory(uuid::Uuid::now_v7(), &target, &payloads, || {
+                    assert_eq!(
+                        index, 0,
+                        "reuse the engine and apply the current table each time"
+                    );
+                    Ok(Box::new(Engine {
+                        method: PasteMethod::CtrlV,
+                        calls: calls.clone(),
+                    }))
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [
+                (PasteMethod::ShiftInsert, false),
+                (PasteMethod::None, true),
+                (PasteMethod::CtrlShiftV, false)
+            ]
+        );
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

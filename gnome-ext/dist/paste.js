@@ -8,7 +8,7 @@ import Clutter from 'gi://Clutter';
 import { notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
-import { parseAssist, isTextMime, assistStep, pasteNeedsShift, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs } from './pasteplan.js';
+import { parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs } from './pasteplan.js';
 import { windowAppIds } from './capture.js';
 /** Pause between the focus settling and the injected Ctrl+V. */
 const POLL_MS = 25;
@@ -100,9 +100,11 @@ export class PasteAssist {
                 return { id, ok: false, injected: false, error: 'paste data incomplete' };
             bytes = joined;
         }
+        const method = resolvePasteMethod(req.methods ?? [], this.popupTarget?.ids ?? []);
+        const clipboardOnly = req.clipboard_only || method === 'none';
         // A file list pastes into a file manager as files: Shell's clipboard
         // holds one format, and the paths as text paste nothing there.
-        const files = !req.clipboard_only && req.files_b64 && this.popupTarget && pasteWantsFiles(this.popupTarget.ids)
+        const files = !clipboardOnly && req.files_b64 && this.popupTarget && pasteWantsFiles(this.popupTarget.ids)
             ? copiedFiles(new TextDecoder().decode(base64Decode(req.files_b64))) : null;
         try {
             if (files !== null)
@@ -114,8 +116,11 @@ export class PasteAssist {
             return { id, ok: false, injected: false, error: `clipboard write failed: ${e instanceof Error ? e.message : String(e)}` };
         }
         // A copy must leave a pending popup target intact and never touch focus.
-        if (req.clipboard_only)
-            return { id, ok: true, injected: false };
+        if (clipboardOnly) {
+            if (!req.clipboard_only)
+                notify('Clipmonger', 'Copied — paste it yourself');
+            return { id, ok: true, injected: false, ...(method === 'none' ? { clipboard_only: true } : {}) };
+        }
         // Each popup's target serves one paste.
         const target = this.popupTarget;
         this.popupTarget = null;
@@ -139,17 +144,17 @@ export class PasteAssist {
                 // injected Ctrl+V would arrive as Ctrl+Alt+V.
                 if (!(await modifiersReleased())) {
                     notify('Clipmonger', 'Copied — press Ctrl+V');
-                    return { id, ok: true, injected: false };
+                    return { id, ok: true, injected: false, ...(method === 'type' ? { method_unsupported: true } : {}) };
                 }
                 // Terminals paste with Ctrl+Shift+V; Ctrl+V would do nothing there.
                 try {
-                    this.pressCtrlV(pasteNeedsShift(windowAppIds(focus)));
-                    return { id, ok: true, injected: true };
+                    this.pressKeys(pasteKeys(method));
+                    return { id, ok: true, injected: true, ...(method === 'type' ? { method_unsupported: true } : {}) };
                 }
                 catch { /* fall back to the toast */ }
             }
             notify('Clipmonger', 'Copied — press Ctrl+V');
-            return { id, ok: true, injected: false };
+            return { id, ok: true, injected: false, ...(method === 'type' ? { method_unsupported: true } : {}) };
         }
     }
     write(mime, bytes) {
@@ -163,7 +168,7 @@ export class PasteAssist {
             this.capture?.markSelfWrite([{ mime, bytes }]);
         }
     }
-    pressCtrlV(shift) {
+    pressKeys(keys) {
         if (!this.keyboard) {
             // GNOME 51 dropped Clutter.get_default_backend(); the stage's
             // context has the backend since GNOME 46.
@@ -173,14 +178,28 @@ export class PasteAssist {
             this.keyboard = seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
         }
         const now = () => GLib.get_monotonic_time();
-        this.keyboard.notify_keyval(now(), Clutter.KEY_Control_L, Clutter.KeyState.PRESSED);
-        if (shift)
-            this.keyboard.notify_keyval(now(), Clutter.KEY_Shift_L, Clutter.KeyState.PRESSED);
-        this.keyboard.notify_keyval(now(), Clutter.KEY_v, Clutter.KeyState.PRESSED);
-        this.keyboard.notify_keyval(now(), Clutter.KEY_v, Clutter.KeyState.RELEASED);
-        if (shift)
-            this.keyboard.notify_keyval(now(), Clutter.KEY_Shift_L, Clutter.KeyState.RELEASED);
-        this.keyboard.notify_keyval(now(), Clutter.KEY_Control_L, Clutter.KeyState.RELEASED);
+        const pressed = [];
+        let failure = null;
+        for (const key of keys) {
+            try {
+                this.keyboard.notify_keyval(now(), key, Clutter.KeyState.PRESSED);
+                pressed.push(key);
+            }
+            catch (error) {
+                failure = error;
+                break;
+            }
+        }
+        for (const key of pressed.reverse()) {
+            try {
+                this.keyboard.notify_keyval(now(), key, Clutter.KeyState.RELEASED);
+            }
+            catch (error) {
+                failure ??= error;
+            }
+        }
+        if (failure !== null)
+            throw failure;
     }
     disable() {
         if (this.focusHandler !== null) {

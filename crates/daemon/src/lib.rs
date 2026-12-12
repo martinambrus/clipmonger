@@ -19,6 +19,7 @@ use serde_json::Value;
 pub mod autostart;
 pub mod capture;
 mod cli_copy;
+mod paste_methods;
 use cli_copy::dispatch_delivery;
 #[cfg(target_os = "linux")]
 pub mod desktop_entry;
@@ -1982,7 +1983,15 @@ fn apply_config_key(
         .as_object_mut()
         .ok_or_else(|| format!("{key}: not an object"))?
         .insert(last.to_string(), value.clone());
-    *config = serde_json::from_value(root).map_err(|e| format!("{key}: {e}"))?;
+    let candidate: clipmonger_core::Config =
+        serde_json::from_value(root).map_err(|e| format!("{key}: {e}"))?;
+    for entry in &candidate.popup.paste_chords {
+        entry
+            .chord
+            .parse::<clipmonger_core::config::PasteMethod>()
+            .map_err(|e| format!("popup.paste_chords: {e}"))?;
+    }
+    *config = candidate;
     Ok(())
 }
 
@@ -2438,6 +2447,8 @@ type RestoreHook = Box<dyn FnOnce(&clipmonger_core::store::PreparedRestore) + Se
 
 #[cfg(linux_x11)]
 trait PermanentX11Engine: Send {
+    fn set_method(&mut self, _method: clipmonger_platform::paste_policy::PasteMethod) {}
+
     fn serving_health(&self) -> clipmonger_platform::types::Result<bool> {
         Err(clipmonger_platform::types::Error::Unavailable(
             "X11 engine health unknown".into(),
@@ -2485,6 +2496,10 @@ struct PermanentX11Cache {
 
 #[cfg(linux_x11)]
 impl PermanentX11Engine for clipmonger_backend_x11::X11Paste {
+    fn set_method(&mut self, method: clipmonger_platform::paste_policy::PasteMethod) {
+        self.set_method(method);
+    }
+
     fn serving_health(&self) -> clipmonger_platform::types::Result<bool> {
         clipmonger_backend_x11::X11Paste::serving_health(self)
     }
@@ -5828,6 +5843,7 @@ impl DaemonState {
         factory: impl FnOnce() -> clipmonger_platform::types::Result<Box<dyn PermanentX11Engine>>,
     ) -> clipmonger_platform::types::Result<()> {
         let restore = self.paste_budget().3;
+        let method = self.x11_paste_method(target);
         let mut engine = self.permanent_x11_engine.lock().map_err(|_| {
             clipmonger_platform::types::Error::Unavailable(
                 "permanent X11 engine state unavailable".into(),
@@ -5842,17 +5858,25 @@ impl DaemonState {
         if engine.engine.is_none() {
             engine.engine = Some(factory()?);
         }
-        engine
-            .engine
-            .as_deref()
-            .ok_or_else(|| {
-                clipmonger_platform::types::Error::Unavailable(
-                    "permanent X11 engine unavailable".into(),
-                )
-            })?
-            .deliver_with(target, id, payloads, restore, &mut |payload, write| {
+        let engine = engine.engine.as_deref_mut().ok_or_else(|| {
+            clipmonger_platform::types::Error::Unavailable(
+                "permanent X11 engine unavailable".into(),
+            )
+        })?;
+        engine.set_method(method);
+        if method == clipmonger_platform::paste_policy::PasteMethod::None {
+            let result = engine.copy(payloads, &mut |payload, write| {
                 self.x11_self_write(payload, write)
-            })
+            });
+            #[cfg(linux_wayland)]
+            if result.is_ok() {
+                notify::manual_paste();
+            }
+            return result;
+        }
+        engine.deliver_with(target, id, payloads, restore, &mut |payload, write| {
+            self.x11_self_write(payload, write)
+        })
     }
 
     fn route_permanent(backend: &str, windows: impl FnOnce(), x11: impl FnOnce()) {
@@ -6054,6 +6078,11 @@ impl DaemonState {
                 );
                 IpcError::new("unavailable", format!("paste.execute: {e}"))
             })?;
+            let method = self.resolved_paste_method(&[target.app.exe.as_str()], true);
+            if method == clipmonger_platform::paste_policy::PasteMethod::None {
+                return self.copy_for_paste(clip, payloads);
+            }
+            let paste = paste.with_method(method);
             if clipmonger_backend_windows::target_integrity(&target.handle) == Integrity::High {
                 let target_id = match target.handle {
                     clipmonger_platform::types::PlatformHandle::WinHwnd(hwnd) => {
@@ -6080,6 +6109,16 @@ impl DaemonState {
                 // administrator) already runs at the target's level: it pastes
                 // directly, and the helper would refuse it as requester anyway.
                 if clipmonger_backend_windows::current_process_integrity() != Integrity::High {
+                    if method != clipmonger_platform::paste_policy::PasteMethod::CtrlV {
+                        static WARNED: std::sync::Once = std::sync::Once::new();
+                        WARNED.call_once(|| {
+                            daemon_runtime_emit(
+                                clipmonger_core::runtime_log::Severity::Warn,
+                                "paste.method_unsupported",
+                                &[("backend", "windows_helper")],
+                            );
+                        });
+                    }
                     let res = self.paste_via_helper(&target, payloads, deadline_ms, settings);
                     if res.is_err() {
                         daemon_runtime_emit(
@@ -6226,15 +6265,20 @@ impl DaemonState {
             None => foreground.capture_target(),
         }
         .map_err(unavailable)?;
-        let (unicode_limit, _dwell, delivery, restore) = self.paste_budget();
-        let paste = MacPaste::new().map_err(unavailable)?;
+        let (unicode_limit, _dwell, _delivery, restore) = self.paste_budget();
+        let ids = foreground.identities_for_target(&target);
+        let refs: Vec<_> = ids.iter().map(String::as_str).collect();
+        let method = self.resolved_paste_method(&refs, true);
+        if method == clipmonger_platform::paste_policy::PasteMethod::None {
+            return self.copy_for_paste(clip, payloads);
+        }
+        let paste = MacPaste::new().map_err(unavailable)?.with_method(method);
         let text = payloads
             .iter()
             .find(|(mime, _)| mime.starts_with("text/plain"))
             .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok());
-        let inject = delivery == clipmonger_core::PasteDelivery::UnicodeInject
-            && payloads.len() == 1
-            && text.is_some_and(|t| t.chars().count() as u64 <= unicode_limit);
+        let inject = method == clipmonger_platform::paste_policy::PasteMethod::Type
+            && text.is_some_and(|t| t.len() as u64 <= unicode_limit);
         if let (true, Some(text)) = (inject, text) {
             foreground
                 .activate(clipmonger_backend_macos::pid_of(&target).unwrap_or_default())
@@ -6301,6 +6345,9 @@ impl DaemonState {
             None => foreground.capture_target(),
         }
         .map_err(unavailable)?;
+        if self.x11_paste_method(&target) == clipmonger_platform::paste_policy::PasteMethod::None {
+            return self.copy_for_paste(clip, payloads);
+        }
         // The UI sends the pick as it hides the popup, which may still be in
         // front: give the target a moment to come back before the engine
         // revalidates it (and refuses anything else).
@@ -6336,6 +6383,13 @@ impl DaemonState {
         use clipmonger_backend_wayland::{probe_current, WlPaste};
         let has_data =
             probe_current().protocol != clipmonger_backend_wayland::probe::Protocol::None;
+        let method = self.wayland_paste_method();
+        if method == clipmonger_platform::paste_policy::PasteMethod::None {
+            let mut result = self.copy_payloads(payloads)?;
+            result["toast"] = Value::from("paste.manual");
+            notify::manual_paste();
+            return Ok(result);
+        }
         let paste = WlPaste::new(has_data);
         // Register and write the same set, so the capture of this write is
         // recognised as ours.
@@ -6354,7 +6408,7 @@ impl DaemonState {
                 IpcError::new("unavailable", format!("paste.execute: {e}"))
             })?;
         let mut result = serde_json::json!({"pasted": true});
-        match crate::kwin::auto_paste(&self.focus, payloads) {
+        match crate::kwin::auto_paste(&self.focus, payloads, method) {
             Ok(true) => return Ok(result),
             Ok(false) => {}
             Err(reason) => {

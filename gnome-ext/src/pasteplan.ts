@@ -5,9 +5,9 @@
  * number of `paste.assist_chunk` pulls (`chunks`). `files_b64` is the
  * clip's file list (`text/uri-list`) when the payload is something else:
  * pasted into a file manager instead of the paths as text. */
-export interface AssistRequest { id: number; mime: string; data_b64?: string; size?: number; chunks?: number; inject: boolean; clipboard_only?: boolean; files_b64?: string }
+export interface AssistRequest { id: number; mime: string; data_b64?: string; size?: number; chunks?: number; inject: boolean; methods?: PasteRule[]; clipboard_only?: boolean; files_b64?: string }
 /** The `paste.assist_done` answer. */
-export interface AssistDone { id: number; ok: boolean; injected: boolean; error?: string }
+export interface AssistDone { id: number; ok: boolean; injected: boolean; error?: string; clipboard_only?: boolean; method_unsupported?: boolean }
 
 /** Largest chunked paste accepted (the daemon's default capture cap). */
 export const MAX_ASSIST_BYTES = 64 * 1024 * 1024;
@@ -44,7 +44,10 @@ export function parseAssist(params: unknown): AssistRequest | null {
   if (typeof params !== 'object' || params === null) return null;
   const p = params as Record<string, unknown>;
   if (!Number.isSafeInteger(p.id) || typeof p.mime !== 'string' || !p.mime) return null;
+  if (p.methods !== undefined && (!Array.isArray(p.methods) || p.methods.some((r) =>
+    typeof r !== 'object' || r === null || typeof r.app !== 'string' || typeof r.chord !== 'string'))) return null;
   const base = {
+    ...(Array.isArray(p.methods) ? { methods: p.methods as PasteRule[] } : {}),
     id: p.id as number, mime: p.mime, inject: p.inject === true && p.clipboard_only !== true,
     ...(p.clipboard_only === true ? { clipboard_only: true } : {}),
     ...(typeof p.files_b64 === 'string' && p.files_b64 ? { files_b64: p.files_b64 } : {}),
@@ -81,20 +84,22 @@ export function assistStep(o: {
   return o.focused === o.pressTarget ? 'inject' : 'toast';
 }
 
-/** Terminal emulators by any window identity (executable, WM_CLASS, app
- * id): they paste with Ctrl+Shift+V. Same list as
- * crates/platform/src/paste_policy.rs SHIFT_PASTE_APPS. */
-const SHIFT_PASTE_APPS = new Set([
-  'gnome-terminal', 'gnome-terminal-server', 'org.gnome.terminal', 'kgx', 'org.gnome.console',
-  'ptyxis', 'org.gnome.ptyxis', 'konsole', 'org.kde.konsole', 'xfce4-terminal', 'tilix',
-  'com.gexperts.tilix', 'terminator', 'alacritty', 'kitty', 'foot', 'footclient', 'wezterm',
-  'wezterm-gui', 'org.wezfurlong.wezterm', 'guake', 'tilda', 'terminology', 'st',
-  'com.system76.cosmicterm', 'cosmic-term',
-]);
+export type PasteMethod = 'ctrl+v' | 'ctrl+shift+v' | 'shift+insert' | 'type' | 'none';
+export interface PasteRule { app: string; chord: string }
+const METHODS = new Set(['ctrl+v', 'ctrl+shift+v', 'shift+insert', 'type', 'none']);
+const normalizeApp = (id: string) => id.trim().toLowerCase().replace(/\.(desktop|exe)$/, '');
 
-/** Whether a paste into a window with these identities needs Ctrl+Shift+V. */
-export function pasteNeedsShift(ids: readonly string[]): boolean {
-  return ids.some((id) => SHIFT_PASTE_APPS.has(id.trim().toLowerCase().replace(/\.desktop$/, '')));
+/** The daemon supplies specific rules, terminal defaults, then wildcard. */
+export function resolvePasteMethod(rules: readonly PasteRule[], ids: readonly string[]): PasteMethod {
+  const rule = rules.find((r) => r.app.trim() === '*' || (r.app.trim() !== '' && ids.some((id) => id.trim() !== '' && normalizeApp(id) === normalizeApp(r.app))));
+  return rule && METHODS.has(rule.chord) ? rule.chord as PasteMethod : 'ctrl+v';
+}
+
+/** X keyvals used by Clutter, with modifiers before the final key. */
+export function pasteKeys(method: PasteMethod): number[] {
+  if (method === 'none') return [];
+  if (method === 'shift+insert') return [0xffe1, 0xff63];
+  return method === 'ctrl+shift+v' ? [0xffe3, 0xffe1, 0x76] : [0xffe3, 0x76];
 }
 
 /** File managers by any window identity: a clip's file list pastes into

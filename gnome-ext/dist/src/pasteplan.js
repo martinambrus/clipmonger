@@ -36,7 +36,10 @@ export function parseAssist(params) {
     const p = params;
     if (!Number.isSafeInteger(p.id) || typeof p.mime !== 'string' || !p.mime)
         return null;
+    if (p.methods !== undefined && (!Array.isArray(p.methods) || p.methods.some((r) => typeof r !== 'object' || r === null || typeof r.app !== 'string' || typeof r.chord !== 'string')))
+        return null;
     const base = {
+        ...(Array.isArray(p.methods) ? { methods: p.methods } : {}),
         id: p.id, mime: p.mime, inject: p.inject === true && p.clipboard_only !== true,
         ...(p.clipboard_only === true ? { clipboard_only: true } : {}),
         ...(typeof p.files_b64 === 'string' && p.files_b64 ? { files_b64: p.files_b64 } : {}),
@@ -70,19 +73,20 @@ export function assistStep(o) {
         return o.waitedMs >= FOCUS_WAIT_MS ? 'toast' : 'wait';
     return o.focused === o.pressTarget ? 'inject' : 'toast';
 }
-/** Terminal emulators by any window identity (executable, WM_CLASS, app
- * id): they paste with Ctrl+Shift+V. Same list as
- * crates/platform/src/paste_policy.rs SHIFT_PASTE_APPS. */
-const SHIFT_PASTE_APPS = new Set([
-    'gnome-terminal', 'gnome-terminal-server', 'org.gnome.terminal', 'kgx', 'org.gnome.console',
-    'ptyxis', 'org.gnome.ptyxis', 'konsole', 'org.kde.konsole', 'xfce4-terminal', 'tilix',
-    'com.gexperts.tilix', 'terminator', 'alacritty', 'kitty', 'foot', 'footclient', 'wezterm',
-    'wezterm-gui', 'org.wezfurlong.wezterm', 'guake', 'tilda', 'terminology', 'st',
-    'com.system76.cosmicterm', 'cosmic-term',
-]);
-/** Whether a paste into a window with these identities needs Ctrl+Shift+V. */
-export function pasteNeedsShift(ids) {
-    return ids.some((id) => SHIFT_PASTE_APPS.has(id.trim().toLowerCase().replace(/\.desktop$/, '')));
+const METHODS = new Set(['ctrl+v', 'ctrl+shift+v', 'shift+insert', 'type', 'none']);
+const normalizeApp = (id) => id.trim().toLowerCase().replace(/\.(desktop|exe)$/, '');
+/** The daemon supplies specific rules, terminal defaults, then wildcard. */
+export function resolvePasteMethod(rules, ids) {
+    const rule = rules.find((r) => r.app.trim() === '*' || (r.app.trim() !== '' && ids.some((id) => id.trim() !== '' && normalizeApp(id) === normalizeApp(r.app))));
+    return rule && METHODS.has(rule.chord) ? rule.chord : 'ctrl+v';
+}
+/** X keyvals used by Clutter, with modifiers before the final key. */
+export function pasteKeys(method) {
+    if (method === 'none')
+        return [];
+    if (method === 'shift+insert')
+        return [0xffe1, 0xff63];
+    return method === 'ctrl+shift+v' ? [0xffe3, 0xffe1, 0x76] : [0xffe3, 0x76];
 }
 /** File managers by any window identity: a clip's file list pastes into
  * them as files, not as the paths' text. GTK file managers that read

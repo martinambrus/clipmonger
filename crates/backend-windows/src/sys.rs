@@ -2844,3 +2844,60 @@ pub(crate) mod task {
         }
     }
 }
+
+/// Send virtual-key edges with explicit flags, including extended Insert.
+/// Release any keys left down if Windows accepts only part of the batch.
+#[cfg(windows)]
+pub(crate) fn send_key_events(events: &[(u16, u32)]) -> std::result::Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    };
+    let input = |&(key, flags): &(u16, u32)| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let batch: Vec<INPUT> = events.iter().map(input).collect();
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let count = u32::try_from(batch.len()).map_err(|_| "input batch too large")?;
+    let size = i32::try_from(std::mem::size_of::<INPUT>()).unwrap_or_default();
+    // The buffer contains count initialized INPUT records and lives across FFI.
+    let sent = unsafe { SendInput(count, batch.as_ptr(), size) };
+    if sent == count {
+        return Ok(());
+    }
+    let mut held = Vec::new();
+    for &(key, flags) in events
+        .iter()
+        .take(usize::try_from(sent).unwrap_or_default())
+    {
+        if flags & 2 == 0 {
+            held.push((key, flags));
+        } else {
+            held.retain(|&(pressed, _)| pressed != key);
+        }
+    }
+    let releases: Vec<INPUT> = held
+        .into_iter()
+        .rev()
+        .map(|(key, flags)| input(&(key, flags | 2)))
+        .collect();
+    if let Ok(count) = u32::try_from(releases.len()) {
+        if count > 0 {
+            // Same initialized-buffer contract as the original batch.
+            unsafe {
+                SendInput(count, releases.as_ptr(), size);
+            }
+        }
+    }
+    Err("SendInput refused paste chord".into())
+}

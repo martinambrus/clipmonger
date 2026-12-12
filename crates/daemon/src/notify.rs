@@ -65,6 +65,16 @@ async fn send(body: &str) -> zbus::Result<()> {
     Ok(())
 }
 
+/// Show the configured clipboard-only delivery hint.
+pub(crate) fn manual_paste() {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async {
+        let _ = send("Copied — paste it yourself").await;
+    });
+}
+
 /// Show the press-Ctrl+V hint without blocking the paste reply.
 pub(crate) fn press_ctrl_v() {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {

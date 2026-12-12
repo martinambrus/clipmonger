@@ -197,14 +197,6 @@ fn wait_focus_left(focus: &Mutex<Focus>) -> Result<Focus, String> {
     Ok(now)
 }
 
-/// Whether the paste into the `focus` target needs Ctrl+Shift+V.
-fn needs_shift(focus: &Focus) -> bool {
-    focus.target.as_ref().is_some_and(|ids| {
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        clipmonger_platform::paste_policy::paste_needs_shift(&ids)
-    })
-}
-
 /// Wait for focus to leave our popup, then press the paste chord: through
 /// `KWin`'s fake input on `KWin`, through a virtual keyboard on wlroots-family
 /// compositors ([`crate::wlr::is_wlr_wayland`]).
@@ -218,16 +210,21 @@ fn needs_shift(focus: &Focus) -> bool {
 ///
 /// When focus is still on our own window after [`FOCUS_WAIT`]: pasting
 /// then would type into the popup.
-pub fn auto_paste(focus: &Mutex<Focus>, payloads: &[(String, Vec<u8>)]) -> Result<bool, String> {
+pub fn auto_paste(
+    focus: &Mutex<Focus>,
+    payloads: &[(String, Vec<u8>)],
+    method: clipmonger_platform::paste_policy::PasteMethod,
+) -> Result<bool, String> {
+    if method == clipmonger_platform::paste_policy::PasteMethod::None {
+        return Ok(true);
+    }
     if is_kwin_wayland() {
-        let now = wait_focus_left(focus)?;
+        let _now = wait_focus_left(focus)?;
         std::thread::sleep(settle_for(payloads));
         let Ok(mut input) = clipmonger_backend_wayland::fake_input::FakeInput::connect() else {
             return Ok(false);
         };
-        input
-            .paste_chord(needs_shift(&now))
-            .map_err(|e| e.to_string())?;
+        input.paste_method(method).map_err(|e| e.to_string())?;
         return Ok(true);
     }
     if !crate::wlr::is_wlr_wayland() {
@@ -242,11 +239,9 @@ pub fn auto_paste(focus: &Mutex<Focus>, payloads: &[(String, Vec<u8>)]) -> Resul
     else {
         return Ok(false);
     };
-    let now = wait_focus_left(focus)?;
+    let _now = wait_focus_left(focus)?;
     std::thread::sleep(settle_for(payloads));
-    keyboard
-        .paste_chord(needs_shift(&now))
-        .map_err(|e| e.to_string())?;
+    keyboard.paste_method(method).map_err(|e| e.to_string())?;
     Ok(true)
 }
 

@@ -6,6 +6,7 @@
 
 #[cfg(windows)]
 use clipmonger_platform::paste_policy::check_target;
+use clipmonger_platform::paste_policy::PasteMethod;
 use clipmonger_platform::traits::PasteEngine;
 use clipmonger_platform::types::{Affinity, ClipRef, Error, PasteStrategy, PasteTarget, Result};
 
@@ -38,6 +39,7 @@ pub fn delivery_route(
 
 /// Paste delivery engine.
 pub struct WinPaste {
+    method: PasteMethod,
     #[cfg_attr(not(windows), allow(dead_code))]
     unicode_limit: usize,
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -49,10 +51,19 @@ pub struct WinPaste {
 }
 
 impl WinPaste {
+    /// Apply a per-program method, including the typing delivery preference.
+    #[must_use]
+    pub fn with_method(mut self, method: PasteMethod) -> Self {
+        self.method = method;
+        self.clipboard_first = method != PasteMethod::Type;
+        self
+    }
+
     /// Create with the `popup.unicode_limit` byte budget.
     #[must_use]
     pub fn new(unicode_limit: usize) -> Self {
         Self {
+            method: PasteMethod::CtrlV,
             unicode_limit,
             dwell_ms: 1000,
             clipboard_first: false,
@@ -116,6 +127,10 @@ impl WinPaste {
         #[cfg(windows)]
         {
             let _ = clip;
+            if self.method == PasteMethod::None {
+                ClipboardSwap::begin_with(payloads, false, observer)?;
+                return Ok(());
+            }
             if crate::foreground::target_integrity(&target.handle)
                 == crate::foreground::Integrity::High
                 && crate::foreground::current_process_integrity()
@@ -131,7 +146,7 @@ impl WinPaste {
             check_target(target, current.as_ref())?;
             let text = payloads
                 .iter()
-                .find(|(mime, _)| mime == "text/plain")
+                .find(|(mime, _)| mime.starts_with("text/plain"))
                 .map(|(_, bytes)| bytes.clone());
             match delivery_route(
                 self.clipboard_first,
@@ -140,9 +155,13 @@ impl WinPaste {
             ) {
                 DeliveryRoute::Inject => inject_text(&text.unwrap_or_default())
                     .map_err(|detail| Error::Io(format!("unicode inject failed: {detail}"))),
-                DeliveryRoute::Clipboard => {
-                    clipboard_restore(payloads, self.dwell_ms, self.restore_clipboard, observer)
-                }
+                DeliveryRoute::Clipboard => clipboard_restore(
+                    payloads,
+                    self.dwell_ms,
+                    self.restore_clipboard,
+                    observer,
+                    self.method,
+                ),
             }
         }
         #[cfg(not(windows))]
@@ -231,6 +250,29 @@ pub fn worker_press_paste_chord() -> std::result::Result<(), String> {
     {
         Err("paste chord needs a Windows session".to_string())
     }
+}
+
+/// Virtual-key and KEYEVENTF flags for each edge of a resolved paste chord.
+#[must_use]
+pub fn method_events(method: PasteMethod) -> Vec<(u16, u32)> {
+    let keys: &[u16] = match method {
+        PasteMethod::None => &[],
+        PasteMethod::ShiftInsert => &[0x10, 0x2d],
+        PasteMethod::CtrlShiftV => &[0x11, 0x10, 0x56],
+        PasteMethod::CtrlV | PasteMethod::Type => &[0x11, 0x56],
+    };
+    let flags = |key| u32::from(key == 0x2d);
+    keys.iter()
+        .map(|&key| (key, flags(key)))
+        .chain(keys.iter().rev().map(|&key| (key, flags(key) | 2)))
+        .collect()
+}
+
+#[cfg(windows)]
+fn press_method(method: PasteMethod) -> std::result::Result<(), String> {
+    crate::sys::wait_modifiers_released(std::time::Duration::from_millis(1500))
+        .map_err(|e| e.to_string())?;
+    crate::sys::send_key_events(&method_events(method))
 }
 
 /// Formats a guarded restore puts back, by registered name (text, bitmaps
@@ -426,13 +468,14 @@ fn clipboard_restore(
     dwell_ms: u64,
     restore: bool,
     observer: Option<&dyn ClipboardWriteObserver>,
+    method: PasteMethod,
 ) -> Result<()> {
     let swap = ClipboardSwap::begin_with(payloads, restore, observer)?;
     finalize_paste(
         swap,
         dwell_ms,
         restore,
-        worker_press_paste_chord,
+        || press_method(method),
         |swap, dwell, restore| swap.finish_with(dwell, restore, observer),
     )
 }
@@ -565,5 +608,30 @@ mod finalization_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod method_tests {
+    use super::*;
+    use clipmonger_platform::paste_policy::PasteMethod;
+    #[test]
+    fn insert_is_extended_on_both_edges_and_none_sends_nothing() {
+        assert_eq!(
+            method_events(PasteMethod::ShiftInsert),
+            [(0x10, 0), (0x2d, 1), (0x2d, 3), (0x10, 2)]
+        );
+        assert_eq!(
+            method_events(PasteMethod::CtrlShiftV),
+            [
+                (0x11, 0),
+                (0x10, 0),
+                (0x56, 0),
+                (0x56, 2),
+                (0x10, 2),
+                (0x11, 2)
+            ]
+        );
+        assert_eq!(method_events(PasteMethod::None), Vec::<(u16, u32)>::new());
     }
 }

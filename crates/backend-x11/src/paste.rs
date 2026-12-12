@@ -4,7 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use clipmonger_platform::paste_policy::{check_target, guarded_restore_decision};
+use clipmonger_platform::paste_policy::{
+    check_target, guarded_restore_decision, resolve_paste_method, PasteMethod,
+};
 use clipmonger_platform::traits::{ClipboardTransfer as _, PasteEngine};
 use clipmonger_platform::types::{
     Affinity, ClipRef, Error, PasteStrategy, PasteTarget, PlatformHandle, Result,
@@ -81,11 +83,17 @@ fn wait_modifier_state(
 
 /// X11 paste engine (`ClipboardRestore` only).
 pub struct X11Paste {
+    method: Option<PasteMethod>,
     transfer: X11Transfer,
     display: Option<String>,
 }
 
 impl X11Paste {
+    /// Set the method resolved by the daemon for this operation.
+    pub fn set_method(&mut self, method: PasteMethod) {
+        self.method = Some(method);
+    }
+
     /// Report health of the retained clipboard-serving connection.
     ///
     /// # Errors
@@ -118,6 +126,7 @@ impl X11Paste {
         #[cfg(unix)]
         {
             Ok(Self {
+                method: None,
                 transfer: X11Transfer::connect(display)?,
                 display: session::display_name(display),
             })
@@ -186,6 +195,9 @@ impl X11Paste {
         if payloads.is_empty() {
             return Err(Error::Unsupported("nothing to paste".to_string()));
         }
+        if self.method == Some(PasteMethod::None) {
+            return write(payloads, &mut || self.transfer.write(payloads));
+        }
         let foreground = X11Foreground::connect(self.display.as_deref())?;
         // Revalidate when a foreground window is known (bare Xvfb has no
         // window manager, so an unknown foreground proceeds after an
@@ -218,7 +230,8 @@ impl X11Paste {
         refocus_window(self.display.as_deref(), target_window(target));
         let chord = send_paste_chord(
             self.display.as_deref(),
-            clipmonger_platform::paste_policy::paste_needs_shift(&[target.app.exe.as_str()]),
+            self.method
+                .unwrap_or_else(|| resolve_paste_method(&[], &[target.app.exe.as_str()])),
         );
         if let Err(error) = chord {
             // Roll back: put the saved clipboard back while it is still ours.
@@ -361,6 +374,7 @@ fn focus_within(conn: &impl x11rb14::connection::Connection, win: u32) -> bool {
 const XK_CONTROL_L: u32 = 0xffe3;
 const XK_SHIFT_L: u32 = 0xffe1;
 const XK_V: u32 = 0x0076;
+const XK_INSERT: u32 = 0xff63;
 
 /// The first keycode whose base keysym is `keysym` in a keyboard mapping
 /// that starts at `min` with `per` keysyms per keycode.
@@ -374,9 +388,17 @@ fn keycode_in(min: u8, per: usize, keysyms: &[u32], keysym: u32) -> Option<u8> {
     min.checked_add(u8::try_from(index).ok()?)
 }
 
-/// Send Ctrl+V, or Ctrl+Shift+V into a terminal, as plain `XTest` key
-/// events on the keycodes the current keymap gives those keys.
-fn send_paste_chord(display: Option<&str>, shift: bool) -> Result<()> {
+/// Logical keys of the resolved paste chord, before keymap lookup.
+fn chord_keysyms(method: PasteMethod) -> Vec<u32> {
+    match method {
+        PasteMethod::None => vec![],
+        PasteMethod::ShiftInsert => vec![XK_SHIFT_L, XK_INSERT],
+        PasteMethod::CtrlShiftV => vec![XK_CONTROL_L, XK_SHIFT_L, XK_V],
+        PasteMethod::CtrlV | PasteMethod::Type => vec![XK_CONTROL_L, XK_V],
+    }
+}
+
+fn send_paste_chord(display: Option<&str>, method: PasteMethod) -> Result<()> {
     use x11rb14::protocol::xtest::ConnectionExt as _;
 
     let (conn, screen) = session::connect(display)?;
@@ -393,11 +415,10 @@ fn send_paste_chord(display: Option<&str>, shift: bool) -> Result<()> {
         keycode_in(min, per, &map.keysyms, keysym)
             .ok_or_else(|| Error::Unavailable(format!("no keycode mapped to keysym {keysym:#x}")))
     };
-    let mut chord = vec![code(XK_CONTROL_L)?];
-    if shift {
-        chord.push(code(XK_SHIFT_L)?);
-    }
-    chord.push(code(XK_V)?);
+    let chord = chord_keysyms(method)
+        .into_iter()
+        .map(code)
+        .collect::<Result<Vec<_>>>()?;
     let sent = press_and_release(&chord, |press, keycode| {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
@@ -508,5 +529,23 @@ mod modifier_wait_tests {
             )))
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod method_tests {
+    use super::*;
+    use clipmonger_platform::paste_policy::PasteMethod;
+    #[test]
+    fn configured_methods_choose_keys_and_none_sends_nothing() {
+        assert_eq!(
+            chord_keysyms(PasteMethod::ShiftInsert),
+            vec![XK_SHIFT_L, XK_INSERT]
+        );
+        assert_eq!(
+            chord_keysyms(PasteMethod::CtrlShiftV),
+            vec![XK_CONTROL_L, XK_SHIFT_L, XK_V]
+        );
+        assert_eq!(chord_keysyms(PasteMethod::None), Vec::<u32>::new());
     }
 }

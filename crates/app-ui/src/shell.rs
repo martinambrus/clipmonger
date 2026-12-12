@@ -292,7 +292,9 @@ impl Shell {
     fn on_bridge(&mut self, event: UiEvent) -> Vec<Effect> {
         match event {
             UiEvent::ShowPopup(push) => self.on_push(&push),
-            UiEvent::PasteFailed(message) => self.on_paste_failed(message),
+            UiEvent::PasteFailed(message) | UiEvent::PasteNotice(message) => {
+                self.on_paste_failed(message)
+            }
             UiEvent::ExecFailed(_, error) => {
                 let message = if error.code == "unavailable" || error.code == "denied" {
                     strings::text("popup.paste_blocked").to_string()

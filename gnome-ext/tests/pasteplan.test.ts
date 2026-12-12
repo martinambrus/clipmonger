@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAssist, isTextMime, assistStep, pasteNeedsShift, pasteWantsFiles, copiedFiles, joinChunks, injectSettleMs, SMALL_TEXT_BYTES, FOCUS_WAIT_MS, PRESS_TARGET_MAX_AGE_MS, MAX_ASSIST_CHUNKS } from '../src/pasteplan.js';
+import { parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, joinChunks, injectSettleMs, SMALL_TEXT_BYTES, FOCUS_WAIT_MS, PRESS_TARGET_MAX_AGE_MS, MAX_ASSIST_CHUNKS } from '../src/pasteplan.js';
 
 test('parseAssist validates the daemon request', () => {
   assert.deepEqual(parseAssist({ id: 3, mime: 'text/plain', data_b64: 'aGk=', inject: true }),
@@ -29,14 +29,12 @@ test('assistStep injects only into the press target, else toasts or waits', () =
   assert.equal(assistStep({ ...base, inject: false }), 'toast');
 });
 
-test('terminals paste with Ctrl+Shift+V, other windows with Ctrl+V', () => {
-  assert.equal(pasteNeedsShift(['org.gnome.Terminal', 'Gnome-terminal', 'gnome-terminal-server']), true);
-  assert.equal(pasteNeedsShift(['org.gnome.Ptyxis.desktop']), true);
-  assert.equal(pasteNeedsShift(['Alacritty']), true);
-  assert.equal(pasteNeedsShift(['org.gnome.TextEditor', 'gnome-text-editor']), false);
-  assert.equal(pasteNeedsShift(['firefox_firefox', 'firefox']), false);
-  assert.equal(pasteNeedsShift(['xterm']), false, 'xterm pastes with Shift+Insert');
-  assert.equal(pasteNeedsShift([]), false);
+test('daemon-provided terminal rules select the chord and none sends no keyvals', () => {
+  const rules = [{app:'org.gnome.Terminal', chord:'ctrl+shift+v'}, {app:'*', chord:'ctrl+v'}];
+  assert.equal(resolvePasteMethod(rules, ['org.gnome.Terminal.desktop']), 'ctrl+shift+v');
+  assert.deepEqual(pasteKeys('shift+insert'), [0xffe1, 0xff63]);
+  assert.deepEqual(pasteKeys('ctrl+shift+v'), [0xffe3, 0xffe1, 0x76]);
+  assert.deepEqual(pasteKeys('none'), []);
 });
 
 test('a clip too large for one frame is announced with its size and chunk count', () => {
@@ -88,4 +86,19 @@ test('clipboard-only assist cannot inject, wait for focus or request a toast', (
   assert.equal(request?.inject, false);
   const copy = { inject: true, clipboardOnly: true, pressTarget: 7, pressAgeMs: 0, focused: 7, popupFocused: true, waitedMs: 0 };
   assert.equal(assistStep(copy), 'done');
+});
+
+test('daemon method rules choose any identity, preserve order and support none', () => {
+  const rules = [{app:'kitty', chord:'shift+insert'}, {app:'*', chord:'none'}];
+  assert.equal(resolvePasteMethod(rules, ['binary', 'KITTY.desktop']), 'shift+insert');
+  assert.equal(resolvePasteMethod(rules, ['browser']), 'none');
+  assert.equal(resolvePasteMethod([], ['browser']), 'ctrl+v');
+});
+
+test('method table parses safely and empty program rows never match missing identities', () => {
+  const methods = [{app:'', chord:'none'}, {app:'*', chord:'shift+insert'}];
+  assert.equal(resolvePasteMethod(methods, ['']), 'shift+insert');
+  assert.deepEqual(parseAssist({id:1, mime:'text/plain', data_b64:'', methods})?.methods, methods);
+  assert.equal(parseAssist({id:1, mime:'text/plain', data_b64:'', methods:[{app:'x', chord:7}]}), null);
+  assert.equal(resolvePasteMethod([{app:'*', chord:'invalid'}], ['x']), 'ctrl+v');
 });

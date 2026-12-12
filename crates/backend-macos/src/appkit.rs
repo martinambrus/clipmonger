@@ -263,6 +263,10 @@ pub(crate) fn png_to_tiff(png: &[u8]) -> Option<Vec<u8>> {
 fn running_app(app: &NSRunningApplication) -> RunningApp {
     RunningApp {
         pid: app.processIdentifier(),
+        executable: app
+            .executableURL()
+            .and_then(|url| url.lastPathComponent())
+            .map(|name| name.to_string()),
         bundle_id: app.bundleIdentifier().map(|s| s.to_string()),
         name: app.localizedName().map(|s| s.to_string()),
     }

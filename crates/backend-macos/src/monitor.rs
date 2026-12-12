@@ -297,6 +297,7 @@ mod tests {
         }
         let app = RunningApp {
             pid: 9,
+            executable: None,
             bundle_id: Some("com.1password.1password".into()),
             name: Some("1Password".into()),
         };

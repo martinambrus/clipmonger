@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use clipmonger_platform::paste_policy::PasteMethod;
 use clipmonger_platform::types::{Error, Result};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_registry::WlRegistry;
@@ -24,6 +25,8 @@ const KEY_LEFTCTRL: u32 = 29;
 const KEY_LEFTSHIFT: u32 = 42;
 /// evdev `KEY_V`.
 const KEY_V: u32 = 47;
+/// evdev `KEY_INSERT`.
+const KEY_INSERT: u32 = 110;
 /// `wl_keyboard` key state: released.
 const RELEASED: u32 = 0;
 /// `wl_keyboard` key state: pressed.
@@ -38,13 +41,36 @@ const KEY_GAP: Duration = Duration::from_millis(12);
 /// The key events for one paste chord, in order (`(key, state)`).
 #[must_use]
 pub fn chord_events(shift: bool) -> Vec<(u32, u32)> {
-    let mut mods = vec![KEY_LEFTCTRL];
+    method_events(if shift {
+        PasteMethod::CtrlShiftV
+    } else {
+        PasteMethod::CtrlV
+    })
+}
+
+/// Native events for a resolved paste method. Clipboard-only sends none.
+#[must_use]
+pub fn method_events(method: PasteMethod) -> Vec<(u32, u32)> {
+    if method == PasteMethod::None {
+        return vec![];
+    }
+    let shift = matches!(method, PasteMethod::ShiftInsert | PasteMethod::CtrlShiftV);
+    let mut mods = if method == PasteMethod::ShiftInsert {
+        vec![]
+    } else {
+        vec![KEY_LEFTCTRL]
+    };
+    let key = if method == PasteMethod::ShiftInsert {
+        KEY_INSERT
+    } else {
+        KEY_V
+    };
     if shift {
         mods.push(KEY_LEFTSHIFT);
     }
     let mut events: Vec<(u32, u32)> = mods.iter().map(|&key| (key, PRESSED)).collect();
-    events.push((KEY_V, PRESSED));
-    events.push((KEY_V, RELEASED));
+    events.push((key, PRESSED));
+    events.push((key, RELEASED));
     events.extend(mods.iter().rev().map(|&key| (key, RELEASED)));
     events
 }
@@ -114,7 +140,18 @@ impl FakeInput {
     /// drops events from an untrusted client without an error, so success
     /// here does not prove the chord arrived.
     pub fn paste_chord(&mut self, shift: bool) -> Result<()> {
-        for (key, state) in chord_events(shift) {
+        self.paste_method(if shift {
+            PasteMethod::CtrlShiftV
+        } else {
+            PasteMethod::CtrlV
+        })
+    }
+
+    /// Send a resolved method through the compositor.
+    /// # Errors
+    /// Returns an error when the compositor connection fails.
+    pub fn paste_method(&mut self, method: PasteMethod) -> Result<()> {
+        for (key, state) in method_events(method) {
             self.input.keyboard_key(key, state);
             self.queue
                 .flush()
@@ -148,5 +185,19 @@ mod tests {
             chord_events(true),
             [(29, 1), (42, 1), (47, 1), (47, 0), (42, 0), (29, 0)]
         );
+    }
+}
+
+#[cfg(test)]
+mod method_tests {
+    use super::*;
+    use clipmonger_platform::paste_policy::PasteMethod;
+    #[test]
+    fn configured_method_selects_shift_insert_and_none() {
+        assert_eq!(
+            method_events(PasteMethod::ShiftInsert),
+            [(42, 1), (110, 1), (110, 0), (42, 0)]
+        );
+        assert_eq!(method_events(PasteMethod::None), Vec::<(u32, u32)>::new());
     }
 }

@@ -1174,6 +1174,7 @@ impl PopupApp {
                 self.feed(Event::Bridge(UiEvent::ShowPopup(push)));
             }
             event @ (UiEvent::ShowPopup(_)
+            | UiEvent::PasteNotice(_)
             | UiEvent::PasteFailed(_)
             | UiEvent::ExecFailed(..)
             | UiEvent::Offline(_)

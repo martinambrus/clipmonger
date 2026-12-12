@@ -14,6 +14,8 @@ pub struct RunningApp {
     pub pid: i32,
     /// `CFBundleIdentifier`, if bundled.
     pub bundle_id: Option<String>,
+    /// Executable basename when reported by the running application.
+    pub executable: Option<String>,
     /// Localized name.
     pub name: Option<String>,
 }
@@ -128,6 +130,20 @@ pub struct MacForeground {
 }
 
 impl MacForeground {
+    /// Bundle id and application name available for a captured process.
+    #[must_use]
+    pub fn identities_for_target(&self, target: &PasteTarget) -> Vec<String> {
+        let mut ids = vec![target.app.exe.clone()];
+        if let Some(app) = pid_of(target).and_then(os::app_for_pid) {
+            ids.extend(
+                [app.bundle_id, app.name, app.executable]
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        ids
+    }
+
     /// Bind to the workspace.
     ///
     /// # Errors
@@ -222,6 +238,7 @@ mod tests {
     fn pid_handles_roundtrip() {
         let app = RunningApp {
             pid: 4242,
+            executable: None,
             bundle_id: Some("com.apple.TextEdit".into()),
             name: Some("TextEdit".into()),
         };
@@ -240,6 +257,7 @@ mod tests {
         use std::cell::Cell;
         let app = || RunningApp {
             pid: 357,
+            executable: None,
             bundle_id: Some("com.apple.TextEdit".into()),
             name: Some("TextEdit".into()),
         };
@@ -303,6 +321,7 @@ mod tests {
     fn denylist_matches_bundle_id_or_name_case_insensitively() {
         let app = RunningApp {
             pid: 1,
+            executable: None,
             bundle_id: Some("com.agilebits.onepassword7".into()),
             name: Some("1Password 7".into()),
         };
@@ -311,6 +330,7 @@ mod tests {
         assert!(!app.denylisted(&["keepass".into(), String::new()]));
         let bare = RunningApp {
             pid: 1,
+            executable: None,
             bundle_id: None,
             name: None,
         };

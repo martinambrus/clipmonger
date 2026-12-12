@@ -1,6 +1,7 @@
 //! Frozen v1 string catalog with a locale fallback rule.
 
 const ENTRIES: &[(&str, &str)] = &[
+    ("paste.manual", "Copied — paste it yourself"),
     ("popup.colour_opaque", "#{hex} · rgb({r}, {g}, {b})"),
     ("popup.colour_alpha", "#{hex} · rgba({r}, {g}, {b}, {a})"),
     ("popup.search_hint", "Search history and permanents"),
@@ -308,6 +309,7 @@ pub const IDS: &[&str] = &[
     "popup.stale_target",
     "popup.paste_ok",
     "popup.paste_blocked",
+    "paste.manual",
     "paste.press_ctrl_v",
     "popup.delete_confirm",
     "popup.clip_set",

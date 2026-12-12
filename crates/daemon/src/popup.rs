@@ -165,6 +165,9 @@ impl DaemonState {
             id
         };
         let mut params = serde_json::json!({"id": id, "mime": mime, "inject": !clipboard_only});
+        if !clipboard_only {
+            params["methods"] = self.extension_paste_rules();
+        }
         if clipboard_only {
             params["clipboard_only"] = serde_json::Value::Bool(true);
         }
@@ -214,12 +217,43 @@ impl DaemonState {
                 format!("{operation}: {why}"),
             )));
         }
+        let files = files.filter(|_| answer.get("clipboard_only").and_then(serde_json::Value::as_bool) != Some(true));
         let hashes = self.assist_capture_hashes(mime, bytes, files);
         if let Ok(mut trigger) = self.popup.lock() {
             trigger.last_assist = Some((hashes, Instant::now()));
         }
+        Some(Ok(Self::assist_delivery_result(
+            &answer,
+            mime,
+            clipboard_only,
+        )))
+    }
+
+    #[cfg(linux_wayland)]
+    fn assist_delivery_result(
+        answer: &serde_json::Value,
+        mime: &str,
+        clipboard_only: bool,
+    ) -> serde_json::Value {
         if clipboard_only {
-            return Some(Ok(serde_json::json!({"copied":true,"format":mime})));
+            return serde_json::json!({"copied":true,"format":mime});
+        }
+        if answer
+            .get("method_unsupported")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            super::paste_methods::supported_method(
+                clipmonger_platform::paste_policy::PasteMethod::Type,
+                false,
+            );
+        }
+        if answer
+            .get("clipboard_only")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            return serde_json::json!({"copied":true,"format":mime,"toast":"paste.manual"});
         }
         let injected = answer
             .get("injected")
@@ -229,7 +263,7 @@ impl DaemonState {
         if !injected {
             result["toast"] = serde_json::Value::from(PRESS_CTRL_V_TOAST);
         }
-        Some(Ok(result))
+        result
     }
 
     #[cfg(linux_wayland)]
@@ -1504,6 +1538,59 @@ mod tests {
             assert_eq!(state.status_reply()["last_skip"]["reason"], "format_limit");
             state.note_skip("private");
         }
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn extension_receives_ordered_rules_and_reports_manual_delivery() {
+        let (state, sock, _) = served("assist-method").await;
+        let mut cfg = clipmonger_core::Config::default();
+        cfg.popup.paste_chords = vec![
+            clipmonger_core::config::PasteChord {
+                app: "kitty".into(),
+                chord: "none".into(),
+            },
+            clipmonger_core::config::PasteChord {
+                app: "*".into(),
+                chord: "type".into(),
+            },
+        ];
+        state.set_config(cfg);
+        let seen = fake_extension(&sock, |params| {
+            Some(json!({"id":params["id"],"ok":true,"injected":false,"clipboard_only":true}))
+        });
+        let text = [
+            ("text/plain".to_string(), b"manual".to_vec()),
+            (
+                "text/uri-list".to_string(),
+                b"file:///tmp/manual\r\n".to_vec(),
+            ),
+        ];
+        assert_eq!(
+            state.paste_via_extension(&text).unwrap().unwrap(),
+            json!({"copied":true,"format":"text/plain","toast":"paste.manual"})
+        );
+        assert!(
+            !state.assist_echo(&text[1..]),
+            "an unpublished file list is a real user copy"
+        );
+        assert!(
+            state.assist_echo(&text[..1]),
+            "only the published text is suppressed"
+        );
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        let rules = params["methods"].as_array().unwrap();
+        assert_eq!(rules[0], json!({"app":"kitty","chord":"none"}));
+        assert_eq!(rules.last().unwrap(), &json!({"app":"*","chord":"type"}));
+        assert!(rules
+            .iter()
+            .any(|rule| rule == &json!({"app":"org.kde.konsole","chord":"ctrl+shift+v"})));
+        assert_eq!(
+            state.copy_via_extension(&text).unwrap().unwrap(),
+            json!({"copied":true,"format":"text/plain"})
+        );
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(params.get("methods").is_none());
     }
 
     #[cfg(linux_wayland)]

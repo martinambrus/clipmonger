@@ -9,7 +9,7 @@
 use std::time::{Duration, Instant};
 
 use clipmonger_platform::chord::Chord;
-use clipmonger_platform::paste_policy::guarded_restore_decision;
+use clipmonger_platform::paste_policy::{guarded_restore_decision, PasteMethod};
 use clipmonger_platform::traits::{ClipboardTransfer as _, PasteEngine};
 use clipmonger_platform::types::{Affinity, ClipRef, Error, PasteStrategy, PasteTarget, Result};
 
@@ -101,6 +101,33 @@ fn paste_chord() -> KeyChord {
     }
 }
 
+fn method_chord(method: PasteMethod) -> Option<KeyChord> {
+    match method {
+        PasteMethod::None => None,
+        PasteMethod::ShiftInsert => Some(KeyChord {
+            mods: vec![Modifier {
+                code: keys::KVK_SHIFT,
+                flag: keys::FLAG_SHIFT,
+            }],
+            key: 0x72,
+        }),
+        PasteMethod::CtrlShiftV => Some(KeyChord {
+            mods: vec![
+                Modifier {
+                    code: keys::KVK_CONTROL,
+                    flag: keys::FLAG_CONTROL,
+                },
+                Modifier {
+                    code: keys::KVK_SHIFT,
+                    flag: keys::FLAG_SHIFT,
+                },
+            ],
+            key: keys::KVK_V,
+        }),
+        PasteMethod::CtrlV | PasteMethod::Type => Some(paste_chord()),
+    }
+}
+
 /// Bytes compared by the guarded restore: the text payload when present,
 /// else the first payload.
 fn primary_payload(payloads: &[(String, Vec<u8>)]) -> Option<&(String, Vec<u8>)> {
@@ -116,11 +143,19 @@ fn content_hash(bytes: &[u8]) -> u64 {
 
 /// macOS paste engine (`ClipboardRestore`).
 pub struct MacPaste {
+    method: PasteMethod,
     transfer: MacTransfer,
     foreground: MacForeground,
 }
 
 impl MacPaste {
+    /// Override the standard paste shortcut for this operation.
+    #[must_use]
+    pub fn with_method(mut self, method: PasteMethod) -> Self {
+        self.method = method;
+        self
+    }
+
     /// Bind to the pasteboard and workspace.
     ///
     /// # Errors
@@ -128,6 +163,7 @@ impl MacPaste {
     /// [`Error::Unavailable`] off macOS or without a user session.
     pub fn new() -> Result<Self> {
         Ok(Self {
+            method: PasteMethod::CtrlV,
             transfer: MacTransfer::new()?,
             foreground: MacForeground::new()?,
         })
@@ -198,6 +234,11 @@ impl MacPaste {
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<()> {
         let _ = clip;
+        if self.method == PasteMethod::None {
+            return write(payloads, &mut || {
+                self.transfer.write_counted(payloads).map(drop)
+            });
+        }
         if payloads.is_empty() {
             return Err(Error::Unsupported("nothing to paste".to_string()));
         }
@@ -234,7 +275,9 @@ impl MacPaste {
 
         self.bring_to_front(pid)?;
         input_allowed()?;
-        post_chord(&paste_chord())?;
+        if let Some(chord) = method_chord(self.method) {
+            post_chord(&chord)?;
+        }
 
         let Some(saved) = saved else {
             return Ok(());
@@ -332,5 +375,28 @@ mod tests {
     #[test]
     fn unavailable_off_macos() {
         assert!(matches!(MacPaste::new(), Err(Error::Unavailable(_))));
+    }
+}
+
+#[cfg(test)]
+mod method_tests {
+    use super::*;
+    use clipmonger_platform::paste_policy::PasteMethod;
+    #[test]
+    fn configured_method_chooses_keys_and_none_sends_nothing() {
+        let rules = [clipmonger_core::config::PasteChord {
+            app: "com.demo.Console".into(),
+            chord: "shift+insert".into(),
+        }];
+        let method =
+            clipmonger_platform::paste_policy::resolve_paste_method(&rules, &["COM.DEMO.CONSOLE"]);
+        let chord = method_chord(method).unwrap();
+        assert_eq!(chord.key, 0x72);
+        assert_eq!(chord.flags(), keys::FLAG_SHIFT);
+        assert!(method_chord(PasteMethod::None).is_none());
+        assert_eq!(
+            method_chord(PasteMethod::CtrlV).unwrap().flags(),
+            keys::FLAG_COMMAND
+        );
     }
 }

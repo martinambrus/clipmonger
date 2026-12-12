@@ -132,6 +132,8 @@ pub enum UiEvent {
     Pinned(Uuid, bool),
     /// Paste accepted by the daemon.
     PasteDone(Uuid),
+    /// A successful clipboard-only paste needs a visible manual-paste hint.
+    PasteNotice(String),
     /// Popup paste failed; carries the error message.
     PasteFailed(String),
     /// Permanent execution failed; carries its id and the daemon error.
@@ -459,6 +461,11 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             } else {
                 UiEvent::Error("unconfirmed permanent group delete".to_string())
             }
+        }
+        (UiCmd::ExecPermanent(_) | UiCmd::PasteClipTo(..), Ok(body))
+            if body.get("toast").and_then(Value::as_str) == Some("paste.manual") =>
+        {
+            UiEvent::PasteNotice(crate::strings::text("paste.manual").into())
         }
         (UiCmd::ExecPermanent(id), Ok(_)) => UiEvent::PasteDone(id),
         (UiCmd::PasteClipTo(id, ..), Ok(_)) => UiEvent::PasteDone(id),

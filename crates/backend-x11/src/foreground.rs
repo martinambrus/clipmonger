@@ -16,6 +16,41 @@ pub struct X11Foreground {
 }
 
 impl X11Foreground {
+    /// All program identities reported by this window, for paste rules.
+    #[must_use]
+    pub fn identities_for_target(&self, target: &PasteTarget) -> Vec<String> {
+        let mut ids = vec![target.app.exe.clone()];
+        let PlatformHandle::X11Window(window) = target.handle else {
+            return ids;
+        };
+        let Ok(window) = u32::try_from(window) else {
+            return ids;
+        };
+        let Ok((conn, _)) = session::connect(self.display.as_deref()) else {
+            return ids;
+        };
+        for name in ["WM_CLASS", "_GTK_APPLICATION_ID"] {
+            let atom = xproto::intern_atom(&conn, false, name.as_bytes())
+                .ok()
+                .and_then(|c| c.reply().ok());
+            if let Some(atom) = atom {
+                if let Some(reply) =
+                    xproto::get_property(&conn, false, window, atom.atom, 0u32, 0, 256)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                {
+                    ids.extend(
+                        String::from_utf8_lossy(&reply.value)
+                            .split('\0')
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string),
+                    );
+                }
+            }
+        }
+        ids
+    }
+
     /// Bind to `display` (or `$DISPLAY`).
     ///
     /// # Errors

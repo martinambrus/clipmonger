@@ -19,6 +19,7 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use clipmonger_platform::paste_policy::PasteMethod;
 use clipmonger_platform::types::{Error, Result};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_keyboard::{self, KeymapFormat, WlKeyboard};
@@ -36,6 +37,8 @@ const KEY_LEFTCTRL: u32 = 29;
 const KEY_LEFTSHIFT: u32 = 42;
 /// evdev `KEY_V`.
 const KEY_V: u32 = 47;
+/// evdev `KEY_INSERT`.
+const KEY_INSERT: u32 = 110;
 /// XKB keycodes are evdev codes plus this offset.
 const XKB_OFFSET: u32 = 8;
 /// `wl_keyboard` key state: released.
@@ -75,6 +78,7 @@ pub fn keymap_text() -> String {
     let ctrl = KEY_LEFTCTRL + XKB_OFFSET;
     let shift = KEY_LEFTSHIFT + XKB_OFFSET;
     let v = KEY_V + XKB_OFFSET;
+    let insert = KEY_INSERT + XKB_OFFSET;
     format!(
         "xkb_keymap {{\n\
          \x20   xkb_keycodes \"clipmonger\" {{\n\
@@ -83,6 +87,7 @@ pub fn keymap_text() -> String {
          \x20       <LCTL> = {ctrl};\n\
          \x20       <LFSH> = {shift};\n\
          \x20       <AB04> = {v};\n\
+         \x20       <INS> = {insert};\n\
          \x20   }};\n\
          \x20   xkb_types \"clipmonger\" {{ include \"complete\" }};\n\
          \x20   xkb_compatibility \"clipmonger\" {{ include \"complete\" }};\n\
@@ -90,6 +95,7 @@ pub fn keymap_text() -> String {
          \x20       key <LCTL> {{ [ Control_L ] }};\n\
          \x20       key <LFSH> {{ [ Shift_L ] }};\n\
          \x20       key <AB04> {{ [ v, V ] }};\n\
+         \x20       key <INS> {{ [ Insert ] }};\n\
          \x20       modifier_map Control {{ <LCTL> }};\n\
          \x20       modifier_map Shift {{ <LFSH> }};\n\
          \x20   }};\n\
@@ -102,7 +108,30 @@ pub fn keymap_text() -> String {
 /// modifiers released in reverse.
 #[must_use]
 pub fn chord_steps(shift: bool) -> Vec<Step> {
-    let mut mods = vec![(KEY_LEFTCTRL, CONTROL_MASK)];
+    method_steps(if shift {
+        PasteMethod::CtrlShiftV
+    } else {
+        PasteMethod::CtrlV
+    })
+}
+
+/// Key and modifier requests for a resolved method.
+#[must_use]
+pub fn method_steps(method: PasteMethod) -> Vec<Step> {
+    if method == PasteMethod::None {
+        return vec![];
+    }
+    let shift = matches!(method, PasteMethod::ShiftInsert | PasteMethod::CtrlShiftV);
+    let mut mods = if method == PasteMethod::ShiftInsert {
+        vec![]
+    } else {
+        vec![(KEY_LEFTCTRL, CONTROL_MASK)]
+    };
+    let key = if method == PasteMethod::ShiftInsert {
+        KEY_INSERT
+    } else {
+        KEY_V
+    };
     if shift {
         mods.push((KEY_LEFTSHIFT, SHIFT_MASK));
     }
@@ -113,8 +142,8 @@ pub fn chord_steps(shift: bool) -> Vec<Step> {
         steps.push(Step::Key(key, PRESSED));
         steps.push(Step::Modifiers(mask));
     }
-    steps.push(Step::Key(KEY_V, PRESSED));
-    steps.push(Step::Key(KEY_V, RELEASED));
+    steps.push(Step::Key(key, PRESSED));
+    steps.push(Step::Key(key, RELEASED));
     for &(key, bit) in mods.iter().rev() {
         mask &= !bit;
         steps.push(Step::Key(key, RELEASED));
@@ -312,6 +341,20 @@ impl VirtualKeyboard {
     ///
     /// [`Error::Unavailable`] when the compositor connection fails.
     pub fn paste_chord(&mut self, shift: bool) -> Result<()> {
+        self.paste_method(if shift {
+            PasteMethod::CtrlShiftV
+        } else {
+            PasteMethod::CtrlV
+        })
+    }
+
+    /// Send a resolved method, leaving the keyboard untouched for none.
+    /// # Errors
+    /// Returns an error when the compositor connection fails.
+    pub fn paste_method(&mut self, method: PasteMethod) -> Result<()> {
+        if method == PasteMethod::None {
+            return Ok(());
+        }
         // Warm-up: the first keys from a keyboard the seat has just switched
         // to reach GTK3 (native Wayland) before it has taken the switch in,
         // and it drops that chord. A lone Shift tap (no text, no shortcut)
@@ -325,7 +368,7 @@ impl VirtualKeyboard {
             .roundtrip(&mut State::default())
             .map_err(unavailable)?;
         std::thread::sleep(WARM_UP);
-        for step in chord_steps(shift) {
+        for step in method_steps(method) {
             match step {
                 Step::Key(key, state) => {
                     let time =
@@ -416,5 +459,27 @@ mod tests {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"xkb_keymap {};\0");
+    }
+}
+
+#[cfg(test)]
+mod method_tests {
+    use super::*;
+    use clipmonger_platform::paste_policy::PasteMethod;
+    #[test]
+    fn configured_method_selects_shift_insert_and_none() {
+        assert_eq!(
+            method_steps(PasteMethod::ShiftInsert),
+            [
+                Step::Key(42, 1),
+                Step::Modifiers(1),
+                Step::Key(110, 1),
+                Step::Key(110, 0),
+                Step::Key(42, 0),
+                Step::Modifiers(0)
+            ]
+        );
+        assert_eq!(method_steps(PasteMethod::None), Vec::<Step>::new());
+        assert!(keymap_text().contains("Insert"));
     }
 }
