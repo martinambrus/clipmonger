@@ -49,6 +49,12 @@ fn html(mut text: &str) -> bool {
                     | "button"
                     | "select"
                     | "textarea"
+                    | "xmp"
+                    | "plaintext"
+                    | "noembed"
+                    | "noframes"
+                    | "title"
+                    | "noscript"
                     | "progress"
                     | "meter"
                     | "frame"
@@ -115,7 +121,11 @@ fn after_office_marker(text: &str) -> Option<&str> {
         if !body.starts_with(char::is_whitespace) {
             return None;
         }
-        return body.find("?>").map(|end| &body[end + 2..]);
+        let end = body.find('>')?;
+        if !body[..end].ends_with('?') {
+            return None;
+        }
+        return Some(&body[end + 1..]);
     }
     if let Some(rest) = text.strip_prefix("<![endif]>") {
         return Some(rest);
@@ -134,7 +144,9 @@ fn after_office_marker(text: &str) -> Option<&str> {
 
 #[derive(Clone, Copy)]
 enum AttributeState {
+    BeforeName,
     Name,
+    AfterName,
     BeforeValue,
     Unquoted,
     Quoted(char),
@@ -152,11 +164,15 @@ fn tag(text: &str) -> Option<(String, bool, &str)> {
     if !name.starts_with(|c: char| c.is_ascii_alphabetic()) && name != "!doctype" {
         return None;
     }
-    let mut state = AttributeState::Name;
-    for (i, c) in body[name_end..].char_indices() {
+    let tail = &body[name_end..];
+    if !tail.starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '>')) {
+        return None;
+    }
+    let mut state = AttributeState::BeforeName;
+    for (i, c) in tail.char_indices() {
         if let AttributeState::Quoted(q) = state {
             if c == q {
-                state = AttributeState::Name;
+                state = AttributeState::BeforeName;
             }
             continue;
         }
@@ -164,15 +180,32 @@ fn tag(text: &str) -> Option<(String, bool, &str)> {
             '>' => return Some((name, closing, &body[name_end + i + 1..])),
             '<' => return None,
             c if c.is_ascii_whitespace() => {
-                if !matches!(state, AttributeState::BeforeValue) {
-                    state = AttributeState::Name;
-                }
+                state = match state {
+                    AttributeState::Name => AttributeState::AfterName,
+                    AttributeState::Unquoted => AttributeState::BeforeName,
+                    state => state,
+                };
             }
-            '=' if matches!(state, AttributeState::Name) => state = AttributeState::BeforeValue,
-            '\'' | '"' if matches!(state, AttributeState::BeforeValue) => {
-                state = AttributeState::Quoted(c);
+            '=' if matches!(state, AttributeState::BeforeName) => return None,
+            '=' if matches!(state, AttributeState::Name | AttributeState::AfterName) => {
+                state = AttributeState::BeforeValue;
             }
+            '\'' | '"' => match state {
+                AttributeState::BeforeValue => state = AttributeState::Quoted(c),
+                AttributeState::Unquoted => {}
+                _ => return None,
+            },
             _ if matches!(state, AttributeState::BeforeValue) => state = AttributeState::Unquoted,
+            '/' if !matches!(state, AttributeState::Unquoted) => {
+                state = AttributeState::BeforeName;
+            }
+            _ if matches!(
+                state,
+                AttributeState::BeforeName | AttributeState::AfterName
+            ) =>
+            {
+                state = AttributeState::Name;
+            }
             _ => {}
         }
     }
@@ -182,10 +215,10 @@ fn tag(text: &str) -> Option<(String, bool, &str)> {
 fn after_raw_element<'a>(mut text: &'a str, name: &str) -> Option<&'a str> {
     while let Some(start) = text.find("</") {
         text = &text[start..];
-        if let Some((found, true, rest)) = tag(text) {
-            if found == name {
-                return Some(rest);
-            }
+        // An uncertain closing boundary may expose content after this element.
+        let (found, closing, rest) = tag(text)?;
+        if closing && found == name {
+            return Some(rest);
         }
         text = &text[2..];
     }
@@ -333,6 +366,68 @@ mod html_tests {
         for html in ["<!--> ", "<!---> ", "<!-- a --!> "] {
             assert!(drops(html), "{html}");
         }
+    }
+
+    #[test]
+    fn html_keeps_quotes_and_equals_without_attribute_names() {
+        for html in [
+            r#"<span ="y> <img src=x">"#,
+            r#"<span = "y> <img src=x">"#,
+            r#"<span a="x"="y> <img src=x">"#,
+            r#"<a="> <img src=x> ">"#,
+            r#"<span/="y> <img src=x">"#,
+            r#"<style> </style ="x> <img src=x> ">"#,
+            r#"<style> </style ="x> <img src=x> "> </style>"#,
+            r#"<span"y> <img src=x>">"#,
+            r#"<span "y> <img src=x>">"#,
+            r#"<span a="x""y> <img src=x>">"#,
+            r#"<span/"y> <img src=x>">"#,
+            r#"<span_="y> <img src=x>">"#,
+        ] {
+            assert!(!drops(html), "{html}");
+        }
+        for html in [
+            r#"<span a = "x>y"> </span>"#,
+            r#"<span a=b"c> </span>"#,
+            r"<span a=b=c> </span>",
+            r#"<span a=="x> </span>"#,
+            r#"<span a='x'b=" > "> </span>"#,
+            r#"<span a=" > "/>"#,
+        ] {
+            assert!(drops(html), "{html}");
+        }
+    }
+
+    #[test]
+    fn html_keeps_xml_markers_ending_before_question_mark() {
+        for html in [
+            "<?xml a> <img src=x> <?xml b?>",
+            "<?xml version=\"1.0\"> <img src=x> ?>",
+            "<?xml a=\">\"?> <img src=x>",
+        ] {
+            assert!(!drops(html), "{html}");
+        }
+        assert!(drops(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?> <span> </span>"
+        ));
+    }
+
+    #[test]
+    fn html_keeps_uncertain_raw_text_elements() {
+        for name in [
+            "xmp",
+            "plaintext",
+            "noembed",
+            "noframes",
+            "title",
+            "noscript",
+        ] {
+            for name in [name.to_owned(), name.to_ascii_uppercase()] {
+                assert!(!drops(&format!("<{name}><b></{name}>")), "{name}");
+                assert!(!drops(&format!("<{name}></{name}>")), "{name}");
+            }
+        }
+        assert!(!drops("<plaintext><b>"));
     }
 
     #[test]

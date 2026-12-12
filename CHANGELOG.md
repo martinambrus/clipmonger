@@ -13,10 +13,10 @@ reserved for the release that passes all seg-11 §5 gates.
 - Whitespace-only copies are no longer kept in history by default, including
   non-breaking and zero-width spaces and blank browser or Office rich text.
   Copies with a picture, an embedded object, an RTF field or a file list are
-  still kept; uncertain or excessively nested rich text is kept too.
+  still kept; malformed or uncertain HTML and excessively nested rich text
+  are kept too.
   Settings › History can turn this off (`monitor.drop_blank`), and the popup
   says when the latest copy contained only spaces.
-
 - A new default popup layout, after ArsClip: pinned clips on top, the
   history in clip sets of 15 (Clip set 1–15, 16–30, …) with one set open
   at a time, and the permanent groups below as sections that open one at a
