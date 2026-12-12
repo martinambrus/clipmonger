@@ -3724,30 +3724,37 @@ impl DaemonState {
             .profile_op
             .lock()
             .map_err(|_| IpcError::new("internal", "profile op poisoned".to_string()))?;
-        self.enforce_retention_locked()
+        self.enforce_retention_locked("retention_scheduled")
     }
 
     /// The caller holds `profile_op`, so config publication and retention
     /// use one coherent profile without recursively locking it.
-    fn enforce_retention_locked(&self) -> Result<u64, IpcError> {
-        let limits = self
-            .config
-            .lock()
-            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))
-            .map(|cfg| retention_limits(&cfg))?;
-        let purged = self.with_store(|store| {
-            store.enforce_retention(&limits).map_err(|e| {
-                daemon_runtime_emit(
-                    clipmonger_core::runtime_log::Severity::Warn,
-                    "retention.failed",
-                    &[
-                        ("operation", "retention_scheduled"),
-                        ("class", clipmonger_core::runtime_log::core_class(&e)),
-                        ("code", &clipmonger_core::runtime_log::core_code(&e)),
-                    ],
-                );
-                IpcError::new(e.code(), e.to_string())
+    fn enforce_retention_locked(&self, operation: &str) -> Result<u64, IpcError> {
+        let mut store_failure = None;
+        let result = (|| {
+            let limits = self
+                .config
+                .lock()
+                .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))
+                .map(|cfg| retention_limits(&cfg))?;
+            self.with_store(|store| {
+                store.enforce_retention(&limits).map_err(|e| {
+                    store_failure = Some((
+                        clipmonger_core::runtime_log::core_class(&e).to_string(),
+                        clipmonger_core::runtime_log::core_code(&e),
+                    ));
+                    IpcError::new(e.code(), e.to_string())
+                })
             })
+        })();
+        let purged = result.inspect_err(|e| {
+            // State failures have no CoreError, but still need one warning.
+            let (class, code) = store_failure.unwrap_or_else(|| (e.code.clone(), e.code.clone()));
+            daemon_runtime_emit(
+                clipmonger_core::runtime_log::Severity::Warn,
+                "retention.failed",
+                &[("operation", operation), ("class", &class), ("code", &code)],
+            );
         })?;
         if purged > 0 {
             daemon_runtime_emit(
@@ -5122,12 +5129,7 @@ impl DaemonState {
     /// and live, so a failing purge is logged like the capture path does and
     /// the hourly worker tries again.
     fn retain_after_config_set(&self) {
-        if let Err(e) = self.enforce_retention_locked() {
-            daemon_runtime_emit(
-                clipmonger_core::runtime_log::Severity::Warn,
-                "retention.failed",
-                &[("operation", "config_set"), ("code", e.code.as_str())],
-            );
+        if let Err(e) = self.enforce_retention_locked("config_set") {
             eprintln!("daemon: retention after config.set failed: {}", e.message);
         }
     }

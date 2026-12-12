@@ -31,6 +31,7 @@ reserved for the release that passes all seg-11 §5 gates.
   item limit. Pinned pictures remain exempt. Zero (the default) keeps the
   existing shared item count; byte and age caps still apply to all clips.
   Lowering any history cap in Settings now trims the history at once.
+  A failed trim logs one warning and keeps the new setting saved and live.
 - Settings › History: per-format byte limits (`monitor.format_limits`) can
   drop bulky text, HTML, RTF, pictures or file lists while keeping the other
   formats of a copy. Enter `html=1048576, image=0`; zero or an omitted class

@@ -228,3 +228,59 @@ fn add_format_limit_refusals_preserve_ignore_next_and_capture_status() {
         );
     }
 }
+
+fn assert_shared_ingest_script_limit(oversize: bool) {
+    let state = state("shared-script-limit");
+    state
+        .config
+        .lock()
+        .unwrap()
+        .monitor
+        .format_limits
+        .insert("text".into(), 4);
+    state.note_skip("private");
+    let before = state.status_reply()["last_skip"].clone();
+    state
+        .skip_next_copy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let outcome = if oversize {
+        state.ingest_oversize_id(
+            "clipmonger-cli",
+            &[super::OversizeEntry {
+                mime: "text/plain".into(),
+                bytes_hint: Some(12),
+            }],
+            super::now_ms(),
+            clipmonger_core::entropy::random_u64,
+            false,
+        )
+    } else {
+        state.ingest_capture_id(
+            "clipmonger-cli",
+            false,
+            &[("text/plain".into(), b"script input".to_vec())],
+            false,
+        )
+    }
+    .unwrap();
+    assert!(matches!(
+        outcome,
+        super::IngestOutcome::Skipped("format_limit")
+    ));
+    assert_eq!(
+        state.status_reply()["last_skip"],
+        before,
+        "oversize={oversize}"
+    );
+    assert!(state.skip_next_armed());
+}
+
+#[test]
+fn shared_ingest_script_format_limit_payload_preserves_capture_state() {
+    assert_shared_ingest_script_limit(false);
+}
+
+#[test]
+fn shared_ingest_script_format_limit_oversize_preserves_capture_state() {
+    assert_shared_ingest_script_limit(true);
+}
