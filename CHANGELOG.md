@@ -60,6 +60,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- GNOME Wayland: the popup now hides after losing focus even when another
+  window covers it completely.
+
 - A number or text copied from a LibreOffice or Microsoft Office document
   (for example a spreadsheet cell) and pasted from the popup into
   LibreOffice Calc came in as a picture of the cell. Office apps add a

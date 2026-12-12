@@ -3,6 +3,8 @@
 //! context. App logic runs on every pass, visible or hidden; the ui runs only
 //! while the window is shown.
 
+#[cfg(test)]
+mod focus_tests;
 pub mod geometry;
 #[cfg(all(test, target_os = "windows"))]
 mod native_window_tests;
@@ -71,6 +73,13 @@ pub trait App {
 
     /// The logical state the app wants, read after every tick.
     fn desired(&self) -> Desired;
+
+    /// Next required logic pass, independent of repaint requests or frame callbacks.
+    /// A pending repaint can coalesce egui's delayed requests into an immediate
+    /// request that the runner must defer while a Wayland frame is outstanding.
+    fn logic_deadline(&self, _kind: WindowKind) -> Option<Instant> {
+        None
+    }
 
     /// Preserve physical Super in popup shortcut events; other apps keep egui defaults.
     fn preserve_native_super(&self, _kind: WindowKind) -> bool {
@@ -302,6 +311,32 @@ enum Focus {
     },
 }
 
+impl Focus {
+    fn paintable(self, frame_throttle: bool, awaiting_frame: bool) -> bool {
+        !(awaiting_frame || frame_throttle && matches!(self, Self::Lost { paints } if paints >= 1))
+    }
+}
+
+/// Pending input can request an immediate repaint on every logic-only pass.
+/// Defer those requests until the compositor permits another frame.
+fn request_repaint(
+    ctx: &Context,
+    deadline: &mut sched::Deadline,
+    frame: Option<(bool, &mut bool)>,
+    now: Instant,
+    delay: Duration,
+    pass: u64,
+) {
+    if let Some((true, redraw_after_frame)) = frame {
+        if delay.is_zero() {
+            *redraw_after_frame = true;
+            return;
+        }
+    }
+    let current = ctx.cumulative_pass_nr_for(ViewportId::ROOT);
+    deadline.request(now, delay, pass, current);
+}
+
 impl Host {
     /// Whether `event` goes on to egui: every non-IME event, and the IME
     /// events [`ime_forward`] keeps (tracking the composition state).
@@ -510,10 +545,10 @@ impl Slot {
     /// `window.is_minimized() != Some(true)`, and `window.inner_size()` has width and height > 0.
     fn paintable(&self) -> bool {
         if let Some(host) = &self.host {
-            if host.awaiting_frame {
-                return false;
-            }
-            if host.frame_throttle && matches!(host.focus, Focus::Lost { paints } if paints >= 1) {
+            if !host
+                .focus
+                .paintable(host.frame_throttle, host.awaiting_frame)
+            {
                 return false;
             }
             if host.window.is_visible() == Some(false) {
@@ -529,6 +564,19 @@ impl Slot {
             true
         } else {
             false
+        }
+    }
+
+    fn run_logic<A: App>(&mut self, app: &mut A, raw: RawInput) -> egui::LogicOutput {
+        let output = self.ctx.run_logic(&raw, |ctx| app.logic(ctx, self.kind));
+        self.pending_raw = raw;
+        self.schedule_logic(app);
+        output
+    }
+
+    fn schedule_logic<A: App>(&mut self, app: &A) {
+        if let Some(deadline) = app.logic_deadline(self.kind) {
+            self.deadline.at(deadline);
         }
     }
 
@@ -618,21 +666,16 @@ impl<A: App> Runner<A> {
             }
             UserEvent::Repaint { kind, delay, pass } => {
                 if let Some(slot) = self.slot_mut(kind) {
-                    // While a frame is out, an immediate request only marks
-                    // the window: a logic-only pass keeps its input for the
-                    // painted one, and egui asks for an immediate repaint
-                    // while input is pending, so running passes now would
-                    // spin until the frame callback.
-                    let deferred = slot
-                        .host
-                        .as_mut()
-                        .filter(|host| host.awaiting_frame && delay.is_zero())
-                        .map(|host| host.redraw_after_frame = true)
-                        .is_some();
-                    if !deferred {
-                        let current = slot.ctx.cumulative_pass_nr_for(ViewportId::ROOT);
-                        slot.deadline.request(now, delay, pass, current);
-                    }
+                    request_repaint(
+                        &slot.ctx,
+                        &mut slot.deadline,
+                        slot.host
+                            .as_mut()
+                            .map(|host| (host.awaiting_frame, &mut host.redraw_after_frame)),
+                        now,
+                        delay,
+                        pass,
+                    );
                 }
             }
         }
@@ -901,6 +944,7 @@ impl<A: App> Runner<A> {
                     app.logic(ui.ctx(), kind);
                     app.ui(ui, kind);
                 });
+                slot.schedule_logic(app);
                 let egui::FullOutput {
                     platform_output,
                     textures_delta,
@@ -929,8 +973,7 @@ impl<A: App> Runner<A> {
                     .remove(&ViewportId::ROOT)
                     .map(|viewport| viewport.commands)
             } else {
-                let mut output = ctx.run_logic(&raw, |ctx| app.logic(ctx, kind));
-                slot.pending_raw = raw;
+                let mut output = slot.run_logic(app, raw);
                 if let Some(host) = slot.host.as_mut() {
                     if host.awaiting_frame {
                         host.redraw_after_frame = true;

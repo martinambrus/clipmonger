@@ -1669,6 +1669,15 @@ impl runner::App for PopupApp {
         }
     }
 
+    fn logic_deadline(&self, kind: WindowKind) -> Option<Instant> {
+        if kind != WindowKind::Popup {
+            return None;
+        }
+        self.focus
+            .deadline()
+            .and_then(|ms| self.start.checked_add(Duration::from_millis(ms)))
+    }
+
     /// Popup: the contents while the shell is open, an empty panel while it is
     /// closed (the daemon shows the window before the push arrives, so a
     /// closed shell must not paint stale rows). Settings: the Settings body.
