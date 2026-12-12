@@ -94,15 +94,10 @@ impl Compact {
             query.clear();
         }
         let compiled = SearchPattern::new(&query, self.mode);
-        self.regex_error = compiled.as_ref().err().map(|error| {
-            error
-                .to_string()
-                .lines()
-                .next_back()
-                .unwrap_or_default()
-                .trim_start_matches("error: ")
-                .to_owned()
-        });
+        self.regex_error = compiled
+            .as_ref()
+            .err()
+            .map(|error| regex_error_line(&error.to_string()));
         self.pattern = compiled.ok();
         self.showing_fuzzy_fallback = false;
         self.query = query;
@@ -297,15 +292,7 @@ impl Compact {
     fn record_scan_error(&mut self, error: &clipmonger_ipc::proto::IpcError) {
         self.error_code = Some(error.code.clone());
         if error.code == "invalid_regex" {
-            self.regex_error = Some(
-                error
-                    .message
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .unwrap_or_default()
-                    .to_owned(),
-            );
+            self.regex_error = Some(regex_error_line(&error.message));
         }
     }
     pub fn result(
@@ -407,6 +394,19 @@ impl Compact {
     }
 }
 
+/// The one line of a `regex` error worth showing in the status line. The
+/// crate's message is a block (pattern, caret, then `error: <reason>`); its
+/// last non-empty line holds the reason.
+fn regex_error_line(message: &str) -> String {
+    message
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .unwrap_or_default()
+        .trim_start_matches("error: ")
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,12 +485,14 @@ mod tests {
     }
 
     #[test]
-    fn fix2_daemon_regex_error_uses_first_nonempty_line() {
+    fn daemon_regex_error_shows_the_reason_line() {
+        let real = clipmonger_core::search_matcher::SearchPattern::new("(", SearchMode::Regex)
+            .err()
+            .expect("an unclosed group is invalid")
+            .to_string();
+        assert!(real.lines().count() > 1, "{real}");
         for (message, expected) in [
-            (
-                "\n \nunsupported pattern\n  detail\n",
-                "unsupported pattern",
-            ),
+            (real.as_str(), "unclosed group"),
             ("single line", "single line"),
             ("\n \n", ""),
         ] {
