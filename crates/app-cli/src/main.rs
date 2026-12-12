@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 
 mod add;
+mod config;
 
 #[derive(Parser)]
 #[command(name = "clipmonger-cli")]
@@ -27,6 +28,11 @@ enum Cmd {
     Add {
         #[arg(long, default_value = "text/plain;charset=utf-8")]
         mime: String,
+    },
+    /// Read stored configuration.
+    Config {
+        #[command(subcommand)]
+        cmd: config::ConfigCmd,
     },
     /// Daemon status including capabilities.
     Status,
@@ -210,6 +216,12 @@ fn main() -> ExitCode {
         return add::run(&profile, mime);
     }
     let client = connect(&profile);
+    if let Cmd::Config {
+        cmd: config::ConfigCmd::Get { key },
+    } = &cli.cmd
+    {
+        return print_result(config::get(&client, key.as_deref()), false);
+    }
 
     let (method, params, is_stop) = match &cli.cmd {
         Cmd::Status => ("status", serde_json::json!({}), false),
@@ -256,7 +268,9 @@ fn main() -> ExitCode {
         Cmd::DbInfo { check } => ("db.info", serde_json::json!({"check": check}), false),
         Cmd::DbCompact => ("db.compact", serde_json::json!({}), false),
         Cmd::Stop => ("daemon.stop", serde_json::json!({}), true),
-        Cmd::Add { .. } | Cmd::Uninstall { .. } => unreachable!("handled before connecting"),
+        Cmd::Add { .. } | Cmd::Uninstall { .. } | Cmd::Config { .. } => {
+            unreachable!("handled before connecting")
+        }
     };
 
     print_result(client.call(method, params), is_stop)

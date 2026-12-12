@@ -14,6 +14,9 @@ reserved for the release that passes all seg-11 §5 gates.
 - Right-click a history clip and choose **Show QR code** to move its full
   text or file paths to a phone. The popup shows a QR code for up to 2953
   UTF-8 bytes; Escape or Close returns to the list without pasting.
+- `clipmonger-cli config get [KEY]` prints all stored settings or one dotted
+  key as JSON. Unknown keys exit with a clear error.
+
 - `clipmonger-cli copy ID` and `copy-permanent ID` put a stored clip on the
   clipboard without pasting, changing focus or restoring the previous copy.
   GNOME without data-control supports single-format clips and explains when
