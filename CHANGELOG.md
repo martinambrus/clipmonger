@@ -7,8 +7,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
-- Words, fuzzy and regex search rank leading matches first, then matches at a
-  word boundary, then interior matches, preserving recency within each tier and permanent-first
+- Popup search ranks leading matches first, then word-boundary matches, then
+  interior matches, preserving recency within each tier and permanent-first
   ordering. Searches finish collecting before displaying their sorted rows.
 
 - Empty substring and words searches retry history, file names and permanents
@@ -17,8 +17,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - Popup search offers substring (default), all words, fuzzy and smart-case
   regular expressions through Settings › Popup. History, file names and
-  permanents use the same mode. Invalid regex shows its error without scanning;
-  regex searches the first 1 MiB of UTF-8 per logical text.
+  permanents use the same mode. Words, fuzzy and regex match the clip text,
+  each file name and the source app separately, so `^` and `$` anchor to the
+  clip text itself. Regex searches the first 1 MiB of each text and shows an
+  invalid pattern's error on one line above the status.
 
 - Colour codes in popup history rows show a small swatch in both layouts,
   with a checkerboard for transparency and a normalised value on hover.
@@ -122,34 +124,6 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
-
-- Fuzzy fallback keeps the configured mode for later query edits, and mode
-  changes apply to whitespace browsing even before a query is entered.
-
-- Multi-word search ranks each part by its first matching word, then uses
-  the best part tier while requiring every query word across the clip.
-
-- Substring search keeps the main-branch recency order while the new modes
-  rank results by match quality.
-
-- Whitespace-only words and fuzzy queries browse normal history without
-  fallback, including pinned-first sets and the ordinary permanents view.
-
-- Search notices appear above the normal popup status. Invalid regex shows
-  its message once on one line, and an empty fuzzy retry shows “No matches”.
-
-- Regex search shares one compiled matcher and its cache across rows, and
-  rejects patterns exceeding 1 MiB of compiled state or 64 levels of nesting.
-
-- Words, fuzzy and regex search treat clip text, preview, each file name and
-  the source app as independent parts. Anchors apply per part, words may occur
-  across parts, and absent parts cannot produce empty regex matches.
-
-- Default substring compact requests omit the search mode field so an updated
-  popup can browse and search with an older daemon.
-
-- Regex smart case uses parsed literal letters, preserving insensitive matching
-  for escapes, Unicode classes and named groups; inline case flags take precedence.
 
 - Two copies made within the same millisecond on Windows or macOS could replace
   each other in the history.

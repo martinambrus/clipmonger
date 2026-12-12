@@ -376,7 +376,7 @@ impl Compact {
         self.done = parsed.done;
         if self.searching() {
             self.results.extend(rows);
-            if self.done && self.mode != SearchMode::Substring {
+            if self.done {
                 // Search rows stay hidden until completion, so a late prefix
                 // match cannot move a row under the current selection.
                 self.results
@@ -417,26 +417,6 @@ mod tests {
     fn row() -> serde_json::Value {
         json!({"id":"00000000-0000-0000-0000-000000000001","pinned":false,"last_used_ms":1,"preview":"short","preview_truncated":true,"kind":"image","thumbnail_hash":"af63dc4c8601ec8c"})
     }
-    #[test]
-    fn fix1_substring_preserves_history_recency_order() {
-        let mut state = Compact::new();
-        state.reset("hit".into(), true, false);
-        let tag = command(&mut state);
-        let mut recent = row();
-        recent["match_tier"] = json!(2);
-        let mut prefix = row();
-        prefix["id"] = json!(uuid::Uuid::from_u128(2));
-        prefix["match_tier"] = json!(0);
-        let rows = state
-            .result(tag.clone(), Ok(reply(&tag, None, vec![recent, prefix])))
-            .0
-            .unwrap();
-        assert_eq!(
-            rows.iter().map(|row| row.id.as_u128()).collect::<Vec<_>>(),
-            vec![1, 2]
-        );
-    }
-
     #[test]
     fn fix1_whitespace_words_and_fuzzy_browse_without_fallback() {
         for mode in [SearchMode::Words, SearchMode::Fuzzy] {
@@ -559,7 +539,6 @@ mod tests {
     #[test]
     fn ranking_preserves_permanent_first_ties_and_search_pin_rules() {
         let mut state = Compact::new();
-        state.configure_search(SearchMode::Words, false);
         state.reset("short".into(), true, false);
         let mut first_permanent = permanent();
         first_permanent.id = uuid::Uuid::from_u128(20);
@@ -607,7 +586,6 @@ mod tests {
     #[test]
     fn completed_results_rank_stably_before_the_first_display() {
         let mut state = Compact::new();
-        state.configure_search(SearchMode::Words, false);
         state.reset("short".into(), true, false);
         let first = command(&mut state);
         let mut interior = row();
