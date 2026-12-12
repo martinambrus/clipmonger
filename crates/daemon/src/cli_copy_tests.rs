@@ -67,3 +67,72 @@ fn copy_x11_uses_retained_engine_without_key_or_restore() {
         vec![payloads.to_vec(), payloads.to_vec()]
     );
 }
+
+#[test]
+fn successful_copy_bumps_recency_and_failure_preserves_it() {
+    let path = std::env::temp_dir().join(format!("copy-recency-{}", uuid::Uuid::now_v7()));
+    let state = super::DaemonState::new(super::Store::open(&path).unwrap());
+    let super::IngestOutcome::Stored(id) = state
+        .ingest_capture_id(
+            "clipmonger-cli",
+            false,
+            &[("text/plain".into(), b"old".to_vec())],
+            false,
+        )
+        .unwrap() else {
+        panic!("clip must be stored");
+    };
+    state
+        .ingest_capture_id(
+            "clipmonger-cli",
+            false,
+            &[("text/plain".into(), b"new".to_vec())],
+            false,
+        )
+        .unwrap();
+    state
+        .with_store(|store| {
+            store
+                .bump_clip(id, 1)
+                .map_err(|error| super::IpcError::new(error.code(), error.to_string()))
+        })
+        .unwrap();
+    let latest = state
+        .handle("history.list", &serde_json::json!({}))
+        .unwrap();
+    let other = uuid::Uuid::parse_str(latest["clips"][0]["id"].as_str().unwrap()).unwrap();
+    state
+        .with_store(|store| {
+            store
+                .bump_clip(other, 2)
+                .map_err(|error| super::IpcError::new(error.code(), error.to_string()))
+        })
+        .unwrap();
+    let clip = clipmonger_platform::types::ClipRef(id);
+    state
+        .copy_clip_with(clip, || {
+            Ok(serde_json::json!({"copied":true,"format":"text/plain"}))
+        })
+        .unwrap();
+    let latest = state
+        .handle("history.list", &serde_json::json!({}))
+        .unwrap();
+    assert_eq!(latest["clips"][0]["id"], id.to_string());
+    state
+        .with_store(|store| {
+            store
+                .bump_clip(id, 1)
+                .map_err(|error| super::IpcError::new(error.code(), error.to_string()))
+        })
+        .unwrap();
+    assert!(state
+        .copy_clip_with(clip, || Err(super::IpcError::new(
+            "unavailable",
+            "copy failed".into()
+        )))
+        .is_err());
+    let latest = state
+        .handle("history.list", &serde_json::json!({}))
+        .unwrap();
+    assert_ne!(latest["clips"][0]["id"], id.to_string());
+}

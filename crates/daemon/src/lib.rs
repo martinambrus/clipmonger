@@ -5614,7 +5614,7 @@ impl DaemonState {
     ) -> Result<Value, IpcError> {
         dispatch_delivery(
             params,
-            || self.copy_payloads(payloads),
+            || self.copy_clip_with(clip, || self.copy_payloads(payloads)),
             || self.paste_payloads_to_target(clip, payloads, params),
         )
     }

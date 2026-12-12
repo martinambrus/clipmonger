@@ -91,6 +91,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Copy and copy-permanent update clip recency after successful delivery,
+  using the same history bump as paste. Failed copies preserve recency.
+
 - CLI adds stop reading at the input limit plus one byte, so endless input
   returns. Oversize script stubs show “over” the limit rather than an exact size.
 
