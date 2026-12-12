@@ -5661,6 +5661,54 @@ fn active_list_query_edit_then_permanent_navigation_keeps_the_picked_row() {
 }
 
 #[test]
+fn compact_empty_exact_search_restarts_both_sources_and_paints_fallback_status() {
+    use clipmonger_core::search_matcher::SearchMode;
+    let mut rig = Rig::raw(Setup::new(true));
+    let first = rig
+        .cmds()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        })
+        .unwrap();
+    rig.push(UiEvent::CompactHistory(first.clone(), Ok(json!({"owner":first.params.owner,"generation":first.params.generation,"rows":[],"cursor":null,"done":true,"bytes_read":0,"candidates":0}))));
+    rig.push(UiEvent::Permanents(json!({"permanents":[{"id":id(9),"group":"user","name":"Hello world","kind":"Paste","body":"body","rev":{"wall_ms":1,"dev":"test"}}]})));
+    rig.show();
+    let _ = rig.cmds();
+    rig.input(egui::Event::Text("hwd".into()));
+    rig.show();
+    let exact = rig
+        .cmds()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(exact.params.search_mode, SearchMode::Substring);
+    rig.push(UiEvent::CompactHistory(exact.clone(), Ok(json!({"owner":exact.params.owner,"generation":exact.params.generation,"rows":[],"cursor":null,"done":true,"bytes_read":0,"candidates":0}))));
+    rig.show();
+    let fuzzy = rig
+        .cmds()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        })
+        .expect("empty exact scan starts fuzzy scan");
+    assert_eq!(fuzzy.params.search_mode, SearchMode::Fuzzy);
+    assert_eq!(fuzzy.params.query, "hwd");
+    rig.push(UiEvent::CompactHistory(fuzzy.clone(), Ok(json!({"owner":fuzzy.params.owner,"generation":fuzzy.params.generation,"rows":[],"cursor":null,"done":true,"bytes_read":0,"candidates":0}))));
+    let pass = rig.show();
+    assert!(pass.painted("No exact matches — showing fuzzy matches"));
+    assert!(
+        pass.painted("[user] Hello world"),
+        "fuzzy retry includes permanent names"
+    );
+}
+
+#[test]
 fn compact_invalid_regex_paints_the_error_and_never_requests_a_scan() {
     let mut rig = Rig::raw(Setup::new(true));
     let first = rig

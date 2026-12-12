@@ -7,6 +7,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Empty substring and words searches retry history, file names and permanents
+  with fuzzy matching by default (`popup.search_fuzzy_fallback`), with a popup
+  status message identifying the fallback.
+
 - Popup search offers substring (default), all words, fuzzy and smart-case
   regular expressions through Settings › Popup. History, file names and
   permanents use the same mode. Invalid regex shows its error without scanning;

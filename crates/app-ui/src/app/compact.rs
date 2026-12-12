@@ -19,6 +19,8 @@ pub(super) struct Compact {
     page: u64,
     query: String,
     mode: SearchMode,
+    fuzzy_fallback_enabled: bool,
+    showing_fuzzy_fallback: bool,
     pattern: Option<SearchPattern>,
     regex_error: Option<String>,
     cursor: Option<String>,
@@ -46,6 +48,8 @@ impl Compact {
             page: 0,
             query: String::new(),
             mode: SearchMode::default(),
+            fuzzy_fallback_enabled: true,
+            showing_fuzzy_fallback: false,
             pattern: None,
             regex_error: None,
             cursor: None,
@@ -86,6 +90,7 @@ impl Compact {
         let compiled = SearchPattern::new(&query, self.mode);
         self.regex_error = compiled.as_ref().err().map(ToString::to_string);
         self.pattern = compiled.ok();
+        self.showing_fuzzy_fallback = false;
         self.query = query;
         self.page = 0;
         self.results.clear();
@@ -103,16 +108,34 @@ impl Compact {
         }
         cancel
     }
-    pub fn configure_search(&mut self, mode: SearchMode, _fallback: bool) {
+    pub fn configure_search(&mut self, mode: SearchMode, fallback: bool) {
         self.mode = mode;
+        self.fuzzy_fallback_enabled = fallback;
     }
     pub fn pattern(&self) -> Option<&SearchPattern> {
         self.pattern.as_ref()
     }
     pub fn search_status(&self) -> Option<String> {
-        self.regex_error
-            .as_ref()
-            .map(|message| format!("{}: {message}", crate::strings::text("popup.invalid_regex")))
+        if let Some(message) = &self.regex_error {
+            Some(format!(
+                "{}: {message}",
+                crate::strings::text("popup.invalid_regex")
+            ))
+        } else {
+            self.showing_fuzzy_fallback
+                .then(|| crate::strings::text("popup.fuzzy_fallback").to_owned())
+        }
+    }
+    pub fn needs_fuzzy_fallback(&self) -> bool {
+        self.fuzzy_fallback_enabled
+            && !self.query.is_empty()
+            && self.done
+            && !self.error
+            && self.results.is_empty()
+            && matches!(self.mode, SearchMode::Substring | SearchMode::Words)
+    }
+    pub fn mark_fuzzy_fallback(&mut self) {
+        self.showing_fuzzy_fallback = true;
     }
     pub fn query_matches(&self, query: &str) -> bool {
         self.query == query
@@ -365,6 +388,67 @@ mod tests {
         assert!(state.command().is_none());
         assert!(state.search_status().unwrap().contains("regex"));
         assert!(state.all_results().is_empty());
+    }
+
+    #[test]
+    fn fallback_respects_mode_setting_and_completion() {
+        for mode in [
+            SearchMode::Substring,
+            SearchMode::Words,
+            SearchMode::Fuzzy,
+            SearchMode::Regex,
+        ] {
+            for enabled in [false, true] {
+                let mut state = Compact::new();
+                state.configure_search(mode, enabled);
+                state.reset("srt".into(), true, false);
+                assert!(!state.needs_fuzzy_fallback());
+                let tag = command(&mut state);
+                state.result(tag.clone(), Ok(reply(&tag, None, vec![])));
+                assert_eq!(
+                    state.needs_fuzzy_fallback(),
+                    enabled && matches!(mode, SearchMode::Substring | SearchMode::Words)
+                );
+            }
+        }
+        let mut state = Compact::new();
+        state.reset("srt".into(), true, false);
+        let tag = command(&mut state);
+        state.result(tag.clone(), Ok(reply(&tag, None, vec![row()])));
+        assert!(
+            !state.needs_fuzzy_fallback(),
+            "a history match prevents fallback"
+        );
+        state.mark_fuzzy_fallback();
+        state.reset("other".into(), true, false);
+        assert!(
+            state.search_status().is_none(),
+            "editing clears the fallback message"
+        );
+    }
+
+    #[test]
+    fn fallback_waits_for_no_history_and_no_permanents() {
+        use clipmonger_core::search_matcher::SearchMode;
+        for permanent_match in [false, true] {
+            let mut state = Compact::new();
+            state.configure_search(SearchMode::Substring, true);
+            state.reset("srt".into(), true, false);
+            if permanent_match {
+                state.seed_results(vec![permanent()]);
+            }
+            let tag = command(&mut state);
+            state.result(tag.clone(), Ok(reply(&tag, None, vec![])));
+            assert_eq!(state.needs_fuzzy_fallback(), !permanent_match);
+        }
+        let mut state = Compact::new();
+        state.configure_search(SearchMode::Fuzzy, true);
+        state.reset("srt".into(), true, false);
+        state.mark_fuzzy_fallback();
+        assert_eq!(
+            state.search_status().as_deref(),
+            Some("No exact matches — showing fuzzy matches")
+        );
     }
 
     #[test]

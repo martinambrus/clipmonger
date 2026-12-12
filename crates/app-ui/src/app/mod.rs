@@ -601,6 +601,19 @@ impl PopupApp {
         self.compact.seed_results(rows);
     }
 
+    fn restart_fuzzy_search(&mut self) {
+        self.compact
+            .configure_search(clipmonger_core::search_matcher::SearchMode::Fuzzy, false);
+        if let Some(cancel) = self.compact.reset(self.vm.query.clone(), true, false) {
+            self.send(cancel);
+        }
+        self.compact.mark_fuzzy_fallback();
+        self.seed_permanent_search();
+        if let Some(cmd) = self.compact.command() {
+            self.send(cmd);
+        }
+    }
+
     /// Search again after the permanents changed under an open results view.
     fn refresh_search(&mut self) {
         if !self.vm.query.is_empty()
@@ -709,12 +722,16 @@ impl PopupApp {
                         .as_ref()
                         .is_err_and(crate::ipc_bridge::is_transport_error);
                 let message = outcome.as_ref().err().map(|error| error.message.clone());
-                let (rows, cancel) = self.compact.result(tag, outcome);
+                let (mut rows, cancel) = self.compact.result(tag, outcome);
                 if transport_error {
                     self.feed(Event::Bridge(UiEvent::Offline(message.unwrap_or_default())));
                 }
                 if let Some(cancel) = cancel {
                     self.send(cancel);
+                }
+                if self.compact.needs_fuzzy_fallback() && self.shell.desired().popup_open {
+                    self.restart_fuzzy_search();
+                    rows = None;
                 }
                 if let Some(rows) = rows {
                     if let Some(thumbs) = &mut self.thumbnails {
@@ -1017,6 +1034,12 @@ impl PopupApp {
                         key.as_str()
                     };
                     config.field_errors.remove(row_key);
+                }
+                if matches!(
+                    key.as_str(),
+                    "popup.search_mode" | "popup.search_fuzzy_fallback"
+                ) {
+                    self.refresh_search();
                 }
             }
             UiEvent::ConfigSetFailed { key, message } => {

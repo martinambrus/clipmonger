@@ -653,6 +653,21 @@ mod tests {
     }
 
     #[test]
+    fn empty_exact_scan_can_be_retried_as_fuzzy_fallback() {
+        use crate::search_matcher::SearchMode;
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "Hello world", "", false);
+        for mode in [SearchMode::Substring, SearchMode::Words] {
+            let token = db.begin_compact_scan_mode(1, "hwd", mode).unwrap();
+            assert!(collect(&db, token, 1, 1, 1).0.is_empty());
+            let token = db
+                .begin_compact_scan_mode(1, "hwd", SearchMode::Fuzzy)
+                .unwrap();
+            assert_eq!(collect(&db, token, 1, 1, 1).0[0].id, id(1));
+        }
+    }
+
+    #[test]
     fn mode_scan_matches_file_names_and_validates_continuation_mode() {
         use crate::search_matcher::SearchMode;
         let (_scratch, db) = setup();
@@ -675,7 +690,8 @@ mod tests {
             let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
             assert!(db.validate_compact_mode(1, token, mode).is_ok());
             assert_eq!(
-                db.validate_compact_mode(1, token, SearchMode::Regex).is_ok(),
+                db.validate_compact_mode(1, token, SearchMode::Regex)
+                    .is_ok(),
                 mode == SearchMode::Regex
             );
             let (rows, _) = collect(&db, token, 1, 1, 1);
