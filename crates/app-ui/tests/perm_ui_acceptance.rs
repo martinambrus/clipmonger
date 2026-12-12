@@ -483,8 +483,8 @@ fn u9_perm_strings_exist() {
 fn u10_config_tab_excludes_legacy_groups_row() {
     assert_eq!(
         config_model::ROWS.len(),
-        32,
-        "T-909 matrix includes the Scroll Lock, ignore-pattern and capture rows"
+        33,
+        "T-909 matrix includes the Scroll Lock, ignore-pattern, capture and plain-paste rows"
     );
     assert!(
         config_model::ROWS
@@ -519,7 +519,7 @@ fn u10_config_tab_excludes_legacy_groups_row() {
         .iter()
         .filter(|row| config_model::applies_here(row.key))
         .count();
-    assert_eq!(config_model::ROWS.len(), 32, "the 32-row matrix");
+    assert_eq!(config_model::ROWS.len(), 33, "the 33-row matrix");
     assert_eq!(
         total, applicable,
         "visible_rows partitions the rows for this platform"

@@ -205,6 +205,10 @@ pub struct PopupConfig {
     /// Windows remote session.
     #[serde(default)]
     pub hide_from_capture: bool,
+    /// Global chord that pastes the newest clip as plain text, without the
+    /// popup; empty (the default) binds nothing.
+    #[serde(default)]
+    pub plain_paste_hotkey: String,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -225,6 +229,7 @@ impl Default for PopupConfig {
             delivery: PasteDelivery::default(),
             restore_clipboard: false,
             hide_from_capture: false,
+            plain_paste_hotkey: String::new(),
             extra: BTreeMap::new(),
         }
     }

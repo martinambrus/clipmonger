@@ -38,6 +38,8 @@ pub enum Kind {
     Text,
     /// Single chord input.
     Chord,
+    /// Key chord, or empty for none.
+    OptionalChord,
     /// Fixed choice input.
     Enum,
     /// List of strings.
@@ -197,6 +199,12 @@ pub const ROWS: &[Row] = &[
         tab: Tab::PermanentClips,
         kind: Kind::StringList,
         label: "config.permanents_groups",
+    },
+    Row {
+        key: "popup.plain_paste_hotkey",
+        tab: Tab::Popup,
+        kind: Kind::OptionalChord,
+        label: "config.popup_plain_paste_hotkey",
     },
     Row {
         key: "popup.hide_from_capture",
@@ -430,7 +438,8 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
                 Err("config.invalid_type".to_string())
             }
         }
-        Kind::Chord => {
+        Kind::OptionalChord if value.as_str().is_some_and(|text| text.trim().is_empty()) => Ok(()),
+        Kind::Chord | Kind::OptionalChord => {
             let Some(text) = value.as_str() else {
                 return Err("config.invalid_type".to_string());
             };
@@ -537,7 +546,9 @@ pub fn parse_edit(kind: Kind, text: &str) -> Option<Value> {
     match kind {
         Kind::Bool => text.parse::<bool>().ok().map(Value::from),
         Kind::Int => text.trim().parse::<i64>().ok().map(Value::from),
-        Kind::Text | Kind::Chord | Kind::Enum => Some(Value::String(text.trim().to_string())),
+        Kind::Text | Kind::Chord | Kind::OptionalChord | Kind::Enum => {
+            Some(Value::String(text.trim().to_string()))
+        }
         Kind::StringList => Some(Value::Array(
             text.split(',')
                 .map(str::trim)

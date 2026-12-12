@@ -149,6 +149,13 @@ pub mod kwin;
 #[cfg(linux_wayland)]
 mod notify;
 pub mod popup;
+
+/// Reserved permanent id of the "paste as plain text" hotkey
+/// (`popup.plain_paste_hotkey`). It rides along with the permanent clip
+/// chords, so every hotkey owner (X11, Windows, macOS, the portal, the
+/// GNOME extension) binds and delivers it without its own plumbing.
+pub const PLAIN_PASTE_ID: uuid::Uuid =
+    uuid::Uuid::from_u128(0x636c_6970_6d6f_6e67_0000_706c_6169_6e01);
 #[cfg(linux_wayland)]
 pub mod portal;
 #[cfg(linux_wayland)]
@@ -2711,6 +2718,46 @@ impl DaemonState {
             .map_or_else(|_| String::new(), |config| config.popup.hotkey.clone())
     }
 
+    /// The configured "paste as plain text" chord, trimmed; empty when off.
+    fn plain_paste_hotkey(&self) -> String {
+        self.config.lock().map_or_else(
+            |_| String::new(),
+            |config| config.popup.plain_paste_hotkey.trim().to_string(),
+        )
+    }
+
+    /// The newest clip as one plain-text payload. Refused when the latest
+    /// copy was not stored (the clipboard then holds something else, maybe
+    /// a password) and when the clip has no text or file list.
+    fn plain_paste_payloads(&self) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
+        if self.last_skip.lock().map_or(true, |slot| slot.is_some()) {
+            return Err(IpcError::new(
+                "unavailable",
+                "plain paste: the latest copy was not stored".to_string(),
+            ));
+        }
+        let guard = self.store_read()?;
+        let store = guard
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+        let core_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
+        let newest = store.list_history(1, 0, false).map_err(core_err)?;
+        let payloads = match newest.first() {
+            Some(clip) => store.get_clip(clip.id).map_err(core_err)?.map(|(_, p)| p),
+            None => None,
+        };
+        let text = payloads
+            .as_deref()
+            .and_then(clipmonger_core::plain_text::plain_text)
+            .ok_or_else(|| {
+                IpcError::new("unavailable", "plain paste: no text to paste".to_string())
+            })?;
+        Ok(vec![(
+            "text/plain;charset=utf-8".to_string(),
+            text.into_bytes(),
+        )])
+    }
+
     /// Install one immutable autostart service before serving requests.
     ///
     /// # Errors
@@ -4835,6 +4882,16 @@ impl DaemonState {
         }
     }
 
+    /// Chords that are not permanent clips (the plain-paste hotkey), as
+    /// `permanent.list` hands them to the GNOME extension to bind alike.
+    fn extra_hotkeys(&self) -> Vec<Value> {
+        let plain = self.plain_paste_hotkey();
+        if plain.is_empty() {
+            return Vec::new();
+        }
+        vec![serde_json::json!({"id": PLAIN_PASTE_ID.to_string(), "hotkey": plain})]
+    }
+
     /// Dispatch one `permanent.*` method (perm.md §2).
     fn handle_permanent(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
         let perm_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
@@ -4847,7 +4904,8 @@ impl DaemonState {
                     .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
                     .list_permanents(group)
                     .map_err(perm_err)?;
-                Ok(serde_json::json!({"permanents": permanents}))
+                let extra = self.extra_hotkeys();
+                Ok(serde_json::json!({"permanents": permanents, "extra_hotkeys": extra}))
             }
             "permanent.create" => {
                 let created = self
@@ -4971,6 +5029,16 @@ impl DaemonState {
         id: uuid::Uuid,
         expected_chord: Option<&str>,
     ) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
+        if id == PLAIN_PASTE_ID {
+            let chord = self.plain_paste_hotkey();
+            if chord.is_empty() || expected_chord.is_some_and(|wanted| wanted != chord) {
+                return Err(IpcError::new(
+                    "unavailable",
+                    "permanent hotkey changed".into(),
+                ));
+            }
+            return self.plain_paste_payloads();
+        }
         let perm_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
         let perm = self
             .store_read()?
@@ -4999,12 +5067,19 @@ impl DaemonState {
         )])
     }
 
+    /// Every permanent clip chord, then the plain-paste chord when set.
     fn permanent_hotkeys(&self) -> Result<Vec<(uuid::Uuid, String)>, IpcError> {
-        self.store_read()?
+        let mut rows = self
+            .store_read()?
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
             .permanent_hotkeys()
-            .map_err(|e| IpcError::new(e.code(), e.to_string()))
+            .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        let plain = self.plain_paste_hotkey();
+        if !plain.is_empty() {
+            rows.push((PLAIN_PASTE_ID, plain));
+        }
+        Ok(rows)
     }
 
     /// Permanent clips with a chord, with their names, for the portal
@@ -5022,6 +5097,9 @@ impl DaemonState {
         };
         rows.into_iter()
             .map(|(id, chord)| {
+                if id == PLAIN_PASTE_ID {
+                    return (id, chord, "Paste as plain text".to_string());
+                }
                 let name = store
                     .get_permanent(id)
                     .ok()
@@ -7568,6 +7646,70 @@ mod tests {
         assert!(state
             .ingest_capture_checked("x11", false, &text(b"654321"))
             .unwrap());
+    }
+
+    #[test]
+    fn plain_paste_hotkey_binds_with_permanents_and_pastes_the_newest_text() {
+        let (dir, state) = fresh_state("plain-paste");
+        state.set_profile_dir(&dir);
+        assert!(
+            state.permanent_hotkeys().unwrap().is_empty(),
+            "off by default: nothing bound"
+        );
+        state
+            .handle(
+                "config.set",
+                &serde_json::json!({"key": "popup.plain_paste_hotkey", "value": "ctrl+alt+v"}),
+            )
+            .expect("set chord");
+        assert_eq!(
+            state.permanent_hotkeys().unwrap(),
+            vec![(crate::PLAIN_PASTE_ID, "ctrl+alt+v".to_string())]
+        );
+        let listed = state
+            .handle("permanent.list", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(listed["extra_hotkeys"][0]["hotkey"], "ctrl+alt+v");
+        assert_eq!(
+            listed["extra_hotkeys"][0]["id"],
+            crate::PLAIN_PASTE_ID.to_string()
+        );
+
+        let refused = state
+            .permanent_payloads(crate::PLAIN_PASTE_ID, Some("ctrl+alt+v"))
+            .expect_err("empty history");
+        assert_eq!(refused.code, "unavailable");
+        let rich = vec![
+            ("text/html".to_string(), b"<b>Hello</b>".to_vec()),
+            ("text/plain;charset=utf-8".to_string(), b"Hello".to_vec()),
+        ];
+        assert!(state.ingest_capture_checked("x11", false, &rich).unwrap());
+        assert_eq!(
+            state
+                .permanent_payloads(crate::PLAIN_PASTE_ID, Some("ctrl+alt+v"))
+                .unwrap(),
+            vec![("text/plain;charset=utf-8".to_string(), b"Hello".to_vec())]
+        );
+        assert!(
+            state
+                .permanent_payloads(crate::PLAIN_PASTE_ID, Some("ctrl+alt+b"))
+                .is_err(),
+            "a press of a chord since changed is dropped"
+        );
+
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        let text = vec![("text/plain;charset=utf-8".to_string(), b"secret".to_vec())];
+        assert!(!state.ingest_capture_checked("x11", false, &text).unwrap());
+        let refused = state
+            .permanent_payloads(crate::PLAIN_PASTE_ID, None)
+            .expect_err("the clipboard holds a copy that was not stored");
+        assert!(
+            refused.message.contains("not stored"),
+            "{}",
+            refused.message
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod error;
 pub mod hash;
 pub mod ignore_patterns;
 pub mod model;
+pub mod plain_text;
 pub mod policy;
 pub mod runtime_log;
 mod sql_text_stream;

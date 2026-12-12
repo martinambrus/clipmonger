@@ -6,10 +6,13 @@ export interface PermanentChord { id: string; accel: string }
 
 /** Permanents with a parseable hotkey from a `permanent.list` result. */
 export function parsePermanents(result: unknown): PermanentChord[] {
-  const list = (result as { permanents?: unknown } | null)?.permanents;
+  const reply = result as { permanents?: unknown; extra_hotkeys?: unknown } | null;
+  const list = reply?.permanents;
   if (!Array.isArray(list)) return [];
+  // Chords that are not permanent clips (paste as plain text) bind alike.
+  const extra = Array.isArray(reply?.extra_hotkeys) ? reply.extra_hotkeys : [];
   const out: PermanentChord[] = [];
-  for (const item of list) {
+  for (const item of [...list, ...extra]) {
     const p = item as { id?: unknown; hotkey?: unknown };
     if (typeof p.id !== 'string' || typeof p.hotkey !== 'string' || !p.hotkey.trim()) continue;
     const accel = chordToAccel(p.hotkey);

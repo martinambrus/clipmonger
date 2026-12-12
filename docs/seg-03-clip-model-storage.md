@@ -197,6 +197,7 @@ MUST NOT be promised in v1.
   | popup.unicode_limit | int | 65536 | History | v1 (M-18) |
   | popup.delivery_dwell_ms | int | 1000 | History | v1 (H-02) |
   | permanents.groups | managed in UI | [] | Permanents | v1 |
+  | popup.plain_paste_hotkey | chord or "" | "" (off) | Popup | 0.6.0 (bound with the permanent chords under the reserved id `PLAIN_PASTE_ID`; pastes the newest clip's `plain_text`; refused while `last_skip` is set; `permanent.list` lists it in `extra_hotkeys` for the GNOME extension) |
   | popup.hide_from_capture | bool | false | Popup | 0.6.0 (Windows/macOS: winit content protection at each show; skipped in Windows remote sessions; row hidden on Linux) |
   | privacy.strict | bool | false | History | v1 (H-08: text-only, no source_app, halved retention) |
   | privacy.denylist | string[] (app-ids) | [] | History | v1 |

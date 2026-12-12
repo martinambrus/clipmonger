@@ -81,6 +81,10 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.popup_delivery_dwell_ms", "Popup delivery dwell"),
     ("config.permanents_groups", "Permanent clip groups"),
     (
+        "config.popup_plain_paste_hotkey",
+        "Paste as plain text hotkey (empty: off)",
+    ),
+    (
         "config.popup_hide_from_capture",
         "Hide the popup from screenshots and screen sharing (not in remote desktop sessions)",
     ),
@@ -303,6 +307,7 @@ pub const IDS: &[&str] = &[
     "config.popup_unicode_limit",
     "config.popup_delivery_dwell_ms",
     "config.permanents_groups",
+    "config.popup_plain_paste_hotkey",
     "config.popup_hide_from_capture",
     "config.privacy_strict",
     "config.privacy_denylist",

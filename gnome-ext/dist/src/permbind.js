@@ -2,11 +2,14 @@
 import { chordToAccel } from './config.js';
 /** Permanents with a parseable hotkey from a `permanent.list` result. */
 export function parsePermanents(result) {
-    const list = result?.permanents;
+    const reply = result;
+    const list = reply?.permanents;
     if (!Array.isArray(list))
         return [];
+    // Chords that are not permanent clips (paste as plain text) bind alike.
+    const extra = Array.isArray(reply?.extra_hotkeys) ? reply.extra_hotkeys : [];
     const out = [];
-    for (const item of list) {
+    for (const item of [...list, ...extra]) {
         const p = item;
         if (typeof p.id !== 'string' || typeof p.hotkey !== 'string' || !p.hotkey.trim())
             continue;

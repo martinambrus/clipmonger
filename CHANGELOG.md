@@ -7,6 +7,11 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Settings › Popup: a "Paste as plain text" hotkey (off until you set a
+  chord) pastes the newest clip as plain text without opening the popup.
+  A file list pastes as its paths, one per line. It pastes nothing when
+  the latest copy was not stored, since the clipboard then holds something
+  else. Works wherever per-clip hotkeys do, GNOME Wayland included.
 - Pressing the popup hotkey again while the popup is open moves down the
   list; let go of the modifier keys to paste the selected clip, as with
   Alt-Tab. Holding the hotkey down does not race down the list.
