@@ -52,7 +52,7 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - Per-program paste rules match application identities in this order:
   Specific programs first, then a * row other than Ctrl+V, then the built-in terminal rule. Method names ignore case and surrounding spaces. Invalid methods in
-  hand-edited files are dropped with a runtime warning naming the app and row index,
+  hand-edited files are dropped with a runtime warning naming the app and zero-based row index,
   preserving defaults.
 
 - Colour codes in popup history rows show a small swatch in both layouts,

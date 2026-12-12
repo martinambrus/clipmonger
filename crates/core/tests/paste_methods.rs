@@ -17,7 +17,10 @@ fn bad_hand_edited_method_is_dropped_without_losing_other_entries() {
     .unwrap();
     assert!(lines
         .iter()
-        .any(|line| line.contains("paste.method_invalid") && line.contains("warn")));
+        .any(|line| line.contains("paste.method_invalid")
+            && line.contains("warn")
+            && line.contains("kitty")
+            && line.contains("\"index\":\"0\"")));
     std::fs::remove_dir_all(profile).unwrap();
     assert_eq!(cfg.popup.paste_chords.len(), 1);
     assert_eq!(cfg.popup.paste_chords[0].app, "xterm");

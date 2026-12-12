@@ -605,13 +605,20 @@ impl Config {
         if cfg.config_version > CONFIG_VERSION {
             cfg.warned_newer_version = true;
         }
+        let mut entry_index = 0;
         cfg.popup.paste_chords.retain(|entry| {
+            let index = entry_index;
+            entry_index += 1;
             if entry.chord.parse::<PasteMethod>().is_err() {
                 let _ = crate::runtime_log::global_emit(
                     crate::runtime_log::Role::Daemon,
                     crate::runtime_log::Severity::Warn,
                     "paste.method_invalid",
-                    &[("class", "unknown_method")],
+                    &[
+                        ("class", "unknown_method"),
+                        ("app", &entry.app),
+                        ("index", &index.to_string()),
+                    ],
                 );
                 return false;
             }

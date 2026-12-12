@@ -224,7 +224,8 @@ fn format_record(
         if !matches!(
             *key,
             "operation" | "class" | "code" | "origin" | "count" | "backend"
-        ) {
+        ) && !(event == "paste.method_invalid" && matches!(*key, "app" | "index"))
+        {
             continue;
         }
         let overhead = key.len() + 6; // comma + quoted key + colon + quoted value
