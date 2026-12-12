@@ -7,8 +7,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
-- Popup search ranks leading matches first, then word-boundary matches, then
-  interior matches, preserving recency within each tier and permanent-first
+- Words, fuzzy and regex search rank leading matches first, then matches at a
+  word boundary, then interior matches, preserving recency within each tier and permanent-first
   ordering. Searches finish collecting before displaying their sorted rows.
 
 - Empty substring and words searches retry history, file names and permanents
@@ -122,6 +122,9 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- Substring search keeps the main-branch recency order while the new modes
+  rank results by match quality.
 
 - Whitespace-only words and fuzzy queries browse normal history without
   fallback, including pinned-first sets and the ordinary permanents view.
