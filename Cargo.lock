@@ -667,6 +667,7 @@ dependencies = [
  "getrandom 0.4.3",
  "png",
  "regex",
+ "regex-syntax",
  "rusqlite",
  "same-file",
  "serde",

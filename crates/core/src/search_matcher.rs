@@ -49,7 +49,7 @@ impl SearchPattern {
             )),
             SearchMode::Regex => MatcherState::Regex {
                 regex: RegexBuilder::new(query)
-                    .case_insensitive(!query.chars().any(char::is_uppercase))
+                    .case_insensitive(!has_uppercase_literal(query)?)
                     .build()?,
                 text: String::new(),
                 full: false,
@@ -137,6 +137,43 @@ impl SearchMatcher {
     }
 }
 
+fn has_uppercase_literal(query: &str) -> Result<bool, regex::Error> {
+    use regex_syntax::ast::{self, Ast, ClassSet, ClassSetItem, LiteralKind};
+    fn literal(lit: &ast::Literal) -> bool {
+        lit.kind == LiteralKind::Verbatim && lit.c.is_uppercase()
+    }
+    fn class_item(value: &ClassSetItem) -> bool {
+        match value {
+            ClassSetItem::Literal(lit) => literal(lit),
+            ClassSetItem::Range(range) => literal(&range.start) || literal(&range.end),
+            ClassSetItem::Bracketed(bracket) => class(&bracket.kind),
+            ClassSetItem::Union(union) => union.items.iter().any(class_item),
+            _ => false,
+        }
+    }
+    fn class(set: &ClassSet) -> bool {
+        match set {
+            ClassSet::Item(value) => class_item(value),
+            ClassSet::BinaryOp(op) => class(&op.lhs) || class(&op.rhs),
+        }
+    }
+    fn inspect(node: &Ast) -> bool {
+        match node {
+            Ast::Literal(lit) => literal(lit),
+            Ast::ClassBracketed(bracket) => class(&bracket.kind),
+            Ast::Repetition(rep) => inspect(&rep.ast),
+            Ast::Group(group) => inspect(&group.ast),
+            Ast::Alternation(alt) => alt.asts.iter().any(inspect),
+            Ast::Concat(concat) => concat.asts.iter().any(inspect),
+            _ => false,
+        }
+    }
+    let parsed = ast::parse::Parser::new()
+        .parse(query)
+        .map_err(|error| regex::Error::Syntax(error.to_string()))?;
+    Ok(inspect(&parsed))
+}
+
 fn match_tier(text: &str, start: usize) -> u8 {
     if text[..start].chars().all(char::is_whitespace) {
         0
@@ -191,6 +228,29 @@ mod tests {
                     "{mode:?} {query:?} {text:?} split {split}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fix1_regex_smart_case_uses_parsed_literals() {
+        for (query, text, expected) in [
+            (r"\Wfoo", " FOO", true),
+            (r"\Sfoo", "xFOO", true),
+            (r"\Dfoo", "xFOO", true),
+            (r"\Bfoo", "xFOO", true),
+            (r"\Afoo", "FOO", true),
+            (r"\p{L}+foo", "xFOO", true),
+            (r"\p{Lu}+foo", "XFOO", true),
+            (r"\x4Ffoo", "oFOO", true),
+            (r"(?P<Name>foo)", "FOO", true),
+            (r"Foo", "foo", false),
+            (r"[A-Z]foo", "xfoo", false),
+            (r"(?i)Foo", "foo", true),
+            (r"(?-i)foo", "FOO", false),
+            (r"(?i:Foo)(?-i:bar)", "foobar", true),
+            (r"(?i:Foo)(?-i:bar)", "fooBAR", false),
+        ] {
+            assert_eq!(SearchPattern::new(query, SearchMode::Regex).unwrap().rank(text).is_some(), expected, "{query}");
         }
     }
 

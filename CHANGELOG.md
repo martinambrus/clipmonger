@@ -123,6 +123,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Regex smart case uses parsed literal letters, preserving insensitive matching
+  for escapes, Unicode classes and named groups; inline case flags take precedence.
+
 - Two copies made within the same millisecond on Windows or macOS could replace
   each other in the history.
 - GNOME Wayland: the popup now hides after losing focus even when another
