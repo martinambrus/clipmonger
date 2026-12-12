@@ -183,8 +183,7 @@ impl PermanentsVm {
             })
             .filter_map(|clip| {
                 pattern
-                    .rank(&clip.name)
-                    .or_else(|| pattern.rank(&clip.body))
+                    .rank_parts(&[&clip.name, &clip.body])
                     .map(|tier| (clip, tier))
             })
             .collect()

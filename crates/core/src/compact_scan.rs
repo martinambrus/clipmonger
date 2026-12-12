@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::compact_registry::{SnapshotError, SnapshotToken};
 use super::Store;
-use crate::search_matcher::{SearchMatcher, SearchMode, SearchPattern};
+use crate::search_matcher::{PartMatches, SearchMatcher, SearchMode, SearchPattern};
 use crate::sql_text_stream::{TextColumn, TextCursor, TextStreamError};
 
 const MAX_BYTES: usize = 64 * 1024;
@@ -115,8 +115,26 @@ struct PartialRow {
     cursor: TextCursor,
     matcher: SearchMatcher,
     original_match: Option<u8>,
+    parts: PartMatches,
     uri_label: bool,
 }
+impl PartialRow {
+    fn finish_part(&mut self, pattern: &SearchPattern) {
+        self.parts.absorb(std::mem::replace(&mut self.matcher, pattern.matcher()));
+    }
+
+    fn start_source(&mut self, conn: &rusqlite::Connection, mode: SearchMode) -> Result<bool, ScanError> {
+        if mode != SearchMode::Substring && conn.query_row("SELECT source_app IS NOT NULL FROM main.clips WHERE rowid=?1", [self.rowid], |r| r.get::<_, bool>(0))? {
+            self.phase = Phase::SourceApp;
+            self.cursor = TextCursor::new(conn, self.rowid, TextColumn::SourceApp)?;
+            Ok(true)
+        } else {
+            self.phase = Phase::Done;
+            Ok(false)
+        }
+    }
+}
+
 /// Rows a scan visits, newest first within each pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pass {
@@ -145,6 +163,7 @@ enum Phase {
     Search,
     Preview,
     UriNames,
+    SourceApp,
     Done,
 }
 impl ScanState {
@@ -380,6 +399,7 @@ impl ScanState {
                     cursor: TextCursor::new(conn, rowid, TextColumn::Id)?,
                     matcher: self.pattern.matcher(),
                     original_match: None,
+                    parts: PartMatches::default(),
                     uri_label: false,
                 });
             }
@@ -414,7 +434,11 @@ impl ScanState {
                                     }
                                 }
                                 Phase::UriNames => {
-                                    row.matcher.feed(c);
+                                    if self.mode != SearchMode::Substring && c == '\n' {
+                                        row.parts.absorb(std::mem::replace(&mut row.matcher, self.pattern.matcher()));
+                                    } else {
+                                        row.matcher.feed(c);
+                                    }
                                     if row.uri_label && !row.truncated {
                                         if row.preview.len() + c.len_utf8() <= PREVIEW_BYTES {
                                             row.preview.push(c);
@@ -423,6 +447,7 @@ impl ScanState {
                                         }
                                     }
                                 }
+                                Phase::SourceApp => row.matcher.feed(c),
                                 Phase::Done => unreachable!(),
                             }
                         })?;
@@ -444,13 +469,20 @@ impl ScanState {
                         row.cursor = TextCursor::new(conn, row.rowid, TextColumn::SearchText)?;
                     }
                     Phase::Search => {
-                        row.matcher.feed('\n');
+                        if self.mode == SearchMode::Substring {
+                            row.matcher.feed('\n');
+                        } else {
+                            row.finish_part(&self.pattern);
+                        }
                         row.phase = Phase::Preview;
                         row.cursor = TextCursor::new(conn, row.rowid, TextColumn::Preview)?;
                     }
                     Phase::Preview => {
-                        row.original_match =
-                            std::mem::replace(&mut row.matcher, self.pattern.matcher()).finish();
+                        if self.mode == SearchMode::Substring {
+                            row.original_match = std::mem::replace(&mut row.matcher, self.pattern.matcher()).finish();
+                        } else {
+                            row.finish_part(&self.pattern);
+                        }
                         row.uri_label = row.preview.is_empty() && !row.truncated;
                         let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='uri_search')", [], |r| r.get(0))?;
                         let uri_row = if exists {
@@ -461,12 +493,20 @@ impl ScanState {
                         if let Some(uri_row) = uri_row {
                             row.phase = Phase::UriNames;
                             row.cursor = TextCursor::new(conn, uri_row, TextColumn::UriNames)?;
-                        } else {
-                            row.phase = Phase::Done;
+                        } else if !row.start_source(conn, self.mode)? {
                             break;
                         }
                     }
                     Phase::UriNames => {
+                        if self.mode != SearchMode::Substring {
+                            row.finish_part(&self.pattern);
+                        }
+                        if !row.start_source(conn, self.mode)? {
+                            break;
+                        }
+                    }
+                    Phase::SourceApp => {
+                        row.finish_part(&self.pattern);
                         row.phase = Phase::Done;
                         break;
                     }
@@ -478,7 +518,12 @@ impl ScanState {
             }
             let row = self.partial.take().unwrap();
             self.last = Some((row.time, row.id.clone()));
-            if let Some(match_tier) = row.original_match.or(row.matcher.finish()) {
+            let matched = if self.mode == SearchMode::Substring {
+                row.original_match.or(row.matcher.finish())
+            } else {
+                row.parts.finish()
+            };
+            if let Some(match_tier) = matched {
                 let (kind, thumbnail_hash) = project_metadata(conn, row.rowid, &row.id)?;
                 let hit = CompactHit {
                     id: row.id,
@@ -628,6 +673,85 @@ mod tests {
         }
         (rows, empty)
     }
+    #[test]
+    fn fix1_absent_parts_never_match_empty_regex() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "a", "a", false);
+        insert(&db, 2, 2, "", "", false);
+        for query in [r"^$", r"^\s*$", r"\B"] {
+            let token = db.begin_compact_scan_mode(1, query, SearchMode::Regex).unwrap();
+            assert!(collect(&db, token, 1, 1, 1).0.is_empty(), "{query}");
+        }
+    }
+
+    #[test]
+    fn fix1_fuzzy_does_not_cross_preview() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "abc", "abc", false);
+        let token = db.begin_compact_scan_mode(1, "cab", SearchMode::Fuzzy).unwrap();
+        assert!(collect(&db, token, 1, 1, 1).0.is_empty());
+    }
+
+    #[test]
+    fn fix1_regex_anchors_apply_to_full_text() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, &format!("{}foo", "x".repeat(5000)), "short", false);
+        for query in [r"foo$", r"foo\z", r"\Ax+foo\z", r"^x+foo$"] {
+            let token = db.begin_compact_scan_mode(1, query, SearchMode::Regex).unwrap();
+            assert_eq!(collect(&db, token, 127, 1, 1).0.len(), 1, "{query}");
+        }
+    }
+
+    #[test]
+    fn fix1_uri_names_and_source_are_independent_parts() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "abc", "abc", false);
+        db.lock().execute("UPDATE clips SET source_app='Editor' WHERE id=?1", [id(1)]).unwrap();
+        db.lock().execute("INSERT INTO clip_payloads(clip_id,mime,data) VALUES(?1,'text/uri-list',?2)", params![id(1), b"file:///tmp/def\nfile:///tmp/ghi".as_slice()]).unwrap();
+        for _ in 0..3 { db.maintain_uri_search().unwrap(); }
+        for (mode, query, expected) in [
+            (SearchMode::Fuzzy, "ad", false),
+            (SearchMode::Fuzzy, "dg", false),
+            (SearchMode::Fuzzy, "gE", false),
+            (SearchMode::Regex, r"abc\s+def", false),
+            (SearchMode::Regex, r"def\s+ghi", false),
+            (SearchMode::Regex, r"^def$", true),
+            (SearchMode::Regex, r"\Aghi\z", true),
+            (SearchMode::Regex, r"^Editor$", true),
+            (SearchMode::Words, "abc def Editor", true),
+            (SearchMode::Words, "bc ef hi", true),
+        ] {
+            let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
+            assert_eq!(!collect(&db, token, 1, 1, 1).0.is_empty(), expected, "{mode:?} {query}");
+        }
+    }
+
+    #[test]
+    fn fix1_distinct_preview_is_an_independent_part() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "abc", "def", false);
+        for (mode, query, expected) in [
+            (SearchMode::Fuzzy, "ad", false),
+            (SearchMode::Regex, r"abc\s+def", false),
+            (SearchMode::Regex, r"^def$", true),
+            (SearchMode::Words, "abc def", true),
+        ] {
+            let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
+            assert_eq!(!collect(&db, token, 1, 1, 1).0.is_empty(), expected, "{mode:?} {query}");
+        }
+    }
+
+    #[test]
+    fn fix1_best_part_determines_tier() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "xxhit", "xxhit", false);
+        db.lock().execute("UPDATE clips SET source_app='hit app' WHERE id=?1", [id(1)]).unwrap();
+        for mode in [SearchMode::Words, SearchMode::Fuzzy, SearchMode::Regex] {
+            let token = db.begin_compact_scan_mode(1, "hit", mode).unwrap();
+            assert_eq!(collect(&db, token, 1, 1, 1).0[0].match_tier, 0, "{mode:?}");
+        }
+    }
+
     #[test]
     #[ignore = "manual 5,000-clip search timing"]
     fn search_fixture_5000_timing() {

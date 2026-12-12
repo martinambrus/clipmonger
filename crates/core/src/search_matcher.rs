@@ -26,6 +26,7 @@ pub enum SearchMode {
 #[derive(Clone)]
 pub struct SearchPattern {
     initial: SearchMatcher,
+    mode: SearchMode,
 }
 impl SearchPattern {
     /// Compile a query without opening a store snapshot.
@@ -56,7 +57,8 @@ impl SearchPattern {
             },
         };
         Ok(Self {
-            initial: SearchMatcher { state },
+            initial: SearchMatcher { state, fed: false },
+            mode,
         })
     }
 
@@ -64,6 +66,23 @@ impl SearchPattern {
     #[must_use]
     pub fn matcher(&self) -> SearchMatcher {
         self.initial.clone()
+    }
+
+    /// Match independent parts, allowing words to occur in different parts.
+    #[must_use]
+    pub fn rank_parts(&self, parts: &[&str]) -> Option<u8> {
+        if self.mode == SearchMode::Substring {
+            return parts.iter().find_map(|part| self.rank(part));
+        }
+        let mut matches = PartMatches::default();
+        for part in parts {
+            let mut matcher = self.matcher();
+            for c in part.chars() {
+                matcher.feed(c);
+            }
+            matches.absorb(matcher);
+        }
+        matches.finish()
     }
 
     /// Evaluate an in-memory text using the same rules as streamed history.
@@ -81,6 +100,7 @@ impl SearchPattern {
 #[derive(Clone)]
 pub struct SearchMatcher {
     state: MatcherState,
+    fed: bool,
 }
 
 #[derive(Clone)]
@@ -96,6 +116,7 @@ enum MatcherState {
 impl SearchMatcher {
     /// Accept a complete scalar from any chunk, in text order.
     pub fn feed(&mut self, c: char) {
+        self.fed = true;
         match &mut self.state {
             MatcherState::Literal(matcher) => matcher.feed(c),
             MatcherState::Words(matchers) => {
@@ -130,9 +151,45 @@ impl SearchMatcher {
                 }
                 Some(first.map_or(0, |(_, tier)| tier))
             }
-            MatcherState::Regex { regex, text, .. } => regex
-                .find(&text)
-                .map(|found| match_tier(&text, found.start())),
+            MatcherState::Regex { regex, text, .. } => (!text.is_empty())
+                .then(|| regex.find(&text).map(|found| match_tier(&text, found.start())))
+                .flatten(),
+        }
+    }
+}
+
+/// Match quality accumulated across independent, nonempty search parts.
+#[derive(Default)]
+pub(crate) struct PartMatches {
+    best: Option<u8>,
+    words: Option<Vec<Option<u8>>>,
+}
+impl PartMatches {
+    pub(crate) fn absorb(&mut self, matcher: SearchMatcher) {
+        if !matcher.fed {
+            return;
+        }
+        if let MatcherState::Words(matchers) = matcher.state {
+            let words = self.words.get_or_insert_with(|| vec![None; matchers.len()]);
+            for (best, matcher) in words.iter_mut().zip(matchers) {
+                if let Some(tier) = matcher.finish_rank() {
+                    *best = Some(best.map_or(tier, |prior| prior.min(tier)));
+                }
+            }
+        } else if let Some(tier) = matcher.finish() {
+            self.best = Some(self.best.map_or(tier, |prior| prior.min(tier)));
+        }
+    }
+
+    pub(crate) fn finish(self) -> Option<u8> {
+        if let Some(words) = self.words {
+            if words.is_empty() {
+                Some(0)
+            } else {
+                words.into_iter().try_fold(2, |best, tier| Some(best.min(tier?)))
+            }
+        } else {
+            self.best
         }
     }
 }
