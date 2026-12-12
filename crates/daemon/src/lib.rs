@@ -10150,10 +10150,11 @@ mod tests {
         // Age one clip past the cap behind the daemon's back.
         let db = rusqlite::Connection::open(dir.join("clipstore.sqlite3")).expect("db");
         let three_days = 3 * 86_400_000_i64;
-        // Age counts from the last use; the first capture is the oldest.
+        // Age counts from the last use; the first capture is the oldest. Both
+        // captures can share a millisecond, and ids are creation-ordered.
         db.execute(
             "UPDATE clips SET last_used_ms = last_used_ms - ?1 WHERE id = \
-             (SELECT id FROM clips ORDER BY created_ms ASC LIMIT 1)",
+             (SELECT id FROM clips ORDER BY created_ms ASC, id ASC LIMIT 1)",
             rusqlite::params![three_days],
         )
         .expect("backdate");
