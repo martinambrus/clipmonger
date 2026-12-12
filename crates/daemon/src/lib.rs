@@ -7134,6 +7134,13 @@ mod tests {
     }
 
     #[test]
+    fn capture_ids_are_distinct_in_a_tight_loop() {
+        let ids: Vec<_> = (0..10_000).map(|_| super::new_id()).collect();
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+    }
+
+    #[test]
     fn captures_in_the_same_millisecond_keep_both_payloads() {
         let (_dir, state) = fresh_state("same-millisecond-captures");
         let guard = state.store.read().unwrap();
@@ -7153,9 +7160,8 @@ mod tests {
         let rows = store.list_history(10, 0, false).unwrap();
         assert_eq!(rows.len(), 2, "distinct copies must not replace each other");
         assert_ne!(rows[0].id, rows[1].id);
-        let mut previews: Vec<&str> = rows.iter().map(|row| row.preview.as_str()).collect();
-        previews.sort_unstable();
-        assert_eq!(previews, ["first copy", "second copy"]);
+        let previews: Vec<&str> = rows.iter().map(|row| row.preview.as_str()).collect();
+        assert_eq!(previews, ["second copy", "first copy"]);
         for row in rows {
             assert_eq!(row.created_ms, capture_ms);
             assert_eq!(row.last_used_ms, capture_ms);
