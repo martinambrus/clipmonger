@@ -7,6 +7,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Settings › About and Help: **Send feedback…** opens a GitHub issue form
+  with the version and system filled in. Nothing is sent until you submit
+  it.
 - A new default popup layout, after ArsClip: pinned clips on top, the
   history in clip sets of 15 (Clip set 1–15, 16–30, …) with one set open
   at a time, and the permanent groups below as sections that open one at a

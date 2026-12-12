@@ -1,7 +1,7 @@
 # Settings
 
 This page describes every option in the Settings window, tab by tab, in the
-order the tabs appear. It applies to Clipmonger 0.4.0.
+order the tabs appear. It applies to Clipmonger 0.5.0 and later.
 
 ## Opening Settings
 
@@ -52,14 +52,14 @@ What is captured and how much history is kept.
 |---|---|---|---|---|
 | **Monitor formats** | Clipboard formats Clipmonger stores. Remove one to stop capturing it. | `text/plain;charset=utf-8, text/plain, text/html, text/rtf, image/png, text/uri-list` | Comma-separated list of these format names | `text/uri-list` is a file copy/cut list, `image/png` an image. |
 | **Monitor maximum bytes** | Largest single clipboard item that is stored in full. A bigger item is kept as a visible stub that says it was too large (see [Data, backup and restore](backup-and-data.md#oversized-items)). | `16777216` (16 MiB) | 1 or more, in bytes | |
-| **Monitor minimum length** | Text copies shorter than this many bytes are not stored. `0` stores everything. | `0` | 0 or more | In 0.4.0 this is applied to clipboard copies on Windows only. |
+| **Monitor minimum length** | Text copies shorter than this many bytes are not stored. `0` stores everything. | `0` | 0 or more | As of 0.5.0, this is applied to clipboard copies on Windows only. |
 | **Toggle monitoring with Scroll Lock** | The Scroll Lock key pauses and resumes monitoring. | Off | On or off | Windows only. Hidden on macOS; shown on Linux but has no effect there. |
 | **Monitor ignored apps** | Applications whose copies are never stored. Works the same way as **Privacy denylist**; both lists are combined. | Empty | Comma-separated app names | See [Privacy](privacy.md) for how names are matched. |
 | **Capture primary selection** | Also records the Linux primary selection (text you select, pasted with the middle mouse button). | Off | On or off | Linux only. Hidden on macOS. |
 | **History maximum items** | How many history entries are kept. When a new entry would exceed it, the oldest unpinned entries are removed. | `750` | 1 or more | Pinned entries and permanent clips are never removed by this limit. |
 | **History maximum store bytes** | Total size of stored history. The oldest unpinned entries are removed when it is exceeded. | `536870912` (512 MiB) | 1 or more, in bytes | |
 | **History retention days** | Entries not used for this many days are removed, checked at every copy and once an hour. `0` turns the age limit off. | `0` | 0 or more | |
-| **History dedupe window** | Intended number of recent entries checked for a duplicate copy. | `100` | 0 or more | In 0.4.0 the value is saved but not used: Clipmonger always checks the last 100 entries and moves a repeated copy to the top instead of adding a new row. |
+| **History dedupe window** | Intended number of recent entries checked for a duplicate copy. | `100` | 0 or more | As of 0.5.0, the value is saved but not used: Clipmonger always checks the last 100 entries and moves a repeated copy to the top instead of adding a new row. |
 
 **Privacy strict mode** (Privacy tab) halves the three history limits while
 it is on.
@@ -80,7 +80,7 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | **Popup preview lines** | Number of text lines shown per entry. | `3` | 1 or more | |
 | **Dismiss popup on focus loss** | Closes the popup when you click another window. | On | On or off | |
 | **Popup key bindings** | Overrides the popup's keyboard shortcuts. | `{}` (built-in keys) | JSON object, see below | |
-| **Popup paste chords** | Intended per-application paste chord. | `[{"app":"*","chord":"ctrl+v"}]` | JSON list of `{"app": ..., "chord": ...}` | In 0.4.0 the value is saved but not used. Clipmonger chooses Ctrl+V, or Ctrl+Shift+V for known Linux terminals, by itself. |
+| **Popup paste chords** | Intended per-application paste chord. | `[{"app":"*","chord":"ctrl+v"}]` | JSON list of `{"app": ..., "chord": ...}` | As of 0.5.0, the value is saved but not used. Clipmonger chooses Ctrl+V, or Ctrl+Shift+V for known Linux terminals, by itself. |
 | **Popup paste delivery** | How a picked clip is delivered: `clipboard_restore` writes the clip to the clipboard and presses Ctrl+V (Cmd+V on macOS); `unicode_inject` types the text as keystrokes. | `clipboard_restore` | `clipboard_restore`, `unicode_inject` | `unicode_inject` is used on Windows and macOS for plain text only; images, files and text over **Popup unicode limit** still use the clipboard. <!-- TODO verify: whether any Linux backend honours unicode_inject (X11 engine appears to use the clipboard route only) --> |
 | **Restore clipboard after paste** | Puts your previous clipboard content back after the paste. It is only restored if nothing else was copied in the meantime. | Off | On or off | |
 | **Paste as plain text hotkey** | Global hotkey that pastes the newest clip as plain text, without opening the popup. A file list pastes as its paths, one per line. Nothing is pasted when the latest copy was not stored (the clipboard then holds something else) or when the newest clip has no text. | Empty (off) | A chord, or empty | Works wherever per-clip hotkeys work: Windows, macOS, X11, GNOME with the Clipmonger extension, and desktops with a shortcut service such as KDE Plasma on Wayland. |
@@ -111,7 +111,7 @@ are listed in [The popup](popup.md#keyboard-shortcuts).
 
 | Label | What it does | Default | Valid values | Platform notes |
 |---|---|---|---|---|
-| **Tray icon enabled** | Intended to show or hide the tray icon. | Not set (shown unticked) | On or off | In 0.4.0 the value is saved but not used: the tray icon is always shown. |
+| **Tray icon enabled** | Intended to show or hide the tray icon. | Not set (shown unticked) | On or off | As of 0.5.0, the value is saved but not used: the tray icon is always shown. |
 
 ## Startup
 
@@ -152,7 +152,7 @@ See [Privacy](privacy.md) for what these options protect against.
 | **Primary debounce interval** | How long, in milliseconds, a primary selection must stay unchanged before it is stored, so dragging a selection does not store every step. | `500` | 0 or more | Linux only, with **Capture primary selection** on. |
 | **Popup unicode limit** | Longest text that **unicode_inject** types as keystrokes. Longer text is pasted through the clipboard. | `65536` | 1 or more | Windows and macOS. <!-- TODO verify: unit on Windows (code comment says bytes, macOS counts characters) --> |
 | **Popup delivery dwell** | With **Restore clipboard after paste** on, how long, in milliseconds, the clip stays on the clipboard before the previous content is restored. | `1000` | 0 or more | Windows. |
-| **Logging level** | Intended log detail level. | Not set | `trace`, `debug`, `info`, `warn`, `error` | In 0.4.0 the value is saved but not used. |
+| **Logging level** | Intended log detail level. | Not set | `trace`, `debug`, `info`, `warn`, `error` | As of 0.5.0, the value is saved but not used. |
 
 Capture settings (**Monitor ignored apps**, **Privacy denylist**, **Capture
 primary selection**, **Primary debounce interval**, **Monitor poll
@@ -181,7 +181,7 @@ Full instructions: [Permanent clips](permanent-clips.md).
 
 | Label | What it does | Default | Valid values | Platform notes |
 |---|---|---|---|---|
-| **Permanent clip groups** | Older group list kept for compatibility. | Not set | Comma-separated names | Not used in 0.4.0. Manage groups on the **Permanent Clips** tab. |
+| **Permanent clip groups** | Older group list kept for compatibility. | Not set | Comma-separated names | Not used as of 0.5.0. Manage groups on the **Permanent Clips** tab. |
 | **Check for updates** | Once a day, asks GitHub whether a newer Clipmonger exists and says so at the bottom of the popup, with a **Download** button that opens the release page. Nothing is downloaded or installed. | On | On or off | The first check waits until the popup has shown its notice once. Uses the system `curl` or `wget`; without both, or offline, the check is skipped silently. |
 
 ## Databases
@@ -210,6 +210,7 @@ See [Data, backup and restore](backup-and-data.md) for details.
 | Item | What it shows |
 |---|---|
 | **Version** | The installed Clipmonger version. |
+| **Send feedback…** | Opens a GitHub issue form in your browser with the Clipmonger version and your system (operating system, and on Linux the desktop and session type) filled in. Nothing else is included and nothing is sent until you submit the form; GitHub issues are public and need a GitHub account. |
 | Screen reader note | "Screen reader support: not available in this build. Keyboard operation is fully supported." |
 | **Capabilities** | What works on this system: capture, hotkey, paste, tray and start on login, with the reason when something is limited. |
 | **Logs** | The last 100 lines of a log. **Source** picks `audit`, `daemon` or `ui`; **Refresh logs** reloads. |

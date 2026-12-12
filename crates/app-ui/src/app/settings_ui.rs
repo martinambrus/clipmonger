@@ -270,6 +270,14 @@ pub fn render_config_viewport(
             ui.label(strings::text("config.help_title"));
             ui.label(strings::text("config.about_version"));
             ui.label(&config.version_text);
+            if ui.button(strings::text("config.feedback_button")).clicked() {
+                let url = crate::feedback::feedback_url(&config.version_text);
+                if let Err(error) = crate::opener::open(&url) {
+                    config.error =
+                        strings::text("config.feedback_failed").replace("{error}", &error);
+                }
+            }
+            ui.label(strings::text("config.feedback_note"));
             ui.label(strings::text("config.accesskit_note"));
             ui.label(strings::text("config.caps_title"));
             ui.label(&config.caps_text);
