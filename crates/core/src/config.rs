@@ -152,6 +152,55 @@ pub enum PasteDelivery {
     UnicodeInject,
 }
 
+/// Delivery requested by a per-program paste rule.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PasteMethod {
+    /// Standard paste (Command+V on macOS).
+    #[default]
+    #[serde(rename = "ctrl+v")]
+    CtrlV,
+    /// Insert from the clipboard with Shift+Insert.
+    #[serde(rename = "shift+insert")]
+    ShiftInsert,
+    /// Terminal paste chord.
+    #[serde(rename = "ctrl+shift+v")]
+    CtrlShiftV,
+    /// Synthetic Unicode text, subject to the configured budget.
+    #[serde(rename = "type")]
+    Type,
+    /// Leave the content on the clipboard without input or focus changes.
+    #[serde(rename = "none")]
+    None,
+}
+
+impl PasteMethod {
+    /// Stable config and IPC spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CtrlV => "ctrl+v",
+            Self::ShiftInsert => "shift+insert",
+            Self::CtrlShiftV => "ctrl+shift+v",
+            Self::Type => "type",
+            Self::None => "none",
+        }
+    }
+}
+
+impl std::str::FromStr for PasteMethod {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "ctrl+v" => Ok(Self::CtrlV),
+            "shift+insert" => Ok(Self::ShiftInsert),
+            "ctrl+shift+v" => Ok(Self::CtrlShiftV),
+            "type" => Ok(Self::Type),
+            "none" => Ok(Self::None),
+            _ => Err("expected ctrl+v, shift+insert, ctrl+shift+v, type or none"),
+        }
+    }
+}
+
 /// One paste chord binding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PasteChord {
@@ -555,6 +604,17 @@ impl Config {
         };
         if cfg.config_version > CONFIG_VERSION {
             cfg.warned_newer_version = true;
+        }
+        for entry in &mut cfg.popup.paste_chords {
+            if entry.chord.parse::<PasteMethod>().is_err() {
+                let _ = crate::runtime_log::global_emit(
+                    crate::runtime_log::Role::Daemon,
+                    crate::runtime_log::Severity::Warn,
+                    "paste.method_invalid",
+                    &[("class", "unknown_method")],
+                );
+                entry.chord = PasteMethod::CtrlV.as_str().into();
+            }
         }
         cfg.apply_env();
         if cfg

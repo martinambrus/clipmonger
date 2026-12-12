@@ -1,5 +1,8 @@
 //! Paste policy: self-write suppression, guarded restore, target revalidation.
 
+use clipmonger_core::config::PasteChord;
+pub use clipmonger_core::config::PasteMethod;
+
 use crate::types::{Error, PasteTarget, Result};
 
 /// Self-write expectation TTL: 2 s (D-F15).
@@ -332,7 +335,7 @@ pub fn check_target(captured: &PasteTarget, current: Option<&PasteTarget>) -> Re
 /// Terminal emulators, by any identity a window reports (executable,
 /// `WM_CLASS`, GTK/desktop app id). They paste with Ctrl+Shift+V: an
 /// injected Ctrl+V is a control character there and pastes nothing. The
-/// GNOME extension keeps the same list (`gnome-ext/src/pasteplan.ts`).
+/// GNOME extension receives these rules from the daemon.
 const SHIFT_PASTE_APPS: &[&str] = &[
     "gnome-terminal",
     "gnome-terminal-server",
@@ -362,15 +365,53 @@ const SHIFT_PASTE_APPS: &[&str] = &[
     "cosmic-term",
 ];
 
-/// Whether a paste into a window with these identities needs Ctrl+Shift+V
-/// (a terminal) instead of Ctrl+V. Case and a `.desktop` suffix are ignored.
+fn normalized_app(id: &str) -> String {
+    let id = id.trim().to_lowercase();
+    id.strip_suffix(".desktop")
+        .or_else(|| id.strip_suffix(".exe"))
+        .unwrap_or(&id)
+        .to_string()
+}
+
+/// Ordered rules for consumers that own their target identities (GNOME).
+/// The terminal fallback is expanded here so only one built-in list exists.
+#[must_use]
+pub fn paste_method_rules(entries: &[PasteChord]) -> Vec<PasteChord> {
+    let mut rules: Vec<_> = entries
+        .iter()
+        .filter(|e| e.app.trim() != "*")
+        .cloned()
+        .collect();
+    rules.extend(SHIFT_PASTE_APPS.iter().map(|app| PasteChord {
+        app: (*app).into(),
+        chord: PasteMethod::CtrlShiftV.as_str().into(),
+    }));
+    rules.extend(entries.iter().filter(|e| e.app.trim() == "*").cloned());
+    rules
+}
+
+/// Resolve a target against specific user rules, terminals, then wildcard.
+/// Invalid entries use the standard chord; file loading also logs a warning.
+#[must_use]
+pub fn resolve_paste_method(entries: &[PasteChord], app_ids: &[&str]) -> PasteMethod {
+    paste_method_rules(entries)
+        .iter()
+        .find(|entry| {
+            entry.app.trim() == "*"
+                || (!entry.app.trim().is_empty()
+                    && app_ids.iter().any(|id| {
+                        !id.trim().is_empty() && normalized_app(id) == normalized_app(&entry.app)
+                    }))
+        })
+        .map_or(PasteMethod::CtrlV, |entry| {
+            entry.chord.parse().unwrap_or_default()
+        })
+}
+
+/// Compatibility query for callers outside the delivery path.
 #[must_use]
 pub fn paste_needs_shift(app_ids: &[&str]) -> bool {
-    app_ids.iter().any(|id| {
-        let id = id.trim().to_ascii_lowercase();
-        let id = id.strip_suffix(".desktop").unwrap_or(&id);
-        SHIFT_PASTE_APPS.contains(&id)
-    })
+    resolve_paste_method(&[], app_ids) == PasteMethod::CtrlShiftV
 }
 
 #[cfg(test)]

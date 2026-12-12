@@ -22,6 +22,10 @@ reserved for the release that passes all seg-11 §5 gates.
   each part. Regex searches the first 1 MiB of each text and shows an
   invalid pattern's error on one line above the status.
 
+- Per-program paste rules match application identities before terminal and
+  wildcard defaults. Invalid methods in hand-edited files fall back individually
+  to the standard paste shortcut and emit a runtime warning.
+
 - Colour codes in popup history rows show a small swatch in both layouts,
   with a checkerboard for transparency and a normalised value on hover.
   Supports hex, RGB/RGBA and HSL/HSLA colour codes.
