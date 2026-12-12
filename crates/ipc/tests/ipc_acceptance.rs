@@ -346,11 +346,49 @@ fn t201_history_list() {
 #[test]
 fn t201_history_get() {
     let id = Uuid::now_v7();
-    roundtrip(&HistoryGetParams { clip: id });
-    roundtrip(&HistoryGetResult {
-        clip: Some(sample_clip()),
+    let legacy: HistoryGetParams = serde_json::from_value(serde_json::json!({"clip":id})).unwrap();
+    assert_eq!(legacy.plain_text, None);
+    assert_eq!(legacy.plain_text_max_bytes, None);
+    assert_eq!(
+        serde_json::to_value(&legacy).unwrap(),
+        serde_json::json!({"clip":id})
+    );
+    roundtrip(&legacy);
+    roundtrip(&HistoryGetParams {
+        clip: id,
+        plain_text: Some(true),
+        plain_text_max_bytes: Some(2953),
     });
-    roundtrip(&HistoryGetResult { clip: None });
+    roundtrip(&HistoryGetParams {
+        clip: id,
+        plain_text: Some(false),
+        plain_text_max_bytes: Some(0),
+    });
+    for (plain_text, plain_text_len) in [
+        (None, None),
+        (Some("é".to_string()), None),
+        (None, Some(1_200_000)),
+    ] {
+        let result = HistoryGetResult {
+            clip: Some(sample_clip()),
+            plain_text,
+            plain_text_len,
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            value.get("plain_text").is_some(),
+            result.plain_text.is_some()
+        );
+        assert_eq!(
+            value.get("plain_text_len").is_some(),
+            result.plain_text_len.is_some()
+        );
+        roundtrip(&result);
+    }
+    roundtrip(&HistoryGetResult::default());
+    let legacy: HistoryGetResult =
+        serde_json::from_value(serde_json::json!({"clip":null})).unwrap();
+    assert_eq!(legacy, HistoryGetResult::default());
 }
 
 #[test]

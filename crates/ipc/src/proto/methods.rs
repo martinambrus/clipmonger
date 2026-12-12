@@ -107,12 +107,20 @@ pub struct HistoryCompactCancelResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryGetParams {
     pub clip: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_text: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_text_max_bytes: Option<u64>,
 }
 /// Clip lookup output for `history.get`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryGetResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<Clip>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_text_len: Option<u64>,
 }
 /// Soft-delete request for `history.delete`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
