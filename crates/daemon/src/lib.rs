@@ -6564,8 +6564,12 @@ mod tests {
             let formats = office_capture_formats(
                 &format!("office-zero-width-{index}"),
                 "windows",
-                &["x-os/Embed Source", "image/png", "text/plain"],
-                &[("image/png", OFFICE_PNG), ("text/plain", text.as_bytes())],
+                &["x-os/Embed Source", "image/png", "text/plain", "text/html"],
+                &[
+                    ("image/png", OFFICE_PNG),
+                    ("text/plain", text.as_bytes()),
+                    ("text/html", b"<meta charset=utf-8><span> </span>"),
+                ],
             )
             .expect("the picture copy is stored");
             assert!(
@@ -7520,6 +7524,47 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn drop_blank_browser_copy_reports_blank() {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        let (dir, state) = fresh_state("drop-blank-browser");
+        let payloads = [
+            ("text/plain".to_string(), b" ".to_vec()),
+            (
+                "text/html".to_string(),
+                b"<meta charset=\"utf-8\"><span> </span>".to_vec(),
+            ),
+        ];
+        let transfer = FakeTransfer::new(
+            payloads.iter().map(|(mime, _)| mime.clone()).collect(),
+            payloads.iter().cloned().collect(),
+            None,
+        );
+        let event = CaptureEvent {
+            native_sequence: None,
+            offers: payloads
+                .iter()
+                .map(|(mime, _)| FormatOffer {
+                    mime: mime.clone(),
+                    bytes_hint: None,
+                })
+                .collect(),
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+        };
+        assert!(!state
+            .capture_event("x11", &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+        assert_eq!(
+            state.handle("status", &serde_json::json!({})).unwrap()["last_skip"]["reason"],
+            "blank"
+        );
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

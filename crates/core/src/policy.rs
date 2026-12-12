@@ -29,27 +29,14 @@ pub fn needs_stub(largest_payload_bytes: u64, max_bytes: u64) -> bool {
     largest_payload_bytes > max_bytes
 }
 
-/// Whether an all-text copy contains only blank characters. File lists are
-/// meaningful even though their MIME type starts with `text/`. Unknown formats
-/// and invalid UTF-8 are kept rather than guessing that their content is blank.
+mod blank;
+
+/// Whether a copy has blank plain text and only visually blank rich-text
+/// alternatives. Unknown formats, malformed markup and undecodable text are
+/// kept rather than risking the loss of content.
 #[must_use]
 pub fn should_drop_blank(enabled: bool, payloads: &[(String, Vec<u8>)]) -> bool {
-    enabled
-        && !payloads.is_empty()
-        && payloads.iter().all(|(mime, bytes)| {
-            let base = mime
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase();
-            base.starts_with("text/")
-                && base != "text/uri-list"
-                && std::str::from_utf8(bytes).is_ok_and(|text| {
-                    text.chars()
-                        .all(|c| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{feff}'))
-                })
-        })
+    enabled && blank::capture(payloads)
 }
 
 /// Retention caps (mirrors `HistoryConfig`).
@@ -112,6 +99,145 @@ pub fn retention_exempt(pinned: bool) -> bool {
 
 #[cfg(test)]
 mod drop_blank_tests {
+    #[test]
+    fn drop_blank_browser_and_office_wrappers() {
+        for (mime, rich) in [
+            ("text/html", "<meta charset=\"utf-8\"><span> </span>"),
+            (
+                "text/html;charset=utf-8",
+                "&nbsp;&#160;&#xa0;&#xA0;&#32;&#9;&#10;",
+            ),
+            (
+                "text/html",
+                "<!-- img --><STYLE>body { color: red }</STYLE><script>alert(1)</script><p>\t</p>",
+            ),
+            ("text/html", "<span title=\"a > b\"> </span>"),
+            ("text/rtf", r"{\rtf1\ansi \par}"),
+            (
+                "application/rtf",
+                r"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\colortbl;\red0\green0\blue0;}\f0\fs24 \par}",
+            ),
+        ] {
+            for plain in [
+                "text/plain",
+                "text/plain;charset=utf-8",
+                "UTF8_STRING",
+                "STRING",
+                "TEXT",
+            ] {
+                let payloads = [
+                    (plain.into(), b" ".to_vec()),
+                    (mime.into(), rich.as_bytes().to_vec()),
+                ];
+                assert!(
+                    super::should_drop_blank(true, &payloads),
+                    "{plain}: {mime}: {rich}"
+                );
+                assert!(!super::should_drop_blank(false, &payloads));
+            }
+        }
+    }
+
+    #[test]
+    fn drop_blank_keeps_rich_content_and_uncertain_formats() {
+        for (mime, rich) in [
+            ("text/html", "<img src=\"x.png\">"),
+            ("text/html", "<SVG></SVG>"),
+            ("text/html", "<picture></picture>"),
+            ("text/html", "<video></video>"),
+            ("text/html", "<audio></audio>"),
+            ("text/html", "<canvas></canvas>"),
+            ("text/html", "<object></object>"),
+            ("text/html", "<embed>"),
+            ("text/html", "<iframe></iframe>"),
+            ("text/html", "<input>"),
+            ("text/html", "<HR>"),
+            ("text/html", "<math></math>"),
+            ("text/html", "<span>&amp;</span>"),
+            ("text/html", "<span>&unknown;</span>"),
+            ("text/html", "<span>visible</span>"),
+            ("text/html", "<!-- unfinished"),
+            ("text/html", "<script>unfinished"),
+            ("text/rtf", r"{\rtf1{\pict 0011}}"),
+            ("application/rtf", r"{\rtf1{\object }}"),
+            ("text/rtf", r"{\rtf1{\shp }}"),
+            ("text/rtf", r"{\rtf1\emdash}"),
+            ("text/rtf", r"{\rtf1\'78}"),
+            ("text/rtf", r"{\rtf1\u120?}"),
+            ("text/rtf", r"{\rtf1\unknown}"),
+            ("text/rtf", r"{\rtf1\par"),
+            ("text/rtf", r"{\rtf1{\*\unknown visible}}"),
+            ("text/x-unknown", " "),
+            ("text/uri-list", " "),
+            ("application/octet-stream", " "),
+        ] {
+            let payloads = [
+                ("text/plain".into(), b" ".to_vec()),
+                (mime.into(), rich.as_bytes().to_vec()),
+            ];
+            assert!(!super::should_drop_blank(true, &payloads), "{mime}: {rich}");
+        }
+        for mime in ["text/html", "text/rtf", "text/x-unknown"] {
+            assert!(
+                !super::should_drop_blank(true, &[(mime.into(), b" ".to_vec())]),
+                "plain text required: {mime}"
+            );
+        }
+        assert!(!super::should_drop_blank(
+            true,
+            &[
+                ("text/plain".into(), b" ".to_vec()),
+                ("text/plain;charset=utf-8".into(), b"x".to_vec()),
+            ]
+        ));
+    }
+
+    #[test]
+    fn drop_blank_keeps_invalid_numeric_html_entities() {
+        for html in ["&#+32;", "&#x+20;", "&#;", "&#x;", "&#-32;"] {
+            assert!(
+                !super::should_drop_blank(
+                    true,
+                    &[
+                        ("text/plain".into(), b" ".to_vec()),
+                        ("text/html".into(), html.as_bytes().to_vec()),
+                    ]
+                ),
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn drop_blank_keeps_literal_html_angle_brackets() {
+        for html in ["<32>", "<->", "<:>"] {
+            assert!(
+                !super::should_drop_blank(
+                    true,
+                    &[
+                        ("text/plain".into(), b" ".to_vec()),
+                        ("text/html".into(), html.as_bytes().to_vec()),
+                    ]
+                ),
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn drop_blank_keeps_uncertain_rtf_encoding() {
+        assert!(!super::should_drop_blank(
+            true,
+            &[
+                ("text/plain".into(), b" ".to_vec()),
+                (
+                    "text/rtf".into(),
+                    "{\\rtf1\\ansi \u{a0}}".as_bytes().to_vec()
+                ),
+            ]
+        ));
+    }
+
     #[test]
     fn drop_blank_payload_matrix() {
         assert!('\u{a0}'.is_whitespace());
