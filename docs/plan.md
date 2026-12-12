@@ -306,12 +306,22 @@ it does not close the native gates or the Linux release.
   descriptor marker present) is stored without its picture, because the
   app's own formats are not kept and an office target ranks a bitmap above
   text. So a PowerPoint slide or Word shape with text pastes from history
-  as text only. Per-app capture rules (F-103) cannot fix this; they only
-  trade which half is lost. Proposed: keep such a picture as a hidden
-  rendering that a normal paste leaves off the clipboard, offered by a
-  "paste as picture" choice in paste modes (F-206). Weigh against `x-os/`
-  passthrough of the app's own formats (seg-03 §2; refused by v1 capture),
-  which needs size and link-source safety review first.
+  as text only. A per-app capture rule alone cannot fix this; it only
+  trades which half is lost. Other managers (code read 2026-12-12):
+  CopyQ drops binary images whenever text is present (all apps, also to
+  avoid apps freezing while rendering huge spreadsheet bitmaps); GPaste
+  always prefers text; Ditto drops the bitmap with text for a user-listed
+  set of programs (suggested: excel, onenote, powerpnt); ArsClip stores the
+  copy as two history entries, picture-only and text-only (picture only
+  when the text is blank); Klipper keeps PNG + text and skips LibreOffice's
+  own formats to avoid creating DDE links; Maccy keeps every format but had
+  to exclude OLE source and Word link-source types after bug reports.
+  Proposed for v2: ArsClip's split as an option, off by default and set
+  per program (F-103): an office copy with visible text also stores its
+  picture as a separate picture-only history entry. Rejected: `x-os/`
+  passthrough of the app's own formats (seg-03 §2), given Klipper's and
+  Maccy's link-format problems; a hidden picture behind a "paste as
+  picture" mode (F-206) is a fallback if the split clutters history.
 - **9. v3 (after design-reopen gate).** Re-validate trust/keys/merge/
   manifest/quota/file-list semantics, then: sync LAN (v3a) + user-cloud
   (v3b) (seg-10), extras (seg-01 §10),
