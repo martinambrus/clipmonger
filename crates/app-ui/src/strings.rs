@@ -1,6 +1,8 @@
 //! Frozen v1 string catalog with a locale fallback rule.
 
 const ENTRIES: &[(&str, &str)] = &[
+    ("popup.colour_opaque", "#{hex} · rgb({r}, {g}, {b})"),
+    ("popup.colour_alpha", "#{hex} · rgba({r}, {g}, {b}, {a})"),
     ("popup.search_hint", "Search history and permanents"),
     ("popup.empty", "Nothing here yet"),
     ("popup.loading", "Loading history…"),
@@ -260,6 +262,8 @@ const ENTRIES: &[(&str, &str)] = &[
 
 /// Every view string id shipped in v1.
 pub const IDS: &[&str] = &[
+    "popup.colour_opaque",
+    "popup.colour_alpha",
     "popup.search_hint",
     "popup.searching",
     "popup.no_results",
@@ -480,6 +484,27 @@ pub const IDS: &[&str] = &[
     "perm.tab_history",
     "perm.exec_failed",
 ];
+
+/// A normalised colour value for the popup row's hover tooltip.
+#[must_use]
+pub fn colour_value(rgba: [u8; 4]) -> String {
+    let [red, green, blue, alpha] = rgba;
+    let hex = if alpha == 255 {
+        format!("{red:02X}{green:02X}{blue:02X}")
+    } else {
+        format!("{red:02X}{green:02X}{blue:02X}{alpha:02X}")
+    };
+    text(if alpha == 255 {
+        "popup.colour_opaque"
+    } else {
+        "popup.colour_alpha"
+    })
+    .replace("{hex}", &hex)
+    .replace("{r}", &red.to_string())
+    .replace("{g}", &green.to_string())
+    .replace("{b}", &blue.to_string())
+    .replace("{a}", &format!("{:.3}", f64::from(alpha) / 255.0))
+}
 
 /// Look up the English text for an id, echoing unknown ids back.
 #[must_use]

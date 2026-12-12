@@ -353,19 +353,27 @@ impl PopupApp {
         );
         let (truncated, cut) = row.display_label(self.preview_width, self.preview_lines);
         let image = row.kind == clipmonger_core::store::CompactKind::Image;
+        let swatch = super::colour_ui::compact_colour(row);
         let response = list_row(ui, selected, |ui, color| {
             if indent {
                 ui.add_space(ARROW_SLOT);
             }
             if image {
                 self.compact_thumbnail_slot(ui, row, demand);
+            } else if let Some(rgba) = swatch {
+                super::colour_ui::swatch(ui, rgba, color);
             }
             if !truncated.is_empty() {
                 row_text(ui, &truncated, color);
             }
         });
-        let response = match (image, row.thumbnail_hash.as_deref(), &mut self.thumbnails) {
-            (true, Some(hash), Some(thumbs)) => {
+        let response = match (
+            image,
+            row.thumbnail_hash.as_deref(),
+            &mut self.thumbnails,
+            swatch,
+        ) {
+            (true, Some(hash), Some(thumbs), _) => {
                 let window = ui.ctx().content_rect();
                 let rect = response.rect;
                 let text = if cut { 40.0 } else { 0.0 };
@@ -380,6 +388,7 @@ impl PopupApp {
                     }
                 })
             }
+            (_, _, _, Some(rgba)) => response.on_hover_text(strings::colour_value(rgba)),
             _ if cut => response.on_hover_text(&preview),
             _ => response,
         };
@@ -646,6 +655,89 @@ mod tests {
             body["unpinned_total"] = total.into();
         }
         UiEvent::CompactHistory(tag.clone(), Ok(body))
+    }
+
+    fn has_red_swatch(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Rect(rect) => {
+                rect.fill == egui::Color32::RED
+                    && (rect.rect.width() - rect.rect.height()).abs() < f32::EPSILON
+                    && rect.rect.width() > 5.0
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().any(has_red_swatch),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn colour_rows_in_both_layouts_parse_raw_complete_text() {
+        for tabs in [false, true] {
+            for (raw, kind, capped, expected) in [
+                ("#ff0000".to_owned(), "text", false, true),
+                (" \t#ff0000 ".to_owned(), "text", false, true),
+                ("rgb(255, 0, 0)".to_owned(), "html", false, true),
+                ("#ff0000 extra".to_owned(), "text", false, false),
+                ("#ff0000\n".to_owned(), "text", false, false),
+                ("#ff0000".to_owned(), "text", true, false),
+                (format!("{}#ff0000", " ".repeat(193)), "text", false, false),
+                ("#ff0000".to_owned(), "file", false, false),
+                ("#ff0000".to_owned(), "image", false, false),
+            ] {
+                let (mut app, rx) = rig();
+                if tabs {
+                    app = app.with_tabs_layout();
+                }
+                // The raw colour remains recognisable even when the visible label is cut.
+                app.preview_width = 4;
+                let first = compact_request(&rx);
+                let mut item = row(1, false);
+                item["preview"] = raw.clone().into();
+                item["kind"] = kind.into();
+                item["preview_truncated"] = capped.into();
+                app.on_bridge(reply(&first, &[item], true, Some(1)));
+                let ctx = egui::Context::default();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.ui(ui, crate::runner::WindowKind::Popup);
+                });
+                output.textures_delta.clear();
+                assert_eq!(
+                    output.shapes.iter().any(|s| has_red_swatch(&s.shape)),
+                    expected,
+                    "tabs={tabs}, raw={raw:?}, kind={kind}, capped={capped}"
+                );
+                assert_eq!(app.vm.compact_rows().unwrap()[0].preview, raw);
+            }
+        }
+    }
+
+    #[test]
+    fn colour_legacy_rows_use_complete_text_and_keep_paste_contents() {
+        for (raw, full, expected) in [
+            ("#ff0000", "#ff0000", true),
+            (" \t#ff0000 ", " \t#ff0000 ", true),
+            ("#ff0000", "#ff0000 extra", false),
+        ] {
+            let (app, _rx) = rig();
+            let mut app = app.with_tabs_layout();
+            app.vm
+                .set_clips(vec![serde_json::from_value(serde_json::json!({
+                    "id": uuid::Uuid::from_u128(1), "created_ms": 1,
+                    "source_os": "test", "preview": raw, "search_text": full,
+                    "formats": ["text/plain"], "rev": {"wall_ms": 1, "dev": "test"}
+                }))
+                .unwrap()]);
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.ui(ui, crate::runner::WindowKind::Popup);
+            });
+            output.textures_delta.clear();
+            assert_eq!(
+                output.shapes.iter().any(|s| has_red_swatch(&s.shape)),
+                expected
+            );
+            assert_eq!(app.vm.clips()[0].preview, raw);
+            assert_eq!(app.vm.clips()[0].search_text, full);
+        }
     }
 
     #[test]

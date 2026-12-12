@@ -7,6 +7,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Colour codes in popup history rows show a small swatch in both layouts,
+  with a checkerboard for transparency and a normalised value on hover.
+  Supports hex, RGB/RGBA and HSL/HSLA colour codes.
+
 - Right-click a history clip and choose **Show QR code** to move its full
   text or file paths to a phone. The popup shows a QR code for up to 2953
   UTF-8 bytes; Escape or Close returns to the list without pasting.

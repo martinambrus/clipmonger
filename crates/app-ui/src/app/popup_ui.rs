@@ -703,6 +703,10 @@ impl PopupApp {
                                 };
                                 let selected = self.vm.selected == row;
                                 let (truncated, cut) = label;
+                                let swatch = compact.as_ref().map_or_else(
+                                    || legacy.as_ref().and_then(super::colour_ui::legacy_colour),
+                                    super::colour_ui::compact_colour,
+                                );
                                 let response = list_row(ui, selected, |ui, color| {
                                     if let Some(row) = &compact {
                                         if row.kind == clipmonger_core::store::CompactKind::Image {
@@ -716,6 +720,9 @@ impl PopupApp {
                                         if popup::preview_kind(clip) == "popup.kind_image" {
                                             self.thumbnail_slot(ui, clip, &mut thumbnail_demand);
                                         }
+                                    }
+                                    if let Some(rgba) = swatch {
+                                        super::colour_ui::swatch(ui, rgba, color);
                                     }
                                     // Image rows without text show only the thumbnail.
                                     if !truncated.is_empty() {
@@ -741,10 +748,10 @@ impl PopupApp {
                                     }
                                     _ => None,
                                 };
-                                let response = match (image_hash, &mut self.thumbnails) {
+                                let response = match (image_hash, &mut self.thumbnails, swatch) {
                                     // An image row shows the image enlarged, and
                                     // its full text when the row cuts it.
-                                    (Some(Some(hash)), Some(thumbs)) => {
+                                    (Some(Some(hash)), Some(thumbs), _) => {
                                         // The tooltip opens above or below the row,
                                         // inside the popup window: fit the larger side.
                                         let window = ui.ctx().content_rect();
@@ -769,6 +776,9 @@ impl PopupApp {
                                                 ui.label(&preview);
                                             }
                                         })
+                                    }
+                                    (_, _, Some(rgba)) => {
+                                        response.on_hover_text(strings::colour_value(rgba))
                                     }
                                     _ if cut => response.on_hover_text(&preview),
                                     _ => response,

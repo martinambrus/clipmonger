@@ -4,6 +4,7 @@
 pub mod app;
 pub mod chord;
 pub mod clip_sets;
+pub mod colour;
 pub mod config_model;
 pub mod feedback;
 pub mod foreground;

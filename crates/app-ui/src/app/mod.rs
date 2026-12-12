@@ -2,6 +2,7 @@
 //! tray, the shell state machine and the two egui windows (popup and
 //! Settings). `logic` runs on every pass, hidden or not; `ui` only paints.
 
+mod colour_ui;
 mod compact;
 mod popup_ui;
 mod qr_ui;
