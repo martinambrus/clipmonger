@@ -120,6 +120,23 @@ impl DaemonState {
         &self,
         payloads: &[(String, Vec<u8>)],
     ) -> Option<Result<serde_json::Value, clipmonger_ipc::proto::IpcError>> {
+        self.assist_via_extension(payloads, false)
+    }
+
+    #[cfg(linux_wayland)]
+    pub(crate) fn copy_via_extension(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+    ) -> Option<Result<serde_json::Value, clipmonger_ipc::proto::IpcError>> {
+        self.assist_via_extension(payloads, true)
+    }
+
+    #[cfg(linux_wayland)]
+    fn assist_via_extension(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        clipboard_only: bool,
+    ) -> Option<Result<serde_json::Value, clipmonger_ipc::proto::IpcError>> {
         use clipmonger_ipc::proto::IpcError;
         let hub = self
             .popup
@@ -129,8 +146,20 @@ impl DaemonState {
         if hub.subscribers(PASTE_ASSIST_TOPIC).is_empty() {
             return None;
         }
-        let (mime, bytes) = assist_payload(payloads)?;
-        let files = assist_files(payloads, mime);
+        if clipboard_only && payloads.len() != 1 {
+            return Some(Err(IpcError::new("unavailable",
+                "copy unavailable: the GNOME extension can publish only one format; this clip needs a data-control backend".into())));
+        }
+        let (mime, bytes) = if clipboard_only {
+            payloads
+                .first()
+                .map(|(mime, bytes)| (mime.as_str(), bytes.as_slice()))?
+        } else {
+            assist_payload(payloads)?
+        };
+        let files = (!clipboard_only)
+            .then(|| assist_files(payloads, mime))
+            .flatten();
         let chunked = bytes.len() > ASSIST_INLINE_BYTES;
         let (tx, rx) = std::sync::mpsc::channel();
         let id = {
@@ -145,7 +174,10 @@ impl DaemonState {
             }
             id
         };
-        let mut params = serde_json::json!({"id": id, "mime": mime, "inject": true});
+        let mut params = serde_json::json!({"id": id, "mime": mime, "inject": !clipboard_only});
+        if clipboard_only {
+            params["clipboard_only"] = serde_json::Value::Bool(true);
+        }
         if chunked {
             params["size"] = serde_json::Value::from(bytes.len());
             params["chunks"] = serde_json::Value::from(bytes.len().div_ceil(ASSIST_CHUNK_BYTES));
@@ -187,6 +219,9 @@ impl DaemonState {
             let mut hashes = vec![assist_report_hash(mime, bytes)];
             hashes.extend(files.map(|files| assist_report_hash("text/uri-list", files)));
             trigger.last_assist = Some((hashes, Instant::now()));
+        }
+        if clipboard_only {
+            return Some(Ok(serde_json::json!({"copied":true})));
         }
         let injected = answer
             .get("injected")
@@ -1321,6 +1356,51 @@ mod tests {
             }
         });
         seen_rx
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn extension_copy_disables_input_and_refuses_format_loss() {
+        let (state, sock, _) = served("copy-assist").await;
+        let seen = fake_extension(&sock, |params| {
+            Some(json!({"id":params["id"],"ok":true,"injected":false}))
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state
+            .popup
+            .lock()
+            .unwrap()
+            .hub
+            .as_ref()
+            .unwrap()
+            .subscribers(PASTE_ASSIST_TOPIC)
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let payloads = [("text/html".to_string(), b"<b>copied</b>".to_vec())];
+        let result = state.copy_via_extension(&payloads).unwrap().unwrap();
+        assert_eq!(result, json!({"copied":true}));
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(params["inject"], false);
+        assert_eq!(params["clipboard_only"], true);
+        assert_eq!(params["mime"], "text/html");
+        assert!(
+            state.assist_echo(&payloads),
+            "self-copy suppression is reused"
+        );
+        let multiple = [
+            payloads[0].clone(),
+            ("text/plain".to_string(), b"copied".to_vec()),
+        ];
+        let error = state.copy_via_extension(&multiple).unwrap().unwrap_err();
+        assert_eq!(error.code, "unavailable");
+        assert!(error.message.contains("one format"));
+        assert!(
+            seen.try_recv().is_err(),
+            "refuse before changing the clipboard"
+        );
     }
 
     #[cfg(linux_wayland)]

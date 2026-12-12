@@ -102,7 +102,7 @@ export class PasteAssist {
         }
         // A file list pastes into a file manager as files: Shell's clipboard
         // holds one format, and the paths as text paste nothing there.
-        const files = req.files_b64 && this.popupTarget && pasteWantsFiles(this.popupTarget.ids)
+        const files = !req.clipboard_only && req.files_b64 && this.popupTarget && pasteWantsFiles(this.popupTarget.ids)
             ? copiedFiles(new TextDecoder().decode(base64Decode(req.files_b64))) : null;
         try {
             if (files !== null)
@@ -113,6 +113,9 @@ export class PasteAssist {
         catch (e) {
             return { id, ok: false, injected: false, error: `clipboard write failed: ${e instanceof Error ? e.message : String(e)}` };
         }
+        // A copy must leave a pending popup target intact and never touch focus.
+        if (req.clipboard_only)
+            return { id, ok: true, injected: false };
         // Each popup's target serves one paste.
         const target = this.popupTarget;
         this.popupTarget = null;

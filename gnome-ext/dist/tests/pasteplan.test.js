@@ -70,3 +70,9 @@ test('a uri-list becomes GNOME\'s copied-files list', () => {
     assert.equal(copiedFiles('# comment\nfile:///x\n'), 'copy\nfile:///x');
     assert.equal(copiedFiles('\r\n'), null);
 });
+test('clipboard-only assist cannot inject, wait for focus or request a toast', () => {
+    const request = parseAssist({ id: 8, mime: 'text/plain', data_b64: 'aGk=', inject: true, clipboard_only: true });
+    assert.equal(request?.inject, false);
+    const copy = { inject: true, clipboardOnly: true, pressTarget: 7, pressAgeMs: 0, focused: 7, popupFocused: true, waitedMs: 0 };
+    assert.equal(assistStep(copy), 'done');
+});

@@ -37,7 +37,8 @@ export function parseAssist(params) {
     if (!Number.isSafeInteger(p.id) || typeof p.mime !== 'string' || !p.mime)
         return null;
     const base = {
-        id: p.id, mime: p.mime, inject: p.inject === true,
+        id: p.id, mime: p.mime, inject: p.inject === true && p.clipboard_only !== true,
+        ...(p.clipboard_only === true ? { clipboard_only: true } : {}),
         ...(typeof p.files_b64 === 'string' && p.files_b64 ? { files_b64: p.files_b64 } : {}),
     };
     if (typeof p.data_b64 === 'string')
@@ -61,6 +62,8 @@ export function isTextMime(mime) {
  * with a "press Ctrl+V" toast.
  */
 export function assistStep(o) {
+    if (o.clipboardOnly)
+        return 'done';
     if (!o.inject || o.pressTarget === null || o.pressAgeMs > PRESS_TARGET_MAX_AGE_MS)
         return 'toast';
     if (o.popupFocused || o.focused === null)

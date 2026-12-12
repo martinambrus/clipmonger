@@ -124,6 +124,19 @@ impl X11Paste {
         }
     }
 
+    /// Publish stored formats using this engine's retained selection owner.
+    /// No foreground window, input injection or restore is involved.
+    ///
+    /// # Errors
+    /// Returns an error when the write or its observer fails.
+    pub fn copy_payloads(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        write: &mut ClipboardWriteHook<'_>,
+    ) -> Result<()> {
+        write(payloads, &mut || self.transfer.write(payloads))
+    }
+
     /// Paste stored `payloads` into a revalidated `target` (mirrors the
     /// Windows inherent method: the trait `paste_to` has no payload bytes).
     ///

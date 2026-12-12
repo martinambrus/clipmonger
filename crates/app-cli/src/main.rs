@@ -42,6 +42,10 @@ enum Cmd {
         /// Clip id.
         id: String,
     },
+    /// Put a history clip on the clipboard without pasting.
+    Copy { id: String },
+    /// Put a permanent clip on the clipboard without pasting.
+    CopyPermanent { id: String },
     /// Ask the daemon to show its popup.
     #[command(name = "show-popup")]
     ShowPopup,
@@ -212,6 +216,16 @@ fn main() -> ExitCode {
         Cmd::List => ("history.list", serde_json::json!({}), false),
         Cmd::Get { id } => ("history.get", serde_json::json!({"clip": id}), false),
         Cmd::Paste { id } => ("paste.execute", serde_json::json!({"clip": id}), false),
+        Cmd::Copy { id } => (
+            "paste.execute",
+            serde_json::json!({"clip": id, "deliver":"clipboard"}),
+            false,
+        ),
+        Cmd::CopyPermanent { id } => (
+            "permanent.exec",
+            serde_json::json!({"id": id, "deliver":"clipboard"}),
+            false,
+        ),
         Cmd::ShowPopup => (
             "popup.open",
             serde_json::json!({"capture_target": true}),

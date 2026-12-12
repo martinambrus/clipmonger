@@ -2254,6 +2254,16 @@ trait PermanentX11Engine: Send {
     ) -> clipmonger_platform::types::Result<()> {
         self.deliver(target, id, payloads)
     }
+    /// Publish without a target, paste chord or restore.
+    fn copy(
+        &self,
+        _payloads: &[(String, Vec<u8>)],
+        _write: &mut clipmonger_backend_x11::paste::ClipboardWriteHook<'_>,
+    ) -> clipmonger_platform::types::Result<()> {
+        Err(clipmonger_platform::types::Error::Unavailable(
+            "X11 copy unavailable".into(),
+        ))
+    }
 }
 
 #[cfg(linux_x11)]
@@ -2292,6 +2302,13 @@ impl PermanentX11Engine for clipmonger_backend_x11::X11Paste {
             restore,
             write,
         )
+    }
+    fn copy(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        write: &mut clipmonger_backend_x11::paste::ClipboardWriteHook<'_>,
+    ) -> clipmonger_platform::types::Result<()> {
+        self.copy_payloads(payloads, write)
     }
 }
 
@@ -5489,6 +5506,7 @@ impl DaemonState {
     fn handle_paste_execute(&self, params: &Value) -> Result<Value, IpcError> {
         #[cfg(any(
             all(windows, feature = "backend-windows"),
+            linux_x11,
             linux_wayland,
             macos_backend
         ))]
@@ -5512,6 +5530,7 @@ impl DaemonState {
         }
         #[cfg(not(any(
             all(windows, feature = "backend-windows"),
+            linux_x11,
             linux_wayland,
             macos_backend
         )))]
@@ -5541,13 +5560,26 @@ impl DaemonState {
         })
     }
 
+    fn paste_payloads_nonempty(
+        &self,
+        clip: clipmonger_platform::types::ClipRef,
+        payloads: &[(String, Vec<u8>)],
+        params: &Value,
+    ) -> Result<Value, IpcError> {
+        dispatch_delivery(
+            params,
+            || self.copy_payloads(payloads),
+            || self.paste_payloads_to_target(clip, payloads, params),
+        )
+    }
+
     // `self` is only used by the Windows arm; other backends are stateless.
     #[allow(clippy::unused_self)]
     #[expect(
         clippy::too_many_lines,
         reason = "keep paste transaction and its error logging together"
     )]
-    fn paste_payloads_nonempty(
+    fn paste_payloads_to_target(
         &self,
         clip: clipmonger_platform::types::ClipRef,
         payloads: &[(String, Vec<u8>)],
@@ -10553,3 +10585,9 @@ mod thumbnail_endpoint_unit;
 mod cli_add_tests;
 
 mod cli_add;
+
+#[cfg(test)]
+mod cli_copy_tests;
+
+mod cli_copy;
+use cli_copy::dispatch_delivery;

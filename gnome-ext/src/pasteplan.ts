@@ -5,7 +5,7 @@
  * number of `paste.assist_chunk` pulls (`chunks`). `files_b64` is the
  * clip's file list (`text/uri-list`) when the payload is something else:
  * pasted into a file manager instead of the paths as text. */
-export interface AssistRequest { id: number; mime: string; data_b64?: string; size?: number; chunks?: number; inject: boolean; files_b64?: string }
+export interface AssistRequest { id: number; mime: string; data_b64?: string; size?: number; chunks?: number; inject: boolean; clipboard_only?: boolean; files_b64?: string }
 /** The `paste.assist_done` answer. */
 export interface AssistDone { id: number; ok: boolean; injected: boolean; error?: string }
 
@@ -45,7 +45,8 @@ export function parseAssist(params: unknown): AssistRequest | null {
   const p = params as Record<string, unknown>;
   if (!Number.isSafeInteger(p.id) || typeof p.mime !== 'string' || !p.mime) return null;
   const base = {
-    id: p.id as number, mime: p.mime, inject: p.inject === true,
+    id: p.id as number, mime: p.mime, inject: p.inject === true && p.clipboard_only !== true,
+    ...(p.clipboard_only === true ? { clipboard_only: true } : {}),
     ...(typeof p.files_b64 === 'string' && p.files_b64 ? { files_b64: p.files_b64 } : {}),
   };
   if (typeof p.data_b64 === 'string') return { ...base, data_b64: p.data_b64 };
@@ -61,7 +62,7 @@ export function isTextMime(mime: string): boolean {
   return mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING';
 }
 
-export type AssistStep = 'wait' | 'inject' | 'toast';
+export type AssistStep = 'wait' | 'inject' | 'toast' | 'done';
 
 /**
  * Next step once the clip is on the clipboard. Ctrl+V is pressed only into
@@ -71,9 +72,10 @@ export type AssistStep = 'wait' | 'inject' | 'toast';
  * with a "press Ctrl+V" toast.
  */
 export function assistStep(o: {
-  inject: boolean; pressTarget: number | null; pressAgeMs: number;
+  inject: boolean; clipboardOnly?: boolean; pressTarget: number | null; pressAgeMs: number;
   focused: number | null; popupFocused: boolean; waitedMs: number;
 }): AssistStep {
+  if (o.clipboardOnly) return 'done';
   if (!o.inject || o.pressTarget === null || o.pressAgeMs > PRESS_TARGET_MAX_AGE_MS) return 'toast';
   if (o.popupFocused || o.focused === null) return o.waitedMs >= FOCUS_WAIT_MS ? 'toast' : 'wait';
   return o.focused === o.pressTarget ? 'inject' : 'toast';
