@@ -3,7 +3,7 @@
 use qrcode::{Color, EcLevel, QrCode};
 
 /// Maximum UTF-8 bytes at QR version 40, error correction L.
-pub const MAX_BYTES: usize = 2953;
+pub use crate::ipc_bridge::QR_MAX_BYTES as MAX_BYTES;
 /// White border required on every side of the module grid.
 pub const QUIET_ZONE: usize = 4;
 

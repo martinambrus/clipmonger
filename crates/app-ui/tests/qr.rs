@@ -66,6 +66,10 @@ fn qr_bridge_fetch_is_opt_in_and_preserves_reply_correlation() {
         fn call(&mut self, method: &str, params: &Value) -> Result<Value, IpcError> {
             assert_eq!(method, "history.get");
             assert_eq!(params["plain_text"], true);
+            assert_eq!(
+                params["plain_text_max_bytes"],
+                clipmonger_app_ui::qr::MAX_BYTES
+            );
             Err(IpcError::new("unavailable", "gone".into()))
         }
     }
@@ -78,7 +82,7 @@ fn qr_bridge_fetch_is_opt_in_and_preserves_reply_correlation() {
     assert!(matches!(event, UiEvent::QrText(clip, 17, Err(_)) if clip == id));
     assert_eq!(
         ipc_bridge::params_for(&UiCmd::QrText(id, 18)),
-        json!({"clip":id,"plain_text":true})
+        json!({"clip":id,"plain_text":true,"plain_text_max_bytes":clipmonger_app_ui::qr::MAX_BYTES})
     );
     assert_eq!(
         ipc_bridge::params_for(&UiCmd::HistoryGet(id)),

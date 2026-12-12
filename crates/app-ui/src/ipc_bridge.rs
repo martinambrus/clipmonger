@@ -23,6 +23,9 @@ pub trait Transport: Send {
     fn call(&mut self, method: &str, params: &Value) -> Result<Value, IpcError>;
 }
 
+/// QR byte capacity at error correction level L, also used without the GUI.
+pub const QR_MAX_BYTES: usize = 2953;
+
 /// Local correlation captured with a compact request, including values that
 /// cannot be recovered from an error reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,7 +355,9 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::MonitorToggle => serde_json::json!({ "toggle": true }),
         UiCmd::SkipNextCopy => serde_json::json!({ "skip_next": true }),
         UiCmd::HistoryGet(id) => serde_json::json!({ "clip": id.to_string() }),
-        UiCmd::QrText(id, _) => serde_json::json!({ "clip": id.to_string(), "plain_text": true }),
+        UiCmd::QrText(id, _) => {
+            serde_json::json!({ "clip": id.to_string(), "plain_text": true, "plain_text_max_bytes": QR_MAX_BYTES })
+        }
         UiCmd::DeleteClip(id) => {
             serde_json::json!({ "clip": id.to_string() })
         }

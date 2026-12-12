@@ -18,7 +18,13 @@ pub(super) struct QrState {
 struct Lookup {
     id: Uuid,
     tag: u64,
-    text: Option<Result<Option<String>, IpcError>>,
+    text: Option<Result<Text, IpcError>>,
+}
+
+enum Text {
+    Missing,
+    TooLong,
+    Ready(String),
 }
 
 struct View {
@@ -48,9 +54,17 @@ impl QrState {
         if let Some(lookup) = &mut self.lookup {
             if lookup.id == id && lookup.tag == tag {
                 lookup.text = Some(outcome.map(|body| {
-                    body.get("plain_text")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
+                    if body
+                        .get("plain_text_len")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|len| len > qr::MAX_BYTES as u64)
+                    {
+                        Text::TooLong
+                    } else {
+                        body.get("plain_text")
+                            .and_then(Value::as_str)
+                            .map_or(Text::Missing, |text| Text::Ready(text.to_string()))
+                    }
                 }));
             }
         }
@@ -77,7 +91,12 @@ pub(super) fn popup_size(work: placement::Rect, scale: f32, fit: (f32, f32)) -> 
 
 impl PopupApp {
     /// A menu fetches once and keeps the button disabled until its answer.
-    pub(super) fn qr_menu_item(&mut self, ui: &mut egui::Ui, id: Uuid) -> bool {
+    pub(super) fn qr_menu_item(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: Uuid,
+        formats: Option<&[String]>,
+    ) -> bool {
         self.qr.menu_seen = true;
         if self.qr.lookup.as_ref().is_none_or(|lookup| lookup.id != id) {
             self.qr.generation = self.qr.generation.wrapping_add(1);
@@ -87,7 +106,19 @@ impl PopupApp {
                 tag,
                 text: None,
             });
-            self.send(UiCmd::QrText(id, tag));
+            let no_text = formats.is_some_and(|formats| {
+                !formats.is_empty()
+                    && !formats
+                        .iter()
+                        .any(|mime| mime.trim().to_ascii_lowercase().starts_with("text/"))
+            });
+            if no_text {
+                if let Some(lookup) = &mut self.qr.lookup {
+                    lookup.text = Some(Ok(Text::Missing));
+                }
+            } else {
+                self.send(UiCmd::QrText(id, tag));
+            }
         }
         let reason = match self
             .qr
@@ -97,10 +128,11 @@ impl PopupApp {
         {
             None => Some("popup.qr_loading"),
             Some(Err(_)) => Some("popup.qr_error"),
-            Some(Ok(None)) => Some("popup.qr_no_text"),
-            Some(Ok(Some(text))) if text.is_empty() => Some("popup.qr_no_text"),
-            Some(Ok(Some(text))) if text.len() > qr::MAX_BYTES => Some("popup.qr_too_long"),
-            Some(Ok(Some(_))) => None,
+            Some(Ok(Text::Missing)) => Some("popup.qr_no_text"),
+            Some(Ok(Text::TooLong)) => Some("popup.qr_too_long"),
+            Some(Ok(Text::Ready(text))) if text.is_empty() => Some("popup.qr_no_text"),
+            Some(Ok(Text::Ready(text))) if text.len() > qr::MAX_BYTES => Some("popup.qr_too_long"),
+            Some(Ok(Text::Ready(_))) => None,
         };
         let button = ui.add_enabled(
             reason.is_none(),
@@ -117,7 +149,7 @@ impl PopupApp {
     }
 
     pub(super) fn open_qr(&mut self) {
-        let Some(Ok(Some(text))) = self
+        let Some(Ok(Text::Ready(text))) = self
             .qr
             .lookup
             .as_ref()

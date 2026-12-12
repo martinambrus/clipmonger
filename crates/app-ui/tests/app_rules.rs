@@ -6786,6 +6786,10 @@ fn qr_menu_refuses_missing_oversize_and_failed_text() {
         for (outcome, reason) in [
             (Ok(json!({"plain_text":null})), "popup.qr_no_text"),
             (
+                Ok(json!({"plain_text_len": 1_200_000})),
+                "popup.qr_too_long",
+            ),
+            (
                 Ok(json!({"plain_text":"x".repeat(2954)})),
                 "popup.qr_too_long",
             ),
@@ -6898,4 +6902,30 @@ fn qr_hotkey_rearms_target_without_cycling() {
             "{commands:?}"
         );
     }
+}
+
+#[test]
+fn qr_picture_only_legacy_row_never_requests_text() {
+    let mut rig = qr_rig(false);
+    let mut image = clip(1, "QR preview");
+    image.formats = vec!["image/png".to_string()];
+    rig.push(history(&[image]));
+    rig.show();
+    let position = popup_widget(&mut rig, "QR preview").rect.center();
+    rig.input(egui::Event::PointerMoved(position));
+    rig.show();
+    for pressed in [true, false] {
+        rig.input(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.show();
+    }
+    assert!(!rig
+        .cmds()
+        .iter()
+        .any(|cmd| matches!(cmd, UiCmd::QrText(..))));
+    qr_disabled_reason(&mut rig, "popup.qr_no_text");
 }
