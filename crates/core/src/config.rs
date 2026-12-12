@@ -190,7 +190,7 @@ impl PasteMethod {
 impl std::str::FromStr for PasteMethod {
     type Err = &'static str;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
+        match value.trim().to_ascii_lowercase().as_str() {
             "ctrl+v" => Ok(Self::CtrlV),
             "shift+insert" => Ok(Self::ShiftInsert),
             "ctrl+shift+v" => Ok(Self::CtrlShiftV),
@@ -605,7 +605,7 @@ impl Config {
         if cfg.config_version > CONFIG_VERSION {
             cfg.warned_newer_version = true;
         }
-        for entry in &mut cfg.popup.paste_chords {
+        cfg.popup.paste_chords.retain(|entry| {
             if entry.chord.parse::<PasteMethod>().is_err() {
                 let _ = crate::runtime_log::global_emit(
                     crate::runtime_log::Role::Daemon,
@@ -613,9 +613,10 @@ impl Config {
                     "paste.method_invalid",
                     &[("class", "unknown_method")],
                 );
-                entry.chord = PasteMethod::CtrlV.as_str().into();
+                return false;
             }
-        }
+            true
+        });
         cfg.apply_env();
         if cfg
             .monitor

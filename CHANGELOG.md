@@ -30,8 +30,8 @@ reserved for the release that passes all seg-11 §5 gates.
   Linux falls back from typing to Ctrl+V with one runtime warning.
 
 - Per-program paste rules match application identities before terminal and
-  wildcard defaults. Invalid methods in hand-edited files fall back individually
-  to the standard paste shortcut and emit a runtime warning.
+  wildcard defaults. Method names ignore case and surrounding spaces. Invalid methods in
+  hand-edited files are dropped with a runtime warning, preserving defaults.
 
 - Colour codes in popup history rows show a small swatch in both layouts,
   with a checkerboard for transparency and a normalised value on hover.
