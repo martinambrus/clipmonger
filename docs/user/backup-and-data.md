@@ -138,7 +138,7 @@ The backup is taken from the running database, so you do not need to quit
 Clipmonger. A backup in the profile folder is lost if you delete the
 profile, so copy it somewhere else for safekeeping.
 
-`clipmonger-cli` has no backup or restore command in 0.4.0; use Settings.
+`clipmonger-cli` has no backup or restore command as of 0.5.0; use Settings.
 
 ## Restore
 

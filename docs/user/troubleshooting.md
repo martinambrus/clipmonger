@@ -245,7 +245,8 @@ Profile folders: Windows `%APPDATA%\clipmonger`, macOS
 
 Report bugs at
 [github.com/martinambrus/clipmonger/issues](https://github.com/martinambrus/clipmonger/issues).
-Include:
+**Send feedback…** in Settings, **About and Help**, opens the form with the
+version and system already filled in. Include:
 
 1. The Clipmonger version (Settings, **About and Help**, **Version**).
 2. Your system: Windows or macOS version, or on Linux the distribution,
@@ -269,7 +270,7 @@ history or the connection secret.
 
 ## Known limitations
 
-These are known in 0.4.0 and not bugs in your setup:
+These are known in 0.5.0 and not bugs in your setup:
 
 - The Windows programs are unsigned: SmartScreen warns on first run, and
   Smart App Control blocks them while it is on.
