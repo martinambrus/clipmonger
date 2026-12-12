@@ -2607,9 +2607,7 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
             cfg.monitor.max_bytes,
             |mime| wanted_capture_mime(mime, &cfg),
         )?;
-        if !cfg.monitor.filter_format_limits(&mut projected) {
-            return None;
-        }
+        cfg.monitor.filter_format_limits(&mut projected);
         let hash = clipmonger_core::hash::content_hash(&projected);
         drop(cfg);
         self.0
@@ -2728,6 +2726,9 @@ impl DaemonState {
                 limited.retain(|(mime, _)| {
                     valid_capture_mime(mime) && wanted_capture_mime(mime, &cfg)
                 });
+                if limited.is_empty() {
+                    return None;
+                }
                 cfg.monitor.filter_format_limits(&mut limited);
                 for (mime, bytes) in &limited {
                     if !valid_capture_mime(mime)
@@ -2745,7 +2746,8 @@ impl DaemonState {
                     }
                     wanted.push((mime.clone(), bytes.clone()));
                 }
-                (!wanted.is_empty()).then(|| clipmonger_core::hash::content_hash(&wanted))
+                // An all-limited echo is observed as an empty payload too.
+                Some(clipmonger_core::hash::content_hash(&wanted))
             };
             Some((hash(payloads)?, alternate.and_then(hash)))
         });
@@ -3829,6 +3831,9 @@ impl DaemonState {
         if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive) {
             return skipped;
         }
+        let previous_read = self
+            .last_capture_read
+            .load(std::sync::atomic::Ordering::SeqCst);
         if self.refill_of_read_copy(event) {
             return Ok(false);
         }
@@ -3901,8 +3906,7 @@ impl DaemonState {
         }
         payloads.retain(|(mime, _)| !format_dropped.companion(mime));
         if payloads.is_empty() && format_dropped.any {
-            self.note_capture_unread();
-            self.note_format_limit();
+            self.finish_limited_capture(origin, event, read_failed, previous_read);
             return Ok(false);
         }
         let implausible = nothing_plausible(origin, &mut payloads);
@@ -4012,6 +4016,22 @@ impl DaemonState {
             }
         }
         None
+    }
+
+    fn finish_limited_capture(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        read_failed: bool,
+        previous_read: bool,
+    ) {
+        if !read_failed && self.suppress_capture(origin, event, &[]) {
+            self.last_capture_read
+                .store(previous_read, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            self.note_capture_unread();
+            self.note_format_limit();
+        }
     }
 
     fn suppress_capture(
@@ -4749,6 +4769,9 @@ impl DaemonState {
         let mut format_dropped = false;
         let mut payloads = decode_report_payloads(&meta, &cfg, &mut format_dropped)?;
         payloads.extend(self.claim_report_blobs(clip, &meta, &cfg)?);
+        if self.report_is_paste_echo(&payloads) {
+            return Ok(serde_json::json!({"accepted": false}));
+        }
         if payloads.is_empty()
             && (format_dropped
                 || meta.mimes.iter().any(|mime| {
@@ -4757,7 +4780,7 @@ impl DaemonState {
         {
             self.note_format_limit();
         }
-        if payloads.is_empty() || self.report_is_paste_echo(&payloads) {
+        if payloads.is_empty() {
             return Ok(serde_json::json!({"accepted": false}));
         }
         let accepted = self.ingest_capture_checked("gnome", false, &payloads)?;
@@ -6931,6 +6954,153 @@ mod tests {
             .capture_event("x11", &event, &transfer, |_| {})
             .unwrap());
         assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
+    }
+
+    #[cfg(any(
+        linux_wayland,
+        linux_x11,
+        macos_backend,
+        all(windows, feature = "backend-windows")
+    ))]
+    fn assert_all_limited_echo(state: &DaemonState, origin: &str, sequence: Option<u32>) {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        let event = CaptureEvent {
+            native_sequence: sequence,
+            offers: vec![FormatOffer {
+                mime: "text/plain".into(),
+                bytes_hint: Some(12),
+            }],
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+        };
+        let transfer = FakeTransfer::new(
+            vec!["text/plain".into()],
+            [("text/plain".into(), b"stored value".to_vec())]
+                .into_iter()
+                .collect(),
+            None,
+        );
+        let before = state.status_reply()["last_skip"].clone();
+        let read_before = state
+            .last_capture_read
+            .load(std::sync::atomic::Ordering::SeqCst);
+        assert!(!state
+            .capture_event(origin, &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(state.status_reply()["last_skip"], before);
+        assert_eq!(
+            state
+                .last_capture_read
+                .load(std::sync::atomic::Ordering::SeqCst),
+            read_before
+        );
+        assert!(state.skip_next_armed());
+    }
+
+    #[cfg(any(linux_wayland, linux_x11, macos_backend))]
+    #[test]
+    fn all_limited_self_write_keeps_capture_status() {
+        for (index, read_before) in [false, true].into_iter().enumerate() {
+            let (_dir, state) = fresh_state(&format!("all-limited-echo-{index}"));
+            let payloads = [("text/plain".into(), b"stored value".to_vec())];
+            assert!(state
+                .ingest_capture_checked("test", false, &payloads)
+                .unwrap());
+            state
+                .config
+                .lock()
+                .unwrap()
+                .monitor
+                .format_limits
+                .insert("text".into(), 4);
+            state.note_skip("private");
+            state
+                .skip_next_copy
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            state
+                .last_capture_read
+                .store(read_before, std::sync::atomic::Ordering::SeqCst);
+            state
+                .self_write_with(&payloads, None, "x11", || -> Result<(), ()> {
+                    assert_all_limited_echo(&state, "x11", None);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
+            // A subsequent real copy still reports the limit and preserves Ignore-next.
+            assert_all_limited_real_copy(&state);
+        }
+    }
+
+    #[cfg(any(linux_wayland, linux_x11, macos_backend))]
+    fn assert_all_limited_real_copy(state: &DaemonState) {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        let event = CaptureEvent {
+            native_sequence: None,
+            offers: vec![FormatOffer {
+                mime: "text/plain".into(),
+                bytes_hint: Some(12),
+            }],
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+        };
+        let transfer = FakeTransfer::new(
+            vec!["text/plain".into()],
+            [("text/plain".into(), b"stored value".to_vec())]
+                .into_iter()
+                .collect(),
+            None,
+        );
+        assert!(!state
+            .capture_event("x11", &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(state.status_reply()["last_skip"]["reason"], "format_limit");
+        assert!(state.skip_next_armed());
+        assert_eq!(
+            state
+                .handle("history.list", &serde_json::json!({}))
+                .unwrap()["clips"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[cfg(all(windows, feature = "backend-windows"))]
+    #[test]
+    fn all_limited_windows_write_and_restore_keep_capture_status() {
+        use clipmonger_backend_windows::paste::ClipboardWriteObserver as _;
+        let (_dir, state) = fresh_state("all-limited-windows");
+        state
+            .config
+            .lock()
+            .unwrap()
+            .monitor
+            .format_limits
+            .insert("text".into(), 4);
+        state.note_skip("private");
+        state
+            .skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let observer = super::WindowsWriteObserver(&state);
+        let id = observer
+            .begin(&[("text/plain".into(), b"stored value".to_vec())])
+            .unwrap();
+        observer.written(id, Some(42));
+        assert_all_limited_echo(&state, "windows", Some(42));
+        let raw: Vec<u8> = "stored value\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let id = observer
+            .begin_restore(&[(13, raw)], &|_| None, None)
+            .unwrap();
+        observer.written(id, Some(43));
+        assert_all_limited_echo(&state, "windows", Some(43));
+        assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 2);
     }
 
     #[test]

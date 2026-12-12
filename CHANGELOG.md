@@ -39,6 +39,8 @@ reserved for the release that passes all seg-11 §5 gates.
   when every format exceeded its limit, and a pending "Ignore next copy"
   stays armed for the next copy. An unknown class in a hand-edited config
   file is kept and ignored instead of resetting the other settings.
+  Pasting or copying a stored clip whose formats now exceed those limits
+  preserves the last capture status instead of reporting a refused copy.
 - Settings › About and Help: **Send feedback…** opens a GitHub issue form
   with the version and system filled in. Nothing is sent until you submit
   it.

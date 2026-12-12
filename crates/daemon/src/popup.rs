@@ -214,9 +214,8 @@ impl DaemonState {
                 format!("{operation}: {why}"),
             )));
         }
+        let hashes = self.assist_capture_hashes(mime, bytes, files);
         if let Ok(mut trigger) = self.popup.lock() {
-            let mut hashes = vec![assist_report_hash(mime, bytes)];
-            hashes.extend(files.map(|files| assist_report_hash("text/uri-list", files)));
             trigger.last_assist = Some((hashes, Instant::now()));
         }
         if clipboard_only {
@@ -231,6 +230,24 @@ impl DaemonState {
             result["toast"] = serde_json::Value::from(PRESS_CTRL_V_TOAST);
         }
         Some(Ok(result))
+    }
+
+    #[cfg(linux_wayland)]
+    fn assist_capture_hashes(&self, mime: &str, bytes: &[u8], files: Option<&[u8]>) -> Vec<String> {
+        let cfg = self.config.lock().ok();
+        let hash = |mime: &str, bytes: &[u8]| {
+            if cfg
+                .as_ref()
+                .is_some_and(|cfg| cfg.monitor.exceeds_format_limit(mime, bytes.len() as u64))
+            {
+                clipmonger_core::hash::content_hash(&[])
+            } else {
+                assist_report_hash(mime, bytes)
+            }
+        };
+        let mut hashes = vec![hash(mime, bytes)];
+        hashes.extend(files.map(|files| hash("text/uri-list", files)));
+        hashes
     }
 
     /// The extension's `paste.assist_chunk {id, seq}`: chunk `seq` of a
@@ -1432,6 +1449,60 @@ mod tests {
                 .unwrap_err();
             assert!(error.message.starts_with("copy:"), "{error}");
             assert!(error.message.contains(reason), "{error}");
+        }
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn all_limited_extension_write_keeps_capture_status() {
+        let (state, sock, _) = served("all-limited-assist").await;
+        let seen = fake_extension(&sock, |params| Some(json!({"id":params["id"],"ok":true})));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state
+            .popup
+            .lock()
+            .unwrap()
+            .hub
+            .as_ref()
+            .unwrap()
+            .subscribers(PASTE_ASSIST_TOPIC)
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        state
+            .config
+            .lock()
+            .unwrap()
+            .monitor
+            .format_limits
+            .insert("text".into(), 4);
+        state.note_skip("private");
+        let payloads = [("text/plain".into(), b"stored value".to_vec())];
+        for copy in [false, true] {
+            let before = state.status_reply()["last_skip"].clone();
+            if copy {
+                state.copy_via_extension(&payloads)
+            } else {
+                state.paste_via_extension(&payloads)
+            }
+            .unwrap()
+            .unwrap();
+            seen.recv_timeout(Duration::from_secs(2)).unwrap();
+            let report = json!({"event":{"clip":"echo","offers":[{"mime":"text/plain","bytes_hint":12}]},"payloads":{"text/plain":"c3RvcmVkIHZhbHVl"}});
+            assert_eq!(
+                state.handle("capture.report", &report).unwrap()["accepted"],
+                false
+            );
+            assert_eq!(state.status_reply()["last_skip"], before);
+            assert!(state.popup.lock().unwrap().last_assist.is_none());
+            assert_eq!(
+                state.handle("capture.report", &report).unwrap()["accepted"],
+                false
+            );
+            assert_eq!(state.status_reply()["last_skip"]["reason"], "format_limit");
+            state.note_skip("private");
         }
     }
 
