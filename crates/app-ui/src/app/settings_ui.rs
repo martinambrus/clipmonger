@@ -554,7 +554,12 @@ pub fn render_config_viewport(
                                 }
                             }
                         } else if *kind == config_model::Kind::PasteChords {
-                            if let Some(value) = super::paste_methods_ui::editor(ui, current) {
+                            let draft = config
+                                .edits
+                                .entry(key.clone())
+                                .or_insert_with(|| current.clone());
+                            if let Some(value) = super::paste_methods_ui::editor(ui, draft) {
+                                *draft = value.to_string();
                                 stage_edits.push((key.clone(), value));
                             }
                         } else if *kind == config_model::Kind::Enum {

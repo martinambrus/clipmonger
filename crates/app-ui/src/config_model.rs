@@ -549,8 +549,11 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
                 let Some(chord_text) = obj.get("chord").and_then(Value::as_str) else {
                     return Err("config.invalid_chord".to_string());
                 };
-                if obj.get("app").is_some_and(|v| !v.is_string()) {
+                let Some(app) = obj.get("app").and_then(Value::as_str) else {
                     return Err("config.invalid_type".to_string());
+                };
+                if app.trim().is_empty() {
+                    return Err("config.paste_empty_program".to_string());
                 }
                 chord_text
                     .parse::<clipmonger_core::config::PasteMethod>()

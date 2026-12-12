@@ -64,6 +64,7 @@ fn table(ui: &mut egui::Ui, rows: &mut Vec<PasteChord>) -> bool {
         });
         changed = true;
     }
+    ui.label(strings::text("config.paste_precedence"));
     changed
 }
 

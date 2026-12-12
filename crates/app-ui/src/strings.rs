@@ -3,6 +3,8 @@
 const ENTRIES: &[(&str, &str)] = &[
     ("paste.manual", "Copied — paste it yourself"),
     ("config.paste_program", "Program"),
+    ("config.paste_empty_program", "Enter a program name or * before saving."),
+    ("config.paste_precedence", "Specific programs win over the built-in terminal rule; * applies last."),
     ("config.paste_add", "Add program"),
     ("config.paste_remove", "Remove program"),
     ("config.paste_ctrl_v", "Ctrl+V"),
@@ -320,6 +322,8 @@ pub const IDS: &[&str] = &[
     "popup.paste_blocked",
     "paste.manual",
     "config.paste_program",
+    "config.paste_empty_program",
+    "config.paste_precedence",
     "config.paste_add",
     "config.paste_remove",
     "config.paste_ctrl_v",

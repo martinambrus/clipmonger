@@ -126,3 +126,11 @@ fn paste_methods_accept_only_supported_choices() {
         .stage("popup.paste_chords", json!([{"app":"x", "chord":"ctrl+x"}]))
         .is_err());
 }
+
+#[test]
+fn empty_paste_program_cannot_be_saved() {
+    let mut doc = ConfigDoc::from_snapshot(&json!({"popup":{"paste_chords":[]}}));
+    assert!(doc
+        .stage("popup.paste_chords", json!([{"app":"  ","chord":"ctrl+v"}]))
+        .is_err());
+}

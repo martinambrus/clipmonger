@@ -22,7 +22,8 @@ reserved for the release that passes all seg-11 §5 gates.
   each part. Regex searches the first 1 MiB of each text and shows an
   invalid pattern's error on one line above the status.
 - Settings now edits per-program paste rules as program fields and method
-  dropdowns, with buttons to add and remove rows.
+  dropdowns, with buttons to add and remove rows. Empty program names show a
+  validation message, and the editor explains rule precedence.
 
 - Paste rules now select Ctrl+V, Shift+Insert, Ctrl+Shift+V, native typing or
   clipboard-only delivery. Explicit rules override `popup.delivery`; the default
@@ -37,6 +38,7 @@ reserved for the release that passes all seg-11 §5 gates.
   unconfirmed non-default policies emit one extension-version warning.
   Linux falls back from typing to Ctrl+V with one runtime warning. Windows
   keeps the established Ctrl+V chord driver and sends Insert as an extended key.
+  KWin reports no injection for clipboard-only delivery.
 
 - Per-program paste rules match application identities before terminal and
   wildcard defaults. Method names ignore case and surrounding spaces. Invalid methods in

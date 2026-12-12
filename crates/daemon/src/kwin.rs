@@ -216,7 +216,7 @@ pub fn auto_paste(
     method: clipmonger_platform::paste_policy::PasteMethod,
 ) -> Result<bool, String> {
     if method == clipmonger_platform::paste_policy::PasteMethod::None {
-        return Ok(true);
+        return Ok(false);
     }
     if is_kwin_wayland() {
         let _now = wait_focus_left(focus)?;
@@ -251,6 +251,16 @@ mod tests {
 
     fn ids(list: &[&str]) -> Vec<String> {
         list.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn none_does_not_claim_to_have_injected_input() {
+        assert!(!auto_paste(
+            &Mutex::new(Focus::default()),
+            &[],
+            clipmonger_platform::paste_policy::PasteMethod::None
+        )
+        .unwrap());
     }
 
     #[test]
