@@ -151,3 +151,35 @@ fn add_refusals_preserve_capture_status() {
     assert!(add(&state, "text/plain", b"denied input").is_err());
     assert_eq!(state.status_reply()["last_skip"], before);
 }
+
+#[test]
+fn add_bad_params_claim_upload_and_prune_stale_assemblies() {
+    for params in [
+        serde_json::json!({"upload":"input","bytes":4}),
+        serde_json::json!({"upload":"input","mime":42,"bytes":4}),
+        serde_json::json!({"upload":"input","mime":"text","bytes":4}),
+        serde_json::json!({"upload":"input","mime":"text/plain","bytes":0}),
+        serde_json::json!({"upload":"input","mime":"text/plain","bytes":"bad"}),
+        serde_json::json!({"upload":"input","mime":"text/plain","bytes":3}),
+    ] {
+        let state = state("cleanup");
+        let mime = params["mime"].as_str().unwrap_or("text/plain");
+        state.handle("blob.put", &serde_json::json!({"clip":"input","mime":mime,"seq":0,"eof":true,"data_b64":"ZGF0YQ=="})).unwrap();
+        let mut blobs = state.blob_buf.lock().unwrap();
+        blobs.insert(
+            ("stale".into(), "text/plain".into()),
+            super::BlobAsm {
+                data: vec![1],
+                next_seq: 1,
+                updated_ms: super::now_ms() - 60_001,
+                done: false,
+            },
+        );
+        drop(blobs);
+        assert_eq!(
+            state.handle("history.add", &params).unwrap_err().code,
+            "bad_params"
+        );
+        assert!(state.blob_buf.lock().unwrap().is_empty());
+    }
+}

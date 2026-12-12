@@ -5,6 +5,19 @@ use std::process::ExitCode;
 use clipmonger_ipc::{client::Client, proto::IpcError};
 use serde_json::{json, Value};
 
+pub(super) fn parse_mime(mime: &str) -> Result<String, String> {
+    if mime.len() <= 128
+        && mime.contains('/')
+        && mime
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+    {
+        Ok(mime.to_string())
+    } else {
+        Err("mime must contain / and at most 128 printable ASCII bytes".into())
+    }
+}
+
 pub(super) fn run(profile: &Path, mime: &str) -> ExitCode {
     let mut input = std::io::stdin().lock();
     let mut first = [0];

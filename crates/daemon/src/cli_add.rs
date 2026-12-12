@@ -6,6 +6,26 @@ use super::{
 
 impl DaemonState {
     pub(super) fn handle_history_add(&self, params: &Value) -> Result<Value, IpcError> {
+        let assembled = {
+            let upload = params
+                .get("upload")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mime = params
+                .get("mime")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mut blobs = self
+                .blob_buf
+                .lock()
+                .map_err(|_| IpcError::new("internal", "blob state poisoned".into()))?;
+            let now = now_ms();
+            blobs.retain(|_, asm| now >= asm.updated_ms && now - asm.updated_ms <= 60_000);
+            // Claim before validation so every error drops the staged input.
+            let assembled = blobs.remove(&(upload.to_string(), mime.to_string()));
+            blobs.retain(|(owner, _), _| owner != upload);
+            assembled
+        };
         let mime = params
             .get("mime")
             .and_then(Value::as_str)
@@ -25,16 +45,6 @@ impl DaemonState {
             .lock()
             .map_err(|_| IpcError::new("internal", "config state poisoned".into()))?
             .clone();
-        let upload = params
-            .get("upload")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        // Claim once even if policy has changed since the CLI read config.
-        let assembled = self
-            .blob_buf
-            .lock()
-            .map_err(|_| IpcError::new("internal", "blob state poisoned".into()))?
-            .remove(&(upload.to_string(), mime.to_string()));
         if self.capture_paused()? {
             return Err(refused("monitoring paused"));
         }

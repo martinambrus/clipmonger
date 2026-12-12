@@ -26,7 +26,7 @@ struct Cli {
 enum Cmd {
     /// Store stdin in history without changing the clipboard.
     Add {
-        #[arg(long, default_value = "text/plain;charset=utf-8")]
+        #[arg(long, default_value = "text/plain;charset=utf-8", value_parser = add::parse_mime)]
         mime: String,
     },
     /// Read stored configuration.

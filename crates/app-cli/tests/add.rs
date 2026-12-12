@@ -76,3 +76,20 @@ fn add_oversize_uploads_metadata_without_bytes() {
     assert_eq!(requests[2]["params"]["mime"], "text/plain;charset=utf-8");
     assert!(requests[2]["params"].get("upload").is_none());
 }
+
+#[test]
+fn bad_mime_is_rejected_before_connecting_or_uploading() {
+    let output = Command::new(env!("CARGO_BIN_EXE_clipmonger-cli"))
+        .args([
+            "--profile-dir",
+            "/nonexistent/cli-add-test",
+            "add",
+            "--mime",
+            "text",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("mime"));
+}

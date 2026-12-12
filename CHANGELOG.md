@@ -91,6 +91,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- CLI adds reject invalid MIME types before upload and release staged input
+  on invalid requests. Adds also prune stale blob assemblies.
+
 - Script adds preserve Ignore-next and the last clipboard capture status.
 
 - Two copies made within the same millisecond on Windows or macOS could replace
