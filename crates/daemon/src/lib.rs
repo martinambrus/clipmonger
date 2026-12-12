@@ -6134,7 +6134,8 @@ impl DaemonState {
                 );
                 IpcError::new("unavailable", format!("paste.execute: {e}"))
             })?;
-            let method = self.resolved_paste_method(&[target.app.exe.as_str()], true);
+            let selection = self.paste_selection(&[target.app.exe.as_str()], false);
+            let method = selection.method;
             if method == clipmonger_platform::paste_policy::PasteMethod::None {
                 return self.copy_for_paste(clip, payloads);
             }
@@ -6165,11 +6166,7 @@ impl DaemonState {
                 // administrator) already runs at the target's level: it pastes
                 // directly, and the helper would refuse it as requester anyway.
                 if clipmonger_backend_windows::current_process_integrity() != Integrity::High {
-                    if !matches!(
-                        method,
-                        clipmonger_platform::paste_policy::PasteMethod::CtrlV
-                            | clipmonger_platform::paste_policy::PasteMethod::Type
-                    ) {
+                    if paste_methods::helper_method_unsupported(selection) {
                         static WARNED: std::sync::Once = std::sync::Once::new();
                         WARNED.call_once(|| {
                             daemon_runtime_emit(

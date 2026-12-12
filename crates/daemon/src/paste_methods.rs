@@ -278,6 +278,32 @@ mod tests {
     }
 
     #[test]
+    fn elevated_helper_warns_only_for_explicit_unsupported_methods() {
+        for (method, explicit, unsupported) in [
+            (PasteMethod::CtrlShiftV, false, false),
+            (PasteMethod::CtrlShiftV, true, true),
+            (PasteMethod::ShiftInsert, true, true),
+            (PasteMethod::CtrlV, true, false),
+            (PasteMethod::Type, true, false),
+        ] {
+            assert_eq!(
+                helper_method_unsupported(PasteSelection { method, explicit }),
+                unsupported
+            );
+        }
+        assert_eq!(
+            resolve_paste_delivery(
+                &[],
+                &["alacritty.exe"],
+                clipmonger_core::PasteDelivery::ClipboardRestore,
+                false
+            )
+            .method,
+            PasteMethod::CtrlShiftV
+        );
+    }
+
+    #[test]
     fn config_rejects_unknown_methods_without_changing_the_document() {
         let mut cfg = clipmonger_core::Config::default();
         let before = cfg.clone();
@@ -460,3 +486,13 @@ mod primary_routes {
         ));
     }
 }
+
+#[cfg(any(all(windows, feature = "backend-windows"), test))]
+pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
+    selection.explicit
+        && !matches!(
+            selection.method,
+            PasteMethod::CtrlV | PasteMethod::Type | PasteMethod::None
+        )
+}
+

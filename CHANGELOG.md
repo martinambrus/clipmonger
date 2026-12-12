@@ -39,7 +39,9 @@ reserved for the release that passes all seg-11 §5 gates.
   unconfirmed non-default user policies emit one extension-version warning.
   Linux ignores global typing; explicit typing uses the terminal clipboard shortcut
   or Ctrl+V with one runtime warning. Windows
-  keeps the established Ctrl+V chord driver and sends Insert as an extended key.
+  keeps the established Ctrl+V chord driver and sends Insert with a mapped scan code
+  and the extended flag. Windows terminals use Ctrl+Shift+V; elevated helpers warn
+  about unsupported chords only when requested by a user rule.
   KWin reports no injection for clipboard-only delivery.
   Shift+Insert publishes the clip to X11 PRIMARY as well as CLIPBOARD.
   X11 creates its PRIMARY owner lazily, releases served payloads on release,

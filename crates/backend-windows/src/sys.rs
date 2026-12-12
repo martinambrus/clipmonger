@@ -2849,21 +2849,8 @@ pub(crate) mod task {
 /// Release any keys left down if Windows accepts only part of the batch.
 #[cfg(windows)]
 pub(crate) fn send_key_events(events: &[(u16, u32)]) -> std::result::Result<(), String> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    };
-    let input = |&(key, flags): &(u16, u32)| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: key,
-                wScan: 0,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT};
+    let input = |&(key, flags): &(u16, u32)| key_input(key, flags);
     let batch: Vec<INPUT> = events.iter().map(input).collect();
     if batch.is_empty() {
         return Ok(());
@@ -2900,4 +2887,48 @@ pub(crate) fn send_key_events(events: &[(u16, u32)]) -> std::result::Result<(), 
         }
     }
     Err("SendInput refused paste chord".into())
+}
+
+#[cfg(windows)]
+fn key_input(key: u16, flags: u32) -> windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        MapVirtualKeyW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, MAPVK_VK_TO_VSC,
+    };
+    // SAFETY: MapVirtualKeyW reads the current keyboard mapping without pointers.
+    let scan = unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_VSC) };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                wScan: u16::try_from(scan).unwrap_or_default(),
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+#[cfg(all(test, windows))]
+mod paste_input_tests {
+    #[test]
+    fn insert_input_has_its_scan_code_and_extended_flag_on_both_edges() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            MapVirtualKeyW, INPUT_KEYBOARD, MAPVK_VK_TO_VSC,
+        };
+        for flags in [1, 3] {
+            let input = super::key_input(0x2d, flags);
+            assert_eq!(input.r#type, INPUT_KEYBOARD);
+            // SAFETY: key_input initializes the keyboard member of this INPUT union.
+            let keyboard = unsafe { input.Anonymous.ki };
+            assert_eq!(keyboard.wVk, 0x2d);
+            assert_eq!(keyboard.dwFlags, flags);
+            assert_ne!(keyboard.wScan, 0);
+            // SAFETY: virtual-key lookup has no pointer arguments.
+            assert_eq!(u32::from(keyboard.wScan), unsafe {
+                MapVirtualKeyW(0x2d, MAPVK_VK_TO_VSC)
+            });
+        }
+    }
 }
