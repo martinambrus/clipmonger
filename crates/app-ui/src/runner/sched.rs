@@ -1,8 +1,9 @@
 //! Repaint scheduling for the runner. Pure: no window and no egui context.
 //!
 //! Each window owns one [`Deadline`], the time its next pass is due. The
-//! runner arms it from egui repaint requests ([`Deadline::request`]) and from
-//! wake and window events ([`Deadline::at`]), runs the passes that are due,
+//! runner arms it from egui repaint requests ([`Deadline::request`]), from
+//! wake and window events, and from the app's own logic deadline (a pending
+//! focus-loss confirmation; [`Deadline::at`]), runs the passes that are due,
 //! clears their deadlines ([`Deadline::clear`]) and then derives the event
 //! loop's control flow from all deadlines with [`control_flow`].
 
