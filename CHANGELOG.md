@@ -34,7 +34,8 @@ reserved for the release that passes all seg-11 §5 gates.
   permanent picks. Linux also notifies for permanent hotkeys from native workers;
   Windows shows a balloon through its existing tray icon for popup picks;
   macOS shows the notice only if the popup is still open when the reply arrives. GNOME receives the daemon’s ordered rules,
-  retains terminal defaults with older daemons, and confirms method support;
+  retains terminal defaults with older daemons, checks its terminal list against
+  the platform policy, and confirms method support;
   unconfirmed non-default user policies emit one extension-version warning.
   Linux ignores global typing; explicit typing uses the terminal clipboard shortcut
   or Ctrl+V with one runtime warning. Windows

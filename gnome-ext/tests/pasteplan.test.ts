@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, joinChunks, injectSettleMs, SMALL_TEXT_BYTES, FOCUS_WAIT_MS, PRESS_TARGET_MAX_AGE_MS, MAX_ASSIST_CHUNKS } from '../src/pasteplan.js';
@@ -126,4 +127,13 @@ test('unsupported explicit typing retains the terminal clipboard shortcut', () =
   const rules = [{app:'*', chord:'type'}];
   assert.equal(resolvePasteMethod(rules, ['kitty']), 'ctrl+shift+v');
   assert.equal(resolvePasteMethod(rules, ['editor']), 'ctrl+v');
+});
+
+
+test('legacy terminal list equals the platform terminal policy', () => {
+  const ts = readFileSync(new URL('../../src/pasteplan.ts', import.meta.url), 'utf8');
+  const rust = readFileSync(new URL('../../../crates/platform/src/paste_policy.rs', import.meta.url), 'utf8');
+  const names = (block: string) => [...block.matchAll(/"([^"\n]+)"/g)].map((match) => match[1]).sort();
+  assert.deepEqual(names(ts.split('const LEGACY_TERMINALS = new Set([')[1].split(']);')[0]),
+    names(rust.split('const SHIFT_PASTE_APPS:')[1].split('= &[')[1].split('];')[0]));
 });
