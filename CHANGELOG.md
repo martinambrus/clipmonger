@@ -21,6 +21,9 @@ reserved for the release that passes all seg-11 §5 gates.
   each file name separately, so `^` and `$` anchor to
   each part. Regex searches the first 1 MiB of each text and shows an
   invalid pattern's error on one line above the status.
+- Settings now edits per-program paste rules as program fields and method
+  dropdowns, with buttons to add and remove rows.
+
 - Paste rules now select Ctrl+V, Shift+Insert, Ctrl+Shift+V, native typing or
   clipboard-only delivery ahead of `popup.delivery`. Clipboard-only rules show
   “Copied — paste it yourself”. GNOME receives the daemon’s ordered rules;

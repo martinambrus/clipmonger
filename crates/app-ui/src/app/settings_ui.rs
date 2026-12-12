@@ -553,6 +553,10 @@ pub fn render_config_viewport(
                                     manual_hotkey_hint(ui, "config.autostart_manual", &command);
                                 }
                             }
+                        } else if *kind == config_model::Kind::PasteChords {
+                            if let Some(value) = super::paste_methods_ui::editor(ui, current) {
+                                stage_edits.push((key.clone(), value));
+                            }
                         } else if *kind == config_model::Kind::Enum {
                             let mut picked = current.clone();
                             egui::ComboBox::from_id_salt(("cfg_enum", key.as_str()))

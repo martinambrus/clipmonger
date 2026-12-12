@@ -552,7 +552,9 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
                 if obj.get("app").is_some_and(|v| !v.is_string()) {
                     return Err("config.invalid_type".to_string());
                 }
-                chord::parse_chord(chord_text).map_err(|_| "config.invalid_chord".to_string())?;
+                chord_text
+                    .parse::<clipmonger_core::config::PasteMethod>()
+                    .map_err(|_| "config.invalid_chord".to_string())?;
             }
             Ok(())
         }

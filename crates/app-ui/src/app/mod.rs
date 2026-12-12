@@ -4,6 +4,7 @@
 
 mod colour_ui;
 mod compact;
+mod paste_methods_ui;
 mod popup_ui;
 mod qr_ui;
 mod sets_ui;
