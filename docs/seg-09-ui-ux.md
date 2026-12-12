@@ -43,7 +43,12 @@ Hidden texture updates survive until the next draw. Minimized startup stays
 hidden. Windows and X11 retain the popup; Wayland recreates it for a show and
 applies an available activation token. X11 carries the input timestamp.
 
-A hotkey push replaces target and gesture. A request opens a hidden popup with
+A hotkey push replaces target and gesture, except while the open popup holds
+the keyboard focus on the history list: then each push moves the selection
+down one row, and with a chord that has modifiers, releasing them all pastes
+the selected clip (Alt-Tab style; a quick tap whose held modifiers the popup
+never saw only moves). Pushes closer than 90 ms apart are a held key's
+auto-repeat and are ignored. A request opens a hidden popup with
 the pushed target (CLI only) and no gesture; an already-open request raises it
 with the current open context.
 Hiding clears context. Paste captures context before hiding; failure can reopen

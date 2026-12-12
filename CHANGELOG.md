@@ -7,6 +7,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Pressing the popup hotkey again while the popup is open moves down the
+  list; let go of the modifier keys to paste the selected clip, as with
+  Alt-Tab. Holding the hotkey down does not race down the list.
 - Settings › Privacy: "Never store copies matching" takes regular
   expressions, one per line. A copy whose text matches any of them is not
   kept in the history, for example `^\d{6}$` for six-digit one-time codes

@@ -153,6 +153,12 @@ pub struct PopupApp {
     hide_unconfirmed: bool,
     /// Popup focus since it opened, and a pending focus loss.
     focus: FocusTracker,
+    /// The popup window had the keyboard focus on the last pass.
+    popup_focused: bool,
+    /// Pressing the popup hotkey again while the popup has the focus.
+    cycle: HotkeyCycle,
+    /// Shell-clock time of the last hotkey push, auto-repeats included.
+    last_hotkey_push: Option<Millis>,
     /// Placement pending for next desktop context.
     placement_pending: bool,
     placement_waiting_for_geometry: bool,
@@ -235,6 +241,9 @@ impl PopupApp {
             paused: false,
             hide_unconfirmed: false,
             focus: FocusTracker::default(),
+            popup_focused: false,
+            cycle: HotkeyCycle::Off,
+            last_hotkey_push: None,
             placement_pending: open,
             placement_waiting_for_geometry: false,
             placement: placement::Placement::Center,
@@ -1039,6 +1048,15 @@ impl PopupApp {
                     self.feed(Event::Refresh);
                 }
             }
+            UiEvent::ShowPopup(push) if self.cycles_on(&push) => {
+                if !self.auto_repeat(self.millis()) {
+                    self.cycle_down();
+                }
+            }
+            UiEvent::ShowPopup(push) if push.source == "hotkey" && !push.toggle => {
+                let _ = self.auto_repeat(self.millis());
+                self.feed(Event::Bridge(UiEvent::ShowPopup(push)));
+            }
             event @ (UiEvent::ShowPopup(_)
             | UiEvent::PasteFailed(_)
             | UiEvent::ExecFailed(..)
@@ -1120,9 +1138,85 @@ impl PopupApp {
                 .get(&egui::ViewportId::ROOT)
                 .and_then(|info| info.focused)
         });
+        self.popup_focused = open && focused == Some(true);
         if self.focus.observe(open, focused, self.millis()) {
             self.feed(Event::FocusLost);
         }
+    }
+
+    /// Whether a show push is the popup hotkey pressed again while the
+    /// popup has the keyboard focus: that moves down the history list
+    /// instead of raising the popup for a new target.
+    fn cycles_on(&self, push: &ShowPopupEvent) -> bool {
+        push.source == "hotkey"
+            && !push.toggle
+            && self.shell.desired().popup_open
+            && self.popup_focused
+            && !self.permanent_view()
+    }
+
+    /// Note a hotkey push at `now`: `true` when it follows the last one
+    /// faster than a person presses keys, as a held key's auto-repeat does
+    /// on desktops that report repeats. A held stream stays ignored.
+    fn auto_repeat(&mut self, now: Millis) -> bool {
+        let repeat = self
+            .last_hotkey_push
+            .is_some_and(|last| now.saturating_sub(last) < AUTO_REPEAT_GAP_MS);
+        self.last_hotkey_push = Some(now);
+        repeat
+    }
+
+    /// Move the selection down one row; with a hotkey that has modifiers,
+    /// arm "release to paste" ([`Self::watch_cycle_release`]).
+    fn cycle_down(&mut self) {
+        self.vm.clamp_selection();
+        let _ = self.vm.on_action(crate::keymap::Action::NavigateDown);
+        self.pending_reveal = self.compute_reveal_key();
+        if self.cycle == HotkeyCycle::Off && self.hotkey_has_modifiers() {
+            self.cycle = HotkeyCycle::Armed { seen_held: false };
+        }
+    }
+
+    /// Whether the configured popup hotkey includes a modifier key.
+    fn hotkey_has_modifiers(&self) -> bool {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|config| {
+                let chord = config
+                    .doc
+                    .as_ref()?
+                    .get("popup.hotkey")?
+                    .as_str()?
+                    .to_string();
+                crate::chord::parse_chord(&chord).ok()
+            })
+            .is_some_and(|chord| chord.ctrl || chord.alt || chord.shift || chord.super_key)
+    }
+
+    /// Alt-Tab style: once a modifier was seen held after a cycling press,
+    /// releasing every modifier pastes the selected clip. A popup that lost
+    /// the focus or closed disarms it; a modifier state the window never
+    /// reports held (a quick tap) only moves the selection.
+    fn watch_cycle_release(&mut self, ctx: &egui::Context) {
+        let HotkeyCycle::Armed { seen_held } = self.cycle else {
+            return;
+        };
+        if !self.shell.desired().popup_open || !self.popup_focused {
+            self.cycle = HotkeyCycle::Off;
+            return;
+        }
+        let modifiers = ctx.input(|input| input.modifiers);
+        let held = modifiers.ctrl || modifiers.alt || modifiers.shift || modifiers.mac_cmd;
+        self.cycle = match (held, seen_held) {
+            (true, _) => HotkeyCycle::Armed { seen_held: true },
+            (false, true) => {
+                let effect = self.vm.on_action(crate::keymap::Action::Paste);
+                self.apply_effect(effect);
+                HotkeyCycle::Off
+            }
+            (false, false) => HotkeyCycle::Armed { seen_held: false },
+        };
     }
 
     /// Apply the Settings state's theme to `ctx` when it differs from what was
@@ -1497,6 +1591,7 @@ impl runner::App for PopupApp {
                     self.on_tray(&action);
                 }
                 self.track_focus(ctx);
+                self.watch_cycle_release(ctx);
                 let effects = self.shell.tick(self.millis());
                 self.apply_effects(effects);
                 if self.last_poll.elapsed() >= self.status_period {
@@ -1640,6 +1735,19 @@ impl runner::App for PopupApp {
 /// within this grace is ignored. Windows dismisses at once, as before.
 pub const FOCUS_LOSS_GRACE_MS: Millis = if cfg!(windows) { 0 } else { 150 };
 
+/// Hotkey pushes closer together than this are a held key's auto-repeat
+/// (repeat rates run 25–33 per second; deliberate presses are slower).
+const AUTO_REPEAT_GAP_MS: Millis = 90;
+
+/// Hotkey cycling state ([`PopupApp::watch_cycle_release`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotkeyCycle {
+    /// Not cycling.
+    Off,
+    /// Cycling; `seen_held` once a modifier was seen held since.
+    Armed { seen_held: bool },
+}
+
 /// Popup focus since it opened, and a focus loss waiting out its grace.
 #[derive(Debug, Default)]
 struct FocusTracker {
@@ -1777,6 +1885,109 @@ mod tests {
             }
             assert!(!app.shell.desired().popup_open, "focus_first={focus_first}");
         }
+    }
+
+    fn cycle_rig() -> PopupApp {
+        let (cmds, _) = mpsc::channel();
+        let (_, events) = mpsc::channel();
+        let mut app = PopupApp::new(AppParts {
+            profile: PathBuf::from("cycle-rig"),
+            cmds,
+            events,
+            tray: Box::new(|_| Vec::new()),
+            hold: None,
+            open: true,
+            status_period: STATUS_PERIOD,
+            trace: None,
+            allow_foreground: Box::new(|| {}),
+        });
+        app.config.lock().unwrap().doc = Some(config_model::ConfigDoc::from_snapshot(
+            &serde_json::json!({"popup": {"hotkey": "ctrl+alt+j"}}),
+        ));
+        app.vm.set_compact_rows(
+            (1..=3)
+                .map(|n| popup::CompactRow {
+                    id: uuid::Uuid::from_u128(n),
+                    pinned: false,
+                    preview: format!("clip {n}"),
+                    kind: clipmonger_core::store::CompactKind::Text,
+                    thumbnail_hash: None,
+                    group: None,
+                })
+                .collect(),
+        );
+        app.popup_focused = true;
+        app.start = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("cycle clock origin");
+        app
+    }
+
+    fn hotkey_push() -> ShowPopupEvent {
+        ShowPopupEvent {
+            source: "hotkey".to_string(),
+            ..ShowPopupEvent::default()
+        }
+    }
+
+    fn pass(app: &mut PopupApp, ctx: &egui::Context, ctrl: bool) {
+        let raw = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(egui::Modifiers {
+                ctrl,
+                ..egui::Modifiers::default()
+            })],
+            ..egui::RawInput::default()
+        };
+        // Shown, the popup's logic runs inside `run_ui`, where input is fresh.
+        let mut output = ctx.run_ui(raw, |ui| app.watch_cycle_release(ui.ctx()));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn hotkey_again_moves_down_and_releasing_the_modifiers_pastes() {
+        let mut app = cycle_rig();
+        let ctx = egui::Context::default();
+        app.on_bridge(UiEvent::ShowPopup(hotkey_push()));
+        // A deliberate second press comes well after the first.
+        app.start -= Duration::from_millis(500);
+        app.on_bridge(UiEvent::ShowPopup(hotkey_push()));
+        assert_eq!(app.vm.selected, 2, "each press moves down one row");
+        assert!(app.hotkey_has_modifiers());
+        assert_eq!(app.cycle, HotkeyCycle::Armed { seen_held: false });
+        pass(&mut app, &ctx, true);
+        assert_eq!(app.cycle, HotkeyCycle::Armed { seen_held: true });
+        assert!(app.shell.desired().popup_open, "still held: no paste yet");
+        pass(&mut app, &ctx, false);
+        assert!(!app.shell.desired().popup_open, "release picks the clip");
+        assert_eq!(app.cycle, HotkeyCycle::Off);
+    }
+
+    #[test]
+    fn a_quick_tap_only_moves_and_an_unfocused_popup_is_raised_instead() {
+        let mut app = cycle_rig();
+        let ctx = egui::Context::default();
+        app.on_bridge(UiEvent::ShowPopup(hotkey_push()));
+        assert_eq!(app.vm.selected, 1);
+        pass(&mut app, &ctx, false);
+        pass(&mut app, &ctx, false);
+        assert!(app.shell.desired().popup_open, "modifiers never seen held");
+
+        let mut held = cycle_rig();
+        for at in [1_000, 1_030, 1_060, 1_090, 1_120] {
+            if held.cycles_on(&hotkey_push()) && !held.auto_repeat(at) {
+                held.cycle_down();
+            }
+        }
+        assert_eq!(held.vm.selected, 1, "a held key's auto-repeat moves once");
+
+        let mut unfocused = cycle_rig();
+        unfocused.popup_focused = false;
+        unfocused.on_bridge(UiEvent::ShowPopup(hotkey_push()));
+        assert_eq!(
+            unfocused.vm.selected, 0,
+            "raised for a new target, not cycled"
+        );
+        assert_eq!(unfocused.cycle, HotkeyCycle::Off);
     }
 
     #[test]
