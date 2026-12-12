@@ -1,6 +1,6 @@
 //! Per-program policy at target capture boundaries, before any focus or input.
 use super::{DaemonState, IpcError, Value};
-use clipmonger_platform::paste_policy::{resolve_paste_method, PasteMethod};
+use clipmonger_platform::paste_policy::{resolve_paste_delivery, PasteMethod, PasteSelection};
 
 pub(super) fn supported_method(method: PasteMethod, can_type: bool) -> PasteMethod {
     if method == PasteMethod::Type && !can_type {
@@ -20,11 +20,24 @@ pub(super) fn supported_method(method: PasteMethod, can_type: bool) -> PasteMeth
 
 impl DaemonState {
     pub(super) fn resolved_paste_method(&self, ids: &[&str], can_type: bool) -> PasteMethod {
-        let method = self.config.lock().map_or_else(
-            |_| resolve_paste_method(&[], ids),
-            |cfg| resolve_paste_method(&cfg.popup.paste_chords, ids),
-        );
-        supported_method(method, can_type)
+        supported_method(
+            self.paste_selection(ids, cfg!(target_os = "macos")).method,
+            can_type,
+        )
+    }
+
+    pub(super) fn paste_selection(&self, ids: &[&str], macos: bool) -> PasteSelection {
+        self.config.lock().map_or_else(
+            |_| {
+                resolve_paste_delivery(
+                    &[],
+                    ids,
+                    clipmonger_core::PasteDelivery::ClipboardRestore,
+                    macos,
+                )
+            },
+            |cfg| resolve_paste_delivery(&cfg.popup.paste_chords, ids, cfg.popup.delivery, macos),
+        )
     }
 
     #[cfg(linux_x11)]
@@ -42,13 +55,13 @@ impl DaemonState {
 
     #[cfg(linux_wayland)]
     pub(super) fn extension_paste_rules(&self) -> Value {
-        let entries = self
+        let (entries, delivery) = self
             .config
             .lock()
-            .map(|cfg| cfg.popup.paste_chords.clone())
+            .map(|cfg| (cfg.popup.paste_chords.clone(), cfg.popup.delivery))
             .unwrap_or_default();
-        serde_json::to_value(clipmonger_platform::paste_policy::paste_method_rules(
-            &entries,
+        serde_json::to_value(clipmonger_platform::paste_policy::paste_delivery_rules(
+            &entries, delivery, false,
         ))
         .unwrap_or_default()
     }
@@ -81,6 +94,75 @@ impl DaemonState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn macos_global_typing_preserves_rich_payloads_and_counts_characters() {
+        use clipmonger_platform::paste_policy::PasteSelection;
+        let global = PasteSelection {
+            method: PasteMethod::Type,
+            explicit: false,
+        };
+        let explicit = PasteSelection {
+            explicit: true,
+            ..global
+        };
+        let plain = [("text/plain".into(), "éé".as_bytes().to_vec())];
+        let rich = [
+            plain[0].clone(),
+            ("text/html".into(), b"<b>hi</b>".to_vec()),
+        ];
+        assert_eq!(macos_typing_text(global, &plain, 2), Some("éé"));
+        assert_eq!(macos_typing_text(global, &plain, 1), None);
+        assert_eq!(macos_typing_text(global, &rich, 2), None);
+        assert_eq!(macos_typing_text(explicit, &rich, 2), Some("éé"));
+        assert_eq!(macos_typing_text(explicit, &rich, 1), None);
+        assert_eq!(macos_typing_text(explicit, &rich[1..], 10), None);
+    }
+
+    #[test]
+    fn daemon_selection_keeps_global_typing_and_specific_overrides_on_native_routes() {
+        let dir = std::env::temp_dir().join(format!("cm-native-method-{}", uuid::Uuid::now_v7()));
+        let state = DaemonState::new(clipmonger_core::Store::open(&dir).unwrap());
+        let mut cfg = clipmonger_core::Config::default();
+        cfg.popup.delivery = clipmonger_core::PasteDelivery::UnicodeInject;
+        state.set_config(cfg.clone());
+        for macos in [false, true] {
+            assert_eq!(
+                state.paste_selection(&["kitty"], macos),
+                PasteSelection {
+                    method: PasteMethod::Type,
+                    explicit: false
+                }
+            );
+        }
+        assert_eq!(
+            state.resolved_paste_method(&["kitty"], true),
+            PasteMethod::Type
+        );
+        assert_eq!(
+            state.resolved_paste_method(&["kitty"], false),
+            PasteMethod::CtrlV
+        );
+        cfg.popup.paste_chords.insert(
+            0,
+            clipmonger_core::config::PasteChord {
+                app: "kitty".into(),
+                chord: "ctrl+v".into(),
+            },
+        );
+        state.set_config(cfg);
+        for macos in [false, true] {
+            assert_eq!(
+                state.paste_selection(&["kitty"], macos),
+                PasteSelection {
+                    method: PasteMethod::CtrlV,
+                    explicit: true
+                }
+            );
+        }
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn config_rejects_unknown_methods_without_changing_the_document() {
         let mut cfg = clipmonger_core::Config::default();
@@ -195,4 +277,21 @@ mod x11_tests {
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// Global typing preserves rich clips; explicit typing intentionally takes plain text.
+#[cfg(any(macos_backend, test))]
+pub(super) fn macos_typing_text(
+    selection: PasteSelection,
+    payloads: &[(String, Vec<u8>)],
+    limit: u64,
+) -> Option<&str> {
+    if selection.method != PasteMethod::Type || (!selection.explicit && payloads.len() != 1) {
+        return None;
+    }
+    payloads
+        .iter()
+        .find(|(mime, _)| mime.starts_with("text/plain"))
+        .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
+        .filter(|text| text.chars().count() as u64 <= limit)
 }

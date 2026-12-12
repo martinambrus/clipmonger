@@ -373,72 +373,116 @@ fn normalized_app(id: &str) -> String {
         .to_string()
 }
 
-/// Ordered rules for consumers that own their target identities (GNOME).
-/// The terminal fallback is expanded here so only one built-in list exists.
+/// A delivery choice retains whether a user rule overrode the global setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteSelection {
+    /// Effective method, before backend capability fallback.
+    pub method: PasteMethod,
+    /// A specific rule or non-default wildcard matched.
+    pub explicit: bool,
+}
+
+fn matches_app(entry: &PasteChord, ids: &[&str]) -> bool {
+    entry.app.trim() == "*"
+        || (!entry.app.trim().is_empty()
+            && ids.iter().any(|id| {
+                !id.trim().is_empty() && normalized_app(id) == normalized_app(&entry.app)
+            }))
+}
+
+/// Expand specific rules, explicit wildcard, global delivery and native defaults.
 #[must_use]
-pub fn paste_method_rules(entries: &[PasteChord]) -> Vec<PasteChord> {
-    let mut rules: Vec<_> = entries
-        .iter()
-        .filter(|e| e.app.trim() != "*")
-        .cloned()
-        .collect();
-    rules.extend(SHIFT_PASTE_APPS.iter().map(|app| PasteChord {
-        app: (*app).into(),
-        chord: PasteMethod::CtrlShiftV.as_str().into(),
-    }));
-    rules.extend(entries.iter().filter(|e| e.app.trim() == "*").cloned());
+pub fn paste_delivery_rules(
+    entries: &[PasteChord],
+    delivery: clipmonger_core::PasteDelivery,
+    macos: bool,
+) -> Vec<PasteChord> {
+    let valid = || {
+        entries
+            .iter()
+            .filter(|e| e.chord.parse::<PasteMethod>().is_ok())
+    };
+    let mut rules: Vec<_> = valid().filter(|e| e.app.trim() != "*").cloned().collect();
+    rules.extend(
+        valid()
+            .find(|e| e.app.trim() == "*")
+            .filter(|e| e.chord.parse::<PasteMethod>() != Ok(PasteMethod::CtrlV))
+            .cloned(),
+    );
+    if delivery == clipmonger_core::PasteDelivery::UnicodeInject {
+        rules.push(PasteChord {
+            app: "*".into(),
+            chord: "type".into(),
+        });
+    }
+    if !macos {
+        rules.extend(SHIFT_PASTE_APPS.iter().map(|app| PasteChord {
+            app: (*app).into(),
+            chord: PasteMethod::CtrlShiftV.as_str().into(),
+        }));
+    }
+    for rule in &mut rules {
+        rule.chord = rule
+            .chord
+            .parse::<PasteMethod>()
+            .unwrap_or_default()
+            .as_str()
+            .into();
+    }
     rules
 }
 
-/// Resolve a target against specific user rules, terminals, then wildcard.
-/// Invalid entries use the standard chord; file loading also logs a warning.
+/// Ordered rules for consumers that own their target identities (GNOME).
 #[must_use]
-pub fn resolve_paste_method(entries: &[PasteChord], app_ids: &[&str]) -> PasteMethod {
-    paste_method_rules(entries)
-        .iter()
-        .find(|entry| {
-            entry.app.trim() == "*"
-                || (!entry.app.trim().is_empty()
-                    && app_ids.iter().any(|id| {
-                        !id.trim().is_empty() && normalized_app(id) == normalized_app(&entry.app)
-                    }))
-        })
-        .map_or(PasteMethod::CtrlV, |entry| {
-            entry.chord.parse().unwrap_or_default()
-        })
+pub fn paste_method_rules(entries: &[PasteChord]) -> Vec<PasteChord> {
+    paste_delivery_rules(
+        entries,
+        clipmonger_core::PasteDelivery::ClipboardRestore,
+        cfg!(target_os = "macos"),
+    )
 }
 
-/// Compatibility query for callers outside the delivery path.
+/// Explicit user rules decide first; otherwise the global delivery is preserved.
 #[must_use]
-pub fn paste_needs_shift(app_ids: &[&str]) -> bool {
-    resolve_paste_method(&[], app_ids) == PasteMethod::CtrlShiftV
+pub fn resolve_paste_delivery(
+    entries: &[PasteChord],
+    ids: &[&str],
+    delivery: clipmonger_core::PasteDelivery,
+    macos: bool,
+) -> PasteSelection {
+    let explicit = entries
+        .iter()
+        .filter(|e| e.chord.parse::<PasteMethod>().is_ok())
+        .find(|e| e.app.trim() != "*" && matches_app(e, ids))
+        .or_else(|| {
+            entries
+                .iter()
+                .find(|e| e.app.trim() == "*" && e.chord.parse::<PasteMethod>().is_ok())
+                .filter(|e| e.chord.parse::<PasteMethod>() != Ok(PasteMethod::CtrlV))
+        })
+        .is_some();
+    let method = paste_delivery_rules(entries, delivery, macos)
+        .iter()
+        .find(|e| matches_app(e, ids))
+        .and_then(|e| e.chord.parse().ok())
+        .unwrap_or_default();
+    PasteSelection { method, explicit }
+}
+
+/// Resolve clipboard-route policy using the native platform's terminal defaults.
+#[must_use]
+pub fn resolve_paste_method(entries: &[PasteChord], app_ids: &[&str]) -> PasteMethod {
+    resolve_paste_delivery(
+        entries,
+        app_ids,
+        clipmonger_core::PasteDelivery::ClipboardRestore,
+        cfg!(target_os = "macos"),
+    )
+    .method
 }
 
 #[cfg(test)]
 mod shift_paste_tests {
-    use super::paste_needs_shift;
-
-    #[test]
-    fn terminals_paste_with_shift_and_others_do_not() {
-        assert!(paste_needs_shift(&["gnome-terminal-server"]));
-        assert!(paste_needs_shift(&["org.gnome.Ptyxis.desktop"]));
-        assert!(paste_needs_shift(&["Alacritty"]));
-        assert!(paste_needs_shift(&["com.system76.CosmicTerm"]));
-        assert!(
-            paste_needs_shift(&["firefox", "kitty"]),
-            "any identity counts"
-        );
-        assert!(!paste_needs_shift(&[
-            "gnome-text-editor",
-            "org.gnome.TextEditor"
-        ]));
-        assert!(
-            !paste_needs_shift(&["xterm"]),
-            "xterm pastes with Shift+Insert, not Ctrl+Shift+V"
-        );
-        assert!(!paste_needs_shift(&[]));
-    }
-
     #[test]
     fn bridged_write_is_suppressed_for_its_own_non_linux_origin() {
         // macOS registers its paste writes like the Unix backends; the

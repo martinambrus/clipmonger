@@ -25,7 +25,10 @@ reserved for the release that passes all seg-11 §5 gates.
   dropdowns, with buttons to add and remove rows.
 
 - Paste rules now select Ctrl+V, Shift+Insert, Ctrl+Shift+V, native typing or
-  clipboard-only delivery ahead of `popup.delivery`. Clipboard-only rules show
+  clipboard-only delivery. Explicit rules override `popup.delivery`; the default
+  table preserves global typing. macOS terminals keep Command+V, and global
+  typing keeps rich clips on the clipboard and counts the text limit in characters.
+  Clipboard-only rules show
   “Copied — paste it yourself”. GNOME receives the daemon’s ordered rules;
   Linux falls back from typing to Ctrl+V with one runtime warning.
 

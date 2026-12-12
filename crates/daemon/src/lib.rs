@@ -6109,7 +6109,11 @@ impl DaemonState {
                 // administrator) already runs at the target's level: it pastes
                 // directly, and the helper would refuse it as requester anyway.
                 if clipmonger_backend_windows::current_process_integrity() != Integrity::High {
-                    if method != clipmonger_platform::paste_policy::PasteMethod::CtrlV {
+                    if !matches!(
+                        method,
+                        clipmonger_platform::paste_policy::PasteMethod::CtrlV
+                            | clipmonger_platform::paste_policy::PasteMethod::Type
+                    ) {
                         static WARNED: std::sync::Once = std::sync::Once::new();
                         WARNED.call_once(|| {
                             daemon_runtime_emit(
@@ -6119,7 +6123,15 @@ impl DaemonState {
                             );
                         });
                     }
-                    let res = self.paste_via_helper(&target, payloads, deadline_ms, settings);
+                    let helper_delivery =
+                        if method == clipmonger_platform::paste_policy::PasteMethod::Type {
+                            clipmonger_core::PasteDelivery::UnicodeInject
+                        } else {
+                            clipmonger_core::PasteDelivery::ClipboardRestore
+                        };
+                    let helper_settings = (settings.0, settings.1, helper_delivery, settings.3);
+                    let res =
+                        self.paste_via_helper(&target, payloads, deadline_ms, helper_settings);
                     if res.is_err() {
                         daemon_runtime_emit(
                             clipmonger_core::runtime_log::Severity::Warn,
@@ -6268,18 +6280,13 @@ impl DaemonState {
         let (unicode_limit, _dwell, _delivery, restore) = self.paste_budget();
         let ids = foreground.identities_for_target(&target);
         let refs: Vec<_> = ids.iter().map(String::as_str).collect();
-        let method = self.resolved_paste_method(&refs, true);
+        let selection = self.paste_selection(&refs, true);
+        let method = selection.method;
         if method == clipmonger_platform::paste_policy::PasteMethod::None {
             return self.copy_for_paste(clip, payloads);
         }
         let paste = MacPaste::new().map_err(unavailable)?.with_method(method);
-        let text = payloads
-            .iter()
-            .find(|(mime, _)| mime.starts_with("text/plain"))
-            .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok());
-        let inject = method == clipmonger_platform::paste_policy::PasteMethod::Type
-            && text.is_some_and(|t| t.len() as u64 <= unicode_limit);
-        if let (true, Some(text)) = (inject, text) {
+        if let Some(text) = paste_methods::macos_typing_text(selection, payloads, unicode_limit) {
             foreground
                 .activate(clipmonger_backend_macos::pid_of(&target).unwrap_or_default())
                 .map_err(unavailable)?;
