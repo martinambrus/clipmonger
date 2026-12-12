@@ -49,7 +49,8 @@ reserved for the release that passes all seg-11 §5 gates.
   each resolved method once. A missing Insert key falls back to Ctrl+V with one warning.
   When restore is enabled, each selection restores independently after the dwell;
   PRIMARY releases when no readable selection preceded it. Own PRIMARY writes
-  use selection-aware capture reads and self-write suppression.
+  use selection-aware capture reads and self-write suppression. PRIMARY capture
+  stays suppressed from paste begin through restore plus its debounce and 500 ms.
   With “Capture primary selection” on, selected text (3+ characters) is now stored;
   it previously stored nothing new.
   Wayland ext/wlr-v2 data-control and GNOME also publish PRIMARY for Shift+Insert

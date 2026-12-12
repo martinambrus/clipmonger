@@ -50,6 +50,7 @@ pub struct SuppressionRegistry {
     suppressed: u64,
     next_id: u64,
     companions: Vec<(u64, String, String, u64)>,
+    primary_windows: Vec<(u64, Option<u64>)>,
 }
 
 impl SuppressionRegistry {
@@ -57,6 +58,34 @@ impl SuppressionRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Suppress selection capture until a paste completes and its debounce drains.
+    ///
+    /// # Panics
+    /// Panics if the process exhausts all 64-bit expectation identifiers.
+    pub fn begin_primary_window(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .expect("suppression identifier exhausted");
+        self.primary_windows.push((id, None));
+        id
+    }
+
+    /// Keep a completed paste suppressed until its last capture event can arrive.
+    pub fn end_primary_window(&mut self, id: u64, expires_ms: u64) {
+        if let Some((_, expiry)) = self.primary_windows.iter_mut().find(|(key, _)| *key == id) {
+            *expiry = Some(expires_ms);
+        }
+    }
+
+    /// Whether a PRIMARY paste or its trailing debounce is still in progress.
+    pub fn primary_capture_suppressed(&mut self, now_ms: u64) -> bool {
+        self.primary_windows
+            .retain(|(_, expiry)| expiry.is_none_or(|at| now_ms <= at));
+        !self.primary_windows.is_empty()
     }
 
     /// Register an expectation before writing; call first, then write.
@@ -503,6 +532,19 @@ pub fn resolve_paste_method(entries: &[PasteChord], app_ids: &[&str]) -> PasteMe
 
 #[cfg(test)]
 mod shift_paste_tests {
+    #[test]
+    fn primary_windows_cover_long_pastes_and_overlapping_debounces() {
+        let mut registry = super::SuppressionRegistry::default();
+        let first = registry.begin_primary_window();
+        assert!(registry.primary_capture_suppressed(100_000));
+        let second = registry.begin_primary_window();
+        registry.end_primary_window(first, 101_500);
+        assert!(registry.primary_capture_suppressed(102_000));
+        registry.end_primary_window(second, 103_500);
+        assert!(registry.primary_capture_suppressed(103_500));
+        assert!(!registry.primary_capture_suppressed(103_501));
+    }
+
     #[test]
     fn bridged_write_is_suppressed_for_its_own_non_linux_origin() {
         // macOS registers its paste writes like the Unix backends; the

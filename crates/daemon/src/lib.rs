@@ -3865,6 +3865,13 @@ impl DaemonState {
         transfer: &T,
         mut log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
+        if event.origin == clipmonger_platform::types::CaptureOrigin::Primary
+            && self.self_writes.lock().is_ok_and(|mut registry| {
+                registry.primary_capture_suppressed(self.self_write_now())
+            })
+        {
+            return Ok(false);
+        }
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
             self.remember_sensitive_selection(transfer, event.origin);
         }
@@ -5919,6 +5926,7 @@ impl DaemonState {
             }
             return result;
         }
+        let _primary_window = self.primary_capture_window(method);
         engine.deliver_with(
             target,
             id,
@@ -6494,6 +6502,7 @@ impl DaemonState {
             self.self_write_with(payload, alternate, "wayland-primary", write)
         };
         let primary_write = std::cell::RefCell::new(&mut primary_write);
+        let _primary_window = self.primary_capture_window(method);
         let injected = paste_methods::with_wayland_primary(
             method,
             probe.primary_supported,
@@ -11501,3 +11510,6 @@ mod cli_add;
 
 #[cfg(test)]
 mod cli_copy_tests;
+
+#[cfg(all(test, linux_x11))]
+mod primary_paste_tests;

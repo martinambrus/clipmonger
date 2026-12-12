@@ -59,12 +59,32 @@ impl DaemonState {
             return self.paste_selection(ids, cfg!(target_os = "macos")).method;
         }
         let selection = self.config.lock().map_or_else(
-            |_| resolve_paste_delivery(&[], ids, clipmonger_core::PasteDelivery::ClipboardRestore, false),
-            |cfg| resolve_paste_delivery(&cfg.popup.paste_chords, ids, clipmonger_core::PasteDelivery::ClipboardRestore, false),
+            |_| {
+                resolve_paste_delivery(
+                    &[],
+                    ids,
+                    clipmonger_core::PasteDelivery::ClipboardRestore,
+                    false,
+                )
+            },
+            |cfg| {
+                resolve_paste_delivery(
+                    &cfg.popup.paste_chords,
+                    ids,
+                    clipmonger_core::PasteDelivery::ClipboardRestore,
+                    false,
+                )
+            },
         );
         if selection.method == PasteMethod::Type {
             warn_type_unsupported();
-            resolve_paste_delivery(&[], ids, clipmonger_core::PasteDelivery::ClipboardRestore, false).method
+            resolve_paste_delivery(
+                &[],
+                ids,
+                clipmonger_core::PasteDelivery::ClipboardRestore,
+                false,
+            )
+            .method
         } else {
             selection.method
         }
@@ -105,14 +125,23 @@ impl DaemonState {
             .map(|cfg| cfg.popup.paste_chords.clone())
             .unwrap_or_default();
         serde_json::to_value(clipmonger_platform::paste_policy::paste_delivery_rules(
-            &entries, clipmonger_core::PasteDelivery::ClipboardRestore, false,
+            &entries,
+            clipmonger_core::PasteDelivery::ClipboardRestore,
+            false,
         ))
         .unwrap_or_default()
     }
 
     #[cfg(linux_wayland)]
-    pub(super) fn warn_extension_outdated(&self, answer: &Value, warned: &std::sync::atomic::AtomicBool) -> bool {
-        let user_rules = self.config.lock().ok()
+    pub(super) fn warn_extension_outdated(
+        &self,
+        answer: &Value,
+        warned: &std::sync::atomic::AtomicBool,
+    ) -> bool {
+        let user_rules = self
+            .config
+            .lock()
+            .ok()
             .and_then(|cfg| serde_json::to_value(&cfg.popup.paste_chords).ok())
             .unwrap_or_default();
         warn_extension_outdated(&user_rules, answer, warned)
@@ -256,12 +285,25 @@ mod tests {
         #[cfg(linux_wayland)]
         {
             let rules = state.extension_paste_rules();
-            assert!(!rules.as_array().unwrap().iter().any(|r| r["chord"] == "type"));
+            assert!(!rules
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["chord"] == "type"));
         }
-        cfg.popup.paste_chords = vec![clipmonger_core::config::PasteChord { app: "*".into(), chord: "type".into() }];
+        cfg.popup.paste_chords = vec![clipmonger_core::config::PasteChord {
+            app: "*".into(),
+            chord: "type".into(),
+        }];
         state.set_config(cfg);
-        assert_eq!(state.resolved_paste_method(&["kitty"], false), PasteMethod::CtrlShiftV);
-        assert_eq!(state.resolved_paste_method(&["editor"], false), PasteMethod::CtrlV);
+        assert_eq!(
+            state.resolved_paste_method(&["kitty"], false),
+            PasteMethod::CtrlShiftV
+        );
+        assert_eq!(
+            state.resolved_paste_method(&["editor"], false),
+            PasteMethod::CtrlV
+        );
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -269,7 +311,8 @@ mod tests {
     #[cfg(linux_wayland)]
     #[test]
     fn default_user_table_never_warns_for_builtin_extension_rules() {
-        let dir = std::env::temp_dir().join(format!("cm-extension-warning-{}", uuid::Uuid::now_v7()));
+        let dir =
+            std::env::temp_dir().join(format!("cm-extension-warning-{}", uuid::Uuid::now_v7()));
         let state = DaemonState::new(clipmonger_core::Store::open(&dir).unwrap());
         let warned = std::sync::atomic::AtomicBool::new(false);
         assert!(!state.warn_extension_outdated(&serde_json::json!({"ok":true}), &warned));
@@ -323,7 +366,6 @@ mod tests {
             .unwrap();
         }
     }
-
 }
 
 #[cfg(all(test, linux_x11))]
@@ -487,15 +529,6 @@ mod primary_routes {
     }
 }
 
-#[cfg(any(all(windows, feature = "backend-windows"), test))]
-pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
-    selection.explicit
-        && !matches!(
-            selection.method,
-            PasteMethod::CtrlV | PasteMethod::Type | PasteMethod::None
-        )
-}
-
 #[cfg(all(test, linux_wayland))]
 mod wayland_delivery_tests {
     use super::*;
@@ -616,4 +649,52 @@ pub(super) fn with_wayland_primary<P>(
         }
     }
     injected
+}
+
+#[cfg(any(all(windows, feature = "backend-windows"), test))]
+pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
+    selection.explicit
+        && !matches!(
+            selection.method,
+            PasteMethod::CtrlV | PasteMethod::Type | PasteMethod::None
+        )
+}
+
+#[cfg(any(linux_x11, linux_wayland))]
+pub(super) struct PrimaryCaptureWindow<'a> {
+    state: &'a DaemonState,
+    id: u64,
+}
+
+#[cfg(any(linux_x11, linux_wayland))]
+impl Drop for PrimaryCaptureWindow<'_> {
+    fn drop(&mut self) {
+        let debounce = self
+            .state
+            .config
+            .lock()
+            .map_or(500, |cfg| cfg.monitor.primary_debounce_ms);
+        let until = self
+            .state
+            .self_write_now()
+            .saturating_add(debounce)
+            .saturating_add(500);
+        if let Ok(mut registry) = self.state.self_writes.lock() {
+            registry.end_primary_window(self.id, until);
+        }
+    }
+}
+
+#[cfg(any(linux_x11, linux_wayland))]
+impl DaemonState {
+    pub(super) fn primary_capture_window(
+        &self,
+        method: PasteMethod,
+    ) -> Option<PrimaryCaptureWindow<'_>> {
+        if method != PasteMethod::ShiftInsert {
+            return None;
+        }
+        let id = self.self_writes.lock().ok()?.begin_primary_window();
+        Some(PrimaryCaptureWindow { state: self, id })
+    }
 }
