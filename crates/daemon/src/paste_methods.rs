@@ -496,3 +496,124 @@ pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
         )
 }
 
+#[cfg(all(test, linux_wayland))]
+mod wayland_delivery_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn wayland_none_copies_without_entering_the_paste_route() {
+        let result = route_wayland_method(
+            PasteMethod::None,
+            || Ok(serde_json::json!({"copied":true,"toast":"paste.manual"})),
+            || panic!("none must not probe, focus, begin PRIMARY or inject"),
+        )
+        .unwrap();
+        assert_eq!(result["toast"], "paste.manual");
+    }
+
+    #[test]
+    fn ctrl_v_never_begins_primary_and_injection_precedes_restore() {
+        for (method, injection) in [
+            (PasteMethod::CtrlV, Ok(true)),
+            (PasteMethod::ShiftInsert, Ok(true)),
+            (PasteMethod::ShiftInsert, Ok(false)),
+            (PasteMethod::ShiftInsert, Err("focus".into())),
+        ] {
+            let events = RefCell::new(Vec::new());
+            let expected = injection.clone();
+            let result = with_wayland_primary(
+                method,
+                true,
+                true,
+                || {
+                    events.borrow_mut().push("begin");
+                    Ok(())
+                },
+                || {
+                    events.borrow_mut().push("inject");
+                    injection
+                },
+                |(), injected| {
+                    events
+                        .borrow_mut()
+                        .push(if injected { "dwell+restore" } else { "restore" });
+                    Err("restore failed".into())
+                },
+            );
+            assert_eq!(
+                result, expected,
+                "restore errors must not overwrite the injection result"
+            );
+            assert_eq!(
+                *events.borrow(),
+                if method == PasteMethod::CtrlV {
+                    vec!["inject"]
+                } else if expected == Ok(true) {
+                    vec!["begin", "inject", "dwell+restore"]
+                } else {
+                    vec!["begin", "inject", "restore"]
+                }
+            );
+        }
+        assert_eq!(
+            with_wayland_primary(
+                PasteMethod::ShiftInsert,
+                true,
+                true,
+                || Err::<(), _>("PRIMARY unavailable".into()),
+                || Ok(true),
+                |(), _| panic!("no PRIMARY to restore")
+            ),
+            Ok(true)
+        );
+    }
+}
+
+#[cfg(linux_wayland)]
+pub(super) fn route_wayland_method(
+    method: PasteMethod,
+    copy: impl FnOnce() -> Result<Value, IpcError>,
+    paste: impl FnOnce() -> Result<Value, IpcError>,
+) -> Result<Value, IpcError> {
+    if method == PasteMethod::None {
+        copy()
+    } else {
+        paste()
+    }
+}
+
+#[cfg(linux_wayland)]
+pub(super) fn with_wayland_primary<P>(
+    method: PasteMethod,
+    supported: bool,
+    restore: bool,
+    begin: impl FnOnce() -> Result<P, String>,
+    inject: impl FnOnce() -> Result<bool, String>,
+    finish: impl FnOnce(P, bool) -> Result<(), String>,
+) -> Result<bool, String> {
+    let primary = if method == PasteMethod::ShiftInsert && supported {
+        match begin() {
+            Ok(primary) => Some(primary),
+            Err(_) => {
+                warn_primary_unsupported(method, false);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let injected = inject();
+    if restore {
+        if let Some(primary) = primary {
+            if finish(primary, matches!(injected, Ok(true))).is_err() {
+                super::daemon_runtime_emit(
+                    clipmonger_core::runtime_log::Severity::Warn,
+                    "paste.primary_restore_failed",
+                    &[("backend", "wayland"), ("class", "restore")],
+                );
+            }
+        }
+    }
+    injected
+}

@@ -184,7 +184,6 @@ impl DaemonState {
         if let Some(files) = files {
             params["files_b64"] = serde_json::Value::from(crate::encode_thumbnail_png(files));
         }
-        let methods = params.get("methods").cloned().unwrap_or_default();
         let delivered = hub.publish(PASTE_ASSIST_TOPIC, params) > 0;
         let answer = delivered
             .then(|| {

@@ -149,7 +149,21 @@ impl PrimaryPaste {
     /// # Errors
     /// Returns an error if restoring or releasing PRIMARY fails.
     pub fn finish(self, write: &mut PrimaryWriteHook<'_>) -> Result<()> {
-        std::thread::sleep(std::time::Duration::from_millis(1200));
+        self.finish_after_injection(write, true)
+    }
+
+    /// Restore immediately when injection was skipped, otherwise allow the target to read.
+    ///
+    /// # Errors
+    /// Returns an error if restoring or releasing PRIMARY fails.
+    pub fn finish_after_injection(
+        self,
+        write: &mut PrimaryWriteHook<'_>,
+        injected: bool,
+    ) -> Result<()> {
+        if injected {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+        }
         let current = self.transfer.read_primary(&self.mime, 64 << 20).ok();
         let still_ours = wl_clipboard_rs::paste::get_mime_types(
             wl_clipboard_rs::paste::ClipboardType::Primary,

@@ -6441,16 +6441,28 @@ impl DaemonState {
     /// Deliver payloads through the Wayland backend and report its toast.
     #[cfg(linux_wayland)]
     fn paste_wayland_payloads(&self, payloads: &[(String, Vec<u8>)]) -> Result<Value, IpcError> {
+        let method = self.wayland_paste_method();
+        paste_methods::route_wayland_method(
+            method,
+            || {
+                let mut result = self.copy_payloads(payloads)?;
+                result["toast"] = Value::from("paste.manual");
+                notify::manual_paste(self.notification_runtime.as_ref());
+                Ok(result)
+            },
+            || self.paste_wayland_injected(payloads, method),
+        )
+    }
+
+    #[cfg(linux_wayland)]
+    fn paste_wayland_injected(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        method: clipmonger_platform::paste_policy::PasteMethod,
+    ) -> Result<Value, IpcError> {
         use clipmonger_backend_wayland::{probe_current, WlPaste};
         let probe = probe_current();
         let has_data = probe.protocol != clipmonger_backend_wayland::probe::Protocol::None;
-        let method = self.wayland_paste_method();
-        if method == clipmonger_platform::paste_policy::PasteMethod::None {
-            let mut result = self.copy_payloads(payloads)?;
-            result["toast"] = Value::from("paste.manual");
-            notify::manual_paste(self.notification_runtime.as_ref());
-            return Ok(result);
-        }
         paste_methods::warn_primary_unsupported(method, probe.primary_supported);
         let paste = WlPaste::new(has_data);
         // Register and write the same set, so the capture of this write is
@@ -6481,29 +6493,27 @@ impl DaemonState {
             let alternate = None;
             self.self_write_with(payload, alternate, "wayland-primary", write)
         };
-        let primary = if method == clipmonger_platform::paste_policy::PasteMethod::ShiftInsert
-            && probe.primary_supported
-        {
-            Some(
+        let primary_write = std::cell::RefCell::new(&mut primary_write);
+        let injected = paste_methods::with_wayland_primary(
+            method,
+            probe.primary_supported,
+            restore,
+            || {
                 clipmonger_backend_wayland::paste::PrimaryPaste::begin(
                     &offered,
                     restore,
-                    &mut primary_write,
+                    *primary_write.borrow_mut(),
                 )
-                .map_err(|e| IpcError::new("unavailable", format!("paste.execute: {e}")))?,
-            )
-        } else {
-            None
-        };
-        let mut result = serde_json::json!({"pasted": true});
-        let injected = crate::kwin::auto_paste(&self.focus, payloads, method);
-        if restore {
-            if let Some(primary) = primary {
+                .map_err(|e| e.to_string())
+            },
+            || crate::kwin::auto_paste(&self.focus, payloads, method),
+            |primary, injected| {
                 primary
-                    .finish(&mut primary_write)
-                    .map_err(|e| IpcError::new("unavailable", format!("paste.execute: {e}")))?;
-            }
-        }
+                    .finish_after_injection(*primary_write.borrow_mut(), injected)
+                    .map_err(|e| e.to_string())
+            },
+        );
+        let mut result = serde_json::json!({"pasted": true});
         match injected {
             Ok(true) => return Ok(result),
             Ok(false) => {}
