@@ -5,6 +5,16 @@ pub use clipmonger_core::config::PasteMethod;
 
 use crate::types::{Error, PasteTarget, Result};
 
+fn bridge_peer(origin: &str) -> Option<&'static str> {
+    match origin {
+        "x11" => Some("wayland"),
+        "wayland" => Some("x11"),
+        "x11-primary" => Some("wayland-primary"),
+        "wayland-primary" => Some("x11-primary"),
+        _ => None,
+    }
+}
+
 /// Self-write expectation TTL: 2 s (D-F15).
 pub const SUPPRESSION_TTL_MS: u64 = 2000;
 
@@ -81,6 +91,13 @@ impl SuppressionRegistry {
             expires_ms: now_ms.saturating_add(SUPPRESSION_TTL_MS),
         });
         id
+    }
+
+    /// Keep a tracked selection write alive through its capture debounce.
+    pub fn extend_tracked(&mut self, id: u64, expires_ms: u64) {
+        if let Some(entry) = self.expectations.iter_mut().find(|entry| entry.id == id) {
+            entry.expires_ms = entry.expires_ms.max(expires_ms);
+        }
     }
 
     /// Cancel only the expectation belonging to one failed write.
@@ -178,23 +195,24 @@ impl SuppressionRegistry {
                         (Some(actual), Some(primary)) if actual == primary => {
                             e.hash == content_hash
                         }
-                        (Some("x11" | "wayland"), Some(_)) => {
+                        (Some(actual), Some(primary)) if bridge_peer(primary) == Some(actual) => {
                             e.alternate_hash.as_deref() == Some(content_hash)
                         }
                         _ => false,
                     }
                 } else {
-                    e.hash == content_hash
+                    !origin.is_some_and(|origin| origin.ends_with("-primary"))
+                        && e.hash == content_hash
                 })
                 && (e.pre_state.is_none() || e.pre_state.as_deref() == pre_state)
         }) {
             let entry = self.expectations.remove(pos);
             if entry.bridge {
-                if let Some(origin @ ("x11" | "wayland")) = origin {
+                if let Some(origin) = origin.filter(|origin| bridge_peer(origin).is_some()) {
                     let primary = entry.primary_origin.as_deref();
                     let (other_origin, other_hash) = if Some(origin) == primary {
                         (
-                            if origin == "x11" { "wayland" } else { "x11" },
+                            bridge_peer(origin).unwrap_or_default(),
                             entry.alternate_hash,
                         )
                     } else {
@@ -213,7 +231,7 @@ impl SuppressionRegistry {
             self.suppressed += 1;
             return true;
         }
-        if let Some(origin @ ("x11" | "wayland")) = origin {
+        if let Some(origin) = origin.filter(|origin| bridge_peer(origin).is_some()) {
             if let Some(pos) = self
                 .companions
                 .iter()
@@ -226,7 +244,9 @@ impl SuppressionRegistry {
                 return true;
             }
             // A subsequent unmatched observation may be a new user copy.
-            self.companions.clear();
+            self.companions.retain(|(_, _, expected, _)| {
+                expected.ends_with("-primary") != origin.ends_with("-primary")
+            });
         }
         false
     }

@@ -27,9 +27,9 @@ const CHORD_SETTLE_MS: u64 = 200;
 /// Canonical text MIME preferred for save/restore comparisons.
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
 
-/// Hook invoked around each clipboard write in a paste operation.
+/// Hook invoked before selection writes; the first argument is true for PRIMARY.
 pub type ClipboardWriteHook<'a> =
-    dyn FnMut(&[(String, Vec<u8>)], &mut dyn FnMut() -> Result<()>) -> Result<()> + 'a;
+    dyn FnMut(bool, &[(String, Vec<u8>)], &mut dyn FnMut() -> Result<()>) -> Result<()> + 'a;
 
 /// Wait for physically held modifiers to be released without synthesizing key releases.
 ///
@@ -85,6 +85,7 @@ fn wait_modifier_state(
 pub struct X11Paste {
     method: Option<PasteMethod>,
     transfer: X11Transfer,
+    primary: X11Transfer,
     display: Option<String>,
 }
 
@@ -99,7 +100,7 @@ impl X11Paste {
     /// # Errors
     /// Returns an error when health cannot be determined.
     pub fn serving_health(&self) -> Result<bool> {
-        self.transfer.serving_health()
+        Ok(self.transfer.serving_health()? && self.primary.serving_health()?)
     }
 
     /// Stop and join the serving worker only after its connection is known dead.
@@ -107,7 +108,15 @@ impl X11Paste {
     /// # Errors
     /// Refuses to discard a healthy or unknown clipboard owner.
     pub fn close_dead_serving(&mut self) -> Result<()> {
-        self.transfer.close_dead_serving()
+        let clipboard_dead = !self.transfer.serving_health()?;
+        let primary_dead = !self.primary.serving_health()?;
+        if !clipboard_dead || !primary_dead {
+            return Err(Error::Denied(
+                "X11 selection owners are not both known dead".into(),
+            ));
+        }
+        self.transfer.close_dead_serving()?;
+        self.primary.close_dead_serving()
     }
 
     /// Connect to `display` (or `$DISPLAY`).
@@ -128,6 +137,7 @@ impl X11Paste {
             Ok(Self {
                 method: None,
                 transfer: X11Transfer::connect(display)?,
+                primary: X11Transfer::connect_primary(display)?,
                 display: session::display_name(display),
             })
         }
@@ -143,7 +153,7 @@ impl X11Paste {
         payloads: &[(String, Vec<u8>)],
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<()> {
-        write(payloads, &mut || self.transfer.write(payloads))
+        write(false, payloads, &mut || self.transfer.write(payloads))
     }
 
     /// Paste stored `payloads` into a revalidated `target` (mirrors the
@@ -160,7 +170,7 @@ impl X11Paste {
         clip: &ClipRef,
         payloads: &[(String, Vec<u8>)],
     ) -> Result<()> {
-        self.paste_payloads_with(target, clip, payloads, &mut |_, write| write())
+        self.paste_payloads_with(target, clip, payloads, &mut |_, _, write| write())
     }
 
     /// Paste with a hook around each clipboard write, including guarded restore.
@@ -175,6 +185,27 @@ impl X11Paste {
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<()> {
         self.paste_payloads_restoring(target, clip, payloads, true, write)
+    }
+
+    fn revalidate_target(&self, target: &PasteTarget) -> Result<()> {
+        let foreground = X11Foreground::connect(self.display.as_deref())?;
+        // Revalidate when a foreground window is known (bare Xvfb has no
+        // window manager, so an unknown foreground proceeds after an
+        // existence probe of the target window instead).
+        if foreground.capture_target().ok().is_some() {
+            let current = foreground.capture_target().ok();
+            if check_target(target, current.as_ref()).is_err() {
+                refocus_window(self.display.as_deref(), target_window(target));
+                let again = foreground.capture_target().ok();
+                check_target(target, again.as_ref())?;
+            }
+        } else {
+            let win = target_window(target);
+            if !window_exists(self.display.as_deref(), win) {
+                return Err(Error::Unavailable("paste target dead".to_string()));
+            }
+        }
+        Ok(())
     }
 
     /// Paste like [`Self::paste_payloads_with`]; `restore` false
@@ -196,67 +227,106 @@ impl X11Paste {
             return Err(Error::Unsupported("nothing to paste".to_string()));
         }
         if self.method == Some(PasteMethod::None) {
-            return write(payloads, &mut || self.transfer.write(payloads));
+            return write(false, payloads, &mut || self.transfer.write(payloads));
         }
-        let foreground = X11Foreground::connect(self.display.as_deref())?;
-        // Revalidate when a foreground window is known (bare Xvfb has no
-        // window manager, so an unknown foreground proceeds after an
-        // existence probe of the target window instead).
-        if foreground.capture_target().ok().is_some() {
-            let current = foreground.capture_target().ok();
-            if check_target(target, current.as_ref()).is_err() {
-                refocus_window(self.display.as_deref(), target_window(target));
-                let again = foreground.capture_target().ok();
-                check_target(target, again.as_ref())?;
-            }
-        } else {
-            let win = target_window(target);
-            if !window_exists(self.display.as_deref(), win) {
-                return Err(Error::Unavailable("paste target dead".to_string()));
-            }
-        }
+        self.revalidate_target(target)?;
 
-        let saved = restore
-            .then(|| self.transfer.read(TEXT_MIME, 64 << 20).ok())
-            .flatten()
-            .map(|bytes| (TEXT_MIME.to_string(), bytes));
-        write(payloads, &mut || self.transfer.write(payloads))?;
-        let written = self.transfer.unchanged_indicator();
-        let written_bytes = payload_bytes(payloads).unwrap_or_default();
+        let method = self
+            .method
+            .unwrap_or_else(|| resolve_paste_method(&[], &[target.app.exe.as_str()]));
+        let mut primary = (method == PasteMethod::ShiftInsert)
+            .then(|| SelectionPaste::snapshot(&self.primary, payloads, restore, true));
+        let mut clipboard = SelectionPaste::snapshot(&self.transfer, payloads, restore, false);
+        clipboard.publish(payloads, write)?;
+        if let Some(primary) = primary.as_mut() {
+            if let Err(error) = primary.publish(payloads, write) {
+                if restore {
+                    let _ = clipboard.restore(write);
+                }
+                return Err(error);
+            }
+        }
 
         // Every GTK app queries TARGETS when the owner changes; GTK3 drops
         // a paste request made while its own query is still in flight.
         std::thread::sleep(Duration::from_millis(CHORD_SETTLE_MS));
         refocus_window(self.display.as_deref(), target_window(target));
-        let chord = send_paste_chord(
-            self.display.as_deref(),
-            self.method
-                .unwrap_or_else(|| resolve_paste_method(&[], &[target.app.exe.as_str()])),
-        );
-        if let Err(error) = chord {
-            // Roll back: put the saved clipboard back while it is still ours.
-            if let Some(original) = saved.filter(|_| restore) {
-                let still_ours = self.transfer.unchanged_indicator() == written;
-                if still_ours {
-                    let payload = std::slice::from_ref(&original);
-                    let _ = write(payload, &mut || self.transfer.write(payload));
-                }
-            }
-            return Err(error);
+        let chord = send_paste_chord(self.display.as_deref(), method);
+        if chord.is_ok() && restore {
+            std::thread::sleep(Duration::from_millis(DWELL_MS));
         }
-        if !restore {
-            return Ok(());
+        if restore {
+            let primary_restored = primary.map_or(Ok(()), |primary| primary.restore(write));
+            let clipboard_restored = clipboard.restore(write);
+            chord?;
+            primary_restored.and(clipboard_restored)?;
+        } else {
+            chord?;
         }
-        std::thread::sleep(Duration::from_millis(DWELL_MS));
 
-        let current_bytes = self.transfer.read(TEXT_MIME, 64 << 20).ok();
-        let now_indicator = self.transfer.unchanged_indicator();
-        let indicator_same = now_indicator == written && now_indicator.is_some();
-        let hash_same = current_bytes.as_deref() == Some(written_bytes.as_slice());
-        if guarded_restore_decision(indicator_same, hash_same) {
-            if let Some(original) = saved {
-                let payload = std::slice::from_ref(&original);
-                write(payload, &mut || self.transfer.write(payload))?;
+        Ok(())
+    }
+}
+
+/// Each selection has an independent owner and snapshot: a user selection
+/// racing the dwell wins even if CLIPBOARD is still ours, and vice versa.
+struct SelectionPaste<'a> {
+    transfer: &'a X11Transfer,
+    primary: bool,
+    saved: Option<Vec<u8>>,
+    written: Vec<u8>,
+    mime: String,
+    indicator: Option<String>,
+}
+
+impl<'a> SelectionPaste<'a> {
+    fn snapshot(
+        transfer: &'a X11Transfer,
+        payloads: &[(String, Vec<u8>)],
+        restore: bool,
+        primary: bool,
+    ) -> Self {
+        let saved = restore
+            .then(|| transfer.read(TEXT_MIME, 64 << 20).ok())
+            .flatten();
+        let comparison = payloads
+            .iter()
+            .find(|(mime, _)| mime == TEXT_MIME)
+            .or_else(|| payloads.first());
+        Self {
+            transfer,
+            primary,
+            saved,
+            written: payload_bytes(payloads).unwrap_or_default(),
+            mime: comparison.map(|(mime, _)| mime.clone()).unwrap_or_default(),
+            indicator: None,
+        }
+    }
+
+    fn publish(
+        &mut self,
+        payloads: &[(String, Vec<u8>)],
+        write: &mut ClipboardWriteHook<'_>,
+    ) -> Result<()> {
+        write(self.primary, payloads, &mut || {
+            self.transfer.write(payloads)
+        })?;
+        self.indicator = self.transfer.unchanged_indicator();
+        Ok(())
+    }
+
+    fn restore(self, write: &mut ClipboardWriteHook<'_>) -> Result<()> {
+        let current = self.transfer.read(&self.mime, 64 << 20).ok();
+        let same =
+            self.indicator.is_some() && self.transfer.unchanged_indicator() == self.indicator;
+        if guarded_restore_decision(same, current.as_deref() == Some(self.written.as_slice())) {
+            if let Some(bytes) = self.saved {
+                let payload = [(TEXT_MIME.to_string(), bytes)];
+                write(self.primary, &payload, &mut || {
+                    self.transfer.write(&payload)
+                })?;
+            } else if self.primary {
+                self.transfer.release()?;
             }
         }
         Ok(())

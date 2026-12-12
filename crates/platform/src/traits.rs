@@ -48,6 +48,20 @@ pub trait ClipboardTransfer: Send {
     /// native allocation and decoder guards use [`crate::types::Error::TooLarge`].
     fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>>;
 
+    /// Read the selection named by a capture event. Backends with PRIMARY
+    /// override this; other backends have only the ordinary clipboard.
+    ///
+    /// # Errors
+    /// Returns an error when the selection cannot be read within the cap.
+    fn read_capture(
+        &self,
+        _origin: crate::types::CaptureOrigin,
+        mime: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        self.read(mime, max_bytes)
+    }
+
     /// Multi-format atomic write.
     ///
     /// # Errors

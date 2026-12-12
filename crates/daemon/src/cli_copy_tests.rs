@@ -42,7 +42,7 @@ fn copy_x11_uses_retained_engine_without_key_or_restore() {
             payloads: &[(String, Vec<u8>)],
             write: &mut clipmonger_backend_x11::paste::ClipboardWriteHook<'_>,
         ) -> Result<()> {
-            write(payloads, &mut || {
+            write(false, payloads, &mut || {
                 self.0.lock().unwrap().push(payloads.to_vec());
                 Ok(())
             })

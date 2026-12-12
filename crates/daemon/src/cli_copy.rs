@@ -121,7 +121,7 @@ impl DaemonState {
                     "X11 clipboard engine unavailable".into(),
                 )
             })?
-            .copy(payloads, &mut |payload, write| {
+            .copy(payloads, &mut |_, payload, write| {
                 self.x11_self_write(payload, write)
             })
     }

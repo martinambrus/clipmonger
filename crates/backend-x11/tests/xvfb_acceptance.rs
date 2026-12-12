@@ -2602,7 +2602,7 @@ fn t507_paste_without_restore_keeps_the_clip() {
             &ClipRef(uuid::Uuid::now_v7()),
             &payloads,
             false,
-            &mut |_, write| write(),
+            &mut |_, _, write| write(),
         )
         .expect("paste without restore");
     // Well past the restore dwell, the clip is still what the clipboard holds.

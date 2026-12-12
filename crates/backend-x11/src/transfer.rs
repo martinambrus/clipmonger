@@ -22,6 +22,7 @@ use crate::session::{self, Atoms, ServerState, TRANSFER_TIMEOUT};
 
 /// X11 clipboard transfer.
 pub struct X11Transfer {
+    primary: bool,
     display: Option<String>,
     win: Window,
     serving: Arc<ServingConn>,
@@ -73,6 +74,18 @@ impl X11Transfer {
     ///
     /// Returns [`Error::Unavailable`] without an X session.
     pub fn connect(display: Option<&str>) -> Result<Self> {
+        Self::connect_selection(display, false)
+    }
+
+    /// Connect a persistent PRIMARY owner without taking ownership yet.
+    ///
+    /// # Errors
+    /// Returns an error when the X server is unavailable.
+    pub fn connect_primary(display: Option<&str>) -> Result<Self> {
+        Self::connect_selection(display, true)
+    }
+
+    fn connect_selection(display: Option<&str>, primary: bool) -> Result<Self> {
         #[cfg(not(unix))]
         {
             let _ = display;
@@ -106,6 +119,7 @@ impl X11Transfer {
                 );
             });
             Ok(Self {
+                primary,
                 display: display_name,
                 win,
                 serving,
@@ -172,7 +186,7 @@ impl X11Transfer {
             .shared
             .lock()
             .map_err(|e| Error::Io(format!("transfer state lock failed: {e}")))?;
-        session::claim_selection(&conn, self.win, self.serving.atoms.clipboard)?;
+        session::claim_selection(&conn, self.win, self.selection(&self.serving.atoms))?;
         shared.server.store.payloads = payload.to_vec();
         shared.serial += 1;
         shared.last_owner = Some(self.win);
@@ -180,8 +194,37 @@ impl X11Transfer {
         Ok(())
     }
 
+    fn selection(&self, atoms: &Atoms) -> u32 {
+        if self.primary {
+            atoms.primary
+        } else {
+            atoms.clipboard
+        }
+    }
+
+    /// Release PRIMARY only while this transfer still owns it.
+    ///
+    /// # Errors
+    /// Returns an error when ownership cannot be queried or changed.
+    pub fn release(&self) -> Result<()> {
+        let conn = self
+            .serving
+            .conn
+            .lock()
+            .map_err(|e| Error::Io(e.to_string()))?;
+        let selection = self.selection(&self.serving.atoms);
+        if session::selection_owner(&conn, selection) == self.win {
+            session::claim_selection(&conn, 0, selection)?;
+        }
+        Ok(())
+    }
+
     /// Read one canonical MIME with a per-call connection.
     fn read_one(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
+        self.read_selection(self.primary, mime, max_bytes)
+    }
+
+    fn read_selection(&self, primary: bool, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
         let (conn, screen) = session::connect(self.display.as_deref())?;
         let atoms = Atoms::intern(&conn)?;
         let win = session::create_window(&conn, screen)?;
@@ -193,7 +236,11 @@ impl X11Transfer {
         let mut deferred = session::DeferredQueue::new();
         let (_actual, value) = session::convert_read(
             &conn,
-            atoms.clipboard,
+            if primary {
+                atoms.primary
+            } else {
+                atoms.clipboard
+            },
             target,
             win,
             atoms.tmp_prop,
@@ -202,10 +249,17 @@ impl X11Transfer {
             &mut serve,
             &mut deferred,
         )?;
-        let observed = session::selection_owner(&conn, atoms.clipboard);
+        let observed = session::selection_owner(
+            &conn,
+            if primary {
+                atoms.primary
+            } else {
+                atoms.clipboard
+            },
+        );
         drop(conn);
         if let Ok(mut shared) = self.shared.lock() {
-            if shared.last_owner != Some(observed) {
+            if primary == self.primary && shared.last_owner != Some(observed) {
                 shared.last_owner = Some(observed);
                 shared.serial += 1;
                 shared.indicator = Some(format!("owner:{observed}-ts:{}", shared.serial));
@@ -342,7 +396,7 @@ impl ClipboardTransfer for X11Transfer {
         let mut deferred = session::DeferredQueue::new();
         let targets = session::read_targets(
             &conn,
-            atoms.clipboard,
+            self.selection(&atoms),
             atoms.targets,
             win,
             atoms.tmp_prop,
@@ -369,6 +423,19 @@ impl ClipboardTransfer for X11Transfer {
 
     fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
         self.read_one(mime, max_bytes)
+    }
+
+    fn read_capture(
+        &self,
+        origin: clipmonger_platform::types::CaptureOrigin,
+        mime: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        self.read_selection(
+            origin == clipmonger_platform::types::CaptureOrigin::Primary,
+            mime,
+            max_bytes,
+        )
     }
 
     fn write(&self, payload: &PayloadMap) -> Result<()> {

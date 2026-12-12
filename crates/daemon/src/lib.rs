@@ -2769,9 +2769,21 @@ impl DaemonState {
             };
             Some((hash(payloads)?, alternate.and_then(hash)))
         });
+        let primary_ttl = if origin.ends_with("-primary") {
+            self.config.lock().map_or(2000, |cfg| {
+                cfg.monitor.primary_debounce_ms.saturating_add(2000)
+            })
+        } else {
+            0
+        };
         let id = expected.and_then(|(hash, alternate)| {
             self.self_writes.lock().ok().map(|mut registry| {
-                registry.register_bridged_for(origin, hash, alternate, self.self_write_now())
+                let now = self.self_write_now();
+                let id = registry.register_bridged_for(origin, hash, alternate, now);
+                if origin.ends_with("-primary") {
+                    registry.extend_tracked(id, now.saturating_add(primary_ttl));
+                }
+                id
             })
         });
         let result = write();
@@ -3500,13 +3512,14 @@ impl DaemonState {
     /// When the copying app quits, GNOME's clipboard manager offers the
     /// same text again without the password hint; [`Self::sensitive_text_echo`]
     /// recognises it.
-    fn remember_sensitive_text<T: clipmonger_platform::traits::ClipboardTransfer>(
+    fn remember_sensitive_selection<T: clipmonger_platform::traits::ClipboardTransfer>(
         &self,
         transfer: &T,
+        origin: clipmonger_platform::types::CaptureOrigin,
     ) {
         let text = ["text/plain;charset=utf-8", "text/plain"]
             .iter()
-            .find_map(|mime| transfer.read(mime, SENSITIVE_TEXT_MAX).ok())
+            .find_map(|mime| transfer.read_capture(origin, mime, SENSITIVE_TEXT_MAX).ok())
             .filter(|bytes| !bytes.is_empty());
         if let Ok(mut slot) = self.sensitive_text.lock() {
             *slot = text.map(|bytes| sensitive_text_hash(&bytes));
@@ -3853,7 +3866,7 @@ impl DaemonState {
         mut log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
-            self.remember_sensitive_text(transfer);
+            self.remember_sensitive_selection(transfer, event.origin);
         }
         if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive) {
             return skipped;
@@ -3987,7 +4000,7 @@ impl DaemonState {
                 .filter(|limit| *limit > 0);
             let read_limit =
                 own_limit.map_or(monitor.max_bytes, |limit| limit.min(monitor.max_bytes));
-            match transfer.read(&entry.mime, read_limit) {
+            match transfer.read_capture(event.origin, &entry.mime, read_limit) {
                 Ok(bytes) => {
                     if monitor.exceeds_format_limit(&entry.mime, bytes.len() as u64) {
                         format_dropped.record(&entry.mime);
@@ -4067,13 +4080,18 @@ impl DaemonState {
         event: &clipmonger_platform::types::CaptureEvent,
         payloads: &[(String, Vec<u8>)],
     ) -> bool {
-        if event.origin != clipmonger_platform::types::CaptureOrigin::Clipboard
-            || payloads
-                .iter()
-                .any(|(mime, _)| mime.starts_with("x-os/") || mime.starts_with("x-os:"))
+        if payloads
+            .iter()
+            .any(|(mime, _)| mime.starts_with("x-os/") || mime.starts_with("x-os:"))
         {
             return false;
         }
+        let primary_origin = format!("{origin}-primary");
+        let origin = if event.origin == clipmonger_platform::types::CaptureOrigin::Primary {
+            primary_origin.as_str()
+        } else {
+            origin
+        };
         let hash = clipmonger_core::hash::content_hash(payloads);
         let sequence = event.native_sequence.map(|value| value.to_string());
         self.self_writes.lock().is_ok_and(|mut registry| {
@@ -5872,7 +5890,7 @@ impl DaemonState {
         })?;
         engine.set_method(method);
         if method == clipmonger_platform::paste_policy::PasteMethod::None {
-            let result = engine.copy(payloads, &mut |payload, write| {
+            let result = engine.copy(payloads, &mut |_, payload, write| {
                 self.x11_self_write(payload, write)
             });
             if result.is_ok() {
@@ -5880,9 +5898,20 @@ impl DaemonState {
             }
             return result;
         }
-        engine.deliver_with(target, id, payloads, restore, &mut |payload, write| {
-            self.x11_self_write(payload, write)
-        })
+        engine.deliver_with(
+            target,
+            id,
+            payloads,
+            restore,
+            &mut |primary, payload, write| {
+                if primary {
+                    let projected = Self::x11_projection(payload);
+                    self.self_write_with(&projected, Some(payload), "x11-primary", write)
+                } else {
+                    self.x11_self_write(payload, write)
+                }
+            },
+        )
     }
 
     fn route_permanent(backend: &str, windows: impl FnOnce(), x11: impl FnOnce()) {

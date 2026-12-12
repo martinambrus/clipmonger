@@ -39,6 +39,10 @@ reserved for the release that passes all seg-11 §5 gates.
   Linux falls back from typing to Ctrl+V with one runtime warning. Windows
   keeps the established Ctrl+V chord driver and sends Insert as an extended key.
   KWin reports no injection for clipboard-only delivery.
+  Shift+Insert publishes the clip to X11 PRIMARY as well as CLIPBOARD.
+  When restore is enabled, each selection restores independently after the dwell;
+  PRIMARY releases when no readable selection preceded it. Own PRIMARY writes
+  use selection-aware capture reads and self-write suppression.
 
 - Per-program paste rules match application identities before terminal and
   wildcard defaults. Method names ignore case and surrounding spaces. Invalid methods in
