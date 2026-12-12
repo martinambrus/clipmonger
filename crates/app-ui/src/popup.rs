@@ -69,6 +69,31 @@ pub fn display_preview(preview: &str, width: u32, lines: u32) -> String {
     display_preview_cut(preview, width, lines).0
 }
 
+/// Display-only row label, with boundary whitespace marked before truncation.
+/// Interior whitespace and the source preview stay unchanged. Normalize CR/LF
+/// as the preview renderer does, so a Windows line ending has one mark.
+#[must_use]
+pub fn display_row_label_cut(preview: &str, width: u32, lines: u32) -> (String, bool) {
+    let normalized = preview.replace("\r\n", "\n").replace('\r', "\n");
+    let leading_end = normalized.len() - normalized.trim_start().len();
+    let trailing_start = normalized.trim_end().len();
+    let marked: String = normalized
+        .char_indices()
+        .map(|(index, c)| {
+            if index < leading_end || index >= trailing_start {
+                match c {
+                    '\t' => '→',
+                    '\n' => '↵',
+                    _ => '·',
+                }
+            } else {
+                c
+            }
+        })
+        .collect();
+    display_preview_cut(&marked, width, lines)
+}
+
 /// [`display_preview`] and whether it cut characters or lines (the ellipsis
 /// was appended).
 #[must_use]
@@ -806,5 +831,45 @@ mod drop_blank_tests {
         assert!(vm
             .status_line()
             .contains("last copy not stored: only spaces"));
+    }
+}
+
+#[cfg(test)]
+mod whitespace_row_tests {
+    use super::display_row_label_cut as row_label;
+
+    #[test]
+    fn leading_whitespace() {
+        assert_eq!(row_label(" \t\nfoo", 80, 1).0, "·→↵foo");
+        assert_eq!(row_label("\u{a0}foo\u{2003}", 80, 1).0, "·foo·");
+    }
+
+    #[test]
+    fn trailing_whitespace() {
+        assert_eq!(row_label("foo \t\n", 80, 1).0, "foo·→↵");
+        assert_eq!(row_label("foo\r\n", 80, 1).0, "foo↵");
+    }
+
+    #[test]
+    fn both_boundaries_and_interior() {
+        assert_eq!(
+            row_label(" \tfoo bar\tbaz\nend \n", 80, 3).0,
+            "·→foo bar\tbaz\nend·↵"
+        );
+        assert_eq!(row_label("foo bar\tbaz\nend", 80, 3).0, "foo bar\tbaz\nend");
+    }
+
+    #[test]
+    fn empty_and_all_blank() {
+        assert_eq!(row_label("", 80, 1), (String::new(), false));
+        assert_eq!(row_label(" \t\n", 80, 1), ("·→↵".into(), false));
+    }
+
+    #[test]
+    fn marks_precede_truncation() {
+        assert_eq!(row_label(" foo  ", 4, 1), ("·fo…".into(), true));
+        assert_eq!(row_label("foo \t", 4, 1), ("foo…".into(), true));
+        assert_eq!(row_label("foo ", 4, 1), ("foo·".into(), false));
+        assert_eq!(row_label(" \n", 0, 0), ("…".into(), true));
     }
 }

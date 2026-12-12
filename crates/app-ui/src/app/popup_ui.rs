@@ -676,7 +676,7 @@ impl PopupApp {
                                     continue;
                                 };
                                 let selected = self.vm.selected == row;
-                                let (truncated, cut) = popup::display_preview_cut(
+                                let (truncated, cut) = popup::display_row_label_cut(
                                     &preview,
                                     self.preview_width,
                                     self.preview_lines,

@@ -350,7 +350,7 @@ impl PopupApp {
             |group| format!("[{group}] {}", row.preview),
         );
         let (truncated, cut) =
-            popup::display_preview_cut(&preview, self.preview_width, self.preview_lines);
+            popup::display_row_label_cut(&preview, self.preview_width, self.preview_lines);
         let image = row.kind == clipmonger_core::store::CompactKind::Image;
         let response = list_row(ui, selected, |ui, color| {
             if indent {
@@ -641,6 +641,41 @@ mod tests {
             body["unpinned_total"] = total.into();
         }
         UiEvent::CompactHistory(tag.clone(), Ok(body))
+    }
+
+    #[test]
+    fn whitespace_rows_in_both_layouts_preserve_preview() {
+        fn has_label(shape: &egui::Shape, label: &str) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.text() == label,
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_label(shape, label)),
+                _ => false,
+            }
+        }
+        for tabs in [false, true] {
+            let (mut app, rx) = rig();
+            if tabs {
+                app = app.with_tabs_layout();
+            }
+            let first = compact_request(&rx);
+            let raw = " \tfoo bar \n";
+            let mut item = row(1, false);
+            item["preview"] = raw.into();
+            app.on_bridge(reply(&first, &[item], true, Some(1)));
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.ui(ui, crate::runner::WindowKind::Popup);
+            });
+            output.textures_delta.clear();
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|shape| has_label(&shape.shape, "·→foo bar·↵")),
+                "tabs={tabs}"
+            );
+            assert_eq!(app.vm.compact_rows().unwrap()[0].preview, raw);
+        }
     }
 
     #[test]
