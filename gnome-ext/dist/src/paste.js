@@ -9,7 +9,7 @@ import Clutter from 'gi://Clutter';
 import { notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
-import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs } from './pasteplan.js';
+import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, requestedPasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs } from './pasteplan.js';
 import { windowAppIds } from './capture.js';
 /** Pause between the focus settling and the injected Ctrl+V. */
 const POLL_MS = 25;
@@ -105,6 +105,7 @@ export class PasteAssist {
             bytes = joined;
         }
         const method = resolvePasteMethod(req.methods, this.popupTarget?.ids ?? []);
+        const unsupported = requestedPasteMethod(req.methods, this.popupTarget?.ids ?? []) === 'type';
         const clipboardOnly = req.clipboard_only || method === 'none';
         // A file list pastes into a file manager as files: Shell's clipboard
         // holds one format, and the paths as text paste nothing there.
@@ -148,7 +149,7 @@ export class PasteAssist {
                 // injected Ctrl+V would arrive as Ctrl+Alt+V.
                 if (!(await modifiersReleased())) {
                     notify('Clipmonger', 'Copied — press Ctrl+V');
-                    return { id, ok: true, injected: false, ...(method === 'type' ? { method_unsupported: true } : {}) };
+                    return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
                 }
                 // Terminals paste with Ctrl+Shift+V; Ctrl+V would do nothing there.
                 try {
@@ -156,12 +157,12 @@ export class PasteAssist {
                         await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null);
                     else
                         this.pressKeys(pasteKeys(method));
-                    return { id, ok: true, injected: true, ...(method === 'type' ? { method_unsupported: true } : {}) };
+                    return { id, ok: true, injected: true, ...(unsupported ? { method_unsupported: true } : {}) };
                 }
                 catch { /* fall back to the toast */ }
             }
             notify('Clipmonger', 'Copied — press Ctrl+V');
-            return { id, ok: true, injected: false, ...(method === 'type' ? { method_unsupported: true } : {}) };
+            return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
         }
     }
     async pressWithPrimary(mime, bytes, restore, target) {

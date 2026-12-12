@@ -8,21 +8,6 @@ use clipmonger_platform::paste_policy::{resolve_paste_delivery, PasteMethod, Pas
     linux_wayland,
     test
 ))]
-pub(super) fn supported_method(method: PasteMethod, can_type: bool) -> PasteMethod {
-    if method == PasteMethod::Type && !can_type {
-        warn_type_unsupported();
-        PasteMethod::CtrlV
-    } else {
-        method
-    }
-}
-
-#[cfg(any(
-    all(windows, feature = "backend-windows"),
-    linux_x11,
-    linux_wayland,
-    test
-))]
 pub(super) fn warn_type_unsupported() {
     static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -70,10 +55,19 @@ impl DaemonState {
         test
     ))]
     pub(super) fn resolved_paste_method(&self, ids: &[&str], can_type: bool) -> PasteMethod {
-        supported_method(
-            self.paste_selection(ids, cfg!(target_os = "macos")).method,
-            can_type,
-        )
+        if can_type {
+            return self.paste_selection(ids, cfg!(target_os = "macos")).method;
+        }
+        let selection = self.config.lock().map_or_else(
+            |_| resolve_paste_delivery(&[], ids, clipmonger_core::PasteDelivery::ClipboardRestore, false),
+            |cfg| resolve_paste_delivery(&cfg.popup.paste_chords, ids, clipmonger_core::PasteDelivery::ClipboardRestore, false),
+        );
+        if selection.method == PasteMethod::Type {
+            warn_type_unsupported();
+            resolve_paste_delivery(&[], ids, clipmonger_core::PasteDelivery::ClipboardRestore, false).method
+        } else {
+            selection.method
+        }
     }
 
     pub(super) fn paste_selection(&self, ids: &[&str], macos: bool) -> PasteSelection {
@@ -105,13 +99,13 @@ impl DaemonState {
 
     #[cfg(linux_wayland)]
     pub(super) fn extension_paste_rules(&self) -> Value {
-        let (entries, delivery) = self
+        let entries = self
             .config
             .lock()
-            .map(|cfg| (cfg.popup.paste_chords.clone(), cfg.popup.delivery))
+            .map(|cfg| cfg.popup.paste_chords.clone())
             .unwrap_or_default();
         serde_json::to_value(clipmonger_platform::paste_policy::paste_delivery_rules(
-            &entries, delivery, false,
+            &entries, clipmonger_core::PasteDelivery::ClipboardRestore, false,
         ))
         .unwrap_or_default()
     }
@@ -207,7 +201,7 @@ mod tests {
         );
         assert_eq!(
             state.resolved_paste_method(&["kitty"], false),
-            PasteMethod::CtrlV
+            PasteMethod::CtrlShiftV
         );
         cfg.popup.paste_chords.insert(
             0,
@@ -245,6 +239,26 @@ mod tests {
     }
 
     #[test]
+    fn explicit_linux_typing_uses_terminal_fallback_and_extension_ignores_global_typing() {
+        let dir = std::env::temp_dir().join(format!("cm-linux-method-{}", uuid::Uuid::now_v7()));
+        let state = DaemonState::new(clipmonger_core::Store::open(&dir).unwrap());
+        let mut cfg = clipmonger_core::Config::default();
+        cfg.popup.delivery = clipmonger_core::PasteDelivery::UnicodeInject;
+        state.set_config(cfg.clone());
+        #[cfg(linux_wayland)]
+        {
+            let rules = state.extension_paste_rules();
+            assert!(!rules.as_array().unwrap().iter().any(|r| r["chord"] == "type"));
+        }
+        cfg.popup.paste_chords = vec![clipmonger_core::config::PasteChord { app: "*".into(), chord: "type".into() }];
+        state.set_config(cfg);
+        assert_eq!(state.resolved_paste_method(&["kitty"], false), PasteMethod::CtrlShiftV);
+        assert_eq!(state.resolved_paste_method(&["editor"], false), PasteMethod::CtrlV);
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn config_rejects_unknown_methods_without_changing_the_document() {
         let mut cfg = clipmonger_core::Config::default();
         let before = cfg.clone();
@@ -264,18 +278,7 @@ mod tests {
             .unwrap();
         }
     }
-    #[test]
-    fn linux_type_falls_back_while_native_typing_and_none_remain_intact() {
-        assert_eq!(
-            supported_method(PasteMethod::Type, false),
-            PasteMethod::CtrlV
-        );
-        assert_eq!(supported_method(PasteMethod::Type, true), PasteMethod::Type);
-        assert_eq!(
-            supported_method(PasteMethod::None, false),
-            PasteMethod::None
-        );
-    }
+
 }
 
 #[cfg(all(test, linux_x11))]

@@ -127,10 +127,16 @@ const LEGACY_TERMINALS = new Set([
 ]);
 
 /** A supplied table is already ordered; absent tables use the legacy defaults. */
-export function resolvePasteMethod(rules: readonly PasteRule[] | undefined, ids: readonly string[]): PasteMethod {
+export function requestedPasteMethod(rules: readonly PasteRule[] | undefined, ids: readonly string[]): PasteMethod {
   if (rules === undefined) return ids.some((id) => LEGACY_TERMINALS.has(normalizeApp(id))) ? 'ctrl+shift+v' : 'ctrl+v';
   const rule = rules.find((r) => r.app.trim() === '*' || (r.app.trim() !== '' && ids.some((id) => id.trim() !== '' && normalizeApp(id) === normalizeApp(r.app))));
   return rule && METHODS.has(rule.chord) ? rule.chord as PasteMethod : 'ctrl+v';
+}
+
+/** Typing is unavailable in Shell; use the target's clipboard shortcut. */
+export function resolvePasteMethod(rules: readonly PasteRule[] | undefined, ids: readonly string[]): PasteMethod {
+  const method = requestedPasteMethod(rules, ids);
+  return method === 'type' ? requestedPasteMethod(undefined, ids) : method;
 }
 
 /** X keyvals used by Clutter, with modifiers before the final key. */

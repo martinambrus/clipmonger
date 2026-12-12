@@ -120,3 +120,10 @@ test('PRIMARY restore policy survives paste request validation', () => {
     assert.equal(parseAssist({ id: 1, mime: 'text/plain', data_b64: 'aGk=', restore_primary: restore })?.restore_primary, restore);
   }
 });
+
+
+test('unsupported explicit typing retains the terminal clipboard shortcut', () => {
+  const rules = [{app:'*', chord:'type'}];
+  assert.equal(resolvePasteMethod(rules, ['kitty']), 'ctrl+shift+v');
+  assert.equal(resolvePasteMethod(rules, ['editor']), 'ctrl+v');
+});

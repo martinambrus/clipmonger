@@ -27,7 +27,7 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - Paste rules now select Ctrl+V, Shift+Insert, Ctrl+Shift+V, native typing or
   clipboard-only delivery. Explicit rules override `popup.delivery`; the default
-  table preserves global typing. macOS terminals keep Command+V, and global
+  table preserves global typing on Windows and macOS. macOS terminals keep Command+V, and global
   typing keeps rich clips on the clipboard and counts the text limit in characters.
   Clipboard-only rules show
   “Copied — paste it yourself” without reopening or focusing the popup, including
@@ -36,7 +36,8 @@ reserved for the release that passes all seg-11 §5 gates.
   the notice only while the popup is open. GNOME receives the daemon’s ordered rules,
   retains terminal defaults with older daemons, and confirms method support;
   unconfirmed non-default policies emit one extension-version warning.
-  Linux falls back from typing to Ctrl+V with one runtime warning. Windows
+  Linux ignores global typing; explicit typing uses the terminal clipboard shortcut
+  or Ctrl+V with one runtime warning. Windows
   keeps the established Ctrl+V chord driver and sends Insert as an extended key.
   KWin reports no injection for clipboard-only delivery.
   Shift+Insert publishes the clip to X11 PRIMARY as well as CLIPBOARD.
