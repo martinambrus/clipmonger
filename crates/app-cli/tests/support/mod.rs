@@ -50,6 +50,9 @@ pub fn run_with_replies(
                 Err(error) => panic!("accept: {error}"),
             }
         };
+        // macOS and the BSDs hand out accepted sockets with the listener's
+        // non-blocking flag; Linux does not.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
