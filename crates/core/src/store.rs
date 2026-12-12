@@ -1989,7 +1989,7 @@ impl Store {
         let mut stmt = conn
             .prepare(
                 "SELECT id, content_hash FROM clips WHERE removed=0 \
-                 ORDER BY last_used_ms DESC LIMIT ?1",
+                 ORDER BY last_used_ms DESC, id DESC LIMIT ?1",
             )
             .map_err(|e| db_err(&e))?;
         let rows: Vec<(String, String)> = stmt
@@ -2975,9 +2975,9 @@ impl Store {
     ) -> Result<Vec<Clip>, CoreError> {
         let conn = self.lock();
         let sql = if include_removed {
-            format!("SELECT {CLIP_COLS} FROM clips ORDER BY last_used_ms DESC LIMIT ?1 OFFSET ?2")
+            format!("SELECT {CLIP_COLS} FROM clips ORDER BY last_used_ms DESC, id DESC LIMIT ?1 OFFSET ?2")
         } else {
-            format!("SELECT {CLIP_COLS} FROM clips WHERE removed=0 ORDER BY last_used_ms DESC LIMIT ?1 OFFSET ?2")
+            format!("SELECT {CLIP_COLS} FROM clips WHERE removed=0 ORDER BY last_used_ms DESC, id DESC LIMIT ?1 OFFSET ?2")
         };
         let mut stmt = conn.prepare(&sql).map_err(|e| db_err(&e))?;
         let mut clips: Vec<Clip> = stmt
@@ -3036,7 +3036,7 @@ impl Store {
                 let _ = write!(sql, " AND LOWER(search_text) LIKE ?{index} ESCAPE '\\'");
             }
         }
-        sql.push_str(" ORDER BY last_used_ms DESC");
+        sql.push_str(" ORDER BY last_used_ms DESC, id DESC");
         let mut stmt = conn.prepare(&sql).map_err(|e| db_err(&e))?;
         let like: Vec<String> = tokens
             .iter()
@@ -3869,7 +3869,7 @@ fn enforce_count(tx: &rusqlite::Transaction<'_>, max: u64) -> Result<u64, CoreEr
         return Ok(0);
     }
     let mut stmt = tx
-        .prepare("SELECT id FROM clips WHERE removed=0 AND pinned=0 ORDER BY last_used_ms ASC, created_ms ASC LIMIT ?1")
+        .prepare("SELECT id FROM clips WHERE removed=0 AND pinned=0 ORDER BY last_used_ms ASC, created_ms ASC, id ASC LIMIT ?1")
         .map_err(|e| db_err(&e))?;
     let ids: Vec<String> = stmt
         .query_map(params![i64_from_u64(live_u - max)?], |r| r.get(0))
@@ -3893,7 +3893,7 @@ fn enforce_age(
     }
     let cutoff = now.saturating_sub(i64_from_u64(max_age_days)?.saturating_mul(86_400_000));
     let mut stmt = tx
-        .prepare("SELECT id FROM clips WHERE removed=0 AND pinned=0 AND last_used_ms < ?1 ORDER BY last_used_ms ASC")
+        .prepare("SELECT id FROM clips WHERE removed=0 AND pinned=0 AND last_used_ms < ?1 ORDER BY last_used_ms ASC, id ASC")
         .map_err(|e| db_err(&e))?;
     let ids: Vec<String> = stmt
         .query_map(params![cutoff], |r| r.get(0))
@@ -3921,7 +3921,7 @@ fn enforce_bytes(tx: &rusqlite::Transaction<'_>, max: u64) -> Result<u64, CoreEr
     while total > cap {
         let id: Option<String> = tx
             .query_row(
-                "SELECT id FROM clips WHERE removed=0 AND pinned=0 ORDER BY last_used_ms ASC, created_ms ASC LIMIT 1",
+                "SELECT id FROM clips WHERE removed=0 AND pinned=0 ORDER BY last_used_ms ASC, created_ms ASC, id ASC LIMIT 1",
                 [],
                 |r| r.get(0),
             )
@@ -4040,14 +4040,14 @@ fn fts_search_with_uri(conn: &Connection, tokens: &[String]) -> Option<Vec<Clip>
             .ok()?;
         clips.extend(rows.collect::<Result<Vec<_>, _>>().ok()?);
     }
-    clips.sort_by_key(|a| std::cmp::Reverse(a.last_used_ms));
+    clips.sort_by_key(|a| std::cmp::Reverse((a.last_used_ms, a.id)));
     Some(clips)
 }
 
 fn fts_search(conn: &Connection, match_q: &str) -> Option<Vec<Clip>> {
     let sql = format!(
         "SELECT {CLIP_COLS} FROM clips JOIN clips_fts ON clips_fts.clip_id=clips.id \
-        WHERE clips.removed=0 AND clips_fts MATCH ?1 ORDER BY clips.last_used_ms DESC"
+        WHERE clips.removed=0 AND clips_fts MATCH ?1 ORDER BY clips.last_used_ms DESC, clips.id DESC"
     );
     let mut stmt = conn.prepare(&sql).ok()?;
     let mapped = stmt.query_map(params![match_q], clip_of).ok()?;
@@ -5805,6 +5805,72 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(after, before + 2);
+    }
+
+    fn same_timestamp_clips(tag: &str) -> (PathBuf, Store, [Uuid; 3]) {
+        let profile = unique_dir(tag);
+        let store = Store::open(&profile).unwrap();
+        let ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+        assert!(ids[0] < ids[1] && ids[1] < ids[2]);
+        for index in [1, 2, 0] {
+            let text = format!("tie clip {index}");
+            let clip = sample_clip(ids[index], &text, &text, 1_700_000_000_000);
+            store.insert_clip(&clip, &text_payloads(&text)).unwrap();
+        }
+        (profile, store, ids)
+    }
+
+    #[test]
+    fn same_timestamp_history_and_search_order() {
+        let (profile, mut store, ids) = same_timestamp_clips("timestamp-history");
+        let expected = vec![ids[2], ids[1], ids[0]];
+        for include_removed in [false, true] {
+            let listed = store.list_history(10, 0, include_removed).unwrap();
+            assert_eq!(
+                listed.iter().map(|clip| clip.id).collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(
+                store.list_history(1, 1, include_removed).unwrap()[0].id,
+                ids[1]
+            );
+        }
+        for branch in ["uri-fts", "uri-like", "plain-fts", "plain-like"] {
+            store.fts = branch.ends_with("fts");
+            if branch == "plain-fts" {
+                store
+                    .lock()
+                    .execute_batch("ALTER TABLE uri_search RENAME TO legacy_uri_search")
+                    .unwrap();
+            }
+            let found = store.search("tie").unwrap();
+            assert_eq!(
+                found.iter().map(|clip| clip.id).collect::<Vec<_>>(),
+                expected,
+                "{branch}"
+            );
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(profile);
+    }
+
+    #[test]
+    fn same_timestamp_retention_purges_oldest_id() {
+        for byte_cap in [false, true] {
+            let (profile, store, ids) = same_timestamp_clips("timestamp-retention");
+            let limits = Limits {
+                max_items: if byte_cap { u64::MAX } else { 2 },
+                max_store_bytes: if byte_cap { 20 } else { u64::MAX },
+                max_age_days: 0,
+            };
+            assert_eq!(store.enforce_retention(&limits).unwrap(), 1);
+            assert!(store.get_clip(ids[0]).unwrap().is_none(), "{byte_cap}");
+            for id in &ids[1..] {
+                assert!(store.get_clip(*id).unwrap().is_some(), "{byte_cap}");
+            }
+            drop(store);
+            let _ = std::fs::remove_dir_all(profile);
+        }
     }
 
     /// Pinned clips survive count-cap retention; oldest unpinned purges first.
