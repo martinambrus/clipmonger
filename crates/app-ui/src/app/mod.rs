@@ -1085,8 +1085,7 @@ impl PopupApp {
                     self.feed(Event::Refresh);
                 }
             }
-            UiEvent::ShowPopup(push) if self.qr.visible() && push.source == "hotkey" => {}
-            UiEvent::ShowPopup(push) if self.cycles_on(&push) => {
+            UiEvent::ShowPopup(push) if !self.qr.visible() && self.cycles_on(&push) => {
                 if !self.auto_repeat(self.millis()) {
                     self.cycle_down();
                 }

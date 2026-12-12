@@ -6734,7 +6734,6 @@ fn qr_view_isolates_keys_and_escape_or_close_returns_without_paste() {
             let selected = rig.app.vm().selected;
             rig.key(egui::Key::Enter);
             rig.input(egui::Event::Text("hidden search".into()));
-            rig.push(hotkey(7, 9));
             rig.show();
             assert!(rig.is_open());
             assert_eq!(rig.app.vm().query, "");
@@ -6832,4 +6831,71 @@ fn qr_view_retains_focus_loss_dismissal_and_discards_late_replies() {
         .cmds()
         .iter()
         .any(|cmd| matches!(cmd, UiCmd::PasteClipTo(..))));
+}
+
+fn qr_open(rig: &mut Rig) -> (Uuid, u64) {
+    let (id, tag) = qr_menu(rig);
+    rig.push(UiEvent::QrText(id, tag, Ok(json!({"plain_text":"hello"}))));
+    rig.show();
+    click_popup_widget(rig, "Show QR code");
+    assert!(rig.show().painted("hello"));
+    (id, tag)
+}
+
+#[test]
+fn qr_hotkey_toggle_hides_and_next_show_starts_on_list() {
+    for sets in [false, true] {
+        let mut rig = qr_rig(sets);
+        qr_open(&mut rig);
+        rig.focus(Some(true));
+        rig.show();
+        rig.push(toggle());
+        rig.show();
+        assert!(!rig.is_open());
+        rig.tray(&[TrayAction::OpenPopup]);
+        rig.show();
+        assert!(rig.show().painted("Search history and permanents"));
+        assert!(!rig.show().painted(strings::text("popup.qr_title")));
+    }
+}
+
+#[test]
+fn qr_hotkey_rearms_target_without_cycling() {
+    for sets in [false, true] {
+        let mut rig = qr_rig(sets);
+        qr_open(&mut rig);
+        rig.focus(Some(true));
+        rig.show();
+        let selected = rig.app.vm().selected;
+        rig.push(hotkey(7, 9));
+        rig.show();
+        assert!(rig.show().painted("hello"));
+        assert_eq!(
+            rig.context(),
+            PasteContext {
+                target: Some(7),
+                gesture: Some(9)
+            }
+        );
+        assert_eq!(rig.app.vm().selected, selected);
+        let commands = rig.cmds();
+        if sets {
+            rig.answer_compact(&commands, &[clip(1, "QR preview")]);
+        } else {
+            rig.push(history(&[clip(1, "QR preview")]));
+        }
+        rig.show();
+        click_popup_widget(&mut rig, "Close");
+        rig.show();
+        let _ = rig.cmds();
+        rig.key(egui::Key::Enter);
+        rig.show();
+        let commands = rig.cmds();
+        assert!(
+            commands
+                .iter()
+                .any(|cmd| matches!(cmd, UiCmd::PasteClipTo(_, Some(7), _, Some(9)))),
+            "{commands:?}"
+        );
+    }
 }
