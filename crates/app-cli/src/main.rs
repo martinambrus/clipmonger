@@ -76,6 +76,14 @@ enum Cmd {
     /// Purge soft-deleted clips.
     #[command(name = "purge-removed")]
     PurgeRemoved,
+    /// Delete every history clip except pinned ones; permanent clips are
+    /// kept. Needs --yes.
+    #[command(name = "clear-history")]
+    ClearHistory {
+        /// Confirm deleting the history.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Database size, schema version and clip counts as JSON; with --check
     /// also the full integrity check (`health`).
     #[command(name = "db-info")]
@@ -170,6 +178,10 @@ fn main() -> ExitCode {
     if let Cmd::Uninstall { delete_history } = cli.cmd {
         return uninstall(&profile, delete_history);
     }
+    if matches!(cli.cmd, Cmd::ClearHistory { yes: false }) {
+        eprintln!("clear-history deletes every clip that is not pinned; run it with --yes");
+        return ExitCode::from(2);
+    }
 
     let rendezvous = find_rendezvous(&profile).unwrap_or_else(|| daemon_down());
     let socket = rendezvous
@@ -212,6 +224,7 @@ fn main() -> ExitCode {
         ),
         Cmd::PermanentDelete { id } => ("permanent.delete", serde_json::json!({"id": id}), false),
         Cmd::PurgeRemoved => ("history.purge_removed", serde_json::json!({}), false),
+        Cmd::ClearHistory { .. } => ("history.clear", serde_json::json!({}), false),
         Cmd::DbInfo { check } => ("db.info", serde_json::json!({"check": check}), false),
         Cmd::DbCompact => ("db.compact", serde_json::json!({}), false),
         Cmd::Stop => ("daemon.stop", serde_json::json!({}), true),

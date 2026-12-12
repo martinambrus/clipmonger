@@ -74,6 +74,8 @@ pub enum UiCmd {
     HistoryGet(Uuid),
     /// Purge removed clips.
     PurgeRemoved,
+    /// Delete every clip that is not pinned.
+    ClearHistory,
     /// Fetch all permanents.
     ListPermanents,
     /// Create one permanent.
@@ -148,6 +150,8 @@ pub enum UiEvent {
     MonitorPaused(bool),
     /// Removed clips purged.
     Purged(u64),
+    /// History cleared: how many clips were deleted.
+    HistoryCleared(u64),
     /// Permanents-list reply body.
     Permanents(Value),
     /// Permanent create/update confirmed.
@@ -293,6 +297,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::MonitorToggle | UiCmd::SkipNextCopy => "monitor.set",
         UiCmd::HistoryGet(_) => "history.get",
         UiCmd::PurgeRemoved => "history.purge_removed",
+        UiCmd::ClearHistory => "history.clear",
         UiCmd::ListPermanents => "permanent.list",
         UiCmd::PermCreate(_) => "permanent.create",
         UiCmd::PermUpdate(_) => "permanent.update",
@@ -320,6 +325,7 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         | UiCmd::ConfigGetAfterRestore
         | UiCmd::CapsGet
         | UiCmd::PurgeRemoved
+        | UiCmd::ClearHistory
         | UiCmd::DbCompact
         | UiCmd::ListPermanents
         | UiCmd::PermGroups => serde_json::json!({}),
@@ -455,6 +461,9 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::PurgeRemoved, Ok(body)) => {
             UiEvent::Purged(body.get("purged").and_then(Value::as_u64).unwrap_or(0))
         }
+        (UiCmd::ClearHistory, Ok(body)) => {
+            UiEvent::HistoryCleared(body.get("cleared").and_then(Value::as_u64).unwrap_or(0))
+        }
         (UiCmd::DbInfo(_), Ok(body)) => UiEvent::DbInfo(body),
         (UiCmd::DbCompact, Ok(body)) => {
             match (
@@ -518,6 +527,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             | UiCmd::MonitorToggle
             | UiCmd::SkipNextCopy
             | UiCmd::PurgeRemoved
+            | UiCmd::ClearHistory
             | UiCmd::ListPermanents
             | UiCmd::PermGroups
             | UiCmd::PermCreate(_)

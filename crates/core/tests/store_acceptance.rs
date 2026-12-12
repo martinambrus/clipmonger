@@ -543,6 +543,45 @@ fn clips_from_before_the_pixel_hash_still_dedupe_as_in_v1() {
 }
 
 #[test]
+fn clear_history_keeps_pinned_and_permanent_clips() {
+    let profile = unique_dir("clear-history");
+    let store = Store::open(&profile).expect("open");
+    let plain = sample_clip(Uuid::now_v7(), "plain", "plain", 1_700_000_004_000);
+    store.insert_clip(&plain, &text_payloads("plain")).unwrap();
+    let mut pinned = sample_clip(Uuid::now_v7(), "pinned", "pinned", 1_700_000_004_001);
+    pinned.pinned = true;
+    store
+        .insert_clip(&pinned, &text_payloads("pinned"))
+        .unwrap();
+    let removed = sample_clip(Uuid::now_v7(), "gone", "gone", 1_700_000_004_002);
+    store.insert_clip(&removed, &text_payloads("gone")).unwrap();
+    store.soft_delete(removed.id).unwrap();
+    let big = sample_clip(Uuid::now_v7(), "big", "big", 1_700_000_004_003);
+    store
+        .insert_clip(&big, &text_payloads(&"b".repeat(512 * 1024)))
+        .unwrap();
+    let blobs_before = std::fs::read_dir(profile.join("blobs")).map_or(0, Iterator::count);
+    let _ = store.create_perm_group("Work");
+    let permanent = store
+        .create_permanent("Work", "Sig", None, "Regards")
+        .expect("permanent");
+    assert!(blobs_before > 0, "the big clip is stored as a blob file");
+
+    assert_eq!(store.clear_history().unwrap(), 3);
+    assert_eq!(history_ids(&store), vec![pinned.id]);
+    assert!(store.get_permanent(permanent.id).unwrap().is_some());
+    assert!(store.get_clip(removed.id).unwrap().is_none());
+    assert!(
+        store.search("plain").unwrap().is_empty(),
+        "search index cleared"
+    );
+    let blobs_after = std::fs::read_dir(profile.join("blobs")).map_or(0, |dir| {
+        dir.flatten().filter(|entry| entry.path().is_file()).count()
+    });
+    assert_eq!(blobs_after, 0, "blob files are swept");
+}
+
+#[test]
 fn t305_store_retention_purge_pinned_exempt() {
     let profile = unique_dir("t305-retention");
     let store = Store::open(&profile).expect("open");

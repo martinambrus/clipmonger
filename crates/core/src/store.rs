@@ -3093,6 +3093,34 @@ impl Store {
         Ok(n)
     }
 
+    /// Hard-delete every history clip that is not pinned, removed or not;
+    /// permanent clips are a separate table and untouched. Returns how
+    /// many clips were deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Unsupported`] on a recovery handle, or a backend
+    /// error when the write fails (nothing is deleted then).
+    pub fn clear_history(&self) -> Result<u64, CoreError> {
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        validate_db_keys(&tx)?;
+        let ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM clips WHERE pinned=0")
+                .map_err(|e| db_err(&e))?;
+            let mapped = stmt.query_map([], |r| r.get(0)).map_err(|e| db_err(&e))?;
+            mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))?
+        };
+        delete_clips(&tx, &ids)?;
+        sweep_blobs(&tx, &self.blobs)?;
+        tx.commit().map_err(|e| db_err(&e))?;
+        Ok(ids.len() as u64)
+    }
+
     /// Enforce count, byte, and age caps oldest-first (pinned exempt).
     ///
     /// # Errors

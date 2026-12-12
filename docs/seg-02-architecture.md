@@ -37,7 +37,8 @@ Four cooperating programs, one data owner:
   bindings, scripts, and QA. Every command MUST also exist as an IPC call
   so UI and CLI share semantics. CLI commands: `show-popup`, `list`,
 `paste <id>`, `toggle-monitor`, `ignore-next` (0.6.0), `exec-permanent <id>`,
-`purge-removed`, `status`.
+`purge-removed`, `clear-history --yes` (0.6.0, `history.clear`: deletes
+every clip that is not pinned), `status`.
 - **Elevated helper (Win, fifth role — review O-01):** spawned by the
   daemon on demand (seg-04 §5), input-only, exits with the daemon
   (self-terminates on pipe disconnect). Never autostarted, never

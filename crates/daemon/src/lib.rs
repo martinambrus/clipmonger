@@ -3895,6 +3895,33 @@ impl DaemonState {
         })
     }
 
+    /// `history.purge_removed`: hard-delete the removed clips.
+    fn handle_purge_removed(&self) -> Result<Value, IpcError> {
+        let purged = self
+            .store_read()?
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
+            .purge_removed();
+        Ok(serde_json::json!({"purged": purged}))
+    }
+
+    /// `history.clear`: delete every clip that is not pinned.
+    fn handle_history_clear(&self) -> Result<Value, IpcError> {
+        let cleared = self
+            .store_read()?
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
+            .clear_history()
+            .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        daemon_runtime_emit(
+            clipmonger_core::runtime_log::Severity::Info,
+            "history.cleared",
+            &[("count", &cleared.to_string())],
+        );
+        self.notify_history_changed();
+        Ok(serde_json::json!({"cleared": cleared}))
+    }
+
     /// Dispatch one `history.*` method.
     fn handle_history(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
         match method {
@@ -3985,15 +4012,9 @@ impl DaemonState {
                     None => Ok(serde_json::json!({"pinned": false})),
                 }
             }
-            "history.purge_removed" => {
-                let purged = self
-                    .store_read()?
-                    .as_ref()
-                    .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-                    .purge_removed();
-                Ok(serde_json::json!({"purged": purged}))
-            }
+            "history.purge_removed" => self.handle_purge_removed(),
             "history.thumbnail" => self.handle_history_thumbnail(params),
+            "history.clear" => self.handle_history_clear(),
             other => Err(IpcError::new(
                 "unknown_method",
                 format!("unknown method: {other}"),
@@ -7556,6 +7577,33 @@ mod tests {
         assert!(state
             .ingest_capture_checked("x11", false, &text(b"normal"))
             .unwrap());
+    }
+
+    #[test]
+    fn history_clear_keeps_pinned_clips() {
+        let (_dir, state) = fresh_state("history-clear");
+        let text = |t: &[u8]| vec![("text/plain;charset=utf-8".to_string(), t.to_vec())];
+        assert!(state
+            .ingest_capture_checked("x11", false, &text(b"one"))
+            .unwrap());
+        assert!(state
+            .ingest_capture_checked("x11", false, &text(b"two"))
+            .unwrap());
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        let keep = listed["clips"][0]["id"].as_str().unwrap().to_string();
+        state
+            .handle(
+                "history.pin",
+                &serde_json::json!({"clip": keep, "pinned": true}),
+            )
+            .unwrap();
+        let cleared = state
+            .handle("history.clear", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(cleared["cleared"], 1);
+        assert_eq!(history_texts(&state), vec!["two".to_string()]);
     }
 
     #[test]

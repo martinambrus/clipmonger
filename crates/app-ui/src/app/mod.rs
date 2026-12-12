@@ -722,6 +722,15 @@ impl PopupApp {
                     self.send(UiCmd::DbInfo(false));
                 }
             }
+            UiEvent::HistoryCleared(count) => {
+                if self.shell.desired().settings_open {
+                    if let Ok(mut config) = self.config.lock() {
+                        config.error = strings::text("config.history_cleared")
+                            .replace("{count}", &count.to_string());
+                    }
+                    self.send(UiCmd::DbInfo(false));
+                }
+            }
             UiEvent::DbInfo(mut body) => {
                 if let Ok(mut config) = self.config.lock() {
                     // A plain refresh keeps the last integrity check's result.

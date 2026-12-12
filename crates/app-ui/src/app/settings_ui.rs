@@ -11,6 +11,8 @@ pub(crate) const DEFAULT_DARK: bool = true;
 pub(crate) const DEFAULT_FONT_SCALE: f32 = 1.0;
 
 /// State of the Settings window, shared with the popup (theme, permanents).
+/// Its flags are independent pieces of window state, not a mode.
+#[allow(clippy::struct_excessive_bools)]
 pub struct ConfigWindowState {
     pub doc: Option<config_model::ConfigDoc>,
     pub filter: String,
@@ -39,6 +41,8 @@ pub struct ConfigWindowState {
     pub perm_source: Option<usize>,
     pub perm_group_new: String,
     pub perm_confirm_delete: Option<uuid::Uuid>,
+    /// The Databases tab is asking to confirm "Clear history".
+    pub clear_history_confirm: bool,
     /// The daemon runs portable, where Start on login is unavailable.
     pub autostart_portable: bool,
     /// Command to bind in the desktop's own shortcut settings when the
@@ -94,6 +98,7 @@ impl ConfigWindowState {
             perm_source: None,
             perm_group_new: String::new(),
             perm_confirm_delete: None,
+            clear_history_confirm: false,
             autostart_portable: false,
             hotkey_command: None,
             autostart_command: None,
@@ -156,6 +161,7 @@ pub fn render_config_viewport(
     let mut do_apply = false;
     let mut do_revert = false;
     let mut do_purge = false;
+    let mut do_clear = false;
     let mut do_backup = false;
     let mut db_cmd: Option<ipc_bridge::UiCmd> = None;
     let mut do_restore = false;
@@ -225,6 +231,26 @@ pub fn render_config_viewport(
             ui.separator();
             if ui.button(strings::text("config.purge_removed")).clicked() {
                 do_purge = true;
+            }
+            if config.clear_history_confirm {
+                ui.label(strings::text("config.clear_history_confirm"));
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(strings::text("config.clear_history_yes"))
+                        .clicked()
+                    {
+                        do_clear = true;
+                        config.clear_history_confirm = false;
+                    }
+                    if ui
+                        .button(strings::text("config.clear_history_no"))
+                        .clicked()
+                    {
+                        config.clear_history_confirm = false;
+                    }
+                });
+            } else if ui.button(strings::text("config.clear_history")).clicked() {
+                config.clear_history_confirm = true;
             }
             ui.label(strings::text("config.backup_path"));
             ui.add(egui::TextEdit::singleline(&mut config.backup_path));
@@ -664,6 +690,9 @@ pub fn render_config_viewport(
     }
     if do_purge {
         send(ipc_bridge::UiCmd::PurgeRemoved);
+    }
+    if do_clear {
+        send(ipc_bridge::UiCmd::ClearHistory);
     }
     if let Some(cmd) = db_cmd {
         if matches!(cmd, ipc_bridge::UiCmd::DbInfo(_)) {

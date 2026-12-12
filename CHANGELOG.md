@@ -17,6 +17,9 @@ reserved for the release that passes all seg-11 §5 gates.
   again. Useful for copying a single password without pausing and
   resuming monitoring. The CLI command can be bound to a desktop keyboard
   shortcut.
+- Settings › Databases: "Clear history…" deletes every clip in the
+  history after you confirm. Pinned clips and permanent clips are kept.
+  Also `clipmonger-cli clear-history --yes`.
 
 ### Changed
 
