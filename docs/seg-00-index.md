@@ -1,4 +1,4 @@
-# Spec index — Clipmonger (cross-platform ArsClip successor)
+# Spec index — Clipmonger (cross-platform, ArsClip-inspired)
 
 Project name: Clipmonger (D-021; the `arsclip-x` working title is retired).
 `APP_IDENTITY` = `clipmonger` (§5).

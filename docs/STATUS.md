@@ -134,8 +134,8 @@ Source of truth for step detail: `plan.md` Steps.
 - `adr-002-i18n.md` — ADR-002 — Internationalization: string ids + community catalogs
 - `adr-003-elevated-helper.md` — ADR-003 — Elevated helper: consent per install mode, pipe liveness, paste deadlines
 - `adr-004-daemon-popup-hotkey.md` — ADR-004 — Daemon-owned popup hotkey, popup push, press-bound gestures
-- `plan.md` — Plan — Clipmonger (cross-platform ArsClip successor)
-- `seg-00-index.md` — Spec index — Clipmonger (cross-platform ArsClip successor)
+- `plan.md` — Plan — Clipmonger (cross-platform, ArsClip-inspired)
+- `seg-00-index.md` — Spec index — Clipmonger (cross-platform, ArsClip-inspired)
 - `seg-01-product-scope.md` — Product scope — full ArsClip parity + milestone slices
 - `seg-02-architecture.md` — Architecture — processes, crates, traits, flows
 - `seg-03-clip-model-storage.md` — Clip model, formats, storage, config, macros

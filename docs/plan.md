@@ -1,4 +1,4 @@
-# Plan — Clipmonger (cross-platform ArsClip successor)
+# Plan — Clipmonger (cross-platform, ArsClip-inspired)
 
 ## Goal
 

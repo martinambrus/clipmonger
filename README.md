@@ -7,9 +7,9 @@ from. It runs on Windows 10/11, on macOS 10.15 and newer (Intel and Apple
 Silicon), and on Linux under X11 and Wayland, including GNOME Wayland through a
 bundled GNOME Shell extension.
 
-Clipmonger is MIT-licensed. It is a modern, open successor to the classic
-Windows clipboard manager ArsClip, rebuilt from scratch (no ArsClip code is
-used).
+Clipmonger is MIT-licensed. It is inspired by the classic Windows clipboard
+manager ArsClip and written from scratch (no ArsClip code is used); it is not
+affiliated with ArsClip or its author.
 
 > **Status: 0.5.0 pre-release.** Capture, popup, paste, permanent clips,
 > Settings and start-on-login are checked before each release on Windows 10
