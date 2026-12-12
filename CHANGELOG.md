@@ -30,7 +30,8 @@ reserved for the release that passes all seg-11 §5 gates.
   typing keeps rich clips on the clipboard and counts the text limit in characters.
   Clipboard-only rules show
   “Copied — paste it yourself”. GNOME receives the daemon’s ordered rules;
-  Linux falls back from typing to Ctrl+V with one runtime warning.
+  Linux falls back from typing to Ctrl+V with one runtime warning. Windows
+  keeps the established Ctrl+V chord driver and sends Insert as an extended key.
 
 - Per-program paste rules match application identities before terminal and
   wildcard defaults. Method names ignore case and surrounding spaces. Invalid methods in

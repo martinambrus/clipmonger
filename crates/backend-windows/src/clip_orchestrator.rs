@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChordAction {
+    PressShift,
+    ReleaseShift,
     PressCtrl,
     ClickV,
     ReleaseCtrl,
@@ -16,15 +18,29 @@ pub(crate) trait ChordDriver {
 }
 
 pub(crate) fn run_chord<D: ChordDriver>(driver: &mut D) -> std::result::Result<(), String> {
+    run_chord_with_shift(driver, false)
+}
+
+pub(crate) fn run_chord_with_shift<D: ChordDriver>(
+    driver: &mut D,
+    shift: bool,
+) -> std::result::Result<(), String> {
     driver.init()?;
-    driver.perform(ChordAction::PressCtrl)?;
-    let v_res = driver.perform(ChordAction::ClickV);
-    let r_res = driver.perform(ChordAction::ReleaseCtrl);
-    match (v_res, r_res) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(v), _) => Err(v),
-        (Ok(()), Err(r)) => Err(r),
+    if shift {
+        driver.perform(ChordAction::PressShift)?;
     }
+    let result = (|| {
+        driver.perform(ChordAction::PressCtrl)?;
+        let v_res = driver.perform(ChordAction::ClickV);
+        let release = driver.perform(ChordAction::ReleaseCtrl);
+        v_res.and(release)
+    })();
+    let release = if shift {
+        driver.perform(ChordAction::ReleaseShift)
+    } else {
+        Ok(())
+    };
+    result.and(release)
 }
 
 #[cfg(windows)]
@@ -50,6 +66,12 @@ impl ChordDriver for EnigoChordDriver {
         use enigo::Keyboard;
         let enigo = self.enigo.as_mut().ok_or("chord driver not initialized")?;
         match action {
+            ChordAction::PressShift => enigo
+                .key(enigo::Key::Shift, enigo::Direction::Press)
+                .map_err(|e| format!("{e}")),
+            ChordAction::ReleaseShift => enigo
+                .key(enigo::Key::Shift, enigo::Direction::Release)
+                .map_err(|e| format!("{e}")),
             ChordAction::PressCtrl => enigo
                 .key(enigo::Key::Control, enigo::Direction::Press)
                 .map_err(|e| format!("{e}")),

@@ -1,45 +1,54 @@
 use clipmonger_backend_windows::{
-    paste::{delivery_route, method_events, DeliveryRoute},
+    paste::{chord_plan, ChordPlan, DeliveryRoute},
     WinPaste,
 };
-use clipmonger_core::config::PasteChord;
-use clipmonger_platform::paste_policy::{resolve_paste_method, PasteMethod};
-use clipmonger_platform::traits::PasteEngine;
-use clipmonger_platform::types::PasteStrategy;
+use clipmonger_platform::paste_policy::PasteMethod;
 
 #[test]
-fn configured_program_controls_native_input_and_typing_preference() {
-    for (chord, expected) in [
+fn each_method_selects_its_injector_and_delivery_route() {
+    for (method, plan, short, long) in [
         (
-            "shift+insert",
-            vec![(0x10, 0), (0x2d, 1), (0x2d, 3), (0x10, 2)],
+            PasteMethod::CtrlV,
+            ChordPlan::Enigo { shift: false },
+            DeliveryRoute::Clipboard,
+            DeliveryRoute::Clipboard,
         ),
-        ("none", vec![]),
+        (
+            PasteMethod::CtrlShiftV,
+            ChordPlan::Enigo { shift: true },
+            DeliveryRoute::Clipboard,
+            DeliveryRoute::Clipboard,
+        ),
+        (
+            PasteMethod::ShiftInsert,
+            ChordPlan::SendInput(vec![(0x10, 0), (0x2d, 1), (0x2d, 3), (0x10, 2)]),
+            DeliveryRoute::Clipboard,
+            DeliveryRoute::Clipboard,
+        ),
+        (
+            PasteMethod::Type,
+            ChordPlan::Enigo { shift: false },
+            DeliveryRoute::Inject,
+            DeliveryRoute::Clipboard,
+        ),
+        (
+            PasteMethod::None,
+            ChordPlan::None,
+            DeliveryRoute::Copy,
+            DeliveryRoute::Copy,
+        ),
     ] {
-        let rules = [PasteChord {
-            app: "Viewer".into(),
-            chord: chord.into(),
-        }];
-        let method = resolve_paste_method(&rules, &["viewer.exe"]);
-        assert_eq!(method_events(method), expected);
+        let paste = WinPaste::new(10).with_method(method);
+        assert_eq!(chord_plan(method), plan);
+        assert_eq!(paste.route_for(Some(10)), short);
+        assert_eq!(paste.route_for(Some(11)), long);
+        assert_eq!(
+            paste.route_for(None),
+            if method == PasteMethod::None {
+                DeliveryRoute::Copy
+            } else {
+                DeliveryRoute::Clipboard
+            }
+        );
     }
-    let rules = [PasteChord {
-        app: "console".into(),
-        chord: "type".into(),
-    }];
-    let method = resolve_paste_method(&rules, &["CONSOLE.EXE"]);
-    assert_eq!(method, PasteMethod::Type);
-    assert_eq!(
-        WinPaste::new(10).with_method(method).strategy(),
-        PasteStrategy::UnicodeInject
-    );
-    assert_eq!(delivery_route(false, Some(10), 10), DeliveryRoute::Inject);
-    assert_eq!(
-        delivery_route(false, Some(11), 10),
-        DeliveryRoute::Clipboard
-    );
-    assert_eq!(
-        WinPaste::new(10).with_method(PasteMethod::CtrlV).strategy(),
-        PasteStrategy::ClipboardRestore
-    );
 }

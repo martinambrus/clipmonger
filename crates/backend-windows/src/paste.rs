@@ -13,6 +13,8 @@ use clipmonger_platform::types::{Affinity, ClipRef, Error, PasteStrategy, PasteT
 /// Resolved paste delivery route for one payload set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryRoute {
+    /// Leave the clip on the clipboard without sending input.
+    Copy,
     /// Clipboard write + Ctrl+V with guarded restore.
     Clipboard,
     /// Synthetic Unicode keystrokes.
@@ -57,6 +59,16 @@ impl WinPaste {
         self.method = method;
         self.clipboard_first = method != PasteMethod::Type;
         self
+    }
+
+    /// Choose the actual route with this engine's resolved method and budget.
+    #[must_use]
+    pub fn route_for(&self, text_len: Option<usize>) -> DeliveryRoute {
+        if self.method == PasteMethod::None {
+            DeliveryRoute::Copy
+        } else {
+            delivery_route(self.clipboard_first, text_len, self.unicode_limit)
+        }
     }
 
     /// Create with the `popup.unicode_limit` byte budget.
@@ -148,11 +160,8 @@ impl WinPaste {
                 .iter()
                 .find(|(mime, _)| mime.starts_with("text/plain"))
                 .map(|(_, bytes)| bytes.clone());
-            match delivery_route(
-                self.clipboard_first,
-                text.as_ref().map(Vec::len),
-                self.unicode_limit,
-            ) {
+            match self.route_for(text.as_ref().map(Vec::len)) {
+                DeliveryRoute::Copy => unreachable!("copy returned before focus changed"),
                 DeliveryRoute::Inject => inject_text(&text.unwrap_or_default())
                     .map_err(|detail| Error::Io(format!("unicode inject failed: {detail}"))),
                 DeliveryRoute::Clipboard => clipboard_restore(
@@ -252,27 +261,45 @@ pub fn worker_press_paste_chord() -> std::result::Result<(), String> {
     }
 }
 
-/// Virtual-key and KEYEVENTF flags for each edge of a resolved paste chord.
+/// Injector selected for a clipboard-route paste.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChordPlan {
+    /// No keystroke.
+    None,
+    /// The validated Enigo chord driver.
+    Enigo {
+        /// Hold Shift while pressing Ctrl+V.
+        shift: bool,
+    },
+    /// Raw input is needed for the extended Insert key.
+    SendInput(Vec<(u16, u32)>),
+}
+
+/// Pick the injector and exact input for the resolved method.
 #[must_use]
-pub fn method_events(method: PasteMethod) -> Vec<(u16, u32)> {
-    let keys: &[u16] = match method {
-        PasteMethod::None => &[],
-        PasteMethod::ShiftInsert => &[0x10, 0x2d],
-        PasteMethod::CtrlShiftV => &[0x11, 0x10, 0x56],
-        PasteMethod::CtrlV | PasteMethod::Type => &[0x11, 0x56],
-    };
-    let flags = |key| u32::from(key == 0x2d);
-    keys.iter()
-        .map(|&key| (key, flags(key)))
-        .chain(keys.iter().rev().map(|&key| (key, flags(key) | 2)))
-        .collect()
+pub fn chord_plan(method: PasteMethod) -> ChordPlan {
+    match method {
+        PasteMethod::None => ChordPlan::None,
+        PasteMethod::ShiftInsert => {
+            ChordPlan::SendInput(vec![(0x10, 0), (0x2d, 1), (0x2d, 3), (0x10, 2)])
+        }
+        PasteMethod::CtrlShiftV => ChordPlan::Enigo { shift: true },
+        PasteMethod::CtrlV | PasteMethod::Type => ChordPlan::Enigo { shift: false },
+    }
 }
 
 #[cfg(windows)]
 fn press_method(method: PasteMethod) -> std::result::Result<(), String> {
     crate::sys::wait_modifiers_released(std::time::Duration::from_millis(1500))
         .map_err(|e| e.to_string())?;
-    crate::sys::send_key_events(&method_events(method))
+    match chord_plan(method) {
+        ChordPlan::None => Ok(()),
+        ChordPlan::SendInput(events) => crate::sys::send_key_events(&events),
+        ChordPlan::Enigo { shift } => {
+            let mut driver = crate::clip_orchestrator::EnigoChordDriver::new();
+            crate::clip_orchestrator::run_chord_with_shift(&mut driver, shift)
+        }
+    }
 }
 
 /// Formats a guarded restore puts back, by registered name (text, bitmaps
@@ -562,6 +589,8 @@ mod finalization_tests {
         }
         fn perform(&mut self, action: ChordAction) -> std::result::Result<(), String> {
             match action {
+                ChordAction::PressShift => self.events.borrow_mut().push("shift_down"),
+                ChordAction::ReleaseShift => self.events.borrow_mut().push("shift_up"),
                 ChordAction::PressCtrl => self.events.borrow_mut().push("press"),
                 ChordAction::ClickV => {
                     self.events.borrow_mut().push("click");
@@ -574,6 +603,32 @@ mod finalization_tests {
             Ok(())
         }
     }
+    #[test]
+    fn terminal_chord_holds_and_releases_shift_even_on_failure() {
+        for success in [false, true] {
+            let events = RefCell::new(Vec::new());
+            let result = crate::clip_orchestrator::run_chord_with_shift(
+                &mut Driver {
+                    success,
+                    events: &events,
+                },
+                true,
+            );
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(
+                *events.borrow(),
+                [
+                    "init",
+                    "shift_down",
+                    "press",
+                    "click",
+                    "release",
+                    "shift_up"
+                ]
+            );
+        }
+    }
+
     #[test]
     fn c2_real_caller_finalizes_once_on_success_and_error() {
         for success in [false, true] {
@@ -608,30 +663,5 @@ mod finalization_tests {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod method_tests {
-    use super::*;
-    use clipmonger_platform::paste_policy::PasteMethod;
-    #[test]
-    fn insert_is_extended_on_both_edges_and_none_sends_nothing() {
-        assert_eq!(
-            method_events(PasteMethod::ShiftInsert),
-            [(0x10, 0), (0x2d, 1), (0x2d, 3), (0x10, 2)]
-        );
-        assert_eq!(
-            method_events(PasteMethod::CtrlShiftV),
-            [
-                (0x11, 0),
-                (0x10, 0),
-                (0x56, 0),
-                (0x56, 2),
-                (0x10, 2),
-                (0x11, 2)
-            ]
-        );
-        assert_eq!(method_events(PasteMethod::None), Vec::<(u16, u32)>::new());
     }
 }
