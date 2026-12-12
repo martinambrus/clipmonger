@@ -241,137 +241,72 @@ fn numeric_entity(digits: &str, radix: u32) -> Option<char> {
     char::from_u32(value)
 }
 
-#[derive(Default)]
-struct RtfGroup {
-    field: bool,
-    has_instruction: bool,
-    instruction: Option<String>,
-}
-
 fn rtf(text: &str) -> bool {
-    let text = text.trim();
+    let mut text = text.trim();
     let Some(header) = text.strip_prefix(r"{\rtf") else {
         return false;
     };
     if !header.starts_with(|c: char| c.is_ascii_digit()) {
         return false;
     }
-    let mut groups: Vec<RtfGroup> = Vec::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut depth = 0_u16;
+    while let Some(c) = text.chars().next() {
+        text = &text[c.len_utf8()..];
         match c {
             '{' => {
-                // Formatting nested inside an instruction is uncertain.
-                if groups.last().is_some_and(|g| g.instruction.is_some()) {
+                depth += 1;
+                // Rich alternatives this deeply nested are uncertain, so keep them.
+                if depth > 256 {
                     return false;
                 }
-                groups.push(RtfGroup::default());
             }
             '}' => {
-                if !finish_rtf_group(&mut groups) {
-                    return false;
-                }
-                if groups.is_empty() {
-                    return chars.peek().is_none();
+                depth -= 1;
+                if depth == 0 {
+                    return text.is_empty();
                 }
             }
-            '\\' => {
-                let Some(group) = groups.last_mut() else {
-                    return false;
-                };
-                if !rtf_control(&mut chars, group) {
-                    return false;
-                }
-            }
-            c => {
-                if let Some(instruction) = groups.last_mut().and_then(|g| g.instruction.as_mut()) {
-                    instruction.push(c);
-                }
-            }
+            '\\' if !rtf_control(&mut text) => return false,
+            _ => {}
         }
     }
     false
 }
 
-fn finish_rtf_group(groups: &mut Vec<RtfGroup>) -> bool {
-    let Some(group) = groups.pop() else {
-        return false;
-    };
-    if group.field && !group.has_instruction {
-        return false;
-    }
-    if let Some(instruction) = group.instruction {
-        let keyword = instruction.split_whitespace().next().unwrap_or_default();
-        if keyword.is_empty()
-            || !keyword.chars().all(|c| c.is_ascii_alphabetic())
-            || keyword.eq_ignore_ascii_case("INCLUDEPICTURE")
-        {
-            return false;
-        }
-        let Some(field) = groups.iter_mut().rev().find(|g| g.field) else {
-            return false;
-        };
-        field.has_instruction = true;
-    }
-    true
-}
-
-fn rtf_control(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, group: &mut RtfGroup) -> bool {
+fn rtf_control(text: &mut &str) -> bool {
+    let mut chars = text.chars();
     let Some(c) = chars.next() else {
         return false;
     };
     if !c.is_ascii_alphabetic() {
-        let decoded = match c {
-            '\'' => {
-                let hex: String = chars.take(2).collect();
-                let Ok(byte) = u8::from_str_radix(&hex, 16) else {
-                    return false;
-                };
-                if hex.len() != 2 || (group.instruction.is_some() && !byte.is_ascii()) {
+        if c == '\'' {
+            for _ in 0..2 {
+                if !chars.next().is_some_and(|c| c.is_ascii_hexdigit()) {
                     return false;
                 }
-                char::from(byte)
-            }
-            c => c,
-        };
-        if let Some(instruction) = &mut group.instruction {
-            match c {
-                '\'' | '\\' | '{' | '}' => instruction.push(decoded),
-                _ => return false,
             }
         }
+        *text = chars.as_str();
         return true;
     }
-    let mut word = String::from(c);
-    while chars.peek().is_some_and(char::is_ascii_alphabetic) {
-        word.push(chars.next().unwrap());
-    }
-    if chars.peek() == Some(&'-') {
-        chars.next();
-    }
-    while chars.peek().is_some_and(char::is_ascii_digit) {
-        chars.next();
-    }
-    if chars.peek() == Some(&' ') {
-        chars.next();
-    }
-    // Plain text already decides whether text is blank. Only embedded content
-    // in the RTF alternative can change that decision, including hidden groups.
-    if word.starts_with("shp")
-        || matches!(
-            word.as_str(),
-            "pict" | "object" | "objdata" | "nonshppict" | "bin" | "do"
+    // Borrow even unusually long control words instead of allocating for them.
+    let word_len = 1 + chars
+        .as_str()
+        .bytes()
+        .take_while(u8::is_ascii_alphabetic)
+        .count();
+    let word = &text[..word_len];
+    *text = &text[word_len..];
+    *text = text.strip_prefix('-').unwrap_or(text);
+    *text = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    *text = text.strip_prefix(' ').unwrap_or(text);
+    // Plain text already decides whether text is blank. Fields may render
+    // content we cannot classify, even without an explicit picture or object.
+    !word.starts_with("shp")
+        && !matches!(
+            word,
+            "pict" | "object" | "objdata" | "nonshppict" | "bin" | "do" | "field" | "fldinst"
         )
-        || group.instruction.is_some()
-    {
-        return false;
-    }
-    match word.as_str() {
-        "field" => group.field = true,
-        "fldinst" => group.instruction = Some(String::new()),
-        _ => {}
-    }
-    true
 }
 
 #[cfg(test)]
@@ -476,6 +411,84 @@ mod rtf_tests {
     }
 
     #[test]
+    fn rtf_keeps_all_fields_and_instructions() {
+        for rtf in [
+            r"{\rtf1{\field{\*\fldinst DATE}{\fldrslt 1.1.}}}",
+            r"{\rtf1{\*\fldinst DATE}}",
+            "{\\rtf1{\\field{\\*\\fldinst INCLUDE\r\nPICTURE \"x.png\"}{\\fldrslt }}}",
+            "{\\rtf1{\\*\\fldinst INCLUDE\r\nPICTURE \"x.png\"}}",
+        ] {
+            assert!(!drops(rtf), "{rtf}");
+        }
+    }
+
+    fn nested_rtf(depth: usize) -> String {
+        format!(r"{{\rtf1{}{}", "{".repeat(depth - 1), "}".repeat(depth))
+    }
+
+    #[test]
+    fn rtf_keeps_nesting_deeper_than_256() {
+        assert!(drops(&nested_rtf(256)));
+        assert!(!drops(&nested_rtf(257)));
+    }
+
+    #[test]
+    fn rtf_scans_sixteen_mebibytes_well_under_one_second() {
+        const SIZE: usize = 16 * 1024 * 1024;
+        // Check the bound before trying input that would overwhelm an unbounded scanner.
+        assert!(!super::rtf(&nested_rtf(257)));
+        let depth = 1024 * 1024;
+        let mut rtf = String::with_capacity(SIZE);
+        rtf.push_str(r"{\rtf1{\field");
+        rtf.extend(std::iter::repeat_n('{', depth));
+        let pair = r"{\*\fldinst A}{}";
+        let count = (SIZE - rtf.len() - depth - 2) / pair.len();
+        rtf.push_str(&pair.repeat(count));
+        rtf.extend(std::iter::repeat_n('}', depth + 2));
+        rtf.extend(std::iter::repeat_n(' ', SIZE - rtf.len()));
+        assert_eq!(rtf.len(), SIZE);
+        let start = std::time::Instant::now();
+        assert!(!super::rtf(&rtf));
+        let elapsed = start.elapsed();
+        eprintln!("16 MiB deeply nested RTF with field instructions: {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+
+        rtf.replace_range(7..13, "      ");
+        let start = std::time::Instant::now();
+        assert!(!super::rtf(&rtf));
+        let elapsed = start.elapsed();
+        eprintln!("16 MiB deeply nested RTF without a field control: {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+
+        // Also measure a complete scan with each pair at the supported depth limit.
+        let mut rtf = nested_rtf(255);
+        rtf.truncate(rtf.len() - 255);
+        rtf.push_str(&"{}".repeat((SIZE - rtf.len() - 255) / 2));
+        rtf.extend(std::iter::repeat_n(' ', SIZE - rtf.len() - 255));
+        rtf.extend(std::iter::repeat_n('}', 255));
+        assert_eq!(rtf.len(), SIZE);
+        let start = std::time::Instant::now();
+        assert!(super::rtf(&rtf));
+        let elapsed = start.elapsed();
+        eprintln!("16 MiB RTF at depth limit: {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+    }
+
+    #[test]
+    fn rtf_tokenizes_controls_without_confusing_words_and_escapes() {
+        for rtf in [
+            r"{\rtf1\u-8192?\'ff\\\{\}\~}",
+            r"{\rtf1\fieldx\fldinstx}",
+            r"{\rtf1\'7b\'7d}",
+        ] {
+            assert!(drops(rtf), "{rtf}");
+        }
+        for rtf in [r"{\rtf1\'f}", r"{\rtf1\'xz}", r"{\rtf1}{}"] {
+            assert!(!drops(rtf), "{rtf}");
+        }
+    }
+
+    #[test]
     fn rtf_uses_plain_payload_instead_of_formatting_or_text() {
         for rtf in [
             r"{\rtf1\adeflang1025\ansi\ansicpg1252\uc1\adeff31507\deff0{\fonttbl{\f0 Arial;}}\paperw12240\margl1440\sectd\pard\plain \par}",
@@ -486,7 +499,6 @@ mod rtf_tests {
             r"{\rtf1\emdash\'78\u120?\unknown visible}",
             r"{\rtf1{\*\unknown visible}}",
             r"{\rtf1\dobx100\doby100}",
-            r"{\rtf1{\field{\*\fldinst DATE}{\fldrslt today}}}",
             r"{\rtf1\\pict \{object\} \'5cobject}",
         ] {
             assert!(drops(rtf), "{rtf}");

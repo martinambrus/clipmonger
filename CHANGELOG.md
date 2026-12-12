@@ -12,7 +12,8 @@ reserved for the release that passes all seg-11 §5 gates.
   it.
 - Whitespace-only copies are no longer kept in history by default, including
   non-breaking and zero-width spaces and blank browser or Office rich text.
-  Copies with a picture, an embedded object or a file list are still kept.
+  Copies with a picture, an embedded object, an RTF field or a file list are
+  still kept; uncertain or excessively nested rich text is kept too.
   Settings › History can turn this off (`monitor.drop_blank`), and the popup
   says when the latest copy contained only spaces.
 
