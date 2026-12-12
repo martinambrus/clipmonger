@@ -5343,6 +5343,24 @@ fn filtered_permanent_pick(mouse: bool) {
 }
 
 #[test]
+fn active_list_whitespace_words_and_fuzzy_keep_browsing_permanents() {
+    for mode in ["words", "fuzzy"] {
+        let mut rig = active_list_rig(true, 3);
+        rig.push(UiEvent::Config(json!({"config":{"popup":{"search_mode":mode}}})));
+        rig.show();
+        let _ = rig.cmds();
+        rig.input(egui::Event::Text("   ".into()));
+        rig.show();
+        let pass = rig.show();
+        assert!(pass.painted(strings::text("perm.tab_history")), "{mode}");
+        assert!(pass.painted("Permanent row 1"), "{mode}");
+        assert!(pass.painted("Permanent row 3"), "{mode}");
+        assert!(!pass.painted("No exact matches — showing fuzzy matches"));
+        assert!(!rig.cmds().iter().any(|cmd| matches!(cmd, UiCmd::CompactHistory(tag) if !tag.params.query.is_empty())));
+    }
+}
+
+#[test]
 fn active_list_filtered_keyboard_activation() {
     filtered_permanent_pick(false);
 }
@@ -5702,10 +5720,46 @@ fn compact_empty_exact_search_restarts_both_sources_and_paints_fallback_status()
     rig.push(UiEvent::CompactHistory(fuzzy.clone(), Ok(json!({"owner":fuzzy.params.owner,"generation":fuzzy.params.generation,"rows":[],"cursor":null,"done":true,"bytes_read":0,"candidates":0}))));
     let pass = rig.show();
     assert!(pass.painted("No exact matches — showing fuzzy matches"));
+    assert!(pass.painted(&rig.app.vm().status_line()));
     assert!(
         pass.painted("[user] Hello world"),
         "fuzzy retry includes permanent names"
     );
+}
+
+#[test]
+fn compact_empty_fuzzy_retry_shows_no_matches_and_normal_status() {
+    let mut rig = Rig::raw(Setup::new(true));
+    let first = rig
+        .cmds()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        })
+        .unwrap();
+    let empty = |tag: &clipmonger_app_ui::ipc_bridge::CompactRequest| json!({"owner":tag.params.owner,"generation":tag.params.generation,"rows":[],"cursor":null,"done":true,"bytes_read":0,"candidates":0});
+    rig.push(UiEvent::CompactHistory(first.clone(), Ok(empty(&first))));
+    rig.show();
+    let _ = rig.cmds();
+    rig.input(egui::Event::Text("absent".into()));
+    rig.show();
+    for _ in 0..2 {
+        let tag = rig
+            .cmds()
+            .into_iter()
+            .find_map(|cmd| match cmd {
+                UiCmd::CompactHistory(tag) => Some(tag),
+                _ => None,
+            })
+            .unwrap();
+        rig.push(UiEvent::CompactHistory(tag.clone(), Ok(empty(&tag))));
+        rig.show();
+    }
+    let pass = rig.show();
+    assert!(pass.painted(strings::text("popup.no_results")));
+    assert!(!pass.painted("No exact matches — showing fuzzy matches"));
+    assert!(pass.painted(&rig.app.vm().status_line()));
 }
 
 #[test]
@@ -5732,6 +5786,21 @@ fn compact_invalid_regex_paints_the_error_and_never_requests_a_scan() {
         .bounds
         .iter()
         .any(|(text, _, _)| text.contains("Invalid regex") && text.contains("unclosed")));
+    let errors: Vec<_> = pass
+        .bounds
+        .iter()
+        .filter(|(text, _, _)| text.contains("Invalid regex"))
+        .collect();
+    assert_eq!(errors.len(), 1);
+    assert!(!errors[0].0.contains('\n'));
+    assert!(pass.painted(&rig.app.vm().status_line()));
+    rig.push(UiEvent::MonitorPaused(true));
+    let paused = rig.show();
+    assert!(paused.painted(strings::text("popup.paused")));
+    assert!(paused
+        .bounds
+        .iter()
+        .any(|(text, _, _)| text.contains("unclosed")));
     assert!(!rig
         .cmds()
         .iter()

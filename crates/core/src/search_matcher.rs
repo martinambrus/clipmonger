@@ -24,11 +24,24 @@ pub enum SearchMode {
     Regex,
 }
 
+impl SearchMode {
+    /// Whitespace-only word and fuzzy queries browse ordinary history.
+    #[must_use]
+    pub fn effective_query(self, query: &str) -> &str {
+        if matches!(self, Self::Words | Self::Fuzzy) && query.trim().is_empty() {
+            ""
+        } else {
+            query
+        }
+    }
+}
+
 /// Validated query, compiled once before any scan is opened.
 #[derive(Clone)]
 pub struct SearchPattern {
     initial: SearchMatcher,
     mode: SearchMode,
+    browse: bool,
 }
 impl SearchPattern {
     /// Compile a query without opening a store snapshot.
@@ -36,6 +49,7 @@ impl SearchPattern {
     /// # Errors
     /// Returns the regex syntax/size error for an invalid regex query.
     pub fn new(query: &str, mode: SearchMode) -> Result<Self, regex::Error> {
+        let query = mode.effective_query(query);
         let state = match mode {
             SearchMode::Substring => MatcherState::Literal(SubstringMatcher::new(query)),
             SearchMode::Words => MatcherState::Words(
@@ -68,7 +82,12 @@ impl SearchPattern {
         Ok(Self {
             initial: SearchMatcher { state, fed: false },
             mode,
+            browse: query.is_empty() && matches!(mode, SearchMode::Words | SearchMode::Fuzzy),
         })
+    }
+
+    pub(crate) fn browsing(&self) -> bool {
+        self.browse
     }
 
     /// Start an independent logical text, retaining state across chunks.
@@ -82,6 +101,9 @@ impl SearchPattern {
     pub fn rank_parts(&self, parts: &[&str]) -> Option<u8> {
         if self.mode == SearchMode::Substring {
             return parts.iter().find_map(|part| self.rank(part));
+        }
+        if self.browse {
+            return Some(0);
         }
         let mut matches = PartMatches::default();
         for part in parts {

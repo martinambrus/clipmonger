@@ -546,7 +546,6 @@ impl PopupApp {
         self.vm.set_compact_rows(Vec::new());
         self.vm.set_result_total(None);
         self.vm.set_history_total(None);
-        self.sets.reset(!self.vm.query.is_empty());
         self.compact.set_pinned_first(self.sets_layout);
         let (mode, fallback) = self.search_settings();
         self.compact.configure_search(mode, fallback);
@@ -557,6 +556,7 @@ impl PopupApp {
         ) {
             self.send(cancel);
         }
+        self.sets.reset(self.compact.searching());
         self.seed_permanent_search();
         if let Some(cmd) = self.compact.command() {
             self.send(cmd);
@@ -585,7 +585,7 @@ impl PopupApp {
     }
 
     fn seed_permanent_search(&mut self) {
-        if self.vm.query.is_empty() {
+        if !self.compact.searching() {
             return;
         }
         let rows = self.compact.pattern().map_or_else(Vec::new, |pattern| {
@@ -634,7 +634,7 @@ impl PopupApp {
     /// Whether the popup shows a permanents tab: a search shows its results
     /// over whichever tab is active.
     fn permanent_view(&self) -> bool {
-        self.vm.query.is_empty() && self.config.lock().is_ok_and(|c| c.perm_source.is_some())
+        self.compact.query_is_empty(&self.vm.query) && self.config.lock().is_ok_and(|c| c.perm_source.is_some())
     }
 
     fn restore_error_message(&self, message: &str) -> String {
@@ -736,7 +736,10 @@ impl PopupApp {
                 if let Some(cancel) = cancel {
                     self.send(cancel);
                 }
-                if self.compact.needs_fuzzy_fallback() && self.shell.desired().popup_open {
+                if self.compact.needs_fuzzy_fallback()
+                    && !self.compact.query_is_empty(&self.vm.query)
+                    && self.shell.desired().popup_open
+                {
                     self.restart_fuzzy_search();
                     rows = None;
                 }
@@ -807,7 +810,8 @@ impl PopupApp {
                 self.vm.apply_pin(id, pinned);
                 self.sets.apply_pin(id, pinned);
                 self.compact.pin_result(id, pinned);
-                if self.sets_layout && self.vm.query.is_empty() && self.shell.desired().popup_open {
+                if self.sets_layout && self.compact.query_is_empty(&self.vm.query) && self.shell.desired().popup_open
+                {
                     // A pinned clip moves to the top, an unpinned one back
                     // into the sets: list again.
                     self.reset_compact(false);
@@ -888,7 +892,7 @@ impl PopupApp {
                         && self.shell.desired().popup_open
                         && !self.shell.desired().settings_open
                     {
-                        config.perm_vm.clamp_for(&self.vm.query);
+                        config.perm_vm.clamp_for(self.compact.effective_query(&self.vm.query));
                         config.perm_source = Some(config.perm_vm.active_group);
                     }
                 }
@@ -901,7 +905,7 @@ impl PopupApp {
                         && self.shell.desired().popup_open
                         && !self.shell.desired().settings_open
                     {
-                        config.perm_vm.clamp_for(&self.vm.query);
+                        config.perm_vm.clamp_for(self.compact.effective_query(&self.vm.query));
                         config.perm_source = Some(config.perm_vm.active_group);
                     }
                 }
@@ -1616,7 +1620,7 @@ impl PopupApp {
 impl PopupApp {
     fn compute_reveal_key(&self) -> Option<(Option<String>, usize, uuid::Uuid)> {
         let config = self.config.lock().ok()?;
-        if config.perm_source.is_some() && self.vm.query.is_empty() {
+        if config.perm_source.is_some() && self.compact.query_is_empty(&self.vm.query) {
             let group = config
                 .perm_vm
                 .group_names()
@@ -1625,7 +1629,7 @@ impl PopupApp {
             Some((
                 Some(group),
                 config.perm_vm.selected,
-                config.perm_vm.selected_id(&self.vm.query)?,
+                config.perm_vm.selected_id(self.compact.effective_query(&self.vm.query))?,
             ))
         } else {
             Some((

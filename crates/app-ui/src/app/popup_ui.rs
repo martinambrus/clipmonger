@@ -307,7 +307,7 @@ impl PopupApp {
             return popup::VmEffect::None;
         };
         let vm = &mut config.perm_vm;
-        let query = &self.vm.query;
+        let query = self.compact.effective_query(&self.vm.query);
         vm.clamp_for(query);
         match action {
             Action::NavigateUp => vm.move_selection(-1, query),
@@ -359,11 +359,12 @@ impl PopupApp {
         } else if !self.vm.banner().is_empty() {
             ui.label(self.vm.banner());
         }
-        if let Some(message) = self.compact.search_status() {
-            ui.label(message);
-        } else {
-            ui.label(self.vm.status_line());
+        if !self.compact.query_is_empty(&self.vm.query) {
+            if let Some(message) = self.compact.search_status() {
+                ui.label(message);
+            }
         }
+        ui.label(self.vm.status_line());
         footer.settings = ui.button(strings::text("config.open_config")).clicked();
         footer
     }
@@ -430,13 +431,13 @@ impl PopupApp {
             thumbs.begin_frame();
         }
         if let Ok(mut config) = self.config.lock() {
-            let permanent_view = config.perm_source.is_some() && query.is_empty();
+            let permanent_view = config.perm_source.is_some() && self.compact.query_is_empty(&query);
             if config.perm_source.is_some() {
                 if permanent_view && !self.shell.desired().settings_open {
                     if query != self.last_query {
                         config.perm_vm.selected = 0;
                     }
-                    config.perm_vm.clamp_for(&query);
+                    config.perm_vm.clamp_for(self.compact.effective_query(&query));
                 }
                 config.perm_source = (!config.perm_vm.group_names().is_empty())
                     .then_some(config.perm_vm.active_group);
@@ -507,7 +508,7 @@ impl PopupApp {
                     .unwrap_or_default();
                 let perm_source = self.config.lock().map_or(None, |config| config.perm_source);
                 // A search shows its own results view over every source.
-                if !group_names.is_empty() && query.is_empty() {
+                if !group_names.is_empty() && self.compact.query_is_empty(&query) {
                     ui.horizontal_wrapped(|ui| {
                         if ui
                             .selectable_label(
@@ -528,12 +529,12 @@ impl PopupApp {
                         }
                     });
                 }
-                if perm_source.is_some() && !group_names.is_empty() && query.is_empty() {
+                if perm_source.is_some() && !group_names.is_empty() && self.compact.query_is_empty(&query) {
                     let rows: Vec<(usize, String, bool, uuid::Uuid)> = self
                         .config
                         .lock()
                         .map(|config| {
-                            let visible = config.perm_vm.visible(&query);
+                            let visible = config.perm_vm.visible(self.compact.effective_query(&query));
                             visible
                                 .iter()
                                 .enumerate()
@@ -601,7 +602,9 @@ impl PopupApp {
                             Some("metadata_too_large") => "popup.history_metadata",
                             _ => "popup.history_error",
                         };
-                        ui.label(strings::text(message));
+                        if self.compact.error_code.as_deref() != Some("invalid_regex") {
+                            ui.label(strings::text(message));
+                        }
                     } else if count == 0 {
                         ui.label(strings::text(if searching {
                             "popup.no_results"
@@ -869,7 +872,7 @@ impl PopupApp {
         // Search results and a list still loading say nothing about the size
         // the clips need.
         if let (Some(overflow), true, false) =
-            (list_overflow, query.is_empty(), self.compact.loading)
+            (list_overflow, self.compact.query_is_empty(&query), self.compact.loading)
         {
             let font = egui::TextStyle::Body.resolve(ui.style());
             let glyph = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'n'));
@@ -942,7 +945,7 @@ impl PopupApp {
                     if let Ok(mut config) = self.config.lock() {
                         config.perm_vm.select_group(index);
                         config.perm_source = Some(config.perm_vm.active_group);
-                        let q = self.vm.query.clone();
+                        let q = self.compact.effective_query(&self.vm.query).to_owned();
                         config.perm_vm.clamp_for(&q);
                     }
                     self.request_reveal(ui.ctx());
@@ -950,7 +953,7 @@ impl PopupApp {
             }
         }
         if let Some(row) = clicked_perm_row {
-            let q = self.vm.query.clone();
+            let q = self.compact.effective_query(&self.vm.query).to_owned();
             let activate = self.config.lock().map_or(None, |mut config| {
                 config.perm_vm.selected = row;
                 config.perm_vm.selected_id(&q)

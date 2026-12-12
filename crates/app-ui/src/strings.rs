@@ -9,7 +9,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("popup.searching", "Searching…"),
     ("popup.fuzzy_fallback", "No exact matches — showing fuzzy matches"),
     ("popup.invalid_regex", "Invalid regex"),
-    ("config.popup_search_mode", "Search mode (substring, words, fuzzy, regex; regex searches the first 1 MiB of UTF-8 per text, case-insensitive unless the pattern contains uppercase)"),
+    ("config.popup_search_mode", "Search mode (substring, words, fuzzy, regex; regex searches the first 1 MiB of UTF-8 per part, case-insensitive unless the pattern has uppercase literals; inline flags win)"),
     ("config.popup_search_fuzzy_fallback", "Use fuzzy search when substring or words finds no matches"),
     ("popup.no_results", "No matches"),
     ("popup.results", "{count} results"),

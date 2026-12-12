@@ -123,6 +123,12 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Whitespace-only words and fuzzy queries browse normal history without
+  fallback, including pinned-first sets and the ordinary permanents view.
+
+- Search notices appear above the normal popup status. Invalid regex shows
+  its message once on one line, and an empty fuzzy retry shows “No matches”.
+
 - Regex search shares one compiled matcher and its cache across rows, and
   rejects patterns exceeding 1 MiB of compiled state or 64 levels of nesting.
 

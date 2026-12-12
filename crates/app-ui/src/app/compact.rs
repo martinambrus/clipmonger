@@ -87,8 +87,17 @@ impl Compact {
         if let Some(epoch) = restore_next {
             self.restore_epoch = epoch;
         }
+        let query = self.mode.effective_query(&query).to_owned();
         let compiled = SearchPattern::new(&query, self.mode);
-        self.regex_error = compiled.as_ref().err().map(ToString::to_string);
+        self.regex_error = compiled.as_ref().err().map(|error| {
+            error
+                .to_string()
+                .lines()
+                .next_back()
+                .unwrap_or_default()
+                .trim_start_matches("error: ")
+                .to_owned()
+        });
         self.pattern = compiled.ok();
         self.showing_fuzzy_fallback = false;
         self.query = query;
@@ -125,13 +134,13 @@ impl Compact {
                 crate::strings::text("popup.invalid_regex")
             ))
         } else {
-            self.showing_fuzzy_fallback
+            (self.showing_fuzzy_fallback && self.done && !self.results.is_empty())
                 .then(|| crate::strings::text("popup.fuzzy_fallback").to_owned())
         }
     }
     pub fn needs_fuzzy_fallback(&self) -> bool {
         self.fuzzy_fallback_enabled
-            && !self.query.is_empty()
+            && !self.query.trim().is_empty()
             && self.done
             && !self.error
             && self.results.is_empty()
@@ -140,8 +149,14 @@ impl Compact {
     pub fn mark_fuzzy_fallback(&mut self) {
         self.showing_fuzzy_fallback = true;
     }
+    pub fn effective_query<'a>(&self, query: &'a str) -> &'a str {
+        self.mode.effective_query(query)
+    }
+    pub fn query_is_empty(&self, query: &str) -> bool {
+        self.mode.effective_query(query).is_empty()
+    }
     pub fn query_matches(&self, query: &str) -> bool {
-        self.query == query
+        self.query == self.mode.effective_query(query)
     }
     pub fn matches(&self, tag: &CompactRequest) -> bool {
         tag.params.generation == self.generation
@@ -393,6 +408,32 @@ mod tests {
         json!({"id":"00000000-0000-0000-0000-000000000001","pinned":false,"last_used_ms":1,"preview":"short","preview_truncated":true,"kind":"image","thumbnail_hash":"af63dc4c8601ec8c"})
     }
     #[test]
+    fn fix1_whitespace_words_and_fuzzy_browse_without_fallback() {
+        for mode in [SearchMode::Words, SearchMode::Fuzzy] {
+            let mut state = Compact::new();
+            state.configure_search(mode, true);
+            state.reset(" \t\n".into(), true, false);
+            assert!(!state.searching());
+            let tag = command(&mut state);
+            assert_eq!(tag.params.query, "");
+            assert_eq!(tag.params.search_mode, SearchMode::Substring);
+            state.result(tag.clone(), Ok(reply(&tag, None, vec![])));
+            assert!(!state.needs_fuzzy_fallback());
+        }
+    }
+
+    #[test]
+    fn fix1_empty_fuzzy_retry_has_no_success_status() {
+        let mut state = Compact::new();
+        state.configure_search(SearchMode::Fuzzy, false);
+        state.reset("absent".into(), true, false);
+        state.mark_fuzzy_fallback();
+        let tag = command(&mut state);
+        state.result(tag.clone(), Ok(reply(&tag, None, vec![])));
+        assert!(state.search_status().is_none());
+    }
+
+    #[test]
     fn invalid_regex_stops_requests_and_reports_error() {
         use clipmonger_core::search_matcher::SearchMode;
         let mut state = Compact::new();
@@ -458,6 +499,8 @@ mod tests {
         state.configure_search(SearchMode::Fuzzy, true);
         state.reset("srt".into(), true, false);
         state.mark_fuzzy_fallback();
+        let tag = command(&mut state);
+        state.result(tag.clone(), Ok(reply(&tag, None, vec![row()])));
         assert_eq!(
             state.search_status().as_deref(),
             Some("No exact matches — showing fuzzy matches")

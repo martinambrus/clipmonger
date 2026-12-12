@@ -120,11 +120,22 @@ struct PartialRow {
 }
 impl PartialRow {
     fn finish_part(&mut self, pattern: &SearchPattern) {
-        self.parts.absorb(std::mem::replace(&mut self.matcher, pattern.matcher()));
+        self.parts
+            .absorb(std::mem::replace(&mut self.matcher, pattern.matcher()));
     }
 
-    fn start_source(&mut self, conn: &rusqlite::Connection, mode: SearchMode) -> Result<bool, ScanError> {
-        if mode != SearchMode::Substring && conn.query_row("SELECT source_app IS NOT NULL FROM main.clips WHERE rowid=?1", [self.rowid], |r| r.get::<_, bool>(0))? {
+    fn start_source(
+        &mut self,
+        conn: &rusqlite::Connection,
+        mode: SearchMode,
+    ) -> Result<bool, ScanError> {
+        if mode != SearchMode::Substring
+            && conn.query_row(
+                "SELECT source_app IS NOT NULL FROM main.clips WHERE rowid=?1",
+                [self.rowid],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
             self.phase = Phase::SourceApp;
             self.cursor = TextCursor::new(conn, self.rowid, TextColumn::SourceApp)?;
             Ok(true)
@@ -435,7 +446,10 @@ impl ScanState {
                                 }
                                 Phase::UriNames => {
                                     if self.mode != SearchMode::Substring && c == '\n' {
-                                        row.parts.absorb(std::mem::replace(&mut row.matcher, self.pattern.matcher()));
+                                        row.parts.absorb(std::mem::replace(
+                                            &mut row.matcher,
+                                            self.pattern.matcher(),
+                                        ));
                                     } else {
                                         row.matcher.feed(c);
                                     }
@@ -479,7 +493,9 @@ impl ScanState {
                     }
                     Phase::Preview => {
                         if self.mode == SearchMode::Substring {
-                            row.original_match = std::mem::replace(&mut row.matcher, self.pattern.matcher()).finish();
+                            row.original_match =
+                                std::mem::replace(&mut row.matcher, self.pattern.matcher())
+                                    .finish();
                         } else {
                             row.finish_part(&self.pattern);
                         }
@@ -520,6 +536,8 @@ impl ScanState {
             self.last = Some((row.time, row.id.clone()));
             let matched = if self.mode == SearchMode::Substring {
                 row.original_match.or(row.matcher.finish())
+            } else if self.pattern.browsing() {
+                Some(0)
             } else {
                 row.parts.finish()
             };
@@ -679,7 +697,9 @@ mod tests {
         insert(&db, 1, 1, "a", "a", false);
         insert(&db, 2, 2, "", "", false);
         for query in [r"^$", r"^\s*$", r"\B"] {
-            let token = db.begin_compact_scan_mode(1, query, SearchMode::Regex).unwrap();
+            let token = db
+                .begin_compact_scan_mode(1, query, SearchMode::Regex)
+                .unwrap();
             assert!(collect(&db, token, 1, 1, 1).0.is_empty(), "{query}");
         }
     }
@@ -688,16 +708,27 @@ mod tests {
     fn fix1_fuzzy_does_not_cross_preview() {
         let (_scratch, db) = setup();
         insert(&db, 1, 1, "abc", "abc", false);
-        let token = db.begin_compact_scan_mode(1, "cab", SearchMode::Fuzzy).unwrap();
+        let token = db
+            .begin_compact_scan_mode(1, "cab", SearchMode::Fuzzy)
+            .unwrap();
         assert!(collect(&db, token, 1, 1, 1).0.is_empty());
     }
 
     #[test]
     fn fix1_regex_anchors_apply_to_full_text() {
         let (_scratch, db) = setup();
-        insert(&db, 1, 1, &format!("{}foo", "x".repeat(5000)), "short", false);
+        insert(
+            &db,
+            1,
+            1,
+            &format!("{}foo", "x".repeat(5000)),
+            "short",
+            false,
+        );
         for query in [r"foo$", r"foo\z", r"\Ax+foo\z", r"^x+foo$"] {
-            let token = db.begin_compact_scan_mode(1, query, SearchMode::Regex).unwrap();
+            let token = db
+                .begin_compact_scan_mode(1, query, SearchMode::Regex)
+                .unwrap();
             assert_eq!(collect(&db, token, 127, 1, 1).0.len(), 1, "{query}");
         }
     }
@@ -706,9 +737,18 @@ mod tests {
     fn fix1_uri_names_and_source_are_independent_parts() {
         let (_scratch, db) = setup();
         insert(&db, 1, 1, "abc", "abc", false);
-        db.lock().execute("UPDATE clips SET source_app='Editor' WHERE id=?1", [id(1)]).unwrap();
-        db.lock().execute("INSERT INTO clip_payloads(clip_id,mime,data) VALUES(?1,'text/uri-list',?2)", params![id(1), b"file:///tmp/def\nfile:///tmp/ghi".as_slice()]).unwrap();
-        for _ in 0..3 { db.maintain_uri_search().unwrap(); }
+        db.lock()
+            .execute("UPDATE clips SET source_app='Editor' WHERE id=?1", [id(1)])
+            .unwrap();
+        db.lock()
+            .execute(
+                "INSERT INTO clip_payloads(clip_id,mime,data) VALUES(?1,'text/uri-list',?2)",
+                params![id(1), b"file:///tmp/def\nfile:///tmp/ghi".as_slice()],
+            )
+            .unwrap();
+        for _ in 0..3 {
+            db.maintain_uri_search().unwrap();
+        }
         for (mode, query, expected) in [
             (SearchMode::Fuzzy, "ad", false),
             (SearchMode::Fuzzy, "dg", false),
@@ -722,7 +762,22 @@ mod tests {
             (SearchMode::Words, "bc ef hi", true),
         ] {
             let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
-            assert_eq!(!collect(&db, token, 1, 1, 1).0.is_empty(), expected, "{mode:?} {query}");
+            assert_eq!(
+                !collect(&db, token, 1, 1, 1).0.is_empty(),
+                expected,
+                "{mode:?} {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn fix1_whitespace_new_modes_browse_even_empty_rows() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "abc", "abc", false);
+        insert(&db, 2, 2, "", "", false);
+        for mode in [SearchMode::Words, SearchMode::Fuzzy] {
+            let token = db.begin_compact_scan_mode(1, " \t\n", mode).unwrap();
+            assert_eq!(collect(&db, token, 1, 1, 1).0.len(), 2);
         }
     }
 
@@ -737,7 +792,11 @@ mod tests {
             (SearchMode::Words, "abc def", true),
         ] {
             let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
-            assert_eq!(!collect(&db, token, 1, 1, 1).0.is_empty(), expected, "{mode:?} {query}");
+            assert_eq!(
+                !collect(&db, token, 1, 1, 1).0.is_empty(),
+                expected,
+                "{mode:?} {query}"
+            );
         }
     }
 
@@ -745,7 +804,9 @@ mod tests {
     fn fix1_best_part_determines_tier() {
         let (_scratch, db) = setup();
         insert(&db, 1, 1, "xxhit", "xxhit", false);
-        db.lock().execute("UPDATE clips SET source_app='hit app' WHERE id=?1", [id(1)]).unwrap();
+        db.lock()
+            .execute("UPDATE clips SET source_app='hit app' WHERE id=?1", [id(1)])
+            .unwrap();
         for mode in [SearchMode::Words, SearchMode::Fuzzy, SearchMode::Regex] {
             let token = db.begin_compact_scan_mode(1, "hit", mode).unwrap();
             assert_eq!(collect(&db, token, 1, 1, 1).0[0].match_tier, 0, "{mode:?}");
