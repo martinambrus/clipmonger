@@ -123,6 +123,12 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Fuzzy fallback keeps the configured mode for later query edits, and mode
+  changes apply to whitespace browsing even before a query is entered.
+
+- Multi-word search ranks each part by its first matching word, then uses
+  the best part tier while requiring every query word across the clip.
+
 - Substring search keeps the main-branch recency order while the new modes
   rank results by match quality.
 

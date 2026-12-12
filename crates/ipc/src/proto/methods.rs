@@ -69,6 +69,7 @@ pub struct HistoryCompactParams {
     #[serde(default)]
     pub pinned_first: bool,
 }
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde skip predicates receive references.
 fn is_default_search_mode(mode: &clipmonger_core::search_matcher::SearchMode) -> bool {
     *mode == clipmonger_core::search_matcher::SearchMode::default()
 }

@@ -5346,7 +5346,9 @@ fn filtered_permanent_pick(mouse: bool) {
 fn active_list_whitespace_words_and_fuzzy_keep_browsing_permanents() {
     for mode in ["words", "fuzzy"] {
         let mut rig = active_list_rig(true, 3);
-        rig.push(UiEvent::Config(json!({"config":{"popup":{"search_mode":mode}}})));
+        rig.push(UiEvent::Config(
+            json!({"config":{"popup":{"search_mode":mode}}}),
+        ));
         rig.show();
         let _ = rig.cmds();
         rig.input(egui::Event::Text("   ".into()));
@@ -5356,7 +5358,10 @@ fn active_list_whitespace_words_and_fuzzy_keep_browsing_permanents() {
         assert!(pass.painted("Permanent row 1"), "{mode}");
         assert!(pass.painted("Permanent row 3"), "{mode}");
         assert!(!pass.painted("No exact matches — showing fuzzy matches"));
-        assert!(!rig.cmds().iter().any(|cmd| matches!(cmd, UiCmd::CompactHistory(tag) if !tag.params.query.is_empty())));
+        assert!(!rig
+            .cmds()
+            .iter()
+            .any(|cmd| matches!(cmd, UiCmd::CompactHistory(tag) if !tag.params.query.is_empty())));
     }
 }
 

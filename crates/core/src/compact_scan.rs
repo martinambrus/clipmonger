@@ -433,7 +433,7 @@ impl ScanState {
                                         invalid_id = true;
                                     }
                                 }
-                                Phase::Search => row.matcher.feed(c),
+                                Phase::Search | Phase::SourceApp => row.matcher.feed(c),
                                 Phase::Preview => {
                                     row.matcher.feed(c);
                                     if !row.truncated {
@@ -461,7 +461,6 @@ impl ScanState {
                                         }
                                     }
                                 }
-                                Phase::SourceApp => row.matcher.feed(c),
                                 Phase::Done => unreachable!(),
                             }
                         })?;
@@ -711,7 +710,7 @@ mod tests {
         let token = db
             .begin_compact_scan_mode(1, "cab", SearchMode::Fuzzy)
             .unwrap();
-        assert!(collect(&db, token, 1, 1, 1).0.is_empty());
+        assert_eq!(collect(&db, token, 1, 1, 1).0, [] as [CompactHit; 0]);
     }
 
     #[test]
@@ -797,6 +796,35 @@ mod tests {
                 expected,
                 "{mode:?} {query}"
             );
+        }
+    }
+
+    #[test]
+    fn fix1_regex_bound_resets_at_uri_and_source_parts() {
+        let (_scratch, db) = setup();
+        let long = "x".repeat(crate::search_matcher::REGEX_TEXT_LIMIT + 10);
+        insert(&db, 1, 1, &long, "", false);
+        db.lock()
+            .execute(
+                "UPDATE clips SET source_app='sourcehit' WHERE id=?1",
+                [id(1)],
+            )
+            .unwrap();
+        let uris = format!("file:///tmp/{long}\nfile:///tmp/hit");
+        db.lock()
+            .execute(
+                "INSERT INTO clip_payloads(clip_id,mime,data) VALUES(?1,'text/uri-list',?2)",
+                params![id(1), uris.as_bytes()],
+            )
+            .unwrap();
+        for _ in 0..3 {
+            db.maintain_uri_search().unwrap();
+        }
+        for query in ["^hit$", "^sourcehit$"] {
+            let token = db
+                .begin_compact_scan_mode(1, query, SearchMode::Regex)
+                .unwrap();
+            assert_eq!(collect(&db, token, MAX_BYTES, 1, 1).0.len(), 1, "{query}");
         }
     }
 

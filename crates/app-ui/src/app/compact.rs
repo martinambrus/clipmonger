@@ -19,6 +19,8 @@ pub(super) struct Compact {
     page: u64,
     query: String,
     mode: SearchMode,
+    // A fallback changes the scan mode while edits keep the configured mode.
+    input_mode: SearchMode,
     fuzzy_fallback_enabled: bool,
     showing_fuzzy_fallback: bool,
     pattern: Option<SearchPattern>,
@@ -48,6 +50,7 @@ impl Compact {
             page: 0,
             query: String::new(),
             mode: SearchMode::default(),
+            input_mode: SearchMode::default(),
             fuzzy_fallback_enabled: true,
             showing_fuzzy_fallback: false,
             pattern: None,
@@ -73,7 +76,7 @@ impl Compact {
             cursor,
         }))
     }
-    pub fn reset(&mut self, query: String, active: bool, restore: bool) -> Option<UiCmd> {
+    pub fn reset(&mut self, mut query: String, active: bool, restore: bool) -> Option<UiCmd> {
         let cancel = self
             .cursor
             .take()
@@ -87,7 +90,9 @@ impl Compact {
         if let Some(epoch) = restore_next {
             self.restore_epoch = epoch;
         }
-        let query = self.mode.effective_query(&query).to_owned();
+        if self.mode.effective_query(&query).is_empty() {
+            query.clear();
+        }
         let compiled = SearchPattern::new(&query, self.mode);
         self.regex_error = compiled.as_ref().err().map(|error| {
             error
@@ -122,7 +127,12 @@ impl Compact {
     }
     pub fn configure_search(&mut self, mode: SearchMode, fallback: bool) {
         self.mode = mode;
+        self.input_mode = mode;
         self.fuzzy_fallback_enabled = fallback;
+    }
+    pub fn configure_fuzzy_fallback(&mut self) {
+        self.mode = SearchMode::Fuzzy;
+        self.fuzzy_fallback_enabled = false;
     }
     pub fn pattern(&self) -> Option<&SearchPattern> {
         self.pattern.as_ref()
@@ -150,13 +160,13 @@ impl Compact {
         self.showing_fuzzy_fallback = true;
     }
     pub fn effective_query<'a>(&self, query: &'a str) -> &'a str {
-        self.mode.effective_query(query)
+        self.input_mode.effective_query(query)
     }
     pub fn query_is_empty(&self, query: &str) -> bool {
-        self.mode.effective_query(query).is_empty()
+        self.effective_query(query).is_empty()
     }
     pub fn query_matches(&self, query: &str) -> bool {
-        self.query == self.mode.effective_query(query)
+        self.query == self.effective_query(query)
     }
     pub fn matches(&self, tag: &CompactRequest) -> bool {
         tag.params.generation == self.generation
@@ -450,6 +460,25 @@ mod tests {
         state.mark_fuzzy_fallback();
         let tag = command(&mut state);
         state.result(tag.clone(), Ok(reply(&tag, None, vec![])));
+        assert!(state.search_status().is_none());
+    }
+
+    #[test]
+    fn fix1_query_edit_during_fallback_discards_old_reply() {
+        let mut state = Compact::new();
+        state.configure_search(SearchMode::Fuzzy, false);
+        state.reset("old".into(), true, false);
+        state.mark_fuzzy_fallback();
+        let old = command(&mut state);
+        state.configure_search(SearchMode::Words, true);
+        state.reset("new".into(), true, false);
+        assert!(state
+            .result(old.clone(), Ok(reply(&old, None, vec![row()])))
+            .0
+            .is_none());
+        let new = command(&mut state);
+        assert_eq!(new.params.query, "new");
+        assert_eq!(new.params.search_mode, SearchMode::Words);
         assert!(state.search_status().is_none());
     }
 

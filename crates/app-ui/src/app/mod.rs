@@ -609,8 +609,7 @@ impl PopupApp {
     }
 
     fn restart_fuzzy_search(&mut self) {
-        self.compact
-            .configure_search(clipmonger_core::search_matcher::SearchMode::Fuzzy, false);
+        self.compact.configure_fuzzy_fallback();
         if let Some(cancel) = self.compact.reset(self.vm.query.clone(), true, false) {
             self.send(cancel);
         }
@@ -634,7 +633,8 @@ impl PopupApp {
     /// Whether the popup shows a permanents tab: a search shows its results
     /// over whichever tab is active.
     fn permanent_view(&self) -> bool {
-        self.compact.query_is_empty(&self.vm.query) && self.config.lock().is_ok_and(|c| c.perm_source.is_some())
+        self.compact.query_is_empty(&self.vm.query)
+            && self.config.lock().is_ok_and(|c| c.perm_source.is_some())
     }
 
     fn restore_error_message(&self, message: &str) -> String {
@@ -810,7 +810,9 @@ impl PopupApp {
                 self.vm.apply_pin(id, pinned);
                 self.sets.apply_pin(id, pinned);
                 self.compact.pin_result(id, pinned);
-                if self.sets_layout && self.compact.query_is_empty(&self.vm.query) && self.shell.desired().popup_open
+                if self.sets_layout
+                    && self.compact.query_is_empty(&self.vm.query)
+                    && self.shell.desired().popup_open
                 {
                     // A pinned clip moves to the top, an unpinned one back
                     // into the sets: list again.
@@ -892,7 +894,9 @@ impl PopupApp {
                         && self.shell.desired().popup_open
                         && !self.shell.desired().settings_open
                     {
-                        config.perm_vm.clamp_for(self.compact.effective_query(&self.vm.query));
+                        config
+                            .perm_vm
+                            .clamp_for(self.compact.effective_query(&self.vm.query));
                         config.perm_source = Some(config.perm_vm.active_group);
                     }
                 }
@@ -905,7 +909,9 @@ impl PopupApp {
                         && self.shell.desired().popup_open
                         && !self.shell.desired().settings_open
                     {
-                        config.perm_vm.clamp_for(self.compact.effective_query(&self.vm.query));
+                        config
+                            .perm_vm
+                            .clamp_for(self.compact.effective_query(&self.vm.query));
                         config.perm_source = Some(config.perm_vm.active_group);
                     }
                 }
@@ -1123,7 +1129,10 @@ impl PopupApp {
                     }
                 }
                 self.feed(Event::Bridge(UiEvent::Config(body)));
-                if old_search_settings != self.search_settings() {
+                let new_search_settings = self.search_settings();
+                if old_search_settings != new_search_settings {
+                    self.compact
+                        .configure_search(new_search_settings.0, new_search_settings.1);
                     self.refresh_search();
                 }
             }
@@ -1629,7 +1638,9 @@ impl PopupApp {
             Some((
                 Some(group),
                 config.perm_vm.selected,
-                config.perm_vm.selected_id(self.compact.effective_query(&self.vm.query))?,
+                config
+                    .perm_vm
+                    .selected_id(self.compact.effective_query(&self.vm.query))?,
             ))
         } else {
             Some((
@@ -2079,6 +2090,21 @@ mod tests {
         // Shown, the popup's logic runs inside `run_ui`, where input is fresh.
         let mut output = ctx.run_ui(raw, |ui| app.watch_cycle_release(ui.ctx()));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn fallback_keeps_substring_whitespace_literal_on_the_next_edit() {
+        let mut app = cycle_rig();
+        app.vm.query = "absent".into();
+        app.reset_compact(false);
+        app.restart_fuzzy_search();
+        app.vm.query = " ".into();
+        assert!(!app.compact.query_is_empty(&app.vm.query));
+        app.vm.query.clear();
+        app.on_bridge(UiEvent::Config(
+            serde_json::json!({"popup":{"search_mode":"words"}}),
+        ));
+        assert!(app.compact.query_is_empty(" "));
     }
 
     #[test]

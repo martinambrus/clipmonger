@@ -20,7 +20,7 @@ pub enum SearchMode {
     Words,
     /// Query scalars in order, ignoring query whitespace.
     Fuzzy,
-    /// Rust regex, case-insensitive unless the pattern contains uppercase.
+    /// Rust regex, case-insensitive unless the pattern has uppercase literals.
     Regex,
 }
 
@@ -105,15 +105,15 @@ impl SearchPattern {
         if self.browse {
             return Some(0);
         }
-        let mut matches = PartMatches::default();
+        let mut aggregate = PartMatches::default();
         for part in parts {
             let mut matcher = self.matcher();
             for c in part.chars() {
                 matcher.feed(c);
             }
-            matches.absorb(matcher);
+            aggregate.absorb(matcher);
         }
-        matches.finish()
+        aggregate.finish()
     }
 
     /// Evaluate an in-memory text using the same rules as streamed history.
@@ -197,7 +197,7 @@ impl SearchMatcher {
 #[derive(Default)]
 pub(crate) struct PartMatches {
     best: Option<u8>,
-    words: Option<Vec<Option<u8>>>,
+    words: Option<Vec<bool>>,
 }
 impl PartMatches {
     pub(crate) fn absorb(&mut self, matcher: SearchMatcher) {
@@ -205,11 +205,20 @@ impl PartMatches {
             return;
         }
         if let MatcherState::Words(matchers) = matcher.state {
-            let words = self.words.get_or_insert_with(|| vec![None; matchers.len()]);
-            for (best, matcher) in words.iter_mut().zip(matchers) {
-                if let Some(tier) = matcher.finish_rank() {
-                    *best = Some(best.map_or(tier, |prior| prior.min(tier)));
+            let words = self
+                .words
+                .get_or_insert_with(|| vec![false; matchers.len()]);
+            let mut first: Option<(usize, u8)> = None;
+            for (matched, matcher) in words.iter_mut().zip(matchers) {
+                if let Some(found) = matcher.finish_position() {
+                    *matched = true;
+                    if first.is_none_or(|prior| found.0 < prior.0) {
+                        first = Some(found);
+                    }
                 }
+            }
+            if let Some((_, tier)) = first {
+                self.best = Some(self.best.map_or(tier, |prior| prior.min(tier)));
             }
         } else if let Some(tier) = matcher.finish() {
             self.best = Some(self.best.map_or(tier, |prior| prior.min(tier)));
@@ -220,10 +229,10 @@ impl PartMatches {
         if let Some(words) = self.words {
             if words.is_empty() {
                 Some(0)
+            } else if words.into_iter().all(|matched| matched) {
+                self.best
             } else {
-                words
-                    .into_iter()
-                    .try_fold(2, |best, tier| Some(best.min(tier?)))
+                None
             }
         } else {
             self.best
@@ -289,10 +298,32 @@ mod tests {
     use super::*;
 
     fn rank(mode: SearchMode, query: &str, text: &str, split: usize) -> Option<u8> {
+        use crate::sql_text_stream::{TextColumn, TextCursor};
+        use std::num::NonZeroUsize;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE clips(search_text TEXT); BEGIN;")
+            .unwrap();
+        conn.execute("INSERT INTO clips VALUES(?1)", [text])
+            .unwrap();
+        let mut cursor = TextCursor::new(&conn, 1, TextColumn::SearchText).unwrap();
         let mut matcher = SearchPattern::new(query, mode).unwrap().matcher();
-        for chunk in [&text[..split], &text[split..]] {
-            for c in chunk.chars() {
-                matcher.feed(c);
+        let mut read = 0;
+        loop {
+            // Make the actual SQL byte stream stop at this split, including
+            // splits inside a scalar; the cursor must retain its UTF-8 carry.
+            let budget = if read < split {
+                split - read
+            } else {
+                text.len() - read
+            };
+            let step = cursor
+                .step(&conn, NonZeroUsize::new(budget.max(1)).unwrap(), |c| {
+                    matcher.feed(c);
+                })
+                .unwrap();
+            read += step.bytes_read;
+            if step.eof {
+                break;
             }
         }
         matcher.finish()
@@ -317,12 +348,65 @@ mod tests {
             (SearchMode::Words, "hit", "a hit", Some(1)),
             (SearchMode::Fuzzy, "ht", "a hit", Some(1)),
         ] {
-            for split in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            for split in 0..=text.len() {
                 assert_eq!(
                     rank(mode, query, text, split),
                     expected,
                     "{mode:?} {query:?} {text:?} split {split}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn fix1_words_rank_the_first_occurrence_in_each_part() {
+        let pattern = SearchPattern::new("foo hit", SearchMode::Words).unwrap();
+        assert_eq!(pattern.rank_parts(&["xfoo a hit"]), Some(2));
+        assert_eq!(pattern.rank_parts(&["xfoo a hit", "foo"]), Some(0));
+        assert_eq!(pattern.rank_parts(&["foo", "hit"]), Some(0));
+    }
+
+    #[test]
+    fn fix1_tiers_agree_with_independent_first_position_oracle() {
+        for prefix in ["", "  ", "x ", "x.", "x_", "xx", "é", "é "] {
+            for body in ["HIT", "hxxit", "hi", "miss"] {
+                let text = format!("{prefix}{body}");
+                for mode in [
+                    SearchMode::Substring,
+                    SearchMode::Words,
+                    SearchMode::Fuzzy,
+                    SearchMode::Regex,
+                ] {
+                    let lower = text.to_lowercase();
+                    let start = if mode == SearchMode::Fuzzy {
+                        let mut chars = lower.char_indices();
+                        let first = chars.find(|(_, c)| *c == 'h').map(|(i, _)| i);
+                        first.filter(|_| {
+                            chars.any(|(_, c)| c == 'i') && chars.any(|(_, c)| c == 't')
+                        })
+                    } else {
+                        lower.find("hit")
+                    };
+                    let expected = start.map(|i| {
+                        let before = &lower[..i];
+                        if before.chars().all(char::is_whitespace) {
+                            0
+                        } else if before
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                        {
+                            2
+                        } else {
+                            1
+                        }
+                    });
+                    assert_eq!(
+                        SearchPattern::new("hit", mode).unwrap().rank(&text),
+                        expected,
+                        "{mode:?} {text:?}"
+                    );
+                }
             }
         }
     }
@@ -366,7 +450,7 @@ mod tests {
                 ("σ", "AΣ ", None),
                 ("σ", "AΣA", Some(2)),
             ] {
-                for split in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                for split in 0..=text.len() {
                     assert_eq!(
                         rank(mode, query, text, split),
                         expected,

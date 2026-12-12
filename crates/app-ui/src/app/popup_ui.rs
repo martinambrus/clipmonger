@@ -359,10 +359,12 @@ impl PopupApp {
         } else if !self.vm.banner().is_empty() {
             ui.label(self.vm.banner());
         }
-        if !self.compact.query_is_empty(&self.vm.query) {
-            if let Some(message) = self.compact.search_status() {
-                ui.label(message);
-            }
+        if let Some(message) = self
+            .compact
+            .search_status()
+            .filter(|_| !self.compact.query_is_empty(&self.vm.query))
+        {
+            ui.label(message);
         }
         ui.label(self.vm.status_line());
         footer.settings = ui.button(strings::text("config.open_config")).clicked();
@@ -431,13 +433,16 @@ impl PopupApp {
             thumbs.begin_frame();
         }
         if let Ok(mut config) = self.config.lock() {
-            let permanent_view = config.perm_source.is_some() && self.compact.query_is_empty(&query);
+            let permanent_view =
+                config.perm_source.is_some() && self.compact.query_is_empty(&query);
             if config.perm_source.is_some() {
                 if permanent_view && !self.shell.desired().settings_open {
                     if query != self.last_query {
                         config.perm_vm.selected = 0;
                     }
-                    config.perm_vm.clamp_for(self.compact.effective_query(&query));
+                    config
+                        .perm_vm
+                        .clamp_for(self.compact.effective_query(&query));
                 }
                 config.perm_source = (!config.perm_vm.group_names().is_empty())
                     .then_some(config.perm_vm.active_group);
@@ -529,12 +534,16 @@ impl PopupApp {
                         }
                     });
                 }
-                if perm_source.is_some() && !group_names.is_empty() && self.compact.query_is_empty(&query) {
+                if perm_source.is_some()
+                    && !group_names.is_empty()
+                    && self.compact.query_is_empty(&query)
+                {
                     let rows: Vec<(usize, String, bool, uuid::Uuid)> = self
                         .config
                         .lock()
                         .map(|config| {
-                            let visible = config.perm_vm.visible(self.compact.effective_query(&query));
+                            let visible =
+                                config.perm_vm.visible(self.compact.effective_query(&query));
                             visible
                                 .iter()
                                 .enumerate()
@@ -871,9 +880,11 @@ impl PopupApp {
         }
         // Search results and a list still loading say nothing about the size
         // the clips need.
-        if let (Some(overflow), true, false) =
-            (list_overflow, self.compact.query_is_empty(&query), self.compact.loading)
-        {
+        if let (Some(overflow), true, false) = (
+            list_overflow,
+            self.compact.query_is_empty(&query),
+            self.compact.loading,
+        ) {
             let font = egui::TextStyle::Body.resolve(ui.style());
             let glyph = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'n'));
             #[allow(clippy::cast_precision_loss)]
@@ -945,18 +956,18 @@ impl PopupApp {
                     if let Ok(mut config) = self.config.lock() {
                         config.perm_vm.select_group(index);
                         config.perm_source = Some(config.perm_vm.active_group);
-                        let q = self.compact.effective_query(&self.vm.query).to_owned();
-                        config.perm_vm.clamp_for(&q);
+                        let q = self.compact.effective_query(&self.vm.query);
+                        config.perm_vm.clamp_for(q);
                     }
                     self.request_reveal(ui.ctx());
                 }
             }
         }
         if let Some(row) = clicked_perm_row {
-            let q = self.compact.effective_query(&self.vm.query).to_owned();
+            let q = self.compact.effective_query(&self.vm.query);
             let activate = self.config.lock().map_or(None, |mut config| {
                 config.perm_vm.selected = row;
-                config.perm_vm.selected_id(&q)
+                config.perm_vm.selected_id(q)
             });
             if let Some(id) = activate {
                 self.apply_effect(popup::VmEffect::ExecPermanent(id));

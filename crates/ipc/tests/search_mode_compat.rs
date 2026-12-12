@@ -8,5 +8,8 @@ fn fix1_default_search_mode_is_omitted_for_old_daemons() {
     let mut params: HistoryCompactParams = serde_json::from_value(old.clone()).unwrap();
     assert_eq!(serde_json::to_value(&params).unwrap(), old);
     params.search_mode = SearchMode::Regex;
-    assert_eq!(serde_json::to_value(&params).unwrap()["search_mode"], "regex");
+    assert_eq!(
+        serde_json::to_value(&params).unwrap()["search_mode"],
+        "regex"
+    );
 }
