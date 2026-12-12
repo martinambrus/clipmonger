@@ -7,7 +7,12 @@
  * pasted into a file manager instead of the paths as text. */
 export interface AssistRequest { id: number; mime: string; data_b64?: string; size?: number; chunks?: number; inject: boolean; methods?: PasteRule[]; clipboard_only?: boolean; files_b64?: string }
 /** The `paste.assist_done` answer. */
-export interface AssistDone { id: number; ok: boolean; injected: boolean; error?: string; clipboard_only?: boolean; method_unsupported?: boolean }
+export interface AssistDone { id: number; ok: boolean; injected: boolean; error?: string; clipboard_only?: boolean; method_unsupported?: boolean; paste_methods?: 1 }
+
+/** Confirms that this extension applied the daemon's method policy. */
+export function withMethodCapability(done: AssistDone): AssistDone {
+  return { ...done, paste_methods: 1 };
+}
 
 /** Largest chunked paste accepted (the daemon's default capture cap). */
 export const MAX_ASSIST_BYTES = 64 * 1024 * 1024;
@@ -89,8 +94,40 @@ export interface PasteRule { app: string; chord: string }
 const METHODS = new Set(['ctrl+v', 'ctrl+shift+v', 'shift+insert', 'type', 'none']);
 const normalizeApp = (id: string) => id.trim().toLowerCase().replace(/\.(desktop|exe)$/, '');
 
-/** The daemon supplies specific rules, terminal defaults, then wildcard. */
-export function resolvePasteMethod(rules: readonly PasteRule[], ids: readonly string[]): PasteMethod {
+// Compatibility with daemons that predate method tables. Keep in sync with
+// SHIFT_PASTE_APPS in crates/platform/src/paste_policy.rs.
+const LEGACY_TERMINALS = new Set([
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "org.gnome.terminal",
+    "kgx",
+    "org.gnome.console",
+    "ptyxis",
+    "org.gnome.ptyxis",
+    "konsole",
+    "org.kde.konsole",
+    "xfce4-terminal",
+    "tilix",
+    "com.gexperts.tilix",
+    "terminator",
+    "alacritty",
+    "kitty",
+    "foot",
+    "footclient",
+    "wezterm",
+    "wezterm-gui",
+    "org.wezfurlong.wezterm",
+    "guake",
+    "tilda",
+    "terminology",
+    "st",
+    "com.system76.cosmicterm",
+    "cosmic-term",
+]);
+
+/** A supplied table is already ordered; absent tables use the legacy defaults. */
+export function resolvePasteMethod(rules: readonly PasteRule[] | undefined, ids: readonly string[]): PasteMethod {
+  if (rules === undefined) return ids.some((id) => LEGACY_TERMINALS.has(normalizeApp(id))) ? 'ctrl+shift+v' : 'ctrl+v';
   const rule = rules.find((r) => r.app.trim() === '*' || (r.app.trim() !== '' && ids.some((id) => id.trim() !== '' && normalizeApp(id) === normalizeApp(r.app))));
   return rule && METHODS.has(rule.chord) ? rule.chord as PasteMethod : 'ctrl+v';
 }

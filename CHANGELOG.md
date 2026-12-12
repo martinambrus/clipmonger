@@ -32,7 +32,9 @@ reserved for the release that passes all seg-11 §5 gates.
   “Copied — paste it yourself” without reopening or focusing the popup, including
   permanent picks. Linux also notifies for permanent hotkeys from native workers;
   Windows and macOS show
-  the notice only while the popup is open. GNOME receives the daemon’s ordered rules;
+  the notice only while the popup is open. GNOME receives the daemon’s ordered rules,
+  retains terminal defaults with older daemons, and confirms method support;
+  unconfirmed non-default policies emit one extension-version warning.
   Linux falls back from typing to Ctrl+V with one runtime warning. Windows
   keeps the established Ctrl+V chord driver and sends Insert as an extended key.
 

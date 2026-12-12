@@ -8,7 +8,7 @@ import Clutter from 'gi://Clutter';
 import { notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
-import { parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs } from './pasteplan.js';
+import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs } from './pasteplan.js';
 import { windowAppIds } from './capture.js';
 /** Pause between the focus settling and the injected Ctrl+V. */
 const POLL_MS = 25;
@@ -76,6 +76,9 @@ export class PasteAssist {
     /** Handle one daemon `paste.assist`; never throws. `fetchChunk` pulls
      * chunk `seq` of a clip too large to arrive inline (base64). */
     async assist(params, fetchChunk) {
+        return withMethodCapability(await this.assistRequest(params, fetchChunk));
+    }
+    async assistRequest(params, fetchChunk) {
         const req = parseAssist(params);
         const id = req?.id ?? 0;
         if (!req)
@@ -100,7 +103,7 @@ export class PasteAssist {
                 return { id, ok: false, injected: false, error: 'paste data incomplete' };
             bytes = joined;
         }
-        const method = resolvePasteMethod(req.methods ?? [], this.popupTarget?.ids ?? []);
+        const method = resolvePasteMethod(req.methods, this.popupTarget?.ids ?? []);
         const clipboardOnly = req.clipboard_only || method === 'none';
         // A file list pastes into a file manager as files: Shell's clipboard
         // holds one format, and the paths as text paste nothing there.

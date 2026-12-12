@@ -2,23 +2,73 @@
 use super::{DaemonState, IpcError, Value};
 use clipmonger_platform::paste_policy::{resolve_paste_delivery, PasteMethod, PasteSelection};
 
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    test
+))]
 pub(super) fn supported_method(method: PasteMethod, can_type: bool) -> PasteMethod {
     if method == PasteMethod::Type && !can_type {
-        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            super::daemon_runtime_emit(
-                clipmonger_core::runtime_log::Severity::Warn,
-                "paste.method_unsupported",
-                &[("class", "type")],
-            );
-        }
+        warn_type_unsupported();
         PasteMethod::CtrlV
     } else {
         method
     }
 }
 
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    test
+))]
+pub(super) fn warn_type_unsupported() {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        super::daemon_runtime_emit(
+            clipmonger_core::runtime_log::Severity::Warn,
+            "paste.method_unsupported",
+            &[("class", "type")],
+        );
+    }
+}
+
+#[cfg(linux_wayland)]
+pub(super) fn warn_extension_outdated(
+    methods: &Value,
+    answer: &Value,
+    warned: &std::sync::atomic::AtomicBool,
+) -> bool {
+    let unconfirmed = answer.get("paste_methods").and_then(Value::as_u64) != Some(1);
+    // Older extensions do not report the chosen method or target identities.
+    // Warn conservatively when their reply cannot confirm a non-default rule.
+    let nondefault = methods.as_array().is_some_and(|rules| {
+        rules.iter().any(|rule| {
+            rule.get("chord")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<PasteMethod>().ok())
+                .is_some_and(|method| method != PasteMethod::CtrlV)
+        })
+    });
+    if unconfirmed && nondefault && !warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        super::daemon_runtime_emit(
+            clipmonger_core::runtime_log::Severity::Warn,
+            "paste.extension_outdated",
+            &[("class", "methods_unconfirmed")],
+        );
+        return true;
+    }
+    false
+}
+
 impl DaemonState {
+    #[cfg(any(
+        all(windows, feature = "backend-windows"),
+        linux_x11,
+        linux_wayland,
+        test
+    ))]
     pub(super) fn resolved_paste_method(&self, ids: &[&str], can_type: bool) -> PasteMethod {
         supported_method(
             self.paste_selection(ids, cfg!(target_os = "macos")).method,
@@ -91,6 +141,23 @@ impl DaemonState {
     }
 }
 
+/// Global typing preserves rich clips; explicit typing intentionally takes plain text.
+#[cfg(any(macos_backend, test))]
+pub(super) fn macos_typing_text(
+    selection: PasteSelection,
+    payloads: &[(String, Vec<u8>)],
+    limit: u64,
+) -> Option<&str> {
+    if selection.method != PasteMethod::Type || (!selection.explicit && payloads.len() != 1) {
+        return None;
+    }
+    payloads
+        .iter()
+        .find(|(mime, _)| mime.starts_with("text/plain"))
+        .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
+        .filter(|text| text.chars().count() as u64 <= limit)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +228,20 @@ mod tests {
         }
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(linux_wayland)]
+    #[test]
+    fn old_extensions_warn_once_for_unconfirmed_nondefault_policy() {
+        let warned = std::sync::atomic::AtomicBool::new(false);
+        let old = serde_json::json!({"ok":true,"injected":true});
+        let modern = serde_json::json!({"ok":true,"paste_methods":1});
+        let standard = serde_json::json!([{"app":"*","chord":"ctrl+v"}]);
+        let custom = serde_json::json!([{"app":"*","chord":"none"}]);
+        assert!(!warn_extension_outdated(&standard, &old, &warned));
+        assert!(!warn_extension_outdated(&custom, &modern, &warned));
+        assert!(warn_extension_outdated(&custom, &old, &warned));
+        assert!(!warn_extension_outdated(&custom, &old, &warned));
     }
 
     #[test]
@@ -277,21 +358,4 @@ mod x11_tests {
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
-}
-
-/// Global typing preserves rich clips; explicit typing intentionally takes plain text.
-#[cfg(any(macos_backend, test))]
-pub(super) fn macos_typing_text(
-    selection: PasteSelection,
-    payloads: &[(String, Vec<u8>)],
-    limit: u64,
-) -> Option<&str> {
-    if selection.method != PasteMethod::Type || (!selection.explicit && payloads.len() != 1) {
-        return None;
-    }
-    payloads
-        .iter()
-        .find(|(mime, _)| mime.starts_with("text/plain"))
-        .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
-        .filter(|text| text.chars().count() as u64 <= limit)
 }

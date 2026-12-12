@@ -17,6 +17,9 @@ use clipmonger_platform::types::HotkeyId;
 
 use crate::DaemonState;
 
+#[cfg(linux_wayland)]
+static EXTENSION_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Starts the UI process; returns whether one was started.
 pub type UiLauncher = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
@@ -180,6 +183,7 @@ impl DaemonState {
         if let Some(files) = files {
             params["files_b64"] = serde_json::Value::from(crate::encode_thumbnail_png(files));
         }
+        let methods = params.get("methods").cloned().unwrap_or_default();
         let delivered = hub.publish(PASTE_ASSIST_TOPIC, params) > 0;
         let answer = delivered
             .then(|| rx.recv_timeout(assist_wait(bytes.len())).ok())
@@ -219,6 +223,7 @@ impl DaemonState {
         }
         let files = files.filter(|_| answer.get("clipboard_only").and_then(serde_json::Value::as_bool) != Some(true));
         let hashes = self.assist_capture_hashes(mime, bytes, files);
+        super::paste_methods::warn_extension_outdated(&methods, &answer, &EXTENSION_WARNED);
         if let Ok(mut trigger) = self.popup.lock() {
             trigger.last_assist = Some((hashes, Instant::now()));
         }
@@ -243,10 +248,7 @@ impl DaemonState {
             .and_then(serde_json::Value::as_bool)
             == Some(true)
         {
-            super::paste_methods::supported_method(
-                clipmonger_platform::paste_policy::PasteMethod::Type,
-                false,
-            );
+            super::paste_methods::warn_type_unsupported();
         }
         if answer
             .get("clipboard_only")

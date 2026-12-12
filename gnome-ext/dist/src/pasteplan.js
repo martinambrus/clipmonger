@@ -1,4 +1,8 @@
 // Pure paste-assist plan (daemon `paste.assist` on GNOME Wayland). No gi:// imports.
+/** Confirms that this extension applied the daemon's method policy. */
+export function withMethodCapability(done) {
+    return { ...done, paste_methods: 1 };
+}
 /** Largest chunked paste accepted (the daemon's default capture cap). */
 export const MAX_ASSIST_BYTES = 64 * 1024 * 1024;
 /** Most chunks one paste may take. */
@@ -75,8 +79,40 @@ export function assistStep(o) {
 }
 const METHODS = new Set(['ctrl+v', 'ctrl+shift+v', 'shift+insert', 'type', 'none']);
 const normalizeApp = (id) => id.trim().toLowerCase().replace(/\.(desktop|exe)$/, '');
-/** The daemon supplies specific rules, terminal defaults, then wildcard. */
+// Compatibility with daemons that predate method tables. Keep in sync with
+// SHIFT_PASTE_APPS in crates/platform/src/paste_policy.rs.
+const LEGACY_TERMINALS = new Set([
+    "gnome-terminal",
+    "gnome-terminal-server",
+    "org.gnome.terminal",
+    "kgx",
+    "org.gnome.console",
+    "ptyxis",
+    "org.gnome.ptyxis",
+    "konsole",
+    "org.kde.konsole",
+    "xfce4-terminal",
+    "tilix",
+    "com.gexperts.tilix",
+    "terminator",
+    "alacritty",
+    "kitty",
+    "foot",
+    "footclient",
+    "wezterm",
+    "wezterm-gui",
+    "org.wezfurlong.wezterm",
+    "guake",
+    "tilda",
+    "terminology",
+    "st",
+    "com.system76.cosmicterm",
+    "cosmic-term",
+]);
+/** A supplied table is already ordered; absent tables use the legacy defaults. */
 export function resolvePasteMethod(rules, ids) {
+    if (rules === undefined)
+        return ids.some((id) => LEGACY_TERMINALS.has(normalizeApp(id))) ? 'ctrl+shift+v' : 'ctrl+v';
     const rule = rules.find((r) => r.app.trim() === '*' || (r.app.trim() !== '' && ids.some((id) => id.trim() !== '' && normalizeApp(id) === normalizeApp(r.app))));
     return rule && METHODS.has(rule.chord) ? rule.chord : 'ctrl+v';
 }

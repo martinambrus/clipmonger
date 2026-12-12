@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, joinChunks, injectSettleMs, SMALL_TEXT_BYTES, FOCUS_WAIT_MS, PRESS_TARGET_MAX_AGE_MS, MAX_ASSIST_CHUNKS } from '../src/pasteplan.js';
+import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, joinChunks, injectSettleMs, SMALL_TEXT_BYTES, FOCUS_WAIT_MS, PRESS_TARGET_MAX_AGE_MS, MAX_ASSIST_CHUNKS } from '../src/pasteplan.js';
 test('parseAssist validates the daemon request', () => {
     assert.deepEqual(parseAssist({ id: 3, mime: 'text/plain', data_b64: 'aGk=', inject: true }), { id: 3, mime: 'text/plain', data_b64: 'aGk=', inject: true });
     assert.equal(parseAssist({ id: 3, mime: 'text/plain', data_b64: 'aGk=' })?.inject, false);
@@ -86,4 +86,12 @@ test('method table parses safely and empty program rows never match missing iden
     assert.deepEqual(parseAssist({ id: 1, mime: 'text/plain', data_b64: '', methods })?.methods, methods);
     assert.equal(parseAssist({ id: 1, mime: 'text/plain', data_b64: '', methods: [{ app: 'x', chord: 7 }] }), null);
     assert.equal(resolvePasteMethod([{ app: '*', chord: 'invalid' }], ['x']), 'ctrl+v');
+});
+test('an older daemon without methods retains terminal defaults', () => {
+    assert.equal(resolvePasteMethod(undefined, ['Kitty.desktop']), 'ctrl+shift+v');
+    assert.equal(resolvePasteMethod(undefined, ['firefox']), 'ctrl+v');
+    assert.equal(resolvePasteMethod([], ['kitty']), 'ctrl+v');
+});
+test('method-aware paste replies confirm their capability including none', () => {
+    assert.deepEqual(withMethodCapability({ id: 4, ok: true, injected: false, clipboard_only: true }), { id: 4, ok: true, injected: false, clipboard_only: true, paste_methods: 1 });
 });

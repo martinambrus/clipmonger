@@ -9,7 +9,7 @@ import { notify } from 'resource:///org/gnome/shell/ui/main.js';
 import type { CaptureRelay } from './capture.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
-import { parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs, type AssistDone } from './pasteplan.js';
+import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs, type AssistDone } from './pasteplan.js';
 import { windowAppIds } from './capture.js';
 
 /** Pause between the focus settling and the injected Ctrl+V. */
@@ -74,6 +74,10 @@ export class PasteAssist {
   /** Handle one daemon `paste.assist`; never throws. `fetchChunk` pulls
    * chunk `seq` of a clip too large to arrive inline (base64). */
   async assist(params: unknown, fetchChunk?: (id: number, seq: number) => Promise<string>): Promise<AssistDone> {
+    return withMethodCapability(await this.assistRequest(params, fetchChunk));
+  }
+
+  private async assistRequest(params: unknown, fetchChunk?: (id: number, seq: number) => Promise<string>): Promise<AssistDone> {
     const req = parseAssist(params);
     const id = req?.id ?? 0;
     if (!req) return { id, ok: false, injected: false, error: 'malformed paste request' };
@@ -92,7 +96,7 @@ export class PasteAssist {
       if (!joined) return { id, ok: false, injected: false, error: 'paste data incomplete' };
       bytes = joined;
     }
-    const method = resolvePasteMethod(req.methods ?? [], this.popupTarget?.ids ?? []);
+    const method = resolvePasteMethod(req.methods, this.popupTarget?.ids ?? []);
     const clipboardOnly = req.clipboard_only || method === 'none';
     // A file list pastes into a file manager as files: Shell's clipboard
     // holds one format, and the paths as text paste nothing there.
