@@ -72,7 +72,7 @@ fn add_oversize_uploads_metadata_without_bytes() {
         ],
     );
     assert!(output.status.success());
-    assert_eq!(requests[2]["params"]["bytes"], 6);
+    assert_eq!(requests[2]["params"]["bytes"], 5);
     assert_eq!(requests[2]["params"]["mime"], "text/plain;charset=utf-8");
     assert!(requests[2]["params"].get("upload").is_none());
 }

@@ -69,11 +69,8 @@ fn read_bounded(
         .take(limit)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
-    let mut size = bytes.len() as u64;
+    let size = bytes.len() as u64;
     if size > limit {
-        // Drain without retaining oversized data, keeping the stub's size accurate.
-        size =
-            size.saturating_add(std::io::copy(&mut input, &mut std::io::sink()).map_err(io_error)?);
         Ok((None, size))
     } else {
         Ok((Some(bytes), size))
@@ -92,8 +89,24 @@ mod tests {
         );
         assert_eq!(
             read_bounded(0, &[255, 1, 2, 3, 4][..], 4).unwrap(),
-            (None, 6)
+            (None, 5)
         );
         assert_eq!(read_bounded(1, &[][..], 0).unwrap(), (None, 1));
+    }
+    #[test]
+    fn oversize_stdin_stops_on_an_endless_reader() {
+        struct Endless(usize);
+        impl Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert!(self.0 < 4, "read beyond limit + 1 bytes");
+                let size = buf.len().min(4 - self.0);
+                buf[..size].fill(b'x');
+                self.0 += size;
+                Ok(size)
+            }
+        }
+        let mut input = Endless(0);
+        assert_eq!(read_bounded(b'x', &mut input, 4).unwrap(), (None, 5));
+        assert_eq!(input.0, 4);
     }
 }

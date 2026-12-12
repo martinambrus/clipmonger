@@ -1206,11 +1206,12 @@ fn repeat_stub(last: Option<&StubSeen>, next: &StubSeen) -> bool {
     })
 }
 
-fn stub_preview(entries: &[OversizeEntry], max_bytes: u64) -> String {
+fn stub_preview(entries: &[OversizeEntry], max_bytes: u64, bounded_input: bool) -> String {
     let details = entries
         .iter()
         .take(3)
         .map(|entry| match entry.bytes_hint {
+            Some(_) if bounded_input => format!("{} (over {max_bytes} B)", entry.mime),
             Some(bytes) => format!("{} ({bytes} B)", entry.mime),
             None => format!("{} (size unknown)", entry.mime),
         })
@@ -1232,6 +1233,7 @@ fn store_stub(
     max_bytes: u64,
     now: i64,
     mut random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
+    bounded_input: bool,
 ) -> Result<uuid::Uuid, IpcError> {
     // Existing OS entropy is fallible on every platform. No timestamp, /proc
     // or counter fallback: failure must happen before any Store write.
@@ -1243,7 +1245,7 @@ fn store_stub(
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let id = uuid::Uuid::from_bytes(bytes);
-    let preview = stub_preview(entries, max_bytes);
+    let preview = stub_preview(entries, max_bytes, bounded_input);
     // The same bounded label is searchable; formats are reconstructed from
     // payload rows by Store, so a true stub has formats=[], including in IPC.
     let clip_json = serde_json::json!({
@@ -1975,6 +1977,21 @@ fn store_payloads(
             }),
         ),
     }
+}
+
+fn capture_store_error(origin: &str, reason: Option<StoreFailure>) -> IpcError {
+    let failure = reason.unwrap_or_else(|| StoreFailure::fixed("store_failed"));
+    daemon_runtime_emit(
+        clipmonger_core::runtime_log::Severity::Error,
+        "capture.store_failed",
+        &[
+            ("operation", "store_insert"),
+            ("origin", runtime_origin(origin)),
+            ("class", failure.class),
+            ("code", &failure.code),
+        ],
+    );
+    IpcError::new("backend", "capture store failed".to_string())
 }
 
 /// Retention caps from `[history]` (seg-03 §8), halved under
@@ -3423,18 +3440,7 @@ impl DaemonState {
         let (decision, reason) = store_payloads(store, origin, sensitive, payloads, now_ms());
         let stored = matches!(decision, StoreDecision::Stored(_));
         if matches!(decision, StoreDecision::Failed) {
-            let failure = reason.unwrap_or_else(|| StoreFailure::fixed("store_failed"));
-            daemon_runtime_emit(
-                clipmonger_core::runtime_log::Severity::Error,
-                "capture.store_failed",
-                &[
-                    ("operation", "store_insert"),
-                    ("origin", runtime_origin(origin)),
-                    ("class", failure.class),
-                    ("code", &failure.code),
-                ],
-            );
-            return Err(IpcError::new("backend", "capture store failed".to_string()));
+            return Err(capture_store_error(origin, reason));
         }
         if stored {
             if capture {
@@ -3782,6 +3788,12 @@ impl DaemonState {
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
+    fn remember_stub(&self, seen: StubSeen) {
+        if let Ok(mut last) = self.last_stub.lock() {
+            *last = Some(seen);
+        }
+    }
+
     fn ingest_oversize_id(
         &self,
         origin: &str,
@@ -3869,13 +3881,19 @@ impl DaemonState {
         {
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
-        let id = store_stub(store, origin, &bounded, cfg.monitor.max_bytes, now, random)?;
+        let id = store_stub(
+            store,
+            origin,
+            &bounded,
+            cfg.monitor.max_bytes,
+            now,
+            random,
+            !capture,
+        )?;
         // Script input is not a clipboard bridge observation and must not
         // suppress a later real copy with the same format metadata.
         if capture {
-            if let Ok(mut last) = self.last_stub.lock() {
-                *last = Some(seen);
-            }
+            self.remember_stub(seen);
         }
         store
             .enforce_retention(&retention_limits(&cfg))

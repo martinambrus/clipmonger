@@ -70,6 +70,11 @@ fn add_oversize_is_metadata_only_and_binary_is_preserved() {
     let clip = state
         .handle("history.get", &serde_json::json!({"clip":stub["id"]}))
         .unwrap();
+    assert!(clip["clip"]["preview"]
+        .as_str()
+        .unwrap()
+        .contains("over 4 B"));
+    assert!(!clip["clip"]["preview"].as_str().unwrap().contains("100 B"));
     assert_eq!(clip["clip"]["bytes_total"], 0);
     assert_eq!(clip["clip"]["formats"], serde_json::json!([]));
     assert!(

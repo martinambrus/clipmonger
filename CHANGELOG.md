@@ -91,6 +91,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- CLI adds stop reading at the input limit plus one byte, so endless input
+  returns. Oversize script stubs show “over” the limit rather than an exact size.
+
 - CLI adds reject invalid MIME types before upload and release staged input
   on invalid requests. Adds also prune stale blob assemblies.
 
