@@ -1923,10 +1923,6 @@ fn store_payloads(
         .unwrap_or_default();
     let formats: Vec<String> = payloads.iter().map(|(mime, _)| mime.clone()).collect();
     let bytes_total: u64 = payloads.iter().map(|(_, bytes)| bytes.len() as u64).sum();
-    let mut fingerprint = Vec::new();
-    for (_, bytes) in payloads {
-        fingerprint.extend_from_slice(bytes);
-    }
     let clip_json = serde_json::json!({
         "id": new_id(id_seed),
         "created_ms": now,
@@ -1937,7 +1933,8 @@ fn store_payloads(
         "search_text": text.unwrap_or_default(),
         "formats": formats,
         "bytes_total": bytes_total,
-        "content_hash": fnv_hex(&fingerprint),
+        // Left empty: the store fills in the canonical content hash.
+        "content_hash": "",
         "rev": {"wall_ms": now, "dev": "daemon", "ctr": 0},
         "last_used_ms": now,
         "origin_dev": "daemon",
@@ -7293,7 +7290,9 @@ mod tests {
             .unwrap();
         assert_eq!(result["rows"].as_array().unwrap().len(), 1);
         assert_eq!(result["rows"][0]["kind"], "image");
-        assert_eq!(result["rows"][0]["thumbnail_hash"], "af63dc4c8601ec8c");
+        let expected =
+            clipmonger_core::hash::content_hash(&[("image/png".to_string(), b"a".to_vec())]);
+        assert_eq!(result["rows"][0]["thumbnail_hash"], expected.as_str());
     }
 
     #[test]

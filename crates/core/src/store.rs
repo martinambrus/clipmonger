@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::error::{BackendKind, CoreError};
 use crate::hash::content_hash;
 use crate::model::{Clip, PermanentClip, PermanentKind, Rev};
-use crate::policy::{self, DedupeCandidate, Limits};
+use crate::policy::Limits;
 
 #[path = "compact_index.rs"]
 mod compact_index;
@@ -1973,38 +1973,55 @@ impl Store {
     }
 
     /// Find a dedupe hit among the last live clips (D-F10).
-    fn dedupe_hit(&self, incoming: &str, exclude: &Uuid) -> Result<Option<Uuid>, CoreError> {
+    /// The live clip among the last [`DEDUPE_WINDOW`] whose content equals
+    /// `payloads` (hash `incoming`). A clip stored with a canonical hash is
+    /// compared by that hash alone; one from before it (a 16-digit
+    /// identity, or an import's own) is reloaded and compared by the v1
+    /// hash, which never decodes images.
+    fn dedupe_hit(
+        &self,
+        incoming: &str,
+        payloads: &[(String, Vec<u8>)],
+        exclude: &Uuid,
+    ) -> Result<Option<Uuid>, CoreError> {
         let conn = self.lock();
         let window = i64_from_usize(DEDUPE_WINDOW)?;
         let mut stmt = conn
-            .prepare("SELECT id FROM clips WHERE removed=0 ORDER BY last_used_ms DESC LIMIT ?1")
+            .prepare(
+                "SELECT id, content_hash FROM clips WHERE removed=0 \
+                 ORDER BY last_used_ms DESC LIMIT ?1",
+            )
             .map_err(|e| db_err(&e))?;
-        let ids: Vec<String> = stmt
-            .query_map(params![window], |r| r.get(0))
+        let rows: Vec<(String, String)> = stmt
+            .query_map(params![window], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(|e| db_err(&e))?
             .collect::<Result<_, _>>()
             .map_err(|e| db_err(&e))?;
         drop(stmt);
         let skip = exclude.to_string();
-        let mut cands = Vec::new();
-        for id in &ids {
+        let mut legacy_incoming: Option<String> = None;
+        for (id, stored) in &rows {
             if *id == skip {
                 continue;
             }
-            let Some(payloads) = Self::try_load_payloads(&conn, &self.blobs, id) else {
-                continue;
-            };
             let Ok(uuid) = id.parse::<Uuid>() else {
                 continue;
             };
-            cands.push(DedupeCandidate {
-                id: uuid,
-                content_hash: content_hash(&payloads),
-                removed: false,
-                last_used_ms: 0,
-            });
+            let equal = if crate::hash::is_canonical_hash(stored) {
+                stored == incoming
+            } else {
+                let Some(old) = Self::try_load_payloads(&conn, &self.blobs, id) else {
+                    continue;
+                };
+                let legacy = legacy_incoming
+                    .get_or_insert_with(|| crate::hash::legacy_content_hash(payloads));
+                crate::hash::legacy_content_hash(&old) == *legacy
+            };
+            if equal {
+                return Ok(Some(uuid));
+            }
         }
-        Ok(policy::find_dedupe(&cands, incoming, DEDUPE_WINDOW))
+        Ok(None)
     }
 
     /// Insert or upsert a clip with payloads; dedupe moves the hit to top.
@@ -2046,7 +2063,7 @@ impl Store {
             .find(|(mime, _)| mime == "text/uri-list")
             .and_then(|(_, bytes)| crate::uri_search::basenames(bytes).ok());
         if !payloads.is_empty() {
-            if let Some(hit) = self.dedupe_hit(&incoming, &clip.id)? {
+            if let Some(hit) = self.dedupe_hit(&incoming, payloads, &clip.id)? {
                 self.lock()
                     .execute(
                         "UPDATE clips SET last_used_ms=?1 WHERE id=?2",
@@ -2066,6 +2083,13 @@ impl Store {
                 ext.push((mime.clone(), String::new(), String::new()));
             }
         }
+        // A capture leaves its identity empty for the store to fill with the
+        // canonical hash just computed, so an image decodes once.
+        let stored_hash = if clip.content_hash.is_empty() && !payloads.is_empty() {
+            incoming.as_str()
+        } else {
+            clip.content_hash.as_str()
+        };
         let mut conn = self.lock();
         self.uri_epoch.fetch_add(1, Ordering::SeqCst);
         self.uri_incomplete.store(true, Ordering::SeqCst);
@@ -2082,7 +2106,7 @@ impl Store {
             params![
                 clip.id.to_string(), clip.created_ms, clip.source_app, clip.source_os,
                 i64::from(clip.pinned), i64::from(clip.removed), clip.preview, clip.search_text,
-                i64_from_u64(clip.bytes_total)?, clip.content_hash, clip.rev.wall_ms, clip.rev.dev,
+                i64_from_u64(clip.bytes_total)?, stored_hash, clip.rev.wall_ms, clip.rev.dev,
                 i64_from_u64(clip.rev.ctr)?, clip.last_used_ms, clip.origin_dev, clip.origin, !insert_only,
             ],
         ).map_err(|e| db_err(&e))?;

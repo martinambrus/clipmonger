@@ -18,6 +18,7 @@ rusqlite.workspace = true
 zip.workspace = true
 getrandom.workspace = true
 same-file = "1.0.6"
+png = "0.18"
 
 [lints]
 workspace = true

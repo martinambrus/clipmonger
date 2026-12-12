@@ -263,6 +263,12 @@ MUST NOT be promised in v1.
   OSs hashes equal). SHA-256 hex = `content_hash`. On capture, search
   last N (config `dedupe_window`, default 100, cliphist-proven) for
   equal hash → move-to-top instead of duplicate.
+  Implemented 2026-12-12 (pre-0.6.0): images are PNG pixels as 8-bit RGBA
+  plus width and height (an undecodable PNG hashes as its bytes); the
+  capture stores this hash as `content_hash` (64 hex digits) and the
+  window scan compares stored values. Rows from 0.5.x carry a 16-digit
+  FNV identity and are compared by the 0.5.x hash (PNG bytes), so an
+  upgrade decodes no old images.
 - `search_text` (review finding 32): stable width-independent string =
   full text (or "" for non-text) + `\n` + URI basenames + `\n` +
   source_app — OMITTED when `privacy.strict` is set (H-08) —

@@ -5,6 +5,17 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ## [Unreleased]
 
+### Changed
+
+- The same picture copied twice is now one history entry even when the
+  two copies were saved differently, for example by two apps or a
+  screenshot tool and a browser. Pictures are compared by their pixels
+  instead of their file bytes. Pictures already in the history are still
+  compared the old way.
+- A copy is checked against the recent history without reading the
+  recent clips back from disk, so copying stays fast with many large
+  clips in the history.
+
 ### Fixed
 
 - A number or text copied from a LibreOffice or Microsoft Office document

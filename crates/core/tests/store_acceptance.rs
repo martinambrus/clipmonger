@@ -461,6 +461,87 @@ fn t305_store_dedupe_move_to_top() {
     assert_eq!(ids[0], first.id, "dedupe hit moves to top");
 }
 
+/// A 2x2 opaque PNG of fixed pixels, encoded as RGB or as RGBA.
+fn png_picture(with_alpha: bool) -> Vec<u8> {
+    let rgb = [255u8, 0, 0, 0, 255, 0, 0, 0, 255, 9, 9, 9];
+    let (color, data): (png::ColorType, Vec<u8>) = if with_alpha {
+        let rgba = rgb
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
+        (png::ColorType::Rgba, rgba)
+    } else {
+        (png::ColorType::Rgb, rgb.to_vec())
+    };
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 2, 2);
+    encoder.set_color(color);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&data).unwrap();
+    writer.finish().unwrap();
+    out
+}
+
+fn image_clip(last_used_ms: i64, content_hash: &str) -> Clip {
+    let mut clip = sample_clip(Uuid::now_v7(), "", "", last_used_ms);
+    clip.formats = vec!["image/png".to_string()];
+    clip.content_hash = content_hash.to_string();
+    clip
+}
+
+#[test]
+fn same_picture_from_two_encoders_is_one_clip() {
+    let profile = unique_dir("pixel-dedupe");
+    let store = Store::open(&profile).expect("open");
+    let first = image_clip(1_700_000_002_000, "");
+    let png_rgb = vec![("image/png".to_string(), png_picture(false))];
+    store.insert_clip(&first, &png_rgb).expect("first insert");
+    let stored = store.get_clip(first.id).unwrap().unwrap().0.content_hash;
+    assert_eq!(stored, clipmonger_core::hash::content_hash(&png_rgb));
+    assert!(model::valid_clip_content_hash(&stored));
+
+    let png_rgba = vec![("image/png".to_string(), png_picture(true))];
+    assert_ne!(png_rgb, png_rgba);
+    let outcome = store
+        .insert_clip(&image_clip(1_700_000_002_001, ""), &png_rgba)
+        .expect("second insert");
+    assert!(matches!(outcome, InsertOutcome::MovedToTop(hit) if hit == first.id));
+    assert_eq!(history_ids(&store), vec![first.id]);
+}
+
+#[test]
+fn clips_from_before_the_pixel_hash_still_dedupe_as_in_v1() {
+    let profile = unique_dir("legacy-dedupe");
+    let store = Store::open(&profile).expect("open");
+    let text = text_payloads("same-content");
+    let old_text = sample_clip(Uuid::now_v7(), "t", "t", 1_700_000_002_000);
+    let mut v1_identity = old_text.clone();
+    v1_identity.content_hash = "0123456789abcdef".to_string();
+    store.insert_clip(&v1_identity, &text).expect("old text");
+    let old_image = image_clip(1_700_000_002_001, "fedcba9876543210");
+    let png_rgb = vec![("image/png".to_string(), png_picture(false))];
+    store.insert_clip(&old_image, &png_rgb).expect("old image");
+
+    let mut same_text = sample_clip(Uuid::now_v7(), "t", "t", 1_700_000_002_002);
+    same_text.content_hash = String::new();
+    let outcome = store.insert_clip(&same_text, &text).expect("text again");
+    assert!(matches!(outcome, InsertOutcome::MovedToTop(hit) if hit == old_text.id));
+
+    let same_bytes = store
+        .insert_clip(&image_clip(1_700_000_002_003, ""), &png_rgb)
+        .expect("same image bytes");
+    assert!(matches!(same_bytes, InsertOutcome::MovedToTop(hit) if hit == old_image.id));
+
+    // Old clips are compared by their bytes, so a re-encoded picture is new.
+    let png_rgba = vec![("image/png".to_string(), png_picture(true))];
+    let reencoded = store
+        .insert_clip(&image_clip(1_700_000_002_004, ""), &png_rgba)
+        .expect("re-encoded image");
+    assert!(!matches!(reencoded, InsertOutcome::MovedToTop(_)));
+    assert_eq!(history_ids(&store).len(), 3);
+}
+
 #[test]
 fn t305_store_retention_purge_pinned_exempt() {
     let profile = unique_dir("t305-retention");
