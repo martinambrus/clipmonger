@@ -10,6 +10,11 @@ reserved for the release that passes all seg-11 §5 gates.
 - Settings › About and Help: **Send feedback…** opens a GitHub issue form
   with the version and system filled in. Nothing is sent until you submit
   it.
+- Whitespace-only copies are no longer kept in history by default, including
+  non-breaking and zero-width spaces. Copies with a picture or file list are
+  still kept. Settings › History can turn this off (`monitor.drop_blank`),
+  and the popup says when the latest copy contained only spaces.
+
 - A new default popup layout, after ArsClip: pinned clips on top, the
   history in clip sets of 15 (Clip set 1–15, 16–30, …) with one set open
   at a time, and the permanent groups below as sections that open one at a

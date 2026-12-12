@@ -120,6 +120,8 @@ pub struct MonitorConfig {
     pub max_bytes: u64,
     #[serde(default)]
     pub min_len: u64,
+    #[serde(default = "default_true")]
+    pub drop_blank: bool,
     #[serde(default)]
     pub scroll_lock_toggle: bool,
     /// App classes to ignore. Default empty; per-OS classes land with backends.
@@ -142,12 +144,59 @@ impl Default for MonitorConfig {
             formats: default_formats(),
             max_bytes: default_max_bytes(),
             min_len: 0,
+            drop_blank: true,
             scroll_lock_toggle: false,
             ignores: Vec::new(),
             poll_ms: default_poll_ms(),
             capture_primary: false,
             primary_debounce_ms: default_primary_debounce_ms(),
             extra: BTreeMap::new(),
+        }
+    }
+}
+
+impl MonitorConfig {
+    fn apply_env(&mut self) {
+        if let Some(v) = env_str("CLIPMONGER_MONITOR_MAX_BYTES") {
+            if let Ok(n) = v.parse::<u64>() {
+                self.max_bytes = n;
+            }
+        }
+        if let Some(v) = env_str("CLIPMONGER_MONITOR_MIN_LEN") {
+            if let Ok(n) = v.parse::<u64>() {
+                self.min_len = n;
+            }
+        }
+        if let Some(v) = env_str("CLIPMONGER_MONITOR_DROP_BLANK") {
+            if let Ok(b) = v.parse::<bool>() {
+                self.drop_blank = b;
+            }
+        }
+        if let Some(v) = env_str("CLIPMONGER_MONITOR_SCROLL_LOCK_TOGGLE") {
+            if let Ok(b) = v.parse::<bool>() {
+                self.scroll_lock_toggle = b;
+            }
+        }
+        if let Some(v) = env_str("CLIPMONGER_MONITOR_POLL_MS") {
+            if let Ok(n) = v.parse::<u64>() {
+                self.poll_ms = n;
+            }
+        }
+        if let Some(v) = env_str("CLIPMONGER_MONITOR_PRIMARY_DEBOUNCE_MS") {
+            if let Ok(n) = v.parse::<u64>() {
+                self.primary_debounce_ms = n;
+            }
+        }
+        if let Some(v) = env_str("CLIPMONGER_MONITOR_CAPTURE_PRIMARY") {
+            if let Ok(b) = v.parse::<bool>() {
+                self.capture_primary = b;
+            }
+        }
+        if let Some(v) = env_list("CLIPMONGER_MONITOR_FORMATS") {
+            self.formats = v;
+        }
+        if let Some(v) = env_list("CLIPMONGER_MONITOR_IGNORES") {
+            self.ignores = v;
         }
     }
 }
@@ -453,42 +502,7 @@ impl Config {
 
     /// Apply `CLIPMONGER_<SECTION>_<KEY>` overrides (scalars + comma lists).
     pub fn apply_env(&mut self) {
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_MAX_BYTES") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.monitor.max_bytes = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_MIN_LEN") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.monitor.min_len = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_SCROLL_LOCK_TOGGLE") {
-            if let Ok(b) = v.parse::<bool>() {
-                self.monitor.scroll_lock_toggle = b;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_POLL_MS") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.monitor.poll_ms = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_PRIMARY_DEBOUNCE_MS") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.monitor.primary_debounce_ms = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_CAPTURE_PRIMARY") {
-            if let Ok(b) = v.parse::<bool>() {
-                self.monitor.capture_primary = b;
-            }
-        }
-        if let Some(v) = env_list("CLIPMONGER_MONITOR_FORMATS") {
-            self.monitor.formats = v;
-        }
-        if let Some(v) = env_list("CLIPMONGER_MONITOR_IGNORES") {
-            self.monitor.ignores = v;
-        }
+        self.monitor.apply_env();
         if let Some(v) = env_str("CLIPMONGER_HISTORY_MAX_ITEMS") {
             if let Ok(n) = v.parse::<u64>() {
                 self.history.max_items = n;
@@ -617,6 +631,27 @@ fn env_list(key: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drop_blank_defaults_on_and_roundtrips() {
+        for input in ["", "[monitor]\n"] {
+            let config: Config = toml::from_str(input).unwrap();
+            assert_eq!(
+                serde_json::to_value(config).unwrap()["monitor"]["drop_blank"],
+                true
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(Config::default()).unwrap()["monitor"]["drop_blank"],
+            true
+        );
+        let config: Config = toml::from_str("[monitor]\ndrop_blank = false\n").unwrap();
+        let back: Config = toml::from_str(&config.to_toml().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(back).unwrap()["monitor"]["drop_blank"],
+            false
+        );
+    }
 
     #[test]
     fn scroll_lock_toggle_defaults_off_and_roundtrips() {

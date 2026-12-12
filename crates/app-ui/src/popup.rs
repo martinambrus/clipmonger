@@ -238,6 +238,7 @@ fn skip_reason_text_id(reason: &str) -> Option<&'static str> {
         "private" => "skip.private",
         "pattern" => "skip.pattern",
         "strict" => "skip.strict",
+        "blank" => "skip.blank",
         "short" => "skip.short",
         "app" => "skip.app",
         "skip_next" => "skip.skip_next",
@@ -793,5 +794,17 @@ mod display_preview_tests {
         assert_eq!(display_preview_cut("ab…", 80, 1), ("ab…".into(), false));
         assert_eq!(display_preview_cut("abcdef", 4, 1), ("abc…".into(), true));
         assert_eq!(display_preview_cut("ab\ncd", 80, 1), ("ab…".into(), true));
+    }
+}
+
+#[cfg(test)]
+mod drop_blank_tests {
+    #[test]
+    fn drop_blank_status_text() {
+        let mut vm = super::PopupVm::new();
+        vm.set_capture_notes(false, Some("blank"));
+        assert!(vm
+            .status_line()
+            .contains("last copy not stored: only spaces"));
     }
 }

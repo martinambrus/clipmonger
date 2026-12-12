@@ -1143,7 +1143,10 @@ fn take_office_rendering(
 }
 
 /// Whether `payloads` hold plain text with something besides whitespace.
-fn has_visible_text(payloads: &[(String, Vec<u8>)]) -> bool {
+fn has_visible_text(payloads: &[(String, Vec<u8>)], drop_blank: bool) -> bool {
+    if clipmonger_core::policy::should_drop_blank(drop_blank, &trim_text_terminators(payloads)) {
+        return false;
+    }
     payloads.iter().any(|(mime, bytes)| {
         capture::plain_text(mime)
             && String::from_utf8_lossy(bytes)
@@ -3300,6 +3303,20 @@ impl DaemonState {
         })
     }
 
+    fn skip_blank_capture(&self, payloads: &[(String, Vec<u8>)]) -> Result<bool, IpcError> {
+        let enabled = self
+            .config
+            .lock()
+            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
+            .monitor
+            .drop_blank;
+        let blank = clipmonger_core::policy::should_drop_blank(enabled, payloads);
+        if blank {
+            self.note_skip("blank");
+        }
+        Ok(blank)
+    }
+
     fn ingest_capture_checked(
         &self,
         origin: &str,
@@ -3320,6 +3337,9 @@ impl DaemonState {
         }
         if self.ignored_by_pattern(payloads) {
             return self.record_capture_privacy_skip("pattern");
+        }
+        if self.skip_blank_capture(payloads)? {
+            return Ok(false);
         }
         let gate = self
             .profile_op
@@ -3560,7 +3580,7 @@ impl DaemonState {
         ) {
             return done;
         }
-        if !rendering.is_empty() && !has_visible_text(&payloads) {
+        if !rendering.is_empty() && !has_visible_text(&payloads, cfg.monitor.drop_blank) {
             if let Some(done) = self.read_capture_entries(
                 origin,
                 event,
@@ -3582,7 +3602,9 @@ impl DaemonState {
             return Ok(false);
         }
         if short_windows_capture(origin, cfg.monitor.min_len, &payloads) {
-            self.note_skip("short");
+            if !self.skip_blank_capture(&trim_text_terminators(&payloads))? {
+                self.note_skip("short");
+            }
             return Ok(false);
         }
         if !read_failed && self.suppress_capture(origin, event, &payloads) {
@@ -6537,6 +6559,23 @@ mod tests {
     }
 
     #[test]
+    fn drop_blank_office_zero_width_text_keeps_its_picture() {
+        for (index, text) in ["\u{200b}", "\u{feff}"].iter().enumerate() {
+            let formats = office_capture_formats(
+                &format!("office-zero-width-{index}"),
+                "windows",
+                &["x-os/Embed Source", "image/png", "text/plain"],
+                &[("image/png", OFFICE_PNG), ("text/plain", text.as_bytes())],
+            )
+            .expect("the picture copy is stored");
+            assert!(
+                formats.iter().any(|mime| mime == "image/png"),
+                "{formats:?}"
+            );
+        }
+    }
+
+    #[test]
     fn text_and_picture_without_office_marker_keeps_both() {
         let formats = office_capture_formats(
             "browser-image",
@@ -7481,6 +7520,145 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn drop_blank_shared_ingest_policy() {
+        for (index, text) in ["   ", "\t\n", "\u{a0}", "", "\u{200b}", "\u{feff}"]
+            .iter()
+            .enumerate()
+        {
+            let (dir, state) = fresh_state(&format!("drop-blank-{index}"));
+            let payloads = [("text/plain".to_string(), text.as_bytes().to_vec())];
+            assert!(!state.ingest_capture("test", false, &payloads), "{text:?}");
+            assert_eq!(history_texts(&state), Vec::<String>::new());
+            assert_eq!(
+                state.handle("status", &serde_json::json!({})).unwrap()["last_skip"]["reason"],
+                "blank"
+            );
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn drop_blank_preserves_nonblank_mixed_and_disabled_copies() {
+        for (index, (text, extra, enabled)) in [
+            (" x ", None, true),
+            (
+                " ",
+                Some(("image/png", b"\x89PNG\r\n\x1a\nimage".as_slice())),
+                true,
+            ),
+            (
+                " ",
+                Some(("text/uri-list", b"file:///tmp/a".as_slice())),
+                true,
+            ),
+            ("", None, false),
+            ("   ", None, false),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (dir, state) = fresh_state(&format!("drop-blank-keep-{index}"));
+            super::apply_config_key(
+                &mut state.config.lock().unwrap(),
+                "monitor.drop_blank",
+                &serde_json::json!(enabled),
+            )
+            .unwrap();
+            let mut payloads = vec![("text/plain".to_string(), text.as_bytes().to_vec())];
+            if let Some((mime, bytes)) = extra {
+                payloads.push(((*mime).to_string(), bytes.to_vec()));
+            }
+            assert!(state.ingest_capture("test", false, &payloads));
+            assert_eq!(history_texts(&state), [*text]);
+            let guard = state.store.read().unwrap();
+            let store = guard.as_ref().unwrap();
+            let clip = &store.list_history(1, 0, false).unwrap()[0];
+            let mut stored = store.get_clip(clip.id).unwrap().unwrap().1;
+            stored.sort();
+            payloads.sort();
+            assert_eq!(stored, payloads);
+            drop(guard);
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn drop_blank_monitor_paths() {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        for (origin, min_len) in [
+            ("windows", 0),
+            ("windows", 100),
+            ("x11", 0),
+            ("wayland", 0),
+            ("macos", 0),
+        ] {
+            let (dir, state) = fresh_state(&format!("drop-blank-monitor-{origin}-{min_len}"));
+            state.config.lock().unwrap().monitor.min_len = min_len;
+            let mime = "text/plain".to_string();
+            let transfer = FakeTransfer::new(
+                vec![mime.clone()],
+                [(mime.clone(), b" \t\n".to_vec())].into_iter().collect(),
+                None,
+            );
+            let event = CaptureEvent {
+                native_sequence: None,
+                offers: vec![FormatOffer {
+                    mime,
+                    bytes_hint: None,
+                }],
+                origin: CaptureOrigin::Clipboard,
+                sensitive: false,
+            };
+            assert!(!state
+                .capture_event(origin, &event, &transfer, |_| {})
+                .unwrap());
+            assert_eq!(history_texts(&state), Vec::<String>::new());
+            assert_eq!(
+                state.handle("status", &serde_json::json!({})).unwrap()["last_skip"]["reason"],
+                "blank"
+            );
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn drop_blank_gnome_report_and_config_type() {
+        let (dir, state) = fresh_state("drop-blank-report");
+        let report =
+            serde_json::json!({"event": {"sensitive": false}, "payloads": {"text/plain": "ICA="}});
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            false
+        );
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+        assert_eq!(
+            state.handle("status", &serde_json::json!({})).unwrap()["last_skip"]["reason"],
+            "blank"
+        );
+        let mut cfg = state.config.lock().unwrap();
+        assert!(super::apply_config_key(
+            &mut cfg,
+            "monitor.drop_blank",
+            &serde_json::json!("false")
+        )
+        .is_err());
+        super::apply_config_key(&mut cfg, "monitor.drop_blank", &serde_json::json!(false)).unwrap();
+        drop(cfg);
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            true
+        );
+        assert_eq!(history_texts(&state), ["  "]);
+        assert!(state.handle("status", &serde_json::json!({})).unwrap()["last_skip"].is_null());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
