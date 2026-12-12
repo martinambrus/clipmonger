@@ -1,0 +1,98 @@
+use super::{encode_thumbnail_png, DaemonState, IpcError, Store, Value};
+
+fn state(tag: &str) -> DaemonState {
+    let path = std::env::temp_dir().join(format!("cli-add-{tag}-{}", uuid::Uuid::now_v7()));
+    DaemonState::new(Store::open(&path).unwrap())
+}
+
+fn add(state: &DaemonState, mime: &str, bytes: &[u8]) -> Result<Value, IpcError> {
+    let upload = uuid::Uuid::now_v7().to_string();
+    state.handle("blob.put", &serde_json::json!({"clip":upload,"mime":mime,"seq":0,"eof":true,"data_b64":encode_thumbnail_png(bytes)}))?;
+    state.handle(
+        "history.add",
+        &serde_json::json!({"upload":upload,"mime":mime,"bytes":bytes.len()}),
+    )
+}
+
+#[test]
+fn add_stores_and_dedupes_with_cli_origin() {
+    let state = state("dedupe");
+    let first = add(&state, "text/plain;charset=utf-8", b"hello CLI").unwrap();
+    let second = add(&state, "text/plain;charset=utf-8", b"hello CLI").unwrap();
+    assert!(first["id"].as_str().is_some());
+    assert_eq!(first["id"], second["id"]);
+    let clip = state
+        .handle("history.get", &serde_json::json!({"clip":first["id"]}))
+        .unwrap();
+    assert_eq!(clip["clip"]["origin"], "clipmonger-cli");
+    assert_eq!(clip["clip"]["search_text"], "hello CLI");
+}
+
+#[test]
+fn add_refuses_patterns_blank_short_and_paused() {
+    let state = state("refused");
+    state.config.lock().unwrap().privacy.ignore_patterns = vec!["secret".into()];
+    for (bytes, reason) in [
+        (b"secret".as_slice(), "pattern"),
+        (b"  \n".as_slice(), "blank"),
+    ] {
+        let error = add(&state, "text/plain;charset=utf-8", bytes).unwrap_err();
+        assert!(error.message.contains(reason), "{error}");
+    }
+    state.config.lock().unwrap().monitor.min_len = 8;
+    assert!(add(&state, "text/plain;charset=utf-8", b"tiny")
+        .unwrap_err()
+        .message
+        .contains("short"));
+    *state.monitoring_paused.lock().unwrap() = true;
+    assert!(add(&state, "text/plain;charset=utf-8", b"long enough")
+        .unwrap_err()
+        .message
+        .contains("paused"));
+    assert_eq!(
+        state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap()["clips"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn add_oversize_is_metadata_only_and_binary_is_preserved() {
+    let state = state("oversize");
+    state.config.lock().unwrap().monitor.max_bytes = 4;
+    let stub = state
+        .handle(
+            "history.add",
+            &serde_json::json!({"mime":"image/png","bytes":100}),
+        )
+        .unwrap();
+    let clip = state
+        .handle("history.get", &serde_json::json!({"clip":stub["id"]}))
+        .unwrap();
+    assert_eq!(clip["clip"]["bytes_total"], 0);
+    assert_eq!(clip["clip"]["formats"], serde_json::json!([]));
+    assert!(
+        state
+            .ingest_oversize_checked(
+                "windows",
+                &[super::OversizeEntry {
+                    mime: "image/png".into(),
+                    bytes_hint: Some(100),
+                }]
+            )
+            .unwrap(),
+        "CLI input must not suppress a later real clipboard observation"
+    );
+    let binary = add(&state, "image/png", &[0, 255, 1, 2]).unwrap();
+    let id = uuid::Uuid::parse_str(binary["id"].as_str().unwrap()).unwrap();
+    let (_, payloads) = state
+        .store_read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .get_clip(id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(payloads, [("image/png".to_string(), vec![0, 255, 1, 2])]);
+}

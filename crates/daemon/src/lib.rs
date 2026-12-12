@@ -1230,7 +1230,7 @@ fn store_stub(
     max_bytes: u64,
     now: i64,
     mut random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
-) -> Result<(), IpcError> {
+) -> Result<uuid::Uuid, IpcError> {
     // Existing OS entropy is fallible on every platform. No timestamp, /proc
     // or counter fallback: failure must happen before any Store write.
     let high = random().map_err(|error| IpcError::new("unavailable", error.to_string()))?;
@@ -1265,7 +1265,7 @@ fn store_stub(
     store
         .insert_metadata_capture(&clip)
         .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
-    Ok(())
+    Ok(id)
 }
 
 fn with_pasteable_payloads<T>(
@@ -1798,11 +1798,17 @@ fn apply_config_key(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoreDecision {
     /// Stored (or dedupe-moved) a row.
-    Stored,
+    Stored(uuid::Uuid),
     /// Sensitive: counted in `privacy_skips`, no row written.
     Sensitive,
     /// Store write failed; carries metadata only, never payloads.
     Failed,
+}
+
+/// Keep a refusal with its observation rather than reading shared status later.
+enum IngestOutcome {
+    Stored(uuid::Uuid),
+    Skipped(&'static str),
 }
 
 struct StoreFailure {
@@ -1952,7 +1958,13 @@ fn store_payloads(
         }
     };
     match store.insert_clip(&clip, payloads) {
-        Ok(_) => (StoreDecision::Stored, None),
+        Ok(outcome) => {
+            use clipmonger_core::store::InsertOutcome;
+            let (InsertOutcome::Inserted(id)
+            | InsertOutcome::MovedToTop(id)
+            | InsertOutcome::Stubbed(id)) = outcome;
+            (StoreDecision::Stored(id), None)
+        }
         Err(e) => (
             StoreDecision::Failed,
             Some(StoreFailure {
@@ -3315,23 +3327,36 @@ impl DaemonState {
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
     ) -> Result<bool, IpcError> {
+        self.ingest_capture_id(origin, sensitive, payloads)
+            .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+    }
+
+    fn ingest_capture_id(
+        &self,
+        origin: &str,
+        sensitive: bool,
+        payloads: &[(String, Vec<u8>)],
+    ) -> Result<IngestOutcome, IpcError> {
         if let Some(skipped) = self.mirror_or_sensitive(origin, sensitive) {
-            return skipped;
+            return skipped
+                .map(|_| IngestOutcome::Skipped(if sensitive { "private" } else { "mirror" }));
         }
         let trimmed = trim_text_terminators(payloads);
         let payloads: &[(String, Vec<u8>)] = &trimmed;
         if self.sensitive_text_echo(payloads) {
-            return Ok(false);
+            return Ok(IngestOutcome::Skipped("private"));
         }
         if self.skip_blank_capture(payloads)? {
-            return Ok(false);
+            return Ok(IngestOutcome::Skipped("blank"));
         }
         if self.take_skip_next() {
             self.note_skip("skip_next");
-            return Ok(false);
+            return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if self.ignored_by_pattern(payloads) {
-            return self.record_capture_privacy_skip("pattern");
+            return self
+                .record_capture_privacy_skip("pattern")
+                .map(|_| IngestOutcome::Skipped("pattern"));
         }
         let gate = self
             .profile_op
@@ -3349,7 +3374,9 @@ impl DaemonState {
         drop(gate);
         #[cfg(linux_wayland)]
         {
-            if !sensitive && !payloads.is_empty() {
+            // Explicit script adds must reach store dedupe, even if a monitor
+            // just observed the same content through a clipboard bridge.
+            if origin != "clipmonger-cli" && !sensitive && !payloads.is_empty() {
                 let key = clipmonger_backend_wayland::merge::MergeKey::of(payloads);
                 let mimes: Vec<String> = payloads.iter().map(|(mime, _)| mime.clone()).collect();
                 let at_ms = u64::try_from(now_ms().max(0)).unwrap_or_default();
@@ -3358,12 +3385,12 @@ impl DaemonState {
                         == clipmonger_backend_wayland::merge::MergeDecision::SuppressDuplicate
                 });
                 if duplicate {
-                    return Ok(false);
+                    return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
                 }
             }
         }
         let (decision, reason) = store_payloads(store, origin, sensitive, payloads, now_ms());
-        let stored = matches!(decision, StoreDecision::Stored);
+        let stored = matches!(decision, StoreDecision::Stored(_));
         if matches!(decision, StoreDecision::Failed) {
             let failure = reason.unwrap_or_else(|| StoreFailure::fixed("store_failed"));
             daemon_runtime_emit(
@@ -3408,7 +3435,10 @@ impl DaemonState {
             }
             self.notify_history_changed();
         }
-        Ok(stored)
+        Ok(match decision {
+            StoreDecision::Stored(id) => IngestOutcome::Stored(id),
+            _ => IngestOutcome::Skipped("private"),
+        })
     }
 
     /// Enforce the retention caps without a new capture (seg-03: on insert
@@ -3709,8 +3739,19 @@ impl DaemonState {
         now: i64,
         random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
     ) -> Result<bool, IpcError> {
+        self.ingest_oversize_id(origin, entries, now, random)
+            .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+    }
+
+    fn ingest_oversize_id(
+        &self,
+        origin: &str,
+        entries: &[OversizeEntry],
+        now: i64,
+        random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
+    ) -> Result<IngestOutcome, IpcError> {
         if self.xwayland_mirror(origin) {
-            return Ok(false);
+            return Ok(IngestOutcome::Skipped("mirror"));
         }
         let gate = self
             .profile_op
@@ -3722,11 +3763,11 @@ impl DaemonState {
             .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
             .clone();
         if self.capture_paused()? {
-            return Ok(false);
+            return Ok(IngestOutcome::Skipped("monitoring paused"));
         }
         if self.take_skip_next() {
             self.note_skip("skip_next");
-            return Ok(false);
+            return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if cfg.privacy.strict
             && entries.iter().any(|entry| {
@@ -3738,7 +3779,9 @@ impl DaemonState {
                     && capture::plain_text(&entry.mime)
             })
         {
-            return self.record_capture_privacy_skip("strict");
+            return self
+                .record_capture_privacy_skip("strict")
+                .map(|_| IngestOutcome::Skipped("strict"));
         }
         if entries.len() > MAX_CAPTURE_FORMATS || origin.len() > 16 || !origin.is_ascii() {
             return Err(IpcError::new(
@@ -3764,7 +3807,7 @@ impl DaemonState {
             }
         }
         if bounded.is_empty() {
-            return Ok(false);
+            return Ok(IngestOutcome::Skipped("format disabled"));
         }
         let store_opt = self.store_read()?;
         let store = store_opt
@@ -3778,23 +3821,28 @@ impl DaemonState {
             mimes,
             at_ms: now,
         };
-        if self
-            .last_stub
-            .lock()
-            .is_ok_and(|last| repeat_stub(last.as_ref(), &seen))
+        if origin != "clipmonger-cli"
+            && self
+                .last_stub
+                .lock()
+                .is_ok_and(|last| repeat_stub(last.as_ref(), &seen))
         {
-            return Ok(false);
+            return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
-        store_stub(store, origin, &bounded, cfg.monitor.max_bytes, now, random)?;
-        if let Ok(mut last) = self.last_stub.lock() {
-            *last = Some(seen);
+        let id = store_stub(store, origin, &bounded, cfg.monitor.max_bytes, now, random)?;
+        // Script input is not a clipboard bridge observation and must not
+        // suppress a later real copy with the same format metadata.
+        if origin != "clipmonger-cli" {
+            if let Ok(mut last) = self.last_stub.lock() {
+                *last = Some(seen);
+            }
         }
         store
             .enforce_retention(&retention_limits(&cfg))
             .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
         self.clear_skip();
         self.notify_history_changed();
-        Ok(true)
+        Ok(IngestOutcome::Stored(id))
     }
 
     /// Resolve canonical UUIDs with a direct metadata-only lookup, including removed clips.
@@ -6051,6 +6099,7 @@ impl DaemonState {
             "caps.get" | "caps.refresh" => Ok(self.caps_snapshot()),
             "ping" => Ok(serde_json::json!({"pong": true})),
             "paste.execute" => self.handle_paste_execute(params),
+            "history.add" => self.handle_history_add(params),
             method if method.starts_with("history.") => self.handle_history(method, params),
             method if method.starts_with("permanent.") => {
                 let result = self.handle_permanent(method, params);
@@ -7180,7 +7229,7 @@ mod tests {
                 &[("text/plain".into(), text.as_bytes().to_vec())],
                 capture_ms,
             );
-            assert!(matches!(decision, super::StoreDecision::Stored));
+            assert!(matches!(decision, super::StoreDecision::Stored(_)));
             assert!(failure.is_none());
         }
         let rows = store.list_history(10, 0, false).unwrap();
@@ -7245,7 +7294,7 @@ mod tests {
         );
         let (result, error) =
             super::store_payloads(store, "test", false, std::slice::from_ref(&uri), 1);
-        assert!(matches!(result, super::StoreDecision::Stored));
+        assert!(matches!(result, super::StoreDecision::Stored(_)));
         assert!(error.is_none());
         assert_eq!(
             store.list_history(10, 0, false).unwrap()[0].preview,
@@ -7258,7 +7307,7 @@ mod tests {
             &[("text/plain".into(), b"plain".to_vec()), uri],
             2,
         );
-        assert!(matches!(result, super::StoreDecision::Stored));
+        assert!(matches!(result, super::StoreDecision::Stored(_)));
         assert!(error.is_none());
         let rows = store.list_history(10, 0, false).unwrap();
         assert!(rows
@@ -7304,7 +7353,7 @@ mod tests {
             &[("text/uri-list".into(), b"file:///restored.txt".to_vec())],
             3,
         );
-        assert!(matches!(decision, super::StoreDecision::Stored));
+        assert!(matches!(decision, super::StoreDecision::Stored(_)));
         assert!(failure.is_none());
         let connection =
             rusqlite::Connection::open(replacement_dir.join("clipstore.sqlite3")).unwrap();
@@ -10499,3 +10548,8 @@ mod oversize_source_controls {
 
 #[cfg(test)]
 mod thumbnail_endpoint_unit;
+
+#[cfg(test)]
+mod cli_add_tests;
+
+mod cli_add;

@@ -1,0 +1,93 @@
+//! Script input shares the capture storage and policy helpers without GNOME routing.
+use super::{
+    capture, now_ms, report_source_ignored, short_windows_capture, trim_text_terminators,
+    valid_capture_mime, DaemonState, IngestOutcome, IpcError, OversizeEntry, Value,
+};
+
+impl DaemonState {
+    pub(super) fn handle_history_add(&self, params: &Value) -> Result<Value, IpcError> {
+        let mime = params
+            .get("mime")
+            .and_then(Value::as_str)
+            .filter(|mime| valid_capture_mime(mime))
+            .ok_or_else(|| {
+                IpcError::new("bad_params", "history.add: valid mime required".into())
+            })?;
+        let size = params
+            .get("bytes")
+            .and_then(Value::as_u64)
+            .filter(|size| *size > 0)
+            .ok_or_else(|| {
+                IpcError::new("bad_params", "history.add: nonempty input required".into())
+            })?;
+        let cfg = self
+            .config
+            .lock()
+            .map_err(|_| IpcError::new("internal", "config state poisoned".into()))?
+            .clone();
+        let upload = params
+            .get("upload")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        // Claim once even if policy has changed since the CLI read config.
+        let assembled = self
+            .blob_buf
+            .lock()
+            .map_err(|_| IpcError::new("internal", "blob state poisoned".into()))?
+            .remove(&(upload.to_string(), mime.to_string()));
+        if self.capture_paused()? {
+            return Err(refused("monitoring paused"));
+        }
+        if report_source_ignored(Some("clipmonger-cli"), &cfg) {
+            self.note_skip("app");
+            return Err(refused("app"));
+        }
+        if !capture::wanted_format(mime, &cfg.monitor.formats) {
+            return Err(refused("format disabled"));
+        }
+        if cfg.privacy.strict && !capture::plain_text(mime) {
+            self.record_capture_privacy_skip("strict")?;
+            return Err(refused("strict privacy"));
+        }
+        let outcome = if clipmonger_core::policy::needs_stub(size, cfg.monitor.max_bytes) {
+            self.ingest_oversize_id(
+                "clipmonger-cli",
+                &[OversizeEntry {
+                    mime: mime.into(),
+                    bytes_hint: Some(size),
+                }],
+                now_ms(),
+                clipmonger_core::entropy::random_u64,
+            )?
+        } else {
+            let bytes = assembled
+                .filter(|asm| asm.done && asm.data.len() as u64 == size)
+                .map(|asm| asm.data)
+                .ok_or_else(|| {
+                    IpcError::new(
+                        "bad_params",
+                        "history.add: finished upload with matching size required".into(),
+                    )
+                })?;
+            let payloads = [(mime.to_string(), bytes)];
+            let trimmed = trim_text_terminators(&payloads);
+            if short_windows_capture("windows", cfg.monitor.min_len, &trimmed) {
+                if self.skip_blank_capture(&trimmed)? {
+                    return Err(refused("blank"));
+                }
+                self.note_skip("short");
+                return Err(refused("short: below monitor.min_len"));
+            }
+            self.ingest_capture_id("clipmonger-cli", false, &payloads)?
+        };
+        let id = match outcome {
+            IngestOutcome::Stored(id) => id,
+            IngestOutcome::Skipped(reason) => return Err(refused(reason)),
+        };
+        Ok(serde_json::json!({"id":id}))
+    }
+}
+
+fn refused(reason: &str) -> IpcError {
+    IpcError::new("refused", format!("history.add: {reason}"))
+}

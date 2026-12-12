@@ -9,6 +9,8 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 
+mod add;
+
 #[derive(Parser)]
 #[command(name = "clipmonger-cli")]
 struct Cli {
@@ -21,6 +23,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Store stdin in history without changing the clipboard.
+    Add {
+        #[arg(long, default_value = "text/plain;charset=utf-8")]
+        mime: String,
+    },
     /// Daemon status including capabilities.
     Status,
     /// Recent history as JSON.
@@ -172,6 +179,18 @@ fn find_token(profile: &Path) -> Option<String> {
     None
 }
 
+fn connect(profile: &Path) -> clipmonger_ipc::client::Client {
+    let rendezvous = find_rendezvous(profile).unwrap_or_else(|| daemon_down());
+    let socket = rendezvous
+        .get("socket")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| daemon_down())
+        .to_string();
+    let token = find_token(profile).unwrap_or_else(|| daemon_down());
+    clipmonger_ipc::client::Client::connect(Path::new(&socket), &token)
+        .unwrap_or_else(|_| daemon_down())
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let profile = cli.profile_dir;
@@ -183,15 +202,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let rendezvous = find_rendezvous(&profile).unwrap_or_else(|| daemon_down());
-    let socket = rendezvous
-        .get("socket")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| daemon_down())
-        .to_string();
-    let token = find_token(&profile).unwrap_or_else(|| daemon_down());
-    let client = clipmonger_ipc::client::Client::connect(Path::new(&socket), &token)
-        .unwrap_or_else(|_| daemon_down());
+    if let Cmd::Add { mime } = &cli.cmd {
+        return add::run(&profile, mime);
+    }
+    let client = connect(&profile);
 
     let (method, params, is_stop) = match &cli.cmd {
         Cmd::Status => ("status", serde_json::json!({}), false),
@@ -228,10 +242,14 @@ fn main() -> ExitCode {
         Cmd::DbInfo { check } => ("db.info", serde_json::json!({"check": check}), false),
         Cmd::DbCompact => ("db.compact", serde_json::json!({}), false),
         Cmd::Stop => ("daemon.stop", serde_json::json!({}), true),
-        Cmd::Uninstall { .. } => unreachable!("handled before connecting"),
+        Cmd::Add { .. } | Cmd::Uninstall { .. } => unreachable!("handled before connecting"),
     };
 
-    match client.call(method, params) {
+    print_result(client.call(method, params), is_stop)
+}
+
+fn print_result(result: Result<Value, clipmonger_ipc::proto::IpcError>, is_stop: bool) -> ExitCode {
+    match result {
         Ok(value) => {
             println!(
                 "{}",
