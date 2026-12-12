@@ -1179,8 +1179,12 @@ impl PopupApp {
                 let _ = self.auto_repeat(self.millis());
                 self.feed(Event::Bridge(UiEvent::ShowPopup(push)));
             }
+            UiEvent::PasteNotice(message) => {
+                #[cfg(windows)]
+                crate::windows_notice::show(&message);
+                self.feed(Event::Bridge(UiEvent::PasteNotice(message)));
+            }
             event @ (UiEvent::ShowPopup(_)
-            | UiEvent::PasteNotice(_)
             | UiEvent::PasteFailed(_)
             | UiEvent::ExecFailed(..)
             | UiEvent::Offline(_)

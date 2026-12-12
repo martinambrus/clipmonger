@@ -32,8 +32,8 @@ reserved for the release that passes all seg-11 §5 gates.
   Clipboard-only rules show
   “Copied — paste it yourself” without reopening or focusing the popup, including
   permanent picks. Linux also notifies for permanent hotkeys from native workers;
-  Windows and macOS show
-  the notice only while the popup is open. GNOME receives the daemon’s ordered rules,
+  Windows shows a balloon through its existing tray icon for popup picks;
+  macOS shows the notice only if the popup is still open when the reply arrives. GNOME receives the daemon’s ordered rules,
   retains terminal defaults with older daemons, and confirms method support;
   unconfirmed non-default user policies emit one extension-version warning.
   Linux ignores global typing; explicit typing uses the terminal clipboard shortcut
@@ -44,6 +44,8 @@ reserved for the release that passes all seg-11 §5 gates.
   When restore is enabled, each selection restores independently after the dwell;
   PRIMARY releases when no readable selection preceded it. Own PRIMARY writes
   use selection-aware capture reads and self-write suppression.
+  With “Capture primary selection” on, selected text (3+ characters) is now stored;
+  it previously stored nothing new.
   Wayland ext/wlr-v2 data-control and GNOME also publish PRIMARY for Shift+Insert
   and guard its restore against later user selections. Routes without PRIMARY
   support retain their clipboard delivery and emit one runtime warning.

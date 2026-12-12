@@ -32,3 +32,6 @@ pub mod thumbnail_transport;
 pub mod thumbnail_worker;
 pub mod tray_logic;
 pub mod update_check;
+
+#[cfg(windows)]
+pub mod windows_notice;

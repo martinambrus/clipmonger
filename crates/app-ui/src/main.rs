@@ -283,7 +283,10 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         }
     }));
     let built = native_tray_icon(tray_logic::icon_state(&inputs)).and_then(|icon| {
-        tray_icon::TrayIconBuilder::new()
+        let builder = tray_icon::TrayIconBuilder::new();
+        #[cfg(windows)]
+        let builder = builder.with_guid(clipmonger_app_ui::windows_notice::TRAY_GUID);
+        builder
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .with_icon(icon)
@@ -292,6 +295,8 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
             .ok()
     });
     if let Some(tray) = built {
+        #[cfg(windows)]
+        clipmonger_app_ui::windows_notice::set_tray_window(tray.window_handle());
         TrayParts {
             poll: windows_tray_poll(inputs, pause_item, tray.clone(), rx),
             hold: Some(Box::new(tray)),
