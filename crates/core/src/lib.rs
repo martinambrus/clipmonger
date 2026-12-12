@@ -5,6 +5,7 @@ pub mod config;
 pub mod entropy;
 pub mod error;
 pub mod hash;
+pub mod ignore_patterns;
 pub mod model;
 pub mod policy;
 pub mod runtime_log;

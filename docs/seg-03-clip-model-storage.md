@@ -199,6 +199,7 @@ MUST NOT be promised in v1.
   | permanents.groups | managed in UI | [] | Permanents | v1 |
   | privacy.strict | bool | false | History | v1 (H-08: text-only, no source_app, halved retention) |
   | privacy.denylist | string[] (app-ids) | [] | History | v1 |
+  | privacy.ignore_patterns | string[] (regex, one per line in Settings) | [] | Privacy | 0.6.0 (a copy whose text matches any pattern is not stored and counts as a privacy skip; ≤100 patterns, ≤1000 chars each, Rust `regex` syntax) |
   | tray.enabled/icon/menu opts | mixed | on | General | v1 |
   | autostart.enabled | bool | false | General | v1 |
   | updates.check | bool | true (+first-run notice) | General | v1 (M-16) |

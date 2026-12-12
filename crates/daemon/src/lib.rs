@@ -2332,6 +2332,8 @@ pub struct DaemonState {
     last_stub: Mutex<Option<StubSeen>>,
     /// SHA-256 of the text of the last sensitive copy (never stored).
     sensitive_text: Mutex<Option<String>>,
+    /// `privacy.ignore_patterns`, compiled when the list changes.
+    ignore_patterns: Mutex<clipmonger_core::ignore_patterns::IgnorePatterns>,
     /// Whether the last capture read its payload ([`klipper_refill`]).
     last_capture_read: std::sync::atomic::AtomicBool,
     /// Active window as reported by the `KWin` script ([`kwin`]) or the
@@ -2607,6 +2609,7 @@ impl DaemonState {
             merger: Mutex::new(clipmonger_backend_wayland::merge::Merger::new(2000)),
             last_stub: Mutex::new(None),
             sensitive_text: Mutex::new(None),
+            ignore_patterns: Mutex::new(clipmonger_core::ignore_patterns::IgnorePatterns::default()),
             last_capture_read: std::sync::atomic::AtomicBool::new(true),
             #[cfg(linux_wayland)]
             focus: Mutex::new(crate::kwin::Focus::default()),
@@ -3206,6 +3209,27 @@ impl DaemonState {
         }
     }
 
+    /// Whether a text format of `payloads` matches `privacy.ignore_patterns`.
+    fn ignored_by_pattern(&self, payloads: &[(String, Vec<u8>)]) -> bool {
+        let Ok(patterns) = self
+            .config
+            .lock()
+            .map(|cfg| cfg.privacy.ignore_patterns.clone())
+        else {
+            return false;
+        };
+        if patterns.is_empty() {
+            return false;
+        }
+        let Ok(mut compiled) = self.ignore_patterns.lock() else {
+            return false;
+        };
+        if !compiled.compiled_from(&patterns) {
+            *compiled = clipmonger_core::ignore_patterns::IgnorePatterns::compile(&patterns);
+        }
+        compiled.matches(payloads)
+    }
+
     fn sensitive_text_echo(&self, payloads: &[(String, Vec<u8>)]) -> bool {
         let Ok(slot) = self.sensitive_text.lock() else {
             return false;
@@ -3231,6 +3255,9 @@ impl DaemonState {
         let payloads: &[(String, Vec<u8>)] = &trimmed;
         if self.sensitive_text_echo(payloads) {
             return Ok(false);
+        }
+        if self.ignored_by_pattern(payloads) {
+            return self.record_capture_privacy_skip();
         }
         let gate = self
             .profile_op
@@ -4420,6 +4447,19 @@ impl DaemonState {
         let mut candidate = current;
         apply_config_key(&mut candidate, key, &value)
             .map_err(|e| IpcError::new("backend", format!("config.set: {e}")))?;
+        if key == "privacy" || key.starts_with("privacy.ignore_patterns") {
+            clipmonger_core::ignore_patterns::validate_all(&candidate.privacy.ignore_patterns)
+                .map_err(|e| {
+                    IpcError::new(
+                        "backend",
+                        format!(
+                            "config.set: privacy.ignore_patterns: pattern {}: {}",
+                            e.index + 1,
+                            e.message
+                        ),
+                    )
+                })?;
+        }
         if key == "autostart.enabled" {
             let text = candidate
                 .to_toml()
@@ -7392,6 +7432,41 @@ mod tests {
             &serde_json::json!({"clip": clip, "mime": "text/plain", "seq": 0, "data_b64": "aGk=", "eof": true, "sha256": "00"}),
         );
         assert_eq!(bad_hash.expect_err("bad hash").code, "backend");
+    }
+
+    #[test]
+    fn copies_matching_an_ignore_pattern_are_not_stored() {
+        let (dir, state) = fresh_state("ignore-patterns");
+        state.set_profile_dir(&dir);
+        let set = |value: serde_json::Value| {
+            state.handle(
+                "config.set",
+                &serde_json::json!({"key": "privacy.ignore_patterns", "value": value}),
+            )
+        };
+        let refused = set(serde_json::json!(["ok", "(bad"])).expect_err("invalid pattern");
+        assert_eq!(refused.code, "backend");
+        assert!(refused.message.contains("pattern 2"), "{}", refused.message);
+        set(serde_json::json!([r"^\d{6}$"])).expect("valid pattern");
+        let text = |t: &[u8]| vec![("text/plain;charset=utf-8".to_string(), t.to_vec())];
+        assert!(!state
+            .ingest_capture_checked("x11", false, &text(b"123456"))
+            .unwrap());
+        assert!(state
+            .ingest_capture_checked("x11", false, &text(b"call 123456"))
+            .unwrap());
+        assert_eq!(history_texts(&state), vec!["call 123456".to_string()]);
+        let skips: String = rusqlite::Connection::open(dir.join("clipstore.sqlite3"))
+            .unwrap()
+            .query_row("SELECT v FROM meta WHERE k='privacy_skips'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(skips, "1", "counted as a privacy skip");
+        set(serde_json::json!([])).expect("clear patterns");
+        assert!(state
+            .ingest_capture_checked("x11", false, &text(b"654321"))
+            .unwrap());
     }
 
     #[test]

@@ -46,6 +46,9 @@ pub enum Kind {
     ChordMap,
     /// List of paste-chord objects.
     PasteChords,
+    /// List of regular expressions, edited one per line (patterns may
+    /// contain commas).
+    PatternList,
 }
 
 /// One row of the settings matrix.
@@ -208,6 +211,12 @@ pub const ROWS: &[Row] = &[
         label: "config.privacy_denylist",
     },
     Row {
+        key: "privacy.ignore_patterns",
+        tab: Tab::Privacy,
+        kind: Kind::PatternList,
+        label: "config.privacy_ignore_patterns",
+    },
+    Row {
         key: "tray.enabled",
         tab: Tab::Tray,
         kind: Kind::Bool,
@@ -359,6 +368,21 @@ pub fn enum_choices(key: &str) -> &'static [&'static str] {
     }
 }
 
+/// A pattern list: strings, each a usable regular expression, at most
+/// [`clipmonger_core::ignore_patterns::MAX_PATTERNS`] of them.
+fn validate_patterns(value: &Value) -> Result<(), String> {
+    let Some(list) = value.as_array() else {
+        return Err("config.invalid_type".to_string());
+    };
+    let patterns: Option<Vec<String>> = list
+        .iter()
+        .map(|item| item.as_str().map(str::to_string))
+        .collect();
+    let patterns = patterns.ok_or_else(|| "config.invalid_list".to_string())?;
+    clipmonger_core::ignore_patterns::validate_all(&patterns)
+        .map_err(|_| "config.invalid_pattern".to_string())
+}
+
 fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
     let row = row_for(key).ok_or_else(|| "config.unknown_key".to_string())?;
     match row.kind {
@@ -425,6 +449,7 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
                 Err("config.invalid_list".to_string())
             }
         }
+        Kind::PatternList => validate_patterns(value),
         Kind::ChordMap => {
             let Some(map) = value.as_object() else {
                 return Err("config.invalid_type".to_string());
@@ -488,6 +513,11 @@ pub fn value_text(kind: Kind, value: &Value) -> String {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(", "),
+        Value::Array(items) if kind == Kind::PatternList => items
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n"),
         other => other.to_string(),
     }
 }
@@ -504,6 +534,13 @@ pub fn parse_edit(kind: Kind, text: &str) -> Option<Value> {
                 .map(str::trim)
                 .filter(|part| !part.is_empty())
                 .map(|part| Value::String(part.to_string()))
+                .collect(),
+        )),
+        Kind::PatternList => Some(Value::Array(
+            text.lines()
+                .map(|line| line.trim_end_matches('\r'))
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| Value::String(line.to_string()))
                 .collect(),
         )),
         Kind::ChordMap | Kind::PasteChords => serde_json::from_str(text).ok(),
@@ -675,6 +712,27 @@ pub fn hotkey_apply(caps: &Value) -> HotkeyApply {
 
 #[cfg(test)]
 mod hotkey_note_tests {
+
+    #[test]
+    fn ignore_patterns_edit_one_per_line_and_keep_commas() {
+        use super::{parse_edit, validate, value_text, Kind};
+        let text = "^\\d{1,3}$\r\n\n  \nghp_[A-Za-z0-9]{36}\n";
+        let value = parse_edit(Kind::PatternList, text).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!(["^\\d{1,3}$", "ghp_[A-Za-z0-9]{36}"])
+        );
+        assert_eq!(
+            value_text(Kind::PatternList, &value),
+            "^\\d{1,3}$\nghp_[A-Za-z0-9]{36}"
+        );
+        assert!(validate("privacy.ignore_patterns", &value).is_ok());
+        let bad = serde_json::json!(["ok", "(unclosed"]);
+        assert_eq!(
+            validate("privacy.ignore_patterns", &bad).unwrap_err(),
+            "config.invalid_pattern"
+        );
+    }
     #[test]
     fn hotkey_restart_note_only_for_the_wayland_portal() {
         use super::{hotkey_apply, HotkeyApply};

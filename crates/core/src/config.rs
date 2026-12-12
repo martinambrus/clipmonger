@@ -230,6 +230,10 @@ pub struct PrivacyConfig {
     pub strict: bool,
     #[serde(default)]
     pub denylist: Vec<String>,
+    /// Regular expressions for copies that are never stored
+    /// ([`crate::ignore_patterns`]).
+    #[serde(default)]
+    pub ignore_patterns: Vec<String>,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,

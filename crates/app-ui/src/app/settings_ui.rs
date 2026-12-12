@@ -541,9 +541,14 @@ pub fn render_config_viewport(
                                 .entry(key.clone())
                                 .or_insert_with(|| current.clone());
                             // A stable id keeps focus when rows above change.
-                            let response = ui.add(
-                                egui::TextEdit::singleline(entry).id_salt(("cfg", key.as_str())),
-                            );
+                            let edit = if *kind == config_model::Kind::PatternList {
+                                egui::TextEdit::multiline(entry)
+                                    .desired_rows(3)
+                                    .font(egui::TextStyle::Monospace)
+                            } else {
+                                egui::TextEdit::singleline(entry)
+                            };
+                            let response = ui.add(edit.id_salt(("cfg", key.as_str())));
                             if response.changed() {
                                 match config_model::parse_edit(*kind, entry) {
                                     Some(value) => stage_edits.push((key.clone(), value)),

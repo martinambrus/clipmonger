@@ -19,6 +19,7 @@ zip.workspace = true
 getrandom.workspace = true
 same-file = "1.0.6"
 png = "0.18"
+regex = { version = "1.12", default-features = false, features = ["std", "unicode", "perf"] }
 
 [lints]
 workspace = true
