@@ -16,15 +16,16 @@ reserved for the release that passes all seg-11 §5 gates.
   UTF-8 bytes; Escape or Close returns to the list without pasting.
 - `clipmonger-cli config get [KEY]` prints all stored settings or one dotted
   key as JSON. Unknown keys exit with a clear error.
-
 - `clipmonger-cli copy ID` and `copy-permanent ID` put a stored clip on the
-  clipboard without pasting, changing focus or restoring the previous copy.
-  GNOME without data-control publishes one format, chosen as paste chooses it.
-  Both copy commands report the primary published MIME format in their JSON reply.
-
+  clipboard without pasting, changing focus or restoring the previous copy,
+  and move it to the top of the history as a paste does. GNOME without
+  data-control publishes one format, chosen as paste chooses it. Both
+  commands report the published format in their JSON reply.
 - `clipmonger-cli add [--mime MIME]` stores stdin in history through the
   normal capture rules, without changing the clipboard, and prints its id.
-
+  It reads at most the capture size limit (a larger input is stored as a
+  "too large" entry) and leaves a pending "Ignore next copy" for the next
+  real copy.
 - Settings › About and Help: **Send feedback…** opens a GitHub issue form
   with the version and system filled in. Nothing is sent until you submit
   it.
@@ -90,23 +91,6 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
-
-- Typed IPC requests now include clipboard delivery and script adds, with
-  optional delivery and upload fields omitted when unused.
-
-- Regression checks cover copy routing, X11 self-copy suppression and CLI
-  refusal exits. Test peers use shorter sockets for macOS temp directories.
-
-- Copy and copy-permanent update clip recency after successful delivery,
-  using the same history bump as paste. Failed copies preserve recency.
-
-- CLI adds stop reading at the input limit plus one byte, so endless input
-  returns. Oversize script stubs show “over” the limit rather than an exact size.
-
-- CLI adds reject invalid MIME types before upload and release staged input
-  on invalid requests. Adds also prune stale blob assemblies.
-
-- Script adds preserve Ignore-next and the last clipboard capture status.
 
 - Two copies made within the same millisecond on Windows or macOS could replace
   each other in the history.

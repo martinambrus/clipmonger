@@ -204,7 +204,11 @@ impl DaemonState {
             let why = answer
                 .get("error")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("extension clipboard write failed");
+                .unwrap_or(if clipboard_only {
+                    "extension clipboard write failed"
+                } else {
+                    "extension paste failed"
+                });
             return Some(Err(IpcError::new(
                 "unavailable",
                 format!("{operation}: {why}"),
