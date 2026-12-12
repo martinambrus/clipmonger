@@ -12,6 +12,7 @@ pub(super) struct QrState {
     generation: u64,
     lookup: Option<Lookup>,
     menu_seen: bool,
+    escape_closed: bool,
     view: Option<View>,
 }
 
@@ -41,6 +42,25 @@ impl QrState {
         self.lookup = None;
         self.view = None;
         self.menu_seen = false;
+        self.escape_closed = false;
+    }
+
+    /// One held Escape closes the QR view once; a fresh press may dismiss the list.
+    pub(super) fn ignore_escape_repeat(&mut self, event: &egui::Event) -> bool {
+        if let egui::Event::Key {
+            key: egui::Key::Escape,
+            pressed,
+            repeat,
+            ..
+        } = event
+        {
+            if !pressed || !repeat {
+                self.escape_closed = false;
+            } else {
+                return self.escape_closed;
+            }
+        }
+        false
     }
 
     pub(super) fn begin_frame(&mut self) {
@@ -172,7 +192,8 @@ impl PopupApp {
 
     pub(super) fn render_qr(&mut self, ui: &mut egui::Ui) {
         self.grow_popup(ui.ctx());
-        let mut close = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let mut close = escape;
         ui.horizontal(|ui| {
             ui.strong(strings::text("popup.qr_title"));
             close |= ui.button(strings::text("popup.qr_close")).clicked();
@@ -183,6 +204,7 @@ impl PopupApp {
         }
         if close {
             self.qr.clear();
+            self.qr.escape_closed = escape;
             self.focus_search = true;
         }
     }
@@ -227,6 +249,31 @@ fn paint_grid(ui: &mut egui::Ui, grid: &qr::Grid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qr_open_disarms_a_held_cycle_and_release_cannot_paste() {
+        use super::super::tests::{cycle_rig, pass};
+        let mut app = cycle_rig();
+        let ctx = egui::Context::default();
+        app.cycle_down();
+        pass(&mut app, &ctx, true);
+        assert_eq!(app.cycle, HotkeyCycle::Armed { seen_held: true });
+        app.qr.lookup = Some(Lookup {
+            id: Uuid::from_u128(1),
+            tag: 1,
+            text: Some(Ok(Text::Ready("hello".to_string()))),
+        });
+        app.open_qr();
+        assert!(app.qr.visible());
+        assert_eq!(app.cycle, HotkeyCycle::Off);
+        pass(&mut app, &ctx, false);
+        assert!(app.shell.desired().popup_open);
+        // A stale armed state must also be disarmed by the release watcher.
+        app.cycle = HotkeyCycle::Armed { seen_held: true };
+        pass(&mut app, &ctx, false);
+        assert_eq!(app.cycle, HotkeyCycle::Off);
+        assert!(app.shell.desired().popup_open);
+    }
 
     #[test]
     fn qr_painter_keeps_four_white_modules_and_integral_physical_edges() {

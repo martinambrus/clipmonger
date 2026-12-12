@@ -1956,7 +1956,7 @@ mod tests {
         }
     }
 
-    fn cycle_rig() -> PopupApp {
+    pub(super) fn cycle_rig() -> PopupApp {
         let (cmds, _) = mpsc::channel();
         let (_, events) = mpsc::channel();
         let mut app = PopupApp::new(AppParts {
@@ -2001,7 +2001,7 @@ mod tests {
         }
     }
 
-    fn pass(app: &mut PopupApp, ctx: &egui::Context, ctrl: bool) {
+    pub(super) fn pass(app: &mut PopupApp, ctx: &egui::Context, ctrl: bool) {
         let raw = egui::RawInput {
             events: vec![egui::Event::ModifiersChanged(egui::Modifiers {
                 ctrl,

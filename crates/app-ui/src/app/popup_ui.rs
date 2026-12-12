@@ -209,6 +209,9 @@ impl PopupApp {
         let pressed: Vec<(String, bool, bool, bool, bool)> = {
             let mut out = Vec::new();
             for event in events {
+                if self.qr.ignore_escape_repeat(event) {
+                    continue;
+                }
                 if let egui::Event::Key {
                     key,
                     pressed: true,
