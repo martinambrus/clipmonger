@@ -1033,6 +1033,23 @@ mod tests {
     }
 
     #[test]
+    fn sets_layout_shows_no_loading_line_for_an_invalid_regex() {
+        let (mut app, _rx) = rig();
+        app.on_bridge(UiEvent::Config(
+            serde_json::json!({"popup":{"search_mode":"regex"}}),
+        ));
+        app.vm.query = "(a".into();
+        app.reset_compact(false);
+        app.sync_sets();
+        assert!(app.compact.error, "an invalid pattern is never scanned");
+        assert!(
+            !app.sets.items().contains(&Item::Loading),
+            "{:?}",
+            app.sets.items()
+        );
+    }
+
+    #[test]
     fn sets_layout_lists_pinned_first_and_loads_the_open_set() {
         // Opening the popup sent the first request.
         let (mut app, rx) = rig();

@@ -557,6 +557,10 @@ impl PopupApp {
             self.send(cancel);
         }
         self.sets.reset(self.compact.searching());
+        if self.compact.searching() && self.compact.error {
+            // An invalid pattern is never scanned: no rows will come.
+            self.sets.extend(Vec::new(), false);
+        }
         self.seed_permanent_search();
         if let Some(cmd) = self.compact.command() {
             self.send(cmd);
