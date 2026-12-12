@@ -43,6 +43,18 @@ Hidden texture updates survive until the next draw. Minimized startup stays
 hidden. Windows and X11 retain the popup; Wayland recreates it for a show and
 applies an available activation token. X11 carries the input timestamp.
 
+Popup layouts (0.6.0, `popup.layout`): `sets` (default, after ArsClip) lists
+pinned clips first, then the history in clip sets of `popup.clips_per_set`
+(15, 5–45) with exactly one set open, then each permanent group as a
+collapsible section, at most one open. Up/Down walk rows and headers,
+Enter opens a header, PageUp/PageDown open the previous/next set, Alt+N opens
+group N. The history comes from a pinned-first compact scan
+(`pinned_first`, first step reports `unpinned_total` for the headers) and
+loads until the open set is full. A search shows its matches in sets.
+`tabs` keeps the earlier tabs and pages. The clip context menu adds
+**Make permanent…** (`permanent.from_clip`: the clip's plain text into a
+group, created if missing).
+
 A hotkey push replaces target and gesture, except while the open popup holds
 the keyboard focus on the history list: then each push moves the selection
 down one row, and with a chord that has modifiers, releasing them all pastes

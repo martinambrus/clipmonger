@@ -19,7 +19,8 @@ fn placement_waits_for_native_context_with_monitor_size() {
         status_period: Duration::from_secs(3600),
         trace: None,
         allow_foreground: Box::new(|| {}),
-    });
+    })
+    .with_tabs_layout();
     let ctx = egui::Context::default();
     let mut raw = egui::RawInput::default();
     raw.viewports

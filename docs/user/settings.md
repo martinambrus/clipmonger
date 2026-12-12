@@ -73,6 +73,8 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | Label | What it does | Default | Valid values | Platform notes |
 |---|---|---|---|---|
 | **Popup hotkey** | Global hotkey that opens the popup. | `ctrl+alt+h` (Ctrl+Option+H on macOS) | A chord | See the notes below the table. |
+| **Popup layout** | `sets`: pinned clips on top, the history in clip sets with one open at a time, then the permanent groups as sections, as in ArsClip. `tabs`: permanent groups as tabs, the history in pages (Clipmonger 0.5 and earlier). | `sets` | `sets`, `tabs` | See [The popup](popup.md). |
+| **Clips per history set** | How many clips one clip set holds in the `sets` layout. | `15` | 5 to 45 | |
 | **Popup placement** | Where the popup opens: at the mouse pointer (`cursor`) or centred on the monitor under the pointer (`center`). | `cursor` | `cursor`, `center` | The popup is always kept inside the monitor. Where the desktop does not let apps position their windows (most Wayland sessions), the desktop decides. |
 | **Popup preview width** | Width of the entry previews, in characters. | `80` | 1 or more | The popup is never wider than 30% of the monitor's work area. |
 | **Popup preview lines** | Number of text lines shown per entry. | `3` | 1 or more | |

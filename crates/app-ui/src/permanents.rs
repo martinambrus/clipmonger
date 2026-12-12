@@ -80,6 +80,24 @@ impl PermanentsVm {
         true
     }
 
+    /// Every non-system group with its clips (id, name), for the `sets`
+    /// layout; system rows stay hidden.
+    #[must_use]
+    pub fn clip_groups(&self) -> Vec<crate::clip_sets::Group> {
+        self.visible_groups()
+            .iter()
+            .map(|group| crate::clip_sets::Group {
+                name: group.name.clone(),
+                clips: self
+                    .permanents
+                    .iter()
+                    .filter(|clip| clip.group == group.name && clip.kind != PermanentKind::System)
+                    .map(|clip| (clip.id, clip.name.clone()))
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// Tab labels: non-system group names in store order.
     #[must_use]
     pub fn group_names(&self) -> Vec<String> {

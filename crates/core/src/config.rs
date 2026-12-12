@@ -64,6 +64,14 @@ fn default_preview_lines() -> u32 {
     3
 }
 
+fn default_layout() -> String {
+    "sets".to_string()
+}
+
+fn default_clips_per_set() -> u32 {
+    15
+}
+
 fn default_true() -> bool {
     true
 }
@@ -209,6 +217,14 @@ pub struct PopupConfig {
     /// popup; empty (the default) binds nothing.
     #[serde(default)]
     pub plain_paste_hotkey: String,
+    /// Popup layout: `sets` (pinned clips, history in clip sets, then the
+    /// permanent groups, as in `ArsClip`) or `tabs` (permanent groups as
+    /// tabs, history in pages).
+    #[serde(default = "default_layout")]
+    pub layout: String,
+    /// Clips in one history set of the `sets` layout (5 to 45).
+    #[serde(default = "default_clips_per_set")]
+    pub clips_per_set: u32,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -230,6 +246,8 @@ impl Default for PopupConfig {
             restore_clipboard: false,
             hide_from_capture: false,
             plain_paste_hotkey: String::new(),
+            layout: default_layout(),
+            clips_per_set: default_clips_per_set(),
             extra: BTreeMap::new(),
         }
     }

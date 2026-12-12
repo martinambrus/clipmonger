@@ -519,7 +519,8 @@ mod tests {
             status_period: Duration::from_secs(3600),
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         app.attach_thumbnails(worker);
         app.vm_mut().set_compact_rows(vec![
             crate::popup::CompactRow {
@@ -687,7 +688,8 @@ mod tests {
             status_period: Duration::from_secs(3600),
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         app.attach_thumbnails(worker);
         app.vm_mut()
             .set_compact_rows(vec![crate::popup::CompactRow {
@@ -1007,7 +1009,8 @@ mod tests {
             status_period: Duration::from_secs(3600),
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         app.attach_thumbnails(worker);
         app.thumbnails.as_ref().unwrap().worker.diagnostic_enable();
         app.vm_mut().set_clips(
@@ -1290,7 +1293,8 @@ mod tests {
             status_period: Duration::from_secs(3600),
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         app.attach_thumbnails(worker);
         app.vm_mut().set_clips(vec![image.clone()]);
         let ctx = egui::Context::default();

@@ -80,6 +80,8 @@ pub enum UiCmd {
     ListPermanents,
     /// Create one permanent.
     PermCreate(PermanentCreateParams),
+    /// Copy a history clip into a permanent group: clip, group, name.
+    PermFromClip(Uuid, String, String),
     /// Update one permanent.
     PermUpdate(PermanentClip),
     /// Delete one permanent.
@@ -156,6 +158,10 @@ pub enum UiEvent {
     Permanents(Value),
     /// Permanent create/update confirmed.
     PermanentSaved,
+    /// A history clip became a permanent clip (`PermFromClip`).
+    PermanentMade,
+    /// `PermFromClip` failed: the message.
+    MakePermanentFailed(String),
     /// Server-confirmed permanent delete.
     PermanentDeleted(Uuid),
     /// Permanent-groups reply body.
@@ -300,6 +306,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::ClearHistory => "history.clear",
         UiCmd::ListPermanents => "permanent.list",
         UiCmd::PermCreate(_) => "permanent.create",
+        UiCmd::PermFromClip(..) => "permanent.from_clip",
         UiCmd::PermUpdate(_) => "permanent.update",
         UiCmd::PermDelete(_) => "permanent.delete",
         UiCmd::PermGroups => "permanent.groups",
@@ -358,6 +365,9 @@ pub fn params_for(cmd: &UiCmd) -> Value {
             serde_json::json!({ "id": id.to_string() })
         }
         UiCmd::PermCreate(params) => serde_json::to_value(params).unwrap_or(Value::Null),
+        UiCmd::PermFromClip(clip, group, name) => {
+            serde_json::json!({ "clip": clip.to_string(), "group": group, "name": name })
+        }
         UiCmd::PermUpdate(clip) => {
             serde_json::json!({ "permanent": serde_json::to_value(clip).unwrap_or(Value::Null) })
         }
@@ -416,6 +426,8 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::ListPermanents, Ok(body)) => UiEvent::Permanents(body),
         (UiCmd::PermGroups, Ok(body)) => UiEvent::PermGroups(body),
         (UiCmd::PermCreate(_), Ok(_)) => UiEvent::PermanentSaved,
+        (UiCmd::PermFromClip(..), Ok(_)) => UiEvent::PermanentMade,
+        (UiCmd::PermFromClip(..), Err(error)) => UiEvent::MakePermanentFailed(error.message),
         (UiCmd::PermUpdate(_), Ok(body)) => {
             if body.get("updated").and_then(Value::as_bool) == Some(true) {
                 UiEvent::PermanentSaved

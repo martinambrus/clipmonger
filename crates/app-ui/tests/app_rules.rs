@@ -232,7 +232,8 @@ impl Rig {
                 backlog.extend(hook_commands.lock().expect("commands").try_iter());
                 hook_log.lock().expect("hook log").push(backlog.clone());
             }),
-        });
+        })
+        .with_tabs_layout();
         let popup = Win::new();
         let requests = Arc::new(Mutex::new(Vec::new()));
         {

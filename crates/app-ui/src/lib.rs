@@ -3,6 +3,7 @@
 #[cfg(feature = "gui")]
 pub mod app;
 pub mod chord;
+pub mod clip_sets;
 pub mod config_model;
 pub mod foreground;
 pub mod ipc_bridge;

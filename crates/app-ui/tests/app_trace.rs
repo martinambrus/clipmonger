@@ -608,7 +608,8 @@ impl Rig {
             allow_foreground: Box::new(move || {
                 hook.fetch_add(1, Ordering::SeqCst);
             }),
-        });
+        })
+        .with_tabs_layout();
         let rig = Self {
             app,
             ctx: egui::Context::default(),

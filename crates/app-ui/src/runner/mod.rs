@@ -1673,7 +1673,8 @@ mod native_input_tests {
             status_period: Duration::from_secs(3600),
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         event_tx
             .send(UiEvent::Config(json!({"config":{"popup":{"keys":keys}}})))
             .expect("config");

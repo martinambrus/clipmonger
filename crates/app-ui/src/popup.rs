@@ -216,6 +216,8 @@ pub struct PopupVm {
     compact_rows: Option<Vec<CompactRow>>,
     /// Matches of a finished search across all its pages.
     result_total: Option<usize>,
+    /// History size for the status line (the `sets` layout), when known.
+    history_total: Option<usize>,
     current: Option<Clip>,
     offline: bool,
     target_valid: bool,
@@ -259,6 +261,7 @@ impl PopupVm {
             clips: Vec::new(),
             compact_rows: None,
             result_total: None,
+            history_total: None,
             current: Option::None,
             offline: false,
             target_valid: true,
@@ -287,6 +290,11 @@ impl PopupVm {
     }
 
     /// Set the number of search matches shown on the status line.
+    /// The history size the status line shows instead of the loaded rows.
+    pub fn set_history_total(&mut self, total: Option<usize>) {
+        self.history_total = total;
+    }
+
     pub fn set_result_total(&mut self, total: Option<usize>) {
         self.result_total = total;
     }
@@ -339,6 +347,12 @@ impl PopupVm {
     }
 
     /// Mark the captured target stale or valid.
+    /// Whether a picked clip may be pasted into the target.
+    #[must_use]
+    pub fn target_valid(&self) -> bool {
+        self.target_valid
+    }
+
     pub fn set_target_valid(&mut self, valid: bool) {
         self.target_valid = valid;
         if valid {
@@ -499,6 +513,8 @@ impl PopupVm {
         }
         let count = if let Some(total) = self.result_total {
             strings::text("popup.results").replace("{count}", &total.to_string())
+        } else if let Some(total) = self.history_total {
+            strings::text("popup.count").replace("{count}", &total.to_string())
         } else {
             strings::text("popup.count").replace(
                 "{count}",

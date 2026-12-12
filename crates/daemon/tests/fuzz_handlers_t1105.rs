@@ -46,6 +46,7 @@ const METHODS: &[&str] = &[
     "blob.put",
     "permanent.list",
     "permanent.create",
+    "permanent.from_clip",
     "permanent.update",
     "permanent.delete",
     "permanent.groups",

@@ -3912,9 +3912,21 @@ impl DaemonState {
                         .map_err(Self::compact_error)?;
                     token
                 }
+                None if request.pinned_first => store
+                    .begin_compact_scan_pinned_first(request.owner, &request.query)
+                    .map_err(Self::compact_error)?,
                 None => store
                     .begin_compact_scan(request.owner, &request.query)
                     .map_err(Self::compact_error)?,
+            };
+            let unpinned_total = if request.pinned_first && request.cursor.is_none() {
+                Some(
+                    store
+                        .unpinned_history_count()
+                        .map_err(Self::compact_error)?,
+                )
+            } else {
+                None
             };
             let chunk = store
                 .step_compact_scan(
@@ -3936,6 +3948,7 @@ impl DaemonState {
                 // Only a failed sweep is reported: a sweep that is still
                 // catching up with new clips (a few seconds) is not news.
                 uri_search_incomplete: store.uri_search_failed(),
+                unpinned_total,
             };
             serde_json::to_value(result)
                 .map_err(|_| IpcError::new("backend", "compact serialization failed".into()))
@@ -4892,21 +4905,25 @@ impl DaemonState {
         vec![serde_json::json!({"id": PLAIN_PASTE_ID.to_string(), "hotkey": plain})]
     }
 
+    /// `permanent.list`: the permanent clips (of one group when given) and
+    /// the chords the GNOME extension binds with them.
+    fn handle_permanent_list(&self, params: &Value) -> Result<Value, IpcError> {
+        let group = params.get("group").and_then(Value::as_str);
+        let permanents = self
+            .store_read()?
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
+            .list_permanents(group)
+            .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        let extra = self.extra_hotkeys();
+        Ok(serde_json::json!({"permanents": permanents, "extra_hotkeys": extra}))
+    }
+
     /// Dispatch one `permanent.*` method (perm.md §2).
     fn handle_permanent(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
         let perm_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
         match method {
-            "permanent.list" => {
-                let group = params.get("group").and_then(Value::as_str);
-                let permanents = self
-                    .store_read()?
-                    .as_ref()
-                    .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-                    .list_permanents(group)
-                    .map_err(perm_err)?;
-                let extra = self.extra_hotkeys();
-                Ok(serde_json::json!({"permanents": permanents, "extra_hotkeys": extra}))
-            }
+            "permanent.list" => self.handle_permanent_list(params),
             "permanent.create" => {
                 let created = self
                     .store_read()?
@@ -4989,11 +5006,48 @@ impl DaemonState {
                 Ok(serde_json::json!({"deleted": deleted}))
             }
             "permanent.exec" => self.handle_permanent_exec(params),
+            "permanent.from_clip" => self.handle_permanent_from_clip(params),
             other => Err(IpcError::new(
                 "unknown_method",
                 format!("unknown method: {other}"),
             )),
         }
+    }
+
+    /// `permanent.from_clip`: copy a history clip's plain text (a file list
+    /// as its paths) into a permanent group as a new permanent clip; the
+    /// group is created when it does not exist.
+    fn handle_permanent_from_clip(&self, params: &Value) -> Result<Value, IpcError> {
+        let clip = params
+            .get("clip")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<uuid::Uuid>().ok())
+            .ok_or_else(|| {
+                IpcError::new(
+                    "bad_params",
+                    "permanent.from_clip: clip required".to_string(),
+                )
+            })?;
+        let group = params.get("group").and_then(Value::as_str).unwrap_or("");
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        let guard = self.store_read()?;
+        let store = guard
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+        let core_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
+        let (_, payloads) = store.get_clip(clip).map_err(core_err)?.ok_or_else(|| {
+            IpcError::new("not_found", "permanent.from_clip: no such clip".into())
+        })?;
+        let body = clipmonger_core::plain_text::plain_text(&payloads).ok_or_else(|| {
+            IpcError::new(
+                "unsupported",
+                "permanent.from_clip: the clip has no text".to_string(),
+            )
+        })?;
+        let created = store
+            .create_permanent(group, name, None, &body)
+            .map_err(core_err)?;
+        Ok(serde_json::json!({"permanent": created}))
     }
 
     /// Execute one Paste permanent through the shared paste path.
@@ -5965,6 +6019,7 @@ impl DaemonState {
                     && matches!(
                         method,
                         "permanent.create"
+                            | "permanent.from_clip"
                             | "permanent.update"
                             | "permanent.delete"
                             | "permanent.group_delete"
@@ -7507,6 +7562,63 @@ mod tests {
     }
 
     #[test]
+    fn pinned_first_compact_scan_reports_the_unpinned_total() {
+        let (_dir, state) = fresh_state("compact-pinned-first");
+        let text = |t: &str| {
+            vec![(
+                "text/plain;charset=utf-8".to_string(),
+                t.as_bytes().to_vec(),
+            )]
+        };
+        for t in ["one", "two", "three"] {
+            assert!(state
+                .ingest_capture_checked("x11", false, &text(t))
+                .unwrap());
+        }
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        // history.list is newest first: pin the oldest ("one").
+        let oldest = listed["clips"][2]["id"].as_str().unwrap().to_string();
+        state
+            .handle(
+                "history.pin",
+                &serde_json::json!({"clip": oldest, "pinned": true}),
+            )
+            .unwrap();
+        state
+            .with_store(|store| {
+                store
+                    .prepare_compact_history_index(
+                        std::time::Duration::from_secs(10),
+                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let result = state
+            .handle(
+                "history.compact",
+                &serde_json::json!({
+                    "owner": 1, "generation": 1, "query": "", "cursor": null,
+                    "byte_budget": 65536, "candidate_budget": 32, "row_budget": 50,
+                    "pinned_first": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["unpinned_total"], 2);
+        let previews: Vec<&str> = result["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["preview"].as_str().unwrap())
+            .collect();
+        assert_eq!(previews, ["one", "three", "two"]);
+        assert_eq!(result["rows"][0]["pinned"], true);
+    }
+
+    #[test]
     fn a_blob_and_the_inline_payloads_of_one_report_are_one_row() {
         let (_dir, state) = fresh_state("blob-join");
         let clip = "01900000-0000-7000-8000-0000000000aa";
@@ -7710,6 +7822,42 @@ mod tests {
             "{}",
             refused.message
         );
+    }
+
+    #[test]
+    fn a_history_clip_becomes_a_permanent_clip_in_a_new_group() {
+        let (_dir, state) = fresh_state("from-clip");
+        let rich = vec![
+            ("text/html".to_string(), b"<b>Best regards</b>".to_vec()),
+            (
+                "text/plain;charset=utf-8".to_string(),
+                b"Best regards".to_vec(),
+            ),
+        ];
+        assert!(state.ingest_capture_checked("x11", false, &rich).unwrap());
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        let clip = listed["clips"][0]["id"].as_str().unwrap().to_string();
+        let made = state
+            .handle(
+                "permanent.from_clip",
+                &serde_json::json!({"clip": clip, "group": "Mail", "name": "Sign-off"}),
+            )
+            .expect("from_clip");
+        assert_eq!(made["permanent"]["body"], "Best regards");
+        assert_eq!(made["permanent"]["group"], "Mail");
+        let perms = state
+            .handle("permanent.list", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(perms["permanents"].as_array().unwrap().len(), 1);
+        let missing = state
+            .handle(
+                "permanent.from_clip",
+                &serde_json::json!({"clip": uuid::Uuid::nil().to_string(), "group": "Mail", "name": "x"}),
+            )
+            .expect_err("unknown clip");
+        assert_eq!(missing.code, "not_found");
     }
 
     #[test]

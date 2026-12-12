@@ -4,6 +4,7 @@
 
 mod compact;
 mod popup_ui;
+mod sets_ui;
 mod settings_ui;
 mod thumbnail_ui;
 pub mod trace;
@@ -197,6 +198,16 @@ pub struct PopupApp {
     last_query: String,
     thumbnails: Option<thumbnail_ui::Thumbnails>,
     compact: compact::Compact,
+    /// The `sets` layout (pinned clips, clip sets, permanent groups).
+    sets: crate::clip_sets::ClipSets,
+    /// `popup.layout` is `sets` (the default), as last applied.
+    sets_layout: bool,
+    /// Scroll the selected line of the `sets` layout into view.
+    sets_reveal: bool,
+    /// The open "Make permanent…" form.
+    make_permanent: Option<sets_ui::MakePermanent>,
+    /// A layout fixed regardless of `popup.layout` (`true`: sets).
+    layout_pin: Option<bool>,
     current_generation: Option<u64>,
     current_pending: Option<u64>,
     current_wanted: bool,
@@ -268,6 +279,11 @@ impl PopupApp {
             last_query: String::new(),
             thumbnails: None,
             compact: compact::Compact::new(),
+            sets: crate::clip_sets::ClipSets::default(),
+            sets_layout: true,
+            sets_reveal: false,
+            make_permanent: None,
+            layout_pin: None,
             current_generation: Some(0),
             current_pending: None,
             current_wanted: false,
@@ -417,6 +433,7 @@ impl PopupApp {
                 self.send(cancel);
             }
             self.invalidate_current();
+            self.make_permanent = None;
             self.hide_unconfirmed = true;
             self.focus.reset();
         }
@@ -523,6 +540,9 @@ impl PopupApp {
         }
         self.vm.set_compact_rows(Vec::new());
         self.vm.set_result_total(None);
+        self.vm.set_history_total(None);
+        self.sets.reset(!self.vm.query.is_empty());
+        self.compact.set_pinned_first(self.sets_layout);
         if let Some(cancel) = self.compact.reset(
             self.vm.query.clone(),
             self.shell.desired().popup_open,
@@ -668,6 +688,9 @@ impl PopupApp {
                     if let Some(thumbs) = &mut self.thumbnails {
                         thumbs.revoke_visibility();
                     }
+                    if self.sets_layout {
+                        self.feed_sets(&rows);
+                    }
                     self.vm.set_compact_rows(rows);
                     self.vm.set_result_total(self.compact.results_total());
                 }
@@ -715,6 +738,7 @@ impl PopupApp {
                     thumbs.reset();
                 }
                 self.vm.remove_clip(id);
+                self.sets.remove(id);
                 self.compact.forget_result(id);
                 if self.compact.searching() {
                     self.vm.set_result_total(self.compact.results_total());
@@ -725,7 +749,13 @@ impl PopupApp {
             }
             UiEvent::Pinned(id, pinned) => {
                 self.vm.apply_pin(id, pinned);
+                self.sets.apply_pin(id, pinned);
                 self.compact.pin_result(id, pinned);
+                if self.sets_layout && self.vm.query.is_empty() && self.shell.desired().popup_open {
+                    // A pinned clip moves to the top, an unpinned one back
+                    // into the sets: list again.
+                    self.reset_compact(false);
+                }
             }
             UiEvent::CompactCancelled | UiEvent::PasteDone(_) => {}
             UiEvent::Purged(count) => {
@@ -820,6 +850,8 @@ impl PopupApp {
                 }
                 self.refresh_search();
             }
+            UiEvent::PermanentMade => self.make_permanent_done(None),
+            UiEvent::MakePermanentFailed(message) => self.make_permanent_done(Some(message)),
             UiEvent::PermanentSaved => {
                 if let Ok(mut config) = self.config.lock() {
                     config.perm_vm.draft = None;
@@ -1169,9 +1201,14 @@ impl PopupApp {
     /// Move the selection down one row; with a hotkey that has modifiers,
     /// arm "release to paste" ([`Self::watch_cycle_release`]).
     fn cycle_down(&mut self) {
-        self.vm.clamp_selection();
-        let _ = self.vm.on_action(crate::keymap::Action::NavigateDown);
-        self.pending_reveal = self.compute_reveal_key();
+        if self.sets_layout {
+            self.sets.next_clip();
+            self.sets_reveal = true;
+        } else {
+            self.vm.clamp_selection();
+            let _ = self.vm.on_action(crate::keymap::Action::NavigateDown);
+            self.pending_reveal = self.compute_reveal_key();
+        }
         if self.cycle == HotkeyCycle::Off && self.hotkey_has_modifiers() {
             self.cycle = HotkeyCycle::Armed { seen_held: false };
         }
@@ -1211,7 +1248,11 @@ impl PopupApp {
         self.cycle = match (held, seen_held) {
             (true, _) => HotkeyCycle::Armed { seen_held: true },
             (false, true) => {
-                let effect = self.vm.on_action(crate::keymap::Action::Paste);
+                let effect = if self.sets_layout {
+                    self.sets_paste_effect()
+                } else {
+                    self.vm.on_action(crate::keymap::Action::Paste)
+                };
                 self.apply_effect(effect);
                 HotkeyCycle::Off
             }
@@ -1575,6 +1616,7 @@ impl runner::App for PopupApp {
                     };
                     self.on_bridge(event);
                 }
+                self.sync_sets();
                 if let Some(cmd) = self.compact.command() {
                     self.send(cmd);
                 }
@@ -1828,7 +1870,8 @@ mod tests {
             status_period: Duration::from_secs(3600),
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         app.paused = true;
         app.pause_deadline = Some(app.start);
         let ctx = egui::Context::default();
@@ -1864,7 +1907,8 @@ mod tests {
                 status_period: STATUS_PERIOD,
                 trace: None,
                 allow_foreground: Box::new(|| {}),
-            });
+            })
+            .with_tabs_layout();
             app.start = Instant::now()
                 .checked_sub(Duration::from_secs(1))
                 .expect("tray clock origin");
@@ -1900,7 +1944,8 @@ mod tests {
             status_period: STATUS_PERIOD,
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         app.config.lock().unwrap().doc = Some(config_model::ConfigDoc::from_snapshot(
             &serde_json::json!({"popup": {"hotkey": "ctrl+alt+j"}}),
         ));

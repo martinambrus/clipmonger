@@ -90,6 +90,9 @@ pub struct ScanChunk {
 
 pub(super) struct ScanState {
     query: String,
+    /// Which rows this scan visits now; a pinned-first scan moves from
+    /// `Pinned` to `Unpinned` when the pinned rows run out.
+    pass: Pass,
     last: Option<(i64, String)>,
     partial: Option<PartialRow>,
     pending: Option<CompactHit>,
@@ -110,6 +113,28 @@ struct PartialRow {
     original_match: bool,
     uri_label: bool,
 }
+/// Rows a scan visits, newest first within each pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// Every live row (the default order).
+    All,
+    /// Pinned rows only, followed by the `Unpinned` pass.
+    Pinned,
+    /// Rows that are not pinned.
+    Unpinned,
+}
+
+impl Pass {
+    /// The extra row filter of the candidate query.
+    fn filter(self) -> &'static str {
+        match self {
+            Self::All => "",
+            Self::Pinned => " AND pinned = 1",
+            Self::Unpinned => " AND pinned = 0",
+        }
+    }
+}
+
 #[derive(PartialEq)]
 enum Phase {
     Id,
@@ -122,6 +147,7 @@ impl ScanState {
     pub(super) fn new(query: &str, uri_search_incomplete: bool) -> Self {
         Self {
             query: query.to_owned(),
+            pass: Pass::All,
             last: None,
             partial: None,
             pending: None,
@@ -137,6 +163,37 @@ impl Store {
     /// Returns a snapshot error if the scan cannot be opened.
     pub fn begin_compact_scan(&self, owner: u64, query: &str) -> Result<SnapshotToken, ScanError> {
         Ok(self.begin_snapshot(owner, query, true)?)
+    }
+    /// Begin a scan that returns every pinned row first, then the rows that
+    /// are not pinned, each newest first.
+    ///
+    /// # Errors
+    /// Returns a snapshot error if the scan cannot be opened.
+    pub fn begin_compact_scan_pinned_first(
+        &self,
+        owner: u64,
+        query: &str,
+    ) -> Result<SnapshotToken, ScanError> {
+        let token = self.begin_snapshot(owner, query, true)?;
+        let mut registry = self.lock_compact_registry();
+        let index = registry.find(owner, token, Instant::now())?;
+        if let Some(state) = registry.entries[index].scan.as_mut() {
+            state.pass = Pass::Pinned;
+        }
+        Ok(token)
+    }
+    /// Live history rows that are not pinned.
+    ///
+    /// # Errors
+    /// Returns an error when the count cannot be read.
+    pub fn unpinned_history_count(&self) -> Result<u64, ScanError> {
+        let conn = self.lock();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM main.clips WHERE removed = 0 AND pinned = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
     /// Cancel an owned scan.
     ///
@@ -233,11 +290,18 @@ impl ScanState {
             && chunk.bytes_read < bytes
         {
             if self.partial.is_none() {
+                let filter = self.pass.filter();
                 let row: Option<(i64, i64, i64)> = match &self.last {
-                    None => conn.query_row("SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0 ORDER BY last_used_ms DESC, id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?,
-                    Some((time, id)) => conn.query_row("SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0 AND (last_used_ms, id) < (?1, ?2) ORDER BY last_used_ms DESC, id DESC LIMIT 1", params![time, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?,
+                    None => conn.query_row(&format!("SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0{filter} ORDER BY last_used_ms DESC, id DESC LIMIT 1"), [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?,
+                    Some((time, id)) => conn.query_row(&format!("SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0{filter} AND (last_used_ms, id) < (?1, ?2) ORDER BY last_used_ms DESC, id DESC LIMIT 1"), params![time, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?,
                 };
                 let Some((rowid, pinned, time)) = row else {
+                    if self.pass == Pass::Pinned {
+                        // The pinned rows are done: start over on the rest.
+                        self.pass = Pass::Unpinned;
+                        self.last = None;
+                        continue;
+                    }
                     chunk.done = true;
                     break;
                 };
@@ -500,6 +564,29 @@ mod tests {
         }
         (rows, empty)
     }
+    #[test]
+    fn pinned_first_scan_returns_pinned_rows_then_the_rest() {
+        let (_s, db) = setup();
+        for n in 1..=12 {
+            insert(&db, n, i64::try_from(n).unwrap(), "", "", false);
+            if n % 4 == 0 {
+                db.lock()
+                    .execute("UPDATE clips SET pinned=1 WHERE id=?1", params![id(n)])
+                    .unwrap();
+            }
+        }
+        let token = db.begin_compact_scan_pinned_first(1, "").unwrap();
+        // Small budgets make the pass change happen across steps.
+        let (rows, _) = collect(&db, token, 1024, 2, 50);
+        let order: Vec<(String, bool)> = rows.into_iter().map(|r| (r.id, r.pinned)).collect();
+        let expected: Vec<(String, bool)> = [12, 8, 4, 11, 10, 9, 7, 6, 5, 3, 2, 1]
+            .into_iter()
+            .map(|n| (id(n), n % 4 == 0))
+            .collect();
+        assert_eq!(order, expected);
+        assert_eq!(db.unpinned_history_count().unwrap(), 9);
+    }
+
     #[test]
     fn compact_uri_names_use_snapshot_and_display_label() {
         let (_s, db) = setup();
@@ -881,6 +968,8 @@ mod tests {
         for sql in [
             "SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0 ORDER BY last_used_ms DESC, id DESC LIMIT 1",
             "SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0 AND (last_used_ms, id) < (100, 'z') ORDER BY last_used_ms DESC, id DESC LIMIT 1",
+            "SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0 AND pinned = 1 ORDER BY last_used_ms DESC, id DESC LIMIT 1",
+            "SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0 AND pinned = 0 AND (last_used_ms, id) < (100, 'z') ORDER BY last_used_ms DESC, id DESC LIMIT 1",
         ] {
             let plan: Vec<String> = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap().query_map([], |r| r.get(3)).unwrap().collect::<Result<_,_>>().unwrap();
             assert!(plan.iter().any(|s| s.contains("idx_clips_compact_history")), "{plan:?}");

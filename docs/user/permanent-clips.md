@@ -68,13 +68,21 @@ disabled.
 
 ## Using permanent clips in the popup
 
-Each group appears as a tab next to **History**, sorted by name. Tabs are
-shown only when at least one group exists.
+In the default **sets** layout, each group is a section below the history,
+such as **Work (3)**:
 
 1. Open the popup.
-2. Click a group tab, or press **Alt+1** to **Alt+9** for the first nine
-   groups in tab order (Option+1 to Option+9 on macOS).
-3. Select a clip and press **Enter**, or click it twice.
+2. Click a group, or press **Alt+1** to **Alt+9** for the first nine groups
+   (Option+1 to Option+9 on macOS). Opening a group closes the one that was
+   open.
+3. Select a clip and press **Enter**, or click it.
+
+In the **tabs** layout (Settings, Popup tab, **Popup layout**), each group
+appears as a tab next to **History** instead, shown only when at least one
+group exists; click a tab or press **Alt+1** to **Alt+9**.
+
+To save a history clip as a permanent clip, right-click it in the popup and
+choose **Make permanent…** (see [The popup](popup.md)).
 
 An empty group shows **Nothing here yet**.
 

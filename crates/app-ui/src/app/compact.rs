@@ -22,6 +22,10 @@ pub(super) struct Compact {
     wanted: bool,
     /// Every match of the current search; `page` indexes pages of it.
     results: Vec<CompactRow>,
+    /// History scans return every pinned row first (the `sets` layout).
+    pinned_first: bool,
+    /// Unpinned history clips, from the first step of a pinned-first scan.
+    unpinned_total: Option<u64>,
     pub loading: bool,
     pub done: bool,
     pub error: bool,
@@ -41,6 +45,8 @@ impl Compact {
             pending: None,
             wanted: false,
             results: Vec::new(),
+            pinned_first: false,
+            unpinned_total: None,
             loading: false,
             done: false,
             error: false,
@@ -73,6 +79,7 @@ impl Compact {
         self.query = query;
         self.page = 0;
         self.results.clear();
+        self.unpinned_total = None;
         self.done = false;
         self.error = next.is_none() || restore_next.is_none() || self.owner.is_none();
         self.error_code = None;
@@ -94,6 +101,20 @@ impl Compact {
     }
     pub fn accepts(&self, tag: &CompactRequest) -> bool {
         self.pending.as_ref() == Some(tag) && self.matches(tag)
+    }
+    /// Whether history scans from the next reset list pinned rows first.
+    pub fn set_pinned_first(&mut self, pinned_first: bool) {
+        self.pinned_first = pinned_first;
+    }
+    /// Unpinned history clips, as the first step of a pinned-first scan
+    /// reported them.
+    pub fn unpinned_total(&self) -> Option<usize> {
+        self.unpinned_total
+            .and_then(|total| usize::try_from(total).ok())
+    }
+    /// Every match of a finished search, permanents first.
+    pub fn all_results(&self) -> &[CompactRow] {
+        &self.results
     }
     pub fn on_first_page(&self) -> bool {
         self.page == 0
@@ -183,6 +204,7 @@ impl Compact {
                 byte_budget: 65536,
                 candidate_budget: 32,
                 row_budget: 50,
+                pinned_first: self.pinned_first && self.query.is_empty(),
             },
             page: self.page,
             request,
@@ -264,6 +286,9 @@ impl Compact {
             );
         };
         self.cursor = parsed.cursor;
+        if parsed.unpinned_total.is_some() {
+            self.unpinned_total = parsed.unpinned_total;
+        }
         self.uri_search_incomplete = parsed.uri_search_incomplete;
         self.done = parsed.done;
         if self.searching() {
@@ -438,7 +463,8 @@ mod app_bridge_test {
             status_period: Duration::from_secs(3600),
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         let ctx = egui::Context::default();
         let end = Instant::now() + Duration::from_secs(3);
         while app.vm().current().is_none() {

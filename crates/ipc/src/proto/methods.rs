@@ -63,6 +63,9 @@ pub struct HistoryCompactParams {
     pub byte_budget: usize,
     pub candidate_budget: usize,
     pub row_budget: usize,
+    /// A new scan (no cursor) returns every pinned row first, then the rest.
+    #[serde(default)]
+    pub pinned_first: bool,
 }
 /// Compact page; an empty page with a cursor is progress, not completion.
 #[derive(Debug, Serialize, Deserialize)]
@@ -76,6 +79,10 @@ pub struct HistoryCompactResult {
     pub candidates: usize,
     #[serde(default = "uri_search_unknown")]
     pub uri_search_incomplete: bool,
+    /// Live clips that are not pinned; on the first step of a pinned-first
+    /// scan only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unpinned_total: Option<u64>,
 }
 fn uri_search_unknown() -> bool {
     true

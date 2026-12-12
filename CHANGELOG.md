@@ -7,6 +7,13 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- A new default popup layout, after ArsClip: pinned clips on top, the
+  history in clip sets of 15 (Clip set 1–15, 16–30, …) with one set open
+  at a time, and the permanent groups below as sections that open one at a
+  time. Page Up and Page Down move between sets. Settings › Popup switches
+  back to the tabs and pages layout and sets the set size (5 to 45).
+- Right-click a history clip and choose **Make permanent…** to copy its
+  text into a permanent group, new or existing.
 - Settings › Popup: a "Paste as plain text" hotkey (off until you set a
   chord) pastes the newest clip as plain text without opening the popup.
   A file list pastes as its paths, one per line. It pastes nothing when

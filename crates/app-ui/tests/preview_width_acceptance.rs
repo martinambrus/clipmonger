@@ -63,7 +63,8 @@ impl Rig {
             status_period: Duration::from_secs(3600),
             trace: None,
             allow_foreground: Box::new(|| {}),
-        });
+        })
+        .with_tabs_layout();
         Self {
             app,
             ctx: egui::Context::default(),

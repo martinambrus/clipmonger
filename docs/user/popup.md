@@ -49,16 +49,40 @@ the limits of the monitor.
 
 ## Layout
 
-From top to bottom:
+The popup has two layouts. **Popup layout** in Settings, Popup tab, switches
+between them.
+
+### Sets (the default)
+
+Modelled on ArsClip. From top to bottom:
 
 1. The search field. It has keyboard focus when the popup opens.
+2. Your pinned clips, always on top.
+3. The history in **clip sets** of 15 clips: **Clip set (1–15)**, **Clip set
+   (16–30)** and so on. One set is open at a time; opening another closes
+   the one that was open. **Clips per history set** in Settings changes the
+   size (5 to 45).
+4. Your permanent clip groups, each a section such as **Work (3)**. Click
+   one to open it; at most one is open at a time, and clicking an open
+   group closes it.
+5. The footer: messages, the status line (for example **25 items**,
+   **12 results** or **Monitoring paused**) and the **Open settings window**
+   button.
+
+When the popup opens, the newest clip is selected, so **Enter** pastes it.
+A search shows its matches in clip sets of their own, with matching
+permanent clips first; the pinned clips and groups are hidden meanwhile.
+
+### Tabs
+
+The layout of Clipmonger 0.5 and earlier:
+
+1. The search field.
 2. The tabs: **History** and one tab per permanent clip group. Tabs are only
    shown when at least one group exists, and are hidden while you search.
 3. Paging buttons.
 4. The list.
-5. The footer: messages, the status line (for example **25 items**,
-   **12 results** or **Monitoring paused**) and the **Open settings window**
-   button.
+5. The footer, as above.
 
 ## Searching
 
@@ -81,7 +105,7 @@ to return to the normal list and tabs.
 If some stored file lists could not be indexed, the popup shows **File search
 may be incomplete; some files may need repair.**
 
-## Paging
+## Paging (tabs layout)
 
 The list loads in pages.
 
@@ -106,16 +130,16 @@ Settings, Popup tab.
 |---|---|
 | Any character | Type into the search field |
 | Backspace | Delete the last search character |
-| Up / Down | Move the selection one row |
-| Page Up / Page Down | Move the selection ten rows |
+| Up / Down | Move the selection one row (in the sets layout, headers included) |
+| Page Up / Page Down | Sets layout: open the previous / next clip set. Tabs layout: move the selection ten rows |
 | Home / End | Select the first / last row |
-| Enter | Paste the selected clip (or run the selected permanent clip) |
+| Enter | Paste the selected clip (or run the selected permanent clip); on a set or group header, open it |
 | The popup hotkey, again | Move the selection down one row (see below) |
 | Ctrl+Enter | Same as Enter |
 | Esc | Close the popup without pasting |
 | Delete | Delete the selected history clip |
 | Ctrl+P | Pin or unpin the selected history clip |
-| Alt+1 to Alt+9 | Switch to permanent group tab 1 to 9 |
+| Alt+1 to Alt+9 | Open permanent group 1 to 9 (a tab in the tabs layout) |
 | F5 | Reload the list |
 
 Notes:
@@ -135,8 +159,10 @@ Notes:
 
 ### Pressing the hotkey again
 
-While the popup is open on the History tab, pressing its hotkey again moves
-the selection down one row instead of reopening the popup. Hold the
+While the popup shows the history (in the tabs layout, the History tab),
+pressing its hotkey again moves the selection down one row instead of
+reopening the popup; in the sets layout, past the end of a clip set it opens
+the next set. Hold the
 modifier keys (for example Ctrl+Alt), tap the letter to step down the list,
 and let go of the modifiers to paste the selected clip, as with Alt-Tab. If
 you press and release the whole hotkey quickly, the selection only moves;
@@ -166,7 +192,16 @@ press Enter to paste. Holding the hotkey down does not race down the list.
   large — not saved**, followed by the limit and the formats that were
   offered. Nothing of their content is stored. The limit is **Monitor maximum
   bytes** in Settings, History tab.
-- **Pinned clips** are kept when the history limits remove old clips.
+- **Pinned clips** are kept when the history limits remove old clips. In
+  the sets layout they are listed above the clip sets.
+
+## Making a clip permanent
+
+Right-click a history clip and choose **Make permanent…**. Pick a group
+(type a new name to create one) and a name, then click **Save** or press
+Enter. The clip's text is copied into the group as a permanent clip; a file
+list is saved as its paths. Clips without text, such as pictures, cannot be
+made permanent. Esc or **Cancel** closes the form.
 
 ## Deleting clips
 

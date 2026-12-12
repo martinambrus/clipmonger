@@ -424,6 +424,7 @@ fn compact_reply_and_error_keep_the_request_correlation_and_wake() {
             byte_budget: 65536,
             candidate_budget: 32,
             row_budget: 50,
+            pinned_first: false,
         },
         page: 2,
         request: 7,

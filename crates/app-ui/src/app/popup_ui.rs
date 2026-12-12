@@ -16,7 +16,7 @@ const ROW_PAD: f32 = 6.0;
 /// selectable label, paints its hover or selection background across the
 /// full width and the height of its tallest item. `contents` adds the row's
 /// thumbnail and text and gets the text colour.
-fn list_row(
+pub(super) fn list_row(
     ui: &mut egui::Ui,
     selected: bool,
     contents: impl FnOnce(&mut egui::Ui, egui::Color32),
@@ -83,7 +83,7 @@ struct Footer {
 }
 
 /// The non-interactive text of a list row, so clicks reach the row.
-fn row_text(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+pub(super) fn row_text(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     ui.add(egui::Label::new(egui::RichText::new(text).color(color)).selectable(false));
 }
 
@@ -269,7 +269,9 @@ impl PopupApp {
                     | keymap::Action::End
             );
             let query_changed = matches!(action, keymap::Action::TypeChar(_));
-            let effect = if permanent {
+            let effect = if self.sets_layout {
+                self.sets_action(action)
+            } else if permanent {
                 self.permanent_action(action)
             } else {
                 self.vm.clamp_selection();
@@ -378,7 +380,7 @@ impl PopupApp {
         }
     }
 
-    fn compact_thumbnail_slot(
+    pub(super) fn compact_thumbnail_slot(
         &mut self,
         ui: &mut egui::Ui,
         row: &popup::CompactRow,
@@ -407,6 +409,8 @@ impl PopupApp {
         let mut previous_page = false;
         let mut next_page = false;
         let mut thumbnail_demand = Vec::new();
+        let mut sets_clicks = super::sets_ui::SetsClicks::default();
+        let mut make_permanent_row: Option<uuid::Uuid> = None;
         // List content height minus the height the list may use.
         let mut list_overflow: Option<f32> = None;
         if let Some(thumbs) = &mut self.thumbnails {
@@ -472,310 +476,337 @@ impl PopupApp {
                 field.request_focus();
             }
             search_focused = field.has_focus();
-            let group_names = self
-                .config
-                .lock()
-                .map(|config| config.perm_vm.group_names())
-                .unwrap_or_default();
-            let perm_source = self.config.lock().map_or(None, |config| config.perm_source);
-            // A search shows its own results view over every source.
-            if !group_names.is_empty() && query.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .selectable_label(perm_source.is_none(), strings::text("perm.tab_history"))
-                        .clicked()
-                    {
-                        perm_tab_click = Some(None);
-                    }
-                    for (index, name) in group_names.iter().enumerate() {
-                        if ui
-                            .selectable_label(perm_source == Some(index), name)
-                            .clicked()
-                        {
-                            perm_tab_click = Some(Some(index));
-                        }
-                    }
-                });
-            }
-            if perm_source.is_some() && !group_names.is_empty() && query.is_empty() {
-                let rows: Vec<(usize, String, bool, uuid::Uuid)> = self
+            if self.make_permanent.is_some() {
+                self.render_make_permanent(ui);
+            } else if self.sets_layout {
+                let list_height = (content_bottom - ui.cursor().top()).max(0.0);
+                list_overflow = Some(self.render_sets(
+                    ui,
+                    list_height,
+                    &mut thumbnail_demand,
+                    &mut sets_clicks,
+                ));
+            } else {
+                let group_names = self
                     .config
                     .lock()
-                    .map(|config| {
-                        let visible = config.perm_vm.visible(&query);
-                        visible
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(row, &index)| {
-                                let clip = config.perm_vm.permanents.get(index)?;
-                                let name = clip.name.clone();
-                                let selected = config.perm_vm.selected == row;
-                                Some((row, name, selected, clip.id))
-                            })
-                            .collect()
-                    })
+                    .map(|config| config.perm_vm.group_names())
                     .unwrap_or_default();
-                if rows.is_empty() {
-                    ui.label(strings::text("popup.empty"));
-                }
-                let list_height = (content_bottom - ui.cursor().top()).max(0.0);
-                let permanents_area = egui::ScrollArea::vertical()
-                    .animated(false)
-                    .min_scrolled_height(0.0)
-                    .max_height(list_height)
-                    .id_salt((
-                        "popup_permanents",
-                        group_names.get(perm_source.unwrap_or(0)),
-                    ))
-                    .show(ui, |ui| {
-                        for (row, name, selected, id) in &rows {
-                            let response = list_row(ui, *selected, |ui, color| {
-                                row_text(ui, name, color);
-                            });
-                            if *selected
-                                && pending.as_ref().is_some_and(
-                                    |(source, selected, selected_id)| {
-                                        source.as_ref() == group_names.get(perm_source.unwrap_or(0))
-                                            && *selected == *row
-                                            && selected_id == id
-                                    },
-                                )
-                            {
-                                response.scroll_to_me(None);
-                            }
-                            if response.clicked() {
-                                clicked_perm_row = Some(*row);
-                            }
-                        }
-                    });
-                list_overflow = Some(permanents_area.content_size.y - list_height);
-            } else {
-                let count = self.vm.visible().len();
-                let searching = self.compact.searching();
-                let (result_page, result_pages) = self.compact.result_page();
-                if self.compact.uri_search_incomplete {
-                    ui.label(strings::text("popup.file_search_incomplete"));
-                }
-                if self.compact.loading {
-                    ui.label(strings::text(if searching {
-                        "popup.searching"
-                    } else {
-                        "popup.loading"
-                    }));
-                } else if self.compact.error {
-                    let message = match self.compact.error_code.as_deref() {
-                        Some("not_ready") => "popup.history_preparing",
-                        Some("metadata_too_large") => "popup.history_metadata",
-                        _ => "popup.history_error",
-                    };
-                    ui.label(strings::text(message));
-                } else if count == 0 {
-                    ui.label(strings::text(if searching {
-                        "popup.no_results"
-                    } else {
-                        "popup.empty"
-                    }));
-                }
-                let last_result_page = result_page >= result_pages;
-                let history_end =
-                    self.compact.done && count > 0 && (!searching || last_result_page);
-                ui.horizontal(|ui| {
-                    if searching {
-                        previous_page = ui
-                            .add_enabled(
-                                result_page > 1,
-                                egui::Button::new(strings::text("popup.previous_page")),
+                let perm_source = self.config.lock().map_or(None, |config| config.perm_source);
+                // A search shows its own results view over every source.
+                if !group_names.is_empty() && query.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .selectable_label(
+                                perm_source.is_none(),
+                                strings::text("perm.tab_history"),
                             )
-                            .clicked();
-                        next_page = ui
-                            .add_enabled(
-                                self.compact.done && !last_result_page,
-                                egui::Button::new(strings::text("popup.next_page")),
-                            )
-                            .clicked();
-                        if self.compact.done && count > 0 {
-                            ui.label(
-                                strings::text("popup.result_page")
-                                    .replace("{page}", &result_page.to_string())
-                                    .replace("{pages}", &result_pages.to_string()),
-                            );
-                        }
-                    } else {
-                        first_page = ui
-                            .add_enabled(
-                                !self.compact.on_first_page(),
-                                egui::Button::new(strings::text("popup.first_page")),
-                            )
-                            .clicked();
-                        next_page = ui
-                            .add_enabled(
-                                !self.compact.loading && !self.compact.done && !self.compact.error,
-                                egui::Button::new(strings::text("popup.next_page")),
-                            )
-                            .clicked();
-                    }
-                });
-                #[cfg(test)]
-                let mut history_clip = None;
-                let list_height = (content_bottom - ui.cursor().top()).max(0.0);
-                let history_area = egui::ScrollArea::vertical()
-                    .animated(false)
-                    .min_scrolled_height(0.0)
-                    .max_height(list_height)
-                    .id_salt("popup_history")
-                    .show(ui, |ui| {
-                        #[cfg(test)]
+                            .clicked()
                         {
-                            history_clip = Some(ui.clip_rect());
+                            perm_tab_click = Some(None);
                         }
-                        for row in 0..count {
-                            let compact = self
-                                .vm
-                                .compact_rows()
-                                .and_then(|rows| rows.get(row))
-                                .cloned();
-                            let legacy = self.vm.clip_at(row).cloned();
-                            let permanent_result =
-                                compact.as_ref().is_some_and(|r| r.group.is_some());
-                            let Some((clip_id, pinned, preview)) = compact
-                                .as_ref()
-                                .map(|row| {
-                                    let preview = row.group.as_ref().map_or_else(
-                                        || row.preview.clone(),
-                                        |group| format!("[{group}] {}", row.preview),
-                                    );
-                                    (row.id, row.pinned, preview)
-                                })
-                                .or_else(|| {
-                                    legacy
-                                        .as_ref()
-                                        .map(|clip| (clip.id, clip.pinned, clip.preview.clone()))
-                                })
-                            else {
-                                continue;
-                            };
-                            let selected = self.vm.selected == row;
-                            let (truncated, cut) = popup::display_preview_cut(
-                                &preview,
-                                self.preview_width,
-                                self.preview_lines,
-                            );
-                            let response = list_row(ui, selected, |ui, color| {
-                                if let Some(row) = &compact {
-                                    if row.kind == clipmonger_core::store::CompactKind::Image {
-                                        self.compact_thumbnail_slot(ui, row, &mut thumbnail_demand);
-                                    }
-                                } else if let Some(clip) = &legacy {
-                                    if popup::preview_kind(clip) == "popup.kind_image" {
-                                        self.thumbnail_slot(ui, clip, &mut thumbnail_demand);
-                                    }
-                                }
-                                // Image rows without text show only the thumbnail.
-                                if !truncated.is_empty() {
-                                    row_text(ui, &truncated, color);
-                                }
-                            });
-                            let image_hash = match (&compact, &legacy) {
-                                (Some(row), _)
-                                    if row.kind == clipmonger_core::store::CompactKind::Image =>
-                                {
-                                    Some(row.thumbnail_hash.clone())
-                                }
-                                (None, Some(clip))
-                                    if popup::preview_kind(clip) == "popup.kind_image" =>
-                                {
-                                    Some(
-                                        clip.formats
-                                            .iter()
-                                            .any(|mime| mime == "image/png")
-                                            .then(|| clip.content_hash.clone()),
-                                    )
-                                }
-                                _ => None,
-                            };
-                            let response = match (image_hash, &mut self.thumbnails) {
-                                // An image row shows the image enlarged, and
-                                // its full text when the row cuts it.
-                                (Some(Some(hash)), Some(thumbs)) => {
-                                    // The tooltip opens above or below the row,
-                                    // inside the popup window: fit the larger side.
-                                    let window = ui.ctx().content_rect();
-                                    let row = response.rect;
-                                    let text = if cut { 40.0 } else { 0.0 };
-                                    let room = egui::vec2(
-                                        window.width() - 24.0,
-                                        (row.top() - window.top())
-                                            .max(window.bottom() - row.bottom())
-                                            - 24.0
-                                            - text,
-                                    );
-                                    response.on_hover_ui(|ui| {
-                                        thumbs.preview(
-                                            ui,
-                                            clip_id,
-                                            Some(&hash),
-                                            room,
-                                            &mut thumbnail_demand,
-                                        );
-                                        if cut {
-                                            ui.label(&preview);
-                                        }
-                                    })
-                                }
-                                _ if cut => response.on_hover_text(&preview),
-                                _ => response,
-                            };
-                            if selected
-                                && pending.as_ref().is_some_and(
-                                    |(source, selected, selected_id)| {
-                                        source.is_none()
-                                            && *selected == row
-                                            && *selected_id == clip_id
-                                    },
-                                )
+                        for (index, name) in group_names.iter().enumerate() {
+                            if ui
+                                .selectable_label(perm_source == Some(index), name)
+                                .clicked()
                             {
-                                response.scroll_to_me(None);
+                                perm_tab_click = Some(Some(index));
                             }
-                            if response.clicked() {
-                                clicked_row = Some(row);
-                            }
-                            if permanent_result {
-                                continue;
-                            }
-                            response.container_context_menu(|ui| {
-                                let pin_label = if pinned {
-                                    strings::text("popup.unpin")
-                                } else {
-                                    strings::text("popup.pin")
-                                };
-                                if ui.button(pin_label).clicked() {
-                                    pin_row = Some(row);
-                                    ui.close();
-                                }
-                                if ui.button(strings::text("popup.delete")).clicked() {
-                                    delete_row = Some(row);
-                                    ui.close();
-                                }
-                                let _ = clip_id;
-                            });
-                        }
-                        if history_end {
-                            ui.weak(strings::text(if searching {
-                                "popup.results_end"
-                            } else {
-                                "popup.history_end"
-                            }));
                         }
                     });
-                list_overflow = Some(history_area.content_size.y - list_height);
-                #[cfg(test)]
-                if let Some(thumbs) = &mut self.thumbnails {
-                    thumbs.history_area = Some((
-                        history_area
-                            .inner_rect
-                            .intersect(history_clip.expect("history clip")),
-                        history_area.state.clamped_offset(),
-                    ));
+                }
+                if perm_source.is_some() && !group_names.is_empty() && query.is_empty() {
+                    let rows: Vec<(usize, String, bool, uuid::Uuid)> = self
+                        .config
+                        .lock()
+                        .map(|config| {
+                            let visible = config.perm_vm.visible(&query);
+                            visible
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(row, &index)| {
+                                    let clip = config.perm_vm.permanents.get(index)?;
+                                    let name = clip.name.clone();
+                                    let selected = config.perm_vm.selected == row;
+                                    Some((row, name, selected, clip.id))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if rows.is_empty() {
+                        ui.label(strings::text("popup.empty"));
+                    }
+                    let list_height = (content_bottom - ui.cursor().top()).max(0.0);
+                    let permanents_area = egui::ScrollArea::vertical()
+                        .animated(false)
+                        .min_scrolled_height(0.0)
+                        .max_height(list_height)
+                        .id_salt((
+                            "popup_permanents",
+                            group_names.get(perm_source.unwrap_or(0)),
+                        ))
+                        .show(ui, |ui| {
+                            for (row, name, selected, id) in &rows {
+                                let response = list_row(ui, *selected, |ui, color| {
+                                    row_text(ui, name, color);
+                                });
+                                if *selected
+                                    && pending.as_ref().is_some_and(
+                                        |(source, selected, selected_id)| {
+                                            source.as_ref()
+                                                == group_names.get(perm_source.unwrap_or(0))
+                                                && *selected == *row
+                                                && selected_id == id
+                                        },
+                                    )
+                                {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    clicked_perm_row = Some(*row);
+                                }
+                            }
+                        });
+                    list_overflow = Some(permanents_area.content_size.y - list_height);
+                } else {
+                    let count = self.vm.visible().len();
+                    let searching = self.compact.searching();
+                    let (result_page, result_pages) = self.compact.result_page();
+                    if self.compact.uri_search_incomplete {
+                        ui.label(strings::text("popup.file_search_incomplete"));
+                    }
+                    if self.compact.loading {
+                        ui.label(strings::text(if searching {
+                            "popup.searching"
+                        } else {
+                            "popup.loading"
+                        }));
+                    } else if self.compact.error {
+                        let message = match self.compact.error_code.as_deref() {
+                            Some("not_ready") => "popup.history_preparing",
+                            Some("metadata_too_large") => "popup.history_metadata",
+                            _ => "popup.history_error",
+                        };
+                        ui.label(strings::text(message));
+                    } else if count == 0 {
+                        ui.label(strings::text(if searching {
+                            "popup.no_results"
+                        } else {
+                            "popup.empty"
+                        }));
+                    }
+                    let last_result_page = result_page >= result_pages;
+                    let history_end =
+                        self.compact.done && count > 0 && (!searching || last_result_page);
+                    ui.horizontal(|ui| {
+                        if searching {
+                            previous_page = ui
+                                .add_enabled(
+                                    result_page > 1,
+                                    egui::Button::new(strings::text("popup.previous_page")),
+                                )
+                                .clicked();
+                            next_page = ui
+                                .add_enabled(
+                                    self.compact.done && !last_result_page,
+                                    egui::Button::new(strings::text("popup.next_page")),
+                                )
+                                .clicked();
+                            if self.compact.done && count > 0 {
+                                ui.label(
+                                    strings::text("popup.result_page")
+                                        .replace("{page}", &result_page.to_string())
+                                        .replace("{pages}", &result_pages.to_string()),
+                                );
+                            }
+                        } else {
+                            first_page = ui
+                                .add_enabled(
+                                    !self.compact.on_first_page(),
+                                    egui::Button::new(strings::text("popup.first_page")),
+                                )
+                                .clicked();
+                            next_page = ui
+                                .add_enabled(
+                                    !self.compact.loading
+                                        && !self.compact.done
+                                        && !self.compact.error,
+                                    egui::Button::new(strings::text("popup.next_page")),
+                                )
+                                .clicked();
+                        }
+                    });
+                    #[cfg(test)]
+                    let mut history_clip = None;
+                    let list_height = (content_bottom - ui.cursor().top()).max(0.0);
+                    let history_area = egui::ScrollArea::vertical()
+                        .animated(false)
+                        .min_scrolled_height(0.0)
+                        .max_height(list_height)
+                        .id_salt("popup_history")
+                        .show(ui, |ui| {
+                            #[cfg(test)]
+                            {
+                                history_clip = Some(ui.clip_rect());
+                            }
+                            for row in 0..count {
+                                let compact = self
+                                    .vm
+                                    .compact_rows()
+                                    .and_then(|rows| rows.get(row))
+                                    .cloned();
+                                let legacy = self.vm.clip_at(row).cloned();
+                                let permanent_result =
+                                    compact.as_ref().is_some_and(|r| r.group.is_some());
+                                let Some((clip_id, pinned, preview)) = compact
+                                    .as_ref()
+                                    .map(|row| {
+                                        let preview = row.group.as_ref().map_or_else(
+                                            || row.preview.clone(),
+                                            |group| format!("[{group}] {}", row.preview),
+                                        );
+                                        (row.id, row.pinned, preview)
+                                    })
+                                    .or_else(|| {
+                                        legacy.as_ref().map(|clip| {
+                                            (clip.id, clip.pinned, clip.preview.clone())
+                                        })
+                                    })
+                                else {
+                                    continue;
+                                };
+                                let selected = self.vm.selected == row;
+                                let (truncated, cut) = popup::display_preview_cut(
+                                    &preview,
+                                    self.preview_width,
+                                    self.preview_lines,
+                                );
+                                let response = list_row(ui, selected, |ui, color| {
+                                    if let Some(row) = &compact {
+                                        if row.kind == clipmonger_core::store::CompactKind::Image {
+                                            self.compact_thumbnail_slot(
+                                                ui,
+                                                row,
+                                                &mut thumbnail_demand,
+                                            );
+                                        }
+                                    } else if let Some(clip) = &legacy {
+                                        if popup::preview_kind(clip) == "popup.kind_image" {
+                                            self.thumbnail_slot(ui, clip, &mut thumbnail_demand);
+                                        }
+                                    }
+                                    // Image rows without text show only the thumbnail.
+                                    if !truncated.is_empty() {
+                                        row_text(ui, &truncated, color);
+                                    }
+                                });
+                                let image_hash = match (&compact, &legacy) {
+                                    (Some(row), _)
+                                        if row.kind
+                                            == clipmonger_core::store::CompactKind::Image =>
+                                    {
+                                        Some(row.thumbnail_hash.clone())
+                                    }
+                                    (None, Some(clip))
+                                        if popup::preview_kind(clip) == "popup.kind_image" =>
+                                    {
+                                        Some(
+                                            clip.formats
+                                                .iter()
+                                                .any(|mime| mime == "image/png")
+                                                .then(|| clip.content_hash.clone()),
+                                        )
+                                    }
+                                    _ => None,
+                                };
+                                let response = match (image_hash, &mut self.thumbnails) {
+                                    // An image row shows the image enlarged, and
+                                    // its full text when the row cuts it.
+                                    (Some(Some(hash)), Some(thumbs)) => {
+                                        // The tooltip opens above or below the row,
+                                        // inside the popup window: fit the larger side.
+                                        let window = ui.ctx().content_rect();
+                                        let row = response.rect;
+                                        let text = if cut { 40.0 } else { 0.0 };
+                                        let room = egui::vec2(
+                                            window.width() - 24.0,
+                                            (row.top() - window.top())
+                                                .max(window.bottom() - row.bottom())
+                                                - 24.0
+                                                - text,
+                                        );
+                                        response.on_hover_ui(|ui| {
+                                            thumbs.preview(
+                                                ui,
+                                                clip_id,
+                                                Some(&hash),
+                                                room,
+                                                &mut thumbnail_demand,
+                                            );
+                                            if cut {
+                                                ui.label(&preview);
+                                            }
+                                        })
+                                    }
+                                    _ if cut => response.on_hover_text(&preview),
+                                    _ => response,
+                                };
+                                if selected
+                                    && pending.as_ref().is_some_and(
+                                        |(source, selected, selected_id)| {
+                                            source.is_none()
+                                                && *selected == row
+                                                && *selected_id == clip_id
+                                        },
+                                    )
+                                {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    clicked_row = Some(row);
+                                }
+                                if permanent_result {
+                                    continue;
+                                }
+                                response.container_context_menu(|ui| {
+                                    let pin_label = if pinned {
+                                        strings::text("popup.unpin")
+                                    } else {
+                                        strings::text("popup.pin")
+                                    };
+                                    if ui.button(pin_label).clicked() {
+                                        pin_row = Some(row);
+                                        ui.close();
+                                    }
+                                    if ui.button(strings::text("popup.make_permanent")).clicked() {
+                                        make_permanent_row = Some(clip_id);
+                                        ui.close();
+                                    }
+                                    if ui.button(strings::text("popup.delete")).clicked() {
+                                        delete_row = Some(row);
+                                        ui.close();
+                                    }
+                                    let _ = clip_id;
+                                });
+                            }
+                            if history_end {
+                                ui.weak(strings::text(if searching {
+                                    "popup.results_end"
+                                } else {
+                                    "popup.history_end"
+                                }));
+                            }
+                        });
+                    list_overflow = Some(history_area.content_size.y - list_height);
+                    #[cfg(test)]
+                    if let Some(thumbs) = &mut self.thumbnails {
+                        thumbs.history_area = Some((
+                            history_area
+                                .inner_rect
+                                .intersect(history_clip.expect("history clip")),
+                            history_area.state.clamped_offset(),
+                        ));
+                    }
                 }
             }
             let mut footer = ui.new_child(egui::UiBuilder::new().id_salt("popup_footer").max_rect(
@@ -918,7 +949,14 @@ impl PopupApp {
             });
             self.apply_effect(effect);
         }
-        self.handle_keys(ui.ctx(), search_focused, &events);
+        self.apply_sets_clicks(sets_clicks);
+        if let Some(id) = make_permanent_row {
+            self.open_make_permanent(id);
+        }
+        // The form takes the keys while it is open.
+        if self.make_permanent.is_none() {
+            self.handle_keys(ui.ctx(), search_focused, &events);
+        }
         self.last_query.clone_from(&self.vm.query);
     }
 }

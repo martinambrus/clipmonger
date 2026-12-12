@@ -147,6 +147,18 @@ pub const ROWS: &[Row] = &[
         label: "config.popup_hotkey",
     },
     Row {
+        key: "popup.layout",
+        tab: Tab::Popup,
+        kind: Kind::Enum,
+        label: "config.popup_layout",
+    },
+    Row {
+        key: "popup.clips_per_set",
+        tab: Tab::Popup,
+        kind: Kind::Int,
+        label: "config.popup_clips_per_set",
+    },
+    Row {
         key: "popup.placement",
         tab: Tab::Popup,
         kind: Kind::Enum,
@@ -379,9 +391,25 @@ pub fn validate(key: &str, value: &Value) -> ValidateResult {
 pub fn enum_choices(key: &str) -> &'static [&'static str] {
     match key {
         "popup.placement" => &["cursor", "center"],
+        "popup.layout" => &["sets", "tabs"],
         "popup.delivery" => &["clipboard_restore", "unicode_inject"],
         "logging.level" => &["trace", "debug", "info", "warn", "error"],
         _ => &[],
+    }
+}
+
+/// The smallest and largest value an integer setting takes.
+fn int_bounds(key: &str) -> (i64, i64) {
+    match key {
+        "history.max_items"
+        | "popup.preview_width"
+        | "popup.preview_lines"
+        | "monitor.max_bytes"
+        | "history.max_store_bytes"
+        | "popup.unicode_limit"
+        | "monitor.poll_ms" => (1, i64::MAX),
+        "popup.clips_per_set" => (5, 45),
+        _ => (0, i64::MAX),
     }
 }
 
@@ -415,17 +443,8 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
                 return Err("config.invalid_type".to_string());
             }
             let n = int_value(value).unwrap_or(-1);
-            let min: i64 = match key {
-                "history.max_items"
-                | "popup.preview_width"
-                | "popup.preview_lines"
-                | "monitor.max_bytes"
-                | "history.max_store_bytes"
-                | "popup.unicode_limit"
-                | "monitor.poll_ms" => 1,
-                _ => 0,
-            };
-            if n < min {
+            let (min, max) = int_bounds(key);
+            if n < min || n > max {
                 Err("config.invalid_value".to_string())
             } else {
                 Ok(())

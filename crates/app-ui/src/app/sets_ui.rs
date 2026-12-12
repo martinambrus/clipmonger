@@ -1,0 +1,800 @@
+//! The `sets` popup layout (`popup.layout = "sets"`, the default): loading,
+//! keys and painting. The state lives in [`crate::clip_sets::ClipSets`].
+
+use uuid::Uuid;
+
+use crate::clip_sets::{Activation, Item};
+use crate::{ipc_bridge, keymap, popup, strings};
+
+use super::popup_ui::{list_row, row_text};
+use super::PopupApp;
+
+/// Width of the open/closed triangle in front of a header.
+const ARROW_SLOT: f32 = 14.0;
+
+/// What one pass of the `sets` list asked for.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SetsClicks {
+    /// A line was clicked: its index in the items.
+    pub activate: Option<usize>,
+    /// Pin (`true`) or unpin a clip.
+    pub pin: Option<(Uuid, bool)>,
+    /// Delete a clip.
+    pub delete: Option<Uuid>,
+    /// Copy a clip into a permanent group.
+    pub make_permanent: Option<Uuid>,
+}
+
+/// Paint a small triangle, pointing down when `open`, in a slot of its own.
+fn arrow(ui: &mut egui::Ui, open: bool, color: egui::Color32) {
+    let size = egui::vec2(ARROW_SLOT, ui.spacing().interact_size.y);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let c = rect.center();
+    let r = 4.0;
+    let points = if open {
+        vec![
+            egui::pos2(c.x - r, c.y - r * 0.6),
+            egui::pos2(c.x + r, c.y - r * 0.6),
+            egui::pos2(c.x, c.y + r * 0.7),
+        ]
+    } else {
+        vec![
+            egui::pos2(c.x - r * 0.6, c.y - r),
+            egui::pos2(c.x + r * 0.7, c.y),
+            egui::pos2(c.x - r * 0.6, c.y + r),
+        ]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        points,
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
+impl PopupApp {
+    /// Keep the tabs layout whatever `popup.layout` says (tests of the
+    /// tabs layout).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_tabs_layout(mut self) -> Self {
+        self.layout_pin = Some(false);
+        self.sets_layout = false;
+        self
+    }
+
+    /// Keep the sets layout whatever `popup.layout` says.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_sets_layout(mut self) -> Self {
+        self.layout_pin = Some(true);
+        self.sets_layout = true;
+        self
+    }
+
+    /// Whether the saved configuration asks for the `sets` layout (the
+    /// default, also before the configuration is known).
+    fn wants_sets_layout(&self) -> bool {
+        self.config.lock().map_or(true, |config| {
+            config
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.get("popup.layout"))
+                .and_then(serde_json::Value::as_str)
+                != Some("tabs")
+        })
+    }
+
+    /// `popup.clips_per_set`, or the default.
+    fn clips_per_set(&self) -> usize {
+        self.config
+            .lock()
+            .ok()
+            .and_then(|config| config.doc.as_ref()?.get("popup.clips_per_set")?.as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(15)
+    }
+
+    /// Once per pass: follow the layout and set-size settings and the
+    /// permanent groups, and load more history when the open set needs it.
+    pub(super) fn sync_sets(&mut self) {
+        let wanted = self.layout_pin.unwrap_or_else(|| self.wants_sets_layout());
+        if wanted != self.sets_layout {
+            self.sets_layout = wanted;
+            if self.shell.desired().popup_open {
+                self.reset_compact(false);
+            }
+        }
+        if !self.sets_layout {
+            return;
+        }
+        self.sets.set_per_set(self.clips_per_set());
+        let groups = self.config.lock().map_or_else(
+            |_| Vec::new(),
+            |mut config| {
+                // The permanents live below the history, never in tabs.
+                config.perm_source = None;
+                config.perm_vm.clip_groups()
+            },
+        );
+        if groups.as_slice() != self.sets.groups() {
+            self.sets.set_groups(groups);
+        }
+        if !self.sets.searching()
+            && self.sets.rows_wanted().is_some()
+            && !self.compact.loading
+            && !self.compact.done
+        {
+            self.compact.next_page();
+        }
+    }
+
+    /// Take rows from a compact reply: history rows add up, a finished
+    /// search shows all of its matches.
+    pub(super) fn feed_sets(&mut self, rows: &[popup::CompactRow]) {
+        if self.compact.searching() {
+            if self.compact.done {
+                self.sets.reset(true);
+                self.sets.extend(self.compact.all_results().to_vec(), false);
+            }
+            return;
+        }
+        self.sets.extend(rows.to_vec(), !self.compact.done);
+        let total = self.compact.unpinned_total();
+        self.sets.set_total(total);
+        self.vm
+            .set_history_total(total.map(|t| t + self.sets.pinned_count()));
+    }
+
+    /// The effect of activating the selected line.
+    pub(super) fn sets_paste_effect(&mut self) -> popup::VmEffect {
+        let activation = self.sets.activate_selected();
+        self.activation_effect(activation)
+    }
+
+    fn activation_effect(&self, activation: Activation) -> popup::VmEffect {
+        match activation {
+            Activation::None => popup::VmEffect::None,
+            Activation::Permanent(id) => popup::VmEffect::ExecPermanent(id),
+            Activation::Paste(id) => {
+                // A search lists matching permanent clips as rows too.
+                let permanent = self
+                    .sets
+                    .rows()
+                    .iter()
+                    .any(|row| row.id == id && row.group.is_some());
+                if permanent {
+                    popup::VmEffect::ExecPermanent(id)
+                } else if self.vm.target_valid() {
+                    popup::VmEffect::Paste(id)
+                } else {
+                    popup::VmEffect::None
+                }
+            }
+        }
+    }
+
+    /// The history row of `id`, unless it is a permanent search result.
+    fn sets_history_row(&self, id: Uuid) -> Option<&popup::CompactRow> {
+        self.sets
+            .rows()
+            .iter()
+            .find(|row| row.id == id && row.group.is_none())
+    }
+
+    /// Apply a popup key action to the `sets` layout.
+    pub(super) fn sets_action(&mut self, action: keymap::Action) -> popup::VmEffect {
+        use keymap::Action;
+        match action {
+            Action::NavigateUp => self.sets.move_by(-1),
+            Action::NavigateDown => self.sets.move_by(1),
+            Action::PageUp => self.sets.turn_set(false),
+            Action::PageDown => self.sets.turn_set(true),
+            Action::Home => self.sets.select_end(false),
+            Action::End => self.sets.select_end(true),
+            Action::Paste | Action::PasteInto => {
+                self.sets_reveal = true;
+                return self.sets_paste_effect();
+            }
+            Action::Dismiss => return popup::VmEffect::Dismiss,
+            Action::Refresh => return popup::VmEffect::Refresh,
+            Action::Remove => {
+                return self
+                    .sets
+                    .selected_clip()
+                    .filter(|id| self.sets_history_row(*id).is_some())
+                    .map_or(popup::VmEffect::None, popup::VmEffect::Remove);
+            }
+            Action::Pin => {
+                if let Some(row) = self
+                    .sets
+                    .selected_clip()
+                    .and_then(|id| self.sets_history_row(id))
+                {
+                    let cmd = ipc_bridge::UiCmd::PinClip(row.id, !row.pinned);
+                    self.send(cmd);
+                }
+                return popup::VmEffect::None;
+            }
+            Action::GroupTab(n) => self.sets.toggle_group(usize::from(n.saturating_sub(1))),
+            Action::TypeChar(c) => {
+                self.vm.query.push(c);
+                return popup::VmEffect::None;
+            }
+            Action::Edit | Action::None => return popup::VmEffect::None,
+        }
+        self.sets_reveal = true;
+        popup::VmEffect::None
+    }
+
+    /// Header text of clip set `set`.
+    fn set_header_text(&self, set: usize) -> String {
+        let (first, last) = self.sets.set_range(set);
+        strings::text("popup.clip_set")
+            .replace("{first}", &first.to_string())
+            .replace("{last}", &last.to_string())
+    }
+
+    /// Paint the `sets` list into `ui`, at most `list_height` tall, and
+    /// report what was clicked. Returns the overflow of the list content.
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn render_sets(
+        &mut self,
+        ui: &mut egui::Ui,
+        list_height: f32,
+        demand: &mut Vec<crate::thumbnail_worker::Key>,
+        clicks: &mut SetsClicks,
+    ) -> f32 {
+        let items = self.sets.items();
+        let selected = self.sets.selected_index(&items);
+        let reveal = std::mem::take(&mut self.sets_reveal);
+        if items.is_empty() && !self.compact.loading {
+            ui.label(strings::text(if self.sets.searching() {
+                "popup.no_results"
+            } else {
+                "popup.empty"
+            }));
+        }
+        let area = egui::ScrollArea::vertical()
+            .animated(false)
+            .min_scrolled_height(0.0)
+            .max_height(list_height)
+            .id_salt("popup_sets")
+            .show(ui, |ui| {
+                for (index, item) in items.iter().copied().enumerate() {
+                    let is_selected = selected == Some(index);
+                    let response = match item {
+                        Item::Pinned(row) | Item::Clip(row) => {
+                            let Some(row) = self.sets.rows().get(row).cloned() else {
+                                continue;
+                            };
+                            // Clips of a set sit under its header's text.
+                            let indent = matches!(item, Item::Clip(_));
+                            self.paint_set_clip(ui, &row, indent, is_selected, demand, clicks)
+                        }
+                        Item::SetHeader(set) => {
+                            let open = set == self.sets.open_set();
+                            let text = self.set_header_text(set);
+                            list_row(ui, is_selected, |ui, color| {
+                                arrow(ui, open, color);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(text).color(color).strong(),
+                                    )
+                                    .selectable(false),
+                                );
+                            })
+                        }
+                        Item::Loading => {
+                            ui.weak(strings::text("popup.loading"));
+                            continue;
+                        }
+                        Item::Separator => {
+                            ui.separator();
+                            continue;
+                        }
+                        Item::GroupHeader(group) => {
+                            let open = self.sets.open_group() == Some(group);
+                            let Some(entry) = self.sets.groups().get(group) else {
+                                continue;
+                            };
+                            let text = format!("{} ({})", entry.name, entry.clips.len());
+                            list_row(ui, is_selected, |ui, color| {
+                                arrow(ui, open, color);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(text).color(color).strong(),
+                                    )
+                                    .selectable(false),
+                                );
+                            })
+                        }
+                        Item::Permanent { group, clip } => {
+                            let Some((_, name)) = self
+                                .sets
+                                .groups()
+                                .get(group)
+                                .and_then(|g| g.clips.get(clip))
+                                .cloned()
+                            else {
+                                continue;
+                            };
+                            list_row(ui, is_selected, |ui, color| {
+                                ui.add_space(ARROW_SLOT);
+                                row_text(ui, &name, color);
+                            })
+                        }
+                    };
+                    if is_selected && reveal {
+                        response.scroll_to_me(None);
+                    }
+                    if response.clicked() {
+                        clicks.activate = Some(index);
+                    }
+                }
+            });
+        area.content_size.y - list_height
+    }
+
+    /// One history clip line: thumbnail, cut preview, hover and menu.
+    fn paint_set_clip(
+        &mut self,
+        ui: &mut egui::Ui,
+        row: &popup::CompactRow,
+        indent: bool,
+        selected: bool,
+        demand: &mut Vec<crate::thumbnail_worker::Key>,
+        clicks: &mut SetsClicks,
+    ) -> egui::Response {
+        let preview = row.group.as_ref().map_or_else(
+            || row.preview.clone(),
+            |group| format!("[{group}] {}", row.preview),
+        );
+        let (truncated, cut) =
+            popup::display_preview_cut(&preview, self.preview_width, self.preview_lines);
+        let image = row.kind == clipmonger_core::store::CompactKind::Image;
+        let response = list_row(ui, selected, |ui, color| {
+            if indent {
+                ui.add_space(ARROW_SLOT);
+            }
+            if image {
+                self.compact_thumbnail_slot(ui, row, demand);
+            }
+            if !truncated.is_empty() {
+                row_text(ui, &truncated, color);
+            }
+        });
+        let response = match (image, row.thumbnail_hash.as_deref(), &mut self.thumbnails) {
+            (true, Some(hash), Some(thumbs)) => {
+                let window = ui.ctx().content_rect();
+                let rect = response.rect;
+                let text = if cut { 40.0 } else { 0.0 };
+                let room = egui::vec2(
+                    window.width() - 24.0,
+                    (rect.top() - window.top()).max(window.bottom() - rect.bottom()) - 24.0 - text,
+                );
+                response.on_hover_ui(|ui| {
+                    thumbs.preview(ui, row.id, Some(hash), room, demand);
+                    if cut {
+                        ui.label(&preview);
+                    }
+                })
+            }
+            _ if cut => response.on_hover_text(&preview),
+            _ => response,
+        };
+        if row.group.is_none() {
+            response.container_context_menu(|ui| {
+                let pin_label = strings::text(if row.pinned {
+                    "popup.unpin"
+                } else {
+                    "popup.pin"
+                });
+                if ui.button(pin_label).clicked() {
+                    clicks.pin = Some((row.id, !row.pinned));
+                    ui.close();
+                }
+                if ui.button(strings::text("popup.make_permanent")).clicked() {
+                    clicks.make_permanent = Some(row.id);
+                    ui.close();
+                }
+                if ui.button(strings::text("popup.delete")).clicked() {
+                    clicks.delete = Some(row.id);
+                    ui.close();
+                }
+            });
+        }
+        response
+    }
+
+    /// Act on what the `sets` list reported.
+    pub(super) fn apply_sets_clicks(&mut self, clicks: SetsClicks) {
+        if let Some(index) = clicks.activate {
+            let items = self.sets.items();
+            let activation = self.sets.activate(&items, index);
+            let effect = self.activation_effect(activation);
+            self.apply_effect(effect);
+        }
+        if let Some((id, pinned)) = clicks.pin {
+            self.send(ipc_bridge::UiCmd::PinClip(id, pinned));
+        }
+        if let Some(id) = clicks.delete {
+            self.send(ipc_bridge::UiCmd::DeleteClip(id));
+        }
+        if let Some(id) = clicks.make_permanent {
+            self.open_make_permanent(id);
+        }
+    }
+}
+
+/// The "Make permanent…" form: which clip, and the group and name typed.
+#[derive(Debug)]
+pub(super) struct MakePermanent {
+    clip: Uuid,
+    group: String,
+    name: String,
+    error: Option<String>,
+    /// The request is out; Save waits for its answer.
+    sending: bool,
+    /// Give the name field the keyboard focus on the next pass.
+    focus: bool,
+}
+
+/// The longest default name taken from a clip's preview, in characters.
+const DEFAULT_NAME_CHARS: usize = 40;
+
+impl PopupApp {
+    /// Open the form for `clip`: the name defaults to the preview's first
+    /// line, the group to the first permanent group.
+    pub(super) fn open_make_permanent(&mut self, clip: Uuid) {
+        let preview = self
+            .sets
+            .rows()
+            .iter()
+            .find(|row| row.id == clip)
+            .map(|row| row.preview.clone())
+            .or_else(|| {
+                self.vm
+                    .compact_rows()
+                    .and_then(|rows| rows.iter().find(|row| row.id == clip))
+                    .map(|row| row.preview.clone())
+            })
+            .unwrap_or_default();
+        let name: String = preview
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(DEFAULT_NAME_CHARS)
+            .collect();
+        let group = self
+            .config
+            .lock()
+            .ok()
+            .and_then(|config| config.perm_vm.group_names().into_iter().next())
+            .unwrap_or_else(|| strings::text("popup.make_permanent_group_default").to_string());
+        self.make_permanent = Some(MakePermanent {
+            clip,
+            group,
+            name,
+            error: None,
+            sending: false,
+            focus: true,
+        });
+    }
+
+    /// The daemon answered the form's request.
+    pub(super) fn make_permanent_done(&mut self, error: Option<String>) {
+        match error {
+            None => {
+                self.make_permanent = None;
+                self.send(ipc_bridge::UiCmd::ListPermanents);
+                self.send(ipc_bridge::UiCmd::PermGroups);
+            }
+            Some(message) => {
+                if let Some(form) = &mut self.make_permanent {
+                    form.error = Some(message);
+                    form.sending = false;
+                }
+            }
+        }
+    }
+
+    /// Paint the form in place of the list. Escape or Cancel closes it;
+    /// Enter in a field or Save sends it.
+    pub(super) fn render_make_permanent(&mut self, ui: &mut egui::Ui) {
+        let groups = self
+            .config
+            .lock()
+            .map(|config| config.perm_vm.group_names())
+            .unwrap_or_default();
+        let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let Some(form) = &mut self.make_permanent else {
+            return;
+        };
+        let mut save = false;
+        let mut cancel = escape;
+        ui.strong(strings::text("popup.make_permanent_title"));
+        egui::Grid::new("make_permanent_form")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label(strings::text("popup.make_permanent_group"));
+                let group = ui.text_edit_singleline(&mut form.group);
+                save |= group.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.end_row();
+                ui.label(strings::text("popup.make_permanent_name"));
+                let name = ui.text_edit_singleline(&mut form.name);
+                if std::mem::take(&mut form.focus) {
+                    name.request_focus();
+                }
+                save |= name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.end_row();
+            });
+        if !groups.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for name in &groups {
+                    if ui.selectable_label(form.group == *name, name).clicked() {
+                        form.group.clone_from(name);
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            let ready =
+                !form.sending && !form.group.trim().is_empty() && !form.name.trim().is_empty();
+            save &= ready;
+            if ui
+                .add_enabled(
+                    ready,
+                    egui::Button::new(strings::text("popup.make_permanent_save")),
+                )
+                .clicked()
+            {
+                save = true;
+            }
+            if ui
+                .button(strings::text("popup.make_permanent_cancel"))
+                .clicked()
+            {
+                cancel = true;
+            }
+        });
+        if let Some(error) = &form.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if cancel {
+            self.make_permanent = None;
+        } else if save {
+            form.sending = true;
+            form.error = None;
+            let cmd = ipc_bridge::UiCmd::PermFromClip(
+                form.clip,
+                form.group.trim().to_string(),
+                form.name.trim().to_string(),
+            );
+            self.send(cmd);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::super::{AppParts, PopupApp, STATUS_PERIOD};
+    use crate::clip_sets::Item;
+    use crate::ipc_bridge::{CompactRequest, UiCmd, UiEvent};
+    use crate::runner::App as _;
+    use crate::{keymap, popup};
+
+    fn rig() -> (PopupApp, mpsc::Receiver<UiCmd>) {
+        let (cmds, cmd_rx) = mpsc::channel();
+        let (_events_tx, events) = mpsc::channel();
+        let app = PopupApp::new(AppParts {
+            profile: PathBuf::from("sets-rig"),
+            cmds,
+            events,
+            tray: Box::new(|_| Vec::new()),
+            hold: None,
+            open: true,
+            status_period: STATUS_PERIOD,
+            trace: None,
+            allow_foreground: Box::new(|| {}),
+        })
+        .with_sets_layout();
+        (app, cmd_rx)
+    }
+
+    fn compact_request(rx: &mpsc::Receiver<UiCmd>) -> CompactRequest {
+        // The latest request is the live one; earlier ones are stale.
+        std::iter::from_fn(|| rx.recv_timeout(Duration::from_millis(10)).ok())
+            .filter_map(|cmd| match cmd {
+                UiCmd::CompactHistory(tag) => Some(tag),
+                _ => None,
+            })
+            .last()
+            .expect("a history.compact request")
+    }
+
+    fn row(n: u128, pinned: bool) -> serde_json::Value {
+        serde_json::json!({
+            "id": uuid::Uuid::from_u128(n).to_string(), "pinned": pinned,
+            "last_used_ms": 1, "preview": format!("clip {n}"),
+            "preview_truncated": false, "kind": "text", "thumbnail_hash": null
+        })
+    }
+
+    fn reply(
+        tag: &CompactRequest,
+        rows: &[serde_json::Value],
+        done: bool,
+        total: Option<u64>,
+    ) -> UiEvent {
+        let mut body = serde_json::json!({
+            "owner": tag.params.owner, "generation": tag.params.generation,
+            "rows": rows, "cursor": if done { serde_json::Value::Null } else { "next".into() },
+            "done": done, "bytes_read": 0, "candidates": 1
+        });
+        if let Some(total) = total {
+            body["unpinned_total"] = total.into();
+        }
+        UiEvent::CompactHistory(tag.clone(), Ok(body))
+    }
+
+    #[test]
+    fn sets_layout_lists_pinned_first_and_loads_the_open_set() {
+        // Opening the popup sent the first request.
+        let (mut app, rx) = rig();
+        let first = compact_request(&rx);
+        assert!(
+            first.params.pinned_first,
+            "the sets layout asks for pinned rows first"
+        );
+        let mut rows = vec![row(1, true), row(2, true)];
+        rows.extend((101..104).map(|n| row(n, false)));
+        app.on_bridge(reply(&first, &rows, false, Some(20)));
+        assert_eq!(app.sets.pinned_count(), 2);
+        assert_eq!(app.sets.set_count(), 2, "20 clips in sets of 15");
+        assert!(
+            app.vm.status_line().starts_with("22 "),
+            "{}",
+            app.vm.status_line()
+        );
+        app.sync_sets();
+        let more = app.compact.command().expect("the open set is not full yet");
+        let UiCmd::CompactHistory(more) = more else {
+            panic!("expected a compact request");
+        };
+        app.on_bridge(reply(
+            &more,
+            &(104..121).map(|n| row(n, false)).collect::<Vec<_>>(),
+            true,
+            None,
+        ));
+        let items = app.sets.items();
+        assert_eq!(items[0], Item::Pinned(0));
+        assert_eq!(items[3], Item::SetHeader(0));
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| matches!(item, Item::Clip(_)))
+                .count(),
+            15
+        );
+        assert_eq!(
+            app.sets_action(keymap::Action::Paste),
+            popup::VmEffect::Paste(uuid::Uuid::from_u128(101)),
+            "Enter pastes the newest clip"
+        );
+        app.sets_action(keymap::Action::PageDown);
+        assert_eq!(app.sets.open_set(), 1);
+        assert_eq!(
+            app.sets.selected_clip(),
+            Some(uuid::Uuid::from_u128(116)),
+            "set 2 starts at the 16th clip"
+        );
+    }
+
+    /// Render the sets layout to `$CLIPMONGER_SNAPSHOT_DIR/sets-layout.png`
+    /// for a look (`cargo test -p clipmonger-app-ui sets_layout_snapshot
+    /// -- --ignored`).
+    #[test]
+    #[ignore = "writes a picture for manual review"]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn sets_layout_snapshot() {
+        let Ok(dir) = std::env::var("CLIPMONGER_SNAPSHOT_DIR") else {
+            return;
+        };
+        let (mut app, rx) = rig();
+        let first = compact_request(&rx);
+        let mut rows = vec![row(1, true), row(2, true)];
+        rows.extend((101..121).map(|n| row(n, false)));
+        app.on_bridge(reply(&first, &rows, true, Some(20)));
+        if let Ok(mut config) = app.config.lock() {
+            config.perm_vm.apply_groups(&serde_json::json!({"groups": [
+                {"name": "Work", "system": false, "count": 2},
+                {"name": "Personal", "system": false, "count": 1}
+            ]}));
+            config.perm_vm.apply_list(&serde_json::json!({"permanents": [
+                {"id": uuid::Uuid::from_u128(900).to_string(), "group": "Work", "name": "Signature", "kind": "Paste", "body": "x", "rev": {"wall_ms": 1, "dev": "d", "ctr": 1}},
+                {"id": uuid::Uuid::from_u128(901).to_string(), "group": "Work", "name": "Address", "kind": "Paste", "body": "x", "rev": {"wall_ms": 1, "dev": "d", "ctr": 1}},
+                {"id": uuid::Uuid::from_u128(902).to_string(), "group": "Personal", "name": "Bank", "kind": "Paste", "body": "x", "rev": {"wall_ms": 1, "dev": "d", "ctr": 1}}
+            ]}));
+        }
+        let ctx = egui::Context::default();
+        let mut raster = crate::runner::render::Rasterizer::new();
+        let (width, height) = (480usize, 900usize);
+        let mut pixels = vec![0u32; width * height];
+        for pass in 0..3 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width as f32, height as f32),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .focused = Some(true);
+            let output = ctx.run_ui(input, |ui| {
+                app.logic(ui.ctx(), crate::runner::WindowKind::Popup);
+                app.ui(ui, crate::runner::WindowKind::Popup);
+            });
+            if pass == 1 {
+                app.sets.toggle_group(0);
+            }
+            let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+            raster.hold(output.textures_delta);
+            pixels.fill(0);
+            assert!(raster.paint(
+                &mut pixels,
+                width as u32,
+                height as u32,
+                output.pixels_per_point,
+                egui::Color32::BLACK,
+                &primitives
+            ));
+        }
+        let rgba: Vec<u8> = pixels
+            .iter()
+            .flat_map(|p| {
+                let [a, r, g, b] = p.to_be_bytes();
+                [r, g, b, if a == 0 { 255 } else { a }]
+            })
+            .collect();
+        image::save_buffer(
+            std::path::Path::new(&dir).join("sets-layout.png"),
+            &rgba,
+            width as u32,
+            height as u32,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn make_permanent_form_defaults_and_answers() {
+        // Opening the popup sent the first request.
+        let (mut app, rx) = rig();
+        let first = compact_request(&rx);
+        app.on_bridge(reply(&first, &[row(7, false)], true, Some(1)));
+        app.open_make_permanent(uuid::Uuid::from_u128(7));
+        let form = app.make_permanent.as_ref().expect("form open");
+        assert_eq!(form.name, "clip 7");
+        assert_ne!(form.group, "");
+        app.make_permanent_done(Some("no text".into()));
+        assert_eq!(
+            app.make_permanent.as_ref().and_then(|f| f.error.as_deref()),
+            Some("no text")
+        );
+        while rx.try_recv().is_ok() {}
+        app.make_permanent_done(None);
+        assert!(app.make_permanent.is_none());
+        let sent: Vec<UiCmd> = rx.try_iter().collect();
+        assert!(sent.iter().any(|cmd| matches!(cmd, UiCmd::ListPermanents)));
+    }
+}
