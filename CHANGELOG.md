@@ -91,6 +91,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Typed IPC requests now include clipboard delivery and script adds, with
+  optional delivery and upload fields omitted when unused.
+
 - Regression checks cover copy routing, X11 self-copy suppression and CLI
   refusal exits. Test peers use shorter sockets for macOS temp directories.
 

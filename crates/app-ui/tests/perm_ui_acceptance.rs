@@ -129,7 +129,7 @@ fn u2_bridge_wire_shapes() {
     );
     // The typed exec params agree with the bridge shape.
     assert_eq!(
-        serde_json::to_value(PermanentExecParams { id }).unwrap(),
+        serde_json::to_value(PermanentExecParams { id, deliver: None }).unwrap(),
         json!({ "id": id.to_string() })
     );
 

@@ -433,10 +433,12 @@ fn t201_paste_execute() {
     roundtrip(&PasteExecuteParams {
         clip: Uuid::now_v7(),
         target: None,
+        deliver: None,
     });
     roundtrip(&PasteExecuteParams {
         clip: Uuid::now_v7(),
         target: Some(json!({"app": "xterm"})),
+        deliver: Some("clipboard".into()),
     });
     roundtrip(&PasteExecuteResult {
         strategy: "UnicodeInject".to_string(),
@@ -593,7 +595,10 @@ fn t201_blob_put() {
 
 #[test]
 fn t201_permanent_exec() {
-    roundtrip(&PermanentExecParams { id: Uuid::now_v7() });
+    roundtrip(&PermanentExecParams {
+        id: Uuid::now_v7(),
+        deliver: None,
+    });
     roundtrip(&PermanentExecResult { ok: true });
 }
 
@@ -1397,4 +1402,63 @@ fn t205_eventbus_idle_evict_tick() {
         "subscriber within the idle limit survives tick"
     );
     assert_eq!(got2[0].id, "still-here");
+}
+
+#[test]
+fn cli_add_and_delivery_wire_shapes_roundtrip() {
+    let id = Uuid::now_v7();
+    for upload in [None, Some("upload".to_string())] {
+        let params = HistoryAddParams {
+            mime: "text/plain".into(),
+            bytes: 42,
+            upload,
+        };
+        roundtrip(&params);
+        assert_eq!(
+            serde_json::to_value(&params)
+                .unwrap()
+                .get("upload")
+                .is_some(),
+            params.upload.is_some()
+        );
+    }
+    roundtrip(&HistoryAddResult { id });
+    for deliver in [
+        None,
+        Some("clipboard".to_string()),
+        Some("paste".to_string()),
+    ] {
+        let paste = PasteExecuteParams {
+            clip: id,
+            target: None,
+            deliver: deliver.clone(),
+        };
+        let permanent = PermanentExecParams {
+            id,
+            deliver: deliver.clone(),
+        };
+        roundtrip(&paste);
+        roundtrip(&permanent);
+        for wire in [
+            serde_json::to_value(paste).unwrap(),
+            serde_json::to_value(permanent).unwrap(),
+        ] {
+            assert_eq!(wire.get("deliver").is_some(), deliver.is_some());
+            if let Some(mode) = &deliver {
+                assert_eq!(wire["deliver"], mode.as_str());
+            }
+        }
+    }
+    assert_eq!(
+        serde_json::from_value::<PasteExecuteParams>(json!({"clip":id}))
+            .unwrap()
+            .deliver,
+        None
+    );
+    assert_eq!(
+        serde_json::from_value::<PermanentExecParams>(json!({"id":id}))
+            .unwrap()
+            .deliver,
+        None
+    );
 }

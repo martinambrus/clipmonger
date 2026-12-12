@@ -164,10 +164,25 @@ pub struct HistoryDuplicateParams {
 pub struct HistoryDuplicateResult {
     pub new_clip: Uuid,
 }
+/// Script input request for `history.add`; oversized input needs no upload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryAddParams {
+    pub mime: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<String>,
+}
+/// Stored or deduplicated clip from `history.add`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryAddResult {
+    pub id: Uuid,
+}
 /// Paste request for `paste.execute`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasteExecuteParams {
     pub clip: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Value>,
 }
@@ -412,6 +427,8 @@ pub struct BlobPutResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermanentExecParams {
     pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver: Option<String>,
 }
 /// Permanent-clip exec output for `permanent.exec`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -174,9 +174,9 @@ fn i1_permanent_struct_roundtrips_and_wire_shapes() {
 #[test]
 fn i2_frozen_exec_shape_unchanged() {
     let id = Uuid::now_v7();
-    roundtrip(&PermanentExecParams { id });
+    roundtrip(&PermanentExecParams { id, deliver: None });
     roundtrip(&PermanentExecResult { ok: true });
-    let wire = serde_json::to_value(PermanentExecParams { id }).unwrap();
+    let wire = serde_json::to_value(PermanentExecParams { id, deliver: None }).unwrap();
     assert_eq!(
         wire,
         serde_json::json!({ "id": id.to_string() }),
