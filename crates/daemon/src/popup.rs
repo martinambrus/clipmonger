@@ -146,17 +146,7 @@ impl DaemonState {
         if hub.subscribers(PASTE_ASSIST_TOPIC).is_empty() {
             return None;
         }
-        if clipboard_only && payloads.len() != 1 {
-            return Some(Err(IpcError::new("unavailable",
-                "copy unavailable: the GNOME extension can publish only one format; this clip needs a data-control backend".into())));
-        }
-        let (mime, bytes) = if clipboard_only {
-            payloads
-                .first()
-                .map(|(mime, bytes)| (mime.as_str(), bytes.as_slice()))?
-        } else {
-            assist_payload(payloads)?
-        };
+        let (mime, bytes) = assist_payload(payloads)?;
         let files = (!clipboard_only)
             .then(|| assist_files(payloads, mime))
             .flatten();
@@ -195,10 +185,15 @@ impl DaemonState {
             trigger.assists.remove(&id);
             trigger.assist_data.remove(&id);
         }
+        let operation = if clipboard_only {
+            "copy"
+        } else {
+            "paste.execute"
+        };
         let Some(answer) = answer else {
             return Some(Err(IpcError::new(
                 "unavailable",
-                "paste.execute: the GNOME extension did not answer".to_string(),
+                format!("{operation}: the GNOME extension did not answer"),
             )));
         };
         if !answer
@@ -209,10 +204,10 @@ impl DaemonState {
             let why = answer
                 .get("error")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("extension paste failed");
+                .unwrap_or("extension clipboard write failed");
             return Some(Err(IpcError::new(
                 "unavailable",
-                format!("paste.execute: {why}"),
+                format!("{operation}: {why}"),
             )));
         }
         if let Ok(mut trigger) = self.popup.lock() {
@@ -221,7 +216,7 @@ impl DaemonState {
             trigger.last_assist = Some((hashes, Instant::now()));
         }
         if clipboard_only {
-            return Some(Ok(serde_json::json!({"copied":true})));
+            return Some(Ok(serde_json::json!({"copied":true,"format":mime})));
         }
         let injected = answer
             .get("injected")
@@ -1101,8 +1096,7 @@ fn assist_chunk_slice(data: &[u8], seq: usize) -> Option<&[u8]> {
 /// else the first format. A browser image copy carries `text/html` (the
 /// `<img>` tag) first; pasting that gave image editors no image. `None` for
 /// an empty clip.
-#[cfg(linux_wayland)]
-fn assist_payload(payloads: &[(String, Vec<u8>)]) -> Option<(&str, &[u8])> {
+pub(super) fn assist_payload(payloads: &[(String, Vec<u8>)]) -> Option<(&str, &[u8])> {
     let base = |mime: &str| {
         mime.split(';')
             .next()
@@ -1360,7 +1354,7 @@ mod tests {
 
     #[cfg(linux_wayland)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn extension_copy_disables_input_and_refuses_format_loss() {
+    async fn extension_copy_disables_input_and_chooses_primary_format() {
         let (state, sock, _) = served("copy-assist").await;
         let seen = fake_extension(&sock, |params| {
             Some(json!({"id":params["id"],"ok":true,"injected":false}))
@@ -1381,7 +1375,7 @@ mod tests {
         }
         let payloads = [("text/html".to_string(), b"<b>copied</b>".to_vec())];
         let result = state.copy_via_extension(&payloads).unwrap().unwrap();
-        assert_eq!(result, json!({"copied":true}));
+        assert_eq!(result, json!({"copied":true,"format":"text/html"}));
         let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(params["inject"], false);
         assert_eq!(params["clipboard_only"], true);
@@ -1390,17 +1384,36 @@ mod tests {
             state.assist_echo(&payloads),
             "self-copy suppression is reused"
         );
-        let multiple = [
-            payloads[0].clone(),
-            ("text/plain".to_string(), b"copied".to_vec()),
-        ];
-        let error = state.copy_via_extension(&multiple).unwrap().unwrap_err();
-        assert_eq!(error.code, "unavailable");
-        assert!(error.message.contains("one format"));
-        assert!(
-            seen.try_recv().is_err(),
-            "refuse before changing the clipboard"
-        );
+        for (multiple, expected) in [
+            (
+                vec![
+                    payloads[0].clone(),
+                    ("text/plain".into(), b"copied".to_vec()),
+                ],
+                "text/plain",
+            ),
+            (
+                vec![payloads[0].clone(), ("image/png".into(), vec![1, 2])],
+                "image/png",
+            ),
+            (
+                vec![
+                    ("text/uri-list".into(), b"file:///tmp/a".to_vec()),
+                    ("text/plain".into(), b"/tmp/a".to_vec()),
+                ],
+                "text/plain",
+            ),
+        ] {
+            let result = state.copy_via_extension(&multiple).unwrap().unwrap();
+            assert_eq!(result, json!({"copied":true,"format":expected}));
+            let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(params["mime"], expected);
+            assert_eq!(params["inject"], false);
+            assert_eq!(params["clipboard_only"], true);
+            assert!(params.get("files_b64").is_none());
+            let published = multiple.iter().find(|(mime, _)| mime == expected).unwrap();
+            assert!(state.assist_echo(std::slice::from_ref(published)));
+        }
     }
 
     #[cfg(linux_wayland)]

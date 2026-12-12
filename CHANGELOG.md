@@ -19,8 +19,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - `clipmonger-cli copy ID` and `copy-permanent ID` put a stored clip on the
   clipboard without pasting, changing focus or restoring the previous copy.
-  GNOME without data-control supports single-format clips and explains when
-  it cannot publish every format.
+  GNOME without data-control publishes one format, chosen as paste chooses it.
+  Both copy commands report the primary published MIME format in their JSON reply.
 
 - `clipmonger-cli add [--mime MIME]` stores stdin in history through the
   normal capture rules, without changing the clipboard, and prints its id.

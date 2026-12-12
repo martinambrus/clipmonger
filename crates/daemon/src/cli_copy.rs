@@ -24,6 +24,7 @@ pub(super) fn dispatch_delivery(
 }
 
 impl DaemonState {
+    #[allow(clippy::unused_self)]
     pub(super) fn copy_payloads(&self, payloads: &[(String, Vec<u8>)]) -> Result<Value, IpcError> {
         #[cfg(all(windows, feature = "backend-windows"))]
         if self.caps.has_backend("windows") {
@@ -34,7 +35,7 @@ impl DaemonState {
                 Some(&observer),
             )
             .map_err(|error| copy_error(&error))?;
-            return Ok(serde_json::json!({"copied":true}));
+            return Ok(copy_result(payloads));
         }
         #[cfg(linux_x11)]
         if x11_session() && self.caps.has_backend("x11") {
@@ -42,7 +43,7 @@ impl DaemonState {
                 Ok(Box::new(clipmonger_backend_x11::X11Paste::connect(None)?))
             })
             .map_err(|error| copy_error(&error))?;
-            return Ok(serde_json::json!({"copied":true}));
+            return Ok(copy_result(payloads));
         }
         #[cfg(linux_wayland)]
         {
@@ -54,7 +55,7 @@ impl DaemonState {
                 let offered = clipmonger_backend_wayland::transfer::with_text_twin(payloads);
                 self.wayland_self_write(&offered, || paste.paste_payloads(&offered))
                     .map_err(|error| copy_error(&error))?;
-                return Ok(serde_json::json!({"copied":true}));
+                return Ok(copy_result(payloads));
             }
             if !x11_session_or_absent() {
                 if let Some(result) = self.copy_via_extension(payloads) {
@@ -68,7 +69,7 @@ impl DaemonState {
                 clipmonger_backend_macos::MacTransfer::new().map_err(|error| copy_error(&error))?;
             self.self_write_with(payloads, None, "macos", || transfer.write_counted(payloads))
                 .map_err(|error| copy_error(&error))?;
-            return Ok(serde_json::json!({"copied":true}));
+            return Ok(copy_result(payloads));
         }
         let _ = payloads;
         Err(IpcError::new(
@@ -119,4 +120,9 @@ impl DaemonState {
 ))]
 fn copy_error(error: &clipmonger_platform::types::Error) -> IpcError {
     IpcError::new("unavailable", format!("copy: {error}"))
+}
+
+fn copy_result(payloads: &[(String, Vec<u8>)]) -> Value {
+    let (mime, _) = super::popup::assist_payload(payloads).expect("nonempty copy payloads");
+    serde_json::json!({"copied":true,"format":mime})
 }

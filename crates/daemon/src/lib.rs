@@ -18,6 +18,8 @@ use serde_json::Value;
 
 pub mod autostart;
 pub mod capture;
+mod cli_copy;
+use cli_copy::dispatch_delivery;
 #[cfg(target_os = "linux")]
 pub mod desktop_entry;
 pub mod thumbnail;
@@ -5166,9 +5168,12 @@ impl DaemonState {
                 "permanent.exec: unknown permanent".to_string(),
             ));
         };
-        self.execute_permanent_with(id, None, |payloads| {
+        let result = self.execute_permanent_with(id, None, |payloads| {
             self.paste_payloads_nonempty(clipmonger_platform::types::ClipRef(id), payloads, params)
         })?;
+        if params.get("deliver").and_then(Value::as_str) == Some("clipboard") {
+            return Ok(result);
+        }
         Ok(serde_json::json!({"ok": true}))
     }
 
@@ -10588,6 +10593,3 @@ mod cli_add;
 
 #[cfg(test)]
 mod cli_copy_tests;
-
-mod cli_copy;
-use cli_copy::dispatch_delivery;
