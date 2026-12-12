@@ -417,6 +417,7 @@ fn compact_reply_and_error_keep_the_request_correlation_and_wake() {
     use clipmonger_ipc::proto::methods::HistoryCompactParams;
     let tag = CompactRequest {
         params: HistoryCompactParams {
+            search_mode: clipmonger_core::search_matcher::SearchMode::Substring,
             owner: 5,
             generation: 9,
             query: "late".into(),

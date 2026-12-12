@@ -10,6 +10,7 @@ pub mod model;
 pub mod plain_text;
 pub mod policy;
 pub mod runtime_log;
+pub mod search_matcher;
 mod sql_text_stream;
 pub mod store;
 pub(crate) mod substring_matcher;

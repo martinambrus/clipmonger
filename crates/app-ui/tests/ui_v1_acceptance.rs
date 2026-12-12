@@ -163,9 +163,9 @@ fn t901_settings_filter_over_rows_keys() {
         search::filter_settings(&keys, "monitor."),
         vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
-    // The 15 popup.* rows (case-insensitive).
+    // The 17 popup.* rows (case-insensitive).
     let popup_idx: Vec<usize> = (0..38).filter(|i| keys[*i].starts_with("popup.")).collect();
-    assert_eq!(popup_idx.len(), 15, "expected 15 popup.* rows in ROWS");
+    assert_eq!(popup_idx.len(), 17, "expected 17 popup.* rows in ROWS");
     assert_eq!(search::filter_settings(&keys, "POPUP."), popup_idx);
     // "keys" selects exactly the popup.keys.* row.
     assert_eq!(
@@ -532,6 +532,8 @@ const EXPECTED_ROWS: &[(&str, config_model::Tab, config_model::Kind)] = {
         ("history.max_age_days", T::History, K::Int),
         ("history.dedupe_window", T::History, K::Int),
         ("popup.hotkey", T::Popup, K::Chord),
+        ("popup.search_mode", T::Popup, K::Enum),
+        ("popup.search_fuzzy_fallback", T::Popup, K::Bool),
         ("popup.layout", T::Popup, K::Enum),
         ("popup.clips_per_set", T::Popup, K::Int),
         ("popup.placement", T::Popup, K::Enum),

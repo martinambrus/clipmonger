@@ -7,6 +7,8 @@
 struct MatchState {
     index: usize,
     matched: bool,
+    tier: u8,
+    start: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,9 @@ fn context(c: char) -> Context {
     }
 }
 
+// These flags track independent matching and Unicode context properties.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone)]
 pub(crate) struct SubstringMatcher {
     pattern: Vec<u8>,
     prefix: Vec<usize>,
@@ -52,6 +57,11 @@ pub(crate) struct SubstringMatcher {
     // first is medial σ, second is final ς.
     pending: Option<(MatchState, MatchState)>,
     preceding_cased: bool,
+    fuzzy: bool,
+    tiers: Vec<u8>,
+    position: usize,
+    leading: bool,
+    previous_word: bool,
 }
 
 impl SubstringMatcher {
@@ -69,27 +79,59 @@ impl SubstringMatcher {
             prefix[i] = k;
         }
         let matched = pattern.is_empty();
+        let tiers = vec![2; pattern.len().max(1)];
         Self {
             pattern,
             prefix,
-            current: MatchState { index: 0, matched },
+            current: MatchState {
+                index: 0,
+                matched,
+                tier: 0,
+                start: 0,
+            },
             pending: None,
             preceding_cased: false,
+            fuzzy: false,
+            tiers,
+            position: 0,
+            leading: true,
+            previous_word: false,
         }
     }
 
-    fn advance(pattern: &[u8], prefix: &[usize], state: &mut MatchState, c: char) {
+    pub(crate) fn fuzzy(query: &str) -> Self {
+        let mut matcher = Self::new(query);
+        matcher.fuzzy = true;
+        matcher
+    }
+
+    fn advance(&self, state: &mut MatchState, c: char, tier: u8) {
         if state.matched {
             return;
         }
         let mut buffer = [0; 4];
-        for &byte in c.encode_utf8(&mut buffer).as_bytes() {
-            while state.index > 0 && pattern[state.index] != byte {
-                state.index = prefix[state.index - 1];
+        let encoded = c.encode_utf8(&mut buffer).as_bytes();
+        if self.fuzzy {
+            if self.pattern[state.index..].starts_with(encoded) {
+                if state.index == 0 {
+                    state.tier = tier;
+                    state.start = self.position;
+                }
+                state.index += encoded.len();
+                state.matched = state.index == self.pattern.len();
             }
-            if pattern[state.index] == byte {
+            return;
+        }
+        for (offset, &byte) in encoded.iter().enumerate() {
+            while state.index > 0 && self.pattern[state.index] != byte {
+                state.index = self.prefix[state.index - 1];
+            }
+            if self.pattern[state.index] == byte {
                 state.index += 1;
-                if state.index == pattern.len() {
+                if state.index == self.pattern.len() {
+                    let start = self.position + offset + 1 - self.pattern.len();
+                    state.tier = self.tiers[start % self.tiers.len()];
+                    state.start = start;
                     state.matched = true;
                     return;
                 }
@@ -97,15 +139,38 @@ impl SubstringMatcher {
         }
     }
 
+    fn lower(&mut self, c: char, tier: u8) {
+        for offset in 0..c.len_utf8() {
+            let index = (self.position + offset) % self.tiers.len();
+            self.tiers[index] = tier;
+        }
+        if let Some((mut medial, mut final_sigma)) = self.pending {
+            self.advance(&mut medial, c, tier);
+            self.advance(&mut final_sigma, c, tier);
+            self.pending = Some((medial, final_sigma));
+        } else {
+            let mut current = self.current;
+            self.advance(&mut current, c, tier);
+            self.current = current;
+        }
+        self.position += c.len_utf8();
+    }
+
     /// Feed one complete Unicode scalar; calls may be split at any scalar boundary.
     pub(crate) fn feed(&mut self, c: char) {
-        if self.is_match() {
+        if self.is_match() && self.pending.is_none_or(|(a, b)| a.start == b.start) {
             return;
         }
+        let tier = if self.leading {
+            0
+        } else if !self.previous_word {
+            1
+        } else {
+            2
+        };
+        self.leading &= c.is_whitespace();
+        self.previous_word = c.is_alphanumeric() || c == '_';
         let class = context(c);
-        if c == 'Σ' {
-            assert!(class == Context::Cased, "uppercase sigma must be cased");
-        }
         if let Some((medial, final_sigma)) = self.pending.take() {
             if class == Context::Ignorable {
                 self.pending = Some((medial, final_sigma));
@@ -118,19 +183,19 @@ impl SubstringMatcher {
             }
         }
         if c == 'Σ' && self.preceding_cased {
+            for offset in 0..'σ'.len_utf8() {
+                let index = (self.position + offset) % self.tiers.len();
+                self.tiers[index] = tier;
+            }
             let mut medial = self.current;
             let mut final_sigma = self.current;
-            Self::advance(&self.pattern, &self.prefix, &mut medial, 'σ');
-            Self::advance(&self.pattern, &self.prefix, &mut final_sigma, 'ς');
+            self.advance(&mut medial, 'σ', tier);
+            self.advance(&mut final_sigma, 'ς', tier);
             self.pending = Some((medial, final_sigma));
+            self.position += 'σ'.len_utf8();
         } else {
             for lower in c.to_lowercase() {
-                if let Some((ref mut medial, ref mut final_sigma)) = self.pending {
-                    Self::advance(&self.pattern, &self.prefix, medial, lower);
-                    Self::advance(&self.pattern, &self.prefix, final_sigma, lower);
-                } else {
-                    Self::advance(&self.pattern, &self.prefix, &mut self.current, lower);
-                }
+                self.lower(lower, tier);
             }
         }
         match class {
@@ -149,9 +214,20 @@ impl SubstringMatcher {
     }
 
     /// Resolve any trailing sigma at the true end of the logical row.
+    #[cfg(test)]
     pub(crate) fn finish(self) -> bool {
-        self.pending
-            .map_or(self.current.matched, |(_, final_sigma)| final_sigma.matched)
+        self.finish_rank().is_some()
+    }
+
+    pub(crate) fn finish_rank(self) -> Option<u8> {
+        self.finish_position().map(|(_, tier)| tier)
+    }
+
+    pub(crate) fn finish_position(self) -> Option<(usize, u8)> {
+        let state = self
+            .pending
+            .map_or(self.current, |(_, final_sigma)| final_sigma);
+        state.matched.then_some((state.start, state.tier))
     }
 }
 

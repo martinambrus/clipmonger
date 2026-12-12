@@ -359,7 +359,11 @@ impl PopupApp {
         } else if !self.vm.banner().is_empty() {
             ui.label(self.vm.banner());
         }
-        ui.label(self.vm.status_line());
+        if let Some(message) = self.compact.search_status() {
+            ui.label(message);
+        } else {
+            ui.label(self.vm.status_line());
+        }
         footer.settings = ui.button(strings::text("config.open_config")).clicked();
         footer
     }

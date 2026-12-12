@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::compact_registry::{SnapshotError, SnapshotToken};
 use super::Store;
+use crate::search_matcher::{SearchMatcher, SearchMode, SearchPattern};
 use crate::sql_text_stream::{TextColumn, TextCursor, TextStreamError};
-use crate::substring_matcher::SubstringMatcher;
 
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_CANDIDATES: usize = 32;
@@ -27,6 +27,7 @@ const MAX_HASH_BYTES: usize = 128;
 
 #[derive(Debug)]
 pub enum ScanError {
+    InvalidRegex(String),
     Snapshot(SnapshotError),
     Text(TextStreamError),
     InvalidBudget,
@@ -73,6 +74,8 @@ pub enum CompactKind {
 pub struct CompactHit {
     pub id: String,
     pub pinned: bool,
+    #[serde(default)]
+    pub match_tier: u8,
     pub last_used_ms: i64,
     pub preview: String,
     pub preview_truncated: bool,
@@ -89,7 +92,8 @@ pub struct ScanChunk {
 }
 
 pub(super) struct ScanState {
-    query: String,
+    pattern: SearchPattern,
+    mode: SearchMode,
     /// Which rows this scan visits now; a pinned-first scan moves from
     /// `Pinned` to `Unpinned` when the pinned rows run out.
     pass: Pass,
@@ -109,8 +113,8 @@ struct PartialRow {
     truncated: bool,
     phase: Phase,
     cursor: TextCursor,
-    matcher: SubstringMatcher,
-    original_match: bool,
+    matcher: SearchMatcher,
+    original_match: Option<u8>,
     uri_label: bool,
 }
 /// Rows a scan visits, newest first within each pass.
@@ -146,7 +150,8 @@ enum Phase {
 impl ScanState {
     pub(super) fn new(query: &str, uri_search_incomplete: bool) -> Self {
         Self {
-            query: query.to_owned(),
+            pattern: SearchPattern::new(query, SearchMode::Substring).expect("literal query"),
+            mode: SearchMode::Substring,
             pass: Pass::All,
             last: None,
             partial: None,
@@ -164,6 +169,52 @@ impl Store {
     pub fn begin_compact_scan(&self, owner: u64, query: &str) -> Result<SnapshotToken, ScanError> {
         Ok(self.begin_snapshot(owner, query, true)?)
     }
+    /// Begin a mode-aware search, validating regex before opening a snapshot.
+    ///
+    /// # Errors
+    /// Returns an invalid regex or snapshot error.
+    pub fn begin_compact_scan_mode(
+        &self,
+        owner: u64,
+        query: &str,
+        mode: SearchMode,
+    ) -> Result<SnapshotToken, ScanError> {
+        let pattern = SearchPattern::new(query, mode)
+            .map_err(|error| ScanError::InvalidRegex(error.to_string()))?;
+        let token = self.begin_compact_scan(owner, query)?;
+        let mut registry = self.lock_compact_registry();
+        let index = registry.find(owner, token, Instant::now())?;
+        let state = registry.entries[index]
+            .scan
+            .as_mut()
+            .ok_or(ScanError::WrongSession)?;
+        state.pattern = pattern;
+        state.mode = mode;
+        Ok(token)
+    }
+
+    /// Check that a continuation uses its original mode.
+    ///
+    /// # Errors
+    /// Returns a snapshot error for a mode mismatch or unavailable scan.
+    pub fn validate_compact_mode(
+        &self,
+        owner: u64,
+        token: SnapshotToken,
+        mode: SearchMode,
+    ) -> Result<(), ScanError> {
+        let mut registry = self.lock_compact_registry();
+        let index = registry.find(owner, token, Instant::now())?;
+        if registry.entries[index]
+            .scan
+            .as_ref()
+            .is_none_or(|state| state.mode != mode)
+        {
+            return Err(SnapshotError::QueryMismatch.into());
+        }
+        Ok(())
+    }
+
     /// Begin a scan that returns every pinned row first, then the rows that
     /// are not pinned, each newest first.
     ///
@@ -174,7 +225,20 @@ impl Store {
         owner: u64,
         query: &str,
     ) -> Result<SnapshotToken, ScanError> {
-        let token = self.begin_snapshot(owner, query, true)?;
+        self.begin_compact_scan_pinned_first_mode(owner, query, SearchMode::Substring)
+    }
+
+    /// Begin a pinned-first scan with an explicit search mode.
+    ///
+    /// # Errors
+    /// Returns an invalid regex or snapshot error.
+    pub fn begin_compact_scan_pinned_first_mode(
+        &self,
+        owner: u64,
+        query: &str,
+        mode: SearchMode,
+    ) -> Result<SnapshotToken, ScanError> {
+        let token = self.begin_compact_scan_mode(owner, query, mode)?;
         let mut registry = self.lock_compact_registry();
         let index = registry.find(owner, token, Instant::now())?;
         if let Some(state) = registry.entries[index].scan.as_mut() {
@@ -314,8 +378,8 @@ impl ScanState {
                     truncated: false,
                     phase: Phase::Id,
                     cursor: TextCursor::new(conn, rowid, TextColumn::Id)?,
-                    matcher: SubstringMatcher::new(&self.query),
-                    original_match: false,
+                    matcher: self.pattern.matcher(),
+                    original_match: None,
                     uri_label: false,
                 });
             }
@@ -386,8 +450,7 @@ impl ScanState {
                     }
                     Phase::Preview => {
                         row.original_match =
-                            std::mem::replace(&mut row.matcher, SubstringMatcher::new(&self.query))
-                                .finish();
+                            std::mem::replace(&mut row.matcher, self.pattern.matcher()).finish();
                         row.uri_label = row.preview.is_empty() && !row.truncated;
                         let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='uri_search')", [], |r| r.get(0))?;
                         let uri_row = if exists {
@@ -415,11 +478,12 @@ impl ScanState {
             }
             let row = self.partial.take().unwrap();
             self.last = Some((row.time, row.id.clone()));
-            if row.original_match || row.matcher.finish() {
+            if let Some(match_tier) = row.original_match.or(row.matcher.finish()) {
                 let (kind, thumbnail_hash) = project_metadata(conn, row.rowid, &row.id)?;
                 let hit = CompactHit {
                     id: row.id,
                     pinned: row.pinned,
+                    match_tier,
                     last_used_ms: row.time,
                     preview: row.preview,
                     preview_truncated: row.truncated,
@@ -564,6 +628,89 @@ mod tests {
         }
         (rows, empty)
     }
+    #[test]
+    #[ignore = "manual 5,000-clip search timing"]
+    fn search_fixture_5000_timing() {
+        let (_scratch, db) = setup();
+        {
+            let conn = db.lock();
+            conn.execute_batch("BEGIN").unwrap();
+            for n in 1..=5000 {
+                conn.execute("INSERT INTO clips(id,created_ms,source_os,preview,search_text,content_hash,rev_ms,rev_dev,last_used_ms,removed) VALUES(?1,1,'test','short preview',?2,'hash',1,'test',?3,0)", params![id(n), format!("fixture {n} {} needle", "sample text ".repeat(80)), i64::try_from(n).unwrap()]).unwrap();
+            }
+            conn.execute_batch("COMMIT").unwrap();
+        }
+        for run in 0..5 {
+            let start = Instant::now();
+            let token = db.begin_compact_scan(1, "needle").unwrap();
+            let (rows, _) = collect(&db, token, MAX_BYTES, MAX_CANDIDATES, MAX_ROWS);
+            assert_eq!(rows.len(), 5000);
+            eprintln!(
+                "5000 substring run {run}: {:.3} ms",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
+    #[test]
+    fn mode_scan_matches_file_names_and_validates_continuation_mode() {
+        use crate::search_matcher::SearchMode;
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "", "", false);
+        db.lock()
+            .execute(
+                "INSERT INTO clip_payloads(clip_id,mime,data) VALUES(?1,'text/uri-list',?2)",
+                params![id(1), b"file:///tmp/Hello%20world.txt".as_slice()],
+            )
+            .unwrap();
+        for _ in 0..4 {
+            db.maintain_uri_search().unwrap();
+        }
+        for (mode, query) in [
+            (SearchMode::Substring, "world"),
+            (SearchMode::Words, "world hello"),
+            (SearchMode::Fuzzy, "h w d"),
+            (SearchMode::Regex, "hello.*txt$"),
+        ] {
+            let token = db.begin_compact_scan_mode(1, query, mode).unwrap();
+            assert!(db.validate_compact_mode(1, token, mode).is_ok());
+            assert_eq!(
+                db.validate_compact_mode(1, token, SearchMode::Regex).is_ok(),
+                mode == SearchMode::Regex
+            );
+            let (rows, _) = collect(&db, token, 1, 1, 1);
+            assert_eq!(rows.len(), 1, "{mode:?}");
+            assert_eq!(rows[0].preview, "Hello world.txt");
+        }
+    }
+
+    #[test]
+    fn mode_scan_reports_tiers_across_tiny_steps() {
+        use crate::search_matcher::SearchMode;
+        let (_scratch, db) = setup();
+        for (n, text) in [(1, "  hit"), (2, "a hit"), (3, "xxhit")] {
+            insert(&db, n, i64::try_from(n).unwrap(), text, "", false);
+        }
+        for mode in [
+            SearchMode::Substring,
+            SearchMode::Words,
+            SearchMode::Fuzzy,
+            SearchMode::Regex,
+        ] {
+            let token = db.begin_compact_scan_mode(1, "hit", mode).unwrap();
+            let (rows, _) = collect(&db, token, 1, 1, 1);
+            assert_eq!(
+                rows.iter()
+                    .map(|r| (r.id.clone(), r.match_tier))
+                    .collect::<Vec<_>>(),
+                vec![(id(3), 2), (id(2), 1), (id(1), 0)]
+            );
+        }
+        assert!(db
+            .begin_compact_scan_mode(1, "[", SearchMode::Regex)
+            .is_err());
+    }
+
     #[test]
     fn pinned_first_scan_returns_pinned_rows_then_the_rest() {
         let (_s, db) = setup();

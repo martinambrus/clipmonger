@@ -55,6 +55,8 @@ pub struct HistoryListResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryCompactParams {
+    #[serde(default)]
+    pub search_mode: clipmonger_core::search_matcher::SearchMode,
     pub owner: u64,
     pub generation: u64,
     pub query: String,

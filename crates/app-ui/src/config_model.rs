@@ -1,4 +1,4 @@
-//! Config window model: the 27 v1 rows, staged edits, validation.
+//! Config window model: settings rows, staged edits and validation.
 
 use std::collections::HashMap;
 
@@ -66,7 +66,7 @@ pub struct Row {
     pub label: &'static str,
 }
 
-/// The exact 27 v1 rows in seg-03 S6 table order.
+/// Settings rows in display and application order.
 pub const ROWS: &[Row] = &[
     Row {
         key: "monitor.formats",
@@ -163,6 +163,18 @@ pub const ROWS: &[Row] = &[
         tab: Tab::Popup,
         kind: Kind::Chord,
         label: "config.popup_hotkey",
+    },
+    Row {
+        key: "popup.search_mode",
+        tab: Tab::Popup,
+        kind: Kind::Enum,
+        label: "config.popup_search_mode",
+    },
+    Row {
+        key: "popup.search_fuzzy_fallback",
+        tab: Tab::Popup,
+        kind: Kind::Bool,
+        label: "config.popup_search_fuzzy_fallback",
     },
     Row {
         key: "popup.layout",
@@ -409,6 +421,7 @@ pub fn validate(key: &str, value: &Value) -> ValidateResult {
 pub fn enum_choices(key: &str) -> &'static [&'static str] {
     match key {
         "popup.placement" => &["cursor", "center"],
+        "popup.search_mode" => &["substring", "words", "fuzzy", "regex"],
         "popup.layout" => &["sets", "tabs"],
         "popup.delivery" => &["clipboard_restore", "unicode_inject"],
         "logging.level" => &["trace", "debug", "info", "warn", "error"],

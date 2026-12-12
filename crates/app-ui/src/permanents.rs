@@ -164,6 +164,32 @@ impl PermanentsVm {
             .collect()
     }
 
+    /// Search user-visible permanent names and bodies with the history mode.
+    #[must_use]
+    pub fn search_pattern(
+        &self,
+        pattern: &clipmonger_core::search_matcher::SearchPattern,
+    ) -> Vec<(&PermanentClip, u8)> {
+        let hidden: Vec<&str> = self
+            .groups
+            .iter()
+            .filter(|g| g.system)
+            .map(|g| g.name.as_str())
+            .collect();
+        self.permanents
+            .iter()
+            .filter(|clip| {
+                clip.kind != PermanentKind::System && !hidden.contains(&clip.group.as_str())
+            })
+            .filter_map(|clip| {
+                pattern
+                    .rank(&clip.name)
+                    .or_else(|| pattern.rank(&clip.body))
+                    .map(|tier| (clip, tier))
+            })
+            .collect()
+    }
+
     /// Switch the active group, clamping and resetting selection.
     pub fn select_group(&mut self, n: usize) {
         let len = self.visible_groups().len();

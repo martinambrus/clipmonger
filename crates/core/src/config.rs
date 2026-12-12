@@ -317,7 +317,15 @@ impl Default for HistoryConfig {
 
 /// `[popup]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Each boolean is an independent user preference.
+#[allow(clippy::struct_excessive_bools)]
 pub struct PopupConfig {
+    /// Query interpretation for history, file names and permanents.
+    #[serde(default)]
+    pub search_mode: crate::search_matcher::SearchMode,
+    /// Retry an empty substring/words result using fuzzy search.
+    #[serde(default = "default_true")]
+    pub search_fuzzy_fallback: bool,
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
     #[serde(default = "default_placement")]
@@ -367,6 +375,8 @@ pub struct PopupConfig {
 impl Default for PopupConfig {
     fn default() -> Self {
         Self {
+            search_mode: crate::search_matcher::SearchMode::default(),
+            search_fuzzy_fallback: true,
             hotkey: default_hotkey(),
             placement: default_placement(),
             preview_width: default_preview_width(),
@@ -739,6 +749,24 @@ fn env_list(key: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_search_defaults_and_modes_round_trip() {
+        use crate::search_matcher::SearchMode;
+        let defaults = Config::default();
+        assert_eq!(defaults.popup.search_mode, SearchMode::Substring);
+        assert!(defaults.popup.search_fuzzy_fallback);
+        for mode in ["substring", "words", "fuzzy", "regex"] {
+            let config: Config = toml::from_str(&format!(
+                "[popup]\nsearch_mode = '{mode}'\nsearch_fuzzy_fallback = false"
+            ))
+            .unwrap();
+            assert!(!config.popup.search_fuzzy_fallback);
+            let back: Config = toml::from_str(&config.to_toml().unwrap()).unwrap();
+            assert_eq!(back.popup.search_mode, config.popup.search_mode);
+        }
+        assert!(toml::from_str::<Config>("[popup]\nsearch_mode = 'unknown'").is_err());
+    }
 
     #[test]
     fn drop_blank_defaults_on_and_roundtrips() {

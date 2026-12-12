@@ -1,0 +1,227 @@
+//! Search predicates shared by streamed history, URI names and permanents.
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+
+use crate::substring_matcher::SubstringMatcher;
+
+/// Maximum UTF-8 bytes retained per logical text in regex mode.
+pub const REGEX_TEXT_LIMIT: usize = 1024 * 1024;
+
+/// Popup query interpretation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchMode {
+    /// Case-insensitive literal substring.
+    #[default]
+    Substring,
+    /// Every whitespace-separated word must occur, in any order.
+    Words,
+    /// Query scalars in order, ignoring query whitespace.
+    Fuzzy,
+    /// Rust regex, case-insensitive unless the pattern contains uppercase.
+    Regex,
+}
+
+/// Validated query, compiled once before any scan is opened.
+#[derive(Clone)]
+pub struct SearchPattern {
+    initial: SearchMatcher,
+}
+impl SearchPattern {
+    /// Compile a query without opening a store snapshot.
+    ///
+    /// # Errors
+    /// Returns the regex syntax/size error for an invalid regex query.
+    pub fn new(query: &str, mode: SearchMode) -> Result<Self, regex::Error> {
+        let state = match mode {
+            SearchMode::Substring => MatcherState::Literal(SubstringMatcher::new(query)),
+            SearchMode::Words => MatcherState::Words(
+                query
+                    .split_whitespace()
+                    .map(SubstringMatcher::new)
+                    .collect(),
+            ),
+            SearchMode::Fuzzy => MatcherState::Literal(SubstringMatcher::fuzzy(
+                &query
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect::<String>(),
+            )),
+            SearchMode::Regex => MatcherState::Regex {
+                regex: RegexBuilder::new(query)
+                    .case_insensitive(!query.chars().any(char::is_uppercase))
+                    .build()?,
+                text: String::new(),
+                full: false,
+            },
+        };
+        Ok(Self {
+            initial: SearchMatcher { state },
+        })
+    }
+
+    /// Start an independent logical text, retaining state across chunks.
+    #[must_use]
+    pub fn matcher(&self) -> SearchMatcher {
+        self.initial.clone()
+    }
+
+    /// Evaluate an in-memory text using the same rules as streamed history.
+    #[must_use]
+    pub fn rank(&self, text: &str) -> Option<u8> {
+        let mut matcher = self.matcher();
+        for c in text.chars() {
+            matcher.feed(c);
+        }
+        matcher.finish()
+    }
+}
+
+/// Per-text streaming state. Literal state is bounded by the query size.
+#[derive(Clone)]
+pub struct SearchMatcher {
+    state: MatcherState,
+}
+
+#[derive(Clone)]
+enum MatcherState {
+    Literal(SubstringMatcher),
+    Words(Vec<SubstringMatcher>),
+    Regex {
+        regex: Regex,
+        text: String,
+        full: bool,
+    },
+}
+impl SearchMatcher {
+    /// Accept a complete scalar from any chunk, in text order.
+    pub fn feed(&mut self, c: char) {
+        match &mut self.state {
+            MatcherState::Literal(matcher) => matcher.feed(c),
+            MatcherState::Words(matchers) => {
+                for matcher in matchers {
+                    matcher.feed(c);
+                }
+            }
+            MatcherState::Regex { text, full, .. } => {
+                // The regex crate cannot stream: retain only the first 1 MiB
+                // of UTF-8, excluding a scalar that would cross the bound.
+                if !*full && text.len() + c.len_utf8() <= REGEX_TEXT_LIMIT {
+                    text.push(c);
+                } else {
+                    *full = true;
+                }
+            }
+        }
+    }
+
+    /// End the logical text and return its first match's quality tier.
+    #[must_use]
+    pub fn finish(self) -> Option<u8> {
+        match self.state {
+            MatcherState::Literal(matcher) => matcher.finish_rank(),
+            MatcherState::Words(matchers) => {
+                let mut first = None;
+                for matcher in matchers {
+                    let found = matcher.finish_position()?;
+                    if first.is_none_or(|prior: (usize, u8)| found.0 < prior.0) {
+                        first = Some(found);
+                    }
+                }
+                Some(first.map_or(0, |(_, tier)| tier))
+            }
+            MatcherState::Regex { regex, text, .. } => regex
+                .find(&text)
+                .map(|found| match_tier(&text, found.start())),
+        }
+    }
+}
+
+fn match_tier(text: &str, start: usize) -> u8 {
+    if text[..start].chars().all(char::is_whitespace) {
+        0
+    } else if text[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_alphanumeric() && c != '_')
+    {
+        1
+    } else {
+        2
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rank(mode: SearchMode, query: &str, text: &str, split: usize) -> Option<u8> {
+        let mut matcher = SearchPattern::new(query, mode).unwrap().matcher();
+        for chunk in [&text[..split], &text[split..]] {
+            for c in chunk.chars() {
+                matcher.feed(c);
+            }
+        }
+        matcher.finish()
+    }
+
+    #[test]
+    fn modes_match_at_every_chunk_boundary() {
+        for (mode, query, text, expected) in [
+            (SearchMode::Substring, "world", "  WORLD!", Some(0)),
+            (
+                SearchMode::Words,
+                "world hello",
+                "Hello brave WORLD",
+                Some(0),
+            ),
+            (SearchMode::Fuzzy, " h w d ", "Hello world", Some(0)),
+            (SearchMode::Regex, "w.rld", "hello WORLD", Some(1)),
+            (SearchMode::Regex, "World", "world", None),
+            (SearchMode::Words, "hello absent", "hello world", None),
+            (SearchMode::Fuzzy, "wlh", "hello world", None),
+            (SearchMode::Substring, "hit", "xxhit hit", Some(2)),
+            (SearchMode::Words, "hit", "a hit", Some(1)),
+            (SearchMode::Fuzzy, "ht", "a hit", Some(1)),
+        ] {
+            for split in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                assert_eq!(
+                    rank(mode, query, text, split),
+                    expected,
+                    "{mode:?} {query:?} {text:?} split {split}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unicode_modes_keep_contextual_lowercase() {
+        for mode in [SearchMode::Substring, SearchMode::Words, SearchMode::Fuzzy] {
+            for (query, text, expected) in [
+                ("i\u{307}", "İ", Some(0)),
+                ("ς", "AΣ", Some(2)),
+                ("σ", "AΣ ", None),
+                ("σ", "AΣA", Some(2)),
+            ] {
+                for split in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                    assert_eq!(
+                        rank(mode, query, text, split),
+                        expected,
+                        "{mode:?} {text:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn regex_validation_and_one_mebibyte_bound() {
+        assert!(SearchPattern::new("[", SearchMode::Regex).is_err());
+        let text = format!("{}hit", "x".repeat(REGEX_TEXT_LIMIT));
+        assert_eq!(rank(SearchMode::Regex, "hit", &text, 65536), None);
+        let text = format!("{}hit", "x".repeat(REGEX_TEXT_LIMIT - 3));
+        assert_eq!(rank(SearchMode::Regex, "hit$", &text, 65536), Some(2));
+        let text = format!("{}éhit", "x".repeat(REGEX_TEXT_LIMIT - 1));
+        assert_eq!(rank(SearchMode::Regex, "hit", &text, 65536), None);
+    }
+}

@@ -548,6 +548,26 @@ impl PopupApp {
         self.vm.set_history_total(None);
         self.sets.reset(!self.vm.query.is_empty());
         self.compact.set_pinned_first(self.sets_layout);
+        let (mode, fallback) = self
+            .config
+            .lock()
+            .ok()
+            .and_then(|config| {
+                config.doc.as_ref().map(|doc| {
+                    let mode = doc
+                        .get("popup.search_mode")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    let fallback = doc
+                        .get("popup.search_fuzzy_fallback")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    (mode, fallback)
+                })
+            })
+            .unwrap_or((clipmonger_core::search_matcher::SearchMode::default(), true));
+        self.compact.configure_search(mode, fallback);
         if let Some(cancel) = self.compact.reset(
             self.vm.query.clone(),
             self.shell.desired().popup_open,
@@ -555,23 +575,30 @@ impl PopupApp {
         ) {
             self.send(cancel);
         }
-        if !self.vm.query.is_empty() {
-            let rows = self.config.lock().map_or_else(
+        self.seed_permanent_search();
+        if let Some(cmd) = self.compact.command() {
+            self.send(cmd);
+        }
+    }
+
+    fn seed_permanent_search(&mut self) {
+        if self.vm.query.is_empty() {
+            return;
+        }
+        let rows = self.compact.pattern().map_or_else(Vec::new, |pattern| {
+            self.config.lock().map_or_else(
                 |_| Vec::new(),
                 |config| {
                     config
                         .perm_vm
-                        .search(&self.vm.query)
+                        .search_pattern(pattern)
                         .into_iter()
-                        .map(popup::CompactRow::from_permanent)
+                        .map(|(clip, _tier)| popup::CompactRow::from_permanent(clip))
                         .collect()
                 },
-            );
-            self.compact.seed_results(rows);
-        }
-        if let Some(cmd) = self.compact.command() {
-            self.send(cmd);
-        }
+            )
+        });
+        self.compact.seed_results(rows);
     }
 
     /// Search again after the permanents changed under an open results view.
@@ -1061,6 +1088,7 @@ impl PopupApp {
                     }
                 }
                 self.feed(Event::Bridge(UiEvent::Config(body)));
+                self.refresh_search();
             }
             UiEvent::Error(message) => {
                 let message = self.restore_error_message(&message);

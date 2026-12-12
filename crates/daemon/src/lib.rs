@@ -4280,6 +4280,9 @@ impl DaemonState {
     #[allow(clippy::needless_pass_by_value)]
     fn compact_error(error: clipmonger_core::store::ScanError) -> IpcError {
         use clipmonger_core::store::{ScanError, SnapshotError};
+        if let ScanError::InvalidRegex(message) = &error {
+            return IpcError::new("invalid_regex", message.clone());
+        }
         let code = match error {
             ScanError::MetadataTooLarge => "metadata_too_large",
             ScanError::InvalidBudget
@@ -4323,13 +4326,20 @@ impl DaemonState {
                     store
                         .validate_compact_query(request.owner, token, &request.query)
                         .map_err(Self::compact_error)?;
+                    store
+                        .validate_compact_mode(request.owner, token, request.search_mode)
+                        .map_err(Self::compact_error)?;
                     token
                 }
                 None if request.pinned_first => store
-                    .begin_compact_scan_pinned_first(request.owner, &request.query)
+                    .begin_compact_scan_pinned_first_mode(
+                        request.owner,
+                        &request.query,
+                        request.search_mode,
+                    )
                     .map_err(Self::compact_error)?,
                 None => store
-                    .begin_compact_scan(request.owner, &request.query)
+                    .begin_compact_scan_mode(request.owner, &request.query, request.search_mode)
                     .map_err(Self::compact_error)?,
             };
             let unpinned_total = if request.pinned_first && request.cursor.is_none() {
@@ -8616,6 +8626,35 @@ mod tests {
         let expected =
             clipmonger_core::hash::content_hash(&[("image/png".to_string(), b"a".to_vec())]);
         assert_eq!(result["rows"][0]["thumbnail_hash"], expected.as_str());
+    }
+
+    #[test]
+    fn compact_search_modes_validate_regex_before_opening_a_scan() {
+        let (_dir, state) = fresh_state("compact-search-modes");
+        let request = serde_json::json!({"owner": 1, "generation": 1, "query": "[", "search_mode": "regex", "byte_budget": 65536, "candidate_budget": 32, "row_budget": 50});
+        // No compact index is prepared: a regex error must precede any store scan.
+        let error = state.handle("history.compact", &request).unwrap_err();
+        assert_eq!(error.code, "invalid_regex");
+        assert!(error.message.contains("unclosed"));
+        for (key, value) in [
+            ("popup.search_mode", serde_json::json!("words")),
+            ("popup.search_fuzzy_fallback", serde_json::json!(false)),
+        ] {
+            let mut config = clipmonger_core::Config::default();
+            super::apply_config_key(&mut config, key, &value).unwrap();
+            assert_eq!(
+                serde_json::to_value(config)
+                    .unwrap()
+                    .pointer(&format!("/{}", key.replace('.', "/"))),
+                Some(&value)
+            );
+        }
+        assert!(super::apply_config_key(
+            &mut clipmonger_core::Config::default(),
+            "popup.search_mode",
+            &serde_json::json!("invalid")
+        )
+        .is_err());
     }
 
     #[test]

@@ -7,6 +7,11 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Popup search offers substring (default), all words, fuzzy and smart-case
+  regular expressions through Settings › Popup. History, file names and
+  permanents use the same mode. Invalid regex shows its error without scanning;
+  regex searches the first 1 MiB of UTF-8 per logical text.
+
 - Colour codes in popup history rows show a small swatch in both layouts,
   with a checkerboard for transparency and a normalised value on hover.
   Supports hex, RGB/RGBA and HSL/HSLA colour codes.

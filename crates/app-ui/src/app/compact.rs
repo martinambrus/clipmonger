@@ -1,6 +1,7 @@
 //! One bounded compact-history request at a time.
 use crate::ipc_bridge::{CompactRequest, UiCmd};
 use crate::popup::CompactRow;
+use clipmonger_core::search_matcher::{SearchMode, SearchPattern};
 use clipmonger_ipc::proto::methods::{
     HistoryCompactCancelParams, HistoryCompactParams, HistoryCompactResult,
 };
@@ -17,6 +18,9 @@ pub(super) struct Compact {
     restore_epoch: u64,
     page: u64,
     query: String,
+    mode: SearchMode,
+    pattern: Option<SearchPattern>,
+    regex_error: Option<String>,
     cursor: Option<String>,
     pending: Option<CompactRequest>,
     wanted: bool,
@@ -41,6 +45,9 @@ impl Compact {
             restore_epoch: 0,
             page: 0,
             query: String::new(),
+            mode: SearchMode::default(),
+            pattern: None,
+            regex_error: None,
             cursor: None,
             pending: None,
             wanted: false,
@@ -76,12 +83,18 @@ impl Compact {
         if let Some(epoch) = restore_next {
             self.restore_epoch = epoch;
         }
+        let compiled = SearchPattern::new(&query, self.mode);
+        self.regex_error = compiled.as_ref().err().map(ToString::to_string);
+        self.pattern = compiled.ok();
         self.query = query;
         self.page = 0;
         self.results.clear();
         self.unpinned_total = None;
         self.done = false;
-        self.error = next.is_none() || restore_next.is_none() || self.owner.is_none();
+        self.error = next.is_none()
+            || restore_next.is_none()
+            || self.owner.is_none()
+            || self.regex_error.is_some();
         self.error_code = None;
         self.wanted = active && !self.error;
         self.loading = self.wanted;
@@ -89,6 +102,17 @@ impl Compact {
             self.generation = next;
         }
         cancel
+    }
+    pub fn configure_search(&mut self, mode: SearchMode, _fallback: bool) {
+        self.mode = mode;
+    }
+    pub fn pattern(&self) -> Option<&SearchPattern> {
+        self.pattern.as_ref()
+    }
+    pub fn search_status(&self) -> Option<String> {
+        self.regex_error
+            .as_ref()
+            .map(|message| format!("{}: {message}", crate::strings::text("popup.invalid_regex")))
     }
     pub fn query_matches(&self, query: &str) -> bool {
         self.query == query
@@ -197,6 +221,7 @@ impl Compact {
         self.request = request;
         let tag = CompactRequest {
             params: HistoryCompactParams {
+                search_mode: self.mode,
                 owner: self.owner?,
                 generation: self.generation,
                 query: self.query.clone(),
@@ -248,6 +273,9 @@ impl Compact {
         }
         if let Err(error) = &result {
             self.error_code = Some(error.code.clone());
+            if error.code == "invalid_regex" {
+                self.regex_error = Some(error.message.clone());
+            }
         }
         let returned_cursor = result
             .as_ref()
@@ -328,6 +356,17 @@ mod tests {
     fn row() -> serde_json::Value {
         json!({"id":"00000000-0000-0000-0000-000000000001","pinned":false,"last_used_ms":1,"preview":"short","preview_truncated":true,"kind":"image","thumbnail_hash":"af63dc4c8601ec8c"})
     }
+    #[test]
+    fn invalid_regex_stops_requests_and_reports_error() {
+        use clipmonger_core::search_matcher::SearchMode;
+        let mut state = Compact::new();
+        state.configure_search(SearchMode::Regex, true);
+        state.reset("[".into(), true, false);
+        assert!(state.command().is_none());
+        assert!(state.search_status().unwrap().contains("regex"));
+        assert!(state.all_results().is_empty());
+    }
+
     #[test]
     fn obsolete_begin_is_cancelled_and_latest_query_is_coalesced() {
         let mut state = Compact::new();

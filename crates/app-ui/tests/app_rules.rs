@@ -5661,6 +5661,37 @@ fn active_list_query_edit_then_permanent_navigation_keeps_the_picked_row() {
 }
 
 #[test]
+fn compact_invalid_regex_paints_the_error_and_never_requests_a_scan() {
+    let mut rig = Rig::raw(Setup::new(true));
+    let first = rig
+        .cmds()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        })
+        .unwrap();
+    rig.push(UiEvent::CompactHistory(first.clone(), Ok(json!({"owner":first.params.owner,"generation":first.params.generation,"rows":[],"cursor":null,"done":true,"bytes_read":0,"candidates":0}))));
+    rig.push(UiEvent::Config(
+        json!({"config":{"popup":{"search_mode":"regex"}}}),
+    ));
+    rig.show();
+    let _ = rig.cmds();
+    rig.input(egui::Event::Text("[".into()));
+    rig.show();
+    let pass = rig.show();
+    assert!(pass
+        .bounds
+        .iter()
+        .any(|(text, _, _)| text.contains("Invalid regex") && text.contains("unclosed")));
+    assert!(!rig
+        .cmds()
+        .iter()
+        .any(|cmd| matches!(cmd, UiCmd::CompactHistory(_))));
+    assert!(rig.app.vm().visible().is_empty());
+}
+
+#[test]
 fn compact_search_edit_paths_send_full_query_and_keep_server_hits() {
     let mut rig = Rig::raw(Setup::new(true));
     let first = rig
