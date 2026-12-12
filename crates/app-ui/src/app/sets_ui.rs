@@ -677,6 +677,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn whitespace_legacy_rows_render_marks_and_hide_blank_picture_text() {
+        let (app, _rx) = rig();
+        let mut app = app.with_tabs_layout();
+        app.preview_width = 512;
+        let capped = format!(" {} ", "x".repeat(198));
+        let cases = [
+            (" \tfoo bar \n", " \tfoo bar \n", vec!["text/plain"]),
+            (" \t\n\u{200b}\u{feff}", "", vec!["image/png", "text/plain"]),
+            (" picture ", " picture ", vec!["image/png", "text/plain"]),
+            (
+                capped.as_str(),
+                &format!("{capped}rest"),
+                vec!["text/plain"],
+            ),
+        ];
+        let clips = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (preview, full, formats))| {
+                serde_json::from_value(serde_json::json!({
+                    "id": uuid::Uuid::from_u128(index as u128 + 1),
+                    "created_ms": 1, "source_os": "test", "preview": preview,
+                    "search_text": full, "formats": formats,
+                    "rev": {"wall_ms": 1, "dev": "test"}
+                }))
+                .unwrap()
+            })
+            .collect();
+        app.vm.set_clips(clips);
+        assert!(app.vm.compact_rows().is_none());
+        assert_eq!(app.vm.visible().len(), 4);
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.ui(ui, crate::runner::WindowKind::Popup);
+        });
+        output.textures_delta.clear();
+        let labels = whitespace_labels(&output.shapes);
+        for expected in [
+            "·→foo bar·↵".to_owned(),
+            "·picture·".to_owned(),
+            format!("·{}", &capped[1..]),
+        ] {
+            assert!(
+                labels.contains(&expected),
+                "missing {expected:?}: {labels:?}"
+            );
+        }
+        assert!(
+            !labels.iter().any(|label| label.starts_with("·→↵")),
+            "{labels:?}"
+        );
+        for (clip, (preview, full, _)) in app.vm.clips().iter().zip(cases) {
+            assert_eq!(clip.preview, preview);
+            assert_eq!(clip.search_text, full);
+        }
+    }
+
     fn whitespace_labels(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
         fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {
             match shape {

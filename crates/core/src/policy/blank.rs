@@ -1,8 +1,6 @@
 //! Conservative blank detection for clipboard text and its rich alternatives.
 
-fn blank(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\u{200b}' | '\u{feff}')
-}
+use super::is_blank_character;
 
 pub(super) fn capture(payloads: &[(String, Vec<u8>)]) -> bool {
     let mut has_plain = false;
@@ -15,7 +13,7 @@ pub(super) fn capture(payloads: &[(String, Vec<u8>)]) -> bool {
             "text/plain" | "utf8_string" | "string" | "text" => {
                 // X11 canonicalizes these atoms to text/plain before capture.
                 has_plain = true;
-                text.chars().all(blank)
+                text.chars().all(is_blank_character)
             }
             "text/html" => html(text),
             "text/rtf" | "application/rtf" => rtf(text),
@@ -97,9 +95,18 @@ fn after_comment(comment: &str) -> Option<&str> {
     {
         return Some(rest);
     }
-    let normal = comment.find("-->").map(|i| (i, 3));
-    let abrupt = comment.find("--!>").map(|i| (i, 4));
-    let (end, len) = normal.into_iter().chain(abrupt).min_by_key(|&(i, _)| i)?;
+    let bytes = comment.as_bytes();
+    // Stop at the first ending: scanning the entire remainder for each possible
+    // ending makes a document with many ordinary comments quadratic.
+    let (end, len) = bytes.windows(3).enumerate().find_map(|(i, window)| {
+        if window == b"-->" {
+            Some((i, 3))
+        } else if window == b"--!" && bytes.get(i + 3) == Some(&b'>') {
+            Some((i, 4))
+        } else {
+            None
+        }
+    })?;
     Some(&comment[end + len..])
 }
 
@@ -188,7 +195,7 @@ fn after_raw_element<'a>(mut text: &'a str, name: &str) -> Option<&'a str> {
 fn html_text(mut text: &str) -> bool {
     while let Some(c) = text.chars().next() {
         if c != '&' {
-            if !blank(c) {
+            if !is_blank_character(c) {
                 return false;
             }
             text = &text[c.len_utf8()..];
@@ -214,7 +221,7 @@ fn html_text(mut text: &str) -> bool {
                 _ => None,
             }
         };
-        if !decoded.is_some_and(blank) {
+        if !decoded.is_some_and(is_blank_character) {
             return false;
         }
         text = &text[end + 1..];
@@ -394,6 +401,30 @@ mod html_tests {
     }
 
     #[test]
+    fn html_keeps_uppercase_img() {
+        assert!(!drops("<IMG src=x>"));
+    }
+
+    #[test]
+    fn html_scans_one_mebibyte_well_under_one_second() {
+        let chunk = "<span title=\" > \"> </span><!-- -->";
+        let mut html = chunk.repeat((1024 * 1024) / chunk.len());
+        html.extend(std::iter::repeat_n(' ', 1024 * 1024 - html.len()));
+        let payloads = [
+            ("text/plain".into(), b" ".to_vec()),
+            ("text/html".into(), html.into_bytes()),
+        ];
+        let start = std::time::Instant::now();
+        assert!(super::capture(&payloads));
+        let elapsed = start.elapsed();
+        eprintln!("1 MiB HTML scan: {elapsed:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "{elapsed:?}"
+        );
+    }
+
+    #[test]
     fn html_keeps_images_and_empty_widgets() {
         for name in [
             "image", "button", "select", "textarea", "progress", "meter", "frame", "frameset",
@@ -436,6 +467,12 @@ mod rtf_tests {
             ("text/plain".into(), b" ".to_vec()),
             ("text/rtf".into(), rtf.as_bytes().to_vec()),
         ])
+    }
+
+    #[test]
+    fn rtf_blank_space_and_nested_picture() {
+        assert!(drops(r"{\rtf1\~}"));
+        assert!(!drops(r"{\rtf1{\*\shppict{\pict}}}"));
     }
 
     #[test]

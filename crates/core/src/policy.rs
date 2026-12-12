@@ -1,5 +1,7 @@
 //! History policy: dedupe, retention, oversize stubs (D-F3/F9/F10).
 
+mod blank;
+
 use uuid::Uuid;
 
 /// Inline threshold per payload: 256 KiB (D-F3, KiB = 1024).
@@ -29,7 +31,11 @@ pub fn needs_stub(largest_payload_bytes: u64, max_bytes: u64) -> bool {
     largest_payload_bytes > max_bytes
 }
 
-mod blank;
+/// A blank clipboard character, including invisible zero-width space and BOM.
+#[must_use]
+pub fn is_blank_character(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200b}' | '\u{feff}')
+}
 
 /// Whether a copy has blank plain text and only visually blank rich-text
 /// alternatives. Unknown formats, malformed markup and undecodable text are

@@ -1,6 +1,7 @@
 //! Popup view-model: clips, query, selection and banner state.
 
 use clipmonger_core::model::Clip;
+use clipmonger_core::policy::is_blank_character;
 use clipmonger_core::store::{CompactHit, CompactKind};
 use serde_json::Value;
 use uuid::Uuid;
@@ -69,14 +70,6 @@ pub fn display_preview(preview: &str, width: u32, lines: u32) -> String {
     display_preview_cut(preview, width, lines).0
 }
 
-/// Display-only row label, with boundary whitespace marked before truncation.
-/// Interior whitespace and the source preview stay unchanged. Normalize CR/LF
-/// as the preview renderer does, so a Windows line ending has one mark.
-#[must_use]
-pub fn display_row_label_cut(preview: &str, width: u32, lines: u32) -> (String, bool) {
-    display_preview_cut(&mark_row_whitespace(preview, true), width, lines)
-}
-
 fn mark_row_whitespace(preview: &str, complete: bool) -> String {
     let normalized = preview.replace("\r\n", "\n").replace('\r', "\n");
     let leading_end = normalized.len() - normalized.trim_start().len();
@@ -105,11 +98,7 @@ fn clip_row_label_cut(
     width: u32,
     lines: u32,
 ) -> (String, bool) {
-    if image
-        && preview
-            .chars()
-            .all(|c| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{feff}'))
-    {
+    if image && preview.chars().all(is_blank_character) {
         return (String::new(), false);
     }
     let marked = mark_row_whitespace(preview, complete);
@@ -901,7 +890,15 @@ mod drop_blank_tests {
 
 #[cfg(test)]
 mod whitespace_row_tests {
-    use super::display_row_label_cut as row_label;
+    fn row_label(preview: &str, width: u32, lines: u32) -> (String, bool) {
+        let clip = serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::from_u128(1), "created_ms": 1, "source_os": "test",
+            "preview": preview, "search_text": preview, "formats": ["text/plain"],
+            "rev": {"wall_ms": 1, "dev": "test"}
+        }))
+        .unwrap();
+        super::history_row_label_cut(&clip, width, lines)
+    }
 
     #[test]
     fn leading_whitespace() {
