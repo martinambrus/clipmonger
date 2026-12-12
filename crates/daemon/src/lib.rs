@@ -149,7 +149,7 @@ const HISTORY_LIST_BUDGET: usize = 768 * 1024;
 pub const PROTOCOL: &str = "ipc/v1";
 #[cfg(linux_wayland)]
 pub mod kwin;
-#[cfg(linux_wayland)]
+#[cfg(any(linux_wayland, linux_x11))]
 mod notify;
 pub mod popup;
 
@@ -2603,6 +2603,9 @@ pub struct DaemonState {
     /// foreign-toplevel tracker ([`wlr`]).
     #[cfg(linux_wayland)]
     focus: Mutex<crate::kwin::Focus>,
+    /// Native hotkey workers schedule notices on the daemon's runtime.
+    #[cfg(any(linux_x11, linux_wayland))]
+    notification_runtime: Option<tokio::runtime::Handle>,
     thumbnail: crate::thumbnail::ThumbnailService,
     #[cfg(test)]
     thumbnail_snapshot_hook: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
@@ -2889,6 +2892,8 @@ impl DaemonState {
             last_capture_read: std::sync::atomic::AtomicBool::new(true),
             #[cfg(linux_wayland)]
             focus: Mutex::new(crate::kwin::Focus::default()),
+            #[cfg(any(linux_x11, linux_wayland))]
+            notification_runtime: tokio::runtime::Handle::try_current().ok(),
             thumbnail: crate::thumbnail::ThumbnailService::new_for_daemon(),
             #[cfg(test)]
             thumbnail_snapshot_hook: Mutex::new(None),
@@ -5584,7 +5589,9 @@ impl DaemonState {
         let result = self.execute_permanent_with(id, None, |payloads| {
             self.paste_payloads_nonempty(clipmonger_platform::types::ClipRef(id), payloads, params)
         })?;
-        if params.get("deliver").and_then(Value::as_str) == Some("clipboard") {
+        if params.get("deliver").and_then(Value::as_str) == Some("clipboard")
+            || result.get("toast").is_some()
+        {
             return Ok(result);
         }
         Ok(serde_json::json!({"ok": true}))
@@ -5868,9 +5875,8 @@ impl DaemonState {
             let result = engine.copy(payloads, &mut |payload, write| {
                 self.x11_self_write(payload, write)
             });
-            #[cfg(linux_wayland)]
             if result.is_ok() {
-                notify::manual_paste();
+                notify::manual_paste(self.notification_runtime.as_ref());
             }
             return result;
         }
@@ -6394,7 +6400,7 @@ impl DaemonState {
         if method == clipmonger_platform::paste_policy::PasteMethod::None {
             let mut result = self.copy_payloads(payloads)?;
             result["toast"] = Value::from("paste.manual");
-            notify::manual_paste();
+            notify::manual_paste(self.notification_runtime.as_ref());
             return Ok(result);
         }
         let paste = WlPaste::new(has_data);

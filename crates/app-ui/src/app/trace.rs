@@ -68,6 +68,7 @@ pub fn open_source(event: &Event) -> &'static str {
                 "request"
             }
         }
+        Event::Bridge(UiEvent::PasteNotice(_)) => "paste_notice",
         Event::TrayToggle => "tray",
         Event::Bridge(UiEvent::PasteFailed(_) | UiEvent::ExecFailed(..)) => "paste_failed",
         _ => "other",

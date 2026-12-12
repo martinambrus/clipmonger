@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use ashpd::zbus::{self, zvariant::Value};
 
 /// Text shown for `paste.press_ctrl_v` (matches the UI catalog default).
+#[cfg(any(linux_wayland, test))]
 pub(crate) const PRESS_CTRL_V_TEXT: &str = "Copied to clipboard. Press Ctrl+V to paste.";
 
 /// How long the hint stays up, in milliseconds.
@@ -65,9 +66,17 @@ async fn send(body: &str) -> zbus::Result<()> {
     Ok(())
 }
 
+fn notification_handle(
+    fallback: Option<&tokio::runtime::Handle>,
+) -> Option<tokio::runtime::Handle> {
+    tokio::runtime::Handle::try_current()
+        .ok()
+        .or_else(|| fallback.cloned())
+}
+
 /// Show the configured clipboard-only delivery hint.
-pub(crate) fn manual_paste() {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+pub(crate) fn manual_paste(fallback: Option<&tokio::runtime::Handle>) {
+    let Some(handle) = notification_handle(fallback) else {
         return;
     };
     handle.spawn(async {
@@ -76,6 +85,7 @@ pub(crate) fn manual_paste() {
 }
 
 /// Show the press-Ctrl+V hint without blocking the paste reply.
+#[cfg(linux_wayland)]
 pub(crate) fn press_ctrl_v() {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
@@ -88,6 +98,26 @@ pub(crate) fn press_ctrl_v() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_hotkey_worker_can_schedule_a_notice_without_its_own_runtime() {
+        let runtime = tokio::runtime::Handle::current();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            let handle =
+                notification_handle(Some(&runtime)).expect("daemon runtime reaches native worker");
+            handle.spawn(async {
+                tx.send(()).unwrap();
+            });
+        })
+        .join()
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[test]
     fn hint_is_transient_low_urgency_and_replaces_the_previous_one() {

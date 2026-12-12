@@ -2673,3 +2673,16 @@ fn bridge_status_and_history_failures() {
         }
     }
 }
+
+#[test]
+fn manual_paste_notice_never_opens_or_focuses_the_popup() {
+    for open in [false, true] {
+        let expected = if open { vec![err("manual")] } else { vec![] };
+        run(vec![Case::new("manual paste notice", open).ev(
+            100,
+            Event::Bridge(UiEvent::PasteNotice("manual".into())),
+            nothing(),
+            &expected,
+        )]);
+    }
+}

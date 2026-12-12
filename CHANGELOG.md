@@ -29,7 +29,10 @@ reserved for the release that passes all seg-11 §5 gates.
   table preserves global typing. macOS terminals keep Command+V, and global
   typing keeps rich clips on the clipboard and counts the text limit in characters.
   Clipboard-only rules show
-  “Copied — paste it yourself”. GNOME receives the daemon’s ordered rules;
+  “Copied — paste it yourself” without reopening or focusing the popup, including
+  permanent picks. Linux also notifies for permanent hotkeys from native workers;
+  Windows and macOS show
+  the notice only while the popup is open. GNOME receives the daemon’s ordered rules;
   Linux falls back from typing to Ctrl+V with one runtime warning. Windows
   keeps the established Ctrl+V chord driver and sends Insert as an extended key.
 

@@ -1557,7 +1557,9 @@ mod tests {
         ];
         state.set_config(cfg);
         let seen = fake_extension(&sock, |params| {
-            Some(json!({"id":params["id"],"ok":true,"injected":false,"clipboard_only":true}))
+            Some(
+                json!({"id":params["id"],"ok":true,"injected":false,"clipboard_only":true,"paste_methods":1}),
+            )
         });
         let text = [
             ("text/plain".to_string(), b"manual".to_vec()),
@@ -1581,10 +1583,24 @@ mod tests {
         let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
         let rules = params["methods"].as_array().unwrap();
         assert_eq!(rules[0], json!({"app":"kitty","chord":"none"}));
-        assert_eq!(rules.last().unwrap(), &json!({"app":"*","chord":"type"}));
+        assert_eq!(rules[1], json!({"app":"*","chord":"type"}));
         assert!(rules
             .iter()
             .any(|rule| rule == &json!({"app":"org.kde.konsole","chord":"ctrl+shift+v"})));
+        let permanent = state
+            .handle(
+                "permanent.create",
+                &json!({"group":"test","name":"manual","body":"hello"}),
+            )
+            .unwrap();
+        let result = state
+            .handle(
+                "permanent.exec",
+                &json!({"id":permanent["permanent"]["id"]}),
+            )
+            .unwrap();
+        assert_eq!(result["toast"], "paste.manual");
+        seen.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(
             state.copy_via_extension(&text).unwrap().unwrap(),
             json!({"copied":true,"format":"text/plain"})

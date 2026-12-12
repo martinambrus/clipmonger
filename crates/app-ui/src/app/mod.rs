@@ -380,7 +380,12 @@ impl PopupApp {
         let old_error = self.shell.error().map(str::to_owned);
         let error_kind = matches!(
             &event,
-            Event::Bridge(UiEvent::PasteFailed(_) | UiEvent::ExecFailed(..) | UiEvent::Error(_))
+            Event::Bridge(
+                UiEvent::PasteFailed(_)
+                    | UiEvent::PasteNotice(_)
+                    | UiEvent::ExecFailed(..)
+                    | UiEvent::Error(_)
+            )
         );
         let source = trace::open_source(&event);
         let reason = trace::hide_reason(&event);

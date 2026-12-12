@@ -18,7 +18,7 @@ path = "src/main.rs"
 # headless skeleton.
 default = ["backend-windows", "backend-x11", "backend-wayland", "backend-macos"]
 backend-windows = ["dep:clipmonger-backend-windows"]
-backend-x11 = ["dep:clipmonger-backend-x11"]
+backend-x11 = ["dep:clipmonger-backend-x11", "dep:ashpd"]
 backend-wayland = ["dep:clipmonger-backend-wayland", "dep:ashpd", "dep:futures-util"]
 backend-macos = ["dep:clipmonger-backend-macos"]
 minimal = []

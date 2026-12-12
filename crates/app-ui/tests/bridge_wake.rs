@@ -481,9 +481,13 @@ fn clipboard_only_paste_reply_produces_the_manual_paste_notice() {
         }
     }
     let (tx, rx) = Bridge::spawn(Box::new(CopyTransport));
-    tx.send(UiCmd::PasteClipTo(uuid::Uuid::nil(), None, 0, None))
-        .unwrap();
-    assert!(
-        matches!(rx.recv_timeout(PATIENCE).unwrap(), UiEvent::PasteNotice(message) if message == "Copied — paste it yourself")
-    );
+    for cmd in [
+        UiCmd::PasteClipTo(uuid::Uuid::nil(), None, 0, None),
+        UiCmd::ExecPermanent(uuid::Uuid::nil()),
+    ] {
+        tx.send(cmd).unwrap();
+        assert!(
+            matches!(rx.recv_timeout(PATIENCE).unwrap(), UiEvent::PasteNotice(message) if message == "Copied — paste it yourself")
+        );
+    }
 }
