@@ -227,7 +227,7 @@ impl DaemonState {
         }
         let files = files.filter(|_| answer["clipboard_only"] != true);
         let hashes = self.assist_capture_hashes(mime, bytes, files);
-        super::paste_methods::warn_extension_outdated(&methods, &answer, &EXTENSION_WARNED);
+        self.warn_extension_outdated(&answer, &EXTENSION_WARNED);
         if let Ok(mut trigger) = self.popup.lock() {
             trigger.last_assist = Some((hashes, Instant::now()));
         }

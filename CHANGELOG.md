@@ -35,7 +35,7 @@ reserved for the release that passes all seg-11 §5 gates.
   Windows and macOS show
   the notice only while the popup is open. GNOME receives the daemon’s ordered rules,
   retains terminal defaults with older daemons, and confirms method support;
-  unconfirmed non-default policies emit one extension-version warning.
+  unconfirmed non-default user policies emit one extension-version warning.
   Linux ignores global typing; explicit typing uses the terminal clipboard shortcut
   or Ctrl+V with one runtime warning. Windows
   keeps the established Ctrl+V chord driver and sends Insert as an extended key.
@@ -50,9 +50,10 @@ reserved for the release that passes all seg-11 §5 gates.
   Regression checks cover PRIMARY ownership, INCR serving, restoration,
   self-write suppression, user-selection races and untouched Ctrl+V delivery.
 
-- Per-program paste rules match application identities before terminal and
-  wildcard defaults. Method names ignore case and surrounding spaces. Invalid methods in
-  hand-edited files are dropped with a runtime warning, preserving defaults.
+- Per-program paste rules match application identities in this order:
+  Specific programs first, then a * row other than Ctrl+V, then the built-in terminal rule. Method names ignore case and surrounding spaces. Invalid methods in
+  hand-edited files are dropped with a runtime warning naming the app and row index,
+  preserving defaults.
 
 - Colour codes in popup history rows show a small swatch in both layouts,
   with a checkerboard for transparency and a normalised value on hover.

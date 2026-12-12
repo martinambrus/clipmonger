@@ -4,7 +4,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("paste.manual", "Copied — paste it yourself"),
     ("config.paste_program", "Program"),
     ("config.paste_empty_program", "Enter a program name or * before saving."),
-    ("config.paste_precedence", "Specific programs win over the built-in terminal rule; * applies last."),
+    ("config.paste_precedence", "Specific programs first, then a * row other than Ctrl+V, then the built-in terminal rule."),
     ("config.paste_add", "Add program"),
     ("config.paste_remove", "Remove program"),
     ("config.paste_ctrl_v", "Ctrl+V"),

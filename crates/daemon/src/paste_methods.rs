@@ -111,6 +111,14 @@ impl DaemonState {
     }
 
     #[cfg(linux_wayland)]
+    pub(super) fn warn_extension_outdated(&self, answer: &Value, warned: &std::sync::atomic::AtomicBool) -> bool {
+        let user_rules = self.config.lock().ok()
+            .and_then(|cfg| serde_json::to_value(&cfg.popup.paste_chords).ok())
+            .unwrap_or_default();
+        warn_extension_outdated(&user_rules, answer, warned)
+    }
+
+    #[cfg(linux_wayland)]
     pub(super) fn wayland_paste_method(&self) -> PasteMethod {
         let ids = self
             .focus
@@ -254,6 +262,17 @@ mod tests {
         state.set_config(cfg);
         assert_eq!(state.resolved_paste_method(&["kitty"], false), PasteMethod::CtrlShiftV);
         assert_eq!(state.resolved_paste_method(&["editor"], false), PasteMethod::CtrlV);
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(linux_wayland)]
+    #[test]
+    fn default_user_table_never_warns_for_builtin_extension_rules() {
+        let dir = std::env::temp_dir().join(format!("cm-extension-warning-{}", uuid::Uuid::now_v7()));
+        let state = DaemonState::new(clipmonger_core::Store::open(&dir).unwrap());
+        let warned = std::sync::atomic::AtomicBool::new(false);
+        assert!(!state.warn_extension_outdated(&serde_json::json!({"ok":true}), &warned));
         drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
