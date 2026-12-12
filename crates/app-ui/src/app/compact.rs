@@ -294,6 +294,20 @@ impl Compact {
         self.wanted = false;
         Some(UiCmd::CompactHistory(tag))
     }
+    fn record_scan_error(&mut self, error: &clipmonger_ipc::proto::IpcError) {
+        self.error_code = Some(error.code.clone());
+        if error.code == "invalid_regex" {
+            self.regex_error = Some(
+                error
+                    .message
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
+    }
     pub fn result(
         &mut self,
         tag: CompactRequest,
@@ -327,10 +341,7 @@ impl Compact {
             return (None, cancel);
         }
         if let Err(error) = &result {
-            self.error_code = Some(error.code.clone());
-            if error.code == "invalid_regex" {
-                self.regex_error = Some(error.message.clone());
-            }
+            self.record_scan_error(error);
         }
         let returned_cursor = result
             .as_ref()
@@ -471,6 +482,34 @@ mod tests {
         assert!(state.command().is_none());
         assert!(state.search_status().unwrap().contains("regex"));
         assert_eq!(state.all_results(), &[] as &[CompactRow]);
+    }
+
+    #[test]
+    fn fix2_daemon_regex_error_uses_first_nonempty_line() {
+        for (message, expected) in [
+            (
+                "\n \nunsupported pattern\n  detail\n",
+                "unsupported pattern",
+            ),
+            ("single line", "single line"),
+            ("\n \n", ""),
+        ] {
+            let mut state = Compact::new();
+            state.configure_search(SearchMode::Regex, true);
+            state.reset("valid".into(), true, false);
+            let tag = command(&mut state);
+            state.result(
+                tag,
+                Err(clipmonger_ipc::proto::IpcError::new(
+                    "invalid_regex",
+                    message.into(),
+                )),
+            );
+            assert_eq!(state.regex_error.as_deref(), Some(expected));
+            assert!(!state.search_status().unwrap().contains('\n'));
+            assert!(state.command().is_none());
+            assert_eq!(state.all_results(), &[] as &[CompactRow]);
+        }
     }
 
     #[test]
