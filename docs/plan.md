@@ -301,6 +301,17 @@ it does not close the native gates or the Linux release.
   infrastructure + first community catalogs (F-803, ADR-002; Slovak
   expected, user-supplied, non-blocking).
   macOS release/signoff begins here. Same gates.
+  Design-reopen input (2026-12-12): since the 0.5.1 fix for Calc cells
+  pasting as pictures, an office copy with text (embed-source / object
+  descriptor marker present) is stored without its picture, because the
+  app's own formats are not kept and an office target ranks a bitmap above
+  text. So a PowerPoint slide or Word shape with text pastes from history
+  as text only. Per-app capture rules (F-103) cannot fix this; they only
+  trade which half is lost. Proposed: keep such a picture as a hidden
+  rendering that a normal paste leaves off the clipboard, offered by a
+  "paste as picture" choice in paste modes (F-206). Weigh against `x-os/`
+  passthrough of the app's own formats (seg-03 §2; refused by v1 capture),
+  which needs size and link-source safety review first.
 - **9. v3 (after design-reopen gate).** Re-validate trust/keys/merge/
   manifest/quota/file-list semantics, then: sync LAN (v3a) + user-cloud
   (v3b) (seg-10), extras (seg-01 §10),

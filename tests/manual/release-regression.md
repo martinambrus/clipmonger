@@ -194,6 +194,10 @@ Expected: the old daemon has exited; one daemon with the new session's caps.
   an existing install is refused by design: uninstall first.
 - R-53 Defender: copy the installer and the ZIP onto the VM, wait a minute,
   check `Get-MpThreatDetection`; neither may be quarantined.
+- R-54 LibreOffice Calc: copy a cell holding a number, copy some other text,
+  then pick the cell's row in the popup and paste into another cell: the
+  cell gets the number (not a picture) and the row has no thumbnail. A
+  picture copied out of Calc is still stored as an image.
 
 **Packages (Linux).**
 - R-60 Install each package on a machine that never had Clipmonger
@@ -286,3 +290,4 @@ for every new one.
 | 2026-11-15 | all | Bundled SQLite affected by CVE-2026-119375 (RUSTSEC-2026-0459) | 5bc1a82 | section 1 (`cargo deny` in `scripts/release-gate.sh`) |
 | 2026-11-16 | GNOME Wayland | A file list picked in the popup pasted nothing into Files: only the paths' text reached the one-format Shell clipboard | 23aa30f | R-24 |
 | 2026-11-16 | macOS 13 | Popup paste refused with "paste target dead" while the target was in front: NSRunningApplication missed the live pid in the daemon | c57f007 | R-72 |
+| 2026-12-12 | Windows | A LibreOffice Calc cell pasted from the popup came in as a picture: the stored bitmap of the cell outranked its text in Calc | 9afadec | R-54 |
