@@ -388,6 +388,7 @@ mod tests {
             id: uuid::Uuid::from_u128(1000),
             pinned: false,
             preview: "Permanent hit".into(),
+            preview_truncated: false,
             kind: clipmonger_core::store::CompactKind::Text,
             thumbnail_hash: None,
             group: Some("Group".into()),

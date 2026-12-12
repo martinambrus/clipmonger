@@ -54,9 +54,11 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
-- Popup history rows show leading and trailing spaces as `·`, tabs as `→`,
-  and newlines as `↵`, in both the sets and tabs layouts. Marks are applied
-  before shortening the label; clipboard contents and tooltip text stay intact.
+- Popup history and permanent search rows show leading and trailing spaces
+  as `·`, tabs as `→`, and newlines as `↵`, in both the sets and tabs layouts.
+  Picture rows with blank text show only the thumbnail. Trailing marks are
+  omitted when a history preview may be capped. Marks are applied before
+  shortening the label; clipboard contents and tooltip text stay intact.
 
 - The same picture copied twice is now one history entry even when the
   two copies were saved differently, for example by two apps or a

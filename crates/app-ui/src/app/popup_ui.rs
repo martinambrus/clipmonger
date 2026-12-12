@@ -658,29 +658,42 @@ impl PopupApp {
                                 let legacy = self.vm.clip_at(row).cloned();
                                 let permanent_result =
                                     compact.as_ref().is_some_and(|r| r.group.is_some());
-                                let Some((clip_id, pinned, preview)) = compact
+                                let Some((clip_id, pinned, preview, label)) = compact
                                     .as_ref()
                                     .map(|row| {
                                         let preview = row.group.as_ref().map_or_else(
                                             || row.preview.clone(),
                                             |group| format!("[{group}] {}", row.preview),
                                         );
-                                        (row.id, row.pinned, preview)
+                                        (
+                                            row.id,
+                                            row.pinned,
+                                            preview,
+                                            row.display_label(
+                                                self.preview_width,
+                                                self.preview_lines,
+                                            ),
+                                        )
                                     })
                                     .or_else(|| {
                                         legacy.as_ref().map(|clip| {
-                                            (clip.id, clip.pinned, clip.preview.clone())
+                                            (
+                                                clip.id,
+                                                clip.pinned,
+                                                clip.preview.clone(),
+                                                popup::history_row_label_cut(
+                                                    clip,
+                                                    self.preview_width,
+                                                    self.preview_lines,
+                                                ),
+                                            )
                                         })
                                     })
                                 else {
                                     continue;
                                 };
                                 let selected = self.vm.selected == row;
-                                let (truncated, cut) = popup::display_row_label_cut(
-                                    &preview,
-                                    self.preview_width,
-                                    self.preview_lines,
-                                );
+                                let (truncated, cut) = label;
                                 let response = list_row(ui, selected, |ui, color| {
                                     if let Some(row) = &compact {
                                         if row.kind == clipmonger_core::store::CompactKind::Image {

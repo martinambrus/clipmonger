@@ -497,6 +497,7 @@ mod tests {
             id: Uuid::from_u128(n),
             pinned,
             preview: format!("clip {n}"),
+            preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
             group: None,

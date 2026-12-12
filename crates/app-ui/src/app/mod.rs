@@ -1964,6 +1964,7 @@ mod tests {
                     id: uuid::Uuid::from_u128(n),
                     pinned: false,
                     preview: format!("clip {n}"),
+                    preview_truncated: false,
                     kind: clipmonger_core::store::CompactKind::Text,
                     thumbnail_hash: None,
                     group: None,

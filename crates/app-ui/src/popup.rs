@@ -74,13 +74,17 @@ pub fn display_preview(preview: &str, width: u32, lines: u32) -> String {
 /// as the preview renderer does, so a Windows line ending has one mark.
 #[must_use]
 pub fn display_row_label_cut(preview: &str, width: u32, lines: u32) -> (String, bool) {
+    display_preview_cut(&mark_row_whitespace(preview, true), width, lines)
+}
+
+fn mark_row_whitespace(preview: &str, complete: bool) -> String {
     let normalized = preview.replace("\r\n", "\n").replace('\r', "\n");
     let leading_end = normalized.len() - normalized.trim_start().len();
     let trailing_start = normalized.trim_end().len();
-    let marked: String = normalized
+    normalized
         .char_indices()
         .map(|(index, c)| {
-            if index < leading_end || index >= trailing_start {
+            if index < leading_end || (complete && index >= trailing_start) {
                 match c {
                     '\t' => '→',
                     '\n' => '↵',
@@ -90,8 +94,46 @@ pub fn display_row_label_cut(preview: &str, width: u32, lines: u32) -> (String, 
                 c
             }
         })
-        .collect();
-    display_preview_cut(&marked, width, lines)
+        .collect()
+}
+
+fn clip_row_label_cut(
+    preview: &str,
+    group: Option<&str>,
+    image: bool,
+    complete: bool,
+    width: u32,
+    lines: u32,
+) -> (String, bool) {
+    if image
+        && preview
+            .chars()
+            .all(|c| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{feff}'))
+    {
+        return (String::new(), false);
+    }
+    let marked = mark_row_whitespace(preview, complete);
+    let label = group.map_or_else(|| marked.clone(), |group| format!("[{group}] {marked}"));
+    display_preview_cut(&label, width, lines)
+}
+
+/// The label of a legacy history row, whose full search text can establish
+/// whether the preview contains the end of the copy.
+#[must_use]
+pub fn history_row_label_cut(clip: &Clip, width: u32, lines: u32) -> (String, bool) {
+    let complete = if clip.search_text.is_empty() {
+        clip.preview.chars().count() < 200
+    } else {
+        clip.preview == clip.search_text
+    };
+    clip_row_label_cut(
+        &clip.preview,
+        None,
+        preview_kind(clip) == "popup.kind_image",
+        complete,
+        width,
+        lines,
+    )
 }
 
 /// [`display_preview`] and whether it cut characters or lines (the ellipsis
@@ -185,6 +227,8 @@ pub struct CompactRow {
     pub id: Uuid,
     pub pinned: bool,
     pub preview: String,
+    /// Whether the compact scan shortened the stored preview.
+    pub preview_truncated: bool,
     pub kind: CompactKind,
     pub thumbnail_hash: Option<String>,
     /// Permanent group of a search result that is a permanent clip.
@@ -192,6 +236,23 @@ pub struct CompactRow {
 }
 
 impl CompactRow {
+    /// The display label, leaving the original preview available for hover.
+    #[must_use]
+    pub fn display_label(&self, width: u32, lines: u32) -> (String, bool) {
+        // Stored history previews stop at 200 scalars. Compact rows have no
+        // full text length, so an exactly full preview may hide the true end.
+        let complete =
+            !self.preview_truncated && (self.group.is_some() || self.preview.chars().count() < 200);
+        clip_row_label_cut(
+            &self.preview,
+            self.group.as_deref(),
+            self.kind == CompactKind::Image,
+            complete,
+            width,
+            lines,
+        )
+    }
+
     /// A search-result row for a permanent clip, shown by its name.
     #[must_use]
     pub fn from_permanent(clip: &clipmonger_core::model::PermanentClip) -> Self {
@@ -199,6 +260,7 @@ impl CompactRow {
             id: clip.id,
             pinned: false,
             preview: clip.name.clone(),
+            preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
             group: Some(clip.group.clone()),
@@ -220,6 +282,7 @@ impl TryFrom<CompactHit> for CompactRow {
             id,
             pinned: hit.pinned,
             preview: hit.preview,
+            preview_truncated: hit.preview_truncated,
             kind: hit.kind,
             thumbnail_hash: hit.thumbnail_hash,
             group: None,
@@ -690,6 +753,7 @@ mod compact_row_tests {
             id,
             pinned: false,
             preview: "short".into(),
+            preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
             group: None,
@@ -712,6 +776,7 @@ mod compact_row_tests {
             id,
             pinned: false,
             preview: "Company logo".into(),
+            preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
             group: Some("Brand".into()),
@@ -863,6 +928,50 @@ mod whitespace_row_tests {
     fn empty_and_all_blank() {
         assert_eq!(row_label("", 80, 1), (String::new(), false));
         assert_eq!(row_label(" \t\n", 80, 1), ("·→↵".into(), false));
+    }
+
+    #[test]
+    fn legacy_rows_use_full_text_and_hide_blank_picture_marks() {
+        let mut clip: clipmonger_core::model::Clip = serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::from_u128(1), "created_ms": 1, "source_os": "test",
+            "preview": " \t\n", "formats": ["image/png", "text/plain"],
+            "rev": {"wall_ms": 1, "dev": "test"}
+        }))
+        .unwrap();
+        assert_eq!(super::history_row_label_cut(&clip, 512, 1).0, "");
+        clip.preview = "\u{200b}\u{feff}".into();
+        assert_eq!(super::history_row_label_cut(&clip, 512, 1).0, "");
+        clip.preview = " foo ".into();
+        clip.search_text.clone_from(&clip.preview);
+        assert_eq!(super::history_row_label_cut(&clip, 512, 1).0, "·foo·");
+        clip.preview = format!(" {} ", "x".repeat(198));
+        clip.search_text = format!("{}rest", clip.preview);
+        assert_eq!(
+            super::history_row_label_cut(&clip, 512, 1).0,
+            format!("·{}", &clip.preview[1..])
+        );
+        clip.search_text.clone_from(&clip.preview);
+        assert_eq!(
+            super::history_row_label_cut(&clip, 512, 1).0,
+            format!("·{}·", "x".repeat(198))
+        );
+    }
+
+    #[test]
+    fn long_permanent_names_still_mark_their_true_end() {
+        let row = super::CompactRow {
+            id: uuid::Uuid::from_u128(1),
+            pinned: false,
+            preview: format!(" {} ", "x".repeat(198)),
+            preview_truncated: false,
+            kind: clipmonger_core::store::CompactKind::Text,
+            thumbnail_hash: None,
+            group: Some("Group".into()),
+        };
+        assert_eq!(
+            row.display_label(512, 1).0,
+            format!("[Group] ·{}·", "x".repeat(198))
+        );
     }
 
     #[test]

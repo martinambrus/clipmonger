@@ -349,8 +349,7 @@ impl PopupApp {
             || row.preview.clone(),
             |group| format!("[{group}] {}", row.preview),
         );
-        let (truncated, cut) =
-            popup::display_row_label_cut(&preview, self.preview_width, self.preview_lines);
+        let (truncated, cut) = row.display_label(self.preview_width, self.preview_lines);
         let image = row.kind == clipmonger_core::store::CompactKind::Image;
         let response = list_row(ui, selected, |ui, color| {
             if indent {
@@ -675,6 +674,116 @@ mod tests {
                 "tabs={tabs}"
             );
             assert_eq!(app.vm.compact_rows().unwrap()[0].preview, raw);
+        }
+    }
+
+    fn whitespace_labels(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn collect(shape: &egui::Shape, labels: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => labels.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect(shape, labels);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut labels = Vec::new();
+        for shape in shapes {
+            collect(&shape.shape, &mut labels);
+        }
+        labels
+    }
+
+    fn whitespace_compact_row_labels(
+        tabs: bool,
+        item: serde_json::Value,
+        group: Option<&str>,
+        width: u32,
+    ) -> Vec<String> {
+        let (mut app, rx) = rig();
+        if tabs {
+            app = app.with_tabs_layout();
+        }
+        app.preview_width = width;
+        let first = compact_request(&rx);
+        app.on_bridge(reply(&first, &[item], true, Some(1)));
+        if let Some(group) = group {
+            let mut rows = app.vm.compact_rows().unwrap().to_vec();
+            rows[0].group = Some(group.to_owned());
+            app.vm.set_compact_rows(rows.clone());
+            app.sets.reset(true);
+            app.sets.extend(rows, false);
+        }
+        let raw = app.vm.compact_rows().unwrap()[0].preview.clone();
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.ui(ui, crate::runner::WindowKind::Popup);
+        });
+        output.textures_delta.clear();
+        assert_eq!(app.vm.compact_rows().unwrap()[0].preview, raw);
+        whitespace_labels(&output.shapes)
+    }
+
+    #[test]
+    fn whitespace_permanent_search_rows_mark_preview_before_prefix() {
+        for tabs in [false, true] {
+            let mut item = row(1, false);
+            item["preview"] = " \tfoo ".into();
+            let labels = whitespace_compact_row_labels(tabs, item.clone(), Some("Group"), 80);
+            assert!(
+                labels.iter().any(|label| label == "[Group] ·→foo·"),
+                "tabs={tabs}: {labels:?}"
+            );
+            let labels = whitespace_compact_row_labels(tabs, item, Some("Group"), 12);
+            assert!(
+                labels.iter().any(|label| label == "[Group] ·→f…"),
+                "tabs={tabs}: {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn whitespace_picture_rows_show_only_thumbnail_for_blank_text() {
+        for tabs in [false, true] {
+            let mut item = row(1, false);
+            item["preview"] = " \t\n".into();
+            item["kind"] = "image".into();
+            item["thumbnail_hash"] = "a".repeat(64).into();
+            let labels = whitespace_compact_row_labels(tabs, item.clone(), None, 80);
+            assert!(
+                !labels.iter().any(|label| label == "·→↵"),
+                "tabs={tabs}: {labels:?}"
+            );
+            item["preview"] = " foo ".into();
+            let labels = whitespace_compact_row_labels(tabs, item, None, 80);
+            assert!(
+                labels.iter().any(|label| label == "·foo·"),
+                "tabs={tabs}: {labels:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn whitespace_capped_rows_do_not_mark_a_false_end() {
+        for tabs in [false, true] {
+            for truncated in [false, true] {
+                let mut item = row(1, false);
+                let raw = if truncated {
+                    " short ".to_string()
+                } else {
+                    format!(" {} ", "x".repeat(198))
+                };
+                item["preview"] = raw.clone().into();
+                item["preview_truncated"] = truncated.into();
+                let labels = whitespace_compact_row_labels(tabs, item, None, 512);
+                let expected = format!("·{}", &raw[1..]);
+                assert!(
+                    labels.contains(&expected),
+                    "tabs={tabs}, truncated={truncated}: {labels:?}"
+                );
+            }
         }
     }
 
