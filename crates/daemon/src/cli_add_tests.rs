@@ -96,3 +96,58 @@ fn add_oversize_is_metadata_only_and_binary_is_preserved() {
         .unwrap();
     assert_eq!(payloads, [("image/png".to_string(), vec![0, 255, 1, 2])]);
 }
+
+#[test]
+fn add_preserves_ignore_next_and_capture_status() {
+    for oversize in [false, true] {
+        let state = state("ignore-next");
+        if oversize {
+            state.config.lock().unwrap().monitor.max_bytes = 4;
+        }
+        state.note_skip("private");
+        let before = state.status_reply()["last_skip"].clone();
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next":true}))
+            .unwrap();
+        let result = if oversize {
+            state.handle(
+                "history.add",
+                &serde_json::json!({"mime":"text/plain","bytes":12}),
+            )
+        } else {
+            add(&state, "text/plain", b"script input")
+        };
+        assert!(result.is_ok(), "{result:?}");
+        assert!(state.skip_next_armed());
+        assert_eq!(state.status_reply()["last_skip"], before);
+        assert!(!state
+            .ingest_capture_checked(
+                "windows",
+                false,
+                &[("text/plain".into(), b"next real copy".to_vec())]
+            )
+            .unwrap());
+        assert!(!state.skip_next_armed());
+    }
+}
+
+#[test]
+fn add_refusals_preserve_capture_status() {
+    let state = state("status");
+    state.note_skip("private");
+    let before = state.status_reply()["last_skip"].clone();
+    state.config.lock().unwrap().privacy.ignore_patterns = vec!["secret".into()];
+    for bytes in [b"secret".as_slice(), b" \n".as_slice()] {
+        assert!(add(&state, "text/plain", bytes).is_err());
+        assert_eq!(state.status_reply()["last_skip"], before);
+    }
+    state.config.lock().unwrap().monitor.min_len = 8;
+    assert!(add(&state, "text/plain", b"tiny").is_err());
+    assert_eq!(state.status_reply()["last_skip"], before);
+    state.config.lock().unwrap().privacy.strict = true;
+    assert!(add(&state, "image/png", b"binary").is_err());
+    assert_eq!(state.status_reply()["last_skip"], before);
+    state.config.lock().unwrap().privacy.denylist = vec!["clipmonger-cli".into()];
+    assert!(add(&state, "text/plain", b"denied input").is_err());
+    assert_eq!(state.status_reply()["last_skip"], before);
+}

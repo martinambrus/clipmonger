@@ -91,6 +91,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Script adds preserve Ignore-next and the last clipboard capture status.
+
 - Two copies made within the same millisecond on Windows or macOS could replace
   each other in the history.
 - GNOME Wayland: the popup now hides after losing focus even when another

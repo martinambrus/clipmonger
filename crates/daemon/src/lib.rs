@@ -3327,6 +3327,14 @@ impl DaemonState {
     }
 
     fn skip_blank_capture(&self, payloads: &[(String, Vec<u8>)]) -> Result<bool, IpcError> {
+        self.blank_capture(payloads, true)
+    }
+
+    fn blank_capture(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        capture: bool,
+    ) -> Result<bool, IpcError> {
         let enabled = self
             .config
             .lock()
@@ -3334,7 +3342,7 @@ impl DaemonState {
             .monitor
             .drop_blank;
         let blank = clipmonger_core::policy::should_drop_blank(enabled, payloads);
-        if blank {
+        if blank && capture {
             self.note_skip("blank");
         }
         Ok(blank)
@@ -3346,7 +3354,7 @@ impl DaemonState {
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
     ) -> Result<bool, IpcError> {
-        self.ingest_capture_id(origin, sensitive, payloads)
+        self.ingest_capture_id(origin, sensitive, payloads, true)
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
@@ -3355,8 +3363,12 @@ impl DaemonState {
         origin: &str,
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
+        capture: bool,
     ) -> Result<IngestOutcome, IpcError> {
-        if let Some(skipped) = self.mirror_or_sensitive(origin, sensitive) {
+        if let Some(skipped) = capture
+            .then(|| self.mirror_or_sensitive(origin, sensitive))
+            .flatten()
+        {
             return skipped
                 .map(|_| IngestOutcome::Skipped(if sensitive { "private" } else { "mirror" }));
         }
@@ -3365,16 +3377,16 @@ impl DaemonState {
         if self.sensitive_text_echo(payloads) {
             return Ok(IngestOutcome::Skipped("private"));
         }
-        if self.skip_blank_capture(payloads)? {
+        if self.blank_capture(payloads, capture)? {
             return Ok(IngestOutcome::Skipped("blank"));
         }
-        if self.take_skip_next() {
+        if capture && self.take_skip_next() {
             self.note_skip("skip_next");
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if self.ignored_by_pattern(payloads) {
             return self
-                .record_capture_privacy_skip("pattern")
+                .record_privacy_skip("pattern", capture)
                 .map(|_| IngestOutcome::Skipped("pattern"));
         }
         let gate = self
@@ -3395,7 +3407,7 @@ impl DaemonState {
         {
             // Explicit script adds must reach store dedupe, even if a monitor
             // just observed the same content through a clipboard bridge.
-            if origin != "clipmonger-cli" && !sensitive && !payloads.is_empty() {
+            if capture && !sensitive && !payloads.is_empty() {
                 let key = clipmonger_backend_wayland::merge::MergeKey::of(payloads);
                 let mimes: Vec<String> = payloads.iter().map(|(mime, _)| mime.clone()).collect();
                 let at_ms = u64::try_from(now_ms().max(0)).unwrap_or_default();
@@ -3425,7 +3437,9 @@ impl DaemonState {
             return Err(IpcError::new("backend", "capture store failed".to_string()));
         }
         if stored {
-            self.clear_skip();
+            if capture {
+                self.clear_skip();
+            }
             match store.enforce_retention(&limits) {
                 Ok(0) => {}
                 Ok(purged) => {
@@ -3514,7 +3528,13 @@ impl DaemonState {
     }
 
     fn record_capture_privacy_skip(&self, reason: &'static str) -> Result<bool, IpcError> {
-        self.note_skip(reason);
+        self.record_privacy_skip(reason, true)
+    }
+
+    fn record_privacy_skip(&self, reason: &'static str, capture: bool) -> Result<bool, IpcError> {
+        if capture {
+            self.note_skip(reason);
+        }
         self.with_store(|store| {
             store
                 .record_privacy_skip()
@@ -3758,7 +3778,7 @@ impl DaemonState {
         now: i64,
         random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
     ) -> Result<bool, IpcError> {
-        self.ingest_oversize_id(origin, entries, now, random)
+        self.ingest_oversize_id(origin, entries, now, random, true)
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
@@ -3768,6 +3788,7 @@ impl DaemonState {
         entries: &[OversizeEntry],
         now: i64,
         random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
+        capture: bool,
     ) -> Result<IngestOutcome, IpcError> {
         if self.xwayland_mirror(origin) {
             return Ok(IngestOutcome::Skipped("mirror"));
@@ -3784,7 +3805,7 @@ impl DaemonState {
         if self.capture_paused()? {
             return Ok(IngestOutcome::Skipped("monitoring paused"));
         }
-        if self.take_skip_next() {
+        if capture && self.take_skip_next() {
             self.note_skip("skip_next");
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
@@ -3799,7 +3820,7 @@ impl DaemonState {
             })
         {
             return self
-                .record_capture_privacy_skip("strict")
+                .record_privacy_skip("strict", capture)
                 .map(|_| IngestOutcome::Skipped("strict"));
         }
         if entries.len() > MAX_CAPTURE_FORMATS || origin.len() > 16 || !origin.is_ascii() {
@@ -3840,7 +3861,7 @@ impl DaemonState {
             mimes,
             at_ms: now,
         };
-        if origin != "clipmonger-cli"
+        if capture
             && self
                 .last_stub
                 .lock()
@@ -3851,7 +3872,7 @@ impl DaemonState {
         let id = store_stub(store, origin, &bounded, cfg.monitor.max_bytes, now, random)?;
         // Script input is not a clipboard bridge observation and must not
         // suppress a later real copy with the same format metadata.
-        if origin != "clipmonger-cli" {
+        if capture {
             if let Ok(mut last) = self.last_stub.lock() {
                 *last = Some(seen);
             }
@@ -3859,7 +3880,9 @@ impl DaemonState {
         store
             .enforce_retention(&retention_limits(&cfg))
             .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
-        self.clear_skip();
+        if capture {
+            self.clear_skip();
+        }
         self.notify_history_changed();
         Ok(IngestOutcome::Stored(id))
     }

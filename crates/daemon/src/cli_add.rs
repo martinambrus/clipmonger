@@ -39,14 +39,13 @@ impl DaemonState {
             return Err(refused("monitoring paused"));
         }
         if report_source_ignored(Some("clipmonger-cli"), &cfg) {
-            self.note_skip("app");
             return Err(refused("app"));
         }
         if !capture::wanted_format(mime, &cfg.monitor.formats) {
             return Err(refused("format disabled"));
         }
         if cfg.privacy.strict && !capture::plain_text(mime) {
-            self.record_capture_privacy_skip("strict")?;
+            self.record_privacy_skip("strict", false)?;
             return Err(refused("strict privacy"));
         }
         let outcome = if clipmonger_core::policy::needs_stub(size, cfg.monitor.max_bytes) {
@@ -58,6 +57,7 @@ impl DaemonState {
                 }],
                 now_ms(),
                 clipmonger_core::entropy::random_u64,
+                false,
             )?
         } else {
             let bytes = assembled
@@ -72,13 +72,12 @@ impl DaemonState {
             let payloads = [(mime.to_string(), bytes)];
             let trimmed = trim_text_terminators(&payloads);
             if short_windows_capture("windows", cfg.monitor.min_len, &trimmed) {
-                if self.skip_blank_capture(&trimmed)? {
+                if self.blank_capture(&trimmed, false)? {
                     return Err(refused("blank"));
                 }
-                self.note_skip("short");
                 return Err(refused("short: below monitor.min_len"));
             }
-            self.ingest_capture_id("clipmonger-cli", false, &payloads)?
+            self.ingest_capture_id("clipmonger-cli", false, &payloads, false)?
         };
         let id = match outcome {
             IngestOutcome::Stored(id) => id,
