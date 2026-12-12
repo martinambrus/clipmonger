@@ -3331,15 +3331,15 @@ impl DaemonState {
         if self.sensitive_text_echo(payloads) {
             return Ok(false);
         }
+        if self.skip_blank_capture(payloads)? {
+            return Ok(false);
+        }
         if self.take_skip_next() {
             self.note_skip("skip_next");
             return Ok(false);
         }
         if self.ignored_by_pattern(payloads) {
             return self.record_capture_privacy_skip("pattern");
-        }
-        if self.skip_blank_capture(payloads)? {
-            return Ok(false);
         }
         let gate = self
             .profile_op
@@ -8081,6 +8081,29 @@ mod tests {
             )
             .expect_err("unknown clip");
         assert_eq!(missing.code, "not_found");
+    }
+
+    #[test]
+    fn drop_blank_preserves_ignore_next_for_real_copy() {
+        let (dir, state) = fresh_state("drop-blank-ignore-next");
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        let blank = [("text/plain".to_string(), b"  ".to_vec())];
+        assert!(!state.ingest_capture_checked("x11", false, &blank).unwrap());
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+        let status = state.handle("status", &serde_json::json!({})).unwrap();
+        assert_eq!(status["last_skip"]["reason"], "blank");
+        assert_eq!(status["skip_next"], true);
+
+        let secret = [("text/plain".to_string(), b"secret".to_vec())];
+        assert!(!state.ingest_capture_checked("x11", false, &secret).unwrap());
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+        let status = state.handle("status", &serde_json::json!({})).unwrap();
+        assert_eq!(status["last_skip"]["reason"], "skip_next");
+        assert_eq!(status["skip_next"], false);
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
