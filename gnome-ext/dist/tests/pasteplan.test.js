@@ -95,3 +95,8 @@ test('an older daemon without methods retains terminal defaults', () => {
 test('method-aware paste replies confirm their capability including none', () => {
     assert.deepEqual(withMethodCapability({ id: 4, ok: true, injected: false, clipboard_only: true }), { id: 4, ok: true, injected: false, clipboard_only: true, paste_methods: 1 });
 });
+test('PRIMARY restore policy survives paste request validation', () => {
+    for (const restore of [true, false]) {
+        assert.equal(parseAssist({ id: 1, mime: 'text/plain', data_b64: 'aGk=', restore_primary: restore })?.restore_primary, restore);
+    }
+});

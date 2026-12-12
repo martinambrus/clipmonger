@@ -386,3 +386,55 @@ fn warn_primary_unsupported_once(
         false
     }
 }
+
+#[cfg(all(test, linux_wayland))]
+mod primary_routes {
+    use super::*;
+    use clipmonger_backend_wayland::probe::{probe_step, Globals, ProbeState};
+
+    #[test]
+    fn primary_routes_support_ext_and_wlr_v2_and_warn_once_for_fallbacks() {
+        let warned = std::sync::atomic::AtomicBool::new(false);
+        for (ext, wlr, supported) in [
+            (Some(1), None, true),
+            (None, Some(2), true),
+            (None, Some(1), false),
+            (None, None, false),
+        ] {
+            let probe = probe_step(
+                &ProbeState::default(),
+                &Globals {
+                    ext,
+                    wlr,
+                    primary_ext: true,
+                },
+            );
+            assert_eq!(probe.primary_supported, supported);
+            let fresh = std::sync::atomic::AtomicBool::new(false);
+            assert!(!warn_primary_unsupported_once(
+                PasteMethod::CtrlV,
+                supported,
+                &fresh
+            ));
+            assert_eq!(
+                warn_primary_unsupported_once(PasteMethod::ShiftInsert, supported, &fresh),
+                !supported
+            );
+            assert!(!warn_primary_unsupported_once(
+                PasteMethod::ShiftInsert,
+                supported,
+                &fresh
+            ));
+        }
+        assert!(warn_primary_unsupported_once(
+            PasteMethod::ShiftInsert,
+            false,
+            &warned
+        ));
+        assert!(!warn_primary_unsupported_once(
+            PasteMethod::ShiftInsert,
+            false,
+            &warned
+        ));
+    }
+}

@@ -8001,6 +8001,59 @@ mod tests {
         assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 2);
     }
 
+    #[cfg(linux_x11)]
+    #[test]
+    fn own_primary_write_is_suppressed_without_consuming_clipboard() {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        let (_dir, state) = fresh_state("primary-self-write");
+        let payloads = vec![(
+            "text/plain".to_string(),
+            b"temporary PRIMARY value".to_vec(),
+        )];
+        let transfer = FakeTransfer::new(
+            vec!["text/plain".into()],
+            payloads.clone().into_iter().collect(),
+            None,
+        );
+        let mut event = CaptureEvent {
+            native_sequence: None,
+            offers: vec![FormatOffer {
+                mime: "text/plain".into(),
+                bytes_hint: None,
+            }],
+            origin: CaptureOrigin::Primary,
+            sensitive: false,
+        };
+        state
+            .self_write_with(&payloads, None, "x11-primary", || -> Result<(), ()> {
+                Ok(())
+            })
+            .unwrap();
+        state
+            .x11_self_write(&payloads, || -> Result<(), ()> { Ok(()) })
+            .unwrap();
+        assert!(
+            !state
+                .capture_event("x11", &event, &transfer, |_| {})
+                .unwrap(),
+            "own PRIMARY must not become history"
+        );
+        assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
+        event.origin = CaptureOrigin::Clipboard;
+        assert!(!state
+            .capture_event("x11", &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 2);
+        event.origin = CaptureOrigin::Primary;
+        assert!(
+            state
+                .capture_event("x11", &event, &transfer, |_| {})
+                .unwrap(),
+            "ordinary user selections still capture"
+        );
+    }
+
     #[test]
     fn self_write_expectation_does_not_bypass_privacy_or_consume_primary() {
         use clipmonger_platform::fakes::FakeTransfer;

@@ -513,3 +513,39 @@ mod shift_paste_tests {
         assert!(!registry.should_suppress_from("h", Some("8"), 20, Some("macos")));
     }
 }
+
+#[cfg(test)]
+mod primary_suppression_tests {
+    use super::*;
+
+    #[test]
+    fn primary_and_clipboard_expectations_and_bridges_are_independent() {
+        let mut registry = SuppressionRegistry::new();
+        registry.register_bridged_for(
+            "x11-primary",
+            "x-primary".into(),
+            Some("w-primary".into()),
+            0,
+        );
+        registry.register_bridged_for("x11", "x-clipboard".into(), Some("w-clipboard".into()), 0);
+        assert!(!registry.should_suppress_from("x-primary", None, 1, Some("x11")));
+        assert!(!registry.should_suppress_from("w-primary", None, 2, Some("wayland")));
+        assert!(registry.should_suppress_from("x-primary", None, 3, Some("x11-primary")));
+        assert!(registry.should_suppress_from("x-clipboard", None, 4, Some("x11")));
+        assert!(registry.should_suppress_from("w-primary", None, 5, Some("wayland-primary")));
+        assert!(registry.should_suppress_from("w-clipboard", None, 6, Some("wayland")));
+        assert!(!registry.should_suppress_from("x-primary", None, 7, Some("x11-primary")));
+        assert!(!registry.should_suppress_from("x-clipboard", None, 8, Some("x11")));
+    }
+
+    #[test]
+    fn primary_suppression_can_cover_a_long_capture_debounce() {
+        let mut registry = SuppressionRegistry::new();
+        let id = registry.register_bridged_for("x11-primary", "value".into(), None, 0);
+        registry.extend_tracked(id, 7000);
+        assert!(registry.should_suppress_from("value", None, 5000, Some("x11-primary")));
+        let id = registry.register_bridged_for("x11-primary", "value".into(), None, 0);
+        registry.extend_tracked(id, 7000);
+        assert!(!registry.should_suppress_from("value", None, 7001, Some("x11-primary")));
+    }
+}

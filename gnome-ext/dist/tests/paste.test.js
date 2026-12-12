@@ -1,0 +1,85 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+import * as plan from '../src/pasteplan.js';
+// Run the actual Shell glue with a private clipboard and keyboard, never a
+// session clipboard. GI imports are supplied by the harness.
+function harness(previous = 'previous selection') {
+    const writes = [];
+    const keys = [];
+    let primary = previous;
+    let owner = previous === null ? null : {};
+    let handler = null;
+    const selection = {
+        connect: (_, callback) => { handler = callback; return 1; },
+        disconnect: () => { handler = null; },
+        get_mimetypes: () => owner ? ['text/plain'] : [],
+        unset_owner: (_, expected) => { if (owner === expected)
+            owner = null; },
+    };
+    const clipboard = {
+        set_text: (sel, text) => {
+            writes.push({ selection: sel, text });
+            if (sel === 1) {
+                primary = text;
+                owner = {};
+                handler?.(selection, 1, owner);
+            }
+        },
+        set_content: (sel, _mime, bytes) => clipboard.set_text(sel, new TextDecoder().decode(bytes)),
+        get_text: (_, done) => done(clipboard, primary),
+    };
+    const mocks = {
+        ...plan, St: { Clipboard: { get_default: () => clipboard }, ClipboardType: { CLIPBOARD: 0, PRIMARY: 1 } },
+        Meta: { SelectionType: { SELECTION_PRIMARY: 1 } },
+        GLib: { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, Bytes: { new: (b) => b },
+            timeout_add: (_, _ms, callback) => { queueMicrotask(callback); return 1; }, source_remove: () => { } },
+        Clutter: { ModifierType: { CONTROL_MASK: 1, MOD1_MASK: 2, SHIFT_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16 } }, notify: () => { }, POPUP_TITLE: 'Clipmonger', windowAppIds: () => ['xterm'],
+        base64Decode: (b) => new Uint8Array(Buffer.from(b, 'base64')),
+    };
+    const source = readFileSync(new URL('../../src/paste.ts', import.meta.url), 'utf8');
+    const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+        .replace(/^import .*;\n/gm, '').replace(/export /g, '');
+    const Assist = new Function(...Object.keys(mocks), `${code}; return PasteAssist;`)(...Object.values(mocks));
+    const assist = new Assist();
+    assist.pressKeys = (k) => { keys.push(k); };
+    globalThis.global = { display: { get_selection: () => selection, get_focus_window: () => ({ get_stable_sequence: () => 7, get_title: () => 'xterm' }) }, get_pointer: () => [0, 0, 0] };
+    assist.targetFocused();
+    const select = (text) => { primary = text; owner = {}; handler?.(selection, 1, owner); };
+    return { assist, writes, keys, select, hasOwner: () => owner !== null };
+}
+test('Shift+Insert publishes PRIMARY before injection and restores previous selection', async () => {
+    const { assist, writes, keys } = harness();
+    const result = await assist.assist({ id: 1, mime: 'text/plain', data_b64: 'cGlja2VkIGNsaXA=', inject: true, methods: [{ app: '*', chord: 'shift+insert' }] });
+    assert.equal(result.injected, true);
+    assert.deepEqual(keys, [[0xffe1, 0xff63]]);
+    assert.deepEqual(writes.filter(w => w.selection === 1), [{ selection: 1, text: 'picked clip' }, { selection: 1, text: 'previous selection' }]);
+});
+test('Ctrl+V and clipboard-only assist never touch PRIMARY', async () => {
+    for (const method of ['ctrl+v', 'none']) {
+        const { assist, writes } = harness();
+        await assist.assist({ id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true, methods: [{ app: '*', chord: method }] });
+        assert.deepEqual(writes.filter(w => w.selection === 1), []);
+    }
+});
+test('PRIMARY restore respects identical later selections and releases an empty previous selection', async () => {
+    const request = { id: 1, mime: 'text/plain', data_b64: 'cGlja2VkIGNsaXA=', inject: true, methods: [{ app: '*', chord: 'shift+insert' }] };
+    const user = harness();
+    user.assist.pressKeys = () => user.select('picked clip');
+    await user.assist.assist(request);
+    assert.deepEqual(user.writes.filter(w => w.selection === 1), [{ selection: 1, text: 'picked clip' }]);
+    const empty = harness(null);
+    await empty.assist.assist(request);
+    assert.equal(empty.hasOwner(), false);
+});
+test('PRIMARY follows the restore setting and rolls back a failed chord', async () => {
+    const request = { id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true, methods: [{ app: '*', chord: 'shift+insert' }] };
+    const kept = harness();
+    await kept.assist.assist({ ...request, restore_primary: false });
+    assert.deepEqual(kept.writes.filter(w => w.selection === 1), [{ selection: 1, text: 'hi' }]);
+    const failed = harness();
+    failed.assist.pressKeys = () => { throw new Error('injection refused'); };
+    assert.equal((await failed.assist.assist(request)).injected, false);
+    assert.deepEqual(failed.writes.filter(w => w.selection === 1), [{ selection: 1, text: 'hi' }, { selection: 1, text: 'previous selection' }]);
+});

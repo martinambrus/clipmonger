@@ -2674,3 +2674,287 @@ fn t503_session_autostart() {
 
     std::fs::remove_dir_all(&root).ok();
 }
+
+fn primary_text(display: &str) -> Vec<u8> {
+    let (conn, win) = make_scratch(display).unwrap();
+    let atoms = Atoms::intern(&conn).unwrap();
+    conn.convert_selection(
+        win,
+        atoms.primary,
+        atoms.utf8,
+        atoms.utf8,
+        x11rb::CURRENT_TIME,
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    conn.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(Event::SelectionNotify(event)) = conn.poll_for_event().unwrap() {
+            assert_ne!(event.property, 0, "PRIMARY must serve UTF8_STRING");
+            return conn
+                .get_property(
+                    false,
+                    win,
+                    event.property,
+                    xproto::AtomEnum::ANY,
+                    0,
+                    u32::MAX,
+                )
+                .unwrap()
+                .reply()
+                .unwrap()
+                .value;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("PRIMARY read timed out");
+}
+
+#[test]
+fn shift_insert_serves_primary_then_restores_it() {
+    primary_paste_probe(clipmonger_platform::paste_policy::PasteMethod::ShiftInsert);
+}
+
+#[test]
+fn ctrl_v_never_touches_primary() {
+    primary_paste_probe(clipmonger_platform::paste_policy::PasteMethod::CtrlV);
+}
+
+fn primary_paste_probe(method: clipmonger_platform::paste_policy::PasteMethod) {
+    let Some((_guard, xvfb)) = fixture("primary_paste_probe") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let (conn, scratch) = make_scratch(&display).unwrap();
+    let atoms = Atoms::intern(&conn).unwrap();
+    let behavior = OwnerConfig {
+        selection: "PRIMARY",
+        text: Arc::new(Mutex::new(b"previous selection".to_vec())),
+        html: Arc::new(Mutex::new(Vec::new())),
+        silent: false,
+        incr_threshold: 0,
+        truncate_incr: false,
+        reown: Arc::new(AtomicUsize::new(0)),
+        owned: Arc::new(AtomicBool::new(false)),
+        targets_gate: None,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let owner = spawn_owner(
+        &display,
+        behavior.clone(),
+        stop.clone(),
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(None)),
+    );
+    assert!(poll_until(Duration::from_secs(3), || behavior
+        .owned
+        .load(Ordering::SeqCst)
+        .then_some(()))
+    .is_some());
+    let original_owner = conn
+        .get_selection_owner(atoms.primary)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .owner;
+    let target = PasteTarget {
+        app: AppId {
+            exe: "xterm".into(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: PlatformHandle::X11Window(u64::from(scratch)),
+        captured_ms: now_ms(),
+    };
+    let paste_display = display.clone();
+    let paste = thread::spawn(move || {
+        let mut engine = X11Paste::connect(Some(&paste_display)).unwrap();
+        engine.set_method(method);
+        engine.paste_payloads(
+            &target,
+            &ClipRef(uuid::Uuid::now_v7()),
+            &[("text/plain;charset=utf-8".into(), b"picked clip".to_vec())],
+        )
+    });
+    thread::sleep(Duration::from_millis(600));
+    let during = primary_text(&display);
+    let during_owner = conn
+        .get_selection_owner(atoms.primary)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .owner;
+    paste.join().unwrap().unwrap();
+    let after = primary_text(&display);
+    let after_owner = conn
+        .get_selection_owner(atoms.primary)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .owner;
+    stop_owner(&stop, owner);
+    assert_eq!(after, b"previous selection");
+    if method == clipmonger_platform::paste_policy::PasteMethod::ShiftInsert {
+        assert_eq!(during, b"picked clip", "Shift+Insert reads PRIMARY");
+        assert_ne!(during_owner, original_owner);
+    } else {
+        assert_eq!(during, b"previous selection");
+        assert_eq!(during_owner, original_owner);
+        assert_eq!(after_owner, original_owner);
+    }
+}
+
+#[test]
+fn primary_guard_keeps_user_selection_and_releases_when_previously_empty() {
+    use clipmonger_platform::paste_policy::PasteMethod;
+    let Some((_guard, xvfb)) = fixture("primary_guard") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let (conn, scratch) = make_scratch(&display).unwrap();
+    let atoms = Atoms::intern(&conn).unwrap();
+    let target = PasteTarget {
+        app: AppId {
+            exe: "xterm".into(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: PlatformHandle::X11Window(u64::from(scratch)),
+        captured_ms: now_ms(),
+    };
+    let mut engine = X11Paste::connect(Some(&display)).unwrap();
+    engine.set_method(PasteMethod::ShiftInsert);
+    let payloads = [("text/plain;charset=utf-8".into(), b"picked clip".to_vec())];
+    engine
+        .paste_payloads(&target, &ClipRef(uuid::Uuid::now_v7()), &payloads)
+        .unwrap();
+    assert_eq!(
+        conn.get_selection_owner(atoms.primary)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .owner,
+        0,
+        "no previous PRIMARY owner: release after paste"
+    );
+    let user = X11Transfer::connect_primary(Some(&display)).unwrap();
+    engine
+        .paste_payloads_restoring(
+            &target,
+            &ClipRef(uuid::Uuid::now_v7()),
+            &payloads,
+            true,
+            &mut |primary, payload, action| {
+                action()?;
+                if primary && payload == payloads {
+                    user.write(&payloads)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        primary_text(&display),
+        b"picked clip",
+        "an identical new user selection wins"
+    );
+    engine
+        .paste_payloads_restoring(
+            &target,
+            &ClipRef(uuid::Uuid::now_v7()),
+            &payloads,
+            false,
+            &mut |_, _, action| action(),
+        )
+        .unwrap();
+    assert_eq!(
+        primary_text(&display),
+        b"picked clip",
+        "restore disabled retains PRIMARY"
+    );
+}
+
+#[test]
+fn primary_write_failure_rolls_back_clipboard_without_sending_keys() {
+    let Some((_guard, xvfb)) = fixture("primary_write_failure") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let (_conn, scratch) = make_scratch(&display).unwrap();
+    let clipboard = X11Transfer::connect(Some(&display)).unwrap();
+    clipboard
+        .write(&[(
+            "text/plain;charset=utf-8".into(),
+            b"original clipboard".to_vec(),
+        )])
+        .unwrap();
+    let target = PasteTarget {
+        app: AppId {
+            exe: "xterm".into(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: PlatformHandle::X11Window(u64::from(scratch)),
+        captured_ms: now_ms(),
+    };
+    let mut engine = X11Paste::connect(Some(&display)).unwrap();
+    engine.set_method(clipmonger_platform::paste_policy::PasteMethod::ShiftInsert);
+    let result = engine.paste_payloads_restoring(
+        &target,
+        &ClipRef(uuid::Uuid::now_v7()),
+        &[("text/plain;charset=utf-8".into(), b"picked clip".to_vec())],
+        true,
+        &mut |primary, _, action| {
+            if primary {
+                Err(clipmonger_platform::types::Error::Io(
+                    "primary write refused".into(),
+                ))
+            } else {
+                action()
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        clipboard.read("text/plain;charset=utf-8", 1024).unwrap(),
+        b"original clipboard"
+    );
+}
+
+#[test]
+fn primary_transfer_uses_existing_incr_server_and_capture_selection_reads() {
+    let Some((_guard, xvfb)) = fixture("primary_incr") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let primary = X11Transfer::connect_primary(Some(&display)).unwrap();
+    let bytes = vec![b'x'; 20 << 20];
+    primary
+        .write(&[("text/plain;charset=utf-8".into(), bytes.clone())])
+        .unwrap();
+    let clipboard = X11Transfer::connect(Some(&display)).unwrap();
+    clipboard
+        .write(&[(
+            "text/plain;charset=utf-8".into(),
+            b"different clipboard".to_vec(),
+        )])
+        .unwrap();
+    let indicator = clipboard.unchanged_indicator();
+    assert_eq!(
+        clipboard
+            .read_capture(CaptureOrigin::Primary, "text/plain;charset=utf-8", 32 << 20)
+            .unwrap(),
+        bytes
+    );
+    assert_eq!(
+        clipboard.unchanged_indicator(),
+        indicator,
+        "PRIMARY reads leave the CLIPBOARD indicator intact"
+    );
+    assert_eq!(
+        clipboard.read("text/plain;charset=utf-8", 1024).unwrap(),
+        b"different clipboard"
+    );
+}

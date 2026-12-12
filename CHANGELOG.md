@@ -46,6 +46,8 @@ reserved for the release that passes all seg-11 §5 gates.
   Wayland ext/wlr-v2 data-control and GNOME also publish PRIMARY for Shift+Insert
   and guard its restore against later user selections. Routes without PRIMARY
   support retain their clipboard delivery and emit one runtime warning.
+  Regression checks cover PRIMARY ownership, INCR serving, restoration,
+  self-write suppression, user-selection races and untouched Ctrl+V delivery.
 
 - Per-program paste rules match application identities before terminal and
   wildcard defaults. Method names ignore case and surrounding spaces. Invalid methods in

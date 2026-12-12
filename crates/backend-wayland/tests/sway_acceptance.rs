@@ -625,3 +625,63 @@ fn zzz_sway_cleanup_proof() {
         Err(e) => panic!("sway cleanup proof failed to run pgrep: {e}"),
     }
 }
+
+#[test]
+fn shift_insert_primary_transaction_restores_and_respects_user_changes() {
+    use clipmonger_backend_wayland::paste::PrimaryPaste;
+    let Some((_guard, _sway)) = fixture("shift_insert_primary") else {
+        return;
+    };
+    eprintln!("PRIMARY route: {:?}", probe_current());
+    if !probe_current().primary_supported {
+        eprintln!("SKIP-note: compositor has no PRIMARY data-control");
+        return;
+    }
+    let clip = clipmonger_backend_wayland::transfer::with_text_twin(&[(
+        "text/plain".into(),
+        b"picked clip".to_vec(),
+    )]);
+    peer_copy_multi(&[("text/plain", b"previous selection")], false, true).unwrap();
+    let mut write =
+        |_: &[(String, Vec<u8>)],
+         action: &mut dyn FnMut() -> clipmonger_platform::types::Result<()>| action();
+    WlPaste::new(true).paste_payloads(&clip).unwrap();
+    assert_eq!(
+        peer_read("text/plain", true).unwrap(),
+        b"previous selection",
+        "ordinary clipboard writes leave PRIMARY alone"
+    );
+    let transfer = WlTransfer::connect().unwrap();
+    assert_eq!(
+        transfer
+            .read_capture(CaptureOrigin::Primary, "text/plain", 1024)
+            .unwrap(),
+        b"previous selection"
+    );
+    let transaction = PrimaryPaste::begin(&clip, true, &mut write).unwrap();
+    assert_eq!(peer_read("text/plain", true).unwrap(), b"picked clip");
+    transaction.finish(&mut write).unwrap();
+    assert_eq!(
+        peer_read("text/plain", true).unwrap(),
+        b"previous selection"
+    );
+    let transaction = PrimaryPaste::begin(&clip, true, &mut write).unwrap();
+    peer_copy_multi(&[("text/plain", b"user selected later")], false, true).unwrap();
+    transaction.finish(&mut write).unwrap();
+    assert_eq!(
+        peer_read("text/plain", true).unwrap(),
+        b"user selected later"
+    );
+    let transaction = PrimaryPaste::begin(&clip, true, &mut write).unwrap();
+    peer_copy_multi(&[("text/plain", b"picked clip")], false, true).unwrap();
+    transaction.finish(&mut write).unwrap();
+    assert_eq!(
+        peer_read("text/plain", true).unwrap(),
+        b"picked clip",
+        "an identical new user selection wins"
+    );
+    peer_copy::clear(CopyClipboardType::Primary, CopySeat::All).unwrap();
+    let transaction = PrimaryPaste::begin(&clip, true, &mut write).unwrap();
+    transaction.finish(&mut write).unwrap();
+    assert!(peer_read("text/plain", true).is_err());
+}
