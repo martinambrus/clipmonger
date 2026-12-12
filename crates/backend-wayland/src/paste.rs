@@ -83,3 +83,88 @@ impl PasteEngine for WlPaste {
         ))
     }
 }
+
+/// Temporary PRIMARY text for a Shift+Insert paste. Data-control has no
+/// comparable owner token, so a private offered MIME identifies this source.
+pub struct PrimaryPaste {
+    transfer: WlTransfer,
+    saved: Option<Vec<u8>>,
+    written: Vec<u8>,
+    marker: String,
+    mime: String,
+}
+
+/// Hook used to register PRIMARY writes before the compositor sees them.
+pub type PrimaryWriteHook<'a> =
+    dyn FnMut(&[(String, Vec<u8>)], &mut dyn FnMut() -> Result<()>) -> Result<()> + 'a;
+
+impl PrimaryPaste {
+    /// Save readable text and publish the clip to PRIMARY.
+    ///
+    /// # Errors
+    /// Returns an error if the PRIMARY write or its hook fails.
+    pub fn begin(
+        payloads: &[(String, Vec<u8>)],
+        restore: bool,
+        write: &mut PrimaryWriteHook<'_>,
+    ) -> Result<Self> {
+        static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let transfer = WlTransfer::connect()?;
+        let saved = restore
+            .then(|| {
+                transfer
+                    .read_primary("text/plain;charset=utf-8", 64 << 20)
+                    .ok()
+                    .or_else(|| transfer.read_primary("text/plain", 64 << 20).ok())
+            })
+            .flatten();
+        let marker = format!(
+            "application/x-clipmonger-primary-{}-{}",
+            std::process::id(),
+            SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let mut offered = payloads.to_vec();
+        offered.push((marker.clone(), Vec::new()));
+        write(payloads, &mut || transfer.write_primary(&offered))?;
+        let comparison = payloads
+            .iter()
+            .find(|(mime, _)| mime == "text/plain;charset=utf-8")
+            .or_else(|| payloads.iter().find(|(mime, _)| mime == "text/plain"))
+            .or_else(|| payloads.first());
+        let written = comparison
+            .map(|(_, bytes)| bytes.clone())
+            .unwrap_or_default();
+        let mime = comparison.map(|(mime, _)| mime.clone()).unwrap_or_default();
+        Ok(Self {
+            transfer,
+            saved,
+            written,
+            marker,
+            mime,
+        })
+    }
+
+    /// Restore after the X11 paste dwell, leaving any different user selection alone.
+    ///
+    /// # Errors
+    /// Returns an error if restoring or releasing PRIMARY fails.
+    pub fn finish(self, write: &mut PrimaryWriteHook<'_>) -> Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let current = self.transfer.read_primary(&self.mime, 64 << 20).ok();
+        let still_ours = wl_clipboard_rs::paste::get_mime_types(
+            wl_clipboard_rs::paste::ClipboardType::Primary,
+            wl_clipboard_rs::paste::Seat::Unspecified,
+        )
+        .is_ok_and(|types| types.contains(&self.marker));
+        if still_ours && current.as_deref() == Some(self.written.as_slice()) {
+            if let Some(bytes) = self.saved {
+                let payloads =
+                    crate::transfer::with_text_twin(&[("text/plain;charset=utf-8".into(), bytes)]);
+                write(&payloads, &mut || self.transfer.write_primary(&payloads))?;
+            } else {
+                self.transfer.clear_primary()?;
+            }
+        }
+        Ok(())
+    }
+}

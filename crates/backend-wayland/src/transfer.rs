@@ -60,11 +60,27 @@ impl WlTransfer {
     /// Returns [`Error::Unsupported`] for an empty payload or
     /// [`Error::Unavailable`] when the compositor write fails.
     pub fn write(&self, payload: &[(String, Vec<u8>)]) -> Result<()> {
+        self.write_selection(payload, false)
+    }
+
+    /// Publish the same formats to PRIMARY through ext or wlr v2 data-control.
+    ///
+    /// # Errors
+    /// Returns an error when PRIMARY is unsupported or the write fails.
+    pub fn write_primary(&self, payload: &[(String, Vec<u8>)]) -> Result<()> {
+        self.write_selection(payload, true)
+    }
+
+    fn write_selection(&self, payload: &[(String, Vec<u8>)], primary: bool) -> Result<()> {
         if payload.is_empty() {
             return Err(Error::Unsupported("nothing to write".to_string()));
         }
         let mut options = wl_clipboard_rs::copy::Options::new();
-        options.clipboard(wl_clipboard_rs::copy::ClipboardType::Regular);
+        options.clipboard(if primary {
+            wl_clipboard_rs::copy::ClipboardType::Primary
+        } else {
+            wl_clipboard_rs::copy::ClipboardType::Regular
+        });
         // Offer exactly `payload`. By default wl-clipboard-rs adds plain-text
         // types to any `text/*` source (HTML would be offered as plain text),
         // and the capture of our own write would then not match it.
@@ -83,6 +99,31 @@ impl WlTransfer {
             *serial = serial.wrapping_add(1);
         }
         Ok(())
+    }
+    /// Read PRIMARY text for the bounded save and guarded restore.
+    ///
+    /// # Errors
+    /// Returns an error when PRIMARY cannot be read within the cap.
+    pub fn read_primary(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
+        let (reader, _) = wl_clipboard_rs::paste::get_contents(
+            wl_clipboard_rs::paste::ClipboardType::Primary,
+            wl_clipboard_rs::paste::Seat::Unspecified,
+            wl_clipboard_rs::paste::MimeType::Specific(mime),
+        )
+        .map_err(|e| Error::Unavailable(format!("wayland primary read: {e}")))?;
+        read_bounded(reader, max_bytes)
+    }
+
+    /// Release PRIMARY when no readable selection preceded the paste.
+    ///
+    /// # Errors
+    /// Returns an error when the compositor refuses the clear.
+    pub fn clear_primary(&self) -> Result<()> {
+        wl_clipboard_rs::copy::clear(
+            wl_clipboard_rs::copy::ClipboardType::Primary,
+            wl_clipboard_rs::copy::Seat::All,
+        )
+        .map_err(|e| Error::Unavailable(format!("wayland primary clear: {e}")))
     }
 }
 
@@ -125,6 +166,19 @@ impl ClipboardTransfer for WlTransfer {
         )
         .map_err(|e| Error::Unavailable(format!("wayland read({mime}): {e}")))?;
         read_bounded(reader, max_bytes)
+    }
+
+    fn read_capture(
+        &self,
+        origin: clipmonger_platform::types::CaptureOrigin,
+        mime: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        if origin == clipmonger_platform::types::CaptureOrigin::Primary {
+            self.read_primary(mime, max_bytes)
+        } else {
+            self.read(mime, max_bytes)
+        }
     }
 
     fn write(&self, payload: &PayloadMap) -> Result<()> {

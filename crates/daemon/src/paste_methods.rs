@@ -359,3 +359,30 @@ mod x11_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(linux_wayland)]
+pub(super) fn warn_primary_unsupported(method: PasteMethod, supported: bool) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    warn_primary_unsupported_once(method, supported, &WARNED);
+}
+
+#[cfg(linux_wayland)]
+fn warn_primary_unsupported_once(
+    method: PasteMethod,
+    supported: bool,
+    warned: &std::sync::atomic::AtomicBool,
+) -> bool {
+    if method == PasteMethod::ShiftInsert
+        && !supported
+        && !warned.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        crate::daemon_runtime_emit(
+            clipmonger_core::runtime_log::Severity::Warn,
+            "paste.primary_unsupported",
+            &[("operation", "primary_write"), ("class", "unsupported")],
+        );
+        true
+    } else {
+        false
+    }
+}

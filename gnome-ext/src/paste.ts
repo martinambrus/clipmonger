@@ -3,6 +3,7 @@
 // focus right before the popup took it (pasteplan.ts decides), else toast
 // "press Ctrl+V".
 import St from 'gi://St';
+import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
 import Clutter from 'gi://Clutter';
 import { notify } from 'resource:///org/gnome/shell/ui/main.js';
@@ -136,21 +137,74 @@ export class PasteAssist {
           return { id, ok: true, injected: false, ...(method === 'type' ? { method_unsupported: true } : {}) };
         }
         // Terminals paste with Ctrl+Shift+V; Ctrl+V would do nothing there.
-        try { this.pressKeys(pasteKeys(method)); return { id, ok: true, injected: true, ...(method === 'type' ? { method_unsupported: true } : {}) }; } catch { /* fall back to the toast */ }
+        try {
+          if (method === 'shift+insert') await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null);
+          else this.pressKeys(pasteKeys(method));
+          return { id, ok: true, injected: true, ...(method === 'type' ? { method_unsupported: true } : {}) };
+        } catch { /* fall back to the toast */ }
       }
       notify('Clipmonger', 'Copied — press Ctrl+V');
       return { id, ok: true, injected: false, ...(method === 'type' ? { method_unsupported: true } : {}) };
     }
   }
 
-  private write(mime: string, bytes: Uint8Array): void {
+  private async pressWithPrimary(mime: string, bytes: Uint8Array, restore: boolean, target: number | null): Promise<void> {
+    const selection = (globalThis as any).global.display.get_selection();
+    const type = Meta.SelectionType.SELECTION_PRIMARY;
+    let currentOwner: any = null;
+    // Mutter passes the source with the signal. Retaining it lets the
+    // restore refuse a new owner even when it offers identical text.
+    const handler = selection.connect('owner-changed', (_s: any, changed: number, owner: any) => {
+      if (changed === type) currentOwner = owner;
+    });
+    try {
+      const saved = restore ? await this.readPrimary() : null;
+      this.write(mime, bytes, true);
+      const writtenOwner = currentOwner;
+      try {
+        await sleep(injectSettleMs(mime, bytes.length));
+        const focused = (globalThis as any).global.display.get_focus_window?.()?.get_stable_sequence?.();
+        if (focused !== target) throw new Error('paste target changed');
+        this.pressKeys(pasteKeys('shift+insert'));
+        if (restore) await sleep(1200);
+      } finally {
+        if (restore && writtenOwner && currentOwner === writtenOwner) {
+          if (saved !== null) this.write('text/plain', new TextEncoder().encode(saved), true);
+          else selection.unset_owner(type, writtenOwner);
+        }
+      }
+    } finally { selection.disconnect(handler); }
+  }
+
+  private readPrimary(): Promise<string | null> {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer: number | null = null;
+      const finish = (text: string | null) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) GLib.source_remove(timer);
+        resolve(text);
+      };
+      timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => { timer = null; finish(null); return GLib.SOURCE_REMOVE; });
+      try {
+        const returned: unknown = St.Clipboard.get_default().get_text(St.ClipboardType.PRIMARY, (_c: any, text: string | null) => finish(text));
+        if (returned && typeof (returned as Promise<string>).then === 'function') {
+          (returned as Promise<string>).then(finish, () => finish(null));
+        }
+      } catch { finish(null); }
+    });
+  }
+
+  private write(mime: string, bytes: Uint8Array, primary = false): void {
     const clipboard = St.Clipboard.get_default();
+    const selection = primary ? St.ClipboardType.PRIMARY : St.ClipboardType.CLIPBOARD;
     if (isTextMime(mime)) {
-      clipboard.set_text(St.ClipboardType.CLIPBOARD, new TextDecoder().decode(bytes));
-      this.capture?.markSelfWrite([{ mime: 'text/plain', bytes }]);
+      clipboard.set_text(selection, new TextDecoder().decode(bytes));
+      if (!primary) this.capture?.markSelfWrite([{ mime: 'text/plain', bytes }]);
     } else {
-      clipboard.set_content(St.ClipboardType.CLIPBOARD, mime, GLib.Bytes.new(bytes));
-      this.capture?.markSelfWrite([{ mime, bytes }]);
+      clipboard.set_content(selection, mime, GLib.Bytes.new(bytes));
+      if (!primary) this.capture?.markSelfWrite([{ mime, bytes }]);
     }
   }
 

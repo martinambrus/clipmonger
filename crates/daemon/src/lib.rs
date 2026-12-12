@@ -6423,8 +6423,8 @@ impl DaemonState {
     #[cfg(linux_wayland)]
     fn paste_wayland_payloads(&self, payloads: &[(String, Vec<u8>)]) -> Result<Value, IpcError> {
         use clipmonger_backend_wayland::{probe_current, WlPaste};
-        let has_data =
-            probe_current().protocol != clipmonger_backend_wayland::probe::Protocol::None;
+        let probe = probe_current();
+        let has_data = probe.protocol != clipmonger_backend_wayland::probe::Protocol::None;
         let method = self.wayland_paste_method();
         if method == clipmonger_platform::paste_policy::PasteMethod::None {
             let mut result = self.copy_payloads(payloads)?;
@@ -6432,6 +6432,7 @@ impl DaemonState {
             notify::manual_paste(self.notification_runtime.as_ref());
             return Ok(result);
         }
+        paste_methods::warn_primary_unsupported(method, probe.primary_supported);
         let paste = WlPaste::new(has_data);
         // Register and write the same set, so the capture of this write is
         // recognised as ours.
@@ -6449,8 +6450,42 @@ impl DaemonState {
                 );
                 IpcError::new("unavailable", format!("paste.execute: {e}"))
             })?;
+        let restore = self.paste_budget().3;
+        let mut primary_write = |payload: &[(String, Vec<u8>)],
+                                 write: &mut dyn FnMut()
+            -> clipmonger_platform::types::Result<()>| {
+            #[cfg(linux_x11)]
+            let projected = Self::x11_projection(payload);
+            #[cfg(linux_x11)]
+            let alternate = Some(projected.as_slice());
+            #[cfg(not(linux_x11))]
+            let alternate = None;
+            self.self_write_with(payload, alternate, "wayland-primary", write)
+        };
+        let primary = if method == clipmonger_platform::paste_policy::PasteMethod::ShiftInsert
+            && probe.primary_supported
+        {
+            Some(
+                clipmonger_backend_wayland::paste::PrimaryPaste::begin(
+                    &offered,
+                    restore,
+                    &mut primary_write,
+                )
+                .map_err(|e| IpcError::new("unavailable", format!("paste.execute: {e}")))?,
+            )
+        } else {
+            None
+        };
         let mut result = serde_json::json!({"pasted": true});
-        match crate::kwin::auto_paste(&self.focus, payloads, method) {
+        let injected = crate::kwin::auto_paste(&self.focus, payloads, method);
+        if restore {
+            if let Some(primary) = primary {
+                primary
+                    .finish(&mut primary_write)
+                    .map_err(|e| IpcError::new("unavailable", format!("paste.execute: {e}")))?;
+            }
+        }
+        match injected {
             Ok(true) => return Ok(result),
             Ok(false) => {}
             Err(reason) => {

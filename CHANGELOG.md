@@ -43,6 +43,9 @@ reserved for the release that passes all seg-11 §5 gates.
   When restore is enabled, each selection restores independently after the dwell;
   PRIMARY releases when no readable selection preceded it. Own PRIMARY writes
   use selection-aware capture reads and self-write suppression.
+  Wayland ext/wlr-v2 data-control and GNOME also publish PRIMARY for Shift+Insert
+  and guard its restore against later user selections. Routes without PRIMARY
+  support retain their clipboard delivery and emit one runtime warning.
 
 - Per-program paste rules match application identities before terminal and
   wildcard defaults. Method names ignore case and surrounding spaces. Invalid methods in

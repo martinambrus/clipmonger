@@ -44,6 +44,7 @@ export function parseAssist(params) {
         return null;
     const base = {
         ...(Array.isArray(p.methods) ? { methods: p.methods } : {}),
+        ...(typeof p.restore_primary === 'boolean' ? { restore_primary: p.restore_primary } : {}),
         id: p.id, mime: p.mime, inject: p.inject === true && p.clipboard_only !== true,
         ...(p.clipboard_only === true ? { clipboard_only: true } : {}),
         ...(typeof p.files_b64 === 'string' && p.files_b64 ? { files_b64: p.files_b64 } : {}),

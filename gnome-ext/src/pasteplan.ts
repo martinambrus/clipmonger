@@ -5,7 +5,7 @@
  * number of `paste.assist_chunk` pulls (`chunks`). `files_b64` is the
  * clip's file list (`text/uri-list`) when the payload is something else:
  * pasted into a file manager instead of the paths as text. */
-export interface AssistRequest { id: number; mime: string; data_b64?: string; size?: number; chunks?: number; inject: boolean; methods?: PasteRule[]; clipboard_only?: boolean; files_b64?: string }
+export interface AssistRequest { id: number; mime: string; data_b64?: string; size?: number; chunks?: number; inject: boolean; methods?: PasteRule[]; clipboard_only?: boolean; restore_primary?: boolean; files_b64?: string }
 /** The `paste.assist_done` answer. */
 export interface AssistDone { id: number; ok: boolean; injected: boolean; error?: string; clipboard_only?: boolean; method_unsupported?: boolean; paste_methods?: 1 }
 
@@ -53,6 +53,7 @@ export function parseAssist(params: unknown): AssistRequest | null {
     typeof r !== 'object' || r === null || typeof r.app !== 'string' || typeof r.chord !== 'string'))) return null;
   const base = {
     ...(Array.isArray(p.methods) ? { methods: p.methods as PasteRule[] } : {}),
+    ...(typeof p.restore_primary === 'boolean' ? { restore_primary: p.restore_primary } : {}),
     id: p.id as number, mime: p.mime, inject: p.inject === true && p.clipboard_only !== true,
     ...(p.clipboard_only === true ? { clipboard_only: true } : {}),
     ...(typeof p.files_b64 === 'string' && p.files_b64 ? { files_b64: p.files_b64 } : {}),

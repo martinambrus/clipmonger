@@ -170,6 +170,7 @@ impl DaemonState {
         let mut params = serde_json::json!({"id": id, "mime": mime, "inject": !clipboard_only});
         if !clipboard_only {
             params["methods"] = self.extension_paste_rules();
+            params["restore_primary"] = serde_json::Value::Bool(self.paste_budget().3);
         }
         if clipboard_only {
             params["clipboard_only"] = serde_json::Value::Bool(true);
@@ -186,7 +187,10 @@ impl DaemonState {
         let methods = params.get("methods").cloned().unwrap_or_default();
         let delivered = hub.publish(PASTE_ASSIST_TOPIC, params) > 0;
         let answer = delivered
-            .then(|| rx.recv_timeout(assist_wait(bytes.len())).ok())
+            .then(|| {
+                rx.recv_timeout(assist_wait(bytes.len()) + Duration::from_secs(2))
+                    .ok()
+            })
             .flatten();
         if let Ok(mut trigger) = self.popup.lock() {
             trigger.assists.remove(&id);
@@ -221,7 +225,7 @@ impl DaemonState {
                 format!("{operation}: {why}"),
             )));
         }
-        let files = files.filter(|_| answer.get("clipboard_only").and_then(serde_json::Value::as_bool) != Some(true));
+        let files = files.filter(|_| answer["clipboard_only"] != true);
         let hashes = self.assist_capture_hashes(mime, bytes, files);
         super::paste_methods::warn_extension_outdated(&methods, &answer, &EXTENSION_WARNED);
         if let Ok(mut trigger) = self.popup.lock() {
