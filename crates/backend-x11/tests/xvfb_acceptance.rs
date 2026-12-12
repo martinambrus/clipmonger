@@ -3057,4 +3057,12 @@ fn method_override_is_consumed_even_when_the_paste_returns_early() {
         engine.paste_payloads(&target, &clip, &payloads).is_err(),
         "next paste must revalidate its target using default delivery"
     );
+    engine.set_method(clipmonger_platform::paste_policy::PasteMethod::None);
+    engine
+        .copy_payloads(&payloads, &mut |_, _, action| action())
+        .unwrap();
+    assert!(
+        engine.paste_payloads(&target, &clip, &payloads).is_err(),
+        "clipboard-only copies also consume the override"
+    );
 }

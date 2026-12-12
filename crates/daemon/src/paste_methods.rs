@@ -2,12 +2,7 @@
 use super::{DaemonState, IpcError, Value};
 use clipmonger_platform::paste_policy::{resolve_paste_delivery, PasteMethod, PasteSelection};
 
-#[cfg(any(
-    all(windows, feature = "backend-windows"),
-    linux_x11,
-    linux_wayland,
-    test
-))]
+#[cfg(any(linux_x11, linux_wayland, test))]
 pub(super) fn warn_type_unsupported() {
     static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -48,12 +43,7 @@ pub(super) fn warn_extension_outdated(
 }
 
 impl DaemonState {
-    #[cfg(any(
-        all(windows, feature = "backend-windows"),
-        linux_x11,
-        linux_wayland,
-        test
-    ))]
+    #[cfg(any(linux_x11, linux_wayland, test))]
     pub(super) fn resolved_paste_method(&self, ids: &[&str], can_type: bool) -> PasteMethod {
         if can_type {
             return self.paste_selection(ids, cfg!(target_os = "macos")).method;
@@ -187,6 +177,15 @@ pub(super) fn macos_typing_text(
         .find(|(mime, _)| mime.starts_with("text/plain"))
         .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
         .filter(|text| text.chars().count() as u64 <= limit)
+}
+
+#[cfg(any(all(windows, feature = "backend-windows"), test))]
+pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
+    selection.explicit
+        && !matches!(
+            selection.method,
+            PasteMethod::CtrlV | PasteMethod::Type | PasteMethod::None
+        )
 }
 
 #[cfg(test)]
@@ -626,12 +625,11 @@ pub(super) fn with_wayland_primary<P>(
     finish: impl FnOnce(P, bool) -> Result<(), String>,
 ) -> Result<bool, String> {
     let primary = if method == PasteMethod::ShiftInsert && supported {
-        match begin() {
-            Ok(primary) => Some(primary),
-            Err(_) => {
-                warn_primary_unsupported(method, false);
-                None
-            }
+        if let Ok(primary) = begin() {
+            Some(primary)
+        } else {
+            warn_primary_unsupported(method, false);
+            None
         }
     } else {
         None
@@ -649,15 +647,6 @@ pub(super) fn with_wayland_primary<P>(
         }
     }
     injected
-}
-
-#[cfg(any(all(windows, feature = "backend-windows"), test))]
-pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
-    selection.explicit
-        && !matches!(
-            selection.method,
-            PasteMethod::CtrlV | PasteMethod::Type | PasteMethod::None
-        )
 }
 
 #[cfg(any(linux_x11, linux_wayland))]

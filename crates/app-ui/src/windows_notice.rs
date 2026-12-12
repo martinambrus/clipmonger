@@ -48,7 +48,7 @@ pub fn show(message: &str) {
     // SAFETY: data is initialized, terminated and valid for this synchronous call.
     #[allow(unsafe_code)]
     unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &raw const data);
     }
 }
 

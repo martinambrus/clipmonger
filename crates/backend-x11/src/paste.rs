@@ -168,6 +168,7 @@ impl X11Paste {
         payloads: &[(String, Vec<u8>)],
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<()> {
+        self.method.set(None);
         write(false, payloads, &mut || self.transfer.write(payloads))
     }
 

@@ -46,7 +46,8 @@ reserved for the release that passes all seg-11 §5 gates.
   Shift+Insert publishes the clip to X11 PRIMARY as well as CLIPBOARD.
   X11 creates its PRIMARY owner lazily, releases served payloads on release,
   replaces cached engines when either serving connection dies, and consumes
-  each resolved method once. A missing Insert key falls back to Ctrl+V with one warning.
+  each resolved method once, including clipboard-only copies. A missing Insert key
+  falls back to Ctrl+V with one warning.
   When restore is enabled, each selection restores independently after the dwell;
   PRIMARY releases when no readable selection preceded it. Own PRIMARY writes
   use selection-aware capture reads and self-write suppression. PRIMARY capture

@@ -459,6 +459,30 @@ fn validate_patterns(value: &Value) -> Result<(), String> {
         .map_err(|_| "config.invalid_pattern".to_string())
 }
 
+fn validate_paste_chords(value: &Value) -> Result<(), String> {
+    let Some(list) = value.as_array() else {
+        return Err("config.invalid_type".to_string());
+    };
+    for item in list {
+        let Some(obj) = item.as_object() else {
+            return Err("config.invalid_type".to_string());
+        };
+        let Some(chord_text) = obj.get("chord").and_then(Value::as_str) else {
+            return Err("config.invalid_chord".to_string());
+        };
+        let Some(app) = obj.get("app").and_then(Value::as_str) else {
+            return Err("config.invalid_type".to_string());
+        };
+        if app.trim().is_empty() {
+            return Err("config.paste_empty_program".to_string());
+        }
+        chord_text
+            .parse::<clipmonger_core::config::PasteMethod>()
+            .map_err(|_| "config.invalid_chord".to_string())?;
+    }
+    Ok(())
+}
+
 fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
     let row = row_for(key).ok_or_else(|| "config.unknown_key".to_string())?;
     match row.kind {
@@ -538,29 +562,7 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
             }
             Ok(())
         }
-        Kind::PasteChords => {
-            let Some(list) = value.as_array() else {
-                return Err("config.invalid_type".to_string());
-            };
-            for item in list {
-                let Some(obj) = item.as_object() else {
-                    return Err("config.invalid_type".to_string());
-                };
-                let Some(chord_text) = obj.get("chord").and_then(Value::as_str) else {
-                    return Err("config.invalid_chord".to_string());
-                };
-                let Some(app) = obj.get("app").and_then(Value::as_str) else {
-                    return Err("config.invalid_type".to_string());
-                };
-                if app.trim().is_empty() {
-                    return Err("config.paste_empty_program".to_string());
-                }
-                chord_text
-                    .parse::<clipmonger_core::config::PasteMethod>()
-                    .map_err(|_| "config.invalid_chord".to_string())?;
-            }
-            Ok(())
-        }
+        Kind::PasteChords => validate_paste_chords(value),
     }
 }
 

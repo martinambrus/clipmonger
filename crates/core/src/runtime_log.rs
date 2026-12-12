@@ -221,11 +221,11 @@ fn format_record(
     json_string(&mut out, event, available.min(96));
     for (key, value) in fields.iter().take(MAX_FIELDS) {
         // Stable metadata vocabulary; payload/secret/path fields cannot be admitted.
-        if !matches!(
+        let allowed = matches!(
             *key,
             "operation" | "class" | "code" | "origin" | "count" | "backend"
-        ) && !(event == "paste.method_invalid" && matches!(*key, "app" | "index"))
-        {
+        ) || (event == "paste.method_invalid" && matches!(*key, "app" | "index"));
+        if !allowed {
             continue;
         }
         let overhead = key.len() + 6; // comma + quoted key + colon + quoted value

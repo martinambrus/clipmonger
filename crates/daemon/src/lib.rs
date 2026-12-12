@@ -3852,6 +3852,16 @@ impl DaemonState {
             .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
+    fn primary_capture_suppressed(
+        &self,
+        origin: clipmonger_platform::types::CaptureOrigin,
+    ) -> bool {
+        origin == clipmonger_platform::types::CaptureOrigin::Primary
+            && self.self_writes.lock().is_ok_and(|mut registry| {
+                registry.primary_capture_suppressed(self.self_write_now())
+            })
+    }
+
     /// Actual lazy-read capture adapter shared by Windows, X11 and Wayland.
     /// Sensitive/strict/pause checks precede payload reads and metadata copies;
     /// known oversize hints preflight the whole observation before any read.
@@ -3865,11 +3875,7 @@ impl DaemonState {
         transfer: &T,
         mut log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
-        if event.origin == clipmonger_platform::types::CaptureOrigin::Primary
-            && self.self_writes.lock().is_ok_and(|mut registry| {
-                registry.primary_capture_suppressed(self.self_write_now())
-            })
-        {
+        if self.primary_capture_suppressed(event.origin) {
             return Ok(false);
         }
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {

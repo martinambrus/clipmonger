@@ -22,45 +22,8 @@ impl Drop for Server {
 
 #[test]
 fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
-    let child = Command::new("Xvfb")
-        .args([
-            "-displayfd",
-            "1",
-            "-screen",
-            "0",
-            "640x480x24",
-            "-nolisten",
-            "tcp",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("Xvfb required for this regression control");
-    let mut server = Server(child);
-    let mut number = String::new();
-    BufReader::new(server.0.stdout.take().unwrap())
-        .read_line(&mut number)
-        .unwrap();
-    let display = format!(":{}", number.trim());
-    let (conn, screen) = x11rb::connect(Some(&display)).unwrap();
-    let window = conn.generate_id().unwrap();
-    conn.create_window(
-        x11rb::COPY_DEPTH_FROM_PARENT,
-        window,
-        conn.setup().roots[screen].root,
-        0,
-        0,
-        64,
-        64,
-        0,
-        WindowClass::INPUT_OUTPUT,
-        0,
-        &CreateWindowAux::new(),
-    )
-    .unwrap()
-    .check()
-    .unwrap();
-    conn.map_window(window).unwrap().check().unwrap();
+    let (_server, display) = private_server();
+    let (_conn, window) = scratch_window(&display);
     let primary = X11Transfer::connect_primary(Some(&display)).unwrap();
     primary
         .write(&[(
@@ -68,22 +31,7 @@ fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
             b"previous selected text".to_vec(),
         )])
         .unwrap();
-    let mut monitor = X11Monitor::connect(
-        Some(&display),
-        MonitorOpts {
-            capture_primary: true,
-            debounce_ms: 1000,
-            denylist: vec![],
-            max_bytes: 64 << 20,
-        },
-    )
-    .unwrap();
-    monitor.subscribe(&[SubscribeKind::Primary]).unwrap();
-    // Drain the subscription snapshot before starting the paste.
-    let until = Instant::now() + Duration::from_millis(1150);
-    while Instant::now() < until {
-        monitor.poll(Duration::from_millis(50)).unwrap();
-    }
+    let mut monitor = primary_monitor(&display);
     let dir = std::env::temp_dir().join(format!("cm-primary-window-{}", uuid::Uuid::now_v7()));
     let state = DaemonState::new(Store::open(&dir).unwrap());
     let mut cfg = clipmonger_core::Config::default();
@@ -168,4 +116,80 @@ fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
     );
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn private_server() -> (Server, String) {
+    let child = Command::new("Xvfb")
+        .args([
+            "-displayfd",
+            "1",
+            "-screen",
+            "0",
+            "640x480x24",
+            "-nolisten",
+            "tcp",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("Xvfb required for this regression control");
+    let mut server = Server(child);
+    let mut number = String::new();
+    let output = server.0.stdout.take().unwrap();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = BufReader::new(output)
+            .read_line(&mut number)
+            .map(|_| number);
+        let _ = ready_tx.send(result);
+    });
+    let number = ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("Xvfb startup deadline")
+        .unwrap();
+    let display = format!(":{}", number.trim());
+    (server, display)
+}
+
+fn scratch_window(display: &str) -> (x11rb::rust_connection::RustConnection, u32) {
+    let (conn, screen) = x11rb::connect(Some(display)).unwrap();
+    let window = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        64,
+        64,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    conn.map_window(window).unwrap().check().unwrap();
+    (conn, window)
+}
+
+fn primary_monitor(display: &str) -> X11Monitor {
+    let mut monitor = X11Monitor::connect(
+        Some(display),
+        MonitorOpts {
+            capture_primary: true,
+            debounce_ms: 1000,
+            denylist: vec![],
+            max_bytes: 64 << 20,
+        },
+    )
+    .unwrap();
+    monitor.subscribe(&[SubscribeKind::Primary]).unwrap();
+    // Drain the subscription snapshot before starting the paste.
+    let until = Instant::now() + Duration::from_millis(1150);
+    while Instant::now() < until {
+        monitor.poll(Duration::from_millis(50)).unwrap();
+    }
+    monitor
 }
