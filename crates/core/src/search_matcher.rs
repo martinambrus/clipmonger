@@ -1,4 +1,6 @@
 //! Search predicates shared by streamed history, URI names and permanents.
+use std::sync::Arc;
+
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -49,9 +51,16 @@ impl SearchPattern {
                     .collect::<String>(),
             )),
             SearchMode::Regex => MatcherState::Regex {
-                regex: RegexBuilder::new(query)
-                    .case_insensitive(!has_uppercase_literal(query)?)
-                    .build()?,
+                // Bound interactive compilation to 1 MiB of compiled state and
+                // 64 nested groups/classes, well above ordinary search patterns.
+                // Share the Regex itself: Regex::clone creates a new cache pool.
+                regex: Arc::new(
+                    RegexBuilder::new(query)
+                        .case_insensitive(!has_uppercase_literal(query)?)
+                        .size_limit(1024 * 1024)
+                        .nest_limit(64)
+                        .build()?,
+                ),
                 text: String::new(),
                 full: false,
             },
@@ -108,7 +117,7 @@ enum MatcherState {
     Literal(SubstringMatcher),
     Words(Vec<SubstringMatcher>),
     Regex {
-        regex: Regex,
+        regex: Arc<Regex>,
         text: String,
         full: bool,
     },
@@ -152,7 +161,11 @@ impl SearchMatcher {
                 Some(first.map_or(0, |(_, tier)| tier))
             }
             MatcherState::Regex { regex, text, .. } => (!text.is_empty())
-                .then(|| regex.find(&text).map(|found| match_tier(&text, found.start())))
+                .then(|| {
+                    regex
+                        .find(&text)
+                        .map(|found| match_tier(&text, found.start()))
+                })
                 .flatten(),
         }
     }
@@ -186,7 +199,9 @@ impl PartMatches {
             if words.is_empty() {
                 Some(0)
             } else {
-                words.into_iter().try_fold(2, |best, tier| Some(best.min(tier?)))
+                words
+                    .into_iter()
+                    .try_fold(2, |best, tier| Some(best.min(tier?)))
             }
         } else {
             self.best
@@ -225,7 +240,9 @@ fn has_uppercase_literal(query: &str) -> Result<bool, regex::Error> {
             _ => false,
         }
     }
-    let parsed = ast::parse::Parser::new()
+    let parsed = ast::parse::ParserBuilder::new()
+        .nest_limit(64)
+        .build()
         .parse(query)
         .map_err(|error| regex::Error::Syntax(error.to_string()))?;
     Ok(inspect(&parsed))
@@ -307,7 +324,14 @@ mod tests {
             (r"(?i:Foo)(?-i:bar)", "foobar", true),
             (r"(?i:Foo)(?-i:bar)", "fooBAR", false),
         ] {
-            assert_eq!(SearchPattern::new(query, SearchMode::Regex).unwrap().rank(text).is_some(), expected, "{query}");
+            assert_eq!(
+                SearchPattern::new(query, SearchMode::Regex)
+                    .unwrap()
+                    .rank(text)
+                    .is_some(),
+                expected,
+                "{query}"
+            );
         }
     }
 
@@ -329,6 +353,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fix1_rows_share_the_compiled_regex_and_cache_pool() {
+        let pattern = SearchPattern::new("foo", SearchMode::Regex).unwrap();
+        let first = pattern.matcher();
+        let second = pattern.matcher();
+        let (MatcherState::Regex { regex: first, .. }, MatcherState::Regex { regex: second, .. }) =
+            (first.state, second.state)
+        else {
+            panic!("expected regex state");
+        };
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn fix1_regex_cost_limits_reject_expensive_patterns() {
+        assert!(SearchPattern::new(
+            &format!("{}foo{}", "(".repeat(65), ")".repeat(65)),
+            SearchMode::Regex
+        )
+        .is_err());
+        assert!(SearchPattern::new(r"\w{1000}", SearchMode::Regex).is_err());
+        assert!(SearchPattern::new(r"[a-z]{64}", SearchMode::Regex).is_ok());
     }
 
     #[test]

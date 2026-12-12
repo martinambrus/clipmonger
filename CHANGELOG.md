@@ -123,6 +123,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Regex search shares one compiled matcher and its cache across rows, and
+  rejects patterns exceeding 1 MiB of compiled state or 64 levels of nesting.
+
 - Words, fuzzy and regex search treat clip text, preview, each file name and
   the source app as independent parts. Anchors apply per part, words may occur
   across parts, and absent parts cannot produce empty regex matches.
