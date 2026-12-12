@@ -5264,8 +5264,10 @@ fn history_row_context_menu_handles_text_and_thumbnail_clicks() {
             assert!(menu.painted(strings::text("popup.pin")));
             assert!(menu.painted(strings::text("popup.delete")));
             assert!(
-                rig.cmds().is_empty(),
-                "opening a menu must not activate the row"
+                rig.cmds()
+                    .iter()
+                    .all(|cmd| matches!(cmd, UiCmd::QrText(..))),
+                "opening a menu may fetch text but must not activate the row"
             );
             click_popup_widget(
                 &mut rig,
@@ -6669,4 +6671,165 @@ fn settings_refused_apply_marks_the_field_and_keeps_its_text() {
         "focus request consumed by the frame"
     );
     assert_eq!(rig.error(), None, "the popup error line is not touched");
+}
+
+fn qr_menu(rig: &mut Rig) -> (Uuid, u64) {
+    let position = popup_widget(rig, "QR preview").rect.center();
+    rig.input(egui::Event::PointerMoved(position));
+    rig.show();
+    for pressed in [true, false] {
+        rig.input(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.show();
+    }
+    assert!(rig.show().painted("Show QR code"));
+    rig.cmds()
+        .into_iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::QrText(id, tag) => Some((id, tag)),
+            _ => None,
+        })
+        .expect("menu fetches full text")
+}
+
+fn qr_rig(sets: bool) -> Rig {
+    let mut rig = Rig::opened();
+    if sets {
+        rig.app = rig.app.with_sets_layout();
+        rig.push(UiEvent::HistoryChanged);
+        rig.show();
+        let commands = rig.cmds();
+        rig.answer_compact(&commands, &[clip(1, "QR preview")]);
+    } else {
+        rig.push(history(&[clip(1, "QR preview")]));
+    }
+    rig.show();
+    rig.show();
+    let _ = rig.cmds();
+    rig
+}
+
+#[test]
+fn qr_view_isolates_keys_and_escape_or_close_returns_without_paste() {
+    for sets in [false, true] {
+        for escape in [false, true] {
+            let mut rig = qr_rig(sets);
+            let (id, tag) = qr_menu(&mut rig);
+            rig.push(UiEvent::QrText(
+                id,
+                tag,
+                Ok(json!({"plain_text":"Full first line\nFull second line"})),
+            ));
+            rig.show();
+            click_popup_widget(&mut rig, "Show QR code");
+            let pass = rig.show();
+            assert!(pass.painted("Full first line"));
+            assert!(!pass.painted("QR preview"));
+            assert!(pass.fills.contains(&egui::Color32::WHITE));
+            assert!(pass.fills.contains(&egui::Color32::BLACK));
+            let selected = rig.app.vm().selected;
+            rig.key(egui::Key::Enter);
+            rig.input(egui::Event::Text("hidden search".into()));
+            rig.push(hotkey(7, 9));
+            rig.show();
+            assert!(rig.is_open());
+            assert_eq!(rig.app.vm().query, "");
+            assert_eq!(rig.app.vm().selected, selected);
+            assert_eq!(rig.cmds(), vec![]);
+            if escape {
+                rig.key(egui::Key::Escape);
+                rig.show();
+            } else {
+                click_popup_widget(&mut rig, "Close");
+            }
+            assert!(rig.is_open());
+            assert!(rig.show().painted("QR preview"));
+            assert_eq!(rig.cmds(), vec![]);
+        }
+    }
+}
+
+fn qr_disabled_reason(rig: &mut Rig, reason: &str) {
+    // The rig advances egui time by one predicted frame per pass.
+    for _ in 0..10 {
+        rig.show();
+    }
+    rig.popup.ctx.all_styles_mut(|style| {
+        style.interaction.tooltip_delay = 0.0;
+        style.interaction.show_tooltips_only_when_still = false;
+    });
+    let pass = rig.show();
+    let position = pass
+        .bounds
+        .iter()
+        .find(|(text, ..)| text == "Show QR code")
+        .unwrap()
+        .1
+        .center();
+    rig.input(egui::Event::PointerMoved(position));
+    rig.show();
+    rig.show();
+    let pass = rig.show();
+    assert!(
+        pass.painted(strings::text(reason)),
+        "reason {reason}: {:?}",
+        pass.texts
+    );
+}
+
+#[test]
+fn qr_menu_refuses_missing_oversize_and_failed_text() {
+    for sets in [false, true] {
+        for (outcome, reason) in [
+            (Ok(json!({"plain_text":null})), "popup.qr_no_text"),
+            (
+                Ok(json!({"plain_text":"x".repeat(2954)})),
+                "popup.qr_too_long",
+            ),
+            (
+                Err(clipmonger_ipc::proto::IpcError::new(
+                    "unavailable",
+                    "gone".into(),
+                )),
+                "popup.qr_error",
+            ),
+        ] {
+            let mut rig = qr_rig(sets);
+            let (id, tag) = qr_menu(&mut rig);
+            qr_disabled_reason(&mut rig, "popup.qr_loading");
+            rig.push(UiEvent::QrText(id, tag, outcome));
+            rig.show();
+            qr_disabled_reason(&mut rig, reason);
+            assert!(rig.is_open());
+            assert_eq!(rig.cmds(), vec![]);
+        }
+    }
+}
+
+#[test]
+fn qr_view_retains_focus_loss_dismissal_and_discards_late_replies() {
+    let mut rig = qr_rig(false);
+    let (id, tag) = qr_menu(&mut rig);
+    rig.push(UiEvent::QrText(id, tag, Ok(json!({"plain_text":"hello"}))));
+    rig.show();
+    click_popup_widget(&mut rig, "Show QR code");
+    rig.focus(Some(true));
+    rig.show();
+    rig.focus(Some(false));
+    rig.show();
+    rig.outlast_focus_grace();
+    rig.show();
+    assert!(!rig.is_open());
+    rig.push(UiEvent::QrText(id, tag, Ok(json!({"plain_text":"late"}))));
+    rig.tray(&[TrayAction::OpenPopup]);
+    rig.show();
+    assert!(!rig.show().painted("late"));
+    assert!(!rig
+        .cmds()
+        .iter()
+        .any(|cmd| matches!(cmd, UiCmd::PasteClipTo(..))));
 }

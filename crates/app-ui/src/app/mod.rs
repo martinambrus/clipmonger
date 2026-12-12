@@ -4,6 +4,7 @@
 
 mod compact;
 mod popup_ui;
+mod qr_ui;
 mod sets_ui;
 mod settings_ui;
 mod thumbnail_ui;
@@ -206,6 +207,7 @@ pub struct PopupApp {
     sets_reveal: bool,
     /// The open "Make permanent…" form.
     make_permanent: Option<sets_ui::MakePermanent>,
+    qr: qr_ui::QrState,
     /// A layout fixed regardless of `popup.layout` (`true`: sets).
     layout_pin: Option<bool>,
     current_generation: Option<u64>,
@@ -283,6 +285,7 @@ impl PopupApp {
             sets_layout: true,
             sets_reveal: false,
             make_permanent: None,
+            qr: qr_ui::QrState::default(),
             layout_pin: None,
             current_generation: Some(0),
             current_pending: None,
@@ -434,6 +437,7 @@ impl PopupApp {
             }
             self.invalidate_current();
             self.make_permanent = None;
+            self.qr.clear();
             self.hide_unconfirmed = true;
             self.focus.reset();
         }
@@ -810,6 +814,7 @@ impl PopupApp {
                     }
                 }
             }
+            UiEvent::QrText(id, tag, outcome) => self.qr.reply(id, tag, outcome),
             UiEvent::HistoryClip(body) => {
                 let clip = body.get("clip").and_then(|value| {
                     serde_json::from_value::<clipmonger_core::model::Clip>(value.clone()).ok()
@@ -1080,6 +1085,7 @@ impl PopupApp {
                     self.feed(Event::Refresh);
                 }
             }
+            UiEvent::ShowPopup(push) if self.qr.visible() && push.source == "hotkey" => {}
             UiEvent::ShowPopup(push) if self.cycles_on(&push) => {
                 if !self.auto_repeat(self.millis()) {
                     self.cycle_down();
@@ -1239,7 +1245,7 @@ impl PopupApp {
         let HotkeyCycle::Armed { seen_held } = self.cycle else {
             return;
         };
-        if !self.shell.desired().popup_open || !self.popup_focused {
+        if !self.shell.desired().popup_open || !self.popup_focused || self.qr.visible() {
             self.cycle = HotkeyCycle::Off;
             return;
         }
@@ -1462,10 +1468,16 @@ impl PopupApp {
         // A Wayland window is new at every show, and winit drops a size
         // requested before its first configure: `grow_popup` sizes it once
         // it paints.
-        if let (Some(fit), Some(work), true) =
-            (self.popup_fit, work, desktop.supports_global_position)
-        {
-            desktop.popup_physical_size = PopupFrame::size_for(work, scale, top, fit);
+        if let (Some(fit), Some(work), true) = (
+            self.qr.fit(ppp).or(self.popup_fit),
+            work,
+            desktop.supports_global_position,
+        ) {
+            desktop.popup_physical_size = if self.qr.visible() {
+                qr_ui::popup_size(work, scale, fit)
+            } else {
+                PopupFrame::size_for(work, scale, top, fit)
+            };
             let (w, h) = desktop.popup_physical_size;
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                 w as f32 / scale,
@@ -1495,7 +1507,8 @@ impl PopupApp {
         if self.placement_pending || self.pending_desktop.is_some() {
             return;
         }
-        let (Some(fit), Some(frame)) = (self.popup_fit, self.popup_frame.as_mut()) else {
+        let fit = self.qr.fit(ctx.pixels_per_point()).or(self.popup_fit);
+        let (Some(fit), Some(frame)) = (fit, self.popup_frame.as_mut()) else {
             return;
         };
         let viewport = ctx.viewport_rect().size() * frame.scale;
@@ -1506,7 +1519,11 @@ impl PopupApp {
         if undone {
             frame.regrows_left -= 1;
         }
-        let (width, height) = PopupFrame::size_for(frame.work, frame.scale, frame.top, fit);
+        let (width, height) = if self.qr.visible() {
+            qr_ui::popup_size(frame.work, frame.scale, fit)
+        } else {
+            PopupFrame::size_for(frame.work, frame.scale, frame.top, fit)
+        };
         let grows =
             width > frame.size.0.saturating_add(2) || height > frame.size.1.saturating_add(2);
         if !grows && !undone {

@@ -4022,6 +4022,29 @@ impl DaemonState {
         Ok(serde_json::json!({"cleared": cleared}))
     }
 
+    /// Read metadata and optional plain text derived from the stored payloads.
+    fn handle_history_get(&self, params: &Value) -> Result<Value, IpcError> {
+        let Some(found) = self.requested_clip(params)? else {
+            return Ok(serde_json::json!({"clip": null}));
+        };
+        let guard = self.store_read()?;
+        let store = guard
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+        let Some((clip, payloads)) = store
+            .get_clip(found)
+            .map_err(|e| IpcError::new("backend", e.to_string()))?
+        else {
+            return Ok(serde_json::json!({"clip": null}));
+        };
+        let mut reply = serde_json::json!({"clip": clip});
+        if params.get("plain_text").and_then(Value::as_bool) == Some(true) {
+            reply["plain_text"] =
+                serde_json::json!(clipmonger_core::plain_text::plain_text(&payloads));
+        }
+        Ok(reply)
+    }
+
     /// Dispatch one `history.*` method.
     fn handle_history(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
         match method {
@@ -4058,19 +4081,7 @@ impl DaemonState {
                 }
                 Ok(serde_json::json!({"clips": page, "truncated": truncated}))
             }
-            "history.get" => match self.requested_clip(params)? {
-                Some(found) => match self
-                    .store_read()?
-                    .as_ref()
-                    .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-                    .get_clip(found)
-                {
-                    Ok(Some((clip, _))) => Ok(serde_json::json!({"clip": clip})),
-                    Ok(None) => Ok(serde_json::json!({"clip": null})),
-                    Err(e) => Err(IpcError::new("backend", e.to_string())),
-                },
-                None => Ok(serde_json::json!({"clip": null})),
-            },
+            "history.get" => self.handle_history_get(params),
             "history.delete" => match self.requested_clip(params)? {
                 Some(found) => self
                     .store_read()?
@@ -8111,6 +8122,46 @@ mod tests {
             "{}",
             refused.message
         );
+    }
+
+    #[test]
+    fn history_get_opt_in_plain_text_preserves_text_and_file_paths() {
+        for (mime, bytes) in [
+            (
+                "text/plain;charset=utf-8",
+                format!("first line\n{}", "full text".repeat(100)),
+            ),
+            (
+                "text/uri-list",
+                "file:///tmp/My%20Notes.txt\r\nfile:///tmp/b\r\n".to_string(),
+            ),
+        ] {
+            let (_dir, state) = fresh_state("qr-history-get");
+            let payloads = [(mime.to_string(), bytes.into_bytes())];
+            assert!(state
+                .ingest_capture_checked("x11", false, &payloads)
+                .unwrap());
+            let listed = state
+                .handle("history.list", &serde_json::json!({}))
+                .unwrap();
+            let id = &listed["clips"][0]["id"];
+            let reply = state
+                .handle(
+                    "history.get",
+                    &serde_json::json!({"clip":id,"plain_text":true}),
+                )
+                .unwrap();
+            assert_eq!(
+                reply["plain_text"].as_str(),
+                clipmonger_core::plain_text::plain_text(&payloads).as_deref()
+            );
+            assert!(!state
+                .handle("history.get", &serde_json::json!({"clip":id}))
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("plain_text"));
+        }
     }
 
     #[test]

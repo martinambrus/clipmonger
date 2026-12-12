@@ -25,6 +25,7 @@ clipmonger-ipc = { path = "../ipc" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }
 uuid = { version = "1.28", features = ["v7", "serde"] }
+qrcode = { version = "0.14.1", default-features = false, optional = true }
 egui = { version = "0.37", optional = true, features = ["default_fonts"] }
 winit = { version = "0.30", optional = true, default-features = false, features = ["x11", "wayland", "rwh_06"] }
 egui-winit = { version = "0.37", optional = true, default-features = false, features = ["x11", "wayland", "arboard"] }
@@ -50,7 +51,7 @@ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 [features]
 default = ["gui"]
-gui = ["dep:egui", "dep:winit", "dep:egui-winit", "dep:softbuffer", "dep:hdrshot-egui-backend", "dep:egui_system_font_provider", "dep:bytemuck", "dep:x11rb", "dep:tokio", "dep:image"]
+gui = ["dep:qrcode", "dep:egui", "dep:winit", "dep:egui-winit", "dep:softbuffer", "dep:hdrshot-egui-backend", "dep:egui_system_font_provider", "dep:bytemuck", "dep:x11rb", "dep:tokio", "dep:image"]
 
 [dev-dependencies]
 # Live push-listener tests run a real IPC server.

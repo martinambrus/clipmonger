@@ -23,6 +23,8 @@ pub(super) struct SetsClicks {
     pub delete: Option<Uuid>,
     /// Copy a clip into a permanent group.
     pub make_permanent: Option<Uuid>,
+    /// Show the text fetched for the context menu.
+    pub show_qr: bool,
 }
 
 /// Paint a small triangle, pointing down when `open`, in a slot of its own.
@@ -396,6 +398,7 @@ impl PopupApp {
                     clicks.make_permanent = Some(row.id);
                     ui.close();
                 }
+                clicks.show_qr |= self.qr_menu_item(ui, row.id);
                 if ui.button(strings::text("popup.delete")).clicked() {
                     clicks.delete = Some(row.id);
                     ui.close();
@@ -418,6 +421,9 @@ impl PopupApp {
         }
         if let Some(id) = clicks.delete {
             self.send(ipc_bridge::UiCmd::DeleteClip(id));
+        }
+        if clicks.show_qr {
+            self.open_qr();
         }
         if let Some(id) = clicks.make_permanent {
             self.open_make_permanent(id);

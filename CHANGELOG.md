@@ -7,6 +7,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Right-click a history clip and choose **Show QR code** to move its full
+  text or file paths to a phone. The popup shows a QR code for up to 2953
+  UTF-8 bytes; Escape or Close returns to the list without pasting.
 - Settings › About and Help: **Send feedback…** opens a GitHub issue form
   with the version and system filled in. Nothing is sent until you submit
   it.

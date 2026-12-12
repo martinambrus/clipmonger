@@ -397,6 +397,11 @@ impl PopupApp {
     /// Render the popup window contents.
     #[allow(clippy::too_many_lines)]
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
+        self.qr.begin_frame();
+        if self.qr.visible() {
+            egui::CentralPanel::default().show(ui, |ui| self.render_qr(ui));
+            return;
+        }
         let events = ui.input(|input| input.events.clone());
         let mut query = self.vm.query.clone();
         let mut clicked_row: Option<usize> = Option::None;
@@ -411,6 +416,7 @@ impl PopupApp {
         let mut thumbnail_demand = Vec::new();
         let mut sets_clicks = super::sets_ui::SetsClicks::default();
         let mut make_permanent_row: Option<uuid::Uuid> = None;
+        let mut show_qr = false;
         // List content height minus the height the list may use.
         let mut list_overflow: Option<f32> = None;
         if let Some(thumbs) = &mut self.thumbnails {
@@ -795,6 +801,7 @@ impl PopupApp {
                                         make_permanent_row = Some(clip_id);
                                         ui.close();
                                     }
+                                    show_qr |= self.qr_menu_item(ui, clip_id);
                                     if ui.button(strings::text("popup.delete")).clicked() {
                                         delete_row = Some(row);
                                         ui.close();
@@ -966,8 +973,11 @@ impl PopupApp {
         if let Some(id) = make_permanent_row {
             self.open_make_permanent(id);
         }
+        if show_qr {
+            self.open_qr();
+        }
         // The form takes the keys while it is open.
-        if self.make_permanent.is_none() {
+        if self.make_permanent.is_none() && !self.qr.visible() {
             self.handle_keys(ui.ctx(), search_focused, &events);
         }
         self.last_query.clone_from(&self.vm.query);

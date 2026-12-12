@@ -18,6 +18,8 @@ pub mod popup;
 pub mod profile_connection;
 pub mod push;
 #[cfg(feature = "gui")]
+pub mod qr;
+#[cfg(feature = "gui")]
 pub mod runner;
 pub mod search;
 pub mod shell;

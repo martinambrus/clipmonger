@@ -72,6 +72,8 @@ pub enum UiCmd {
     SkipNextCopy,
     /// Fetch one clip payload.
     HistoryGet(Uuid),
+    /// Fetch full plain text for a QR menu, with a request generation.
+    QrText(Uuid, u64),
     /// Purge removed clips.
     PurgeRemoved,
     /// Delete every clip that is not pinned.
@@ -148,6 +150,8 @@ pub enum UiEvent {
     Caps(Value),
     /// One clip reply body.
     HistoryClip(Value),
+    /// QR text lookup, correlated independently of the current clip.
+    QrText(Uuid, u64, Result<Value, IpcError>),
     /// Monitoring paused flag after a toggle.
     MonitorPaused(bool),
     /// Removed clips purged.
@@ -301,7 +305,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::ConfigSet(_, _) => "config.set",
         UiCmd::CapsGet => "caps.get",
         UiCmd::MonitorToggle | UiCmd::SkipNextCopy => "monitor.set",
-        UiCmd::HistoryGet(_) => "history.get",
+        UiCmd::HistoryGet(_) | UiCmd::QrText(..) => "history.get",
         UiCmd::PurgeRemoved => "history.purge_removed",
         UiCmd::ClearHistory => "history.clear",
         UiCmd::ListPermanents => "permanent.list",
@@ -348,6 +352,7 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::MonitorToggle => serde_json::json!({ "toggle": true }),
         UiCmd::SkipNextCopy => serde_json::json!({ "skip_next": true }),
         UiCmd::HistoryGet(id) => serde_json::json!({ "clip": id.to_string() }),
+        UiCmd::QrText(id, _) => serde_json::json!({ "clip": id.to_string(), "plain_text": true }),
         UiCmd::DeleteClip(id) => {
             serde_json::json!({ "clip": id.to_string() })
         }
@@ -458,6 +463,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::ConfigGetAfterRestore, Err(error)) => UiEvent::RestoredConfigError(error.message),
         (UiCmd::CapsGet, Ok(body)) => UiEvent::Caps(body),
         (UiCmd::HistoryGet(_), Ok(body)) => UiEvent::HistoryClip(body),
+        (UiCmd::QrText(id, tag), outcome) => UiEvent::QrText(id, tag, outcome),
         (UiCmd::ConfigSet(key, _), Ok(body)) => {
             if body.get("ok").and_then(Value::as_bool) == Some(true) {
                 UiEvent::ConfigApplied(key)
