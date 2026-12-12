@@ -188,3 +188,43 @@ fn add_bad_params_claim_upload_and_prune_stale_assemblies() {
         assert!(state.blob_buf.lock().unwrap().is_empty());
     }
 }
+
+#[test]
+fn add_format_limit_refusals_preserve_ignore_next_and_capture_status() {
+    // Cover uploaded input, metadata-only oversize input and the short-input check.
+    for (max_bytes, min_len) in [(64, 0), (4, 0), (64, 16)] {
+        let state = state("format-limit");
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.monitor.max_bytes = max_bytes;
+            cfg.monitor.min_len = min_len;
+            cfg.monitor.format_limits.insert("text".into(), 4);
+        }
+        state.note_skip("private");
+        let before = state.status_reply()["last_skip"].clone();
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next":true}))
+            .unwrap();
+        let error = if max_bytes == 4 {
+            state
+                .handle(
+                    "history.add",
+                    &serde_json::json!({"mime":"text/plain","bytes":8}),
+                )
+                .unwrap_err()
+        } else {
+            add(&state, "text/plain", b"too long").unwrap_err()
+        };
+        assert_eq!(error.code, "refused");
+        assert_eq!(error.message, "history.add: format_limit");
+        assert!(state.skip_next_armed());
+        assert_eq!(state.status_reply()["last_skip"], before);
+        assert!(state.blob_buf.lock().unwrap().is_empty());
+        assert_eq!(
+            state
+                .handle("history.list", &serde_json::json!({}))
+                .unwrap()["clips"],
+            serde_json::json!([])
+        );
+    }
+}

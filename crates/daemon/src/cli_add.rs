@@ -58,6 +58,9 @@ impl DaemonState {
             self.record_privacy_skip("strict", false)?;
             return Err(refused("strict privacy"));
         }
+        if cfg.monitor.exceeds_format_limit(mime, size) {
+            return Err(refused("format_limit"));
+        }
         let outcome = if clipmonger_core::policy::needs_stub(size, cfg.monitor.max_bytes) {
             self.ingest_oversize_id(
                 "clipmonger-cli",
