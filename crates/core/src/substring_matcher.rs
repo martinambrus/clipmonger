@@ -140,9 +140,9 @@ impl SubstringMatcher {
     }
 
     fn lower(&mut self, c: char, tier: u8) {
-        for offset in 0..c.len_utf8() {
-            let index = (self.position + offset) % self.tiers.len();
-            self.tiers[index] = tier;
+        let mut encoded = [0; 4];
+        if !self.fuzzy && c.encode_utf8(&mut encoded).as_bytes()[0] == self.pattern[0] {
+            self.tiers[self.position % self.pattern.len()] = tier;
         }
         if let Some((mut medial, mut final_sigma)) = self.pending {
             self.advance(&mut medial, c, tier);
@@ -156,9 +156,61 @@ impl SubstringMatcher {
         self.position += c.len_utf8();
     }
 
+    // ASCII needs neither contextual lowercase branches nor UTF-8 encoding.
+    // Record a tier only at a possible match start, keeping ranking cheap on
+    // long texts whose first query character rarely occurs.
+    fn feed_ascii(&mut self, byte: u8) {
+        let tier = if self.leading {
+            0
+        } else if !self.previous_word {
+            1
+        } else {
+            2
+        };
+        self.leading &= matches!(byte, b' ' | b'\t'..=b'\r');
+        self.previous_word = byte.is_ascii_alphanumeric() || byte == b'_';
+        if byte.is_ascii_alphabetic() {
+            self.preceding_cased = true;
+        } else if !matches!(byte, b'\'' | b'.' | b':' | b'^' | b'`') {
+            self.preceding_cased = false;
+        }
+        let byte = byte.to_ascii_lowercase();
+        let state = &mut self.current;
+        if self.fuzzy {
+            if self.pattern[state.index] == byte {
+                if state.index == 0 {
+                    state.tier = tier;
+                    state.start = self.position;
+                }
+                state.index += 1;
+                state.matched = state.index == self.pattern.len();
+            }
+        } else {
+            if byte == self.pattern[0] {
+                self.tiers[self.position % self.pattern.len()] = tier;
+            }
+            while state.index > 0 && self.pattern[state.index] != byte {
+                state.index = self.prefix[state.index - 1];
+            }
+            if self.pattern[state.index] == byte {
+                state.index += 1;
+                if state.index == self.pattern.len() {
+                    state.start = self.position + 1 - self.pattern.len();
+                    state.tier = self.tiers[state.start % self.pattern.len()];
+                    state.matched = true;
+                }
+            }
+        }
+        self.position += 1;
+    }
+
     /// Feed one complete Unicode scalar; calls may be split at any scalar boundary.
     pub(crate) fn feed(&mut self, c: char) {
         if self.is_match() && self.pending.is_none_or(|(a, b)| a.start == b.start) {
+            return;
+        }
+        if c.is_ascii() && self.pending.is_none() {
+            self.feed_ascii(u8::try_from(u32::from(c)).expect("ASCII scalar"));
             return;
         }
         let tier = if self.leading {
@@ -183,9 +235,8 @@ impl SubstringMatcher {
             }
         }
         if c == 'Σ' && self.preceding_cased {
-            for offset in 0..'σ'.len_utf8() {
-                let index = (self.position + offset) % self.tiers.len();
-                self.tiers[index] = tier;
+            if !self.fuzzy && self.pattern[0] == 0xcf {
+                self.tiers[self.position % self.pattern.len()] = tier;
             }
             let mut medial = self.current;
             let mut final_sigma = self.current;

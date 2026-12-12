@@ -659,7 +659,7 @@ mod tests {
         insert(&db, 1, 1, "Hello world", "", false);
         for mode in [SearchMode::Substring, SearchMode::Words] {
             let token = db.begin_compact_scan_mode(1, "hwd", mode).unwrap();
-            assert!(collect(&db, token, 1, 1, 1).0.is_empty());
+            assert_eq!(collect(&db, token, 1, 1, 1).0, [] as [CompactHit; 0]);
             let token = db
                 .begin_compact_scan_mode(1, "hwd", SearchMode::Fuzzy)
                 .unwrap();

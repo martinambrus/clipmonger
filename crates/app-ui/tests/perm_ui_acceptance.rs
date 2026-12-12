@@ -484,7 +484,7 @@ fn u10_config_tab_excludes_legacy_groups_row() {
     assert_eq!(
         config_model::ROWS.len(),
         38,
-        "T-909 matrix includes the Scroll Lock, ignore-pattern, capture, plain-paste and layout rows"
+        "T-909 matrix includes the Scroll Lock, ignore-pattern, capture, plain-paste, layout and search rows"
     );
     assert!(
         config_model::ROWS

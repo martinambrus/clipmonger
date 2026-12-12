@@ -213,6 +213,8 @@ pub fn parse_history(body: &Value) -> Option<Vec<Clip>> {
 /// payload or search text; the daemon has already evaluated the full query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompactRow {
+    /// Quality of the first match: prefix, word boundary, interior.
+    pub match_tier: u8,
     pub id: Uuid,
     pub pinned: bool,
     pub preview: String,
@@ -247,6 +249,7 @@ impl CompactRow {
     pub fn from_permanent(clip: &clipmonger_core::model::PermanentClip) -> Self {
         Self {
             id: clip.id,
+            match_tier: 0,
             pinned: false,
             preview: clip.name.clone(),
             preview_truncated: false,
@@ -262,13 +265,17 @@ impl TryFrom<CompactHit> for CompactRow {
 
     fn try_from(hit: CompactHit) -> Result<Self, Self::Error> {
         let id = Uuid::parse_str(&hit.id).map_err(|_| ())?;
-        if hit.thumbnail_hash.as_ref().is_some_and(|hash| {
-            hit.kind != CompactKind::Image || !clipmonger_core::model::valid_clip_content_hash(hash)
-        }) {
+        if hit.match_tier > 2
+            || hit.thumbnail_hash.as_ref().is_some_and(|hash| {
+                hit.kind != CompactKind::Image
+                    || !clipmonger_core::model::valid_clip_content_hash(hash)
+            })
+        {
             return Err(());
         }
         Ok(Self {
             id,
+            match_tier: hit.match_tier,
             pinned: hit.pinned,
             preview: hit.preview,
             preview_truncated: hit.preview_truncated,
@@ -740,6 +747,7 @@ mod compact_row_tests {
         let mut vm = PopupVm::new();
         vm.query = "match beyond preview".into();
         vm.set_compact_rows(vec![CompactRow {
+            match_tier: 0,
             id,
             pinned: false,
             preview: "short".into(),
@@ -763,6 +771,7 @@ mod compact_row_tests {
         let mut vm = PopupVm::new();
         vm.query = "logo".into();
         vm.set_compact_rows(vec![CompactRow {
+            match_tier: 0,
             id,
             pinned: false,
             preview: "Company logo".into(),
@@ -958,6 +967,7 @@ mod whitespace_row_tests {
     #[test]
     fn long_permanent_names_still_mark_their_true_end() {
         let row = super::CompactRow {
+            match_tier: 0,
             id: uuid::Uuid::from_u128(1),
             pinned: false,
             preview: format!(" {} ", "x".repeat(198)),

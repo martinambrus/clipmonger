@@ -5736,7 +5736,7 @@ fn compact_invalid_regex_paints_the_error_and_never_requests_a_scan() {
         .cmds()
         .iter()
         .any(|cmd| matches!(cmd, UiCmd::CompactHistory(_))));
-    assert!(rig.app.vm().visible().is_empty());
+    assert_eq!(rig.app.vm().visible(), [] as [usize; 0]);
 }
 
 #[test]

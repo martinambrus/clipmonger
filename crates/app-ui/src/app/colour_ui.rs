@@ -129,6 +129,7 @@ mod tests {
     #[test]
     fn colour_permanent_names_do_not_stand_in_for_clip_text() {
         let row = popup::CompactRow {
+            match_tier: 0,
             id: uuid::Uuid::from_u128(1),
             pinned: false,
             preview: "#ff0000".into(),

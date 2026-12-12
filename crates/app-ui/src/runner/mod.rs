@@ -1719,7 +1719,9 @@ mod native_input_tests {
         })
         .with_tabs_layout();
         event_tx
-            .send(UiEvent::Config(json!({"config":{"popup":{"keys":keys}}})))
+            .send(UiEvent::Config(
+                json!({"config":{"popup":{"keys":keys,"search_fuzzy_fallback":false}}}),
+            ))
             .expect("config");
         app.vm_mut().set_clips((1..=3).map(|n| serde_json::from_value(json!({
             "id":uuid::Uuid::from_u128(n), "created_ms":1, "source_os":"linux", "preview":"row", "pinned":false,

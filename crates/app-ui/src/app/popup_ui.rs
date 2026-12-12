@@ -596,6 +596,7 @@ impl PopupApp {
                         }));
                     } else if self.compact.error {
                         let message = match self.compact.error_code.as_deref() {
+                            Some("invalid_regex") => "popup.invalid_regex",
                             Some("not_ready") => "popup.history_preparing",
                             Some("metadata_too_large") => "popup.history_metadata",
                             _ => "popup.history_error",
@@ -923,6 +924,8 @@ impl PopupApp {
             self.vm.query.clone_from(&query);
             self.reconcile_query();
             self.request_reveal(ui.ctx());
+            // Invalid regex has no scan reply to schedule its status repaint.
+            ui.ctx().request_repaint();
         }
         if let Some(tab) = perm_tab_click {
             match tab {

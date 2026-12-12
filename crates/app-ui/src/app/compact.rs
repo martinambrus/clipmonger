@@ -100,7 +100,10 @@ impl Compact {
             || restore_next.is_none()
             || self.owner.is_none()
             || self.regex_error.is_some();
-        self.error_code = None;
+        self.error_code = self
+            .regex_error
+            .as_ref()
+            .map(|_| "invalid_regex".to_owned());
         self.wanted = active && !self.error;
         self.loading = self.wanted;
         if let Some(next) = next {
@@ -244,7 +247,11 @@ impl Compact {
         self.request = request;
         let tag = CompactRequest {
             params: HistoryCompactParams {
-                search_mode: self.mode,
+                search_mode: if self.query.is_empty() {
+                    SearchMode::Substring
+                } else {
+                    self.mode
+                },
                 owner: self.owner?,
                 generation: self.generation,
                 query: self.query.clone(),
@@ -344,6 +351,12 @@ impl Compact {
         self.done = parsed.done;
         if self.searching() {
             self.results.extend(rows);
+            if self.done {
+                // Search rows stay hidden until completion, so a late prefix
+                // match cannot move a row under the current selection.
+                self.results
+                    .sort_by_key(|row| (row.group.is_none(), row.match_tier));
+            }
             self.loading = !self.done;
             self.wanted = self.loading;
             return (self.done.then(|| self.results_page()), None);
@@ -387,7 +400,7 @@ mod tests {
         state.reset("[".into(), true, false);
         assert!(state.command().is_none());
         assert!(state.search_status().unwrap().contains("regex"));
-        assert!(state.all_results().is_empty());
+        assert_eq!(state.all_results(), &[] as &[CompactRow]);
     }
 
     #[test]
@@ -452,6 +465,79 @@ mod tests {
     }
 
     #[test]
+    fn ranking_preserves_permanent_first_ties_and_search_pin_rules() {
+        let mut state = Compact::new();
+        state.reset("short".into(), true, false);
+        let mut first_permanent = permanent();
+        first_permanent.id = uuid::Uuid::from_u128(20);
+        first_permanent.match_tier = 2;
+        let mut prefix_permanent = permanent();
+        prefix_permanent.id = uuid::Uuid::from_u128(21);
+        state.seed_results(vec![first_permanent, prefix_permanent]);
+        let first = command(&mut state);
+        let hit = |n: u128, tier, pinned| {
+            let mut value = row();
+            value["id"] = json!(uuid::Uuid::from_u128(n));
+            value["match_tier"] = json!(tier);
+            value["pinned"] = json!(pinned);
+            value
+        };
+        assert!(state
+            .result(
+                first.clone(),
+                Ok(reply(
+                    &first,
+                    Some("next"),
+                    vec![hit(10, 2, true), hit(9, 1, false)]
+                ))
+            )
+            .0
+            .is_none());
+        let next = command(&mut state);
+        let rows = state
+            .result(
+                next.clone(),
+                Ok(reply(
+                    &next,
+                    None,
+                    vec![hit(8, 0, false), hit(7, 1, false), hit(6, 2, false)],
+                )),
+            )
+            .0
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.id.as_u128()).collect::<Vec<_>>(),
+            vec![21, 20, 8, 9, 7, 10, 6]
+        );
+    }
+
+    #[test]
+    fn completed_results_rank_stably_before_the_first_display() {
+        let mut state = Compact::new();
+        state.reset("short".into(), true, false);
+        let first = command(&mut state);
+        let mut interior = row();
+        interior["match_tier"] = json!(2);
+        assert!(state
+            .result(
+                first.clone(),
+                Ok(reply(&first, Some("next"), vec![interior]))
+            )
+            .0
+            .is_none());
+        let second = command(&mut state);
+        let mut prefix = row();
+        prefix["id"] = json!("00000000-0000-0000-0000-000000000002");
+        prefix["match_tier"] = json!(0);
+        let rows = state
+            .result(second.clone(), Ok(reply(&second, None, vec![prefix])))
+            .0
+            .unwrap();
+        assert_eq!(rows[0].id.as_u128(), 2);
+        assert_eq!(rows[1].id.as_u128(), 1);
+    }
+
+    #[test]
     fn obsolete_begin_is_cancelled_and_latest_query_is_coalesced() {
         let mut state = Compact::new();
         state.reset("old".into(), true, false);
@@ -508,6 +594,7 @@ mod tests {
     }
     fn permanent() -> CompactRow {
         CompactRow {
+            match_tier: 0,
             id: uuid::Uuid::from_u128(1000),
             pinned: false,
             preview: "Permanent hit".into(),

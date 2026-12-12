@@ -524,6 +524,7 @@ mod tests {
         app.attach_thumbnails(worker);
         app.vm_mut().set_compact_rows(vec![
             crate::popup::CompactRow {
+                match_tier: 0,
                 id: red.id,
                 pinned: false,
                 preview: red.preview.clone(),
@@ -533,6 +534,7 @@ mod tests {
                 group: None,
             },
             crate::popup::CompactRow {
+                match_tier: 0,
                 id: text.id,
                 pinned: false,
                 preview: text.preview.clone(),
@@ -695,6 +697,7 @@ mod tests {
         app.attach_thumbnails(worker);
         app.vm_mut()
             .set_compact_rows(vec![crate::popup::CompactRow {
+                match_tier: 0,
                 id: original.id,
                 pinned: false,
                 preview: original.preview.clone(),

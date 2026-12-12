@@ -494,6 +494,7 @@ mod tests {
 
     fn row(n: u128, pinned: bool) -> CompactRow {
         CompactRow {
+            match_tier: 0,
             id: Uuid::from_u128(n),
             pinned,
             preview: format!("clip {n}"),

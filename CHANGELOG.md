@@ -7,6 +7,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Popup search ranks leading matches first, then word-boundary matches, then
+  interior matches, preserving recency within each tier and permanent-first
+  ordering. Searches finish collecting before displaying their sorted rows.
+
 - Empty substring and words searches retry history, file names and permanents
   with fuzzy matching by default (`popup.search_fuzzy_fallback`), with a popup
   status message identifying the fallback.

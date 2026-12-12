@@ -548,8 +548,23 @@ impl PopupApp {
         self.vm.set_history_total(None);
         self.sets.reset(!self.vm.query.is_empty());
         self.compact.set_pinned_first(self.sets_layout);
-        let (mode, fallback) = self
-            .config
+        let (mode, fallback) = self.search_settings();
+        self.compact.configure_search(mode, fallback);
+        if let Some(cancel) = self.compact.reset(
+            self.vm.query.clone(),
+            self.shell.desired().popup_open,
+            restore,
+        ) {
+            self.send(cancel);
+        }
+        self.seed_permanent_search();
+        if let Some(cmd) = self.compact.command() {
+            self.send(cmd);
+        }
+    }
+
+    fn search_settings(&self) -> (clipmonger_core::search_matcher::SearchMode, bool) {
+        self.config
             .lock()
             .ok()
             .and_then(|config| {
@@ -566,19 +581,7 @@ impl PopupApp {
                     (mode, fallback)
                 })
             })
-            .unwrap_or((clipmonger_core::search_matcher::SearchMode::default(), true));
-        self.compact.configure_search(mode, fallback);
-        if let Some(cancel) = self.compact.reset(
-            self.vm.query.clone(),
-            self.shell.desired().popup_open,
-            restore,
-        ) {
-            self.send(cancel);
-        }
-        self.seed_permanent_search();
-        if let Some(cmd) = self.compact.command() {
-            self.send(cmd);
-        }
+            .unwrap_or((clipmonger_core::search_matcher::SearchMode::default(), true))
     }
 
     fn seed_permanent_search(&mut self) {
@@ -593,7 +596,11 @@ impl PopupApp {
                         .perm_vm
                         .search_pattern(pattern)
                         .into_iter()
-                        .map(|(clip, _tier)| popup::CompactRow::from_permanent(clip))
+                        .map(|(clip, tier)| {
+                            let mut row = popup::CompactRow::from_permanent(clip);
+                            row.match_tier = tier;
+                            row
+                        })
                         .collect()
                 },
             )
@@ -1075,6 +1082,7 @@ impl PopupApp {
                 {
                     return;
                 }
+                let old_search_settings = self.search_settings();
                 let doc = config_model::ConfigDoc::from_snapshot(&body);
                 let width = doc
                     .get("popup.preview_width")
@@ -1111,7 +1119,9 @@ impl PopupApp {
                     }
                 }
                 self.feed(Event::Bridge(UiEvent::Config(body)));
-                self.refresh_search();
+                if old_search_settings != self.search_settings() {
+                    self.refresh_search();
+                }
             }
             UiEvent::Error(message) => {
                 let message = self.restore_error_message(&message);
@@ -2029,6 +2039,7 @@ mod tests {
         app.vm.set_compact_rows(
             (1..=3)
                 .map(|n| popup::CompactRow {
+                    match_tier: 0,
                     id: uuid::Uuid::from_u128(n),
                     pinned: false,
                     preview: format!("clip {n}"),
@@ -2064,6 +2075,22 @@ mod tests {
         // Shown, the popup's logic runs inside `run_ui`, where input is fresh.
         let mut output = ctx.run_ui(raw, |ui| app.watch_cycle_release(ui.ctx()));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn config_refresh_preserves_results_until_search_settings_change() {
+        let mut app = cycle_rig();
+        app.vm.query = "clip".into();
+        app.vm.selected = 1;
+        app.on_bridge(UiEvent::Config(
+            serde_json::json!({"popup":{"preview_width":90}}),
+        ));
+        assert_eq!(app.vm.selected, 1);
+        assert_eq!(app.vm.compact_rows().unwrap().len(), 3);
+        app.on_bridge(UiEvent::Config(
+            serde_json::json!({"popup":{"search_mode":"words"}}),
+        ));
+        assert_eq!(app.vm.compact_rows().unwrap().len(), 0);
     }
 
     #[test]
