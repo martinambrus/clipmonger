@@ -111,3 +111,18 @@ fn format_limits_saved_text_retyped_or_reverted_is_clean() {
         .unwrap();
     assert!(!doc.is_dirty("monitor.format_limits"));
 }
+
+#[test]
+fn paste_methods_accept_only_supported_choices() {
+    let mut doc = ConfigDoc::from_snapshot(&json!({"popup":{"paste_chords":[]}}));
+    for method in ["ctrl+v", "ctrl+shift+v", "shift+insert", "type", "none"] {
+        assert!(
+            doc.stage("popup.paste_chords", json!([{"app":"x", "chord":method}]))
+                .is_ok(),
+            "{method}"
+        );
+    }
+    assert!(doc
+        .stage("popup.paste_chords", json!([{"app":"x", "chord":"ctrl+x"}]))
+        .is_err());
+}

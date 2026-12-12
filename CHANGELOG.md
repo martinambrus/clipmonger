@@ -119,6 +119,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
+- Regression checks now cover per-program paste matching, clipboard-only
+  delivery, native key flags and Settings method validation.
+
 - Popup history and permanent search rows show leading and trailing spaces
   as `·`, tabs as `→`, and newlines as `↵`, in both the sets and tabs layouts.
   Picture rows with blank text show only the thumbnail. Trailing marks are

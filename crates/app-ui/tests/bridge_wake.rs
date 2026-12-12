@@ -471,3 +471,19 @@ fn current_lookup_is_bounded_and_preserves_tags_on_success_and_error() {
         assert_eq!(next_event(&events), UiEvent::CompactCurrent(41, outcome));
     }
 }
+
+#[test]
+fn clipboard_only_paste_reply_produces_the_manual_paste_notice() {
+    struct CopyTransport;
+    impl Transport for CopyTransport {
+        fn call(&mut self, _: &str, _: &Value) -> Result<Value, IpcError> {
+            Ok(json!({"copied":true,"toast":"paste.manual"}))
+        }
+    }
+    let (tx, rx) = Bridge::spawn(Box::new(CopyTransport));
+    tx.send(UiCmd::PasteClipTo(uuid::Uuid::nil(), None, 0, None))
+        .unwrap();
+    assert!(
+        matches!(rx.recv_timeout(PATIENCE).unwrap(), UiEvent::PasteNotice(message) if message == "Copied — paste it yourself")
+    );
+}
