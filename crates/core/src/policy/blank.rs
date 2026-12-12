@@ -528,7 +528,7 @@ mod rtf_tests {
     }
 
     #[test]
-    fn rtf_scans_sixteen_mebibytes_well_under_one_second() {
+    fn rtf_scans_sixteen_mebibytes_in_linear_time() {
         const SIZE: usize = 16 * 1024 * 1024;
         // Check the bound before trying input that would overwhelm an unbounded scanner.
         assert!(!super::rtf(&nested_rtf(257)));
@@ -555,18 +555,28 @@ mod rtf_tests {
         eprintln!("16 MiB deeply nested RTF without a field control: {elapsed:?}");
         assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
 
-        // Also measure a complete scan with each pair at the supported depth limit.
+        // A complete scan at the supported depth limit must grow linearly:
+        // 16 times the input may take about 16 times as long, a quadratic scan
+        // about 256 times. Wall-clock bounds alone are flaky on slow CI hosts.
+        let small = complete_scan_at_depth_limit(SIZE / 16);
+        let large = complete_scan_at_depth_limit(SIZE);
+        eprintln!("1 MiB and 16 MiB RTF at depth limit: {small:?}, {large:?}");
+        assert!(
+            large < small * 64 + std::time::Duration::from_millis(250),
+            "{small:?} for 1 MiB, {large:?} for 16 MiB"
+        );
+    }
+
+    fn complete_scan_at_depth_limit(size: usize) -> std::time::Duration {
         let mut rtf = nested_rtf(255);
         rtf.truncate(rtf.len() - 255);
-        rtf.push_str(&"{}".repeat((SIZE - rtf.len() - 255) / 2));
-        rtf.extend(std::iter::repeat_n(' ', SIZE - rtf.len() - 255));
+        rtf.push_str(&"{}".repeat((size - rtf.len() - 255) / 2));
+        rtf.extend(std::iter::repeat_n(' ', size - rtf.len() - 255));
         rtf.extend(std::iter::repeat_n('}', 255));
-        assert_eq!(rtf.len(), SIZE);
+        assert_eq!(rtf.len(), size);
         let start = std::time::Instant::now();
         assert!(super::rtf(&rtf));
-        let elapsed = start.elapsed();
-        eprintln!("16 MiB RTF at depth limit: {elapsed:?}");
-        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        start.elapsed()
     }
 
     #[test]
