@@ -1356,8 +1356,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn extension_copy_disables_input_and_chooses_primary_format() {
         let (state, sock, _) = served("copy-assist").await;
-        let seen = fake_extension(&sock, |params| {
-            Some(json!({"id":params["id"],"ok":true,"injected":false}))
+        let seen = fake_extension(&sock, |params| match params["mime"].as_str() {
+            Some("application/x-timeout") => None,
+            Some("application/x-error") => {
+                Some(json!({"id":params["id"],"ok":false,"error":"write refused"}))
+            }
+            _ => Some(json!({"id":params["id"],"ok":true,"injected":false})),
         });
         let deadline = Instant::now() + Duration::from_secs(5);
         while state
@@ -1413,6 +1417,17 @@ mod tests {
             assert!(params.get("files_b64").is_none());
             let published = multiple.iter().find(|(mime, _)| mime == expected).unwrap();
             assert!(state.assist_echo(std::slice::from_ref(published)));
+        }
+        for (mime, reason) in [
+            ("application/x-error", "write refused"),
+            ("application/x-timeout", "did not answer"),
+        ] {
+            let error = state
+                .copy_via_extension(&[(mime.into(), vec![1])])
+                .unwrap()
+                .unwrap_err();
+            assert!(error.message.starts_with("copy:"), "{error}");
+            assert!(error.message.contains(reason), "{error}");
         }
     }
 

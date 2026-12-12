@@ -62,6 +62,14 @@ fn copy_x11_uses_retained_engine_without_key_or_restore() {
     state
         .copy_x11_with_factory(&payloads, || panic!("daemon retains the selection owner"))
         .unwrap();
+    let projected = DaemonState::x11_projection(&payloads);
+    let hash = clipmonger_core::hash::content_hash(&projected);
+    assert!(state.self_writes.lock().unwrap().should_suppress_from(
+        &hash,
+        None,
+        state.self_write_now(),
+        Some("x11")
+    ));
     assert_eq!(
         *writes.lock().unwrap(),
         vec![payloads.to_vec(), payloads.to_vec()]
@@ -79,7 +87,8 @@ fn successful_copy_bumps_recency_and_failure_preserves_it() {
             &[("text/plain".into(), b"old".to_vec())],
             false,
         )
-        .unwrap() else {
+        .unwrap()
+    else {
         panic!("clip must be stored");
     };
     state
@@ -135,4 +144,50 @@ fn successful_copy_bumps_recency_and_failure_preserves_it() {
         .handle("history.list", &serde_json::json!({}))
         .unwrap();
     assert_ne!(latest["clips"][0]["id"], id.to_string());
+}
+
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    macos_backend
+))]
+#[test]
+fn clipboard_delivery_routes_through_public_handlers_headless() {
+    let path = std::env::temp_dir().join(format!("copy-routing-{}", uuid::Uuid::now_v7()));
+    let state = super::DaemonState::new(super::Store::open(&path).unwrap());
+    let super::IngestOutcome::Stored(id) = state
+        .ingest_capture_id(
+            "clipmonger-cli",
+            false,
+            &[("text/plain".into(), b"routing".to_vec())],
+            false,
+        )
+        .unwrap()
+    else {
+        panic!("clip must be stored");
+    };
+    let permanent = state
+        .handle(
+            "permanent.from_clip",
+            &serde_json::json!({"clip":id,"group":"test","name":"copy"}),
+        )
+        .unwrap();
+    for (method, params) in [
+        (
+            "paste.execute",
+            serde_json::json!({"clip":id,"deliver":"clipboard"}),
+        ),
+        (
+            "permanent.exec",
+            serde_json::json!({"id":permanent["permanent"]["id"],"deliver":"clipboard"}),
+        ),
+    ] {
+        let error = state.handle(method, &params).unwrap_err();
+        assert_eq!(error.code, "unavailable");
+        assert_eq!(
+            error.message,
+            "copy unavailable: no clipboard write backend is running"
+        );
+    }
 }

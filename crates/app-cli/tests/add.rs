@@ -93,3 +93,27 @@ fn bad_mime_is_rejected_before_connecting_or_uploading() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("mime"));
 }
+
+#[cfg(unix)]
+#[test]
+fn add_refusal_exits_one_and_prints_reason_on_stderr() {
+    use serde_json::json;
+    let (output, _) = support::run_with_replies(
+        &["add"],
+        b"secret",
+        vec![
+            ("config.get", Ok(json!({"config":10}))),
+            ("blob.put", Ok(json!({"ok":true}))),
+            (
+                "history.add",
+                Err(clipmonger_ipc::proto::IpcError::new(
+                    "refused",
+                    "history.add: pattern".into(),
+                )),
+            ),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("refused: history.add: pattern"));
+}

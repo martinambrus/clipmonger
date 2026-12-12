@@ -91,6 +91,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Regression checks cover copy routing, X11 self-copy suppression and CLI
+  refusal exits. Test peers use shorter sockets for macOS temp directories.
+
 - Copy and copy-permanent update clip recency after successful delivery,
   using the same history bump as paste. Failed copies preserve recency.
 

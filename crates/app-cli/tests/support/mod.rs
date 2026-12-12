@@ -9,9 +9,23 @@ pub fn run(
     input: &[u8],
     replies: Vec<(&'static str, Value)>,
 ) -> (Output, Vec<Value>) {
+    run_with_replies(
+        args,
+        input,
+        replies
+            .into_iter()
+            .map(|(method, value)| (method, Ok(value)))
+            .collect(),
+    )
+}
+
+pub fn run_with_replies(
+    args: &[&str],
+    input: &[u8],
+    replies: Vec<(&'static str, Result<Value, clipmonger_ipc::proto::IpcError>)>,
+) -> (Output, Vec<Value>) {
     let profile = std::env::temp_dir().join(format!(
-        "cli-peer-{}-{}",
-        std::process::id(),
+        "cp-{:x}",
         clipmonger_core::entropy::random_u64().unwrap()
     ));
     std::fs::create_dir_all(&profile).unwrap();
@@ -41,16 +55,15 @@ pub fn run(
             .unwrap();
         let mut reader = BufReader::new(stream);
         let mut requests = Vec::new();
-        for (method, result) in std::iter::once(("hello", json!({}))).chain(
-            replies
-                .iter()
-                .map(|(method, result)| (*method, result.clone())),
-        ) {
+        for (method, result) in std::iter::once(("hello", Ok(json!({})))).chain(replies) {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(request["method"], method);
-            let response = json!({"v":"ipc/v1","id":request["id"],"kind":"res","result":result});
+            let response = match result {
+                Ok(result) => json!({"v":"ipc/v1","id":request["id"],"kind":"res","result":result}),
+                Err(error) => json!({"v":"ipc/v1","id":request["id"],"kind":"res","error":error}),
+            };
             writeln!(reader.get_mut(), "{response}").unwrap();
             requests.push(request);
         }
