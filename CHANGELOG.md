@@ -171,6 +171,10 @@ reserved for the release that passes all seg-11 §5 gates.
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
   next copy**, including private content from a password manager.
 
+- GNOME Wayland: capture logs when repeated failures pause it. Pauses from
+  local errors retry after 30 seconds; connection failures still wait for
+  a successful reconnect.
+
 - GNOME Wayland: if the connection drops during clipboard reads, capture
   waits for a ready connection before building or consuming the report.
 

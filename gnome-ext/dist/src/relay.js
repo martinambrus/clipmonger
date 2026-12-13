@@ -15,6 +15,8 @@ export class Relay {
     attempt = 0;
     misses = 0;
     failures = 0;
+    captureTransportFailure = false;
+    captureResumeAt = null;
     heartbeatTimer = null;
     reconnectTimer = null;
     disabled = false;
@@ -58,11 +60,7 @@ export class Relay {
         this.connectionGeneration++;
         this.attempt = 0;
         this.misses = 0;
-        this.failures = 0;
-        if (this.capturePaused) {
-            this.capturePaused = false;
-            this.emit({ type: 'capture-resumed' });
-        }
+        this.recordSuccess();
         // Resync ordering: subscribe, then config.get (executed by glue from these intents).
         this.emit({ type: 'send', method: 'events.subscribe' });
         this.emit({ type: 'send', method: 'config.get' });
@@ -140,15 +138,26 @@ export class Relay {
     rejectAllPending(e) { for (const p of this.pending.values())
         p.reject(e); this.pending.clear(); }
     /** 3 consecutive capture/IPC failures -> capture-paused, emitted once until a success. */
-    recordFailure() {
+    recordFailure(error) {
         this.failures++;
+        if (error === undefined || error instanceof TransportError)
+            this.captureTransportFailure = true;
         if (this.failures >= this.failureLimit && !this.capturePaused) {
             this.capturePaused = true;
+            this.captureResumeAt = this.captureTransportFailure ? null : this.clock.now() + 30000;
             this.emit({ type: 'capture-paused', failures: this.failures });
         }
     }
+    /** The existing capture poll checks this deadline; no retry timer is needed.
+     * A streak involving transport failures still needs a successful hello. */
+    resumeCaptureIfDue() {
+        if (this.capturePaused && this.captureResumeAt !== null && this.clock.now() >= this.captureResumeAt)
+            this.recordSuccess();
+    }
     recordSuccess() {
         this.failures = 0;
+        this.captureTransportFailure = false;
+        this.captureResumeAt = null;
         if (this.capturePaused) {
             this.capturePaused = false;
             this.emit({ type: 'capture-resumed' });

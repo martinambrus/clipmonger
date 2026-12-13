@@ -184,6 +184,7 @@ export class CaptureRelay {
   }
 
   private async pollOnce(): Promise<void> {
+    this.ipc.relay.resumeCaptureIfDue();
     if (this.diff.isReading || this.ipc.relay.capturePaused || this.ipc.relay.state !== 'Ready') return;
     this.diff.setReading(true);
     const initial = this.initialCapture;
@@ -362,7 +363,10 @@ export class CaptureRelay {
       this.ipc.relay.recordSuccess();
     } catch (e) {
       console.log(`clipmonger: capture poll failed: ${e instanceof Error ? e.message : String(e)}`);
-      this.ipc.relay.recordFailure();
+      const wasPaused = this.ipc.relay.capturePaused;
+      this.ipc.relay.recordFailure(e);
+      if (!wasPaused && this.ipc.relay.capturePaused)
+        console.log('clipmonger: capture paused after repeated failures');
     } finally { this.diff.setReading(false); }
   }
 
