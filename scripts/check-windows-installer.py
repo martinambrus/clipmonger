@@ -33,8 +33,8 @@ try:
     with zipfile.ZipFile(args.portable_zip) as archive:
         payload = {name: archive.read(name) for name in archive.namelist() if name not in ('portable.marker', 'README.txt')}
     payload['cleanup.ps1'] = (ROOT / 'packaging/windows/cleanup.ps1').read_bytes()
-    # Upgrades run this copy before replacing the installed helper. Verify both.
-    payload['$PLUGINSDIR/cleanup.ps1'] = payload['cleanup.ps1']
+    # Upgrades run this separate Program Files copy before replacing the helper.
+    payload['upgrade-stop.ps1'] = payload['cleanup.ps1']
     payload['profile-removal.cs'] = (ROOT / 'packaging/windows/profile-removal.cs').read_bytes()
     expected = set(payload) | {'uninstall.exe', '$PLUGINSDIR/modern-wizard.bmp', '$PLUGINSDIR/nsDialogs.dll', '$PLUGINSDIR/System.dll'}
     check_members(entries, expected, 'installer')
