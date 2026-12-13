@@ -609,13 +609,19 @@ impl Config {
     /// Environment overrides apply after file validation.
     ///
     /// # Errors
-    /// Returns [`CoreError::Io`] when an existing file cannot be read.
+    /// Returns [`CoreError::Config`] if the configuration schema cannot be serialized.
     pub fn load(path: &Path) -> Result<Self, CoreError> {
         let mut problems = Vec::new();
         let mut cfg = match std::fs::read(path) {
             Ok(bytes) => Self::load_bytes(&bytes, &mut problems)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(e) => return Err(CoreError::Io(e)),
+            Err(_) => {
+                problems.push(ConfigLoadProblem {
+                    key: "config.toml".into(),
+                    reason: "unreadable".into(),
+                });
+                Self::default()
+            }
         };
         cfg.warned_newer_version = cfg.config_version > CONFIG_VERSION;
         for problem in &problems {

@@ -127,3 +127,15 @@ fn invalid_privacy_values_keep_valid_entries_and_choose_stricter_flags() {
     let compiled = clipmonger_core::ignore_patterns::IgnorePatterns::compile(&cfg.privacy.ignore_patterns);
     assert!(compiled.matches(&[("text/plain".into(), b"token".to_vec())]));
 }
+
+#[test]
+fn unreadable_config_uses_defaults_and_reports_the_file() {
+    let profile = Profile::new("");
+    let path = profile.0.join("config.toml");
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let cfg = Config::load(&path).expect("unreadable config must not prevent startup");
+    assert_eq!(cfg.history, Config::default().history);
+    assert_eq!(cfg.load_problems[0].key, "config.toml");
+    assert_eq!(cfg.load_problems[0].reason, "unreadable");
+}
