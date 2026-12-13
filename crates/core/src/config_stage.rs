@@ -33,12 +33,7 @@ impl ConfigStage {
                 let file = fs::OpenOptions::new()
                     .write(true)
                     .open(target)
-                    .map_err(|_| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "config.toml is read-only; check its permissions",
-                        )
-                    })?;
+                    .map_err(|error| write_probe_error(&error))?;
                 drop(file);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -119,5 +114,27 @@ impl Drop for ConfigStage {
         if !self.committed {
             let _ = fs::remove_file(&self.path);
         }
+    }
+}
+
+fn write_probe_error(error: &std::io::Error) -> std::io::Error {
+    // Windows sharing and lock violations describe a busy file, not its permissions.
+    #[cfg(windows)]
+    let busy = matches!(error.raw_os_error(), Some(32 | 33));
+    #[cfg(not(windows))]
+    let busy = false;
+    if error.kind() == std::io::ErrorKind::PermissionDenied && !busy {
+        std::io::Error::new(
+            error.kind(),
+            "config.toml is read-only; check its permissions",
+        )
+    } else {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "config.toml could not be opened for writing ({:?})",
+                error.kind()
+            ),
+        )
     }
 }

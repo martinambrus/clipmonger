@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- A config file held open by another program reports a write-open failure
+  instead of incorrectly saying its permissions are read-only.
+
 - Restoring a backup refuses a read-only config.toml before changing the profile,
   with the same permissions message as saving a setting.
 
