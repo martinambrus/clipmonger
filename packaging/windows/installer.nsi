@@ -2,6 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 Var ProfileSnapshot
 Var ProfilePath
@@ -231,6 +232,7 @@ FunctionEnd
 !macroend
 
 Section "Install"
+  SetRegView 64
   # Failed writes must reach our checked error path without a native retry dialog.
   SetOverwrite try
   # Never recursively remove a license junction or symlink: its target may
@@ -330,6 +332,16 @@ Section "Install"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "Publisher" "Martin Ambrus"
   !insertmacro CheckInstall
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "URLInfoAbout" "https://github.com/martinambrus/clipmonger"
+  !insertmacro CheckInstall
+  # Report the installed files' size in KB and avoid offering unsupported
+  # Modify and Repair actions in Windows' installed-app list.
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  !insertmacro CheckInstall
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "EstimatedSize" $0
+  !insertmacro CheckInstall
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "NoModify" 1
+  !insertmacro CheckInstall
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "NoRepair" 1
   !insertmacro CheckInstall
 SectionEnd
 
