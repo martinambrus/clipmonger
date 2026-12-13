@@ -9730,14 +9730,43 @@ mod tests {
     }
 
     #[test]
-    fn capture_report_key_replays_error_replies() {
-        let (_dir, state) = fresh_state("report-key-error");
-        let mut report = keyed_report(Some("shell:error"), b"invalid metadata");
+    fn capture_report_key_recovers_poisoned_cache() {
+        let (_dir, state) = fresh_state("report-key-poison");
+        let report = keyed_report(Some("shell:before-panic"), b"already processed");
+        let reply = state.handle("capture.report", &report).unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = state.capture_reports.lock().unwrap();
+            panic!("capture handler panic");
+        }));
+        assert_eq!(state.handle("capture.report", &report).unwrap(), reply);
+        assert_eq!(
+            state.handle("capture.report", &keyed_report(Some("shell:after-panic"), b"after panic")).unwrap()["accepted"],
+            true
+        );
+        assert_eq!(history_texts(&state), ["after panic", "already processed"]);
+    }
+
+    #[test]
+    fn capture_report_key_retries_unavailable_store() {
+        let (_dir, state) = fresh_state("report-key-unavailable");
+        let report = keyed_report(Some("shell:retry-store"), b"retry after store recovers");
+        let store = state.store.write().unwrap().take();
+        assert_eq!(state.handle("capture.report", &report).unwrap_err().code, "unavailable");
+        assert!(state.capture_reports.lock().unwrap().is_empty());
+        *state.store.write().unwrap() = store;
+        assert_eq!(state.handle("capture.report", &report).unwrap()["accepted"], true);
+        assert_eq!(history_texts(&state), ["retry after store recovers"]);
+    }
+
+    #[test]
+    fn capture_report_key_only_caches_deterministic_bad_params() {
+        let (_dir, state) = fresh_state("report-key-errors");
+        let mut report = keyed_report(Some("shell:backend-error"), b"invalid metadata");
         report["event"]["initial"] = "invalid".into();
-        let error = state.handle("capture.report", &report).unwrap_err();
+        assert_eq!(state.handle("capture.report", &report).unwrap_err().code, "backend");
+        assert!(state.capture_reports.lock().unwrap().is_empty());
         report["event"]["initial"] = false.into();
-        assert_eq!(state.handle("capture.report", &report).unwrap_err(), error);
-        assert_eq!(history_texts(&state), Vec::<String>::new());
+        assert_eq!(state.handle("capture.report", &report).unwrap()["accepted"], true);
     }
 
     #[test]
