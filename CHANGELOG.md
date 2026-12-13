@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Changing a setting keeps environment overrides active without writing them
+  into config.toml. Other saved settings keep their file values.
+
 - Backups keep config.toml exactly as written, including invalid values. Restoring
   those values uses the same safe defaults and key-only warnings as startup.
 

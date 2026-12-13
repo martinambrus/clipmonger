@@ -5654,7 +5654,7 @@ impl DaemonState {
             .clone();
         let old_enabled = current.autostart.enabled;
         let previous_limits = retention_limits(&current);
-        let mut candidate = current;
+        let mut candidate = current.without_env();
         apply_config_key(&mut candidate, key, &value)
             .map_err(|e| IpcError::new("backend", format!("config.set: {e}")))?;
         if key == "privacy" || key.starts_with("privacy.ignore_patterns") {
@@ -5681,6 +5681,7 @@ impl DaemonState {
                     .strip_prefix(key)
                     .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
         });
+        candidate.apply_env();
         let retention_changed = previous_limits != retention_limits(&candidate);
         self.publish_config(candidate);
         if retention_changed {
