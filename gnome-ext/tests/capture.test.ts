@@ -622,3 +622,26 @@ test('reconnect reuses binary offers when the clipboard owner has not changed', 
     assert.equal(f.frames.length, 1);
   } finally { f.relay.stop(); }
 });
+
+
+test('delivery gives up once after failures in three connection generations', async () => {
+  const f = fixture();
+  const messages: string[] = [];
+  const log = console.log;
+  console.log = (...args) => { messages.push(args.join(' ')); };
+  try {
+    f.fail();
+    // Several attempts on one connection spend only one generation.
+    await f.poll(); await f.poll();
+    for (let generation = 2; generation <= 3; generation++) {
+      f.reconnect(); await f.poll();
+    }
+    assert.equal(f.connection.capturePaused, false);
+    f.recover(); f.reconnect();
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 4);
+    assert.equal(messages.filter(message => message.includes('capture gave up')).length, 1);
+    text = 'next copy after giving up'; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 5);
+  } finally { console.log = log; f.relay.stop(); }
+});
