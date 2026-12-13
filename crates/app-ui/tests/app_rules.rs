@@ -7764,7 +7764,7 @@ fn update_notice_unconfirmed_reply_shows_error_and_allows_retry() {
     tx.send(command).unwrap();
     rig.push(rx.recv_timeout(Duration::from_secs(2)).unwrap());
     let pass = rig.show();
-    assert!(pass.painted("unconfirmed config.set"));
+    assert!(pass.painted("Clipmonger did not confirm the change. Try again."));
     assert!(!saved_update_flag(&rig, "updates.notice_shown"));
     click_popup_widget(&mut rig, "OK");
     assert!(

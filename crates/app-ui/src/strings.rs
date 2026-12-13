@@ -198,7 +198,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.load_unreadable_pending", "config.toml could not be read, so all settings use their defaults.{details}"),
     ("config.load_unreadable_saved", "config.toml could not be read, so all settings use their defaults.{details} A copy of the original file was saved as {name} before it was changed."),
     ("config.load_unreadable_permissions", "Changes are not saved until the file can be read; check its permissions."),
-    ("config.set_unconfirmed", "unconfirmed config.set"),
+    ("config.set_unconfirmed", "Clipmonger did not confirm the change. Try again."),
     ("config.load_invalid", "Changes cannot be saved because config.toml is an invalid config target; replace it with a normal file."),
     ("config.load_link", "Changes cannot be saved because config.toml is a link."),
     ("config.load_unwritable", "Changes cannot be saved because config.toml could not be opened for writing."),
