@@ -355,12 +355,11 @@ fn duplicate_mime_is_read_once_and_produces_one_stub() {
 #[test]
 fn distinct_stubs_are_retained_without_sleep_or_proc_dependency() {
     let fixture = Fixture::new(config(4));
-    for _ in 0..2 {
-        assert!(capture(
-            &fixture,
-            &event(&[("image/png", Some(5))], false),
-            &Transfer::new([])
-        ));
+    for sequence in 1..=2 {
+        let mut observation = event(&[("image/png", Some(5))], false);
+        observation.native_sequence = Some(sequence);
+        assert!(capture(&fixture, &observation, &Transfer::new([])));
+        assert!(!capture(&fixture, &observation, &Transfer::new([])));
     }
     let rows = fixture.history();
     assert_eq!(rows.len(), 2);

@@ -926,3 +926,85 @@ fn t15_session_routes_agree_for_display_environment_matrix() {
         }
     }
 }
+
+#[test]
+fn t15_same_origin_oversize_poll_writes_one_stub() {
+    for origin in ["x11", "wayland", "windows", "macos", "gnome"] {
+        for mode in 0..3 {
+            let (_path, mut state) = state(&format!("t15-repeat-stub-{origin}-{mode}"));
+            state.caps = CapsAggregator::for_desktop(false);
+            state.config.lock().unwrap().monitor.max_bytes = 8;
+            let observe = || {
+                if origin == "gnome" {
+                    state
+                        .handle(
+                            "capture.report",
+                            &json!({"event": {
+                                "clip": new_id(), "sensitive": false, "initial": false,
+                                "truncated": ["text/plain"],
+                                "offers": [{"mime": "text/plain", "bytes_hint": 64}]
+                            }}),
+                        )
+                        .unwrap()["accepted"]
+                        .as_bool()
+                        .unwrap()
+                } else {
+                    oversize_observation(&state, origin, false, mode)
+                }
+            };
+            assert!(observe());
+            let before = rows(&state);
+            assert!(!observe(), "origin={origin}/{mode}");
+            assert_eq!(rows(&state), before, "origin={origin}/{mode}");
+        }
+    }
+}
+
+#[test]
+fn t15_same_origin_oversize_copy_identifiers_distinguish_recopies() {
+    use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+    for origin in ["windows", "macos", "x11"] {
+        let (_path, mut state) = state(&format!("t15-stub-identity-{origin}"));
+        state.caps = CapsAggregator::for_desktop(false);
+        state.config.lock().unwrap().monitor.max_bytes = 8;
+        for (copy, accepted) in [(1, true), (1, false), (2, true), (2, false)] {
+            let actual = state
+                .capture_event(
+                    origin,
+                    &CaptureEvent {
+                        source_apps: Vec::new(),
+                        native_sequence: (origin != "x11").then_some(copy),
+                        selection_indicator: (origin == "x11").then(|| format!("selection-{copy}")),
+                        initial: false,
+                        offers: vec![FormatOffer {
+                            mime: "text/plain".into(),
+                            bytes_hint: Some(64),
+                        }],
+                        origin: CaptureOrigin::Clipboard,
+                        sensitive: false,
+                    },
+                    &OversizeTransfer(false),
+                    |_| {},
+                )
+                .unwrap();
+            assert_eq!(actual, accepted, "{origin}/{copy}");
+        }
+        assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn t15_same_origin_oversize_after_normal_copy_is_new() {
+    let (_path, state) = state("t15-stub-after-normal");
+    state.config.lock().unwrap().monitor.max_bytes = 8;
+    assert!(oversize_observation(&state, "windows", false, 0));
+    assert!(observe_payloads(
+        &state,
+        "windows",
+        false,
+        false,
+        &[("text/plain".into(), b"normal".to_vec())]
+    ));
+    assert!(oversize_observation(&state, "windows", false, 0));
+    assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 3);
+}

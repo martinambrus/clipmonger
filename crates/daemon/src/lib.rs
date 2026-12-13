@@ -1294,24 +1294,66 @@ fn plausible_payload(mime: &str, bytes: &[u8]) -> bool {
 /// dual-backend merge window, seg-06 S8).
 const STUB_REPEAT_MS: i64 = 2_000;
 
-/// One stored oversize stub: who reported it, its sorted formats, when.
+#[derive(Default)]
+struct OversizeObservation {
+    initial: bool,
+    copy: Option<String>,
+}
+
+impl OversizeObservation {
+    fn from_event(event: &clipmonger_platform::types::CaptureEvent) -> Self {
+        let copy = event
+            .native_sequence
+            .map(|sequence| format!("sequence:{sequence}"))
+            .or_else(|| event.selection_indicator.clone())
+            .map(|identity| format!("{:?}:{identity}", event.origin));
+        Self {
+            initial: event.initial,
+            copy,
+        }
+    }
+}
+
+/// One stored oversize stub, with metadata and any native copy identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct StubSeen {
     origin: String,
     mimes: Vec<String>,
+    metadata: String,
+    copy: Option<String>,
     at_ms: i64,
 }
 
-/// Whether `next` is another capture path's report of the last stub's copy.
-/// On GNOME Xorg one oversized copy is seen by the X11 watcher and by the
-/// extension; a stub has no content for the payload merge to compare, so
-/// formats, origin and timing decide. The same path reporting again is a
-/// new copy and keeps its own row.
+impl StubSeen {
+    fn new(origin: &str, entries: &[OversizeEntry], copy: Option<String>, at_ms: i64) -> Self {
+        let mut mimes: Vec<String> = entries.iter().map(|entry| entry.mime.clone()).collect();
+        mimes.sort();
+        Self {
+            origin: origin.to_string(),
+            mimes,
+            metadata: oversize_identity(entries),
+            copy,
+            at_ms,
+        }
+    }
+}
+
+/// Native copy identities distinguish a repeated poll from a new copy.
+/// Without them, the short bridge window also bounds same-origin repeats.
 fn repeat_stub(last: Option<&StubSeen>, next: &StubSeen) -> bool {
     last.is_some_and(|last| {
-        last.origin != next.origin
-            && last.mimes == next.mimes
-            && (0..STUB_REPEAT_MS).contains(&next.at_ms.saturating_sub(last.at_ms))
+        if last.mimes != next.mimes {
+            return false;
+        }
+        if last.origin == next.origin {
+            if last.metadata != next.metadata {
+                return false;
+            }
+            if let (Some(last), Some(next)) = (&last.copy, &next.copy) {
+                return last == next;
+            }
+        }
+        (0..STUB_REPEAT_MS).contains(&next.at_ms.saturating_sub(last.at_ms))
     })
 }
 
@@ -4005,6 +4047,9 @@ impl DaemonState {
         }
         if stored {
             if capture {
+                if let Ok(mut last) = self.last_stub.lock() {
+                    *last = None;
+                }
                 self.clear_skip();
             }
             match store.enforce_retention(&limits) {
@@ -4201,7 +4246,11 @@ impl DaemonState {
         let mut format_dropped = limit_capture_offers(&mut wanted, &cfg.monitor);
         let known_oversize = known_capture_oversize(&wanted, &cfg.monitor);
         if !known_oversize.is_empty() {
-            return self.ingest_oversize_observation(origin, &known_oversize, event.initial);
+            return self.ingest_oversize_observation(
+                origin,
+                &known_oversize,
+                OversizeObservation::from_event(event),
+            );
         }
         let mut payloads = Vec::new();
         let mut read_failed = false;
@@ -4336,7 +4385,11 @@ impl DaemonState {
                 .bytes_hint
                 .is_some_and(|bytes| clipmonger_core::policy::needs_stub(bytes, monitor.max_bytes))
             {
-                return Some(self.ingest_oversize_observation(origin, &[entry], event.initial));
+                return Some(self.ingest_oversize_observation(
+                    origin,
+                    &[entry],
+                    OversizeObservation::from_event(event),
+                ));
             }
             let own_limit = clipmonger_core::config::format_class(&entry.mime)
                 .and_then(|class| monitor.format_limits.get(class))
@@ -4357,7 +4410,7 @@ impl DaemonState {
                                 mime: entry.mime,
                                 bytes_hint: Some(bytes.len() as u64),
                             }],
-                            event.initial,
+                            OversizeObservation::from_event(event),
                         ));
                     }
                     payloads.push((entry.mime, bytes));
@@ -4397,7 +4450,7 @@ impl DaemonState {
                                 mime: entry.mime,
                                 bytes_hint: None,
                             }],
-                            event.initial,
+                            OversizeObservation::from_event(event),
                         ));
                     }
                     *read_failed = true;
@@ -4473,7 +4526,7 @@ impl DaemonState {
         &self,
         origin: &str,
         entries: &[OversizeEntry],
-        initial: bool,
+        observation: OversizeObservation,
     ) -> Result<bool, IpcError> {
         self.ingest_oversize_observed_id(
             origin,
@@ -4481,7 +4534,7 @@ impl DaemonState {
             now_ms(),
             clipmonger_core::entropy::random_u64,
             true,
-            initial,
+            observation,
         )
         .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
@@ -4511,7 +4564,14 @@ impl DaemonState {
         random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
         capture: bool,
     ) -> Result<IngestOutcome, IpcError> {
-        self.ingest_oversize_observed_id(origin, entries, now, random, capture, false)
+        self.ingest_oversize_observed_id(
+            origin,
+            entries,
+            now,
+            random,
+            capture,
+            OversizeObservation::default(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4522,8 +4582,13 @@ impl DaemonState {
         now: i64,
         random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
         capture: bool,
-        initial: bool,
+        observation: OversizeObservation,
     ) -> Result<IngestOutcome, IpcError> {
+        let OversizeObservation { initial, copy } = observation;
+        let _capture = self
+            .capture_ingest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.xwayland_mirror(origin) {
             return Ok(IngestOutcome::Skipped("mirror"));
         }
@@ -4572,13 +4637,7 @@ impl DaemonState {
             return Ok(IngestOutcome::Skipped("initial observation"));
         }
         drop(gate);
-        let mut mimes: Vec<String> = bounded.iter().map(|entry| entry.mime.clone()).collect();
-        mimes.sort();
-        let seen = StubSeen {
-            origin: origin.to_string(),
-            mimes,
-            at_ms: now,
-        };
+        let seen = StubSeen::new(origin, &bounded, copy, now);
         if capture
             && self
                 .last_stub
@@ -5202,6 +5261,11 @@ impl DaemonState {
             .get("clip")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        // GNOME assigns a new report ID on each poll, so it is not a copy identity.
+        let observation = OversizeObservation {
+            initial,
+            ..OversizeObservation::default()
+        };
         meta.blob_text_dropped = self.report_blob_text_limited(clip, &meta, &cfg)?;
         let office_text = !report_text_limited(&meta, &cfg)
             && meta.mimes.iter().any(|mime| office_document_offer(mime))
@@ -5219,7 +5283,7 @@ impl DaemonState {
                     .iter()
                     .any(|entry| !entry.mime.starts_with("image/")))
         {
-            let accepted = self.ingest_oversize_observation("gnome", &oversize, initial)?;
+            let accepted = self.ingest_oversize_observation("gnome", &oversize, observation)?;
             return Ok(serde_json::json!({"accepted": accepted}));
         }
         let mut format_dropped = false;
@@ -5241,7 +5305,7 @@ impl DaemonState {
         if payloads.is_empty() {
             return Ok(serde_json::json!({"accepted": false}));
         }
-        self.ingest_office_report(&meta, &cfg, payloads, &oversize, split, initial)
+        self.ingest_office_report(&meta, &cfg, payloads, &oversize, split, observation)
     }
 
     fn ingest_office_report(
@@ -5251,7 +5315,7 @@ impl DaemonState {
         mut payloads: Vec<(String, Vec<u8>)>,
         oversize: &[OversizeEntry],
         split: bool,
-        initial: bool,
+        observation: OversizeObservation,
     ) -> Result<Value, IpcError> {
         let mut extras = if meta.mimes.iter().any(|mime| office_document_offer(mime))
             && has_visible_text(&payloads, cfg.monitor.drop_blank)
@@ -5281,12 +5345,12 @@ impl DaemonState {
             }
         } else {
             if !oversize.is_empty() {
-                let accepted = self.ingest_oversize_observation("gnome", oversize, initial)?;
+                let accepted = self.ingest_oversize_observation("gnome", oversize, observation)?;
                 return Ok(serde_json::json!({"accepted": accepted}));
             }
             CaptureExtras::default()
         };
-        extras.initial = initial;
+        extras.initial = observation.initial;
         let outcome = self.ingest_capture_with("gnome", false, &payloads, true, extras)?;
         Ok(serde_json::json!({"accepted": matches!(outcome, IngestOutcome::Stored(_))}))
     }
@@ -11898,8 +11962,8 @@ mod oversize_source_controls {
             "the extension's report of the same copy"
         );
         assert!(
-            ingest("x11", "image/png", 1_300),
-            "the same path again is a new copy"
+            !ingest("x11", "image/png", 1_300),
+            "the same path can repeat the same observation"
         );
         assert!(
             ingest("gnome", "text/html", 1_400),
@@ -11913,7 +11977,7 @@ mod oversize_source_controls {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            3
         );
     }
 
@@ -11943,10 +12007,12 @@ mod oversize_source_controls {
     }
 
     #[test]
-    fn repeat_stub_needs_another_path_the_same_formats_and_the_window() {
+    fn repeat_stub_uses_copy_identity_metadata_and_the_bridge_window() {
         let seen = |origin: &str, mime: &str, at_ms: i64| StubSeen {
             origin: origin.to_string(),
             mimes: vec![mime.to_string()],
+            metadata: mime.to_string(),
+            copy: None,
             at_ms,
         };
         let last = seen("x11", "image/png", 1_000);
@@ -11957,7 +12023,7 @@ mod oversize_source_controls {
             Some(&last),
             &seen("gnome", "image/png", 3_000)
         ));
-        assert!(!repeat_stub(Some(&last), &seen("x11", "image/png", 1_100)));
+        assert!(repeat_stub(Some(&last), &seen("x11", "image/png", 1_100)));
         assert!(!repeat_stub(
             Some(&last),
             &seen("gnome", "text/html", 1_100)
