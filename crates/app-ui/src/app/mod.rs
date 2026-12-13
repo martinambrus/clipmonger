@@ -1054,6 +1054,7 @@ impl PopupApp {
                 }
             }
             UiEvent::ConfigApplied(key) => {
+                self.update_notice_error = None;
                 if self.finish_update_notice_save(&key, None) {
                     return;
                 }
@@ -1120,6 +1121,11 @@ impl PopupApp {
                 }
                 let old_search_settings = self.search_settings();
                 let doc = config_model::ConfigDoc::from_snapshot(&body);
+                if doc.get("updates.check").and_then(Value::as_bool) == Some(false)
+                    || doc.get("updates.notice_shown").and_then(Value::as_bool) == Some(true)
+                {
+                    self.update_notice_error = None;
+                }
                 let width = doc
                     .get("popup.preview_width")
                     .and_then(Value::as_u64)

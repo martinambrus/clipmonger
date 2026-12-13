@@ -7581,7 +7581,10 @@ fn update_notice_records_each_value_only_after_acceptance() {
         key: "updates.notice_shown".into(),
         message: message.into(),
     });
-    assert!(rig.show().painted(message));
+    assert!(
+        !rig.show().painted(message),
+        "a resolved notice hides its error"
+    );
     assert!(!saved_update_flag(&rig, "updates.notice_shown"));
 
     let mut rig = update_notice_rig();
@@ -7617,4 +7620,50 @@ fn settings_keeps_an_existing_backup_visible_when_saves_become_blocked() {
         );
         assert!(!notice.contains("will be saved"));
     }
+}
+
+#[test]
+fn update_notice_error_clears_when_settings_resolves_the_notice() {
+    for (check, notice_shown) in [(false, false), (true, true)] {
+        let mut rig = update_notice_rig();
+        click_popup_widget(&mut rig, "OK");
+        let message = "config.set: config.toml cannot be written";
+        rig.push(UiEvent::ConfigSetFailed {
+            key: "updates.notice_shown".into(),
+            message: message.into(),
+        });
+        assert!(rig.show().painted(message));
+        rig.show_settings();
+        rig.push(UiEvent::Config(
+            json!({"config":{"updates":{"check":check,"notice_shown":notice_shown}}}),
+        ));
+        let pass = rig.show();
+        assert!(!pass.painted(strings::text("update.notice")));
+        assert!(!pass.painted(message), "Settings resolved the notice");
+        rig.push(UiEvent::Config(
+            json!({"config":{"updates":{"check":true,"notice_shown":false}}}),
+        ));
+        let pass = rig.show();
+        assert!(pass.painted(strings::text("update.notice")));
+        assert!(!pass.painted(message), "a later notice has no stale error");
+    }
+}
+
+#[test]
+fn update_notice_error_clears_after_a_later_accepted_set() {
+    let mut rig = update_notice_rig();
+    click_popup_widget(&mut rig, "OK");
+    let message = "config.set: config.toml cannot be written";
+    rig.push(UiEvent::ConfigSetFailed {
+        key: "updates.notice_shown".into(),
+        message: message.into(),
+    });
+    assert!(rig.show().painted(message));
+    rig.push(UiEvent::ConfigApplied("history.max_items".into()));
+    let pass = rig.show();
+    assert!(pass.painted(strings::text("update.notice")));
+    assert!(
+        !pass.painted(message),
+        "a successful set clears the old refusal"
+    );
 }
