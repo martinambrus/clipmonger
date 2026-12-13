@@ -388,10 +388,9 @@ export class CaptureRelay {
                     // Hash once per owner change, natively: the cached offer keeps it,
                     // so later polls never re-hash a large image.
                     const offer = bytes && bytes.length > 0 ? { mime, bytes, hash: nativeSha256(bytes) } : { mime, sizeHint: 0 };
-                    // A timeout says nothing about the format's contents; a later poll
-                    // can still obtain it, even after the bounded metadata fallback.
-                    if (bytes !== null)
-                        this.binaryOffers.set(mime, offer);
+                    // Cache the fallback too: a broken owner gets only three requests
+                    // and cannot turn the same copy into a second clip on a later poll.
+                    this.binaryOffers.set(mime, offer);
                     offers.push(offer);
                 }
             }

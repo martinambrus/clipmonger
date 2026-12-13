@@ -176,7 +176,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - GNOME Wayland: failed image and rich-format reads are retried instead of
   cached as empty. After three failures per owner, capture keeps the available
-  formats and reports the unread format with an unknown size.
+  formats and caches the unread format with an unknown size, preventing
+  repeated owner requests and a second clip from a later successful read.
 
 - GNOME Wayland: retrying a sensitive copy preserves its remembered text when
   a later clipboard read fails or returns empty.

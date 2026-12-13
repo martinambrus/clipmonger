@@ -484,7 +484,7 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
         else if (failure === 'reject') return Promise.reject(new Error('read failed'));
         else if (failure === 'throw') throw new Error('read failed');
       };
-      for (let attempt = 1; attempt <= 4; attempt++) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
         const pending = f.poll();
         if (failure === 'timeout') await expireClipboardRead();
         await pending;
@@ -758,7 +758,7 @@ test('an image-only read timeout is retried and captured on the next poll', asyn
 });
 
 for (const failure of ['timeout', 'null', 'reject', 'throw']) {
-  test(`three failed binary reads (${failure}) fall back without caching the failure`, async () => {
+  test(`three failed binary reads (${failure}) fall back and cache the stub for the owner`, async () => {
     const f = fixture();
     try {
       mimeRead = () => ['image/png'];
@@ -767,7 +767,7 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
         else if (failure === 'reject') return Promise.reject(new Error('read failed'));
         else if (failure === 'throw') throw new Error('read failed');
       };
-      for (let attempt = 1; attempt <= 4; attempt++) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
         const pending = f.poll();
         if (failure === 'timeout') await expireClipboardRead();
         await pending;
@@ -777,8 +777,9 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
       assert.deepEqual((f.frames[0].params as any).payloads, {});
       contentRead = (_mime, done) => done({ get_data: () => contentBytes });
       await f.poll(); await f.poll();
-      assert.equal(f.frames.length, 2);
-      assert.equal((f.frames[1].params as any).payloads['image/png'], 'AQI=');
+      assert.equal(f.frames.length, 1);
+      assert.equal(contentReads.length, 3);
+      assert.deepEqual((f.relay as any).binaryOffers.get('image/png'), { mime: 'image/png', sizeHint: 0 });
       assert.equal(f.connection.capturePaused, false);
     } finally { f.relay.stop(); }
   });
