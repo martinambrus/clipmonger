@@ -393,7 +393,10 @@ export class CaptureRelay {
         // Without signals, the native identity distinguishes hinted copies
         // even while disconnected and even when their MIME names match.
         if (this.selectionHandler === null && previousHash !== this.sensitiveTextHash) this.sensitiveReported = null;
-        if (this.sensitiveReported === key) return;
+        if (this.sensitiveReported === key) {
+          if (readyAfterRead()) this.ipc.relay.recordSuccess();
+          return;
+        }
         if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
           this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: observation.hashed };
         this.pendingSensitive.hashed = observation.hashed;
@@ -496,9 +499,8 @@ export class CaptureRelay {
             // The read caches an identity at the original secret's bound,
             // so unchanged clipboard polls do no native byte work.
             const hash = textOffer.identityHash ?? textOffer.hash;
-            const incompleteIdentity = !textOffer.bytes && bound !== limit && !textOffer.hash;
             // The re-offered text of a sensitive copy: skip the whole copy.
-            if (this.sensitiveTextHash !== null && (hash === this.sensitiveTextHash || incompleteIdentity)) { this.ipc.relay.recordSuccess(); return; }
+            if (this.sensitiveTextHash !== null && hash === this.sensitiveTextHash) { this.ipc.relay.recordSuccess(); return; }
             offers.push(textOffer);
           }
           discardOfficePictures = this.diff.officePicturePolicy(offers, focusedAppIds).discard;
