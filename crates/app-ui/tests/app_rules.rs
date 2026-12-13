@@ -7481,3 +7481,61 @@ fn settings_explains_blocked_saves_without_promising_a_backup() {
         }
     }
 }
+
+fn update_notice_rig() -> Rig {
+    let mut rig = Rig::opened();
+    let feed = std::env::temp_dir().join(format!("missing-update-feed-{}", Uuid::now_v7()));
+    rig.app.enable_update_check(format!("file://{}", feed.display()));
+    rig.push(UiEvent::Config(json!({"config":{"updates":{"check":true,"notice_shown":false}}})));
+    rig.show();
+    rig
+}
+
+fn saved_update_flag(rig: &Rig, key: &str) -> bool {
+    rig.app.config().lock().unwrap().doc.as_ref().unwrap().get(key).and_then(Value::as_bool).unwrap()
+}
+
+#[test]
+fn update_notice_refusal_keeps_saved_values_and_shows_the_daemon_message() {
+    for (button, key) in [("Turn off", "updates.check"), ("OK", "updates.notice_shown")] {
+        let mut rig = update_notice_rig();
+        click_popup_widget(&mut rig, button);
+        assert!(saved_update_flag(&rig, "updates.check"), "wait for daemon acceptance");
+        assert!(!saved_update_flag(&rig, "updates.notice_shown"), "wait for daemon acceptance");
+        let message = "config.toml is a link; Clipmonger does not replace links. Edit the target file, or replace the link with a normal file.";
+        rig.push(UiEvent::ConfigSetFailed { key:key.into(), message:message.into() });
+        let pass = rig.show();
+        assert!(saved_update_flag(&rig, "updates.check"));
+        assert!(!saved_update_flag(&rig, "updates.notice_shown"));
+        assert!(pass.painted(message), "the footer displays the daemon's reason");
+        assert!(pass.painted(strings::text("update.notice")), "the refused notice remains actionable");
+    }
+}
+
+#[test]
+fn update_notice_records_each_value_only_after_acceptance() {
+    let mut rig = update_notice_rig();
+    let _ = rig.cmds();
+    click_popup_widget(&mut rig, "Turn off");
+    let commands = rig.cmds();
+    assert!(commands.iter().any(|cmd| matches!(cmd, UiCmd::ConfigSet(key, value) if key == "updates.check" && value == &json!(false))));
+    assert!(!commands.iter().any(|cmd| matches!(cmd, UiCmd::ConfigSet(key, _) if key == "updates.notice_shown")), "acknowledge the notice only after the opt-out is accepted");
+    rig.push(UiEvent::ConfigApplied("updates.check".into()));
+    rig.tick();
+    assert!(!saved_update_flag(&rig, "updates.check"));
+    assert!(!saved_update_flag(&rig, "updates.notice_shown"));
+    assert!(rig.cmds().iter().any(|cmd| matches!(cmd, UiCmd::ConfigSet(key, value) if key == "updates.notice_shown" && value == &json!(true))));
+    let message = "config: could not preserve the original file; the configuration was not changed";
+    rig.push(UiEvent::ConfigSetFailed { key:"updates.notice_shown".into(), message:message.into() });
+    assert!(rig.show().painted(message));
+    assert!(!saved_update_flag(&rig, "updates.notice_shown"));
+
+    let mut rig = update_notice_rig();
+    click_popup_widget(&mut rig, "OK");
+    assert!(!saved_update_flag(&rig, "updates.notice_shown"));
+    rig.push(UiEvent::ConfigApplied("updates.notice_shown".into()));
+    let pass = rig.show();
+    assert!(saved_update_flag(&rig, "updates.notice_shown"));
+    assert!(saved_update_flag(&rig, "updates.check"));
+    assert!(!pass.painted(strings::text("update.notice")));
+}

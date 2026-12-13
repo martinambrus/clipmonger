@@ -191,6 +191,8 @@ pub struct PopupApp {
     update_job: Option<mpsc::Receiver<crate::update_check::Outcome>>,
     update_started: Option<Instant>,
     update_notice_seen: bool,
+    update_notice_pending: Option<&'static str>,
+    update_notice_error: Option<String>,
     /// The feed to check; `None` (tests) never checks or shows the notice.
     update_feed: Option<String>,
     preview_width: u32,
@@ -274,6 +276,8 @@ impl PopupApp {
             update_job: None,
             update_started: None,
             update_notice_seen: false,
+            update_notice_pending: None,
+            update_notice_error: None,
             update_feed: None,
             preview_width: 80,
             preview_lines: 3,
@@ -1050,6 +1054,9 @@ impl PopupApp {
                 }
             }
             UiEvent::ConfigApplied(key) => {
+                if self.finish_update_notice_save(&key, None) {
+                    return;
+                }
                 if let Ok(mut config) = self.config.lock() {
                     config.pending_apply.retain(|pending| pending != &key);
                     if let Some(doc) = &mut config.doc {
@@ -1077,6 +1084,9 @@ impl PopupApp {
             }
             UiEvent::ConfigSetFailed { key, message } => {
                 let message = self.restore_error_message(&message);
+                if self.finish_update_notice_save(&key, Some(&message)) {
+                    return;
+                }
                 let key = if key == "popup.keys" {
                     "popup.keys.*".to_string()
                 } else {
@@ -1470,22 +1480,35 @@ impl PopupApp {
     /// Footer buttons of the update notice: `off` turns the check off; both
     /// acknowledge the first-run notice.
     pub(super) fn acknowledge_update_notice(&mut self, off: bool) {
-        if off {
-            self.send(UiCmd::ConfigSet("updates.check".into(), Value::Bool(false)));
-            self.update = None;
+        if self.update_notice_pending.is_some() {
+            return;
         }
-        self.send(UiCmd::ConfigSet(
-            "updates.notice_shown".into(),
-            Value::Bool(true),
-        ));
+        self.update_notice_error = None;
+        let key = if off { "updates.check" } else { "updates.notice_shown" };
+        self.update_notice_pending = Some(key);
+        self.send(UiCmd::ConfigSet(key.into(), Value::Bool(!off)));
+    }
+
+    fn finish_update_notice_save(&mut self, key: &str, error: Option<&str>) -> bool {
+        if self.update_notice_pending != Some(key) {
+            return false;
+        }
+        self.update_notice_pending = None;
+        if let Some(message) = error {
+            self.update_notice_error = Some(message.to_string());
+            return true;
+        }
         if let Ok(mut config) = self.config.lock() {
             if let Some(doc) = &mut config.doc {
-                if off {
-                    doc.set_saved("updates.check", Value::Bool(false));
-                }
-                doc.set_saved("updates.notice_shown", Value::Bool(true));
+                doc.set_saved(key, Value::Bool(key == "updates.notice_shown"));
             }
         }
+        if key == "updates.check" {
+            self.update = None;
+            // A refused opt-out must leave the notice available to retry.
+            self.acknowledge_update_notice(false);
+        }
+        true
     }
 
     /// Ask the runner for one pass at the earliest deadline: the status

@@ -343,6 +343,9 @@ impl PopupApp {
                 });
             }
         }
+        if let Some(message) = &self.update_notice_error {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        }
         if let Some(release) = &self.update {
             ui.horizontal_wrapped(|ui| {
                 ui.label(strings::text("update.available").replace("{version}", &release.version));
