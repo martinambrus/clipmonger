@@ -157,20 +157,19 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- One oversized copy gives one **Too large** entry on Windows, macOS and
-  the X11 clipboard. On Wayland, the X11 primary selection and GNOME, each
-  report gets its own entry.
+- On Windows, macOS and the X11 clipboard, one oversized copy that the system
+  announces more than once gets one **Too large** entry instead of several.
+  Wayland, the X11 primary selection and the GNOME extension cannot tell such
+  repeats apart yet.
 
-- Deleting the clip still on the clipboard no longer brings it back on the
-  next start. This applies until history is purged; clips saved by older
-  versions can still reappear. Copying the content again still saves it.
+- A clip you deleted while it was still on the clipboard no longer comes
+  back when Clipmonger starts again, until removed clips are purged. Copying
+  the same content again still saves it. Some clips saved by older versions
+  can still come back.
 
-- Startup observations no longer report an old clipboard as a newly skipped
-  copy or increase privacy counters. **Ignore next copy** waits for a new copy,
-  including when previously unknown content is saved at startup.
-
-- Private clipboard content found at startup leaves **Ignore next copy** and
-  the privacy skip count unchanged.
+- What is already on the clipboard when Clipmonger starts no longer shows as
+  a newly skipped copy, raises the privacy skip count or uses up **Ignore
+  next copy**, including private content from a password manager.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
