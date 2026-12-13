@@ -148,7 +148,8 @@ the next ten minutes, for example **last copy not stored: it matched a
 never-store pattern**. The reasons are: the app marked it private, it
 matched a never-store pattern, strict privacy keeps text only, it was
 shorter than the minimum length, it came from an ignored app, or you chose
-**Ignore next copy**. The note goes away as soon as a copy is stored.
+**Ignore next copy**. The note goes away as soon as a copy is stored, or
+when the clipboard again holds the newest clip.
 
 ## Other settings that affect what is recorded
 
