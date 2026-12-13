@@ -39,6 +39,7 @@ public static class ClipmongerCleanup {
   [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
   [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder name, ref int length);
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr h, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr h, out uint exitCode);
   [DllImport("kernel32.dll", SetLastError=true)] static extern uint WaitForSingleObject(IntPtr h, uint milliseconds);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
   [DllImport("shell32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr CommandLineToArgvW(string command, out int count);
@@ -48,20 +49,56 @@ public static class ClipmongerCleanup {
     if (args == IntPtr.Zero || count == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
     try { return Marshal.PtrToStringUni(Marshal.ReadIntPtr(args)); } finally { LocalFree(args); }
   }
+  static bool HasExited(IntPtr h) {
+    uint code;
+    if (!GetExitCodeProcess(h, out code)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    return code != 259; // STILL_ACTIVE
+  }
+  static bool IsInstalledRunning(IntPtr query, string ui, string daemon, string cli) {
+    if (HasExited(query)) return false;
+    var buf = new StringBuilder(32768); int n = buf.Capacity;
+    if (!QueryFullProcessImageName(query, 0, buf, ref n)) {
+      int error = Marshal.GetLastWin32Error();
+      if (HasExited(query)) return false;
+      throw new Win32Exception(error);
+    }
+    string path = buf.ToString();
+    return (String.Equals(path, ui, StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(path, daemon, StringComparison.OrdinalIgnoreCase) ||
+            String.Equals(path, cli, StringComparison.OrdinalIgnoreCase)) && !HasExited(query);
+  }
+  public static bool IsInstalledRunning(uint pid, string ui, string daemon, string cli) {
+    // Query access is enough to identify a candidate. An inaccessible foreign
+    // same-named process must not block cleanup of this installation.
+    IntPtr query = OpenProcess(0x1000, false, pid);
+    if (query == IntPtr.Zero) return false;
+    try { return IsInstalledRunning(query, ui, daemon, cli); }
+    finally { CloseHandle(query); }
+  }
   public static bool StopIfInstalled(uint pid, string ui, string daemon, string cli) {
-    IntPtr h = OpenProcess(0x1000 | 0x0001 | 0x00100000, false, pid);
-    if (h == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+    IntPtr query = OpenProcess(0x1000, false, pid);
+    if (query == IntPtr.Zero) return false;
     try {
-      var buf = new StringBuilder(32768); int n = buf.Capacity;
-      if (!QueryFullProcessImageName(h, 0, buf, ref n)) throw new Win32Exception(Marshal.GetLastWin32Error());
-      string path = buf.ToString();
-      if (!String.Equals(path, ui, StringComparison.OrdinalIgnoreCase) &&
-          !String.Equals(path, daemon, StringComparison.OrdinalIgnoreCase) &&
-          !String.Equals(path, cli, StringComparison.OrdinalIgnoreCase)) return false;
-      if (!TerminateProcess(h, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
-      if (WaitForSingleObject(h, 10000) != 0) throw new Exception("Process did not stop");
-      return true;
-    } finally { CloseHandle(h); }
+      if (!IsInstalledRunning(query, ui, daemon, cli)) return false;
+      // Keep the query handle open while reopening: the verified process
+      // object stays alive, so its PID cannot be reused for a foreign copy.
+      IntPtr stop = OpenProcess(0x0001 | 0x00100000, false, pid);
+      if (stop == IntPtr.Zero) {
+        int error = Marshal.GetLastWin32Error();
+        if (error == 87 || HasExited(query)) return true;
+        throw new Win32Exception(error);
+      }
+      try {
+        if (WaitForSingleObject(stop, 0) == 0) return true;
+        if (!TerminateProcess(stop, 0)) {
+          int error = Marshal.GetLastWin32Error();
+          if (WaitForSingleObject(stop, 0) == 0 || HasExited(query)) return true;
+          throw new Win32Exception(error);
+        }
+        if (WaitForSingleObject(stop, 10000) != 0) throw new Exception("Process did not stop");
+        return true;
+      } finally { CloseHandle(stop); }
+    } finally { CloseHandle(query); }
   }
 }
 '@
@@ -70,12 +107,28 @@ $ui = Join-Path $root 'clipmonger.exe'
 $daemon = Join-Path $root 'clipmonger-daemon.exe'
 $cli = Join-Path $root 'clipmonger-cli.exe'
 
-# Snapshot names narrow the candidates; image identity is re-read from an open
-# handle and that same handle is used for termination and wait.
+# Stop the UI before its daemon so it cannot restart the daemon while closing.
+# Fresh snapshots catch a helper or CLI that appeared during the previous pass.
 function Stop-InstalledProcesses {
-    foreach ($process in Get-Process -Name 'clipmonger','clipmonger-daemon','clipmonger-cli' -ErrorAction SilentlyContinue) {
-        [void][ClipmongerCleanup]::StopIfInstalled([uint32]$process.Id, $ui, $daemon, $cli)
+    $names = 'clipmonger','clipmonger-daemon','clipmonger-cli'
+    for ($pass = 0; $pass -lt 5; $pass++) {
+        foreach ($name in $names) {
+            foreach ($process in Get-Process -Name $name -ErrorAction SilentlyContinue) {
+                [void][ClipmongerCleanup]::StopIfInstalled([uint32]$process.Id, $ui, $daemon, $cli)
+            }
+        }
+        Start-Sleep -Milliseconds 100
+        $remaining = $false
+        foreach ($name in $names) {
+            foreach ($process in Get-Process -Name $name -ErrorAction SilentlyContinue) {
+                if ([ClipmongerCleanup]::IsInstalledRunning([uint32]$process.Id, $ui, $daemon, $cli)) {
+                    $remaining = $true
+                }
+            }
+        }
+        if (-not $remaining) { return }
     }
+    throw 'Installed Clipmonger processes are still running after five stop passes'
 }
 
 # Upgrades keep the task and Run entries, which still name the same directory.
