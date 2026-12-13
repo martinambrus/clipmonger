@@ -441,6 +441,9 @@ fn non_table_config_is_archived_but_restore_keeps_current_settings_and_clips() {
 #[test]
 fn restore_rechecks_config_write_access_before_moving_profile_files() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if running_as_root() {
+        return;
+    }
     let scratch = Scratch::new();
     let archive = scratch.archive(Some(RAW));
     let dest = scratch.0.join("destination");
@@ -468,4 +471,9 @@ fn restore_rechecks_config_write_access_before_moving_profile_files() {
     assert_eq!(before.modified().unwrap(), after.modified().unwrap());
     assert_eq!(fs::read(dest.join("clipstore.sqlite3")).unwrap(), db);
     assert_data(failure.store.as_ref().unwrap(), id);
+}
+
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    Command::new("id").arg("-u").output().unwrap().stdout == b"0\n"
 }
