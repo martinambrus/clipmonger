@@ -193,6 +193,7 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - GNOME capture recovers when the clipboard service leaves a request unanswered,
   without adding the same copy again after a timeout or interrupted connection.
+  Retrying preserves Ignore next copy and moves an existing clip only once.
 
 - GNOME uses clipboard-owner notifications to keep copies from excluded
   programs private after you switch windows, including quick switches and
