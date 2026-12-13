@@ -157,9 +157,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- Repeated reports of one oversized copy from the same capture route no
-  longer add repeated **Too large** entries. Native copy identifiers keep
-  later copies distinct; reports without one use the short merge window.
+- Repeated reports of the same oversized copy from one capture route
+  share a **Too large** entry when both reports have the same clipboard
+  identity. Reports from that route keep separate entries when identities
+  differ or either identity is missing.
 
 - History still opens if an optional startup lookup index cannot be created.
 
