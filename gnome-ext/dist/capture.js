@@ -386,6 +386,18 @@ export class CaptureRelay {
     }
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
+        const focusWindow = globalThis.global?.display?.get_focus_window?.() ?? null;
+        const current = {
+            ids: windowAppIds(focusWindow),
+            appId: focusWindow?.get_gtk_application_id?.() ?? null,
+            // No focused window (between the popup and the next window) counts
+            // like the popup: the copy came from the last real window.
+            popup: !focusWindow || focusWindow.get_title?.() === POPUP_TITLE,
+        };
+        const { ids: focusedAppIds, appId: focusedAppId } = copySource(current, this.previousFocus, this.lastOtherFocus);
+        this.previousFocus = current;
+        if (!current.popup)
+            this.lastOtherFocus = current;
         if (this.diff.isReading)
             return;
         this.diff.setReading(true);
@@ -490,18 +502,6 @@ export class CaptureRelay {
                 this.ipc.relay.recordSuccess();
                 return;
             }
-            const focusWindow = globalThis.global?.display?.get_focus_window?.() ?? null;
-            const current = {
-                ids: windowAppIds(focusWindow),
-                appId: focusWindow?.get_gtk_application_id?.() ?? null,
-                // No focused window (between the popup and the next window) counts
-                // like the popup: the copy came from the last real window.
-                popup: !focusWindow || focusWindow.get_title?.() === POPUP_TITLE,
-            };
-            const { ids: focusedAppIds, appId: focusedAppId } = copySource(current, this.previousFocus, this.lastOtherFocus);
-            this.previousFocus = current;
-            if (!current.popup)
-                this.lastOtherFocus = current;
             const sourcePrivacy = this.diff.preflight(mimes, focusedAppIds);
             if (this.refusedSource && this.selectionHandler !== null && this.refusedSource.generation !== ownerGeneration)
                 this.refusedSource = null;
