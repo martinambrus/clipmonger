@@ -255,8 +255,8 @@ Section "Install"
   ${EndIf}
   ${If} $UpgradeMode == 1
     # The installed helper may remove autostart settings. Run this version
-    # under a separate name in Program Files, whose ACL prevents unelevated
-    # users from replacing an elevated script in the user's TEMP directory.
+    # under a separate name in Program Files, whose ACL protects the script
+    # from unelevated replacement; the user's TEMP may be user-writable.
     ClearErrors
     SetOutPath "$INSTDIR"
     !insertmacro CheckInstall
