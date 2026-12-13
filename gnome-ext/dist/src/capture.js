@@ -1,6 +1,6 @@
-import { officeDocumentOffer } from './polddiff.js';
 // Shell glue: St.Clipboard 500 ms poll feeding PollDiff. Async reads only.
 // Text reads retry on later polls; transport failures can pause capture.
+import { officeDocumentOffer } from './polddiff.js';
 import St from 'gi://St';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
