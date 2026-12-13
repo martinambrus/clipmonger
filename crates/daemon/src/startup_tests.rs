@@ -592,3 +592,61 @@ fn fix1_incomplete_legacy_stub_labels_do_not_match_different_startup_metadata() 
         );
     }
 }
+
+fn privacy_count(path: &std::path::Path) -> u64 {
+    rusqlite::Connection::open(path.join("clipstore.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT COALESCE((SELECT v FROM meta WHERE k='privacy_skips'), '0')",
+            [],
+            |row| {
+                let value: String = row.get(0)?;
+                Ok(value.parse().unwrap())
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn t15_initial_sensitive_preserves_ignore_next_and_privacy_status() {
+    for origin in ["x11", "wayland", "windows", "macos", "gnome"] {
+        let (path, mut state) = state(&format!("t15-sensitive-{origin}"));
+        state.caps = CapsAggregator::for_desktop(false);
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
+        state.note_skip("previous");
+        let before = state.status_reply()["last_skip"].clone();
+        for initial in [true, true, false] {
+            if origin == "gnome" {
+                assert_eq!(
+                    state
+                        .handle(
+                            "capture.report",
+                            &json!({
+                                "event": {"sensitive": true, "initial": initial}
+                            })
+                        )
+                        .unwrap()["accepted"],
+                    false
+                );
+            } else {
+                assert!(!observe_payloads(
+                    &state,
+                    origin,
+                    initial,
+                    true,
+                    &[("text/plain".into(), b"synthetic private".to_vec())]
+                ));
+            }
+            assert_eq!(state.skip_next_armed(), initial, "origin={origin}");
+            assert_eq!(privacy_count(&path), u64::from(!initial), "origin={origin}");
+            if initial {
+                assert_eq!(state.status_reply()["last_skip"], before, "origin={origin}");
+            } else {
+                assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+            }
+            assert_eq!(rows(&state)["clips"], json!([]));
+        }
+    }
+}

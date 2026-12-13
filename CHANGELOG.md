@@ -157,6 +157,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Private clipboard content found at startup leaves **Ignore next copy** and
+  the privacy skip count unchanged.
+
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
   extension skips unusable names and keeps privacy checks on the full list.
