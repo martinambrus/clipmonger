@@ -242,13 +242,18 @@ fn load_stops_validating_patterns_after_the_cap() {
     assert_eq!(cfg.load_problems.len(), 203);
     assert_eq!(cfg.load_problems[0].key, "privacy.ignore_patterns[0]");
     assert_eq!(cfg.load_problems[0].reason, "invalid pattern");
-    for (index, problem) in cfg.load_problems[1..].iter().enumerate() {
+    for (index, problem) in cfg.load_problems[1..202].iter().enumerate() {
         assert_eq!(
             problem.key,
             format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 1 + index)
         );
         assert_eq!(problem.reason, "too many patterns");
     }
+    assert_eq!(
+        cfg.load_problems[202].key,
+        format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 202)
+    );
+    assert_eq!(cfg.load_problems[202].reason, "invalid type or value");
 }
 
 #[test]
