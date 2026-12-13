@@ -3771,27 +3771,8 @@ impl DaemonState {
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
     ) -> Result<bool, IpcError> {
-        self.ingest_observation(origin, sensitive, payloads, false)
-    }
-
-    fn ingest_observation(
-        &self,
-        origin: &str,
-        sensitive: bool,
-        payloads: &[(String, Vec<u8>)],
-        initial: bool,
-    ) -> Result<bool, IpcError> {
-        self.ingest_capture_with(
-            origin,
-            sensitive,
-            payloads,
-            true,
-            CaptureExtras {
-                initial,
-                ..CaptureExtras::default()
-            },
-        )
-        .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+        self.ingest_capture_with(origin, sensitive, payloads, true, CaptureExtras::default())
+            .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
     fn ingest_capture_id(
