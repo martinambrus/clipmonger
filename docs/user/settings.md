@@ -267,9 +267,9 @@ Hand-editing is possible, with these rules:
    `updates.check` or `[updates]` section turns update checks off. Other
    settings, such as size limits and how long history is kept, fall back to
    their defaults. Settings shows which settings were not valid, and the
-   daemon log has a `config.value_invalid` line for each (a wrong
-   `popup.paste_chords` entry logs `paste.method_invalid`), with the
-   setting's name only, never its value.
+   daemon log has a `config.value_invalid` line for each (an entry in
+   `popup.paste_chords` with an unknown paste method logs
+   `paste.method_invalid`), with the setting's name only, never its value.
 4. A file that is not valid TOML, or cannot be read, is not used: Clipmonger
    starts with the default settings and Settings says so. Changes in Settings
    are refused, and the file is left alone, while `config.toml` cannot be
