@@ -207,7 +207,7 @@ FunctionEnd
     ${If} $InstallChanged == 0
       MessageBox MB_ICONSTOP "Installation did not start. No installed files or settings were changed. Correct the problem and run this installer again." /SD IDOK
     ${ElseIf} $UpgradeMode == 0
-      MessageBox MB_ICONSTOP "Installation did not finish. Run uninstall.exe in $INSTDIR or delete the folder to remove this partial installation, then correct the access or disk-space problem and run this installer again." /SD IDOK
+      MessageBox MB_ICONSTOP "Installation did not finish. Remove this partial installation by running uninstall.exe in $INSTDIR if it exists, or by deleting the folder. Correct the access or disk-space problem and run this installer again." /SD IDOK
     ${Else}
       MessageBox MB_ICONSTOP "Installation did not finish. Some installed files may have changed. Correct any access or disk-space problem and run this installer again." /SD IDOK
     ${EndIf}
@@ -293,8 +293,13 @@ Section "Install"
   !insertmacro ProbeInstalledExe "clipmonger-cli.exe"
   # From here a failed operation may have changed part of the installation.
   StrCpy $InstallChanged 1
-  # Replace the images first: a late lock must not first remove licenses or
-  # replace the working uninstaller.
+  ${If} $UpgradeMode == 0
+    # Keep a way to remove a fresh install if extracting an image fails.
+    WriteUninstaller "$INSTDIR\uninstall.exe"
+    !insertmacro CheckInstall
+  ${EndIf}
+  # During upgrades replace the images first: a late lock must not first
+  # remove licenses or replace the working uninstaller.
   File "${INPUT_DIR}/clipmonger.exe"
   !insertmacro CheckInstall
   File "${INPUT_DIR}/clipmonger-daemon.exe"
@@ -307,8 +312,10 @@ Section "Install"
     RMDir /r "$INSTDIR\licenses"
     !insertmacro CheckInstall
   ${EndIf}
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-  !insertmacro CheckInstall
+  ${If} $UpgradeMode == 1
+    WriteUninstaller "$INSTDIR\uninstall.exe"
+    !insertmacro CheckInstall
+  ${EndIf}
   File /oname=cleanup.ps1 "cleanup.ps1"
   !insertmacro CheckInstall
   File /oname=profile-removal.cs "profile-removal.cs"
