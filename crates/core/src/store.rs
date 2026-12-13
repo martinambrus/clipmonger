@@ -4330,6 +4330,8 @@ fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
             return Err(unsupported("zip entry exceeds size cap"));
         }
         // Directory syncing after rename cannot make unsynced file data durable.
+        // This fault tests cleanup only: a successful sync has no portable observable
+        // effect without simulating a crash and loss of the filesystem's caches.
         restore_point!(RestoreFault::ExtractSync(sync_index))?;
         out_f.sync_all().map_err(CoreError::Io)?;
         let _ = sync_index;
