@@ -9495,6 +9495,251 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn keyed_report(key: Option<&str>, text: &[u8]) -> Value {
+        let mut report = serde_json::json!({
+            "event": {"sensitive": false, "initial": false},
+            "payloads": {"text/plain": super::encode_thumbnail_png(text)}
+        });
+        if let Some(key) = key {
+            report["report_key"] = key.into();
+        }
+        report
+    }
+
+    #[test]
+    fn capture_report_key_skip_next_is_idempotent() {
+        let (_dir, state) = fresh_state("report-key-skip");
+        let report = keyed_report(Some("shell:1"), b"skipped copy");
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        let reply = state.handle("capture.report", &report).unwrap();
+        assert_eq!(reply["accepted"], false);
+        assert_eq!(state.handle("capture.report", &report).unwrap(), reply);
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+        assert!(!state.skip_next_armed());
+        let next = keyed_report(Some("shell:2"), b"later copy");
+        assert_eq!(
+            state.handle("capture.report", &next).unwrap()["accepted"],
+            true
+        );
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        assert_eq!(state.handle("capture.report", &report).unwrap(), reply);
+        assert!(
+            state.skip_next_armed(),
+            "a retry cannot consume a newly armed skip"
+        );
+        assert_eq!(history_texts(&state), ["later copy"]);
+    }
+
+    #[test]
+    fn capture_report_key_bumps_existing_content_once() {
+        let (_dir, state) = fresh_state("report-key-bump");
+        for text in [b"first".as_slice(), b"second"] {
+            assert_eq!(
+                state
+                    .handle("capture.report", &keyed_report(None, text))
+                    .unwrap()["accepted"],
+                true
+            );
+        }
+        // Expire the native merge window without sleeping: retries must still
+        // be idempotent after unrelated copies and the normal dedupe window.
+        #[cfg(linux_wayland)]
+        {
+            *state.merger.lock().unwrap() = clipmonger_backend_wayland::merge::Merger::new(2000);
+        }
+        let report = keyed_report(Some("shell:bump"), b"first");
+        let reply = state.handle("capture.report", &report).unwrap();
+        assert_eq!(reply["accepted"], true);
+        assert_eq!(history_texts(&state), ["first", "second"]);
+        state
+            .handle("capture.report", &keyed_report(None, b"third"))
+            .unwrap();
+        let before = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        #[cfg(linux_wayland)]
+        {
+            *state.merger.lock().unwrap() = clipmonger_backend_wayland::merge::Merger::new(2000);
+        }
+        assert_eq!(state.handle("capture.report", &report).unwrap(), reply);
+        assert_eq!(
+            state
+                .handle("history.list", &serde_json::json!({}))
+                .unwrap(),
+            before
+        );
+        assert_eq!(history_texts(&state), ["third", "first", "second"]);
+    }
+
+    #[test]
+    fn capture_report_key_private_marker_counts_once() {
+        let (dir, state) = fresh_state("report-key-private");
+        let report =
+            serde_json::json!({"report_key": "shell:private", "event": {"sensitive": true}});
+        let reply = state.handle("capture.report", &report).unwrap();
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        assert_eq!(state.handle("capture.report", &report).unwrap(), reply);
+        assert!(state.skip_next_armed());
+        let db = rusqlite::Connection::open(dir.join("clipstore.sqlite3")).unwrap();
+        let skips: String = db
+            .query_row("SELECT v FROM meta WHERE k='privacy_skips'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(skips, "1");
+    }
+
+    #[test]
+    fn capture_report_key_absent_keeps_legacy_behavior() {
+        let (_dir, state) = fresh_state("report-key-legacy");
+        let report = keyed_report(None, b"legacy copy");
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            false
+        );
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            true
+        );
+        let mut initial = report.clone();
+        initial["event"]["initial"] = true.into();
+        assert_eq!(
+            state.handle("capture.report", &initial).unwrap()["accepted"],
+            false
+        );
+        assert_eq!(history_texts(&state), ["legacy copy"]);
+    }
+
+    #[test]
+    fn capture_report_key_rejects_invalid_values_before_side_effects() {
+        let (_dir, state) = fresh_state("report-key-invalid");
+        for key in [
+            Value::Null,
+            true.into(),
+            7.into(),
+            serde_json::json!([]),
+            serde_json::json!({}),
+            "".into(),
+            "x".repeat(129).into(),
+        ] {
+            let mut report = keyed_report(None, b"invalid key copy");
+            report["report_key"] = key;
+            state
+                .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+                .unwrap();
+            assert_eq!(
+                state.handle("capture.report", &report).unwrap_err().code,
+                "bad_params"
+            );
+            assert!(state.skip_next_armed());
+            assert_eq!(history_texts(&state), Vec::<String>::new());
+        }
+        let mut valid = keyed_report(Some(&"x".repeat(128)), b"valid key copy");
+        valid["event"]["initial"] = true.into();
+        assert_eq!(
+            state.handle("capture.report", &valid).unwrap()["accepted"],
+            true
+        );
+    }
+
+    #[test]
+    fn capture_report_key_cache_is_bounded() {
+        let (_dir, state) = fresh_state("report-key-bounded");
+        let first = serde_json::json!({"report_key": "shell:0", "event": {"sensitive": true, "initial": true}});
+        let reply = state.handle("capture.report", &first).unwrap();
+        let mut changed = first.clone();
+        changed["event"]["initial"] = "invalid".into();
+        assert_eq!(state.handle("capture.report", &changed).unwrap(), reply);
+        for index in 1..=128 {
+            let mut report = first.clone();
+            report["report_key"] = format!("shell:{index}").into();
+            state.handle("capture.report", &report).unwrap();
+        }
+        assert_eq!(
+            state.handle("capture.report", &changed).unwrap_err().code,
+            "backend"
+        );
+    }
+
+    #[test]
+    fn capture_report_key_blob_retry_returns_reply_and_releases_uploads() {
+        let (_dir, state) = fresh_state("report-key-blob");
+        let mut report = keyed_report(Some("shell:blob"), b"");
+        report["payloads"] = serde_json::json!({});
+        report["event"]["offers"] =
+            serde_json::json!([{"mime": "text/plain", "bytes_hint": 5, "blob": true}]);
+        let mut first_reply = None;
+        for clip in ["original-upload", "retry-upload"] {
+            state.handle("blob.put", &serde_json::json!({
+                "clip": clip, "mime": "text/plain", "seq": 0, "data_b64": "aGVsbG8=", "eof": true
+            })).unwrap();
+            report["event"]["clip"] = clip.into();
+            let reply = state.handle("capture.report", &report).unwrap();
+            assert_eq!(reply["accepted"], true);
+            if let Some(first) = &first_reply {
+                assert_eq!(&reply, first);
+            } else {
+                first_reply = Some(reply);
+            }
+            assert!(
+                state.blob_buf.lock().unwrap().is_empty(),
+                "unused retry uploads must be released"
+            );
+        }
+        assert_eq!(history_texts(&state), ["hello"]);
+        // A retry also succeeds if the upload vanished or was already claimed.
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap(),
+            first_reply.unwrap()
+        );
+    }
+
+    #[test]
+    fn capture_report_key_concurrent_connections_count_private_copy_once() {
+        let (dir, state) = fresh_state("report-key-concurrent");
+        let report =
+            serde_json::json!({"report_key": "shell:concurrent", "event": {"sensitive": true}});
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let state = &state;
+                let report = &report;
+                scope.spawn(move || {
+                    assert_eq!(
+                        state.handle("capture.report", report).unwrap()["accepted"],
+                        false
+                    );
+                });
+            }
+        });
+        let db = rusqlite::Connection::open(dir.join("clipstore.sqlite3")).unwrap();
+        let skips: String = db
+            .query_row("SELECT v FROM meta WHERE k='privacy_skips'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(skips, "1");
+    }
+
+    #[test]
+    fn capture_report_key_replays_error_replies() {
+        let (_dir, state) = fresh_state("report-key-error");
+        let mut report = keyed_report(Some("shell:error"), b"invalid metadata");
+        report["event"]["initial"] = "invalid".into();
+        let error = state.handle("capture.report", &report).unwrap_err();
+        report["event"]["initial"] = false.into();
+        assert_eq!(state.handle("capture.report", &report).unwrap_err(), error);
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+    }
+
     #[test]
     fn capture_report_stores_real_payload_not_replay() {
         let (_dir, state) = fresh_state("capture-real");
