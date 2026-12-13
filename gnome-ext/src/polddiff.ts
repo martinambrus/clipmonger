@@ -156,10 +156,14 @@ export class PollDiff {
     // Decide whole-capture truncation before hashing any payload. Oversized
     // observations need only bounded MIME/size metadata, including for diff.
     const contentFp = wholeTruncated
-      ? wanted.map((offer) => `${offer.mime}:${offer.bytes?.length ?? offer.sizeHint ?? '?'}:oversize`).sort().join('|')
+      ? wanted.map((offer) => `${offer.mime}:${offer.sizeUnknown && input.ownerGeneration !== undefined
+        ? '?' : offer.bytes?.length ?? offer.sizeHint ?? '?'}:oversize`).sort().join('|')
       : fingerprintOffers(wanted.map((offer) => retained.includes(offer) && withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)
         ? offer : { mime: offer.mime, sizeHint: 0 }));
     // A bounded prefix cannot identify two different oversized copies.
+    // With an owner signal, omit unknown-size bounds so changing the limit
+    // does not report the same still-oversized copy again. Keep exact sizes
+    // and no-signal bounds so their existing change detection still applies.
     // On Shell 46+, an owner change for the same oversized copy creates another
     // Too large entry; we accept that so different oversized copies are not merged.
     const fp = truncated.length > 0 && input.ownerGeneration !== undefined
