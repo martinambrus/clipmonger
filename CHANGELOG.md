@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- Loading config.toml reports ignore patterns beyond the compile cap by their
+  original list indices, and reports a pattern set that cannot compile together.
+
 - A successful save clears whole-file and saved-section warnings, while the
   original backup name stays visible in Settings until restart. Sibling keys
   sharing a name prefix keep their own warnings.

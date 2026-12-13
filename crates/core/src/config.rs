@@ -927,6 +927,7 @@ fn sanitize_privacy_list(
     problems: &mut Vec<ConfigLoadProblem>,
 ) {
     let mut index = 0;
+    let mut kept = 0;
     entries.retain(|entry| {
         let key = format!("{path}[{index}]");
         index += 1;
@@ -937,7 +938,16 @@ fn sanitize_privacy_list(
             {
                 "invalid pattern"
             }
-            Some(_) => return true,
+            Some(_)
+                if path == "privacy.ignore_patterns"
+                    && kept >= crate::ignore_patterns::MAX_PATTERNS =>
+            {
+                "too many patterns"
+            }
+            Some(_) => {
+                kept += 1;
+                return true;
+            }
             None => "invalid type or value",
         };
         problems.push(ConfigLoadProblem {
@@ -946,6 +956,19 @@ fn sanitize_privacy_list(
         });
         false
     });
+    if path == "privacy.ignore_patterns" {
+        let patterns: Vec<_> = entries
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        if crate::ignore_patterns::validate_all(&patterns).is_err() {
+            problems.push(ConfigLoadProblem {
+                key: path.into(),
+                reason: "combined pattern set exceeds limits".into(),
+            });
+        }
+    }
 }
 
 fn sanitize_paste_chords(entries: &mut Vec<toml::Value>, problems: &mut Vec<ConfigLoadProblem>) {

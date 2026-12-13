@@ -186,3 +186,38 @@ fn valid_privacy_flags_keep_the_explicit_choices() {
     assert!(cfg.updates.check);
     assert!(cfg.load_problems.is_empty());
 }
+
+#[test]
+fn load_reports_patterns_dropped_at_the_compile_cap_with_original_indices() {
+    use clipmonger_core::ignore_patterns::{IgnorePatterns, MAX_PATTERNS};
+    let mut patterns: Vec<_> = (0..MAX_PATTERNS + 2).map(|i| format!("^secret{i}$")).collect();
+    patterns.insert(0, "(bad".into());
+    let raw = format!("[privacy]\nignore_patterns={}\n", serde_json::to_string(&patterns).unwrap());
+    let cfg = Profile::new(&raw).load();
+    assert_eq!(cfg.privacy.ignore_patterns, patterns[1..=MAX_PATTERNS]);
+    let keys: Vec<_> = cfg.load_problems.iter().map(|p| p.key.clone()).collect();
+    assert_eq!(keys, [
+        "privacy.ignore_patterns[0]".to_string(),
+        format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 1),
+        format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 2),
+    ]);
+    let compiled = IgnorePatterns::compile(&cfg.privacy.ignore_patterns);
+    assert!(compiled.matches(&[("text/plain".into(), format!("secret{}", MAX_PATTERNS - 1).into_bytes())]));
+    assert!(!compiled.matches(&[("text/plain".into(), format!("secret{MAX_PATTERNS}").into_bytes())]));
+}
+
+#[test]
+fn load_reports_patterns_that_cannot_compile_together() {
+    use clipmonger_core::ignore_patterns::{validate, validate_all};
+    let patterns: Vec<_> = (0..100).map(|i| format!(r"{i}\w{{8}}")).collect();
+    for pattern in &patterns {
+        validate(pattern).expect("each pattern must fit on its own");
+    }
+    assert!(validate_all(&patterns).is_err(), "the fixture must exceed the combined size limit");
+    let raw = format!("[privacy]\nignore_patterns={}\n", serde_json::to_string(&patterns).unwrap());
+    let cfg = Profile::new(&raw).load();
+    assert_eq!(cfg.privacy.ignore_patterns, patterns);
+    assert_eq!(cfg.load_problems.len(), 1);
+    assert_eq!(cfg.load_problems[0].key, "privacy.ignore_patterns");
+    assert!(!cfg.load_problems[0].reason.contains("\\w"));
+}
