@@ -651,6 +651,9 @@ fn config_set_environment_child() {
 #[test]
 fn restore_read_only_config_refuses_before_preservation_or_profile_changes() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if running_as_root() {
+        return;
+    }
     let profile = Profile::new(b"[history]\nmax_items=17\n");
     let archive = profile.dir.join("incoming.zip");
     profile
