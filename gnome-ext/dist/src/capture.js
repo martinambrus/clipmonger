@@ -125,6 +125,7 @@ export class CaptureRelay {
     failedReport = null;
     textReadFailures = 0;
     textReadOwner = '';
+    exhaustedTextOwner = null;
     binaryReadOwner = '';
     binaryReadFailures = 0;
     /** The focused window's identities at the previous poll, and of the
@@ -164,6 +165,7 @@ export class CaptureRelay {
             return;
         this.ownerChanged = true;
         this.textReadFailures = 0;
+        this.exhaustedTextOwner = null;
         this.binaryReadFailures = 0;
         let selectionError = null;
         try {
@@ -367,6 +369,10 @@ export class CaptureRelay {
                     if (textRead)
                         continue;
                     textRead = true;
+                    // Keep the fallback stable so a late answer cannot create a second
+                    // history entry. Without owner signals, polling must still recover.
+                    if (this.selectionHandler !== null && this.exhaustedTextOwner === ownerGeneration)
+                        continue;
                     // get_text may answer via callback or via a returned promise,
                     // depending on Shell version; a callback that never fires must
                     // not wedge isReading.
@@ -391,6 +397,7 @@ export class CaptureRelay {
                             this.ipc.relay.recordSuccess();
                             return;
                         }
+                        this.exhaustedTextOwner = ownerGeneration;
                     }
                     else
                         this.textReadFailures = 0;
