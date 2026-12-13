@@ -364,34 +364,6 @@ export class CaptureRelay {
             this.pendingReport = null;
         }
     }
-    /** Without owner signals, only a changed MIME list and native content
-     * digest release a refusal. Failed reads keep it closed; matching oversize
-     * prefixes stay refused even if an unseen suffix changes. */
-    async refusalIdentity(clipboard, mimes) {
-        const parts = [mimes.slice().sort().join('\n')];
-        for (const mime of this.diff.captureMimes(mimes)) {
-            if (officeDocumentOffer(mime))
-                continue;
-            const target = mime === 'text/plain' ? mimes.find(m => UTF8_TEXT_MIME.test(m) || m === 'UTF8_STRING') ?? mime : mime;
-            const bounded = readBounded(this.boundedState, mime, target, this.diff.maxBytes, this.diff.maxBytes, true);
-            if (bounded) {
-                const offer = await bounded;
-                if (offer !== undefined) {
-                    if (!offer?.identityHash)
-                        return null;
-                    parts.push(`${mime}:${offer.identityHash}`);
-                    continue;
-                }
-            }
-            const bytes = mime.startsWith('text/plain')
-                ? await readText(clipboard).then(value => value === null ? null : new TextEncoder().encode(value))
-                : await readContent(clipboard, target);
-            if (!bytes)
-                return null;
-            parts.push(`${mime}:${nativeSha256(bytes)}`);
-        }
-        return parts.join('|');
-    }
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
         const current = focusedWindowIds();
@@ -511,18 +483,19 @@ export class CaptureRelay {
             const sourcePrivacy = this.diff.preflight(mimes, focusedAppIds);
             if (this.refusedSource && this.selectionHandler !== null && this.refusedSource.generation !== ownerGeneration)
                 this.refusedSource = null;
+            const mimeIdentity = mimes.slice().sort().join('\n');
             if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist') {
-                this.refusedSource = { generation: ownerGeneration, identity: this.selectionHandler === null && this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused && this.ipc.captureReady !== false
-                        ? await this.refusalIdentity(clipboard, mimes) : null };
+                // Without owner signals, reading a refused app would expose its bytes
+                // to Shell. Use only its MIME set: same-format copies stay refused
+                // until that set changes or focus leaves the excluded app.
+                this.refusedSource = { generation: ownerGeneration,
+                    identity: this.selectionHandler === null ? mimeIdentity : null };
             }
-            else if (this.refusedSource && this.selectionHandler === null && this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused && this.ipc.captureReady !== false) {
-                const identity = await this.refusalIdentity(clipboard, mimes);
-                if (identity !== null) {
-                    if (this.refusedSource.identity === null)
-                        this.refusedSource.identity = identity;
-                    else if (identity !== this.refusedSource.identity)
-                        this.refusedSource = null;
-                }
+            else if (this.refusedSource && this.selectionHandler === null) {
+                // Sample at refusal time, even while paused. Never adopt the identity
+                // of an unrelated copy first seen after delivery resumes.
+                if (this.refusedSource.identity !== mimeIdentity || !current.popup)
+                    this.refusedSource = null;
             }
             if (!readyAfterRead())
                 return;
