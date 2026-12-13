@@ -217,7 +217,11 @@ async function readOffer(state, clipboard, mime, target, limit, maxBytes, text =
     const bytes = await readContent(clipboard, target);
     return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
 }
+export function createCapturePrivacyMemory() {
+    return { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0 };
+}
 export class CaptureRelay {
+    privacyMemory;
     timer = null;
     diff;
     ipc;
@@ -225,8 +229,10 @@ export class CaptureRelay {
     boundedState = { unavailable: false };
     textOffer = null;
     initialCapture = true;
-    ownerGeneration = 0;
-    refusedSource = null;
+    get ownerGeneration() { return this.privacyMemory.ownerGeneration; }
+    set ownerGeneration(value) { this.privacyMemory.ownerGeneration = value; }
+    get refusedSource() { return this.privacyMemory.refusedSource; }
+    set refusedSource(value) { this.privacyMemory.refusedSource = value; }
     pendingReport = null;
     failedReport = null;
     textReadFailures = 0;
@@ -250,12 +256,15 @@ export class CaptureRelay {
     /** SHA-256 of the text of the last sensitive copy, kept only in memory.
      * When the copying app quits, GNOME's clipboard manager offers the same
      * text again without the password hint; that copy is sensitive too. */
-    sensitiveTextHash = null;
-    sensitiveTextBound = 0;
+    get sensitiveTextHash() { return this.privacyMemory.sensitiveTextHash; }
+    set sensitiveTextHash(value) { this.privacyMemory.sensitiveTextHash = value; }
+    get sensitiveTextBound() { return this.privacyMemory.sensitiveTextBound; }
+    set sensitiveTextBound(value) { this.privacyMemory.sensitiveTextBound = value; }
     sensitiveRead = null;
     selectionHandler = null;
     pollMs;
-    constructor(ipc, diff, pollMs = 500) {
+    constructor(ipc, diff, pollMs = 500, privacyMemory = createCapturePrivacyMemory()) {
+        this.privacyMemory = privacyMemory;
         this.ipc = ipc;
         this.diff = diff;
         this.pollMs = pollMs;

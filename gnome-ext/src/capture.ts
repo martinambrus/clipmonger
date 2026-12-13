@@ -173,6 +173,16 @@ async function readOffer(state: BoundedState, clipboard: any, mime: string, targ
   return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
 }
 
+export interface CapturePrivacyMemory {
+  ownerGeneration: number;
+  refusedSource: { generation: number; identity: string | null } | null;
+  sensitiveTextHash: string | null;
+  sensitiveTextBound: number;
+}
+export function createCapturePrivacyMemory(): CapturePrivacyMemory {
+  return { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0 };
+}
+
 export class CaptureRelay {
   private timer: number | null = null;
   private diff: PollDiff;
@@ -181,8 +191,10 @@ export class CaptureRelay {
   private boundedState: BoundedState = { unavailable: false };
   private textOffer: { key: string; offer: ReadOffer } | null = null;
   private initialCapture = true;
-  private ownerGeneration = 0;
-  private refusedSource: { generation: number; identity: string | null } | null = null;
+  private get ownerGeneration(): number { return this.privacyMemory.ownerGeneration; }
+  private set ownerGeneration(value: number) { this.privacyMemory.ownerGeneration = value; }
+  private get refusedSource(): CapturePrivacyMemory['refusedSource'] { return this.privacyMemory.refusedSource; }
+  private set refusedSource(value: CapturePrivacyMemory['refusedSource']) { this.privacyMemory.refusedSource = value; }
   private pendingReport: { fingerprint: string; initial: boolean; ownerGeneration: number } | null = null;
   private failedReport: { fingerprint: string; generations: Set<number> } | null = null;
   private textReadFailures = 0;
@@ -206,12 +218,14 @@ export class CaptureRelay {
   /** SHA-256 of the text of the last sensitive copy, kept only in memory.
    * When the copying app quits, GNOME's clipboard manager offers the same
    * text again without the password hint; that copy is sensitive too. */
-  private sensitiveTextHash: string | null = null;
-  private sensitiveTextBound = 0;
+  private get sensitiveTextHash(): string | null { return this.privacyMemory.sensitiveTextHash; }
+  private set sensitiveTextHash(value: string | null) { this.privacyMemory.sensitiveTextHash = value; }
+  private get sensitiveTextBound(): number { return this.privacyMemory.sensitiveTextBound; }
+  private set sensitiveTextBound(value: number) { this.privacyMemory.sensitiveTextBound = value; }
   private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number } | null = null;
   private selectionHandler: number | null = null;
   private pollMs: number;
-  constructor(ipc: IpcClient, diff: PollDiff, pollMs = 500) {
+  constructor(ipc: IpcClient, diff: PollDiff, pollMs = 500, private privacyMemory = createCapturePrivacyMemory()) {
     this.ipc = ipc; this.diff = diff; this.pollMs = pollMs;
   }
   setPollMs(ms: number): void { this.pollMs = ms; }
