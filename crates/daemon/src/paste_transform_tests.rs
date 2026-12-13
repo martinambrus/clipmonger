@@ -169,7 +169,18 @@ fn transformed_paste_rejects_empty_results_before_delivery() {
         assert_eq!(error.code, "invalid");
         assert_eq!(error.message, "nothing to paste after the transform");
     }
-    assert_eq!(state.store_read().unwrap().as_ref().unwrap().get_clip(id).unwrap().unwrap().1, original);
+    assert_eq!(
+        state
+            .store_read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get_clip(id)
+            .unwrap()
+            .unwrap()
+            .1,
+        original
+    );
     drop(state);
     std::fs::remove_dir_all(path).unwrap();
 }
@@ -197,9 +208,17 @@ fn transformed_paste_checks_unknown_clip_then_oversize_before_bad_transform() {
     ] {
         let error = state.handle("paste.execute", &params).unwrap_err();
         assert_eq!(error.code, "unavailable");
-        assert_eq!(error.message, "paste.execute: clip has no pasteable payload (too large)");
+        assert_eq!(
+            error.message,
+            "paste.execute: clip has no pasteable payload (too large)"
+        );
     }
-    let error = state.handle("paste.execute", &json!({"clip":uuid::Uuid::now_v7(),"transform":"unknown"})).unwrap_err();
+    let error = state
+        .handle(
+            "paste.execute",
+            &json!({"clip":uuid::Uuid::now_v7(),"transform":"unknown"}),
+        )
+        .unwrap_err();
     assert_eq!(error.code, "backend");
     assert_eq!(error.message, "paste.execute: unknown clip");
     drop(state);

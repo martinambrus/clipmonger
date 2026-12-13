@@ -262,7 +262,12 @@ fn transformed_paste_none_child() {
         panic!("stored original")
     };
     let IngestOutcome::Stored(newer) = state
-        .ingest_capture_id("test", false, &[("text/plain".into(), b"newer".to_vec())], false)
+        .ingest_capture_id(
+            "test",
+            false,
+            &[("text/plain".into(), b"newer".to_vec())],
+            false,
+        )
         .unwrap()
     else {
         panic!("stored newer")
@@ -273,22 +278,41 @@ fn transformed_paste_none_child() {
         store.bump_clip(id, 1).unwrap();
         store.bump_clip(newer, 2).unwrap();
     }
-    let result = state.handle(
-        "paste.execute",
-        &json!({"clip":id,"transform":"upper","target_hwnd":window}),
-    ).unwrap();
+    let result = state
+        .handle(
+            "paste.execute",
+            &json!({"clip":id,"transform":"upper","target_hwnd":window}),
+        )
+        .unwrap();
     assert_eq!(result["copied"], true);
     let reader = X11Transfer::connect(Some(&display)).unwrap();
     let formats = reader.formats().unwrap();
-    assert!(formats.contains(&"text/plain;charset=utf-8".to_string()), "{formats:?}");
+    assert!(
+        formats.contains(&"text/plain;charset=utf-8".to_string()),
+        "{formats:?}"
+    );
     assert!(!formats.contains(&"text/html".to_string()), "{formats:?}");
     let bytes = reader.read("text/plain;charset=utf-8", 1024).unwrap();
     assert_eq!(bytes, "STRASSE Ǆ".as_bytes());
     let hash = clipmonger_core::hash::content_hash(&[("text/plain;charset=utf-8".into(), bytes)]);
     assert!(state.self_writes.lock().unwrap().should_suppress_from(
-        &hash, None, state.self_write_now(), Some("x11")
+        &hash,
+        None,
+        state.self_write_now(),
+        Some("x11")
     ));
-    assert_eq!(state.store_read().unwrap().as_ref().unwrap().get_clip(id).unwrap().unwrap().1, original);
+    assert_eq!(
+        state
+            .store_read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get_clip(id)
+            .unwrap()
+            .unwrap()
+            .1,
+        original
+    );
     let history = state.handle("history.list", &json!({})).unwrap();
     assert_eq!(history["clips"][0]["id"], id.to_string());
     assert_eq!(history["clips"].as_array().unwrap().len(), 2);

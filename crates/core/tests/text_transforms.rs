@@ -88,7 +88,11 @@ fn case_actions_preserve_crlf_and_word_spacing() {
 fn case_actions_consume_leading_digits_but_wait_over_punctuation() {
     for (transform, input, expected) in [
         (TextTransform::Title, "21st century", "21st Century"),
-        (TextTransform::Sentence, "done. 5 minutes", "Done. 5 minutes"),
+        (
+            TextTransform::Sentence,
+            "done. 5 minutes",
+            "Done. 5 minutes",
+        ),
         (TextTransform::Title, "(hello", "(Hello"),
         (TextTransform::Sentence, "(hello", "(Hello"),
     ] {
