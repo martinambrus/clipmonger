@@ -228,7 +228,7 @@ reserved for the release that passes all seg-11 §5 gates.
   file. Failed backup writes refuse the edit; invalid archive configs remain
   refused before restore installs anything. Unreadable files allow startup with
   defaults while refusing edits that cannot preserve the original. A removed file
-  does not prevent later edits.
+  does not prevent later edits. Backup failures log only their error class and code.
 
 - An invalid value in config.toml now defaults only that setting, preserving
   other settings and unknown keys instead of resetting the whole configuration.
