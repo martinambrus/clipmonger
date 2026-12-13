@@ -3670,12 +3670,20 @@ impl DaemonState {
     /// Captures settled before any read: `XWayland`'s mirror is dropped
     /// first, since it repeats a Wayland copy (privacy hints included) the
     /// GNOME extension already reported; a sensitive copy is counted once.
-    fn mirror_or_sensitive(&self, origin: &str, sensitive: bool) -> Option<Result<bool, IpcError>> {
+    fn mirror_or_sensitive(
+        &self,
+        origin: &str,
+        sensitive: bool,
+        initial: bool,
+    ) -> Option<Result<bool, IpcError>> {
         if self.xwayland_mirror(origin) {
             return Some(Ok(false));
         }
         sensitive.then(|| {
-            // A copy that is not stored anyway still counts as the next copy.
+            if initial {
+                return Ok(false);
+            }
+            // A new private copy still counts as the next copy.
             self.take_skip_next();
             self.record_capture_privacy_skip("private")
         })
@@ -3810,7 +3818,7 @@ impl DaemonState {
         mut extras: CaptureExtras<'_>,
     ) -> Result<IngestOutcome, IpcError> {
         if let Some(skipped) = capture
-            .then(|| self.mirror_or_sensitive(origin, sensitive))
+            .then(|| self.mirror_or_sensitive(origin, sensitive, extras.initial))
             .flatten()
         {
             return skipped
@@ -4168,7 +4176,7 @@ impl DaemonState {
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
             self.remember_sensitive_selection(transfer, event.origin);
         }
-        if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive) {
+        if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive, event.initial) {
             return skipped;
         }
         let previous_read = self
@@ -5135,8 +5143,10 @@ impl DaemonState {
         })?;
         match event.get("sensitive") {
             Some(Value::Bool(true)) => {
-                self.take_skip_next();
-                self.record_capture_privacy_skip("private")?;
+                if !initial {
+                    self.take_skip_next();
+                    self.record_capture_privacy_skip("private")?;
+                }
                 return Ok(serde_json::json!({"accepted": false}));
             }
             None | Some(Value::Bool(false)) => {}
