@@ -207,3 +207,91 @@ fn primary_monitor(display: &str) -> X11Monitor {
     }
     monitor
 }
+
+#[test]
+fn transformed_paste_none_owns_uppercase_clipboard_without_changing_history() {
+    // Keep DISPLAY private to a child process so parallel tests cannot use it.
+    if std::env::var_os("CM_TRANSFORM_X11_CHILD").is_some() {
+        transformed_paste_none_child();
+        return;
+    }
+    let Some((_server, display)) = private_server() else {
+        return;
+    };
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "primary_paste_tests::transformed_paste_none_owns_uppercase_clipboard_without_changing_history",
+            "--nocapture",
+        ])
+        .env("CM_TRANSFORM_X11_CHILD", "1")
+        .env("DISPLAY", &display)
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn transformed_paste_none_child() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use serde_json::json;
+
+    let display = std::env::var("DISPLAY").unwrap();
+    let (_conn, window) = scratch_window(&display);
+    let dir = std::env::temp_dir().join(format!("cm-transform-x11-{}", uuid::Uuid::now_v7()));
+    let mut cfg = clipmonger_core::Config::default();
+    cfg.popup.paste_chords = vec![clipmonger_core::config::PasteChord {
+        app: "*".into(),
+        chord: "none".into(),
+    }];
+    let state = DaemonState::with_config(Store::open(&dir).unwrap(), cfg);
+    state.register_backend("x11", clipmonger_backend_x11::caps(Some(&display)));
+    let original = vec![
+        ("text/plain".into(), "straße ǆ".as_bytes().to_vec()),
+        ("text/html".into(), b"<b>rich</b>".to_vec()),
+    ];
+    let IngestOutcome::Stored(id) = state
+        .ingest_capture_id("test", false, &original, false)
+        .unwrap()
+    else {
+        panic!("stored original")
+    };
+    let IngestOutcome::Stored(newer) = state
+        .ingest_capture_id("test", false, &[("text/plain".into(), b"newer".to_vec())], false)
+        .unwrap()
+    else {
+        panic!("stored newer")
+    };
+    {
+        let store = state.store_read().unwrap();
+        let store = store.as_ref().unwrap();
+        store.bump_clip(id, 1).unwrap();
+        store.bump_clip(newer, 2).unwrap();
+    }
+    let result = state.handle(
+        "paste.execute",
+        &json!({"clip":id,"transform":"upper","target_hwnd":window}),
+    ).unwrap();
+    assert_eq!(result["copied"], true);
+    let reader = X11Transfer::connect(Some(&display)).unwrap();
+    let formats = reader.formats().unwrap();
+    assert!(formats.contains(&"text/plain;charset=utf-8".to_string()), "{formats:?}");
+    assert!(!formats.contains(&"text/html".to_string()), "{formats:?}");
+    let bytes = reader.read("text/plain;charset=utf-8", 1024).unwrap();
+    assert_eq!(bytes, "STRASSE Ǆ".as_bytes());
+    let hash = clipmonger_core::hash::content_hash(&[("text/plain;charset=utf-8".into(), bytes)]);
+    assert!(state.self_writes.lock().unwrap().should_suppress_from(
+        &hash, None, state.self_write_now(), Some("x11")
+    ));
+    assert_eq!(state.store_read().unwrap().as_ref().unwrap().get_clip(id).unwrap().unwrap().1, original);
+    let history = state.handle("history.list", &json!({})).unwrap();
+    assert_eq!(history["clips"][0]["id"], id.to_string());
+    assert_eq!(history["clips"].as_array().unwrap().len(), 2);
+    drop(state);
+    std::fs::remove_dir_all(dir).unwrap();
+}
