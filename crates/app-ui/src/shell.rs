@@ -515,6 +515,9 @@ impl Shell {
     ///   then with a target `Send(PasteClipTo(id, target, picked_ms, gesture))`;
     ///   without a target nothing more now: the paste waits as pending and
     ///   [`Shell::tick`] sends `PasteClipTo(id, None, picked_ms, gesture)`.
+    /// - `PickAs { id, picked_ms, transform }`: follows `Pick`, sending
+    ///   `PasteClipAs` with the transform and the same captured context,
+    ///   immediately with a target or from [`Shell::tick`] without one.
     /// - `PickPermanent { id }`: only while open. The effects `AllowForeground`,
     ///   `Hide` (a hide as above), nothing more now, whatever the context holds:
     ///   the exec waits as pending and [`Shell::tick`] sends `ExecPermanent(id)`
@@ -559,6 +562,8 @@ impl Shell {
     /// released as `Send(ExecPermanent(id))` under the same condition. Exit is
     /// set once a Quit is stored and `now >= quit + QUIT_TIMEOUT_MS`; it stays
     /// set.
+    /// For a pending `PickAs`, the released command is `Send(PasteClipAs)`
+    /// with the captured transform and the same paste timing and context.
     #[must_use]
     pub fn tick(&mut self, now: Millis) -> Vec<Effect> {
         let mut effects = Vec::new();
