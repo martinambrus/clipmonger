@@ -110,3 +110,20 @@ fn invalid_enum_and_map_entries_default_independently() {
     assert_eq!(cfg.popup.keys["close"], "escape");
     assert_eq!(cfg.load_problems.len(), 2);
 }
+
+#[test]
+fn invalid_privacy_values_keep_valid_entries_and_choose_stricter_flags() {
+    let cfg = Profile::new("[monitor]\nignores=['keep', 5, 'also']\n[privacy]\nstrict='no'\ndenylist=['private', false, 'secret']\nignore_patterns=['token', 4, '(bad', '^secret$']\n[popup]\nhide_from_capture=7\n[updates]\ncheck='no'\n").load();
+    assert_eq!(cfg.monitor.ignores, ["keep", "also"]);
+    assert_eq!(cfg.privacy.denylist, ["private", "secret"]);
+    assert_eq!(cfg.privacy.ignore_patterns, ["token", "^secret$"]);
+    assert!(cfg.privacy.strict);
+    assert!(cfg.popup.hide_from_capture);
+    assert!(!cfg.updates.check);
+    let keys: Vec<_> = cfg.load_problems.iter().map(|p| p.key.as_str()).collect();
+    for key in ["monitor.ignores[1]", "privacy.denylist[1]", "privacy.ignore_patterns[1]", "privacy.ignore_patterns[2]", "privacy.strict", "popup.hide_from_capture", "updates.check"] {
+        assert!(keys.contains(&key), "missing {key}: {keys:?}");
+    }
+    let compiled = clipmonger_core::ignore_patterns::IgnorePatterns::compile(&cfg.privacy.ignore_patterns);
+    assert!(compiled.matches(&[("text/plain".into(), b"token".to_vec())]));
+}

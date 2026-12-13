@@ -857,6 +857,12 @@ fn sanitize_table(
                 return true;
             }
         }
+        if matches!(path.join(".").as_str(), "privacy.denylist" | "privacy.ignore_patterns" | "monitor.ignores") {
+            if let Some(entries) = value.as_array_mut() {
+                sanitize_privacy_list(entries, &path.join("."), problems);
+                return true;
+            }
+        }
         if let (Some(children), Some(schema)) = (value.as_table_mut(), default.as_table()) {
             if schema.is_empty() {
                 children.retain(|key, value| {
@@ -869,7 +875,16 @@ fn sanitize_table(
             }
             return true;
         }
-        keep_setting(&path, value, problems)
+        if keep_setting(&path, value, problems) {
+            return true;
+        }
+        let fallback = match path.join(".").as_str() {
+            "privacy.strict" | "popup.hide_from_capture" => true,
+            "updates.check" => false,
+            _ => return false,
+        };
+        *value = toml::Value::Boolean(fallback);
+        true
     });
 }
 
@@ -886,6 +901,26 @@ fn keep_setting(
         reason: "invalid type or value".into(),
     });
     false
+}
+
+fn sanitize_privacy_list(
+    entries: &mut Vec<toml::Value>,
+    path: &str,
+    problems: &mut Vec<ConfigLoadProblem>,
+) {
+    let mut index = 0;
+    entries.retain(|entry| {
+        let key = format!("{path}[{index}]");
+        index += 1;
+        let reason = match entry.as_str() {
+            Some(pattern) if path == "privacy.ignore_patterns"
+                && crate::ignore_patterns::validate(pattern).is_err() => "invalid pattern",
+            Some(_) => return true,
+            None => "invalid type or value",
+        };
+        problems.push(ConfigLoadProblem { key, reason: reason.into() });
+        false
+    });
 }
 
 fn sanitize_paste_chords(entries: &mut Vec<toml::Value>, problems: &mut Vec<ConfigLoadProblem>) {
