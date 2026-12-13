@@ -171,6 +171,9 @@ reserved for the release that passes all seg-11 §5 gates.
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
   next copy**, including private content from a password manager.
 
+- GNOME Wayland: if the connection drops during clipboard reads, capture
+  waits for a ready connection before building or consuming the report.
+
 - GNOME Wayland: copies with several large formats send each payload once
   and use blob uploads when their combined report would exceed the IPC limit.
 

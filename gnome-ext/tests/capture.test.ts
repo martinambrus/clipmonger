@@ -1067,3 +1067,62 @@ for (const hookup of ['connected', 'missing', 'throws']) {
     } finally { relay?.stop(); display.get_selection = selection; console.log = log; }
   });
 }
+
+for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded'] as const) {
+  for (const phase of ['mimes', 'text', 'binary', 'sensitive']) {
+    for (const pendingReport of [false, true]) {
+      test(`drop to ${state} during ${phase} reads preserves ${pendingReport ? 'pending delivery' : 'startup'}`, async () => {
+        const diff = new PollDiff();
+        const f = fixture(false, diff);
+        try {
+          mimeRead = () => phase === 'sensitive' ? ['text/plain', PASSWORD_HINT_MIME]
+            : phase === 'binary' ? ['text/plain', 'image/png'] : ['text/plain'];
+          if (pendingReport) {
+            f.fail(); await f.poll(); f.recover();
+            // Exercise a fresh binary read while delivery is still pending.
+            if (phase === 'binary') (f.relay as any).binaryOffers.clear();
+          }
+          const pendingBefore = (f.relay as any).pendingReport;
+          const failedBefore = (f.relay as any).failedReport;
+          const initialBefore = (f.relay as any).initialCapture;
+          const failuresBefore = f.connection.consecutiveFailures;
+          const frameCount = f.frames.length;
+          const ipc = (f.relay as any).ipc;
+          const nextId = ipc.nextId;
+          let builds = 0;
+          ipc.nextId = () => { builds++; return nextId(); };
+          const decide = diff.decide.bind(diff);
+          let decisions = 0;
+          diff.decide = input => { decisions++; return decide(input); };
+          mimeRead = () => {
+            if (phase === 'mimes') f.connection.state = state;
+            return phase === 'sensitive' ? ['text/plain', PASSWORD_HINT_MIME]
+              : phase === 'binary' ? ['text/plain', 'image/png'] : ['text/plain'];
+          };
+          textRead = done => {
+            if (phase === 'text' || phase === 'sensitive') f.connection.state = state;
+            done(text);
+          };
+          contentRead = (_mime, done) => { f.connection.state = state; done({ get_data: () => contentBytes }); };
+          await f.poll();
+          assert.equal(decisions, 0);
+          assert.equal(builds, 0);
+          assert.equal(f.frames.length, frameCount);
+          assert.equal((f.relay as any).pendingReport, pendingBefore);
+          assert.equal((f.relay as any).failedReport, failedBefore);
+          assert.equal((f.relay as any).initialCapture, initialBefore);
+          assert.equal(f.connection.consecutiveFailures, failuresBefore);
+          assert.equal(diff.isReading, false);
+          mimeRead = () => phase === 'sensitive' ? ['text/plain', PASSWORD_HINT_MIME]
+            : phase === 'binary' ? ['text/plain', 'image/png'] : ['text/plain'];
+          textRead = done => done(text);
+          contentRead = (_mime, done) => done({ get_data: () => contentBytes });
+          f.connection.handleHelloOk();
+          await f.poll(); await f.poll();
+          assert.deepEqual(flags(f.frames), pendingReport ? [true, true] : [true]);
+          assert.equal((f.relay as any).pendingReport, null);
+        } finally { f.relay.stop(); }
+      });
+    }
+  }
+}
