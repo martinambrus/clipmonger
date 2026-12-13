@@ -163,7 +163,11 @@ function readBounded(state, mime, target, limit, maxBytes, identity = false) {
                     // prefix for oversize data. A matching prefix stays refused.
                     if (identity) {
                         const bytes = output.steal_as_bytes().get_data() ?? new Uint8Array();
-                        finish({ mime, sizeHint: size, identityHash: nativeSha256(bytes) + (size >= limit + 1 ? ':oversize' : '') });
+                        const hash = nativeSha256(bytes);
+                        const identityHash = hash + (size >= limit + 1 ? ':oversize' : '');
+                        finish(size > Math.min(limit, maxBytes)
+                            ? { mime, sizeHint: size, sizeUnknown: size >= limit + 1, identityHash }
+                            : { mime, ...(size ? { bytes, hash } : { sizeHint: 0 }), identityHash });
                         return;
                     }
                     // Reaching the bound says nothing about the unseen suffix.
@@ -186,8 +190,8 @@ function readBounded(state, mime, target, limit, maxBytes, identity = false) {
         }
     });
 }
-async function readOffer(state, clipboard, mime, target, limit, maxBytes, text = false) {
-    const bounded = target === null ? null : readBounded(state, mime, target, limit, maxBytes);
+async function readOffer(state, clipboard, mime, target, limit, maxBytes, text = false, identity = false) {
+    const bounded = target === null ? null : readBounded(state, mime, target, limit, maxBytes, identity);
     if (bounded) {
         const offer = await bounded;
         if (offer !== undefined)
@@ -197,7 +201,13 @@ async function readOffer(state, clipboard, mime, target, limit, maxBytes, text =
         // This rare fallback lets St convert the owner's charset to UTF-8. St has
         // no read bound, so check the encoded size before retaining the bytes.
         const value = await readText(clipboard);
-        return value === null ? null : contentOffer(mime, new TextEncoder().encode(value), Math.min(limit, maxBytes));
+        if (value === null)
+            return null;
+        const bytes = new TextEncoder().encode(value);
+        const offer = contentOffer(mime, bytes, Math.min(limit, maxBytes));
+        if (identity)
+            offer.identityHash = nativeSha256(bytes.subarray(0, limit + 1)) + (bytes.length >= limit + 1 ? ':oversize' : '');
+        return offer;
     }
     const bytes = await readContent(clipboard, target);
     return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
@@ -235,6 +245,9 @@ export class CaptureRelay {
      * When the copying app quits, GNOME's clipboard manager offers the same
      * text again without the password hint; that copy is sensitive too. */
     sensitiveTextHash = null;
+    sensitiveTextBound = 0;
+    unidentifiedSensitive = false;
+    sensitiveRead = null;
     selectionHandler = null;
     pollMs;
     constructor(ipc, diff, pollMs = 500) {
@@ -249,6 +262,7 @@ export class CaptureRelay {
     markSelfWrite(offers) {
         const hashed = offers.map((offer) => (offer.hash || !offer.bytes ? offer : { ...offer, hash: nativeSha256(offer.bytes) }));
         this.refusedSource = null;
+        this.unidentifiedSensitive = false;
         this.diff.markSelfWrite(hashed, Date.now());
     }
     start() {
@@ -434,23 +448,44 @@ export class CaptureRelay {
             const privacy = this.diff.preflight(mimes);
             if (privacy?.kind === 'Sensitive') {
                 const key = mimes.join('\n');
-                if (this.sensitiveReported === key) {
-                    if (readyAfterRead())
-                        this.ipc.relay.recordSuccess();
+                if (this.sensitiveRead?.key !== key || this.sensitiveRead.generation !== ownerGeneration)
+                    this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0 };
+                const observation = this.sensitiveRead;
+                const previousHash = this.sensitiveTextHash;
+                // Delivery and text observation have separate lifetimes: a delivered
+                // marker must not discard the remaining failed-read allowance.
+                if ((!observation.hashed && observation.failures < 3) || this.selectionHandler === null) {
+                    const target = mimes.find(m => UTF8_TEXT_MIME.test(m)) ?? mimes.find(m => m === 'UTF8_STRING')
+                        ?? mimes.find(m => m.split(';')[0] === 'text/plain') ?? null;
+                    // St cannot cap a transfer. If Mutter's bounded API is missing,
+                    // refuse unidentified re-offers rather than pulling a whole secret.
+                    const bound = this.diff.maxBytes;
+                    const transfer = readBounded(this.boundedState, 'text/plain', target ?? 'UTF8_STRING', bound, bound, true);
+                    const secret = transfer ? await transfer : null;
+                    if (!secret) {
+                        observation.failures++;
+                        this.unidentifiedSensitive = true;
+                    }
+                    else {
+                        observation.hashed = true;
+                        observation.failures = 0;
+                        this.unidentifiedSensitive = false;
+                        if ((secret.bytes?.length ?? secret.sizeHint ?? 0) > 0) {
+                            this.sensitiveTextHash = secret.identityHash ?? secret.hash ?? null;
+                            this.sensitiveTextBound = bound;
+                        }
+                    }
+                }
+                // Without signals, the native identity distinguishes hinted copies
+                // even while disconnected and even when their MIME names match.
+                if (this.selectionHandler === null && previousHash !== this.sensitiveTextHash)
+                    this.sensitiveReported = null;
+                if (this.sensitiveReported === key)
                     return;
-                }
                 if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
-                    this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: false };
-                const pending = this.pendingSensitive;
-                // Retry failed reads, but do not keep pulling a known secret from its owner.
-                if (!pending.hashed) {
-                    const secretText = await readText(clipboard);
-                    const secret = new TextEncoder().encode(secretText ?? '');
-                    if (secret.length > 0)
-                        this.sensitiveTextHash = nativeSha256(secret);
-                    pending.hashed = secretText !== null;
-                    pending.initial &&= ownerGeneration === this.ownerGeneration;
-                }
+                    this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: observation.hashed };
+                this.pendingSensitive.hashed = observation.hashed;
+                this.pendingSensitive.initial &&= ownerGeneration === this.ownerGeneration;
                 if (!readyAfterRead())
                     return;
                 await this.deliverSensitive();
@@ -487,7 +522,7 @@ export class CaptureRelay {
                 await this.deliverSensitive();
             if (!readyAfterRead())
                 return;
-            if (sourcePrivacy || this.refusedSource) {
+            if (sourcePrivacy || this.refusedSource || this.unidentifiedSensitive) {
                 this.ipc.relay.recordSuccess();
                 return;
             }
@@ -539,7 +574,7 @@ export class CaptureRelay {
                         ?? mimes.find(m => m === 'UTF8_STRING') ?? null) : null;
                     const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}`;
                     const textOffer = this.textOffer?.key === key ? this.textOffer.offer
-                        : await readOffer(this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true);
+                        : await readOffer(this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true, this.sensitiveTextHash !== null);
                     if (!readyAfterRead())
                         return;
                     // A new owner needs its own allowance, including when it changes
@@ -572,9 +607,15 @@ export class CaptureRelay {
                         console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${text?.length ?? 'unavailable'} chars)`);
                     }
                     if (textOffer && (textOffer.sizeHint || textOffer.bytes?.length)) {
-                        const hash = textOffer.hash;
+                        // Keep the original secret's bound when settings change. A larger
+                        // read can identify its old prefix; an insufficient read stays private.
+                        const bound = this.sensitiveTextBound;
+                        const hash = textOffer.bytes && this.sensitiveTextHash !== null
+                            ? nativeSha256(textOffer.bytes.subarray(0, bound + 1)) + (textOffer.bytes.length >= bound + 1 ? ':oversize' : '')
+                            : textOffer.identityHash ?? textOffer.hash;
+                        const incompleteIdentity = !textOffer.bytes && bound !== limit && !textOffer.hash;
                         // The re-offered text of a sensitive copy: skip the whole copy.
-                        if (this.sensitiveTextHash !== null && hash === this.sensitiveTextHash) {
+                        if (this.sensitiveTextHash !== null && (hash === this.sensitiveTextHash || incompleteIdentity)) {
                             this.ipc.relay.recordSuccess();
                             return;
                         }

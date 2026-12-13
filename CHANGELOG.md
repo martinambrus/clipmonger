@@ -177,6 +177,11 @@ reserved for the release that passes all seg-11 §5 gates.
   disk before they replace the old ones, so a power cut right after a restore
   is much less likely to leave empty files, and on Linux and macOS the
   restored files are readable by your user only.
+- GNOME retries failed password clipboard reads and recognises oversized secrets
+  when a clipboard manager offers them again. If a password cannot be checked
+  safely, later copies stay private until a password can be checked or you paste
+  a known clip from history.
+
 - GNOME capture recovers when the clipboard service leaves a request unanswered,
   without adding the same copy again after a timeout.
 
