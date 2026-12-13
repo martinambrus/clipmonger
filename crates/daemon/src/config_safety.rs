@@ -13,13 +13,24 @@ use serde_json::{json, Value};
 use super::DaemonState;
 use clipmonger_core::config_stage::ConfigStage;
 
+pub(super) enum ConfigBackup {
+    Pending,
+    Done(Option<String>),
+}
+
 impl DaemonState {
     pub(super) fn config_load_status(&self) -> Value {
         self.config.lock().map_or(Value::Null, |config| {
             let backup = if config.load_problems.is_empty() {
                 None
             } else {
-                self.config_backup.lock().ok().and_then(|b| b.clone()).flatten()
+                self.config_backup
+                    .lock()
+                    .ok()
+                    .and_then(|backup| match &*backup {
+                        ConfigBackup::Pending => None,
+                        ConfigBackup::Done(name) => name.clone(),
+                    })
             };
             json!({
                 "config": &*config,
@@ -42,7 +53,7 @@ impl DaemonState {
             .config_backup
             .lock()
             .map_err(|_| IpcError::new("internal", "config backup state poisoned".into()))?;
-        if backup.is_none() {
+        if matches!(*backup, ConfigBackup::Pending) {
             let name = backup_original(target).map_err(|error| {
                 use clipmonger_core::runtime_log::{global_emit, core_class, core_code, Role, Severity};
                 let error = clipmonger_core::CoreError::Io(error);
@@ -55,7 +66,7 @@ impl DaemonState {
                 )
             })?;
             // Remember completion even when the file was removed or the later save fails.
-            *backup = Some(name);
+            *backup = ConfigBackup::Done(name);
         }
         Ok(())
     }

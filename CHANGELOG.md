@@ -220,21 +220,15 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
-- Settings now names config.toml values that could not be loaded and shows
-  the original file backup name after the first edit. Fixing a setting clears its
-  warning; unreadable files explain that every setting uses its default.
-
-- Before changing settings loaded from an invalid config.toml, the daemon
-  saves the original bytes once to a private config.toml.broken timestamped
-  file. Failed backup writes refuse the edit; invalid archive configs remain
-  refused before restore installs anything, including unsupported paste methods. Unreadable files allow startup with
-  defaults while refusing edits that cannot preserve the original. A removed file
-  does not prevent later edits. Backup failures log only their error class and code.
-
 - An invalid value in config.toml now defaults only that setting, preserving
-  other settings and unknown keys instead of resetting the whole configuration.
-  Invalid privacy flags use the stricter choice and privacy lists keep valid entries.
-  Settings writes replace the file atomically with a private, fully written copy.
+  other settings and unknown keys. Invalid privacy settings fall back to the
+  stricter choice, and privacy lists keep their valid entries. Settings names
+  rejected keys and clears each warning when fixed; unreadable files start with
+  defaults. Before the first edit, the original bytes are preserved once in a
+  private config.toml.broken timestamped file. Backup failures refuse the edit
+  and log only their error class and code; removed files do not block edits.
+  Settings saves replace the file atomically, and invalid incoming backup
+  configurations are refused before restore installs anything.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME

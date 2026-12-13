@@ -656,7 +656,9 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
     if keys.is_empty() {
         return None;
     }
-    let whole_file = snapshot["load_problems"].as_array()?.iter()
+    let whole_file = snapshot["load_problems"]
+        .as_array()?
+        .iter()
         .any(|problem| problem["key"] == "config.toml");
     let (id, name) = snapshot
         .get("broken_backup")

@@ -1,5 +1,9 @@
 //! Stage configuration writes so failed writes cannot truncate the user's file.
-use std::{fs, io::Write, path::{Path, PathBuf}};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 /// A complete private config file waiting for atomic replacement.
 pub struct ConfigStage {
@@ -24,7 +28,9 @@ impl ConfigStage {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
-        let parent = target.parent().filter(|p| !p.as_os_str().is_empty())
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         for _ in 0..32 {
             let path = parent.join(format!(
@@ -34,7 +40,8 @@ impl ConfigStage {
             ));
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);
-            #[cfg(unix)] {
+            #[cfg(unix)]
+            {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
@@ -79,4 +86,3 @@ impl Drop for ConfigStage {
         }
     }
 }
-

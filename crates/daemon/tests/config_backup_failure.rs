@@ -5,7 +5,13 @@ fn backup_failure_refuses_a_write_that_would_otherwise_succeed() {
     use clipmonger_daemon::DaemonState;
     use serde_json::json;
     use std::{fs, os::unix::fs::PermissionsExt};
-    if std::process::Command::new("id").arg("-u").output().unwrap().stdout == b"0\n" {
+    if std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .unwrap()
+        .stdout
+        == b"0\n"
+    {
         eprintln!("skipped: root bypasses directory permissions");
         return;
     }
