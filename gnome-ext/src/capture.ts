@@ -96,7 +96,7 @@ export class CaptureRelay {
   private textReadFailures = 0;
   private textReadOwner = '';
   private binaryReadOwner = '';
-  private binaryReadFailures = new Map<string, number>();
+  private binaryReadFailures = 0;
   /** The focused window's identities at the previous poll, and of the
    * last focused window that was not the popup. */
   private previousFocus: FocusIds = { ids: [], appId: null };
@@ -131,7 +131,7 @@ export class CaptureRelay {
     if (this.timer !== null) return;
     this.ownerChanged = true;
     this.textReadFailures = 0;
-    this.binaryReadFailures.clear();
+    this.binaryReadFailures = 0;
     try {
       const selection = (globalThis as any).global?.display?.get_selection?.();
       this.selectionHandler = selection?.connect('owner-changed', (_s: any, type: number) => {
@@ -230,10 +230,11 @@ export class CaptureRelay {
       const binaryReadOwner = `${ownerGeneration}:${mimes.slice().sort().join('\n')}`;
       if (binaryReadOwner !== this.binaryReadOwner) {
         this.binaryReadOwner = binaryReadOwner;
-        this.binaryReadFailures.clear();
+        this.binaryReadFailures = 0;
       }
       const selected = this.diff.captureMimes(mimes);
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
+      const failedBinaryOffers: OfferInput[] = [];
       let textRead = false;
       let discardOfficePictures = false;
       // A change during this read sets the flag again for the next poll.
@@ -293,24 +294,27 @@ export class CaptureRelay {
           if (cached) { offers.push(cached); continue; }
           const bytes = await readContent(clipboard, mime);
           if (ownerGeneration !== this.ownerGeneration) return;
-          if (bytes === null) {
-            const failures = (this.binaryReadFailures.get(mime) ?? 0) + 1;
-            this.binaryReadFailures.set(mime, failures);
-            if (failures < 3) {
-              this.initialCapture = initial;
-              this.ipc.relay.recordSuccess();
-              return;
-            }
-          } else this.binaryReadFailures.delete(mime);
           // Hash once per owner change, natively: the cached offer keeps it,
           // so later polls never re-hash a large image.
           const offer: OfferInput = bytes && bytes.length > 0 ? { mime, bytes, hash: nativeSha256(bytes) } : { mime, sizeHint: 0 };
           // Cache the fallback too: a broken owner gets only three requests
           // and cannot turn the same copy into a second clip on a later poll.
-          this.binaryOffers.set(mime, offer);
+          if (bytes === null) failedBinaryOffers.push(offer);
+          else this.binaryOffers.set(mime, offer);
           offers.push(offer);
         }
       }
+      // Spend one retry per poll, after reading every needed format. Successful
+      // formats stay cached while the same owner's broken formats are retried.
+      if (failedBinaryOffers.length > 0) {
+        this.binaryReadFailures++;
+        if (this.binaryReadFailures < 3) {
+          this.initialCapture = initial;
+          this.ipc.relay.recordSuccess();
+          return;
+        }
+        for (const offer of failedBinaryOffers) this.binaryOffers.set(offer.mime, offer);
+      } else this.binaryReadFailures = 0;
       const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
       if (decision.kind === 'Report') {
         console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);

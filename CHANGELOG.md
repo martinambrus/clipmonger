@@ -175,7 +175,7 @@ reserved for the release that passes all seg-11 §5 gates.
   and use blob uploads when their combined report would exceed the IPC limit.
 
 - GNOME Wayland: failed image and rich-format reads are retried instead of
-  cached as empty. After three failures per owner, capture keeps the available
+  cached as empty. After three polls with failed reads per owner, capture keeps the available
   formats and caches the unread format with an unknown size, preventing
   repeated owner requests and a second clip from a later successful read.
 

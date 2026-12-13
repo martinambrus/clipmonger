@@ -846,3 +846,37 @@ test('giving up still commits when the third failed request crosses a reconnect'
     assert.equal(f.connection.capturePaused, false);
   } finally { f.relay.stop(); }
 });
+
+test('two failing binary formats share a three-poll allowance and cache both stubs', async () => {
+  const f = fixture(false, new PollDiff({ formats: ['image/png', 'text/html'] }));
+  try {
+    mimeRead = () => ['image/png', 'text/html'];
+    contentRead = (_mime, done) => done(null);
+    for (let poll = 1; poll <= 3; poll++) {
+      await f.poll();
+      assert.deepEqual(contentReads, Array.from({ length: poll }, () => ['image/png', 'text/html']).flat());
+      assert.equal(f.frames.length, poll === 3 ? 1 : 0);
+    }
+    assert.deepEqual((f.frames[0].params as any).event.offers, [
+      { mime: 'image/png', bytes_hint: 0 }, { mime: 'text/html', bytes_hint: 0 },
+    ]);
+    await f.poll();
+    assert.equal(contentReads.length, 6);
+    assert.equal(f.frames.length, 1);
+  } finally { f.relay.stop(); }
+});
+
+test('a good format after a failing format is cached on the first poll and included', async () => {
+  const f = fixture(false, new PollDiff({ formats: ['image/png', 'text/html'] }));
+  try {
+    mimeRead = () => ['image/png', 'text/html'];
+    contentRead = (mime, done) => done(mime === 'image/png' ? null : { get_data: () => contentBytes });
+    for (let poll = 1; poll <= 3; poll++) {
+      await f.poll();
+      assert.equal(contentReads.filter(mime => mime === 'text/html').length, 1);
+      assert.equal(f.frames.length, poll === 3 ? 1 : 0);
+    }
+    assert.equal((f.frames[0].params as any).payloads['text/html'], 'AQI=');
+    assert.deepEqual(flags(f.frames), [true]);
+  } finally { f.relay.stop(); }
+});
