@@ -70,6 +70,13 @@ export class PollDiff {
   officePictures(focusedAppId: AppIds): boolean {
     return !this.strict && isDenylisted(focusedAppId, this.officePictureSplit);
   }
+  officePicturePolicy(offers: OfferInput[], focusedAppId: AppIds): { include: boolean; discard: boolean } {
+    const office = offers.some((offer) => officeDocumentOffer(offer.mime));
+    const visibleText = this.hasOfficeText(offers);
+    const textDropped = office && this.textDropped(offers);
+    const include = visibleText && !textDropped && this.officePictures(focusedAppId);
+    return { include, discard: office && (textDropped || (visibleText && !include)) };
+  }
   /** Register a paste-assist self-write so the next poll of the same content is ignored (one-shot, 5 s TTL). */
   markSelfWrite(offers: OfferInput[], nowMs: number): void {
     const wanted = this.selectedOffers(offers).filter((offer) => !officeDocumentOffer(offer.mime));
@@ -125,10 +132,10 @@ export class PollDiff {
     const selected = this.selectedOffers(offers);
     const wanted = selected.filter((offer) => !officeDocumentOffer(offer.mime));
     const officeMarkers = selected.filter((offer) => officeDocumentOffer(offer.mime));
-    const officeText = this.hasOfficeText(selected) && !this.textDropped(wanted);
-    const includePictures = officeText && this.officePictures(focusedAppId);
+    const picturePolicy = this.officePicturePolicy(selected, focusedAppId);
+    const includePictures = picturePolicy.include;
     const retained = this.retained(wanted, officeMarkers.length > 0)
-      .filter((offer) => !(officeText && !includePictures && offer.mime.startsWith('image/')));
+      .filter((offer) => !(picturePolicy.discard && offer.mime.startsWith('image/')));
     const truncatedOffers = retained.filter((offer) => !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes))
       .map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes?.length ?? offer.sizeHint ?? 0 }));
     const truncated = truncatedOffers.map((offer) => offer.mime);
