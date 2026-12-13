@@ -13,19 +13,11 @@ reserved for the release that passes all seg-11 §5 gates.
   newest. Empty (off) by default, and off in strict privacy mode. On GNOME it
   needs the extension supplied with this version. Other Wayland desktops do not
   say which program copied, so nothing is split there.
-- Right-click a history clip and choose **Paste as** to paste plain text,
-  trimmed text, uppercase, lowercase, title case, sentence case, one line,
-  or text without blank lines. Available in both popup layouts for text and
-  file lists, including mixed clips; the stored clip stays unchanged. Title and
-  sentence case keep words starting with digits lowercase, and sentence case recognises
-  closing quotes and brackets after sentence punctuation. A transform that leaves
-  no text returns an error instead of pasting an empty payload.
-
-- `paste.execute` accepts text transforms (plain, trim, upper, lower, title,
-  sentence, one_line and no_blank_lines), delivering UTF-8 plain text while
-  preserving the stored clip and moving the original to the top of history. Clips
-  without pasteable payloads report the size limit before transform validation;
-  unknown transforms return `bad_params`.
+- Right-click a history clip and choose **Paste as** to paste it as plain
+  text, trimmed, UPPERCASE, lowercase, Title Case, Sentence case, on one line,
+  or without blank lines. The stored clip is not changed; it moves to the top
+  of history as with a normal paste. Works for text and file lists, in both
+  popup layouts.
 
 - Popup search ranks leading matches first, then word-boundary matches, then
   interior matches, preserving recency within each tier and permanent-first
