@@ -2371,11 +2371,11 @@ for (const noSignal of [false, true]) {
       await f.poll();
       focusWindow = { get_wm_class: () => 'allowed-editor' };
       for (let i = 0; i < 8; i++) await f.poll();
-      assert.equal(f.frames.length, 0, 'refused clipboard must never escape on focus change');
+      assert.equal(f.frames.length, noSignal ? 1 : 0, 'signal-less fallback releases after focus leaves');
       if (!noSignal) ownerChanged!();
       text = 'new allowed copy';
       await f.poll();
-      assert.equal(f.frames.length, 1);
+      assert.equal(f.frames.length, noSignal ? 2 : 1);
     } finally { f.relay.stop(); }
   });
 }
@@ -2557,10 +2557,10 @@ for (const noSignal of [false, true]) {
       assert.equal(f.connection.capturePaused, true);
       f.clock.advance(30000);
       for (let i = 0; i < 4; i++) await f.poll();
-      assert.equal(f.frames.length, 0);
+      assert.equal(f.frames.length, noSignal ? 1 : 0);
       if (!noSignal) ownerChanged!();
       text = 'next allowed copy'; await f.poll();
-      assert.equal(f.frames.length, 1);
+      assert.equal(f.frames.length, noSignal ? 2 : 1);
     } finally { f.relay.stop(); }
   });
 }
@@ -2830,5 +2830,31 @@ test('fix1 item4 changing the privacy identity bound invalidates the text cache'
     await f.poll(); assert.equal(textReads, reads + 1);
     (f.relay as any).sensitiveTextBound = 8;
     await f.poll(); assert.equal(textReads, reads + 2);
+  } finally { f.relay.stop(); }
+});
+
+test('fix1 item5 signal-less excluded copies never read clipboard bytes', async () => {
+  const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
+  focusWindow = { get_wm_class: () => 'private-editor' };
+  mimeRead = () => ['text/plain', 'image/png'];
+  try {
+    for (let i = 0; i < 4; i++) await f.poll();
+    assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
+    assert.equal(f.frames.length, 0);
+    assert.equal((f.relay as any).refusedSource.identity, ['image/png', 'text/plain'].join('\n'));
+  } finally { f.relay.stop(); }
+});
+test('fix1 item5 paused signal-less refusal never adopts a later allowed identity', async () => {
+  const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
+  for (let i = 0; i < 3; i++) f.connection.recordFailure(new Error('local'));
+  focusWindow = { get_wm_class: () => 'private-editor' };
+  try {
+    await f.poll();
+    focusWindow = { get_wm_class: () => 'allowed-editor' };
+    text = 'allowed while paused';
+    await f.poll(); await f.poll(); f.clock.advance(30000);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    assert.equal(Buffer.from((f.frames[0].params as any).payloads['text/plain'], 'base64').toString(), text);
   } finally { f.relay.stop(); }
 });
