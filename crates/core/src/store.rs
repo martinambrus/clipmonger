@@ -762,7 +762,10 @@ fn config_bytes_for_backup(profile: &Path) -> Result<Option<(Vec<u8>, u64, Strin
     Ok(Some((buf, len, sha)))
 }
 
-fn validate_config_in_profile(tmp: &Path, man: &toml::Value) -> Result<(), CoreError> {
+fn validate_config_in_profile(
+    tmp: &Path,
+    man: &toml::Value,
+) -> Result<Option<&'static str>, CoreError> {
     let bad = |msg: &str| CoreError::Config {
         message: msg.to_string(),
     };
@@ -824,10 +827,6 @@ fn validate_config_in_profile(tmp: &Path, man: &toml::Value) -> Result<(), CoreE
         if n as u64 > CONFIG_MAX_BYTES {
             return Err(bad("config exceeds size cap"));
         }
-        let text = String::from_utf8(buf.clone()).map_err(|_| bad("config not utf8"))?;
-        // Startup handles invalid values individually; only the document shape is required.
-        text.parse::<toml::Table>()
-            .map_err(|_| bad("config is not a TOML table"))?;
         if let Some(v) = manifest_bytes {
             let expected = u64::try_from(v.as_integer().unwrap()).unwrap();
             if expected != buf.len() as u64 {
@@ -840,8 +839,16 @@ fn validate_config_in_profile(tmp: &Path, man: &toml::Value) -> Result<(), CoreE
                 return Err(bad("config checksum mismatch"));
             }
         }
+        // Integrity failures still refuse the archive. An unreadable settings
+        // document must not prevent recovery of its clips.
+        let Ok(text) = std::str::from_utf8(&buf) else {
+            return Ok(Some("not_utf8"));
+        };
+        if text.parse::<toml::Table>().is_err() {
+            return Ok(Some("invalid_toml"));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn blobs_root_ok(blobs: &Path) -> Result<(), CoreError> {
@@ -3678,6 +3685,7 @@ pub struct PreparedRestore {
     profile: PathBuf,
     cleanup: bool,
     has_config: bool,
+    config_warning: Option<&'static str>,
 }
 
 /// Failed installation, with a usable original Store after successful rollback.
@@ -3716,9 +3724,13 @@ impl PreparedRestore {
             profile,
             cleanup: true,
             has_config: false,
+            config_warning: None,
         };
         extract_zip(src, &prepared.incoming)?;
-        validate_profile(&prepared.incoming)?;
+        prepared.config_warning = validate_profile(&prepared.incoming)?;
+        if prepared.config_warning.is_some() {
+            fs::remove_file(prepared.incoming.join("config.toml")).map_err(CoreError::Io)?;
+        }
         prepared.has_config = prepared.incoming.join("config.toml").is_file();
         // Config is managed only when the validated archive supplies it. Legacy
         // archives must leave unrelated config links and bytes alone.
@@ -3737,6 +3749,12 @@ impl PreparedRestore {
         }
         check_restore_components(&prepared.incoming, prepared.has_config)?;
         Ok(prepared)
+    }
+
+    /// Fixed reason why the archive's settings were skipped, without file content.
+    #[must_use]
+    pub fn config_warning(&self) -> Option<&'static str> {
+        self.config_warning
     }
 
     #[must_use]
@@ -4364,7 +4382,7 @@ fn validated_manifest_blobs(man: &toml::Value) -> Result<Vec<(String, u64, Strin
 }
 
 /// Validate an extracted profile: manifest, checksums, DB, blobs.
-fn validate_profile(tmp: &Path) -> Result<(), CoreError> {
+fn validate_profile(tmp: &Path) -> Result<Option<&'static str>, CoreError> {
     let bad = |msg: &str| CoreError::Config {
         message: msg.to_string(),
     };
@@ -4440,8 +4458,7 @@ fn validate_profile(tmp: &Path) -> Result<(), CoreError> {
             return Err(bad("restore blob checksum mismatch"));
         }
     }
-    validate_config_in_profile(tmp, &man)?;
-    Ok(())
+    validate_config_in_profile(tmp, &man)
 }
 
 #[cfg(test)]

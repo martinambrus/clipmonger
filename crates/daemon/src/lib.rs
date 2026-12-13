@@ -5835,6 +5835,7 @@ impl DaemonState {
         // Prepare before closing Store
         let prepared = Store::prepare_restore(Path::new(src), &profile)
             .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        let config_warning = prepared.config_warning();
         let candidate = if prepared.incoming().join("config.toml").exists() {
             Some(
                 clipmonger_core::Config::load(&prepared.incoming().join("config.toml"))
@@ -5873,6 +5874,14 @@ impl DaemonState {
             if let Some(code) = warning {
                 result = serde_json::json!({"ok": true, "autostart_warning": {"code": code}});
             }
+        }
+        if let Some(kind) = config_warning {
+            result["config_warning"] = serde_json::json!({"code": "unreadable"});
+            daemon_runtime_emit(
+                clipmonger_core::runtime_log::Severity::Warn,
+                "config.restore_skipped",
+                &[("key", "config.toml"), ("kind", kind)],
+            );
         }
         // The restored settings are already live; warn once and retry on the hourly run.
         let _ = self.enforce_retention_locked("backup_restore");

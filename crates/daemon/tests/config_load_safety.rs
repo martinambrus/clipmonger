@@ -103,7 +103,7 @@ fn existing_backup_names_are_never_overwritten() {
 }
 
 #[test]
-fn invalid_incoming_restore_config_is_refused_before_any_install() {
+fn invalid_incoming_restore_config_keeps_current_settings_with_a_fixed_warning() {
     use std::io::{Read, Write};
     let profile = Profile::new(b"[history]\nmax_items=17\n");
     let archive = profile.dir.join("incoming.zip");
@@ -145,11 +145,13 @@ fn invalid_incoming_restore_config_is_refused_before_any_install() {
             }
         }
         output.finish().unwrap();
-        let error = profile
+        let result = profile
             .state
             .handle("backup.restore", &json!({"src":archive}))
-            .unwrap_err();
-        assert!(!error.message.contains("private-bad-value"));
+            .unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["config_warning"], json!({"code":"unreadable"}));
+        assert!(!result.to_string().contains("private-bad-value"));
         assert_eq!(profile.status()["config"]["history"]["max_items"], 17);
         assert_eq!(
             fs::read(profile.dir.join("config.toml")).unwrap(),

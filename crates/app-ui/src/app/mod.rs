@@ -978,6 +978,9 @@ impl PopupApp {
                 let mut message = strings::text("config.restore_done").to_string();
                 if let Some(ref warning) = warning {
                     let id = match warning {
+                        ipc_bridge::RestoreWarning::ConfigUnreadable => {
+                            "config.restore_warning_config"
+                        }
                         ipc_bridge::RestoreWarning::ApplyFailed => "config.restore_warning_apply",
                         ipc_bridge::RestoreWarning::Unavailable => {
                             "config.restore_warning_unavailable"

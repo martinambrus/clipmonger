@@ -288,3 +288,21 @@ fn unconfirmed_config_set_replies_keep_the_key() {
         );
     }
 }
+
+#[test]
+fn unreadable_backup_settings_warning_reaches_the_ui() {
+    struct Reply;
+    impl ipc_bridge::Transport for Reply {
+        fn call(&mut self, _: &str, _: &Value) -> Result<Value, clipmonger_ipc::proto::IpcError> {
+            Ok(json!({"ok":true,"config_warning":{"code":"unreadable"}}))
+        }
+    }
+    let (tx, rx) = ipc_bridge::Bridge::spawn(Box::new(Reply));
+    tx.send(UiCmd::BackupRestore("backup.zip".into())).unwrap();
+    assert!(matches!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        UiEvent::RestoreDone {
+            warning: Some(ipc_bridge::RestoreWarning::ConfigUnreadable)
+        }
+    ));
+}

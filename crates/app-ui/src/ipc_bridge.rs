@@ -293,9 +293,10 @@ impl Bridge {
     }
 }
 
-/// Autostart warning returned after a successful restore.
+/// Warning returned after a successful restore.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RestoreWarning {
+    ConfigUnreadable,
     ApplyFailed,
     Unavailable,
     Portable,
@@ -529,14 +530,18 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         }
         (UiCmd::BackupRestore(_), Ok(body)) => {
             if body.get("ok").and_then(Value::as_bool) == Some(true) {
-                let warning = body.get("autostart_warning").map(|warning| {
-                    match warning.get("code").and_then(Value::as_str) {
-                        Some("apply_failed") => RestoreWarning::ApplyFailed,
-                        Some("unavailable") => RestoreWarning::Unavailable,
-                        Some("portable") => RestoreWarning::Portable,
-                        _ => RestoreWarning::Unknown,
-                    }
-                });
+                let warning = if body.get("config_warning").is_some() {
+                    Some(RestoreWarning::ConfigUnreadable)
+                } else {
+                    body.get("autostart_warning").map(|warning| {
+                        match warning.get("code").and_then(Value::as_str) {
+                            Some("apply_failed") => RestoreWarning::ApplyFailed,
+                            Some("unavailable") => RestoreWarning::Unavailable,
+                            Some("portable") => RestoreWarning::Portable,
+                            _ => RestoreWarning::Unknown,
+                        }
+                    })
+                };
                 UiEvent::RestoreDone { warning }
             } else {
                 UiEvent::RestoreFailed("unconfirmed backup.restore".to_string())

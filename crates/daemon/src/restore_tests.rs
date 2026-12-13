@@ -1046,3 +1046,60 @@ fn restore_retention_failure_child() {
     assert!(failures[0]["code"].is_string());
     assert!(!lines.join("\n").contains("private-retention-detail"));
 }
+
+#[test]
+fn skipped_restore_settings_log_only_key_and_kind() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "restore_tests::skipped_restore_settings_log_child",
+            "--ignored",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "owned runtime-log child"]
+fn skipped_restore_settings_log_child() {
+    use clipmonger_core::runtime_log::{self, Role};
+    let fixture = Fixture::new();
+    runtime_log::init_global(&fixture.path, Role::Daemon).unwrap();
+    for (raw, kind) in [
+        (b"private-bad-value = [".as_slice(), "invalid_toml"),
+        (b"\xff", "not_utf8"),
+    ] {
+        let config = fixture.path.join("config.toml");
+        fs::write(&config, raw).unwrap();
+        fixture
+            .state
+            .handle("backup.create", &json!({"dest":fixture.archive}))
+            .unwrap();
+        let current = b"[history]\nmax_items=17\n";
+        fs::write(&config, current).unwrap();
+        fixture
+            .state
+            .set_config(clipmonger_core::Config::load(&config).unwrap());
+        let reply = fixture.restore().unwrap();
+        assert_eq!(
+            reply,
+            json!({"ok":true,"config_warning":{"code":"unreadable"}})
+        );
+        assert_eq!(fs::read(&config).unwrap(), current);
+        assert_eq!(fixture.texts(), ["original"]);
+        let lines = runtime_log::global_tail(&fixture.path, Role::Daemon, 100).unwrap();
+        assert!(!lines.join("\n").contains("private-bad-value"));
+        let record: serde_json::Value = lines
+            .iter()
+            .rev()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|r| r["event"] == "config.restore_skipped")
+            .unwrap();
+        assert_eq!(record["key"], "config.toml");
+        assert_eq!(record["kind"], kind);
+        for key in record.as_object().unwrap().keys() {
+            assert!(["ts", "sev", "event", "key", "kind"].contains(&key.as_str()));
+        }
+    }
+}
