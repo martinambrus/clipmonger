@@ -117,7 +117,7 @@ function contentOffer(mime, bytes, limit) {
 }
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
-function readBounded(state, mime, target, limit, maxBytes) {
+function readBounded(state, mime, target, limit, maxBytes, identity = false) {
     if (state.unavailable)
         return null;
     let selection;
@@ -159,6 +159,13 @@ function readBounded(state, mime, target, limit, maxBytes) {
                         return;
                     }
                     const size = output.get_data_size();
+                    // Privacy identities keep only a native digest, including a bounded
+                    // prefix for oversize data. A matching prefix stays refused.
+                    if (identity) {
+                        const bytes = output.steal_as_bytes().get_data() ?? new Uint8Array();
+                        finish({ mime, sizeHint: size, identityHash: nativeSha256(bytes) + (size >= limit + 1 ? ':oversize' : '') });
+                        return;
+                    }
                     // Reaching the bound says nothing about the unseen suffix.
                     if (size >= limit + 1)
                         finish({ mime, sizeHint: limit + 1, sizeUnknown: true });
@@ -204,6 +211,7 @@ export class CaptureRelay {
     textOffer = null;
     initialCapture = true;
     ownerGeneration = 0;
+    refusedSource = null;
     pendingReport = null;
     failedReport = null;
     textReadFailures = 0;
@@ -240,6 +248,7 @@ export class CaptureRelay {
      * the self-write window. */
     markSelfWrite(offers) {
         const hashed = offers.map((offer) => (offer.hash || !offer.bytes ? offer : { ...offer, hash: nativeSha256(offer.bytes) }));
+        this.refusedSource = null;
         this.diff.markSelfWrite(hashed, Date.now());
     }
     start() {
@@ -329,6 +338,34 @@ export class CaptureRelay {
             this.pendingSensitive = null;
             this.pendingReport = null;
         }
+    }
+    /** Without owner signals, only a changed MIME list and native content
+     * digest release a refusal. Failed reads keep it closed; matching oversize
+     * prefixes stay refused even if an unseen suffix changes. */
+    async refusalIdentity(clipboard, mimes) {
+        const parts = [mimes.slice().sort().join('\n')];
+        for (const mime of this.diff.captureMimes(mimes)) {
+            if (officeDocumentOffer(mime))
+                continue;
+            const target = mime === 'text/plain' ? mimes.find(m => UTF8_TEXT_MIME.test(m) || m === 'UTF8_STRING') ?? mime : mime;
+            const bounded = readBounded(this.boundedState, mime, target, this.diff.maxBytes, this.diff.maxBytes, true);
+            if (bounded) {
+                const offer = await bounded;
+                if (offer !== undefined) {
+                    if (!offer?.identityHash)
+                        return null;
+                    parts.push(`${mime}:${offer.identityHash}`);
+                    continue;
+                }
+            }
+            const bytes = mime.startsWith('text/plain')
+                ? await readText(clipboard).then(value => value === null ? null : new TextEncoder().encode(value))
+                : await readContent(clipboard, target);
+            if (!bytes)
+                return null;
+            parts.push(`${mime}:${nativeSha256(bytes)}`);
+        }
+        return parts.join('|');
     }
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
@@ -428,13 +465,24 @@ export class CaptureRelay {
             if (!current.popup)
                 this.lastOtherFocus = current;
             const sourcePrivacy = this.diff.preflight(mimes, focusedAppIds);
+            if (this.refusedSource && this.selectionHandler !== null && this.refusedSource.generation !== ownerGeneration)
+                this.refusedSource = null;
+            if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist') {
+                this.refusedSource = { generation: ownerGeneration, identity: this.selectionHandler === null
+                        ? await this.refusalIdentity(clipboard, mimes) : null };
+            }
+            else if (this.refusedSource && this.selectionHandler === null) {
+                const identity = await this.refusalIdentity(clipboard, mimes);
+                if (identity !== null && this.refusedSource.identity !== null && identity !== this.refusedSource.identity)
+                    this.refusedSource = null;
+            }
             if (!readyAfterRead())
                 return;
             if (this.pendingSensitive)
                 await this.deliverSensitive();
             if (!readyAfterRead())
                 return;
-            if (sourcePrivacy) {
+            if (sourcePrivacy || this.refusedSource) {
                 this.ipc.relay.recordSuccess();
                 return;
             }
