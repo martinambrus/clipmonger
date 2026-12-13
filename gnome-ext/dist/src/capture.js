@@ -233,7 +233,7 @@ export class CaptureRelay {
             // A change during this read sets the flag again for the next poll.
             const changed = this.ownerChanged || this.selectionHandler === null;
             this.ownerChanged = false;
-            for (const mime of mimes) {
+            for (const mime of this.diff.captureMimes(mimes)) {
                 if (officeDocumentOffer(mime)) {
                     offers.push({ mime, sizeHint: 0 });
                     continue;

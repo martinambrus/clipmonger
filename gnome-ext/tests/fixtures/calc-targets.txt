@@ -1,0 +1,26 @@
+# TARGETS offered by LibreOffice Calc 24.2 (GTK3, Ubuntu 24.04 GNOME 46) for a copied cell, read with xclip -t TARGETS via Xwayland, 2026-12-13
+application/x-libreoffice-internal-id-8289
+STRING
+text/plain
+UTF8_STRING
+text/plain;charset=utf-8
+text/plain;charset=utf-8
+application/vnd.oasis.opendocument.text-flat-xml
+text/richtext
+text/rtf
+application/x-libreoffice-tsvc
+text/plain;charset=utf-16
+application/x-openoffice-dif;windows_formatname="DIF"
+application/x-openoffice-link;windows_formatname="Link"
+application/x-openoffice-sylk;windows_formatname="Sylk"
+text/html
+image/bmp
+application/x-openoffice-bitmap;windows_formatname="Bitmap"
+image/png
+application/x-openoffice-wmf;windows_formatname="Image WMF"
+application/x-openoffice-emf;windows_formatname="Image EMF"
+application/x-openoffice-gdimetafile;windows_formatname="GDIMetaFile"
+application/x-openoffice-objectdescriptor-xml;windows_formatname="Star Object Descriptor (XML)";classname="47BBB4CB-CE4C-4E80-a591-42d9ae74950f";typename="LibreOffice 24.2 Spreadsheet";viewaspect="1";width="2259";height="452";posx="0";posy="0"
+application/x-openoffice-embed-source-xml;windows_formatname="Star Embed Source (XML)"
+TARGETS
+TIMESTAMP

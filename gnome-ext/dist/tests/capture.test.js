@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { PollDiff } from '../src/polddiff.js';
 import { createIdGen } from '../src/codec.js';
 register('./shell-loader.js', import.meta.url);
@@ -8,10 +9,16 @@ let ownerChanged = null;
 let mimeRead = () => ['text/plain'];
 let text = 'synthetic first clipboard';
 let hookFails = false;
+let contentReads = [];
+let textReads = 0;
 globalThis.__captureShell = {
     St: { ClipboardType: { CLIPBOARD: 1 }, Clipboard: { get_default: () => ({
                 get_mimetypes: () => mimeRead(),
-                get_text: (_type, done) => done(null, text),
+                get_text: (_type, done) => { textReads++; done(null, text); },
+                get_content: (_type, mime, done) => {
+                    contentReads.push(mime);
+                    done(null, { get_data: () => new Uint8Array([1, 2]) });
+                },
             }) } },
     Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
     GLib: { PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
@@ -26,7 +33,9 @@ globalThis.global = { display: { get_selection: () => ({
             }, disconnect: () => { },
         }) } };
 const { CaptureRelay } = await import('../src/capture.js');
-function fixture(failedHook = false) {
+function fixture(failedHook = false, diff = new PollDiff()) {
+    contentReads = [];
+    textReads = 0;
     ownerChanged = null;
     hookFails = failedHook;
     mimeRead = () => ['text/plain'];
@@ -37,7 +46,7 @@ function fixture(failedHook = false) {
         request: async (frame) => { frames.push(frame); if (reject)
             throw new Error('offline'); },
     };
-    const relay = new CaptureRelay(ipc, new PollDiff());
+    const relay = new CaptureRelay(ipc, diff);
     relay.start();
     return { frames, relay, fail: () => { reject = true; }, recover: () => { reject = false; },
         poll: () => relay.pollOnce() };
@@ -88,5 +97,48 @@ test('an empty first poll consumes initial', async () => {
     text = 'synthetic later clipboard';
     await f.poll();
     assert.deepEqual(flags(f.frames), [false]);
+    f.relay.stop();
+});
+test('relay captures exact Calc targets without reading or reporting the long descriptor', async () => {
+    const f = fixture();
+    mimeRead = () => readFileSync(new URL('../../tests/fixtures/calc-targets.txt', import.meta.url), 'utf8')
+        .trimEnd().split('\n').slice(1);
+    await f.poll();
+    assert.equal(textReads, 1);
+    assert.deepEqual(contentReads, ['text/rtf', 'text/html', 'image/png']);
+    const report = f.frames.find((frame) => frame.method === 'capture.report');
+    assert.ok(report);
+    const params = report.params;
+    assert.equal(params.payloads['text/plain'], 'c3ludGhldGljIGZpcnN0IGNsaXBib2FyZA==');
+    assert.ok(params.event.offers.some((offer) => offer.mime.includes('embed-source')));
+    assert.ok(params.event.offers.every((offer) => offer.mime.length <= 128 && offer.mime.includes('/')));
+    f.relay.stop();
+});
+test('relay skips invalid configured targets before reading and bounds all report formats', async () => {
+    const invalid = ['image/' + 'a'.repeat(123), 'image/\u00e9', 'image/a\n', 'TARGETS'];
+    const formats = ['text/plain', ...Array.from({ length: 39 }, (_, i) => `image/x-${i}`), ...invalid];
+    const f = fixture(false, new PollDiff({ formats }));
+    mimeRead = () => [...invalid, ...formats, 'application/x-openoffice-embed-source-xml'];
+    await f.poll();
+    assert.equal(textReads, 1);
+    assert.ok(contentReads.every((mime) => !invalid.includes(mime)));
+    assert.ok(contentReads.length <= 30);
+    const report = f.frames.find((frame) => frame.method === 'capture.report');
+    assert.ok(report);
+    assert.ok(report.params.event.offers.length <= 32);
+    f.relay.stop();
+});
+test('strict relay sees an invalid configured target among 40 offers before any payload read', async () => {
+    const invalid = 'image/' + 'a'.repeat(123);
+    const f = fixture(false, new PollDiff({ strict: true, formats: [invalid] }));
+    // Empty sensitive text avoids retaining a secret hash in this synthetic Shell.
+    text = '';
+    mimeRead = () => [...Array.from({ length: 39 }, (_, i) => `application/x-${i}`), invalid];
+    await f.poll();
+    assert.deepEqual(contentReads, []);
+    const report = f.frames.find((frame) => frame.method === 'capture.report');
+    assert.ok(report);
+    assert.equal(report.params.event.sensitive, true);
+    assert.deepEqual(report.params.event.offers, []);
     f.relay.stop();
 });
