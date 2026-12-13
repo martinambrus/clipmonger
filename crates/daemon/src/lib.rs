@@ -7888,6 +7888,13 @@ mod tests {
     }
 
     #[test]
+    fn office_document_offer_accepts_gnome_stand_in() {
+        assert!(super::office_document_offer(
+            "application/x-openoffice-objectdescriptor-xml"
+        ));
+    }
+
+    #[test]
     fn office_copy_with_blank_text_keeps_its_picture() {
         // An office picture copy can come with empty text: the picture is
         // then the copy itself.
