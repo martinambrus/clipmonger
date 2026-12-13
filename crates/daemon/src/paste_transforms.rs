@@ -20,9 +20,16 @@ pub(super) fn transform_payloads<'a>(
         .ok_or_else(|| IpcError::new("invalid", "unknown transform".into()))?;
     let text = plain_text(payloads)
         .ok_or_else(|| IpcError::new("invalid", "no text to transform".into()))?;
+    let transformed = transform.apply(&text);
+    if transformed.is_empty() {
+        return Err(IpcError::new(
+            "invalid",
+            "nothing to paste after the transform".into(),
+        ));
+    }
     Ok(Cow::Owned(vec![(
         "text/plain;charset=utf-8".into(),
-        transform.apply(&text).into_bytes(),
+        transformed.into_bytes(),
     )]))
 }
 

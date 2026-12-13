@@ -18,7 +18,8 @@ reserved for the release that passes all seg-11 §5 gates.
   or text without blank lines. Available in both popup layouts for text and
   file lists, including mixed clips; the stored clip stays unchanged. Title and
   sentence case keep leading digits lowercase, and sentence case recognises
-  closing quotes and brackets after sentence punctuation.
+  closing quotes and brackets after sentence punctuation. A transform that leaves
+  no text returns an error instead of pasting an empty payload.
 
 - `paste.execute` accepts text transforms (plain, trim, upper, lower, title,
   sentence, one_line and no_blank_lines), delivering UTF-8 plain text while
