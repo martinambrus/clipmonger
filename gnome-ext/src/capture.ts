@@ -101,7 +101,7 @@ interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number
 
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
-function readBounded(state: BoundedState, mime: string, target: string, limit: number, maxBytes: number, identity = false): Promise<ReadOffer | null | undefined> | null {
+function readBounded(state: BoundedState, mime: string, target: string, limit: number, maxBytes: number, identity = false, identityBound = limit): Promise<ReadOffer | null | undefined> | null {
   if (state.unavailable) return null;
   let selection: any;
   try { selection = (globalThis as any).global?.display?.get_selection?.(); } catch { return null; }
@@ -120,7 +120,8 @@ function readBounded(state: BoundedState, mime: string, target: string, limit: n
       resolve(offer);
     }
     try {
-      selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, limit + 1, output, cancellable,
+      const transferBound = identity ? Math.max(limit, identityBound) : limit;
+      selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, transferBound + 1, output, cancellable,
         (_selection: any, result: any) => {
           try {
             const ok = selection.transfer_finish(result);
@@ -132,11 +133,10 @@ function readBounded(state: BoundedState, mime: string, target: string, limit: n
             // prefix for oversize data. A matching prefix stays refused.
             if (identity) {
               const bytes = output.steal_as_bytes().get_data() ?? new Uint8Array();
-              const hash = nativeSha256(bytes);
-              const identityHash = hash + (size >= limit + 1 ? ':oversize' : '');
+              const identityHash = nativeSha256(bytes.subarray(0, identityBound + 1)) + (size >= identityBound + 1 ? ':oversize' : '');
               finish(size > Math.min(limit, maxBytes)
-                ? { mime, sizeHint: size, sizeUnknown: size >= limit + 1, identityHash }
-                : { mime, ...(size ? { bytes, hash } : { sizeHint: 0 }), identityHash });
+                ? { mime, sizeHint: size, sizeUnknown: size >= transferBound + 1, identityHash }
+                : { ...contentOffer(mime, bytes, Math.min(limit, maxBytes)), identityHash });
               return;
             }
             // Reaching the bound says nothing about the unseen suffix.
@@ -153,8 +153,8 @@ function readBounded(state: BoundedState, mime: string, target: string, limit: n
   });
 }
 
-async function readOffer(state: BoundedState, clipboard: any, mime: string, target: string | null, limit: number, maxBytes: number, text = false, identity = false): Promise<ReadOffer | null> {
-  const bounded = target === null ? null : readBounded(state, mime, target, limit, maxBytes, identity);
+async function readOffer(state: BoundedState, clipboard: any, mime: string, target: string | null, limit: number, maxBytes: number, text = false, identity = false, identityBound = limit): Promise<ReadOffer | null> {
+  const bounded = target === null ? null : readBounded(state, mime, target, limit, maxBytes, identity, identityBound);
   if (bounded) {
     const offer = await bounded;
     if (offer !== undefined) return offer;
@@ -166,7 +166,7 @@ async function readOffer(state: BoundedState, clipboard: any, mime: string, targ
     if (value === null) return null;
     const bytes = new TextEncoder().encode(value);
     const offer: ReadOffer = contentOffer(mime, bytes, Math.min(limit, maxBytes));
-    if (identity) offer.identityHash = nativeSha256(bytes.subarray(0, limit + 1)) + (bytes.length >= limit + 1 ? ':oversize' : '');
+    if (identity) offer.identityHash = nativeSha256(bytes.subarray(0, identityBound + 1)) + (bytes.length >= identityBound + 1 ? ':oversize' : '');
     return offer;
   }
   const bytes = await readContent(clipboard, target!);
@@ -485,9 +485,11 @@ export class CaptureRelay {
           // charset, so leave it and other encodings to St's text negotiation.
           const target = mimesKnown ? (mimes.find(m => UTF8_TEXT_MIME.test(m))
             ?? mimes.find(m => m === 'UTF8_STRING') ?? null) : null;
-          const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}`;
+          const identity = this.sensitiveTextHash !== null;
+          const bound = this.sensitiveTextBound;
+          const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}:${identity}:${bound}`;
           const textOffer = this.textOffer?.key === key ? this.textOffer.offer
-            : await readOffer(this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true, this.sensitiveTextHash !== null);
+            : await readOffer(this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true, identity, bound);
           if (!readyAfterRead()) return;
           // A new owner needs its own allowance, including when it changes
           // while an old owner's text read is waiting on the watchdog.
@@ -515,12 +517,9 @@ export class CaptureRelay {
             console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${text?.length ?? 'unavailable'} chars)`);
           }
           if (textOffer && (textOffer.sizeHint || textOffer.bytes?.length)) {
-            // Keep the original secret's bound when settings change. A larger
-            // read can identify its old prefix; an insufficient read stays private.
-            const bound = this.sensitiveTextBound;
-            const hash = textOffer.bytes && this.sensitiveTextHash !== null
-              ? nativeSha256(textOffer.bytes.subarray(0, bound + 1)) + (textOffer.bytes.length >= bound + 1 ? ':oversize' : '')
-              : textOffer.identityHash ?? textOffer.hash;
+            // The read caches an identity at the original secret's bound,
+            // so unchanged clipboard polls do no native byte work.
+            const hash = textOffer.identityHash ?? textOffer.hash;
             const incompleteIdentity = !textOffer.bytes && bound !== limit && !textOffer.hash;
             // The re-offered text of a sensitive copy: skip the whole copy.
             if (this.sensitiveTextHash !== null && (hash === this.sensitiveTextHash || incompleteIdentity)) { this.ipc.relay.recordSuccess(); return; }
