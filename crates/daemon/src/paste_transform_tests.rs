@@ -16,13 +16,23 @@ fn transformed_paste_uses_original_clip_and_only_utf8_text() {
     else {
         panic!("stored original")
     };
-    state
+    let IngestOutcome::Stored(newer) = state
         .ingest_capture_id(
             "test",
             false,
             &[("text/plain".into(), b"newer".to_vec())],
             false,
         )
+        .unwrap()
+    else {
+        panic!("stored newer")
+    };
+    state
+        .store_read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .bump_clip(newer, 2)
         .unwrap();
     state
         .store_read()
