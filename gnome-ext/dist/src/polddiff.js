@@ -40,6 +40,14 @@ export class PollDiff {
         return offers.some((offer) => ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0]) &&
             exceedsFormatLimit(offer.mime, offer.bytes?.length ?? offer.sizeHint ?? 0, this.formatLimits));
     }
+    /** Once text decides the outcome, more clipboard data cannot change it. */
+    skipRead(mime, offers) {
+        const textDropped = this.textDropped(offers);
+        if (textDropped && ['text/html', 'text/rtf', 'application/rtf'].includes(mime.split(';')[0]))
+            return true;
+        return !textDropped && offers.some((offer) => offer.mime.split(';')[0] === 'text/plain' &&
+            !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes));
+    }
     retained(offers, office) {
         const textDropped = this.textDropped(offers);
         return offers.filter((offer) => !exceedsFormatLimit(offer.mime, offer.bytes?.length ?? offer.sizeHint ?? 0, this.formatLimits) &&
@@ -64,8 +72,9 @@ export class PollDiff {
     markSelfWrite(offers, nowMs) {
         const wanted = this.selectedOffers(offers).filter((offer) => !officeDocumentOffer(offer.mime));
         const retained = this.retained(wanted, false);
+        // Dropped formats have no observable size after a bounded or skipped read.
         this.selfWriteFp = fingerprintOffers(wanted.map((offer) => retained.includes(offer)
-            ? offer : { mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint }));
+            ? offer : { mime: offer.mime, sizeHint: 0 }));
         this.selfWriteExpiry = nowMs + this.selfWriteTtlMs;
     }
     configuredWants(mime) {
@@ -135,7 +144,7 @@ export class PollDiff {
         const fp = wholeTruncated
             ? wanted.map((offer) => `${offer.mime}:${offer.bytes?.length ?? offer.sizeHint ?? '?'}:oversize`).sort().join('|')
             : fingerprintOffers(wanted.map((offer) => retained.includes(offer) && withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)
-                ? offer : { mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint }));
+                ? offer : { mime: offer.mime, sizeHint: 0 }));
         if (fp === this.selfWriteFp && this.selfWriteFp !== '') {
             if (nowMs <= this.selfWriteExpiry) {
                 this.selfWriteFp = '';

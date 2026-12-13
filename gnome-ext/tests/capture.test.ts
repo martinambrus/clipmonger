@@ -1659,3 +1659,63 @@ test('a late read failure from a closed socket leaves its replacement connected'
   assert.equal((ipc as any).input, replacement);
   ipc.disable();
 });
+
+
+test('format-limited text skips rich companions while retaining an independent picture', async () => {
+  for (const bounded of [false, true]) {
+    const diff = new PollDiff({ maxBytes: 10, formatLimits: { text: 2 } });
+    const f = fixture(false, diff);
+    mimeRead = () => ['image/png', 'text/html', 'application/rtf', 'text/rtf', 'text/plain'];
+    text = 'too long';
+    const reads: string[] = [];
+    if (bounded) boundedTransfer = (_type: number, mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+      reads.push(mime);
+      stream.write(mime === 'text/plain' ? new TextEncoder().encode(text).subarray(0, bound) : new Uint8Array([1, 2]));
+      queueMicrotask(() => done(null, {}));
+    };
+    try {
+      await f.poll();
+      assert.deepEqual(bounded ? reads : ['text/plain', ...contentReads], ['text/plain', 'image/png']);
+      const params = f.frames[0].params as any;
+      assert.deepEqual(params.payloads, { 'image/png': 'AQI=' });
+      assert.deepEqual(params.event.truncated, []);
+      assert.ok(params.event.offers.some((offer: any) => offer.mime === 'text/html' && offer.bytes_hint === 0));
+    } finally { f.relay.stop(); }
+  }
+});
+
+test('text over max_bytes skips every later payload and reports their unknown sizes', async () => {
+  const diff = new PollDiff({ maxBytes: 2 });
+  diff.officePictureSplit = ['libreoffice-calc'];
+  const f = fixture(false, diff);
+  focusWindow = { get_wm_class: () => 'libreoffice-calc' };
+  mimeRead = () => ['image/png', 'text/html', 'text/rtf', 'text/uri-list', 'text/plain', 'application/x-openoffice-objectdescriptor-xml'];
+  text = 'too long';
+  try {
+    await f.poll();
+    assert.deepEqual(contentReads, []);
+    const params = f.frames[0].params as any;
+    assert.deepEqual(params.payloads, {});
+    assert.deepEqual(params.event.truncated, ['text/plain']);
+    for (const mime of ['image/png', 'text/html', 'text/rtf', 'text/uri-list'])
+      assert.ok(params.event.offers.some((offer: any) => offer.mime === mime && offer.bytes_hint === 0), mime);
+  } finally { f.relay.stop(); }
+});
+
+test('bounded and skipped formats still suppress the paste that wrote them', async () => {
+  const diff = new PollDiff({ maxBytes: 10, formatLimits: { text: 2 } });
+  const f = fixture(false, diff);
+  mimeRead = () => ['text/plain', 'text/html', 'image/png'];
+  text = 'too long';
+  f.relay.markSelfWrite([
+    { mime: 'text/plain', bytes: new TextEncoder().encode(text) },
+    { mime: 'text/html', bytes: new Uint8Array([3, 4, 5]) },
+    { mime: 'image/png', bytes: new Uint8Array([1, 2]) },
+  ]);
+  boundedTransfer = (_type: number, mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+    stream.write(mime === 'text/plain' ? new TextEncoder().encode(text).subarray(0, bound) : new Uint8Array([1, 2]));
+    queueMicrotask(() => done(null, {}));
+  };
+  try { await f.poll(); assert.equal(f.frames.length, 0); }
+  finally { f.relay.stop(); }
+});

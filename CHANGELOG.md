@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- On GNOME, copies with text over a size limit avoid fetching extra formats
+  that cannot be saved, keeping large copies more responsive.
+
 - On GNOME, large copies no longer hold up the desktop while their contents
   are checked and sent to Clipmonger.
 

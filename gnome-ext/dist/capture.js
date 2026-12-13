@@ -491,6 +491,10 @@ export class CaptureRelay {
                 else {
                     if (mime.startsWith('image/') && discardOfficePictures)
                         continue;
+                    if (this.diff.skipRead(mime, offers)) {
+                        offers.push({ mime, sizeHint: 0 });
+                        continue;
+                    }
                     // Images, file lists and rich text: read the bytes, so the extension
                     // (the only capture path on GNOME Wayland) stores the whole clip.
                     // Without the owner-changed signal every poll reads (fallback).
