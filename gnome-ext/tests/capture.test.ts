@@ -899,3 +899,26 @@ test('an exception in decide counts toward capture-paused and releases the read 
     assert.equal(f.frames.length, 0);
   } finally { f.relay.stop(); }
 });
+
+for (const sensitive of [false, true]) {
+  test(`reconnect during a slow ${sensitive ? 'sensitive' : 'ordinary'} read commits delivery on the new connection`, async () => {
+    const f = fixture();
+    try {
+      if (sensitive) mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+      let answer: ((value: string | null) => void) | undefined;
+      textRead = done => { answer = done; };
+      const pending = f.poll();
+      await Promise.resolve();
+      assert.ok(answer);
+      f.reconnect();
+      answer(text);
+      await pending;
+      textRead = done => done(text);
+      await f.poll(); await f.poll();
+      assert.equal(f.frames.length, 1);
+      assert.equal(f.connection.consecutiveFailures, 0);
+      if (sensitive) assert.ok((f.relay as any).sensitiveReported);
+      else assert.equal((f.relay as any).pendingReport, null);
+    } finally { f.relay.stop(); }
+  });
+}
