@@ -148,3 +148,41 @@ fn unreadable_config_uses_defaults_and_reports_the_file() {
     assert_eq!(cfg.load_problems[0].key, "config.toml");
     assert_eq!(cfg.load_problems[0].reason, "unreadable");
 }
+
+#[test]
+fn bare_privacy_strings_are_validated_as_single_entries() {
+    let cfg = Profile::new("[privacy]\ndenylist='keepassxc'\nignore_patterns='^secret$'\n[monitor]\nignores='private-app'\n").load();
+    assert_eq!(cfg.privacy.denylist, ["keepassxc"]);
+    assert_eq!(cfg.privacy.ignore_patterns, ["^secret$"]);
+    assert_eq!(cfg.monitor.ignores, ["private-app"]);
+    assert!(cfg.load_problems.is_empty());
+
+    let invalid = Profile::new("[privacy]\nignore_patterns='(bad'\n").load();
+    assert!(invalid.privacy.ignore_patterns.is_empty());
+    assert_eq!(invalid.load_problems.len(), 1);
+    assert_eq!(invalid.load_problems[0].key, "privacy.ignore_patterns[0]");
+}
+
+#[test]
+fn malformed_privacy_sections_choose_stricter_flags() {
+    let cfg =
+        Profile::new("privacy=true\npopup=5\nupdates='off'\n[history]\nmax_items=17\n").load();
+    assert!(cfg.privacy.strict);
+    assert!(cfg.popup.hide_from_capture);
+    assert!(!cfg.updates.check);
+    assert_eq!(cfg.history.max_items, 17);
+    let keys: Vec<_> = cfg.load_problems.iter().map(|p| p.key.as_str()).collect();
+    assert_eq!(keys, ["popup", "privacy", "updates"]);
+}
+
+#[test]
+fn valid_privacy_flags_keep_the_explicit_choices() {
+    let cfg = Profile::new(
+        "[privacy]\nstrict=false\n[popup]\nhide_from_capture=false\n[updates]\ncheck=true\n",
+    )
+    .load();
+    assert!(!cfg.privacy.strict);
+    assert!(!cfg.popup.hide_from_capture);
+    assert!(cfg.updates.check);
+    assert!(cfg.load_problems.is_empty());
+}

@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- Bare strings in privacy lists are kept as single entries, and malformed
+  privacy, popup and updates sections use the stricter privacy flags.
+
 - An invalid value in config.toml now defaults only that setting, preserving
   other settings and unknown keys. Invalid privacy settings fall back to the
   stricter choice, and privacy lists keep their valid entries. Settings names
