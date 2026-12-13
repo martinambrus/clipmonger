@@ -130,3 +130,40 @@ fn write_access_probe_does_not_change_or_create_a_config() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn commit_keeps_success_after_replacement_when_directory_sync_is_denied() {
+    use clipmonger_core::config_stage::ConfigStage;
+    use std::os::unix::fs::PermissionsExt;
+    if std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .unwrap()
+        .stdout
+        == b"0\n"
+    {
+        eprintln!("skipped: root bypasses directory permissions");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("config-sync-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::write(&path, b"original bytes").unwrap();
+    let stage = ConfigStage::create(&path, b"new bytes").unwrap();
+    // Rename needs write and search access; opening the directory needs read access.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let cannot_sync = fs::File::open(&dir).is_err();
+    let result = stage.commit();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let entries = fs::read_dir(&dir).unwrap().count();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(cannot_sync, "the directory must refuse opening for sync");
+    assert!(
+        result.is_ok(),
+        "a visible replacement must remain successful"
+    );
+    assert_eq!(bytes, b"new bytes");
+    assert_eq!(entries, 1, "no staging file is left behind");
+}

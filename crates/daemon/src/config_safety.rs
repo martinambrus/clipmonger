@@ -154,6 +154,10 @@ fn backup_original(target: &Path) -> std::io::Result<Option<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let mut seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(std::io::Error::other)?
@@ -170,7 +174,10 @@ fn backup_original(target: &Path) -> std::io::Result<Option<String>> {
         }
         match options.open(&path) {
             Ok(mut file) => {
-                let written = file.write_all(&original).and_then(|()| file.sync_all());
+                let written = file
+                    .write_all(&original)
+                    .and_then(|()| file.sync_all())
+                    .and_then(|()| clipmonger_core::store::fsync_dir(parent));
                 drop(file);
                 if let Err(error) = written {
                     let _ = fs::remove_file(&path);

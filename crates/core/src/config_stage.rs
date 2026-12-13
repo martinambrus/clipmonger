@@ -97,12 +97,20 @@ impl ConfigStage {
         ))
     }
     /// Atomically replace the destination, including existing files on Windows.
+    /// Syncing the parent directory on Unix is best-effort after replacement.
     ///
     /// # Errors
     /// Returns an I/O error if replacement fails; the staged file is then removed.
     pub fn commit(mut self) -> std::io::Result<()> {
         fs::rename(&self.path, &self.target)?;
         self.committed = true;
+        let parent = self
+            .target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        // Callers treat an error as no replacement and may roll back OS settings.
+        let _ = crate::store::fsync_dir(parent);
         Ok(())
     }
 }
