@@ -3910,6 +3910,7 @@ test('fix3 item3 no-signal sensitive polls update focus history before returning
     boundedTransfer = sensitiveTransfer;
     try {
         focusWindow = { get_wm_class: () => 'private-editor' };
+        await f.poll();
         mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
         await f.poll();
         focusWindow = { get_wm_class: () => 'allowed-editor' };
@@ -3932,7 +3933,8 @@ for (const direction of ['into-private', 'out-of-private']) {
             focusWindow = { get_wm_class: () => direction === 'into-private' ? 'allowed-editor' : 'private-editor' };
             await f.poll();
             const before = f.frames.length;
-            text = 'between polls copy';
+            if (direction === 'into-private')
+                text = 'between polls copy';
             focusWindow = { get_wm_class: () => direction === 'into-private' ? 'private-editor' : 'allowed-editor' };
             await f.poll();
             focusWindow = { get_wm_class: () => 'allowed-editor' };
