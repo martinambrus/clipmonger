@@ -1338,8 +1338,11 @@ impl StubSeen {
     }
 }
 
-/// Native copy identities distinguish a repeated poll from a new copy.
-/// Without them, the short bridge window also bounds same-origin repeats.
+/// Whether `next` is another capture path's report of the last stub's copy.
+/// On GNOME Xorg one oversized copy is seen by the X11 watcher and by the
+/// extension; a stub has no content for the payload merge to compare, so
+/// formats, origin and timing decide. The same path reporting again is a
+/// new copy and keeps its own row unless both reports identify the same copy.
 fn repeat_stub(last: Option<&StubSeen>, next: &StubSeen) -> bool {
     last.is_some_and(|last| {
         if last.mimes != next.mimes {
@@ -1352,6 +1355,7 @@ fn repeat_stub(last: Option<&StubSeen>, next: &StubSeen) -> bool {
             if let (Some(last), Some(next)) = (&last.copy, &next.copy) {
                 return last == next;
             }
+            return false;
         }
         (0..STUB_REPEAT_MS).contains(&next.at_ms.saturating_sub(last.at_ms))
     })
@@ -11962,8 +11966,8 @@ mod oversize_source_controls {
             "the extension's report of the same copy"
         );
         assert!(
-            !ingest("x11", "image/png", 1_300),
-            "the same path can repeat the same observation"
+            ingest("x11", "image/png", 1_300),
+            "the same path reporting again is a new copy"
         );
         assert!(
             ingest("gnome", "text/html", 1_400),
@@ -11977,7 +11981,7 @@ mod oversize_source_controls {
                 .as_array()
                 .unwrap()
                 .len(),
-            3
+            4
         );
     }
 
@@ -12023,7 +12027,23 @@ mod oversize_source_controls {
             Some(&last),
             &seen("gnome", "image/png", 3_000)
         ));
-        assert!(repeat_stub(Some(&last), &seen("x11", "image/png", 1_100)));
+        assert!(!repeat_stub(Some(&last), &seen("x11", "image/png", 1_100)));
+        let identified = StubSeen {
+            copy: Some("copy-1".into()),
+            ..last.clone()
+        };
+        let later = StubSeen {
+            at_ms: 10_000,
+            ..identified.clone()
+        };
+        assert!(repeat_stub(Some(&identified), &later));
+        let different = StubSeen {
+            copy: Some("copy-2".into()),
+            ..later
+        };
+        assert!(!repeat_stub(Some(&identified), &different));
+        assert!(!repeat_stub(Some(&identified), &last));
+        assert!(!repeat_stub(Some(&last), &identified));
         assert!(!repeat_stub(
             Some(&last),
             &seen("gnome", "text/html", 1_100)
