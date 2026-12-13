@@ -15,6 +15,9 @@ use clipmonger_ipc::framing::pipe_name_for;
 #[cfg(unix)]
 use clipmonger_ipc::framing::socket_path_for;
 
+#[cfg(any(linux_wayland, linux_x11, test))]
+mod capture_setup;
+
 fn usage() -> ! {
     eprintln!("usage: clipmonger-daemon --profile-dir <path> [--headless] [--script <file>]");
     std::process::exit(2);
@@ -949,26 +952,33 @@ fn setup_session_backends(
     setup_windows_backend(profile, state, config, backend_shutdown);
     #[cfg(macos_backend)]
     setup_macos_backend(profile, state, config, backend_shutdown);
-    #[cfg(linux_x11)]
-    {
-        let (want_x11, _) = want_backends(
-            std::env::var("DISPLAY").ok().as_deref(),
-            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
-        );
-        if want_x11 {
-            setup_x11_backend(profile, state, config, backend_shutdown);
-        }
-    }
-    #[cfg(linux_wayland)]
-    {
-        let (_, want_wayland) = want_backends(
-            std::env::var("DISPLAY").ok().as_deref(),
-            std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
-        );
-        if want_wayland {
-            setup_wayland_backend(state, config, backend_shutdown);
-        }
-    }
+    #[cfg(any(linux_wayland, linux_x11))]
+    capture_setup::setup_capture_routes(
+        || {
+            #[cfg(linux_wayland)]
+            {
+                let (_, want_wayland) = want_backends(
+                    std::env::var("DISPLAY").ok().as_deref(),
+                    std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+                );
+                if want_wayland {
+                    setup_wayland_backend(state, config, backend_shutdown);
+                }
+            }
+        },
+        || {
+            #[cfg(linux_x11)]
+            {
+                let (want_x11, _) = want_backends(
+                    std::env::var("DISPLAY").ok().as_deref(),
+                    std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+                );
+                if want_x11 {
+                    setup_x11_backend(profile, state, config, backend_shutdown);
+                }
+            }
+        },
+    );
     let _ = (profile, state, config, backend_shutdown);
 }
 
@@ -1325,6 +1335,8 @@ async fn async_main(args: Vec<String>) {
         clipmonger_daemon::desktop_entry::ensure(&sibling_ui_exe(), &daemon_exe);
     }
     let backend_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(linux_x11)]
+    state.begin_capture_setup();
     setup_session_backends(&profile, &state, &config, &backend_shutdown);
     let stop: Arc<tokio::sync::Notify> = Arc::new(tokio::sync::Notify::new());
     let stop_handler = Arc::clone(&stop);

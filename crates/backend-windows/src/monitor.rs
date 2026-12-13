@@ -291,6 +291,7 @@ fn capture_event_from_offers(
         .collect();
     CaptureEvent {
         native_sequence: None,
+        initial: false,
         offers,
         origin: CaptureOrigin::Clipboard,
         sensitive: refused_privacy_marker || crate::optout::should_skip(&decoded),
@@ -348,6 +349,7 @@ fn current_event(policy: &crate::capture_policy::CapturePolicy) -> Result<Captur
             crate::capture_policy::Admission::OwnerDenied => {
                 return Ok(CaptureEvent {
                     native_sequence: sequence,
+                    initial: false,
                     offers: vec![FormatOffer {
                         mime: "text/plain".into(),
                         bytes_hint: None,
@@ -571,7 +573,8 @@ impl PollState {
             if let Some(seq) = seq {
                 if Some(seq) != self.last_seq {
                     match current_event() {
-                        Ok(event) => {
+                        Ok(mut event) => {
+                            event.initial = false;
                             let fp = content_fingerprint(&event);
                             self.last_seq = event.native_sequence.or(Some(seq));
                             self.last_hash = Some(fp);
@@ -583,7 +586,10 @@ impl PollState {
                 }
             }
             if events.is_empty() {
-                if let Ok(event) = current_event() {
+                if let Ok(mut event) = current_event() {
+                    event.initial = self.last_hash.is_none()
+                        && event.native_sequence.is_some()
+                        && event.native_sequence == self.last_seq;
                     if !event.offers.is_empty() {
                         let fp = content_fingerprint(&event);
                         if self.last_hash.as_deref() != Some(&fp) {
@@ -717,6 +723,7 @@ mod tests {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: offers.to_vec(),
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: true,
@@ -746,6 +753,7 @@ mod tests {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: offers.to_vec(),
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: false,
@@ -771,6 +779,7 @@ mod tests {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: offers.to_vec(),
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: false,
@@ -796,6 +805,7 @@ mod tests {
         let offers = [offer("text/plain"), offer("text/html")];
         let event = clipmonger_platform::types::CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: offers.to_vec(),
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: false,
@@ -974,6 +984,7 @@ mod tests {
                     if reads.get() == 1 {
                         Ok(CaptureEvent {
                             native_sequence: None,
+                            initial: false,
                             offers: vec![offer("text/plain")],
                             origin: CaptureOrigin::Clipboard,
                             sensitive: true,
@@ -1024,6 +1035,7 @@ mod tests {
                 || {
                     Ok(CaptureEvent {
                         native_sequence: None,
+                        initial: false,
                         offers: vec![offer("text/html")],
                         origin: CaptureOrigin::Clipboard,
                         sensitive: false,
@@ -1053,6 +1065,7 @@ mod tests {
     fn text_event(sequence: u32) -> clipmonger_platform::types::CaptureEvent {
         clipmonger_platform::types::CaptureEvent {
             native_sequence: Some(sequence),
+            initial: false,
             offers: vec![offer("text/plain")],
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: false,
@@ -1100,6 +1113,79 @@ mod tests {
         assert_eq!(events.len(), 1, "the capture boundary still sees the write");
         assert_eq!(state.last_seq, Some(7));
         assert_eq!(probes.get(), 1, "the probe is asked once per sequence");
+    }
+
+    #[test]
+    fn fix1_unavailable_sequence_never_marks_a_read_initial() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        for (last_seq, current_seq, native_sequence) in [
+            (None, None, None),
+            (Some(7), None, None),
+            (None, Some(7), None),
+            (None, Some(7), Some(7)),
+        ] {
+            let mut state = super::PollState {
+                last_seq,
+                ..super::PollState::default()
+            };
+            let events = state
+                .poll(
+                    &rx,
+                    std::time::Duration::from_millis(1),
+                    || current_seq,
+                    |_| false,
+                    || {
+                        let mut event = text_event(7);
+                        event.native_sequence = native_sequence;
+                        Ok(event)
+                    },
+                    |_| "synthetic".into(),
+                    |_| {},
+                )
+                .unwrap();
+            assert_eq!(events.len(), 1);
+            assert!(
+                !events[0].initial,
+                "missing startup sequence cannot establish an initial snapshot"
+            );
+        }
+    }
+
+    #[test]
+    fn idle_startup_snapshot_is_initial_but_a_later_sequence_is_not() {
+        use super::PollState;
+        use std::time::Duration;
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut state = PollState {
+            last_seq: Some(7),
+            ..PollState::default()
+        };
+        let first = state
+            .poll(
+                &rx,
+                Duration::from_millis(1),
+                || Some(7),
+                |_| false,
+                || Ok(text_event(7)),
+                |_| "first".into(),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].initial);
+        let second = state
+            .poll(
+                &rx,
+                Duration::from_millis(1),
+                || Some(8),
+                |_| false,
+                || Ok(text_event(8)),
+                |_| "second".into(),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(!second[0].initial);
     }
 
     #[test]

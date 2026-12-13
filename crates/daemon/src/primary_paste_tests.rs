@@ -103,6 +103,7 @@ fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
             mime: "text/plain;charset=utf-8".into(),
             bytes_hint: None,
         }],
+        initial: false,
     };
     primary
         .write(&[(

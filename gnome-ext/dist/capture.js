@@ -92,6 +92,8 @@ export class CaptureRelay {
     diff;
     ipc;
     loggedFirstRead = false;
+    initialCapture = true;
+    ownerGeneration = 0;
     /** The focused window's identities at the previous poll, and of the
      * last focused window that was not the popup. */
     previousFocus = { ids: [], appId: null };
@@ -126,6 +128,8 @@ export class CaptureRelay {
             const selection = globalThis.global?.display?.get_selection?.();
             this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
                 if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
+                    this.initialCapture = false;
+                    this.ownerGeneration++;
                     this.ownerChanged = true;
                     this.sensitiveReported = null;
                 }
@@ -134,6 +138,8 @@ export class CaptureRelay {
         catch {
             this.selectionHandler = null;
         }
+        if (this.selectionHandler === null)
+            this.initialCapture = false;
         const tick = () => { void this.pollOnce(); return GLib.SOURCE_CONTINUE; };
         this.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this.pollMs, tick);
     }
@@ -154,6 +160,9 @@ export class CaptureRelay {
         if (this.diff.isReading || this.ipc.relay.capturePaused)
             return;
         this.diff.setReading(true);
+        const initial = this.initialCapture;
+        const ownerGeneration = this.ownerGeneration;
+        this.initialCapture = false;
         try {
             // VERIFY (T-702, Phase-0): St.Clipboard.get_mimetypes() shape and the
             // MetaSelection rich read (Meta.get_backend()/display selection,
@@ -280,7 +289,7 @@ export class CaptureRelay {
             const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
             if (decision.kind === 'Report') {
                 console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
-                await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers);
+                await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, initial && ownerGeneration === this.ownerGeneration);
             }
             this.ipc.relay.recordSuccess();
         }

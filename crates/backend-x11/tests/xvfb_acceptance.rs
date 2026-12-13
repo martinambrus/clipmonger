@@ -1168,6 +1168,10 @@ fn t505_capture_and_readback() {
             })
     });
     let event = event.expect("monitor must yield a Clipboard capture within 5 s");
+    assert!(
+        event.initial,
+        "the existing owner is a subscription snapshot"
+    );
     assert!(!event.offers.is_empty(), "capture must carry format offers");
 
     let transfer = X11Transfer::connect(Some(display.as_str())).expect("transfer connect");
@@ -1195,6 +1199,27 @@ fn t505_capture_and_readback() {
         "unchanged indicator must be present after activity"
     );
 
+    stop_owner(&stop, owner);
+    let (_behavior, stop, _log, owner) = start_owned_clipboard(
+        &display,
+        b"synthetic later owner".to_vec(),
+        b"<p>later owner</p>".to_vec(),
+    );
+    let later = poll_until(Duration::from_secs(5), || {
+        monitor
+            .poll(Duration::from_millis(100))
+            .ok()
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .find(|event| event.origin == CaptureOrigin::Clipboard && !event.sensitive)
+            })
+    })
+    .expect("later owner change must produce a capture");
+    assert!(
+        !later.initial,
+        "owner changes after subscription are ordinary copies"
+    );
     stop_owner(&stop, owner);
 }
 
@@ -1924,8 +1949,18 @@ fn t511_primary_policy() {
     monitor
         .subscribe(&[SubscribeKind::Primary])
         .expect("primary monitor subscribe");
-    // Drain anything the fresh monitor reports for the pre-burst value.
-    let _ = monitor.poll(Duration::from_millis(700));
+    let snapshot = poll_until(Duration::from_secs(5), || {
+        monitor
+            .poll(Duration::from_millis(100))
+            .unwrap()
+            .into_iter()
+            .find(|event| event.origin == CaptureOrigin::Primary)
+    })
+    .expect("existing PRIMARY owner must produce a subscription snapshot");
+    assert!(
+        snapshot.initial,
+        "PRIMARY subscription snapshot must be initial"
+    );
     for i in 0..5 {
         set_primary(format!("burst-value-{i:02}-padded").as_bytes());
         thread::sleep(Duration::from_millis(50));
@@ -1936,10 +1971,16 @@ fn t511_primary_policy() {
         let batch = monitor
             .poll(Duration::from_millis(100))
             .expect("primary poll");
-        primary_events += batch
+        for event in batch
             .into_iter()
             .filter(|event| event.origin == CaptureOrigin::Primary)
-            .count();
+        {
+            assert!(
+                !event.initial,
+                "later PRIMARY owner changes must be ordinary copies"
+            );
+            primary_events += 1;
+        }
     }
     assert_eq!(
         primary_events, 1,

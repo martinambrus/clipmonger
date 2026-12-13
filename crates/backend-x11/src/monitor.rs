@@ -248,6 +248,7 @@ struct Worker {
     snapshotted_kinds: Vec<SubscribeKind>,
     debouncer: PrimaryDebouncer,
     primary_armed: bool,
+    primary_initial: bool,
     deferred: session::DeferredQueue,
     /// Property our reads land in; replaced after an abandoned transfer.
     prop: Atom,
@@ -303,6 +304,7 @@ fn run_worker(
         snapshotted_kinds: Vec::new(),
         debouncer: PrimaryDebouncer::new(debounce_ms, PRIMARY_MIN_LEN),
         primary_armed: false,
+        primary_initial: false,
         deferred: session::DeferredQueue::new(),
         prop,
         prop_generation: 0,
@@ -423,12 +425,12 @@ impl Worker {
 
     fn on_owner_change(&mut self, selection: Atom) -> Result<()> {
         if selection == self.atoms.clipboard && self.wants(SubscribeKind::Clipboard) {
-            self.clipboard_changed()?;
+            self.clipboard_changed(false)?;
         } else if selection == self.atoms.primary
             && self.wants(SubscribeKind::Primary)
             && self.opts.capture_primary
         {
-            self.primary_changed()?;
+            self.primary_changed(false)?;
         }
         Ok(())
     }
@@ -452,10 +454,10 @@ impl Worker {
                 continue;
             }
             match kind {
-                SubscribeKind::Clipboard => self.clipboard_changed()?,
+                SubscribeKind::Clipboard => self.clipboard_changed(true)?,
                 SubscribeKind::Primary => {
                     if self.opts.capture_primary {
-                        self.primary_changed()?;
+                        self.primary_changed(true)?;
                     }
                 }
             }
@@ -536,7 +538,7 @@ impl Worker {
             .any(|entry| !entry.is_empty() && class.contains(&entry.to_lowercase()))
     }
 
-    fn clipboard_changed(&mut self) -> Result<()> {
+    fn clipboard_changed(&mut self, initial: bool) -> Result<()> {
         self.deferred.check_terminal()?;
         let owner = session::selection_owner(&self.conn, self.atoms.clipboard);
         if owner == 0 || owner == self.win {
@@ -560,6 +562,7 @@ impl Worker {
             &self.shared,
             CaptureEvent {
                 native_sequence: None,
+                initial,
                 offers,
                 origin: CaptureOrigin::Clipboard,
                 sensitive,
@@ -569,7 +572,8 @@ impl Worker {
         Ok(())
     }
 
-    fn primary_changed(&mut self) -> Result<()> {
+    fn primary_changed(&mut self, initial: bool) -> Result<()> {
+        self.primary_initial = initial;
         self.deferred.check_terminal()?;
         let owner = session::selection_owner(&self.conn, self.atoms.primary);
         if owner == 0 || owner == self.win {
@@ -633,6 +637,7 @@ impl Worker {
             &self.shared,
             CaptureEvent {
                 native_sequence: None,
+                initial: self.primary_initial,
                 offers,
                 origin: CaptureOrigin::Primary,
                 sensitive,
@@ -788,6 +793,7 @@ mod lifecycle_tests {
             let shared = Arc::new(Shared::new(MonitorShared {
                 queue: vec![CaptureEvent {
                     native_sequence: None,
+                    initial: false,
                     offers: Vec::new(),
                     origin: CaptureOrigin::Clipboard,
                     sensitive: true,
@@ -819,6 +825,7 @@ mod lifecycle_tests {
             let mut queue = producer.lock().unwrap();
             queue.queue.push(CaptureEvent {
                 native_sequence: None,
+                initial: false,
                 offers: Vec::new(),
                 origin: CaptureOrigin::Clipboard,
                 sensitive: true,

@@ -1,5 +1,5 @@
-// Pure production relay decision: oversized captures send metadata before
-// any ordinary offer can reach blob.put EOF (which independently ingests).
+// Oversized observations carry only metadata so the daemon can classify the
+// whole copy before any ordinary payload is staged.
 import { base64Encode, captureReportRequest, blobPutRequests, newClipId, CHUNK_RAW_BYTES, type CaptureEvent, type Envelope } from './codec.js';
 import type { ReportedOffer } from './polddiff.js';
 
@@ -10,6 +10,7 @@ export async function emitCaptureReport(
   truncated: string[],
   sourceApp: string | null,
   truncatedOffers: Array<{ mime: string; bytes_hint: number }> = [],
+  initial = false,
 ): Promise<void> {
   const clip = newClipId();
   if (truncated.length > 0) {
@@ -17,7 +18,7 @@ export async function emitCaptureReport(
     // classification in the daemon. Preserve known truncated sizes; omitted
     // hints remain honestly unknown under the existing event.offers contract.
     const event: CaptureEvent = {
-      clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false,
+      clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, initial,
       offers: [...offers.map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes_hint })), ...truncatedOffers],
       truncated,
     };
@@ -36,6 +37,6 @@ export async function emitCaptureReport(
       eventOffers.push({ mime: offer.mime, bytes_hint: bytes.length, inline_b64: payloads[offer.mime] });
     } else eventOffers.push({ mime: offer.mime, bytes_hint: offer.bytes_hint });
   }
-  const event: CaptureEvent = { clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, offers: eventOffers, truncated };
+  const event: CaptureEvent = { clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, initial, offers: eventOffers, truncated };
   await request(captureReportRequest(nextId(), event, payloads));
 }

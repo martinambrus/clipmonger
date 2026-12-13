@@ -38,6 +38,9 @@ const SCHEMA_VERSION: i64 = 1;
 const INLINE_LIMIT: usize = 256 * 1024;
 /// Dedupe scan window (matches default `history.dedupe_window`).
 const DEDUPE_WINDOW: usize = 100;
+/// Legacy startup matching examines only a bounded recent slice of history.
+const STARTUP_LEGACY_ROWS: usize = 500;
+const STARTUP_LEGACY_TIME: Duration = Duration::from_millis(150);
 /// Selected clip IDs per metadata query, below SQLite's minimum variable limit.
 const METADATA_BATCH_SIZE: usize = 128;
 /// Largest single ZIP entry accepted by restore.
@@ -63,6 +66,7 @@ const SCHEMA_STATEMENTS: &[&str] = &[
   origin_dev TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '');",
     "CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_ms DESC);",
     "CREATE INDEX IF NOT EXISTS idx_clips_content ON clips(content_hash);",
+    "CREATE INDEX IF NOT EXISTS idx_clips_live_recency ON clips(last_used_ms DESC, id DESC) WHERE removed=0;",
     "CREATE TABLE IF NOT EXISTS clip_payloads(
   clip_id TEXT NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
   mime TEXT NOT NULL, external INTEGER NOT NULL DEFAULT 0,
@@ -1948,8 +1952,7 @@ impl Store {
         res
     }
 
-    /// Best-effort payload load for dedupe hashing (`None` on any failure).
-    fn try_load_payloads(conn: &Connection, blobs: &Path, id: &str) -> Option<ClipPayloads> {
+    fn payload_rows(conn: &Connection, id: &str) -> Option<Vec<VerifiedPayload>> {
         let mut stmt = conn
             .prepare(
                 "SELECT p.mime, p.external, p.data, p.blob_key, b.sha256, b.bytes FROM clip_payloads p LEFT JOIN clip_blobs b ON b.blob_key=p.blob_key WHERE p.clip_id=?1 ORDER BY p.rowid",
@@ -1969,7 +1972,105 @@ impl Store {
             .ok()?
             .collect::<Result<_, _>>()
             .ok()?;
-        load_payload_rows(blobs, rows).ok()
+        Some(rows)
+    }
+
+    /// Best-effort payload load for regular dedupe (`None` on any failure).
+    fn try_load_payloads(conn: &Connection, blobs: &Path, id: &str) -> Option<ClipPayloads> {
+        load_payload_rows(blobs, Self::payload_rows(conn, id)?).ok()
+    }
+
+    /// Match a live oversize stub by metadata identity, including old labels.
+    /// No payload or blob is read and history is left unchanged.
+    ///
+    /// # Errors
+    /// Returns an error when the history query fails.
+    pub fn contains_stub(
+        &self,
+        identity: &str,
+        legacy_identity: Option<&str>,
+        legacy_preview: &str,
+    ) -> Result<bool, CoreError> {
+        self.lock()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clips c WHERE removed=0 AND bytes_total=0 \
+             AND (content_hash=?1 OR (content_hash=?2 AND preview=?3)) \
+             AND NOT EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=c.id))",
+                params![identity, legacy_identity, legacy_preview],
+                |row| row.get(0),
+            )
+            .map_err(|error| db_err(&error))
+    }
+
+    /// Whether these payloads already exist in live history, at any age.
+    /// Canonical identities match at any age; legacy comparison is limited to
+    /// the newest 500 rows and a 150 ms deadline checked between row operations.
+    /// Startup matching never changes recency or upgrades legacy identities.
+    ///
+    /// # Errors
+    /// Returns an error when the history query fails.
+    pub fn contains_payloads(&self, payloads: &[(String, Vec<u8>)]) -> Result<bool, CoreError> {
+        let incoming = content_hash(payloads);
+        let conn = self.lock();
+        if conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clips WHERE content_hash=?1 AND removed=0)",
+                [incoming],
+                |row| row.get(0),
+            )
+            .map_err(|error| db_err(&error))?
+        {
+            return Ok(true);
+        }
+        drop(conn);
+        let started = Instant::now();
+        self.contains_legacy_payloads(payloads, || started.elapsed() >= STARTUP_LEGACY_TIME)
+    }
+
+    fn contains_legacy_payloads(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        mut expired: impl FnMut() -> bool,
+    ) -> Result<bool, CoreError> {
+        let candidates: Vec<(String, String)> = {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, content_hash FROM clips WHERE removed=0 \
+                 ORDER BY last_used_ms DESC, id DESC LIMIT ?1",
+                )
+                .map_err(|error| db_err(&error))?;
+            let rows = stmt
+                .query_map([i64_from_usize(STARTUP_LEGACY_ROWS)?], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .map_err(|error| db_err(&error))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(|error| db_err(&error))?
+        };
+        let mut legacy_incoming = None;
+        for (id, stored) in candidates {
+            if expired() {
+                break;
+            }
+            if crate::hash::is_canonical_hash(&stored) {
+                continue;
+            }
+            // Release the connection before external blob IO and hashing.
+            let rows = { Self::payload_rows(&self.lock(), &id) };
+            let Some(old) = rows.and_then(|rows| load_payload_rows(&self.blobs, rows).ok()) else {
+                continue;
+            };
+            if expired() {
+                break;
+            }
+            let legacy =
+                legacy_incoming.get_or_insert_with(|| crate::hash::legacy_content_hash(payloads));
+            if crate::hash::legacy_content_hash(&old) == *legacy {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Find a dedupe hit among the last live clips (D-F10).
@@ -4278,6 +4379,73 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Barrier;
     use uuid::Uuid;
+
+    #[test]
+    fn fix1_startup_legacy_lookup_stops_after_the_newest_500_rows() {
+        let profile = unique_dir("startup-legacy-budget");
+        let store = Store::open(&profile).unwrap();
+        let payloads = [("text/plain".into(), b"synthetic legacy target".to_vec())];
+        let id = Uuid::now_v7().to_string();
+        let canonical = crate::hash::content_hash(&payloads);
+        // The lookup needs legacy identities, recency and one inline payload.
+        {
+            let mut conn = store.lock();
+            let tx = conn.transaction().unwrap();
+            for n in 1..=1200 {
+                let row_id = if n == 1 {
+                    id.clone()
+                } else {
+                    Uuid::now_v7().to_string()
+                };
+                tx.execute(
+                    "INSERT INTO clips(id, created_ms, source_os, content_hash, rev_ms, rev_dev, last_used_ms) \
+                    VALUES(?1,?2,'linux','0123456789abcdef',?2,'dev-test',?2)",
+                    rusqlite::params![row_id, n],
+                ).unwrap();
+            }
+            tx.execute(
+                "INSERT INTO clip_payloads(clip_id, mime, external, data) VALUES(?1,?2,0,?3)",
+                rusqlite::params![id, payloads[0].0, payloads[0].1],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        assert!(
+            !store.contains_payloads(&payloads).unwrap(),
+            "old legacy payload must lie outside the hard scan budget"
+        );
+        store
+            .lock()
+            .execute("UPDATE clips SET last_used_ms=2000 WHERE id=?1", [&id])
+            .unwrap();
+        assert!(
+            store.contains_payloads(&payloads).unwrap(),
+            "newest legacy row is compared"
+        );
+        let mut checks = 0;
+        assert!(
+            !store
+                .contains_legacy_payloads(&payloads, || {
+                    checks += 1;
+                    checks >= 2
+                })
+                .unwrap(),
+            "deadline reached during a row stops the lookup before hashing"
+        );
+        assert_eq!(checks, 2);
+        store
+            .lock()
+            .execute(
+                "UPDATE clips SET last_used_ms=1,content_hash=?2 WHERE id=?1",
+                rusqlite::params![id, canonical],
+            )
+            .unwrap();
+        assert!(
+            store.contains_payloads(&payloads).unwrap(),
+            "canonical equality remains unbounded by age"
+        );
+        let _ = std::fs::remove_dir_all(profile);
+    }
 
     #[test]
     fn t76_late_blob_collision_is_verified_and_temp_removed() {

@@ -89,6 +89,7 @@ fn observe(
     }
     Some(CaptureEvent {
         native_sequence: Some(sequence_of(count)),
+        initial: false,
         offers,
         origin: CaptureOrigin::Clipboard,
         sensitive,

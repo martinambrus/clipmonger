@@ -1323,6 +1323,48 @@ fn stub_preview(entries: &[OversizeEntry], max_bytes: u64, bounded_input: bool) 
     .collect()
 }
 
+fn strict_oversize_requires_skip(entries: &[OversizeEntry], cfg: &clipmonger_core::Config) -> bool {
+    cfg.privacy.strict
+        && entries.iter().any(|entry| {
+            capture::wanted_format(&entry.mime, &cfg.monitor.formats)
+                && !capture::plain_text(&entry.mime)
+        })
+        && !entries.iter().any(|entry| {
+            capture::wanted_format(&entry.mime, &cfg.monitor.formats)
+                && capture::plain_text(&entry.mime)
+        })
+}
+
+fn matches_startup_stub(
+    store: &Store,
+    entries: &[OversizeEntry],
+    max_bytes: u64,
+) -> Result<bool, IpcError> {
+    let preview = stub_preview(entries, max_bytes, false);
+    // A three-format legacy label cannot reveal whether more formats were
+    // omitted; a full-length label may also have been truncated.
+    let legacy_identity =
+        (entries.len() < 3 && preview.chars().count() < 200).then(|| fnv_hex(preview.as_bytes()));
+    store
+        .contains_stub(
+            &oversize_identity(entries),
+            legacy_identity.as_deref(),
+            &preview,
+        )
+        .map_err(|error| IpcError::new(error.code(), error.to_string()))
+}
+
+fn oversize_identity(entries: &[OversizeEntry]) -> String {
+    let mut metadata: Vec<_> = entries
+        .iter()
+        .map(|entry| (&entry.mime, entry.bytes_hint))
+        .collect();
+    metadata.sort();
+    // The full metadata, unlike the bounded preview, distinguishes every format.
+    let metadata = serde_json::to_vec(&metadata).expect("oversize metadata serializes");
+    clipmonger_core::hash::content_hash(&[("application/x-clipmonger-oversize".into(), metadata)])
+}
+
 fn store_stub(
     store: &Store,
     origin: &str,
@@ -1355,7 +1397,7 @@ fn store_stub(
         "search_text": format!("{preview}\ntoo large"),
         "formats": [],
         "bytes_total": 0,
-        "content_hash": fnv_hex(preview.as_bytes()),
+        "content_hash": oversize_identity(entries),
         "rev": {"wall_ms": now, "dev": "daemon", "ctr": 0},
         "last_used_ms": now,
         "origin_dev": "daemon",
@@ -2051,10 +2093,10 @@ fn popup_hotkey_conflict(snapshot: &Value, extension_note: Option<&str>) -> Opti
 }
 
 /// Pure rule behind `DaemonState::xwayland_mirror`: drop X11-watcher
-/// captures on a Wayland session that runs the live Wayland backend.
+/// captures when another route owns capture on a Wayland session.
 #[cfg(linux_x11)]
-fn skip_x11_capture(origin: &str, x11_session: bool, wayland_backend: bool) -> bool {
-    origin == "x11" && !x11_session && wayland_backend
+fn skip_x11_capture(origin: &str, x11_session: bool, other_capture_route: bool) -> bool {
+    origin == "x11" && !x11_session && other_capture_route
 }
 
 /// Pure rule behind `DaemonState::extension_report_redundant`: drop GNOME
@@ -2549,6 +2591,10 @@ pub struct DaemonState {
     store: RwLock<Option<Store>>,
     /// Capability aggregator for status/caps methods.
     caps: CapsAggregator,
+    #[cfg(linux_x11)]
+    wayland_session: bool,
+    #[cfg(linux_x11)]
+    capture_routes_started: std::sync::atomic::AtomicBool,
     /// Monitor pause flag toggled by `monitor.set`.
     monitoring_paused: Mutex<bool>,
     /// "Ignore next copy": the next copy that would be stored is dropped.
@@ -2870,6 +2916,11 @@ impl DaemonState {
             self_write_clock: std::time::Instant::now(),
             store: RwLock::new(Some(store)),
             caps: CapsAggregator::new(),
+            #[cfg(linux_x11)]
+            capture_routes_started: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(linux_x11)]
+            wayland_session: std::env::var_os("WAYLAND_DISPLAY")
+                .is_some_and(|display| !display.is_empty()),
             monitoring_paused: Mutex::new(false),
             skip_next_copy: std::sync::atomic::AtomicBool::new(false),
             last_skip: Mutex::new(None),
@@ -3477,15 +3528,36 @@ impl DaemonState {
         }
     }
 
-    /// Whether an `origin` capture is `XWayland`'s mirror of a Wayland
-    /// clipboard: on a Wayland session (the live Wayland backend
-    /// registered) the X11 watcher cannot tell which app copied, so the
-    /// denylist could not apply; only the GNOME extension captures there.
+    /// Reserve the GNOME route before any backend watcher can emit a snapshot.
+    #[cfg(linux_x11)]
+    pub fn begin_capture_setup(&self) {
+        self.capture_routes_started
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Wayland's X11 mirror has no source-app privacy metadata. GNOME owns
+    /// capture even before the extension connects; other Wayland desktops
+    /// keep the registered-backend rule used by the native route.
     #[cfg_attr(not(linux_x11), allow(clippy::unused_self))]
     fn xwayland_mirror(&self, origin: &str) -> bool {
         #[cfg(linux_x11)]
         {
-            skip_x11_capture(origin, x11_session(), self.caps.has_backend("wayland"))
+            let started = self
+                .capture_routes_started
+                .load(std::sync::atomic::Ordering::SeqCst);
+            let x11 = if started {
+                !self.wayland_session
+            } else {
+                x11_session()
+            };
+            skip_x11_capture(
+                origin,
+                x11,
+                self.caps.has_backend("wayland")
+                    || (started
+                        && self.wayland_session
+                        && (self.caps.gnome_session() || self.extension_connected())),
+            )
         }
         #[cfg(not(linux_x11))]
         {
@@ -3608,7 +3680,17 @@ impl DaemonState {
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
     ) -> Result<bool, IpcError> {
-        self.ingest_capture_id(origin, sensitive, payloads, true)
+        self.ingest_observation(origin, sensitive, payloads, false)
+    }
+
+    fn ingest_observation(
+        &self,
+        origin: &str,
+        sensitive: bool,
+        payloads: &[(String, Vec<u8>)],
+        initial: bool,
+    ) -> Result<bool, IpcError> {
+        self.ingest_payloads(origin, sensitive, payloads, true, initial)
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
@@ -3618,6 +3700,17 @@ impl DaemonState {
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
         capture: bool,
+    ) -> Result<IngestOutcome, IpcError> {
+        self.ingest_payloads(origin, sensitive, payloads, capture, false)
+    }
+
+    fn ingest_payloads(
+        &self,
+        origin: &str,
+        sensitive: bool,
+        payloads: &[(String, Vec<u8>)],
+        capture: bool,
+        initial: bool,
     ) -> Result<IngestOutcome, IpcError> {
         if let Some(skipped) = capture
             .then(|| self.mirror_or_sensitive(origin, sensitive))
@@ -3652,6 +3745,18 @@ impl DaemonState {
         let payloads: &[(String, Vec<u8>)] = &trimmed;
         if self.blank_capture(payloads, capture)? {
             return Ok(IngestOutcome::Skipped("blank"));
+        }
+        if initial && !payloads.is_empty() {
+            let store = self.store_read()?;
+            let store = store
+                .as_ref()
+                .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
+            if store
+                .contains_payloads(payloads)
+                .map_err(|_| IpcError::new("unavailable", "startup history query failed".into()))?
+            {
+                return Ok(IngestOutcome::Skipped("initial observation"));
+            }
         }
         if capture && self.take_skip_next() {
             self.note_skip("skip_next");
@@ -3922,7 +4027,7 @@ impl DaemonState {
         let mut format_dropped = limit_capture_offers(&mut wanted, &cfg.monitor);
         let known_oversize = known_capture_oversize(&wanted, &cfg.monitor);
         if !known_oversize.is_empty() {
-            return self.ingest_oversize_checked(origin, &known_oversize);
+            return self.ingest_oversize_observation(origin, &known_oversize, event.initial);
         }
         let mut payloads = Vec::new();
         let mut read_failed = false;
@@ -3978,7 +4083,7 @@ impl DaemonState {
         if !read_failed && self.suppress_capture(origin, event, &payloads) {
             return Ok(false);
         }
-        self.ingest_capture_checked(origin, false, &payloads)
+        self.ingest_observation(origin, false, &payloads, event.initial)
     }
 
     /// Read `entries` into `payloads`. `Some` is the capture's outcome when
@@ -4005,7 +4110,7 @@ impl DaemonState {
                 .bytes_hint
                 .is_some_and(|bytes| clipmonger_core::policy::needs_stub(bytes, monitor.max_bytes))
             {
-                return Some(self.ingest_oversize_checked(origin, &[entry]));
+                return Some(self.ingest_oversize_observation(origin, &[entry], event.initial));
             }
             let own_limit = clipmonger_core::config::format_class(&entry.mime)
                 .and_then(|class| monitor.format_limits.get(class))
@@ -4020,12 +4125,13 @@ impl DaemonState {
                         continue;
                     }
                     if clipmonger_core::policy::needs_stub(bytes.len() as u64, monitor.max_bytes) {
-                        return Some(self.ingest_oversize_checked(
+                        return Some(self.ingest_oversize_observation(
                             origin,
                             &[OversizeEntry {
                                 mime: entry.mime,
                                 bytes_hint: Some(bytes.len() as u64),
                             }],
+                            event.initial,
                         ));
                     }
                     payloads.push((entry.mime, bytes));
@@ -4055,12 +4161,13 @@ impl DaemonState {
                             | clipmonger_platform::types::Error::ReadLimit(_)
                     ) {
                         // A native or decoder guard does not establish the final size.
-                        return Some(self.ingest_oversize_checked(
+                        return Some(self.ingest_oversize_observation(
                             origin,
                             &[OversizeEntry {
                                 mime: entry.mime,
                                 bytes_hint: None,
                             }],
+                            event.initial,
                         ));
                     }
                     *read_failed = true;
@@ -4130,6 +4237,23 @@ impl DaemonState {
         )
     }
 
+    fn ingest_oversize_observation(
+        &self,
+        origin: &str,
+        entries: &[OversizeEntry],
+        initial: bool,
+    ) -> Result<bool, IpcError> {
+        self.ingest_oversize_observed_id(
+            origin,
+            entries,
+            now_ms(),
+            clipmonger_core::entropy::random_u64,
+            true,
+            initial,
+        )
+        .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+    }
+
     fn ingest_oversize_with(
         &self,
         origin: &str,
@@ -4155,6 +4279,19 @@ impl DaemonState {
         random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
         capture: bool,
     ) -> Result<IngestOutcome, IpcError> {
+        self.ingest_oversize_observed_id(origin, entries, now, random, capture, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ingest_oversize_observed_id(
+        &self,
+        origin: &str,
+        entries: &[OversizeEntry],
+        now: i64,
+        random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
+        capture: bool,
+        initial: bool,
+    ) -> Result<IngestOutcome, IpcError> {
         if self.xwayland_mirror(origin) {
             return Ok(IngestOutcome::Skipped("mirror"));
         }
@@ -4177,20 +4314,11 @@ impl DaemonState {
             }
             return Ok(IngestOutcome::Skipped("format_limit"));
         }
-        if capture && self.take_skip_next() {
+        if capture && !initial && self.take_skip_next() {
             self.note_skip("skip_next");
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
-        if cfg.privacy.strict
-            && entries.iter().any(|entry| {
-                capture::wanted_format(&entry.mime, &cfg.monitor.formats)
-                    && !capture::plain_text(&entry.mime)
-            })
-            && !entries.iter().any(|entry| {
-                capture::wanted_format(&entry.mime, &cfg.monitor.formats)
-                    && capture::plain_text(&entry.mime)
-            })
-        {
+        if strict_oversize_requires_skip(entries, &cfg) {
             return self
                 .record_privacy_skip("strict", capture)
                 .map(|_| IngestOutcome::Skipped("strict"));
@@ -4208,6 +4336,13 @@ impl DaemonState {
         let store = store_opt
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+        if initial && matches_startup_stub(store, &bounded, cfg.monitor.max_bytes)? {
+            return Ok(IngestOutcome::Skipped("initial observation"));
+        }
+        if capture && initial && self.take_skip_next() {
+            self.note_skip("skip_next");
+            return Ok(IngestOutcome::Skipped("skip_next"));
+        }
         drop(gate);
         let mut mimes: Vec<String> = bounded.iter().map(|entry| entry.mime.clone()).collect();
         mimes.sort();
@@ -4789,6 +4924,9 @@ impl DaemonState {
             return Ok(serde_json::json!({"accepted": false}));
         }
         let event = params.get("event").unwrap_or(&Value::Null);
+        let initial = event.get("initial").map_or(Ok(false), |value| {
+            value.as_bool().ok_or_else(invalid_report_metadata)
+        })?;
         match event.get("sensitive") {
             Some(Value::Bool(true)) => {
                 self.take_skip_next();
@@ -4831,7 +4969,7 @@ impl DaemonState {
         meta.blob_text_dropped = self.report_blob_text_limited(clip, &meta, &cfg)?;
         let oversize = report_oversize_entries(&meta, &cfg)?;
         if !oversize.is_empty() {
-            let accepted = self.ingest_oversize_checked("gnome", &oversize)?;
+            let accepted = self.ingest_oversize_observation("gnome", &oversize, initial)?;
             return Ok(serde_json::json!({"accepted": accepted}));
         }
         let mut format_dropped = false;
@@ -4851,7 +4989,7 @@ impl DaemonState {
         if payloads.is_empty() {
             return Ok(serde_json::json!({"accepted": false}));
         }
-        let accepted = self.ingest_capture_checked("gnome", false, &payloads)?;
+        let accepted = self.ingest_observation("gnome", false, &payloads, initial)?;
         Ok(serde_json::json!({"accepted": accepted}))
     }
 
@@ -7061,6 +7199,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -7128,6 +7267,7 @@ mod tests {
         data.push(("text/html".into(), b"<b>temporary value</b>".to_vec()));
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: data
                 .iter()
                 .map(|(mime, _)| FormatOffer {
@@ -7160,6 +7300,7 @@ mod tests {
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         let event = CaptureEvent {
             native_sequence: sequence,
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: Some(12),
@@ -7232,6 +7373,7 @@ mod tests {
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: Some(12),
@@ -7333,6 +7475,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers,
             origin: CaptureOrigin::Clipboard,
             sensitive: false,
@@ -7362,6 +7505,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: offers
                 .iter()
                 .map(|mime| FormatOffer {
@@ -7530,6 +7674,7 @@ mod tests {
         };
         let refill = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: vec![
                 offer("text/plain"),
                 offer("application/x-kde-onlyReplaceEmpty"),
@@ -7603,6 +7748,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -7642,6 +7788,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/html".into(),
                 bytes_hint: None,
@@ -7674,6 +7821,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -7707,6 +7855,7 @@ mod tests {
             );
             let event = CaptureEvent {
                 native_sequence: None,
+                initial: false,
                 offers: vec![FormatOffer {
                     mime: "text/plain".into(),
                     bytes_hint: None,
@@ -7749,6 +7898,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: payloads
                 .iter()
                 .map(|(mime, _)| FormatOffer {
@@ -7802,6 +7952,7 @@ mod tests {
         let transfer = FakeTransfer::new(data.keys().cloned().collect(), data, None);
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers,
             origin: CaptureOrigin::Clipboard,
             sensitive: false,
@@ -7836,6 +7987,7 @@ mod tests {
             );
             let make_event = |items: &[(String, Vec<u8>)]| CaptureEvent {
                 native_sequence: None,
+                initial: false,
                 offers: items
                     .iter()
                     .map(|(mime, _)| FormatOffer {
@@ -7889,6 +8041,7 @@ mod tests {
             )];
             let event = CaptureEvent {
                 native_sequence: None,
+                initial: false,
                 offers: vec![FormatOffer {
                     mime: payloads[0].0.clone(),
                     bytes_hint: None,
@@ -7939,6 +8092,7 @@ mod tests {
             );
             let event = CaptureEvent {
                 native_sequence: None,
+                initial: false,
                 offers: projected
                     .iter()
                     .map(|(mime, _)| FormatOffer {
@@ -7988,6 +8142,7 @@ mod tests {
         );
         let mut event = CaptureEvent {
             native_sequence: Some(41),
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -8023,6 +8178,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: Some(42),
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/uri-list".into(),
                 bytes_hint: None,
@@ -8074,6 +8230,7 @@ mod tests {
             }],
             origin: CaptureOrigin::Primary,
             sensitive: false,
+            initial: false,
         };
         state
             .self_write_with(&payloads, None, "x11-primary", || -> Result<(), ()> {
@@ -8122,6 +8279,7 @@ mod tests {
         );
         let mut event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -8463,6 +8621,7 @@ mod tests {
                                 polls: VecDeque::from([
                                     Ok(vec![CaptureEvent {
                                         native_sequence: None,
+                                        initial: false,
                                         offers: Vec::new(),
                                         origin: CaptureOrigin::Clipboard,
                                         sensitive: true,
@@ -8623,6 +8782,7 @@ mod tests {
         );
         let event = CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: payloads
                 .iter()
                 .map(|(mime, _)| FormatOffer {
@@ -8731,6 +8891,7 @@ mod tests {
             );
             let event = CaptureEvent {
                 native_sequence: None,
+                initial: false,
                 offers: vec![FormatOffer {
                     mime,
                     bytes_hint: None,
@@ -11525,3 +11686,5 @@ mod cli_copy_tests;
 
 #[cfg(all(test, linux_x11))]
 mod primary_paste_tests;
+#[cfg(test)]
+mod startup_tests;

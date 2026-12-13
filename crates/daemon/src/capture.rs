@@ -239,6 +239,7 @@ mod tests {
     fn event(sensitive: bool) -> CaptureEvent {
         CaptureEvent {
             native_sequence: None,
+            initial: false,
             offers: vec![FormatOffer {
                 mime: "text/plain".to_string(),
                 bytes_hint: None,

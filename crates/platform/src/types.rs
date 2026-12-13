@@ -87,6 +87,8 @@ pub enum CaptureOrigin {
 pub struct CaptureEvent {
     /// Native clipboard sequence binding for lazy capture reads, when available.
     pub native_sequence: Option<u32>,
+    /// Existing selection observed when subscribing, rather than a new copy.
+    pub initial: bool,
     /// Formats available for lazy read.
     pub offers: Vec<FormatOffer>,
     /// Buffer the event came from.

@@ -144,6 +144,10 @@ reserved for the release that passes all seg-11 §5 gates.
 - Linux: with **Capture primary selection** on, newly selected text was not
   stored. It is now.
 
+- Restarting Clipmonger no longer adds the current clipboard to history
+  again when it is already there, however old the entry. On GNOME Wayland a
+  restart could store it a second time through XWayland. New content found
+  at start is still stored.
 - X11: xterm and other Xt programs pasted nothing when Clipmonger held the
   clipboard, for example after picking a clip from the popup. Clipmonger
   now stamps its selection replies with the time of the request, which

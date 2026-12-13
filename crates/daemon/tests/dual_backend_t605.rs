@@ -31,6 +31,7 @@
     feature = "backend-wayland"
 ))]
 
+use std::io::{BufRead as _, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -51,6 +52,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 /// Seg-06 §8 merge window (`Merger::new(2000)` in the daemon).
 const MERGE_WINDOW: Duration = Duration::from_secs(2);
+static X11_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn have_binary(name: &str) -> bool {
     std::env::var_os("PATH")
@@ -258,6 +260,10 @@ struct Daemon {
 
 impl Daemon {
     fn start(xvfb: &Xvfb, sway: &Sway) -> Result<Self, String> {
+        Self::start_session(xvfb, Some(sway), false)
+    }
+
+    fn start_session(xvfb: &Xvfb, sway: Option<&Sway>, gnome: bool) -> Result<Self, String> {
         let root = std::env::temp_dir().join(format!(
             "clipmonger-t605-{}-{}",
             std::process::id(),
@@ -279,13 +285,23 @@ impl Daemon {
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_STATE_HOME", home.join(".local/state"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
-            .env("XDG_RUNTIME_DIR", &sway.runtime_dir)
-            .env("WAYLAND_DISPLAY", &sway.display)
             .env("DISPLAY", &xvfb.display)
             .env("CLIPMONGER_NO_UI_SPAWN", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
+        if let Some(sway) = sway {
+            command
+                .env("XDG_RUNTIME_DIR", &sway.runtime_dir)
+                .env("WAYLAND_DISPLAY", &sway.display);
+        } else {
+            command
+                .env("XDG_RUNTIME_DIR", &home)
+                .env("WAYLAND_DISPLAY", "missing-wayland-socket");
+        }
+        if gnome {
+            command.env("XDG_CURRENT_DESKTOP", "GNOME");
+        }
         for name in ["PATH", "TMPDIR"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
@@ -621,6 +637,9 @@ fn origins(rows: &[Value]) -> Vec<String> {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn t605_dual_backend_merge_xvfb_and_nested_sway() {
+    let _fixture = X11_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Drop order (reverse of declaration): daemon, env, sway, Xvfb.
     let xvfb = match Xvfb::start() {
         Ok(xvfb) => xvfb,
@@ -731,4 +750,103 @@ fn t605_dual_backend_merge_xvfb_and_nested_sway() {
         assert_eq!(origins(&rows), ["wayland"], "{order}: merged clip origin");
         drop(owner);
     }
+}
+
+#[test]
+fn t11_gnome_paused_route_drops_the_startup_x11_snapshot() {
+    let _fixture = X11_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let xvfb = match Xvfb::start() {
+        Ok(xvfb) => xvfb,
+        Err(reason) => {
+            eprintln!("SKIP ALL: {reason}");
+            return;
+        }
+    };
+    let text = "t11 synthetic GNOME startup";
+    let owner = X11Owner::copy(&xvfb.display, text).unwrap();
+    let daemon = Daemon::start_session(&xvfb, None, true).unwrap();
+    assert!(
+        poll_until(Duration::from_secs(5), || {
+            let status = daemon.call("status", json!({}));
+            let paused = status["caps"]["notes"].as_array().is_some_and(|notes| {
+                notes
+                    .iter()
+                    .any(|note| note == "capture paused: the GNOME extension is off")
+            });
+            (paused && owner.targets_requests() > 0).then_some(())
+        })
+        .is_some(),
+        "paused route must be ready and the snapshot observed"
+    );
+    assert!(
+        daemon.wait_rows(text, Duration::from_secs(2)).is_empty(),
+        "GNOME without the extension must keep capture paused"
+    );
+}
+
+#[test]
+fn t11_gnome_connected_route_drops_startup_and_later_x11_mirrors() {
+    let _fixture = X11_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let xvfb = match Xvfb::start() {
+        Ok(xvfb) => xvfb,
+        Err(reason) => {
+            eprintln!("SKIP ALL: {reason}");
+            return;
+        }
+    };
+    let text = "t11 synthetic extension startup";
+    let owner = X11Owner::copy(&xvfb.display, text).unwrap();
+    let daemon = Daemon::start_session(&xvfb, None, true).unwrap();
+    let profile = daemon.root.join("profile");
+    let rendezvous: Value =
+        serde_json::from_slice(&std::fs::read(profile.join("rendezvous.json")).unwrap()).unwrap();
+    let token = std::fs::read_to_string(profile.join("token")).unwrap();
+    let mut extension =
+        std::os::unix::net::UnixStream::connect(rendezvous["socket"].as_str().unwrap()).unwrap();
+    extension
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    writeln!(extension, "{}", json!({"v": clipmonger_ipc::IPC_VERSION, "id": "ext-hello", "kind": "req", "method": "hello", "params": {"token": token.trim(), "client": "gnome-ext", "min": 1, "max": 1}})).unwrap();
+    let mut welcome = String::new();
+    std::io::BufReader::new(&extension)
+        .read_line(&mut welcome)
+        .unwrap();
+    assert!(serde_json::from_str::<Value>(&welcome)
+        .unwrap()
+        .get("error")
+        .is_none());
+    assert!(
+        poll_until(Duration::from_secs(5), || {
+            let status = daemon.call("status", json!({}));
+            let connected = status["caps"]["notes"].as_array().is_some_and(|notes| {
+                notes.iter().any(|note| {
+                    note == "capture by the GNOME extension (the X11 watcher stays off on Wayland)"
+                })
+            });
+            (connected && owner.targets_requests() > 0).then_some(())
+        })
+        .is_some(),
+        "connected route must be ready and the snapshot observed"
+    );
+    assert!(
+        daemon.wait_rows(text, Duration::from_secs(2)).is_empty(),
+        "the startup snapshot must be suppressed with the extension connected"
+    );
+    let next_owner = X11Owner::copy(&xvfb.display, "t11 later synthetic X11 mirror").unwrap();
+    assert!(
+        poll_until(Duration::from_secs(5), || {
+            (next_owner.targets_requests() > 0).then_some(())
+        })
+        .is_some(),
+        "the later mirror must be observed"
+    );
+    assert_eq!(
+        daemon.wait_rows("t11 later synthetic X11 mirror", Duration::from_secs(2)),
+        Vec::<Value>::new()
+    );
+    drop(extension);
 }

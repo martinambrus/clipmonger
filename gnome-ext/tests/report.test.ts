@@ -118,3 +118,14 @@ test('office text over its limit reports no selection bitmap bytes', () => {
   assert.ok(decision.offers.every((offer) => !offer.bytes));
   assert.ok(decision.offers.some((offer) => offer.mime === 'x-os/Embed Source'));
 });
+
+test('startup identity reaches capture.report after inline and blob payloads', async () => {
+  for (const size of [5, CHUNK_RAW_BYTES + 1]) {
+    const frames: Envelope[] = [];
+    await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); },
+      [{ mime: 'text/plain', bytes_hint: size, bytes: new Uint8Array(size), hash: '' }], [], null, [], true);
+    const report = frames.at(-1)!;
+    assert.equal(report.method, 'capture.report');
+    assert.equal((report.params as { event: { initial: boolean } }).event.initial, true);
+  }
+});

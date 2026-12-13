@@ -1,0 +1,588 @@
+use super::*;
+use serde_json::json;
+
+fn state(name: &str) -> (PathBuf, DaemonState) {
+    let path = std::env::temp_dir().join(format!("t11-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let store = Store::open(&path).unwrap();
+    (path, DaemonState::new(store))
+}
+
+fn seed(state: &DaemonState, count: usize) {
+    let store = state.store_read().unwrap();
+    for i in 0..count {
+        let payloads = [(
+            "text/plain".into(),
+            format!("synthetic startup {i}").into_bytes(),
+        )];
+        assert!(matches!(
+            store_payloads(
+                store.as_ref().unwrap(),
+                "gnome",
+                false,
+                &payloads,
+                i64::try_from(i).unwrap() + 1
+            )
+            .0,
+            StoreDecision::Stored(_)
+        ));
+    }
+}
+
+fn report(state: &DaemonState, initial: bool, encoded: &str) -> Value {
+    state
+        .handle(
+            "capture.report",
+            &json!({
+                "event": {
+                    "clip": new_id(), "origin": "Clipboard", "sensitive": false, "initial": initial,
+                    "offers": [{"mime": "text/plain", "bytes_hint": 19}]
+                },
+                "payloads": {"text/plain": encoded}
+            }),
+        )
+        .unwrap()
+}
+
+fn rows(state: &DaemonState) -> Value {
+    state
+        .handle("history.list", &json!({"limit": 500}))
+        .unwrap()
+}
+
+#[test]
+fn t11_initial_capture_matches_any_age_without_reordering() {
+    for count in [2, 105] {
+        let (_path, state) = state(&format!("any-age-{count}"));
+        seed(&state, count);
+        let before = rows(&state);
+        assert_eq!(
+            report(&state, true, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+            false
+        );
+        assert_eq!(
+            rows(&state),
+            before,
+            "initial observation must preserve every row and timestamp"
+        );
+    }
+}
+
+struct OversizeTransfer(bool);
+impl clipmonger_platform::traits::ClipboardTransfer for OversizeTransfer {
+    const AFFINITY: clipmonger_platform::types::Affinity =
+        clipmonger_platform::types::Affinity::Worker;
+    fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+        Ok(vec!["text/plain".into()])
+    }
+    fn read(&self, _: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+        if self.0 {
+            Err(clipmonger_platform::types::Error::ReadLimit(
+                "synthetic limit".into(),
+            ))
+        } else {
+            Ok(vec![b'x'; 64])
+        }
+    }
+    fn write(
+        &self,
+        _: &clipmonger_platform::types::PayloadMap,
+    ) -> clipmonger_platform::types::Result<()> {
+        unreachable!()
+    }
+    fn unchanged_indicator(&self) -> Option<String> {
+        None
+    }
+}
+
+fn oversize_observation(state: &DaemonState, origin: &str, initial: bool, mode: u8) -> bool {
+    use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+    let hint = (mode == 0).then_some(64);
+    if origin == "gnome" {
+        state
+            .handle(
+                "capture.report",
+                &json!({"event": {
+                    "clip": new_id(), "origin": "Clipboard", "sensitive": false,
+                    "initial": initial, "truncated": ["text/plain"],
+                    "offers": [{"mime": "text/plain", "bytes_hint": hint}]
+                }}),
+            )
+            .unwrap()["accepted"]
+            .as_bool()
+            .unwrap()
+    } else {
+        state
+            .capture_event(
+                origin,
+                &CaptureEvent {
+                    native_sequence: None,
+                    initial,
+                    offers: vec![FormatOffer {
+                        mime: "text/plain".into(),
+                        bytes_hint: hint,
+                    }],
+                    origin: CaptureOrigin::Clipboard,
+                    sensitive: false,
+                },
+                &OversizeTransfer(mode == 2),
+                |_| {},
+            )
+            .unwrap()
+    }
+}
+
+#[test]
+fn fix1_oversize_startup_preserves_history_and_ignore_next_on_every_route() {
+    for origin in ["x11", "wayland", "windows", "macos", "gnome"] {
+        for mode in 0..3 {
+            let (path, mut state) = state(&format!("oversize-{origin}-{mode}"));
+            state.caps = CapsAggregator::for_desktop(false);
+            state.config.lock().unwrap().monitor.max_bytes = 8;
+            assert!(
+                oversize_observation(&state, origin, true, mode),
+                "new oversize startup content: {origin}/{mode}"
+            );
+            seed(&state, 105);
+            let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
+            conn.execute("UPDATE clips SET last_used_ms=0 WHERE bytes_total=0", [])
+                .unwrap();
+            let config = state.config.lock().unwrap().clone();
+            drop(state);
+            let mut state = DaemonState::with_config(Store::open(&path).unwrap(), config);
+            state.caps = CapsAggregator::for_desktop(false);
+            state.config.lock().unwrap().monitor.max_bytes = 16;
+            let before = rows(&state);
+            state
+                .handle("monitor.set", &json!({"skip_next": true}))
+                .unwrap();
+            assert!(!oversize_observation(&state, origin, true, mode));
+            assert!(
+                state.skip_next_armed(),
+                "known oversize startup consumes Ignore next: {origin}/{mode}"
+            );
+            assert_eq!(rows(&state), before);
+            state
+                .handle("monitor.set", &json!({"skip_next": false}))
+                .unwrap();
+            assert!(
+                oversize_observation(&state, origin, false, mode),
+                "later same-route oversize copies are stored"
+            );
+            assert_ne!(rows(&state), before);
+        }
+    }
+}
+
+#[test]
+fn fix1_oversize_identity_uses_all_formats_and_ignores_order_and_limit() {
+    let entries = [
+        OversizeEntry {
+            mime: "text/plain".into(),
+            bytes_hint: Some(64),
+        },
+        OversizeEntry {
+            mime: "image/png".into(),
+            bytes_hint: None,
+        },
+    ];
+    assert_eq!(
+        oversize_identity(&entries),
+        oversize_identity(&[entries[1].clone(), entries[0].clone()])
+    );
+    let (path, state) = state("legacy-stub");
+    let store = state.store_read().unwrap();
+    let store = store.as_ref().unwrap();
+    let preview = stub_preview(&entries, 8, false);
+    let id = store_stub(
+        store,
+        "gnome",
+        &entries,
+        8,
+        1,
+        clipmonger_core::entropy::random_u64,
+        false,
+    )
+    .unwrap();
+    // Profiles from 0.5.0 identify stubs by their bounded label.
+    assert!(
+        matches_startup_stub(store, &entries, 16).unwrap(),
+        "new stub identities do not depend on the byte limit"
+    );
+    let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
+    conn.execute(
+        "UPDATE clips SET content_hash=?2 WHERE id=?1",
+        rusqlite::params![id.to_string(), fnv_hex(preview.as_bytes())],
+    )
+    .unwrap();
+    assert!(store
+        .contains_stub(
+            &oversize_identity(&entries),
+            Some(&fnv_hex(preview.as_bytes())),
+            &preview
+        )
+        .unwrap());
+    let different = [OversizeEntry {
+        mime: "text/plain".into(),
+        bytes_hint: Some(65),
+    }];
+    let other_preview = stub_preview(&different, 8, false);
+    assert!(!store
+        .contains_stub(
+            &oversize_identity(&different),
+            Some(&fnv_hex(other_preview.as_bytes())),
+            &other_preview
+        )
+        .unwrap());
+}
+
+#[test]
+fn t11_initial_new_content_is_stored_and_later_recopies_bump() {
+    let (_path, state) = state("new-and-recopy");
+    seed(&state, 2);
+    assert_eq!(
+        report(&state, true, "bmV3IHN5bnRoZXRpYyBjb250ZW50")["accepted"],
+        true
+    );
+    let before = rows(&state);
+    assert_eq!(
+        report(&state, false, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+        true
+    );
+    assert_ne!(rows(&state), before);
+}
+
+#[cfg(linux_x11)]
+fn x11_observation(state: &DaemonState) -> bool {
+    use clipmonger_platform::{
+        fakes::FakeTransfer,
+        types::{CaptureEvent, CaptureOrigin, FormatOffer},
+    };
+    let transfer = FakeTransfer::new(
+        vec!["text/plain".into()],
+        [("text/plain".into(), b"synthetic route content".to_vec())]
+            .into_iter()
+            .collect(),
+        None,
+    );
+    state
+        .capture_event(
+            "x11",
+            &CaptureEvent {
+                native_sequence: None,
+                initial: false,
+                offers: vec![FormatOffer {
+                    mime: "text/plain".into(),
+                    bytes_hint: None,
+                }],
+                origin: CaptureOrigin::Clipboard,
+                sensitive: false,
+            },
+            &transfer,
+            |_| {},
+        )
+        .unwrap()
+}
+
+#[cfg(linux_x11)]
+#[test]
+fn t11_gnome_capture_is_suppressed_before_backend_registration() {
+    let (_path, mut state) = state("gnome-gap");
+    state.caps = CapsAggregator::for_desktop(true);
+    state.wayland_session = true;
+    state.begin_capture_setup();
+    assert!(
+        !x11_observation(&state),
+        "GNOME startup cannot depend on Wayland backend registration or extension Hello"
+    );
+    assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 0);
+}
+
+#[cfg(linux_x11)]
+#[test]
+fn t11_failed_wayland_monitor_keeps_gnome_capture_paused() {
+    let (_path, mut state) = state("failed-wayland");
+    state.caps = CapsAggregator::for_desktop(true);
+    state.wayland_session = true;
+    state
+        .capture_routes_started
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    state.register_backend(
+        "wayland",
+        clipmonger_backend_x11::caps::caps_for(false, false),
+    );
+    state.set_monitor_available("wayland", false);
+    assert!(
+        !x11_observation(&state),
+        "GNOME without the extension must remain paused"
+    );
+}
+
+fn observe_payloads(
+    state: &DaemonState,
+    origin: &str,
+    initial: bool,
+    sensitive: bool,
+    payloads: &[(String, Vec<u8>)],
+) -> bool {
+    use clipmonger_platform::{
+        fakes::FakeTransfer,
+        types::{CaptureEvent, CaptureOrigin, FormatOffer},
+    };
+    let transfer = FakeTransfer::new(
+        payloads.iter().map(|(mime, _)| mime.clone()).collect(),
+        payloads.iter().cloned().collect(),
+        None,
+    );
+    state
+        .capture_event(
+            origin,
+            &CaptureEvent {
+                native_sequence: None,
+                initial,
+                offers: payloads
+                    .iter()
+                    .map(|(mime, _)| FormatOffer {
+                        mime: mime.clone(),
+                        bytes_hint: None,
+                    })
+                    .collect(),
+                origin: CaptureOrigin::Clipboard,
+                sensitive,
+            },
+            &transfer,
+            |_| {},
+        )
+        .unwrap()
+}
+
+#[test]
+fn t11_initial_native_routes_preserve_old_history_and_ignore_next() {
+    for origin in ["x11", "wayland", "windows", "macos"] {
+        let (_path, mut state) = state(&format!("native-{origin}"));
+        state.caps = CapsAggregator::for_desktop(false);
+        seed(&state, 105);
+        let before = rows(&state);
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
+        let payloads = [("text/plain".into(), b"synthetic startup 0".to_vec())];
+        assert!(!observe_payloads(&state, origin, true, false, &payloads));
+        assert_eq!(rows(&state), before);
+        assert!(state.skip_next_armed(), "a startup no-op is not a new copy");
+        let new_payloads = [("text/plain".into(), b"new synthetic clipboard".to_vec())];
+        assert!(!observe_payloads(
+            &state,
+            origin,
+            true,
+            false,
+            &new_payloads
+        ));
+        assert!(!state.skip_next_armed());
+        assert_eq!(
+            rows(&state),
+            before,
+            "Ignore next still gates a new startup clip"
+        );
+        assert!(observe_payloads(&state, origin, false, false, &payloads));
+        assert_ne!(rows(&state), before, "later user copies still bump history");
+    }
+}
+
+#[test]
+fn t11_startup_uses_canonical_normalization() {
+    let (_path, state) = state("canonical-and-private");
+    let original = [("text/plain".into(), b"synthetic\nnormalized".to_vec())];
+    assert!(matches!(
+        store_payloads(
+            state.store_read().unwrap().as_ref().unwrap(),
+            "gnome",
+            false,
+            &original,
+            1
+        )
+        .0,
+        StoreDecision::Stored(_)
+    ));
+    let before = rows(&state);
+    let normalized = [("text/plain".into(), b"synthetic\r\nnormalized\0".to_vec())];
+    assert!(!observe_payloads(
+        &state,
+        "wayland",
+        true,
+        false,
+        &normalized
+    ));
+    assert_eq!(rows(&state), before);
+}
+
+#[cfg(linux_x11)]
+#[test]
+fn t11_gnome_stays_paused_across_extension_connections() {
+    let (_path, mut state) = state("extension-connections");
+    state.caps = CapsAggregator::for_desktop(true);
+    state.wayland_session = true;
+    state.begin_capture_setup();
+    for connected in [false, true, false, true] {
+        state.set_extension_connected(connected);
+        assert!(!x11_observation(&state));
+        assert_eq!(rows(&state)["clips"], json!([]));
+        if !connected {
+            assert!(state.caps_snapshot()["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note == "capture paused: the GNOME extension is off"));
+        }
+    }
+}
+
+#[cfg(linux_x11)]
+#[test]
+fn t11_real_x11_and_other_wayland_keep_the_registered_route_rule() {
+    for (wayland, registered) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (_path, mut state) = state(&format!("route-{wayland}-{registered}"));
+        state.caps = CapsAggregator::for_desktop(false);
+        state.wayland_session = wayland;
+        state.begin_capture_setup();
+        if registered {
+            state.register_backend(
+                "wayland",
+                clipmonger_backend_x11::caps::caps_for(false, false),
+            );
+            state.set_monitor_available("wayland", false);
+        }
+        assert_eq!(x11_observation(&state), !wayland || !registered);
+        if wayland && !registered {
+            state.set_extension_connected(true);
+            assert!(!x11_observation(&state));
+        }
+    }
+}
+
+#[test]
+fn t11_existing_duplicate_rows_survive_restart_unchanged() {
+    let (path, state) = state("existing-duplicates");
+    seed(&state, 105);
+    let payloads = [("text/plain".into(), b"synthetic startup 0".to_vec())];
+    assert!(matches!(
+        store_payloads(
+            state.store_read().unwrap().as_ref().unwrap(),
+            "x11",
+            false,
+            &payloads,
+            106
+        )
+        .0,
+        StoreDecision::Stored(_)
+    ));
+    let before = rows(&state);
+    assert_eq!(before["clips"].as_array().unwrap().len(), 106);
+    drop(state);
+    let state = DaemonState::new(Store::open(&path).unwrap());
+    assert_eq!(
+        rows(&state),
+        before,
+        "opening the store must not migrate duplicate rows"
+    );
+    assert!(!observe_payloads(&state, "wayland", true, false, &payloads));
+    assert_eq!(
+        rows(&state),
+        before,
+        "the startup read must preserve both duplicate rows"
+    );
+}
+#[cfg(linux_x11)]
+#[test]
+fn t11_desktop_environment_alone_does_not_reserve_library_capture() {
+    let (_path, mut state) = state("embedded-capture");
+    state.caps = CapsAggregator::for_desktop(true);
+    state.wayland_session = true;
+    assert!(x11_observation(&state));
+}
+#[test]
+fn t11_initial_legacy_capture_matches_beyond_the_dedupe_window() {
+    let (path, state) = state("legacy-startup");
+    seed(&state, 105);
+    let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE clips SET content_hash='0123456789abcdef' WHERE last_used_ms=1",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    drop(conn);
+    let before = rows(&state);
+    assert_eq!(
+        report(&state, true, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+        false
+    );
+    assert_eq!(
+        rows(&state),
+        before,
+        "legacy identities must remain unchanged after startup matching"
+    );
+}
+
+#[test]
+fn fix1_incomplete_legacy_stub_labels_do_not_match_different_startup_metadata() {
+    let (path, state) = state("incomplete-legacy-stub");
+    let guard = state.store_read().unwrap();
+    let store = guard.as_ref().unwrap();
+    for long_mime in [false, true] {
+        let entries = if long_mime {
+            vec![OversizeEntry {
+                mime: format!("application/x-{}", "a".repeat(180)),
+                bytes_hint: Some(64),
+            }]
+        } else {
+            ["text/plain", "text/html", "image/png", "text/uri-list"]
+                .into_iter()
+                .map(|mime| OversizeEntry {
+                    mime: mime.into(),
+                    bytes_hint: Some(64),
+                })
+                .collect()
+        };
+        let preview = stub_preview(&entries, 8, false);
+        let id = store_stub(
+            store,
+            "gnome",
+            &entries,
+            8,
+            1,
+            clipmonger_core::entropy::random_u64,
+            false,
+        )
+        .unwrap();
+        assert!(
+            matches_startup_stub(store, &entries, 8).unwrap(),
+            "complete identities also match four-format and long-MIME stubs"
+        );
+        let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
+        conn.execute(
+            "UPDATE clips SET content_hash=?2 WHERE id=?1",
+            rusqlite::params![id.to_string(), fnv_hex(preview.as_bytes())],
+        )
+        .unwrap();
+        if !long_mime {
+            assert!(
+                !matches_startup_stub(store, &entries[..3], 8).unwrap(),
+                "a three-format label cannot prove the old stub had no fourth format"
+            );
+        }
+        let mut different = entries.clone();
+        different.last_mut().unwrap().bytes_hint = Some(65);
+        assert_eq!(
+            stub_preview(&different, 8, false),
+            preview,
+            "legacy labels omit the distinguishing metadata"
+        );
+        assert!(
+            !matches_startup_stub(store, &different, 8).unwrap(),
+            "a distinct startup item must still be stored"
+        );
+    }
+}

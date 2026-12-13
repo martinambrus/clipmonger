@@ -41,6 +41,7 @@ pub struct WlMonitorOpts {
 /// Pending primary offer coalesced poll-side until the quiet period ends.
 #[derive(Debug, Clone)]
 struct PendingPrimary {
+    initial: bool,
     mimes: Vec<String>,
     sensitive: bool,
 }
@@ -184,6 +185,7 @@ impl ClipboardMonitor for WlMonitor {
                     if let Some(pending) = shared.pending_primary.take() {
                         out.push(CaptureEvent {
                             native_sequence: None,
+                            initial: pending.initial,
                             offers: pending
                                 .mimes
                                 .iter()
@@ -260,45 +262,68 @@ fn run_regular_watcher(
             return;
         }
     };
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-        let Ok(event) = watcher.next_event() else {
-            break;
+    watch_selection_events(stop, |initial| {
+        let Ok(Some(event)) = watcher.next_event() else {
+            return false;
         };
-        let Some(event) = event else { break };
         match event {
             wl_clipboard_rs::watch::ClipboardEvent::Changed {
                 clipboard,
                 mime_types,
                 ..
             } => {
-                if clipboard != wl_clipboard_rs::paste::ClipboardType::Regular {
-                    continue;
-                }
-                if !wants(shared, SubscribeKind::Clipboard) {
-                    continue;
-                }
-                let sensitive = is_sensitive(&mime_types);
-                let event = CaptureEvent {
-                    native_sequence: None,
-                    offers: mime_types
-                        .iter()
-                        .map(|mime| FormatOffer {
-                            mime: mime.clone(),
-                            bytes_hint: None,
-                        })
-                        .collect(),
-                    origin: CaptureOrigin::Clipboard,
-                    sensitive,
-                };
-                if let Ok(mut guard) = shared.lock() {
-                    guard.queue.push(event);
+                if clipboard == wl_clipboard_rs::paste::ClipboardType::Regular {
+                    regular_selection(shared, initial, Some(mime_types));
                 }
             }
-            wl_clipboard_rs::watch::ClipboardEvent::Cleared { .. } => {}
+            wl_clipboard_rs::watch::ClipboardEvent::Cleared { .. } => {
+                regular_selection(shared, initial, None);
+            }
         }
+        true
+    });
+}
+
+fn watch_selection_events(stop: &AtomicBool, mut observe_next: impl FnMut(&mut bool) -> bool) {
+    let mut initial = true;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if !observe_next(&mut initial) {
+            break;
+        }
+    }
+}
+
+fn regular_selection(
+    shared: &Arc<Mutex<MonitorShared>>,
+    initial: &mut bool,
+    mimes: Option<Vec<String>>,
+) {
+    // An empty startup selection also consumes the snapshot marker.
+    let initial = std::mem::replace(initial, false);
+    let Some(mimes) = mimes else {
+        return;
+    };
+    if !wants(shared, SubscribeKind::Clipboard) {
+        return;
+    }
+    let event = CaptureEvent {
+        native_sequence: None,
+        initial,
+        sensitive: is_sensitive(&mimes),
+        offers: mimes
+            .into_iter()
+            .map(|mime| FormatOffer {
+                mime,
+                bytes_hint: None,
+            })
+            .collect(),
+        origin: CaptureOrigin::Clipboard,
+    };
+    if let Ok(mut guard) = shared.lock() {
+        guard.queue.push(event);
     }
 }
 
@@ -318,27 +343,21 @@ fn run_primary_watcher(shared: &Arc<Mutex<MonitorShared>>, stop: &Arc<AtomicBool
         }
         Err(_) => return,
     };
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-        let Ok(event) = watcher.next_event() else {
-            break;
+    watch_selection_events(stop, |initial| {
+        let Ok(Some(event)) = watcher.next_event() else {
+            return false;
         };
-        let Some(event) = event else { break };
-        match event {
+        primary_selection(shared, initial, || match event {
             wl_clipboard_rs::watch::ClipboardEvent::Changed {
                 clipboard,
                 mime_types,
                 mut offer,
             } => {
-                if clipboard != wl_clipboard_rs::paste::ClipboardType::Primary {
-                    continue;
+                if clipboard != wl_clipboard_rs::paste::ClipboardType::Primary
+                    || !wants(shared, SubscribeKind::Primary)
+                {
+                    return None;
                 }
-                if !wants(shared, SubscribeKind::Primary) {
-                    continue;
-                }
-                let sensitive = is_sensitive(&mime_types);
                 let probe_mime = mime_types
                     .iter()
                     .find(|mime| mime.as_str() == TEXT_MIME)
@@ -348,32 +367,48 @@ fn run_primary_watcher(shared: &Arc<Mutex<MonitorShared>>, stop: &Arc<AtomicBool
                     .and_then(|mime| offer.receive(mime).ok())
                     .and_then(|reader| read_limited(reader, 64 << 10))
                     .map_or(0, |bytes| bytes.len() as u64);
-                if let Ok(mut guard) = shared.lock() {
-                    if len < guard.min_len {
-                        continue;
-                    }
-                    if guard.debouncer.offer(len, now_ms()) {
-                        guard.queue.push(CaptureEvent {
-                            native_sequence: None,
-                            offers: mime_types
-                                .iter()
-                                .map(|mime| FormatOffer {
-                                    mime: mime.clone(),
-                                    bytes_hint: None,
-                                })
-                                .collect(),
-                            origin: CaptureOrigin::Primary,
-                            sensitive,
-                        });
-                    } else {
-                        guard.pending_primary = Some(PendingPrimary {
-                            mimes: mime_types,
-                            sensitive,
-                        });
-                    }
-                }
+                Some((mime_types, len))
             }
-            wl_clipboard_rs::watch::ClipboardEvent::Cleared { .. } => {}
+            wl_clipboard_rs::watch::ClipboardEvent::Cleared { .. } => None,
+        });
+        true
+    });
+}
+
+fn primary_selection(
+    shared: &Arc<Mutex<MonitorShared>>,
+    initial: &mut bool,
+    observation: impl FnOnce() -> Option<(Vec<String>, u64)>,
+) {
+    let initial_observation = std::mem::replace(initial, false);
+    let Some((mime_types, len)) = observation() else {
+        return;
+    };
+    let sensitive = is_sensitive(&mime_types);
+    if let Ok(mut guard) = shared.lock() {
+        if len < guard.min_len {
+            return;
+        }
+        if guard.debouncer.offer(len, now_ms()) {
+            guard.queue.push(CaptureEvent {
+                native_sequence: None,
+                initial: initial_observation,
+                offers: mime_types
+                    .iter()
+                    .map(|mime| FormatOffer {
+                        mime: mime.clone(),
+                        bytes_hint: None,
+                    })
+                    .collect(),
+                origin: CaptureOrigin::Primary,
+                sensitive,
+            });
+        } else {
+            guard.pending_primary = Some(PendingPrimary {
+                initial: initial_observation,
+                mimes: mime_types,
+                sensitive,
+            });
         }
     }
 }
@@ -401,6 +436,132 @@ mod lifecycle_tests {
     use super::*;
     use std::sync::mpsc;
 
+    #[test]
+    fn startup_selection_is_initial_and_later_changes_are_not() {
+        let shared = Arc::new(Mutex::new(MonitorShared {
+            kinds: vec![SubscribeKind::Clipboard],
+            ..MonitorShared::default()
+        }));
+        for empty in [false, true] {
+            let mut initial = true;
+            shared.lock().unwrap().queue.clear();
+            regular_selection(
+                &shared,
+                &mut initial,
+                (!empty).then(|| vec!["text/plain".into()]),
+            );
+            regular_selection(&shared, &mut initial, Some(vec!["text/html".into()]));
+            let guard = shared.lock().unwrap();
+            assert_eq!(guard.queue.len(), if empty { 1 } else { 2 });
+            if !empty {
+                assert!(guard.queue[0].initial);
+            }
+            let later = guard.queue.last().unwrap();
+            assert!(!later.initial, "even an empty snapshot consumes startup");
+            assert_eq!(later.origin, CaptureOrigin::Clipboard);
+            assert_eq!(later.offers[0].mime, "text/html");
+        }
+    }
+
+    #[test]
+    fn regular_watcher_glue_marks_only_the_first_observation_initial() {
+        for empty in [false, true] {
+            let shared = Arc::new(Mutex::new(MonitorShared::default()));
+            let mut observations = [
+                (!empty).then(|| vec!["text/plain".into()]),
+                Some(vec!["text/html".into()]),
+            ]
+            .into_iter();
+            watch_selection_events(&AtomicBool::new(false), |initial| {
+                let Some(mimes) = observations.next() else {
+                    return false;
+                };
+                regular_selection(&shared, initial, mimes);
+                true
+            });
+            let queue = &shared.lock().unwrap().queue;
+            assert_eq!(queue.len(), if empty { 1 } else { 2 });
+            if !empty {
+                assert!(queue[0].initial, "watcher starts with a snapshot");
+            }
+            assert!(!queue.last().unwrap().initial, "later changes are copies");
+        }
+    }
+
+    fn poll_primary(shared: &Arc<Mutex<MonitorShared>>) -> CaptureEvent {
+        {
+            let mut guard = shared.lock().unwrap();
+            if guard.pending_primary.is_some() {
+                // Expire the quiet period without depending on wall-clock timing.
+                assert!(!guard.debouncer.offer(10, 0));
+            }
+        }
+        let mut monitor = WlMonitor {
+            shared: Arc::clone(shared),
+            stop: Arc::new(AtomicBool::new(false)),
+            workers: Vec::new(),
+        };
+        let events = monitor.poll(Duration::ZERO).unwrap();
+        assert_eq!(events.len(), 1);
+        let event = events.into_iter().next().unwrap();
+        assert_eq!(event.origin, CaptureOrigin::Primary);
+        assert_eq!(event.offers[0].mime, TEXT_MIME);
+        event
+    }
+
+    #[test]
+    fn primary_watcher_glue_preserves_initial_through_immediate_and_pending_events() {
+        for debounce in [0, 500] {
+            let shared = Arc::new(Mutex::new(MonitorShared {
+                min_len: 3,
+                debouncer: PrimaryDebouncer::new(debounce, 3),
+                ..MonitorShared::default()
+            }));
+            let mut observations = [true, false].into_iter();
+            watch_selection_events(&AtomicBool::new(false), |initial| {
+                let Some(expected_initial) = observations.next() else {
+                    return false;
+                };
+                primary_selection(&shared, initial, || Some((vec![TEXT_MIME.into()], 10)));
+                if debounce != 0 {
+                    assert_eq!(
+                        shared
+                            .lock()
+                            .unwrap()
+                            .pending_primary
+                            .as_ref()
+                            .unwrap()
+                            .initial,
+                        expected_initial,
+                        "pending primary retains the observation marker"
+                    );
+                }
+                assert_eq!(poll_primary(&shared).initial, expected_initial);
+                true
+            });
+        }
+    }
+
+    #[test]
+    fn primary_watcher_consumes_initial_on_empty_and_short_observations() {
+        for first in [None, Some((vec![TEXT_MIME.into()], 2))] {
+            let shared = Arc::new(Mutex::new(MonitorShared {
+                min_len: 3,
+                debouncer: PrimaryDebouncer::new(500, 3),
+                ..MonitorShared::default()
+            }));
+            let mut observations = [first, Some((vec![TEXT_MIME.into()], 10))].into_iter();
+            watch_selection_events(&AtomicBool::new(false), |initial| {
+                let Some(observation) = observations.next() else {
+                    return false;
+                };
+                primary_selection(&shared, initial, || observation);
+                true
+            });
+            assert!(!poll_primary(&shared).initial);
+        }
+    }
+
     fn finished(panic: bool) -> JoinHandle<()> {
         finish_worker(move || {
             assert!(!panic, "worker panic fixture");
@@ -423,6 +584,7 @@ mod lifecycle_tests {
             let shared = Arc::new(Mutex::new(MonitorShared {
                 queue: vec![CaptureEvent {
                     native_sequence: None,
+                    initial: false,
                     offers: Vec::new(),
                     origin: CaptureOrigin::Clipboard,
                     sensitive: true,
@@ -454,6 +616,7 @@ mod lifecycle_tests {
             let mut queue = producer.lock().unwrap();
             queue.queue.push(CaptureEvent {
                 native_sequence: None,
+                initial: false,
                 offers: Vec::new(),
                 origin: CaptureOrigin::Clipboard,
                 sensitive: true,

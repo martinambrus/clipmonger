@@ -1,14 +1,14 @@
-// Pure production relay decision: oversized captures send metadata before
-// any ordinary offer can reach blob.put EOF (which independently ingests).
+// Oversized observations carry only metadata so the daemon can classify the
+// whole copy before any ordinary payload is staged.
 import { base64Encode, captureReportRequest, blobPutRequests, newClipId, CHUNK_RAW_BYTES } from './codec.js';
-export async function emitCaptureReport(nextId, request, offers, truncated, sourceApp, truncatedOffers = []) {
+export async function emitCaptureReport(nextId, request, offers, truncated, sourceApp, truncatedOffers = [], initial = false) {
     const clip = newClipId();
     if (truncated.length > 0) {
         // Keep size-only metadata for ordinary offers, including strict privacy
         // classification in the daemon. Preserve known truncated sizes; omitted
         // hints remain honestly unknown under the existing event.offers contract.
         const event = {
-            clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false,
+            clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, initial,
             offers: [...offers.map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes_hint })), ...truncatedOffers],
             truncated,
         };
@@ -31,6 +31,6 @@ export async function emitCaptureReport(nextId, request, offers, truncated, sour
         else
             eventOffers.push({ mime: offer.mime, bytes_hint: offer.bytes_hint });
     }
-    const event = { clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, offers: eventOffers, truncated };
+    const event = { clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, initial, offers: eventOffers, truncated };
     await request(captureReportRequest(nextId(), event, payloads));
 }

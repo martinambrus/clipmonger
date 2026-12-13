@@ -118,6 +118,7 @@ export interface CaptureEvent {
   clip: string; origin: string; source_app: string | null; sensitive: boolean;
   offers: Array<{ mime: string; bytes_hint: number; inline_b64?: string; blob?: boolean }>;
   truncated?: string[];
+  initial?: boolean;
 }
 /** G-F3: capture.report params = {event, payloads:{mime:base64}}; large payloads go via blobPutRequests first. */
 export function captureReportRequest(id: string, event: CaptureEvent, payloads: Record<string, string> = {}): Envelope {

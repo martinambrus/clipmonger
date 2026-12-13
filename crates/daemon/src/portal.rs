@@ -672,6 +672,7 @@ mod tests {
                 }
                 Ok(FakeMonitor::with_results(vec![Ok(vec![CaptureEvent {
                     native_sequence: None,
+                    initial: false,
                     offers: Vec::new(),
                     origin: CaptureOrigin::Clipboard,
                     sensitive: true,
