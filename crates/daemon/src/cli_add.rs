@@ -55,7 +55,7 @@ impl DaemonState {
             return Err(refused("format disabled"));
         }
         if cfg.privacy.strict && !capture::plain_text(mime) {
-            self.record_privacy_skip("strict", false)?;
+            self.record_privacy_skip("strict", false, false)?;
             return Err(refused("strict privacy"));
         }
         if cfg.monitor.exceeds_format_limit(mime, size) {
