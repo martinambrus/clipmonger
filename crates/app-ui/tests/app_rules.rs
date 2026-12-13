@@ -7403,7 +7403,7 @@ fn settings_shows_invalid_config_notice_and_clears_it_after_clean_load() {
     let pending =
         warning(&rig.show_settings()).expect("Settings shows the rejected key before any edit");
     assert!(pending.contains("monitor.format_limits.html"));
-    assert!(pending.contains("Clipmonger uses the default for each, the safer choice for privacy settings, and keeps the valid entries of lists."));
+    assert!(pending.contains("Clipmonger uses the default for each and the safer choice for the privacy switches, and keeps the valid entries of lists."));
     assert!(pending.contains("will be saved"));
     assert!(!pending.contains("was saved"));
     rig.push(UiEvent::Config(json!({
@@ -7412,7 +7412,7 @@ fn settings_shows_invalid_config_notice_and_clears_it_after_clean_load() {
         "broken_backup":"config.toml.broken-123"
     })));
     rig.tick();
-    assert_eq!(warning(&rig.show_settings()).unwrap(), format!("{prefix}monitor.format_limits.html. Clipmonger uses the default for each, the safer choice for privacy settings, and keeps the valid entries of lists. A copy of the original file was saved as config.toml.broken-123 before it was changed."));
+    assert_eq!(warning(&rig.show_settings()).unwrap(), format!("{prefix}monitor.format_limits.html. Clipmonger uses the default for each and the safer choice for the privacy switches, and keeps the valid entries of lists. A copy of the original file was saved as config.toml.broken-123 before it was changed."));
     rig.push(UiEvent::Config(json!({"config":{},"load_problems":[]})));
     rig.tick();
     assert!(warning(&rig.show_settings()).is_none());
