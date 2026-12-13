@@ -210,9 +210,13 @@ fn load_problem_logs_child() {
     let profile = Profile::new(b"[history]\nmax_items='private-invalid-value'\n[popup]\npaste_chords=[{app='private-program',chord='private-method'}]\n");
     runtime_log::init_global(&profile.dir, Role::Daemon).unwrap();
     Config::load(&profile.dir.join("config.toml")).unwrap();
-    fs::remove_file(profile.dir.join("config.toml")).unwrap();
-    fs::create_dir(profile.dir.join("config.toml")).unwrap();
-    assert!(profile.set(7).is_err());
+    #[cfg(unix)]
+    if !running_as_root() {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(profile.dir.join("config.toml"), fs::Permissions::from_mode(0o200)).unwrap();
+        assert!(profile.set(7).is_err());
+        fs::set_permissions(profile.dir.join("config.toml"), fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let records: Vec<serde_json::Value> = runtime_log::global_tail(&profile.dir, Role::Daemon, 10)
         .unwrap()
         .iter()
@@ -221,6 +225,8 @@ fn load_problem_logs_child() {
     for key in ["history.max_items", "popup.paste_chords[0]"] {
         assert_eq!(records.iter().filter(|r| r["key"] == key).count(), 1);
     }
+    #[cfg(unix)]
+    if !running_as_root() {
     let failure = records
         .iter()
         .find(|r| r["event"] == "config.backup_failed")
@@ -229,6 +235,7 @@ fn load_problem_logs_child() {
     assert!(failure["code"].is_string());
     for key in failure.as_object().unwrap().keys() {
         assert!(["ts", "sev", "event", "class", "code"].contains(&key.as_str()));
+    }
     }
     let text = serde_json::to_string(&records).unwrap();
     for value in ["private-invalid-value", "private-program", "private-method"] {
@@ -400,4 +407,26 @@ fn saving_a_shared_prefix_keeps_the_sibling_problem() {
         fs::read(profile.dir.join(backup)).unwrap(),
         b"[popup.keys]\nx=5\n"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_invalid_config_is_refused_before_any_backup() {
+    use std::os::unix::fs::PermissionsExt;
+    if running_as_root() {
+        eprintln!("skipped: root bypasses file permissions");
+        return;
+    }
+    let raw = b"[history]\nmax_images='typo'\n";
+    let profile = Profile::new(raw);
+    let path = profile.dir.join("config.toml");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let error = profile.set(7).unwrap_err();
+    assert!(error.message.contains("config.toml is read-only; check its permissions"), "{}", error.message);
+    assert!(profile.backups().is_empty(), "a refused edit must not preserve a copy");
+    assert_eq!(profile.status()["save_blocked"], "read_only");
+    assert!(profile.status()["broken_backup"].is_null());
+    assert_eq!(fs::read(&path).unwrap(), raw);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(profile.status()["save_blocked"].is_null(), "status follows repaired permissions");
 }

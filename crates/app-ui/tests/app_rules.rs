@@ -7462,3 +7462,22 @@ fn settings_explains_whole_file_defaults_and_keeps_the_original_backup() {
         .iter()
         .any(|text| text.contains("config.toml.broken-123")));
 }
+
+#[test]
+fn settings_explains_blocked_saves_without_promising_a_backup() {
+    for (blocked, sentence) in [
+        ("link", "Changes cannot be saved because config.toml is a link."),
+        ("read_only", "Changes cannot be saved because config.toml cannot be written; check its permissions."),
+        ("unreadable", "Changes are not saved until the file can be read; check its permissions."),
+    ] {
+        for (key, reason) in [("history.max_items", "invalid type or value"), ("config.toml", "invalid TOML")] {
+            let mut rig = Rig::closed();
+            rig.push(UiEvent::Config(json!({"config":{}, "load_problems":[{"key":key,"reason":reason}], "broken_backup":null, "save_blocked":blocked})));
+            rig.tick();
+            let pass = rig.show_settings();
+            let notice = pass.texts.iter().find(|line| line.contains("config.toml") && line.contains(sentence)).expect("the notice explains why saves are blocked");
+            assert!(!notice.contains("will be saved"), "{notice}");
+            assert!(!notice.contains("was saved"), "{notice}");
+        }
+    }
+}

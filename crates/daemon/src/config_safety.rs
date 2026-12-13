@@ -39,9 +39,29 @@ impl DaemonState {
                 "config": &*config,
                 "load_problems": config.load_problems,
                 "broken_backup": backup,
+                "save_blocked": self.config_save_blocked(),
                 "warned_newer_version": config.warned_newer_version,
             })
         })
+    }
+
+    fn config_save_blocked(&self) -> Option<&'static str> {
+        let profile = self.profile_dir.lock().ok()?;
+        if profile.as_os_str().is_empty() {
+            return None;
+        }
+        let target = profile.join("config.toml");
+        let meta = fs::symlink_metadata(&target).ok()?;
+        if meta.file_type().is_symlink() {
+            return Some("link");
+        }
+        if fs::File::open(&target).is_err() {
+            return Some("unreadable");
+        }
+        if ConfigStage::check_target(&target).is_err() {
+            return Some("read_only");
+        }
+        None
     }
 
     pub(super) fn preserve_invalid_config(
@@ -86,13 +106,8 @@ impl DaemonState {
                 "config.set: invalid autostart change".into(),
             ));
         }
-        // Links can point outside the managed profile, including during restore.
-        if target.is_symlink() {
-            return Err(IpcError::new(
-                "backend",
-                clipmonger_core::config_stage::CONFIG_LINK_MESSAGE.into(),
-            ));
-        }
+        ConfigStage::check_target(target)
+            .map_err(|error| IpcError::new("backend", format!("config.set: {error}")))?;
         self.preserve_invalid_config(candidate, target)?;
         if key != "autostart.enabled" {
             return candidate

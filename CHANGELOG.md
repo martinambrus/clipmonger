@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- Settings explains blocked config saves, and refused edits do not create an
+  unnecessary copy of the original file.
+
 - Config saves check actual file write access, including group permissions and
   Windows ACLs, before replacing the file.
 
