@@ -157,12 +157,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- Repeated reports of the same oversized copy from one capture route
-  share a **Too large** entry when both reports have the same clipboard
-  identity. Reports from that route keep separate entries when identities
-  differ or either identity is missing.
-
-- History still opens if an optional startup lookup index cannot be created.
+- One oversized copy gives one **Too large** entry on Windows, macOS and
+  the X11 clipboard. On Wayland, the X11 primary selection and GNOME, each
+  report gets its own entry.
 
 - Deleting the clip still on the clipboard no longer brings it back on the
   next start. This applies until history is purged; clips saved by older
