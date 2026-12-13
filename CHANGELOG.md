@@ -157,6 +157,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Windows upgrades can stop this installation's running programs without
+  removing start-on-login settings or the helper task.
 - Closing a program such as LibreOffice after copying rich text no longer adds
   a second, text-only history entry. When the clipboard keeps only part of
   the newest clip, that is not counted as a new copy, so it does not use up
