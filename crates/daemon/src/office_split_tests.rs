@@ -71,11 +71,25 @@ fn office_split_report_repeated_copy_dedupes_and_keeps_text_newest() {
     let first = rows(&state);
     assert_eq!(first.len(), 2);
     for _ in 0..3 {
-        state.handle_capture(&copy).unwrap();
+        let store = state.store_read().unwrap();
+        for clip in &first {
+            store.as_ref().unwrap().bump_clip(clip.id, 123).unwrap();
+        }
+        drop(store);
+        state.note_skip("app");
+        // Model a later copy outside the clipboard bridge's merge window.
+        #[cfg(linux_wayland)]
+        {
+            *state.merger.lock().unwrap() = clipmonger_backend_wayland::merge::Merger::new(2000);
+        }
+        assert_eq!(state.handle_capture(&copy).unwrap()["accepted"], true);
         let clips = rows(&state);
         assert_eq!(clips.len(), 2);
         assert_eq!(clips[0].id, first[0].id);
         assert_eq!(clips[1].id, first[1].id);
+        assert!(clips[0].last_used_ms > clips[1].last_used_ms);
+        assert!(clips[1].last_used_ms > 123);
+        assert!(state.last_skip.lock().unwrap().is_none());
     }
 }
 

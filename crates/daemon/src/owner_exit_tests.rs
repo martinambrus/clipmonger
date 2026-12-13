@@ -23,19 +23,20 @@ fn seed(state: &DaemonState, payloads: &[(String, Vec<u8>)], at: i64) -> uuid::U
 }
 
 #[test]
-fn owner_exit_libreoffice_plain_fallback_leaves_history_and_skip_unchanged() {
+fn owner_exit_libreoffice_plain_fallback_clears_skip_and_stub() {
     let (_dir, state) = tests::fresh_state("owner-exit-libreoffice");
     seed(&state, &rich(), 123);
     let before = rows(&state);
     state.note_skip("app");
-    let skip = *state.last_skip.lock().unwrap();
+    state.remember_stub(StubSeen::new("gnome", &[], None, 123));
     assert!(!state.ingest_capture(
         "gnome",
         false,
         &[text("text/plain;charset=utf-8", "office selection")]
     ));
     assert_eq!(rows(&state), before);
-    assert_eq!(*state.last_skip.lock().unwrap(), skip);
+    assert!(state.last_skip.lock().unwrap().is_none());
+    assert!(state.last_stub.lock().unwrap().is_none());
 }
 
 #[test]
@@ -162,11 +163,10 @@ fn owner_exit_removed_newest_does_not_hide_a_new_copy() {
 }
 
 #[test]
-fn owner_exit_duplicate_is_checked_before_office_companion_write() {
+fn owner_exit_same_text_with_office_companion_stores_picture() {
     let (_dir, state) = tests::fresh_state("owner-exit-companion");
     office_split_tests::configure(&state, &["soffice"]);
     seed(&state, &rich(), 123);
-    let before = rows(&state);
     let outcome = state
         .ingest_capture_with(
             "gnome",
@@ -182,6 +182,328 @@ fn owner_exit_duplicate_is_checked_before_office_companion_write() {
             },
         )
         .unwrap();
-    assert!(matches!(outcome, IngestOutcome::Skipped(_)));
+    assert!(matches!(outcome, IngestOutcome::Stored(_)));
+    let clips = rows(&state);
+    assert_eq!(clips.len(), 3);
+    assert_eq!(clips[0].formats, ["text/plain"]);
+    assert_eq!(clips[1].formats, ["image/png"]);
+}
+
+#[test]
+fn owner_exit_subset_preserves_armed_ignore_next() {
+    let (_dir, state) = tests::fresh_state("owner-exit-ignore-next");
+    seed(&state, &rich(), 123);
+    let before = rows(&state);
+    state
+        .skip_next_copy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(!state.ingest_capture(
+        "gnome",
+        false,
+        &[text("text/plain;charset=utf-8", "office selection")]
+    ));
     assert_eq!(rows(&state), before);
+    assert!(state
+        .skip_next_copy
+        .load(std::sync::atomic::Ordering::SeqCst));
+    assert!(state.last_skip.lock().unwrap().is_none());
+    assert!(!state.ingest_capture("gnome", false, &[text("text/plain", "next real copy")]));
+    assert!(!state
+        .skip_next_copy
+        .load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "skip_next");
+}
+
+#[test]
+fn owner_exit_identical_newest_recopy_refreshes_last_used_and_clears_skip() {
+    let (_dir, state) = tests::fresh_state("owner-exit-identical");
+    let id = seed(&state, &rich(), 123);
+    state.note_skip("app");
+    state.remember_stub(StubSeen::new("gnome", &[], None, 123));
+    assert!(state.ingest_capture("gnome", false, &rich()));
+    let clips = rows(&state);
+    assert_eq!(clips.len(), 1);
+    assert_eq!(clips[0].id, id);
+    assert!(clips[0].last_used_ms > 123);
+    assert!(state.last_skip.lock().unwrap().is_none());
+    assert!(state.last_stub.lock().unwrap().is_none());
+}
+
+fn corrupt_newest_blob(name: &str) -> (std::path::PathBuf, DaemonState) {
+    let (dir, state) = tests::fresh_state(name);
+    let mut payloads = rich();
+    payloads[1].1 = vec![b'x'; 300_000];
+    let id = seed(&state, &payloads, 123);
+    // Remove only this temp profile's blobs, leaving its metadata readable.
+    std::fs::remove_dir_all(dir.join("blobs")).unwrap();
+    std::fs::create_dir_all(dir.join("blobs")).unwrap();
+    assert!(state
+        .store_read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .get_clip(id)
+        .is_err());
+    (dir, state)
+}
+
+#[test]
+fn owner_exit_unreadable_newest_does_not_lose_the_copy() {
+    let (_dir, state) = corrupt_newest_blob("owner-exit-corrupt-capture");
+    assert!(state
+        .ingest_capture_checked("gnome", false, &[text("text/plain", "office selection")])
+        .unwrap());
+    let clips = rows(&state);
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips[0].formats, ["text/plain"]);
+}
+
+#[test]
+fn owner_exit_format_prefilter_does_not_load_unrelated_payloads() {
+    let (_dir, state) = corrupt_newest_blob("owner-exit-corrupt-prefilter");
+    let incoming = vec![("image/png".into(), PNG.to_vec())];
+    let guard = state.store_read().unwrap();
+    let mut superset = rich();
+    superset.extend(incoming.clone());
+    for payloads in [&incoming, &rich(), &superset] {
+        assert!(!newest_capture_contains(guard.as_ref().unwrap(), payloads).unwrap());
+    }
+    drop(guard);
+    assert!(state
+        .ingest_capture_checked("gnome", false, &incoming)
+        .unwrap());
+    assert_eq!(rows(&state).len(), 2);
+}
+
+#[test]
+fn owner_exit_older_exact_clip_still_moves_to_top() {
+    let (_dir, state) = tests::fresh_state("owner-exit-older-exact");
+    let old = seed(&state, &rich(), 123);
+    let other = seed(&state, &[text("text/plain", "later copy")], 124);
+    assert!(state.ingest_capture("gnome", false, &rich()));
+    let clips = rows(&state);
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips[0].id, old);
+    assert!(clips[0].last_used_ms > 124);
+    assert_eq!(clips[1].id, other);
+}
+
+#[test]
+fn owner_exit_bumped_clip_is_the_newest_compared() {
+    let (_dir, state) = tests::fresh_state("owner-exit-bumped");
+    let old = seed(&state, &rich(), 123);
+    seed(&state, &[text("text/plain", "later copy")], 124);
+    state
+        .store_read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .bump_clip(old, 125)
+        .unwrap();
+    let before = rows(&state);
+    assert!(!state.ingest_capture(
+        "gnome",
+        false,
+        &[text("text/plain;charset=utf-8", "office selection")]
+    ));
+    assert_eq!(rows(&state), before);
+}
+
+#[test]
+fn owner_exit_text_alias_differing_bytes_are_stored() {
+    let (_dir, state) = tests::fresh_state("owner-exit-alias-bytes");
+    let mut payloads = rich();
+    payloads[0] = text("text/plain", "caf\u{e9}");
+    seed(&state, &payloads, 123);
+    assert!(state.ingest_capture("gnome", false, &[("STRING".into(), b"caf\xe9".to_vec())]));
+    assert_eq!(rows(&state).len(), 2);
+}
+
+#[test]
+fn owner_exit_gnome_report_plain_fallback_clears_skip() {
+    let (_dir, state) = tests::fresh_state("owner-exit-gnome-report");
+    let report = |payloads: Vec<(String, Vec<u8>)>| {
+        let offers: Vec<_> = payloads
+            .iter()
+            .map(|(mime, _)| serde_json::json!({"mime": mime}))
+            .collect();
+        let encoded: serde_json::Map<String, Value> = payloads
+            .into_iter()
+            .map(|(mime, bytes)| (mime, Value::String(encode_thumbnail_png(&bytes))))
+            .collect();
+        serde_json::json!({"event": {"origin":"clipboard", "source_app":"soffice.desktop", "offers":offers, "sensitive":false, "initial":false}, "payloads":encoded})
+    };
+    assert_eq!(
+        state.handle_capture(&report(rich())).unwrap()["accepted"],
+        true
+    );
+    let before = rows(&state);
+    state.note_skip("app");
+    assert_eq!(
+        state
+            .handle_capture(&report(vec![text(
+                "text/plain;charset=utf-8",
+                "office selection\0"
+            )]))
+            .unwrap()["accepted"],
+        false
+    );
+    assert_eq!(rows(&state), before);
+    assert!(state.last_skip.lock().unwrap().is_none());
+}
+
+#[test]
+fn owner_exit_fresh_state_names_are_single_path_components() {
+    let (dir, _state) = tests::fresh_state("owner-exit-text/plain;charset=utf-8");
+    assert_eq!(dir.parent().unwrap(), std::env::temp_dir());
+    assert!(!dir.file_name().unwrap().to_string_lossy().contains(';'));
+}
+
+#[test]
+fn owner_exit_read_errors_log_once_without_clip_data() {
+    if !office_split_tests::runtime_log_child(concat!(
+        module_path!(),
+        "::owner_exit_read_errors_log_once_without_clip_data"
+    )) {
+        return;
+    }
+    let (dir, state) = corrupt_newest_blob("owner-exit-corrupt-log");
+    clipmonger_core::runtime_log::init_global(&dir, clipmonger_core::runtime_log::Role::Daemon)
+        .unwrap();
+    // Ignore next keeps the damaged row newest across two failed comparisons.
+    for _ in 0..2 {
+        state
+            .skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!state
+            .ingest_capture_checked("gnome", false, &[text("text/plain", "office selection")])
+            .unwrap());
+    }
+    assert!(state
+        .ingest_capture_checked("gnome", false, &[text("text/plain", "office selection")])
+        .unwrap());
+    let log = std::fs::read_to_string(dir.join("logs/daemon.log")).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| record["event"] == "capture.newest_compare_failed")
+        .collect();
+    assert_eq!(events.len(), 1, "{log}");
+    assert_eq!(
+        events[0].as_object().unwrap().len(),
+        3,
+        "only timestamp, severity and event"
+    );
+    assert!(!log.contains("office selection"), "{log}");
+    assert!(!log.contains("text/plain"), "{log}");
+    assert!(!log.contains(&dir.to_string_lossy().to_string()), "{log}");
+}
+
+#[test]
+fn owner_exit_deferred_office_picture_is_kept_with_equal_text() {
+    let (_dir, state) = tests::fresh_state("owner-exit-deferred-picture");
+    office_split_tests::configure(&state, &["soffice"]);
+    seed(&state, &rich(), 123);
+    let outcome = state
+        .ingest_capture_with(
+            "x11",
+            false,
+            &[text("text/plain", "office selection")],
+            true,
+            CaptureExtras {
+                source_app: Some("soffice"),
+                deferred: Some(Box::new(|| {
+                    Ok(OfficePicture {
+                        payloads: vec![("image/png".into(), PNG.to_vec())],
+                    })
+                })),
+                ..CaptureExtras::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(outcome, IngestOutcome::Stored(_)));
+    let clips = rows(&state);
+    assert_eq!(clips.len(), 3);
+    assert_eq!(clips[0].formats, ["text/plain"]);
+    assert_eq!(clips[1].formats, ["image/png"]);
+}
+
+#[test]
+fn owner_exit_initial_subset_clears_skip_without_consuming_ignore_next() {
+    let (_dir, state) = tests::fresh_state("owner-exit-initial-subset");
+    seed(&state, &rich(), 123);
+    let before = rows(&state);
+    state.note_skip("app");
+    state
+        .skip_next_copy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let outcome = state
+        .ingest_capture_with(
+            "gnome",
+            false,
+            &[text("text/plain;charset=utf-8", "office selection")],
+            true,
+            CaptureExtras {
+                initial: true,
+                ..CaptureExtras::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        IngestOutcome::Skipped("duplicate monitor observation")
+    ));
+    assert_eq!(rows(&state), before);
+    assert!(state.last_skip.lock().unwrap().is_none());
+    assert!(state
+        .skip_next_copy
+        .load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn owner_exit_initial_exact_match_keeps_startup_matching() {
+    let (_dir, state) = tests::fresh_state("owner-exit-initial-exact");
+    seed(&state, &rich(), 123);
+    seed(&state, &[text("text/plain", "later copy")], 124);
+    let before = rows(&state);
+    state.note_skip("app");
+    let skip = *state.last_skip.lock().unwrap();
+    let outcome = state
+        .ingest_capture_with(
+            "gnome",
+            false,
+            &rich(),
+            true,
+            CaptureExtras {
+                initial: true,
+                ..CaptureExtras::default()
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        IngestOutcome::Skipped("initial observation")
+    ));
+    assert_eq!(rows(&state), before);
+    assert_eq!(*state.last_skip.lock().unwrap(), skip);
+}
+
+#[test]
+fn owner_exit_pinned_older_clip_does_not_override_newest() {
+    let (dir, state) = tests::fresh_state("owner-exit-pinned");
+    let old = seed(&state, &rich(), 123);
+    let db = rusqlite::Connection::open(dir.join("clipstore.sqlite3")).unwrap();
+    db.execute("UPDATE clips SET pinned=1 WHERE id=?1", [old.to_string()])
+        .unwrap();
+    let newer = seed(&state, &[text("text/plain", "later copy")], 124);
+    assert!(rows(&state)[1].pinned);
+    assert!(state.ingest_capture(
+        "gnome",
+        false,
+        &[text("text/plain;charset=utf-8", "office selection")]
+    ));
+    let clips = rows(&state);
+    assert_eq!(clips.len(), 3);
+    assert_eq!(clips[1].id, newer);
+    assert_eq!(clips[2].id, old);
 }

@@ -159,6 +159,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - Closing a program such as LibreOffice after copying rich text no longer adds
   a second, text-only history entry when the clipboard keeps fewer formats.
+  This leaves **Ignore next copy** armed and clears any stale skipped-copy
+  notice. Copying the full clip again still refreshes its place in history,
+  and Office picture companions are kept. An unreadable history entry no
+  longer blocks new copies.
 
 - On Windows, macOS and the X11 clipboard, one oversized copy that the system
   announces more than once gets one **Too large** entry instead of several.
