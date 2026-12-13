@@ -284,7 +284,7 @@ fn unconfirmed_config_set_replies_keep_the_key() {
             .unwrap();
         let event = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(
-            matches!(event, UiEvent::ConfigSetFailed {key, message} if key == "updates.notice_shown" && message == "unconfirmed config.set")
+            matches!(event, UiEvent::ConfigSetFailed {key, message} if key == "updates.notice_shown" && message == "Clipmonger did not confirm the change. Try again.")
         );
     }
 }
