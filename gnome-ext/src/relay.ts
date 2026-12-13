@@ -13,7 +13,7 @@ export type RelayIntent =
   | { type: 'send-hello' }
   | { type: 'send'; method: string }
   | { type: 'resync' }
-  | { type: 'capture-paused'; failures: number }
+  | { type: 'capture-paused'; failures: number; reason: 'transport' | 'local' }
   | { type: 'capture-resumed' }
   | { type: 'auth-error' };
 
@@ -157,7 +157,7 @@ export class Relay {
     if (this.failures >= this.failureLimit && !this.capturePaused) {
       this.capturePaused = true;
       this.captureResumeAt = this.captureTransportFailure ? null : this.clock.now() + 30000;
-      this.emit({ type: 'capture-paused', failures: this.failures });
+      this.emit({ type: 'capture-paused', failures: this.failures, reason: this.captureTransportFailure ? 'transport' : 'local' });
     }
   }
   /** The existing capture poll checks this deadline; no retry timer is needed.

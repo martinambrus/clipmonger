@@ -53,7 +53,9 @@ export class IpcClient {
     this.relay = new Relay({
       clock: systemClock,
       onIntent: (intent) => {
-        if (intent.type === 'connect') void this.connect();
+        if (intent.type === 'capture-paused') console.warn(`clipmonger: capture paused (${intent.reason})`);
+        else if (intent.type === 'capture-resumed') console.log('clipmonger: capture resumed');
+        else if (intent.type === 'connect') void this.connect();
         else if (intent.type === 'close') this.closeSocket();
         else if (intent.type === 'send-hello') void this.sendHello();
         else if (intent.type === 'send' && intent.method === 'ping') void this.request(pingRequest(this.nextId())).then(() => this.relay.handlePong()).catch(() => {});
