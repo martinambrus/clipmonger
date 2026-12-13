@@ -757,12 +757,6 @@ fn config_bytes_for_backup(profile: &Path) -> Result<Option<(Vec<u8>, u64, Strin
             message: "config exceeds size cap".to_string(),
         });
     }
-    let text = String::from_utf8(buf.clone()).map_err(|_| CoreError::Config {
-        message: "config not utf8".to_string(),
-    })?;
-    toml::from_str::<crate::Config>(&text).map_err(|e| CoreError::Config {
-        message: e.to_string(),
-    })?;
     let sha = hex_of(&Sha256::digest(&buf));
     let len = buf.len() as u64;
     Ok(Some((buf, len, sha)))
@@ -831,7 +825,9 @@ fn validate_config_in_profile(tmp: &Path, man: &toml::Value) -> Result<(), CoreE
             return Err(bad("config exceeds size cap"));
         }
         let text = String::from_utf8(buf.clone()).map_err(|_| bad("config not utf8"))?;
-        toml::from_str::<crate::Config>(&text).map_err(|e| bad(&format!("config invalid: {e}")))?;
+        // Startup handles invalid values individually; only the document shape is required.
+        text.parse::<toml::Table>()
+            .map_err(|_| bad("config is not a TOML table"))?;
         if let Some(v) = manifest_bytes {
             let expected = u64::try_from(v.as_integer().unwrap()).unwrap();
             if expected != buf.len() as u64 {

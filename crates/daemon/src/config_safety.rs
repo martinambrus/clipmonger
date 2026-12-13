@@ -7,7 +7,6 @@ use std::{
 };
 
 use clipmonger_core::{
-    config::ConfigLoadProblem,
     config_stage::ConfigStage,
     runtime_log::{core_class, core_code, global_emit, Role, Severity},
     Config,
@@ -136,15 +135,6 @@ impl DaemonState {
             ));
         }
         Ok(())
-    }
-}
-
-// Backup creation accepts valid TOML even when its regex set exceeds runtime limits.
-pub(super) fn restore_rejects_problem(problem: &ConfigLoadProblem) -> bool {
-    match (problem.key.as_str(), problem.reason.as_str()) {
-        ("privacy.ignore_patterns", "combined pattern set exceeds limits") => false,
-        (key, "too many patterns") if key.starts_with("privacy.ignore_patterns[") => false,
-        _ => true,
     }
 }
 

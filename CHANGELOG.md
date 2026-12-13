@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Backups keep config.toml exactly as written, including invalid values. Restoring
+  those values uses the same safe defaults and key-only warnings as startup.
+
 - On GNOME, copying a large picture or a long text no longer freezes the
   desktop for seconds. Clipmonger stops reading a copy once it passes the
   size limit, and a clip that stays on the clipboard is not read again on

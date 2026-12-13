@@ -142,21 +142,15 @@ fn raw_environment_child() {
     assert_eq!(get(&entries(&archive), "config.toml"), RAW);
 }
 #[test]
-fn invalid_source_config_never_truncates_existing_zip() {
+fn oversized_source_config_never_truncates_existing_zip() {
     let scratch = Scratch::new();
     let store = Store::open(&scratch.0.join("source")).unwrap();
     let config = scratch.0.join("source/config.toml");
     let zip = scratch.0.join("existing.zip");
-    for bytes in [
-        b"history = [".to_vec(),
-        vec![0xff],
-        vec![b' '; 1024 * 1024 + 1],
-    ] {
-        fs::write(&config, bytes).unwrap();
-        fs::write(&zip, b"existing ZIP sentinel").unwrap();
-        assert!(store.backup_zip(&zip).is_err());
-        assert_eq!(fs::read(&zip).unwrap(), b"existing ZIP sentinel");
-    }
+    fs::write(&config, vec![b' '; 1024 * 1024 + 1]).unwrap();
+    fs::write(&zip, b"existing ZIP sentinel").unwrap();
+    assert!(store.backup_zip(&zip).is_err());
+    assert_eq!(fs::read(&zip).unwrap(), b"existing ZIP sentinel");
     fs::remove_file(&config).unwrap();
     fs::create_dir(&config).unwrap();
     assert!(store.backup_zip(&zip).is_err());
@@ -203,7 +197,6 @@ fn invalid_incoming_config_metadata_and_bytes_are_predestructive() {
         ),
         (Some(vec![0xff]), ""),
         (Some(b"[history\n".to_vec()), ""),
-        (Some(b"[history]\nmax_items = 'wrong type'".to_vec()), ""),
         (Some(vec![b' '; 1024 * 1024 + 1]), ""),
     ];
     for (config, metadata) in cases {
@@ -405,4 +398,37 @@ fn legacy_archive_at_config_path_remains_an_untouched_source() {
     let before = fs::read(&source).unwrap();
     Store::restore_zip(&source, &dest).unwrap();
     assert_eq!(fs::read(&source).unwrap(), before);
+}
+
+#[test]
+fn bad_values_backup_and_restore_without_changing_config_bytes() {
+    let scratch = Scratch::new();
+    let raw = b"# retain\n[history]\nmax_items='private-bad-value'\n[privacy]\nstrict='private-bad-value'\n";
+    let archive = scratch.archive(Some(raw));
+    assert_eq!(get(&entries(&archive), "config.toml"), raw);
+    let dest = scratch.0.join("restored");
+    Store::restore_zip(&archive, &dest).unwrap();
+    assert_eq!(fs::read(dest.join("config.toml")).unwrap(), raw);
+    let config = Config::load(&dest.join("config.toml")).unwrap();
+    assert_eq!(
+        config.history.max_items,
+        Config::default().history.max_items
+    );
+    assert!(config.privacy.strict);
+    let problems = serde_json::to_string(&config.load_problems).unwrap();
+    assert!(problems.contains("history.max_items"));
+    assert!(!problems.contains("private-bad-value"));
+}
+
+#[test]
+fn non_table_config_is_archived_but_restore_refuses_without_content() {
+    for raw in [b"private-bad-value = [".as_slice(), b"\xff"] {
+        let scratch = Scratch::new();
+        let archive = scratch.archive(Some(raw));
+        assert_eq!(get(&entries(&archive), "config.toml"), raw);
+        let error = Store::prepare_restore(&archive, &scratch.0.join("restored"))
+            .err()
+            .expect("not a TOML table");
+        assert!(!error.to_string().contains("private-bad-value"));
+    }
 }

@@ -5806,24 +5806,6 @@ impl DaemonState {
         } else {
             None
         };
-        if let Some(cfg) = candidate.as_ref().filter(|cfg| {
-            cfg.load_problems
-                .iter()
-                .any(config_safety::restore_rejects_problem)
-        }) {
-            return Err(IpcError::new(
-                "config",
-                format!(
-                    "backup.restore: invalid incoming config: {}",
-                    cfg.load_problems
-                        .iter()
-                        .filter(|problem| config_safety::restore_rejects_problem(problem))
-                        .map(|problem| problem.key.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            ));
-        }
         if candidate.is_some() {
             let current = self
                 .config
