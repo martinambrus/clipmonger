@@ -124,6 +124,7 @@ export class CaptureRelay {
     start() {
         if (this.timer !== null)
             return;
+        this.ownerChanged = true;
         try {
             const selection = globalThis.global?.display?.get_selection?.();
             this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
@@ -234,6 +235,8 @@ export class CaptureRelay {
             let discardOfficePictures = false;
             // A change during this read sets the flag again for the next poll.
             const changed = this.ownerChanged || this.selectionHandler === null;
+            if (changed)
+                this.binaryOffers.clear();
             this.ownerChanged = false;
             // Office pictures are useful only after checking whether the text is visible.
             // Read text first even when the owner lists its images before its text.
@@ -269,12 +272,8 @@ export class CaptureRelay {
                     discardOfficePictures = this.diff.officePicturePolicy(offers, focusedAppIds).discard;
                 }
                 else {
-                    if (mime.startsWith('image/') && discardOfficePictures) {
-                        // A later poll may request this picture without another owner change.
-                        if (changed)
-                            this.binaryOffers.delete(mime);
+                    if (mime.startsWith('image/') && discardOfficePictures)
                         continue;
-                    }
                     // Images, file lists and rich text: read the bytes, so the extension
                     // (the only capture path on GNOME Wayland) stores the whole clip.
                     // Without the owner-changed signal every poll reads (fallback).
@@ -290,11 +289,6 @@ export class CaptureRelay {
                     this.binaryOffers.set(mime, offer);
                     offers.push(offer);
                 }
-            }
-            if (changed) {
-                for (const mime of [...this.binaryOffers.keys()])
-                    if (!mimes.includes(mime))
-                        this.binaryOffers.delete(mime);
             }
             const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
             if (decision.kind === 'Report') {
