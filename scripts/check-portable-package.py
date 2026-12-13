@@ -28,13 +28,17 @@ for binary in ('clipmonger', 'clipmonger-daemon', 'clipmonger-cli'):
 notices = root / 'notices.txt'
 subprocess.run([sys.executable, str(script.with_name('render-rust-notices.py')), str(args.scan_data), str(notices), '--receipt', str(args.scan_receipt), '--scan-tool', str(args.scan_tool)], check=True)
 ext = root / 'extension'
-for name in tuple(name + '.js' for name in ('capture', 'codec', 'config', 'extension', 'hotkeys', 'ipc', 'paste', 'pasteplan', 'permbind', 'permhotkeys', 'placement', 'placer', 'polddiff', 'prefs', 'relay', 'report', 'session', 'sha256')) + ('metadata.json', 'stylesheet.css', 'schemas/org.gnome.shell.extensions.clipmonger.gschema.xml'):
+for name in tuple(name + '.js' for name in ('capture', 'checksum', 'codec', 'config', 'extension', 'hotkeys', 'ipc', 'native', 'paste', 'pasteplan', 'permbind', 'permhotkeys', 'placement', 'placer', 'polddiff', 'prefs', 'relay', 'report', 'session')) + ('metadata.json', 'stylesheet.css', 'schemas/org.gnome.shell.extensions.clipmonger.gschema.xml'):
     path = ext / name
     path.parent.mkdir(parents=True, exist_ok=True)
     if name.endswith('.gschema.xml'):
         shutil.copyfile(script.parent.parent / 'gnome-ext' / name, path)
     else:
         path.write_text('synthetic extension\n')
+for directory in ('src', 'tests'):
+    path = ext / directory / 'unshipped.js'
+    path.parent.mkdir()
+    path.write_text('unshipped build output\n')
 
 
 def run(*argv, ok=True):
@@ -69,6 +73,7 @@ for platform in ('windows', 'linux'):
                     target.writestr(name, data)
         run('check', '--platform', platform, bad, ok=False)
     if platform == 'linux':
+        assert not any(name.startswith(('gnome-extension/src/', 'gnome-extension/tests/')) for name in payload)
         schema_name = 'gnome-extension/schemas/gschemas.compiled'
         assert schema_name in payload and payload[schema_name]
         for kind in ('missing', 'corrupt'):
@@ -103,10 +108,17 @@ empty = root / 'empty-notices.txt'
 empty.write_text('')
 run('build', '--platform', 'windows', '--version', '0.1.0', '--binaries', bins,
     '--notices', empty, '--output', root / 'empty-notices', ok=False)
+extra = ext / 'unexpected.js'
+extra.write_text('unexpected runtime\n')
+result = run('build', '--platform', 'linux', '--version', '0.1.0', '--binaries', bins,
+    '--notices', notices, '--extension', ext, '--output', root / 'extra-extension', ok=False)
+assert "extra=['unexpected.js']" in result.stderr
+extra.unlink()
 (ext / 'ipc.js').unlink()
-run('build', '--platform', 'linux', '--version', '0.1.0', '--binaries', bins,
+result = run('build', '--platform', 'linux', '--version', '0.1.0', '--binaries', bins,
     '--notices', notices, '--extension', ext, '--output', root / 'missing-extension', ok=False)
-print('builder rejects missing binary, empty notices, and missing extension runtime: PASS')
+assert "missing=['ipc.js']" in result.stderr
+print('builder rejects missing binary, empty notices, and missing or extra extension runtimes: PASS')
 installer = root / 'synthetic-installer.exe'
 installer_input = root / 'installer-input'
 installer_input.mkdir()

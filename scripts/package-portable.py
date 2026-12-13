@@ -15,7 +15,7 @@ from notice_provenance import verified_notices
 ROOT = Path(__file__).resolve().parent.parent
 FONTS = ('Hack-Regular.txt', 'OFL.txt', 'README.md', 'UFL.txt', 'egui-icons.txt', 'emoji-icon-font-mit-license.txt')
 BINS = ('clipmonger', 'clipmonger-daemon', 'clipmonger-cli')
-EXTENSION = tuple(name + '.js' for name in ('capture', 'codec', 'config', 'extension', 'hotkeys', 'ipc', 'paste', 'pasteplan', 'permbind', 'permhotkeys', 'placement', 'placer', 'polddiff', 'prefs', 'relay', 'report', 'session', 'sha256')) + ('metadata.json', 'stylesheet.css', 'schemas/org.gnome.shell.extensions.clipmonger.gschema.xml')
+EXTENSION = tuple(name + '.js' for name in ('capture', 'checksum', 'codec', 'config', 'extension', 'hotkeys', 'ipc', 'native', 'paste', 'pasteplan', 'permbind', 'permhotkeys', 'placement', 'placer', 'polddiff', 'prefs', 'relay', 'report', 'session')) + ('metadata.json', 'stylesheet.css', 'schemas/org.gnome.shell.extensions.clipmonger.gschema.xml')
 SCHEMA_XML = 'schemas/org.gnome.shell.extensions.clipmonger.gschema.xml'
 SCHEMA_COMPILED = 'schemas/gschemas.compiled'
 SCHEMA_ID = 'org.gnome.shell.extensions.clipmonger'
@@ -52,6 +52,14 @@ def validate_schema(xml, compiled):
             raise ValueError(f'compiled GNOME schema cannot be loaded: {result.stderr.strip()}')
 
 
+def validate_extension_files(extension):
+    # Only the flattened runtime is shipped; src and tests are build output.
+    expected = {name for name in EXTENSION if name.endswith('.js')}
+    actual = {path.name for path in extension.glob('*.js')}
+    if actual != expected:
+        raise ValueError(f'extension runtime files differ: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
+
+
 def contents(platform, bins, notices, extension=None):
     suffix = '.exe' if platform == 'windows' else ''
     result = {name + suffix: (bins / (name + suffix)).read_bytes() for name in BINS}
@@ -74,6 +82,7 @@ def contents(platform, bins, notices, extension=None):
         result['README.txt'] += LINUX_README
         if extension is None:
             raise ValueError('Linux requires a built GNOME extension directory')
+        validate_extension_files(extension)
         for name in EXTENSION:
             path = extension / name
             if path.is_symlink() or not path.is_file():
