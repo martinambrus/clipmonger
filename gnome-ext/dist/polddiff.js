@@ -2,6 +2,10 @@
 import { sha256Hex } from './sha256.js';
 import { isDenylisted, exceedsFormatLimit, withinCap, DEFAULT_MAX_BYTES, DEFAULT_FORMATS } from './config.js';
 export const PASSWORD_HINT_MIME = 'x-kde-passwordManagerHint';
+const MAX_CAPTURE_OFFERS = 256;
+const MAX_CAPTURE_FORMATS = 32;
+const canonicalMime = (mime) => mime === 'UTF8_STRING' ? 'text/plain' : mime;
+const validCaptureMime = (mime) => mime.length <= 128 && mime.includes('/') && /^[\x20-\x7e]+$/.test(mime);
 export function fingerprintOffer(o) {
     const size = o.bytes ? o.bytes.length : (o.sizeHint ?? 0);
     const hash = o.hash ?? (o.bytes ? sha256Hex(o.bytes) : '');
@@ -44,45 +48,62 @@ export class PollDiff {
     }
     /** Register a paste-assist self-write so the next poll of the same content is ignored (one-shot, 5 s TTL). */
     markSelfWrite(offers, nowMs) {
-        const wanted = offers.filter((offer) => this.wants(offer.mime));
+        const wanted = this.selectedOffers(offers).filter((offer) => !officeDocumentOffer(offer.mime));
         const retained = this.retained(wanted, false);
         this.selfWriteFp = fingerprintOffers(wanted.map((offer) => retained.includes(offer)
             ? offer : { mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint }));
         this.selfWriteExpiry = nowMs + this.selfWriteTtlMs;
     }
     configuredWants(mime) {
-        const canonical = mime === 'UTF8_STRING' ? 'text/plain' : mime;
+        const canonical = canonicalMime(mime);
         return this.formats.some((format) => format === canonical ||
             (format.split(';')[0] === 'text/plain' && canonical.split(';')[0] === 'text/plain'));
     }
     wants(mime) {
         return this.configuredWants(mime) && (!this.strict || mime.split(';')[0] === 'text/plain' || mime === 'UTF8_STRING');
     }
+    /** Select only reportable names before reading; privacy uses the full list. */
+    captureMimes(mimes) {
+        const usable = [...new Set(mimes.map(canonicalMime).filter(validCaptureMime))];
+        // One document marker is enough to identify Office content in the daemon.
+        // Reserve its slot so many wanted formats cannot hide that distinction.
+        const marker = usable.find(officeDocumentOffer);
+        const wanted = usable.filter((mime) => !officeDocumentOffer(mime) && this.wants(mime))
+            .slice(0, MAX_CAPTURE_FORMATS - (marker ? 1 : 0));
+        return marker ? [...wanted, marker] : wanted;
+    }
+    selectedOffers(offers) {
+        const byMime = new Map();
+        for (const offer of offers) {
+            const mime = canonicalMime(offer.mime);
+            const previous = byMime.get(mime);
+            if (!previous || (offer.bytes?.length ?? offer.sizeHint ?? 0) > (previous.bytes?.length ?? previous.sizeHint ?? 0))
+                byMime.set(mime, mime === offer.mime ? offer : { ...offer, mime });
+        }
+        return this.captureMimes([...byMime.keys()]).map((mime) => byMime.get(mime));
+    }
     preflight(mimes, focusedAppId = null) {
         if (mimes.includes(PASSWORD_HINT_MIME))
             return { kind: 'Sensitive', reason: 'password-hint' };
-        if (mimes.length > 32 || mimes.some((mime) => mime.length > 128 || !/^[\x20-\x7e]+$/.test(mime)))
-            return { kind: 'Ignore', reason: 'empty' };
         if (isDenylisted(focusedAppId, this.denylist))
             return { kind: 'Ignore', reason: 'denylist' };
         if (this.strict && mimes.some((mime) => this.configuredWants(mime)) && !mimes.some((mime) => this.wants(mime)))
             return { kind: 'Sensitive', reason: 'strict' };
+        if (mimes.length > MAX_CAPTURE_OFFERS)
+            return { kind: 'Ignore', reason: 'empty' };
         return null;
     }
     decide(input) {
         const { offers, focusedAppId = null, nowMs } = input;
-        if (offers.some((offer) => offer.mime === PASSWORD_HINT_MIME))
-            return { kind: 'Sensitive', reason: 'password-hint' };
-        if (offers.length > 32 || offers.some((offer) => offer.sizeHint !== undefined &&
-            (!Number.isSafeInteger(offer.sizeHint) || offer.sizeHint < 0)))
-            return { kind: 'Ignore', reason: 'empty' };
         const preflight = this.preflight(offers.map((offer) => offer.mime), focusedAppId);
         if (preflight)
             return preflight;
-        if (offers.length === 0)
+        if (offers.length === 0 || offers.some((offer) => offer.sizeHint !== undefined &&
+            (!Number.isSafeInteger(offer.sizeHint) || offer.sizeHint < 0)))
             return { kind: 'Ignore', reason: 'empty' };
-        const wanted = offers.filter((offer) => this.wants(offer.mime));
-        const officeMarkers = offers.filter((offer) => officeDocumentOffer(offer.mime));
+        const selected = this.selectedOffers(offers);
+        const wanted = selected.filter((offer) => !officeDocumentOffer(offer.mime));
+        const officeMarkers = selected.filter((offer) => officeDocumentOffer(offer.mime));
         const officeText = officeMarkers.length > 0 && !this.textDropped(wanted) && wanted.some((offer) => ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0]) && offer.bytes &&
             /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(offer.bytes)));
         const includePictures = officeText && !this.strict && isDenylisted(focusedAppId, this.officePictureSplit);

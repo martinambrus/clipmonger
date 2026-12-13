@@ -157,6 +157,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- GNOME Wayland: copies from LibreOffice and programs offering many clipboard
+  formats are captured even when some target names cannot be used. The GNOME
+  extension skips unusable names and keeps privacy checks on the full list.
+
 - Linux: with **Capture primary selection** on, newly selected text was not
   stored. It is now.
 
