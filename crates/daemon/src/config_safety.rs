@@ -30,12 +30,13 @@ impl DaemonState {
         let Ok(config) = self.config.lock().map(|config| config.clone()) else {
             return Value::Null;
         };
-        let (backup, pending) = self.config_backup.lock().map_or((None, true), |backup| {
-            match &*backup {
-                ConfigBackup::Pending => (None, true),
-                ConfigBackup::Done(name) => (name.clone(), false),
-            }
-        });
+        let (backup, pending) =
+            self.config_backup
+                .lock()
+                .map_or((None, true), |backup| match &*backup {
+                    ConfigBackup::Pending => (None, true),
+                    ConfigBackup::Done(name) => (name.clone(), false),
+                });
         let save_blocked = self.config_save_blocked(pending && !config.load_problems.is_empty());
         json!({
             "config": config,
