@@ -897,9 +897,9 @@ fn t15_purged_content_has_no_startup_identity_to_match() {
 #[cfg(linux_x11)]
 #[test]
 fn t15_session_routes_agree_in_child() {
-    if std::env::var_os("CLIPMONGER_T15_SESSION_CASE").is_none() {
+    let Ok(case) = std::env::var("CLIPMONGER_T15_SESSION_CASE") else {
         return;
-    }
+    };
     let (_path, mut state) = state("t15-session-child");
     state.caps = CapsAggregator::for_desktop(false);
     state.register_backend(
@@ -916,16 +916,21 @@ fn t15_session_routes_agree_in_child() {
             "capture and paste disagree after capture setup={started}"
         );
     }
+    println!("T15_SESSION_CASE_DONE {case}");
 }
 
 #[cfg(linux_x11)]
-fn assert_session_child_ran(output: &std::process::Output) {
+fn assert_session_child_ran(output: &std::process::Output, case: &str) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "child failed: {stdout} {stderr}");
     assert!(
         stdout.contains("test result: ok. 1 passed;"),
         "child did not run its test: {stdout} {stderr}"
+    );
+    assert!(
+        stdout.contains(&format!("T15_SESSION_CASE_DONE {case}\n")),
+        "child did not finish its case {case}: {stdout} {stderr}"
     );
 }
 
@@ -937,17 +942,49 @@ fn t15_session_matrix_rejects_a_missing_child_test() {
         .args(["--exact", "startup_tests::nonexistent_session_child"])
         .output()
         .unwrap();
-    assert_session_child_ran(&output);
+    assert_session_child_ran(&output, "1");
+}
+
+#[cfg(linux_x11)]
+#[test]
+#[should_panic(expected = "child did not finish its case")]
+fn t15_session_matrix_rejects_a_missing_case_environment() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "startup_tests::t15_session_routes_agree_in_child",
+            "--nocapture",
+        ])
+        .env_remove("CLIPMONGER_T15_SESSION_CASE")
+        .output()
+        .unwrap();
+    assert_session_child_ran(&output, "1");
+}
+
+#[cfg(linux_x11)]
+#[test]
+#[should_panic(expected = "child did not finish its case")]
+fn t15_session_matrix_rejects_a_different_case_marker() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "startup_tests::t15_session_routes_agree_in_child",
+            "--nocapture",
+        ])
+        .env("CLIPMONGER_T15_SESSION_CASE", "different")
+        .output()
+        .unwrap();
+    assert_session_child_ran(&output, "1");
 }
 
 #[cfg(linux_x11)]
 #[test]
 fn t15_session_routes_agree_for_display_environment_matrix() {
-    for (display, wayland) in [
-        (None, None),
-        (Some(""), Some("")),
-        (Some(":synthetic"), None),
-        (Some(":synthetic"), Some("wayland-synthetic")),
+    for (case, display, wayland) in [
+        ("neither", None, None),
+        ("empty", Some(""), Some("")),
+        ("x11", Some(":synthetic"), None),
+        ("both", Some(":synthetic"), Some("wayland-synthetic")),
     ] {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child
@@ -956,7 +993,7 @@ fn t15_session_routes_agree_for_display_environment_matrix() {
                 "startup_tests::t15_session_routes_agree_in_child",
                 "--nocapture",
             ])
-            .env("CLIPMONGER_T15_SESSION_CASE", "1");
+            .env("CLIPMONGER_T15_SESSION_CASE", case);
         for (name, value) in [("DISPLAY", display), ("WAYLAND_DISPLAY", wayland)] {
             if let Some(value) = value {
                 child.env(name, value);
@@ -965,7 +1002,7 @@ fn t15_session_routes_agree_for_display_environment_matrix() {
             }
         }
         let output = child.output().unwrap();
-        assert_session_child_ran(&output);
+        assert_session_child_ran(&output, case);
     }
 }
 
