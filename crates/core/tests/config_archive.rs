@@ -477,3 +477,18 @@ fn restore_rechecks_config_write_access_before_moving_profile_files() {
 fn running_as_root() -> bool {
     Command::new("id").arg("-u").output().unwrap().stdout == b"0\n"
 }
+
+#[cfg(unix)]
+#[test]
+fn restored_config_is_private_before_and_after_installation() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let archive = scratch.archive(Some(RAW));
+    let dest = scratch.0.join("destination");
+    let prepared = Store::prepare_restore(&archive, &dest).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&prepared.incoming().join("config.toml")), 0o600);
+    prepared.install_and_open().unwrap();
+    assert_eq!(mode(&dest.join("config.toml")), 0o600);
+    assert_eq!(fs::read(dest.join("config.toml")).unwrap(), RAW);
+}

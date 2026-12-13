@@ -4316,7 +4316,19 @@ fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
         if let Some(parent) = out.parent() {
             mkdir(parent)?;
         }
-        let mut out_f = fs::File::create(&out).map_err(CoreError::Io)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        if out == tmp.join("config.toml") {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut out_f = options.open(&out).map_err(CoreError::Io)?;
+        #[cfg(unix)]
+        if out == tmp.join("config.toml") {
+            use std::os::unix::fs::PermissionsExt;
+            out_f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
         let mut take = (&mut e).take(RESTORE_MAX_ENTRY + 1);
         let n = std::io::copy(&mut take, &mut out_f).map_err(CoreError::Io)?;
         if n > RESTORE_MAX_ENTRY {
