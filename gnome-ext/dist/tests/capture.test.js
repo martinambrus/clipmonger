@@ -3578,6 +3578,57 @@ test('fix1 item6 ping preserves the relay three-miss heartbeat tolerance', async
         await pending;
     }
 });
+test('fix1 item7 M5 self-write clears refusal in the same raised owner generation', async () => {
+    const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+    focusWindow = { get_wm_class: () => 'private-editor' };
+    try {
+        ownerChanged();
+        await f.poll();
+        const generation = f.relay.ownerGeneration;
+        assert.ok(generation > 0);
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        // Use this same owner generation so the normal owner-change release
+        // cannot hide a missing self-write clear.
+        f.relay.ownerFocus = { ids: ['allowed-editor'], appId: null };
+        text = 'history self-write';
+        f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+        assert.equal(f.relay.refusedSource, null);
+        assert.equal(f.relay.ownerGeneration, generation);
+        await f.poll();
+        assert.equal(f.frames.length, 0);
+        text = 'ordinary same-owner follow-up';
+        f.relay.ownerChanged = true;
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix1 item7 M10 same-connection stale config serial cannot apply or unlock capture', async () => {
+    const ipc = new IpcClient();
+    const answers = [];
+    const applied = [];
+    ipc.request = async (frame) => frame.method === 'config.get' ? await new Promise(resolve => answers.push(resolve)) : {};
+    ipc.onConfig = result => applied.push(result);
+    try {
+        ipc.relay.handleHelloOk();
+        ipc.relay.handleEvent('config.changed');
+        answers[0]('stale serial');
+        for (let i = 0; i < 4; i++)
+            await Promise.resolve();
+        assert.deepEqual(applied, []);
+        assert.equal(ipc.captureReady, false);
+        answers[1]('current serial');
+        for (let i = 0; i < 4; i++)
+            await Promise.resolve();
+        assert.deepEqual(applied, ['current serial']);
+        assert.equal(ipc.captureReady, true);
+    }
+    finally {
+        ipc.disable();
+    }
+});
 test('fix1 item6 written blob failure cannot mark an unsent capture report initial', async () => {
     const f = fixture();
     const ipc = new IpcClient();
