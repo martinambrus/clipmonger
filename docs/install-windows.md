@@ -17,9 +17,10 @@ two Windows downloads, where `<version>` is the release number (for example
 
 Download `SHA256SUMS` from the same release as well.
 
-**Upgrading from an older version:** quit Clipmonger (tray icon, **Quit**)
-and uninstall it in Settings, Apps first. Leave "Delete my default Clipmonger profile" unticked
-to keep your history. The installer does not install over an existing copy.
+**Upgrading from an older version:** run the new installer. It closes
+Clipmonger if it is running, replaces the programs and keeps your history,
+settings, start-on-login and the administrator helper. Start Clipmonger again
+from the Start menu afterwards (or sign out and in, if it starts at login).
 
 ## Why Windows warns you
 

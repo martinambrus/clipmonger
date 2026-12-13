@@ -168,8 +168,7 @@ Clipmonger tells you at the bottom of the popup when a new version is out
 
 ### Installer
 
-Run the new installer over the old one. It works with any installed
-version.
+Run the new installer over the old one. It upgrades any earlier version.
 
 1. Run the new installer and approve the User Account Control prompt.
 2. Setup closes Clipmonger if it is running, then replaces the programs.
@@ -179,8 +178,8 @@ version.
    starts at your next sign-in.
 
 If setup says Clipmonger could not be closed, quit it for every user signed
-in to the PC (tray icon, **Quit**) and run the installer again. Nothing was
-changed.
+in to the PC (tray icon, **Quit**) and run the installer again. Your
+installed files were not changed.
 
 ### Portable copy
 
