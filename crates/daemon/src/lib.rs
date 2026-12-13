@@ -5590,8 +5590,11 @@ impl DaemonState {
                 })?;
         }
         self.save_config_candidate(&candidate, &profile.join("config.toml"), key, old_enabled)?;
+        let section = key.split_once('.').map_or(key, |(section, _)| section);
         candidate.load_problems.retain(|problem| {
-            problem.key != key
+            problem.key != "config.toml"
+                && problem.key != section
+                && problem.key != key
                 && !problem
                     .key
                     .strip_prefix(key)

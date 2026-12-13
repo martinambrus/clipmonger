@@ -21,17 +21,14 @@ pub(super) enum ConfigBackup {
 impl DaemonState {
     pub(super) fn config_load_status(&self) -> Value {
         self.config.lock().map_or(Value::Null, |config| {
-            let backup = if config.load_problems.is_empty() {
-                None
-            } else {
-                self.config_backup
-                    .lock()
-                    .ok()
-                    .and_then(|backup| match &*backup {
-                        ConfigBackup::Pending => None,
-                        ConfigBackup::Done(name) => name.clone(),
-                    })
-            };
+            let backup = self
+                .config_backup
+                .lock()
+                .ok()
+                .and_then(|backup| match &*backup {
+                    ConfigBackup::Pending => None,
+                    ConfigBackup::Done(name) => name.clone(),
+                });
             json!({
                 "config": &*config,
                 "load_problems": config.load_problems,
