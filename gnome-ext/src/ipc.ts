@@ -4,7 +4,7 @@ import Gio from 'gi://Gio?version=2.0';
 import GLib from 'gi://GLib?version=2.0';
 import {
   decodeEnvelope, encodeEnvelope, createIdGen, helloRequest, pingRequest,
-  configGetRequest, eventsSubscribeRequest, DaemonDecisionError, TransportError, type Envelope,
+  configGetRequest, eventsSubscribeRequest, DaemonDecisionError, TransportError, RequestTimeoutError, REQUEST_TIMEOUT_MS, type Envelope,
 } from './codec.js';
 import { Relay, type Clock } from './relay.js';
 
@@ -143,41 +143,55 @@ export class IpcClient {
     const pending = this.relay.registerPending(env.id);
     let timer: unknown = null;
     let active = true;
+    let written = false;
     const progress = () => {
-      if (!active) return;
+      // The relay already allows three heartbeat misses before closing.
+      if (!active || env.method === 'ping') return;
       if (timer !== null) systemClock.clearTimeout(timer);
       // Uploads use acknowledged 256 KiB blob frames. Renew on native write
       // progress so slow, working uploads have no total-duration deadline.
       timer = systemClock.setTimeout(() => {
         timer = null;
-        if (this.relay.rejectResponse(env.id, new TransportError('request timed out'))) {
+        if (this.relay.rejectResponse(env.id, new RequestTimeoutError(written, env.method))) {
           // Cancel queued or partial writes before another frame can use them.
           this.closeSocket();
           this.relay.handleDisconnect();
         }
-      }, 15000);
+      }, REQUEST_TIMEOUT_MS);
     };
-    const promise = pending.finally(() => { active = false; if (timer !== null) systemClock.clearTimeout(timer); timer = null; });
+    const promise = pending.catch(error => {
+      // A fully written frame may already have been processed. Preserve that
+      // fact for every later transport failure, including heartbeat closure.
+      if (error instanceof RequestTimeoutError) throw new RequestTimeoutError(written, env.method);
+      if (error instanceof TransportError) throw new TransportError(error.message, written, env.method);
+      throw error;
+    }).finally(() => { active = false; if (timer !== null) systemClock.clearTimeout(timer); timer = null; });
     progress();
-    try { void this.writeLine(encodeEnvelope(env).bytes, progress).catch(error => this.relay.rejectResponse(env.id, error)); }
+    try { void this.writeLine(encodeEnvelope(env).bytes, progress, () => { written = true; }).catch(error => this.relay.rejectResponse(env.id, error)); }
     catch (error) { this.relay.rejectResponse(env.id, error as Error); }
     return promise;
   }
   notify(env: Envelope): void {
     try { void this.writeLine(encodeEnvelope(env).bytes).catch(() => {}); } catch { /* relay records failure upstream */ }
   }
-  private writeLine(bytes: Uint8Array, progress: () => void = () => {}): Promise<void> {
+  private writeLine(bytes: Uint8Array, progress: () => void = () => {}, onWritten: () => void = () => {}): Promise<void> {
     const output = this.out;
     const epoch = this.socketEpoch;
     const cancellable = this.cancellable;
     if (!output) return Promise.reject(new TransportError('not connected'));
+    let written = 0;
+    const advanced = (count: number) => {
+      written += count;
+      if (written === bytes.length) onWritten();
+      progress();
+    };
     const write = this.writes.then(async () => {
       if (epoch !== this.socketEpoch || output !== this.out) throw new TransportError('disconnected');
       try {
         // Bound each operation so a large frame lets Shell handle other events.
         for (let offset = 0; offset < bytes.length; offset += 65536) {
           if (epoch !== this.socketEpoch || output !== this.out) throw new Error('disconnected');
-          await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable, progress);
+          await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable, advanced);
         }
       } catch (error) {
         // A partial frame cannot be followed by another message on this socket.
@@ -192,19 +206,24 @@ export class IpcClient {
     this.writes = write.catch(() => {});
     return write;
   }
-  private async writeBytes(output: any, bytes: Uint8Array, cancellable: any, progress: () => void): Promise<void> {
+  private async writeBytes(output: any, bytes: Uint8Array, cancellable: any, progress: (count: number) => void): Promise<void> {
     // GLib.Bytes owns its copy for the entire asynchronous operation in gjs.
     let offset = 0;
     while (offset < bytes.length) {
       const owned = GLib.Bytes.new(bytes.subarray(offset));
       const written = await new Promise<number>((resolve, reject) => {
         output.write_bytes_async(owned, GLib.PRIORITY_DEFAULT, cancellable, (stream: any, result: any) => {
-          try { resolve(stream.write_bytes_finish(result)); } catch (error) { reject(error); }
+          try {
+            const written = stream.write_bytes_finish(result);
+            if (written <= 0 || written > bytes.length - offset) throw new Error('incomplete socket write');
+            // Mark completion in the native callback, before another socket
+            // callback can reject an already-delivered request.
+            progress(written);
+            resolve(written);
+          } catch (error) { reject(error); }
         });
       });
-      if (written <= 0 || written > bytes.length - offset) throw new Error('incomplete socket write');
       offset += written;
-      progress();
     }
   }
   private async readLoop(): Promise<void> {

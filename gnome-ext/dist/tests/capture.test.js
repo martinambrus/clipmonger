@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readCalcTargets } from './calc-targets.js';
 import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
-import { createIdGen, encodeEnvelope as encodeEnvelopeBytes, TransportError } from '../src/codec.js';
+import { createIdGen, encodeEnvelope as encodeEnvelopeBytes, TransportError, RequestTimeoutError } from '../src/codec.js';
 const encodeEnvelope = (env) => encodeEnvelopeBytes(env).line;
 import { Relay, FakeClock } from '../src/relay.js';
 register('./shell-loader.js', import.meta.url);
@@ -2933,7 +2933,7 @@ test('t19 a timed out processed copy retries as an initial observation', async (
         await f.poll();
         text = 'new copy whose reply is lost';
         ownerChanged();
-        f.fail(new TransportError('request timed out'));
+        f.fail(new RequestTimeoutError(true, 'capture.report'));
         await f.poll();
         f.recover();
         await f.poll();
@@ -3495,6 +3495,116 @@ test('fix1 item5 paused signal-less refusal never adopts a later allowed identit
         assert.equal(Buffer.from(f.frames[0].params.payloads['text/plain'], 'base64').toString(), text);
     }
     finally {
+        f.relay.stop();
+    }
+});
+for (const failure of ['timeout', 'disconnect', 'heartbeat']) {
+    test(`fix1 item6 written capture report retries initial after real ${failure}`, async () => {
+        const f = fixture();
+        const ipc = new IpcClient();
+        const frames = [];
+        let closeCount = 0;
+        const install = () => {
+            ipc.conn = { close: () => { closeCount++; } };
+            const output = { write_bytes_async: (bytes, _p, _c, done) => {
+                    const frame = JSON.parse(new TextDecoder().decode(bytes.data));
+                    frames.push(frame);
+                    done(output, bytes.data.length);
+                }, write_bytes_finish: (size) => size };
+            ipc.out = output;
+            ipc.relay.state = 'Ready';
+            ipc.captureReady = true;
+        };
+        install();
+        f.relay.ipc = ipc;
+        ownerChanged();
+        try {
+            const poll = f.poll();
+            for (let i = 0; i < 30; i++)
+                await Promise.resolve();
+            assert.equal(frames.length, 1);
+            assert.equal(frames[0].params.event.initial, false);
+            if (failure === 'timeout') {
+                const timer = [...timers].find(([, t]) => t.ms === 15000);
+                assert.ok(timer);
+                timers.delete(timer[0]);
+                timer[1].fn();
+            }
+            else if (failure === 'disconnect') {
+                ipc.closeSocket();
+                ipc.relay.handleDisconnect();
+            }
+            else {
+                ipc.relay.misses = 2;
+                ipc.relay.scheduleHeartbeat();
+                const id = ipc.relay.heartbeatTimer;
+                const heartbeat = timers.get(id);
+                timers.delete(id);
+                heartbeat.fn();
+            }
+            await poll;
+            assert.equal(closeCount, 1);
+            assert.notEqual(ipc.relay.state, 'Ready');
+            assert.equal(f.relay.diff.isReading, false);
+            install();
+            const retry = f.poll();
+            for (let i = 0; i < 30; i++)
+                await Promise.resolve();
+            assert.equal(frames.length, 2);
+            assert.equal(frames[1].params.event.initial, true);
+            ipc.relay.resolveResponse(frames[1].id, {});
+            await retry;
+            assert.equal(ipc.relay.pendingCount, 0);
+        }
+        finally {
+            ipc.disable();
+            f.relay.stop();
+        }
+    });
+}
+test('fix1 item6 ping preserves the relay three-miss heartbeat tolerance', async () => {
+    const ipc = new IpcClient();
+    const output = { write_bytes_async: (b, _p, _c, done) => done(output, b.data.length),
+        write_bytes_finish: (n) => n };
+    ipc.out = output;
+    const pending = ipc.request({ v: 'ipc/v1', id: 'heartbeat', kind: 'req', method: 'ping' }).catch(() => { });
+    try {
+        for (let i = 0; i < 10; i++)
+            await Promise.resolve();
+        assert.equal([...timers.values()].filter(t => t.ms === 15000).length, 0);
+    }
+    finally {
+        ipc.disable();
+        await pending;
+    }
+});
+test('fix1 item6 written blob failure cannot mark an unsent capture report initial', async () => {
+    const f = fixture();
+    const ipc = new IpcClient();
+    mimeRead = () => ['image/png'];
+    contentBytes = new Uint8Array(300000);
+    const frames = [];
+    const output = { write_bytes_async: (bytes, _p, _c, done) => done(output, bytes.data.length),
+        write_bytes_finish: (n) => n };
+    ipc.out = output;
+    ipc.relay.state = 'Ready';
+    f.relay.ipc = ipc;
+    const request = ipc.request.bind(ipc);
+    ipc.request = env => { frames.push(env); return request(env); };
+    ownerChanged();
+    try {
+        const poll = f.poll();
+        for (let i = 0; i < 60; i++)
+            await Promise.resolve();
+        assert.equal(frames[0]?.method, 'blob.put');
+        assert.equal(f.relay.pendingReport.initial, false);
+        ipc.closeSocket();
+        ipc.relay.handleDisconnect();
+        await poll;
+        assert.equal(f.relay.pendingReport.initial, false, 'no report reached the daemon');
+    }
+    finally {
+        ipc.disable();
         f.relay.stop();
     }
 });
