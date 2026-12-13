@@ -87,9 +87,34 @@ impl X11Monitor {
     ///
     /// Returns [`Error::Unavailable`] without an X session.
     pub fn connect(display: Option<&str>, opts: MonitorOpts) -> Result<Self> {
+        Self::connect_with_source_policy(display, opts, Arc::new(|| false))
+    }
+
+    /// Connect with a live policy deciding whether capture needs source identities.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] without an X session.
+    pub fn connect_with_source_policy(
+        display: Option<&str>,
+        opts: MonitorOpts,
+        source_policy: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Self> {
+        Self::connect_with_capture_snapshot(display, opts, source_policy, Arc::new(|_| None))
+    }
+
+    /// Connect with the transfer's snapshot for newly subscribed copies.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] without an X session.
+    pub fn connect_with_capture_snapshot(
+        display: Option<&str>,
+        opts: MonitorOpts,
+        source_policy: Arc<dyn Fn() -> bool + Send + Sync>,
+        snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
+    ) -> Result<Self> {
         #[cfg(not(unix))]
         {
-            let _ = (display, opts);
+            let _ = (display, opts, source_policy);
             return Err(Error::Unavailable(
                 "x11 monitor needs a Unix X11 session".to_string(),
             ));
@@ -102,7 +127,14 @@ impl X11Monitor {
             let worker_shared = Arc::clone(&shared);
             let worker_stop = Arc::clone(&stop);
             let worker = std::thread::spawn(move || {
-                run_worker(display_name.as_deref(), opts, worker_shared, worker_stop);
+                run_worker(
+                    display_name.as_deref(),
+                    opts,
+                    source_policy,
+                    snapshot_policy,
+                    worker_shared,
+                    worker_stop,
+                );
             });
             Ok(Self {
                 shared,
@@ -241,6 +273,8 @@ struct Worker {
     win: Window,
     atoms: Atoms,
     opts: MonitorOpts,
+    source_policy: Arc<dyn Fn() -> bool + Send + Sync>,
+    snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
     server: ServerState,
@@ -258,6 +292,8 @@ struct Worker {
 fn run_worker(
     display: Option<&str>,
     opts: MonitorOpts,
+    source_policy: Arc<dyn Fn() -> bool + Send + Sync>,
+    snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
 ) {
@@ -297,6 +333,8 @@ fn run_worker(
         win,
         atoms,
         opts,
+        source_policy,
+        snapshot_policy,
         shared,
         stop,
         server: ServerState::new(),
@@ -385,7 +423,7 @@ impl Worker {
             })? {
                 Some(Event::XfixesSelectionNotify(event)) => {
                     if event.subtype == SelectionEvent::SET_SELECTION_OWNER {
-                        self.on_owner_change(event.selection)?;
+                        self.on_owner_change(event.selection, capture_event_token(&event))?;
                     }
                 }
                 Some(Event::SelectionRequest(req)) => {
@@ -423,9 +461,9 @@ impl Worker {
             .map_err(|e| Error::Unavailable(format!("x11 monitor disconnected: {e}")))
     }
 
-    fn on_owner_change(&mut self, selection: Atom) -> Result<()> {
+    fn on_owner_change(&mut self, selection: Atom, indicator: String) -> Result<()> {
         if selection == self.atoms.clipboard && self.wants(SubscribeKind::Clipboard) {
-            self.clipboard_changed(false)?;
+            self.clipboard_changed(false, Some(indicator))?;
         } else if selection == self.atoms.primary
             && self.wants(SubscribeKind::Primary)
             && self.opts.capture_primary
@@ -454,7 +492,7 @@ impl Worker {
                 continue;
             }
             match kind {
-                SubscribeKind::Clipboard => self.clipboard_changed(true)?,
+                SubscribeKind::Clipboard => self.clipboard_changed(true, None)?,
                 SubscribeKind::Primary => {
                     if self.opts.capture_primary {
                         self.primary_changed(true)?;
@@ -505,18 +543,15 @@ impl Worker {
         Ok(Some(names))
     }
 
-    /// Owner window class of `selection` (best-effort, for the denylist).
+    /// Identity of a selection owner, including helper-window fallbacks.
     fn owner_class(&self, selection: Atom) -> String {
-        let owner = session::selection_owner(&self.conn, selection);
-        if owner == 0 {
-            return String::new();
-        }
-        xproto::get_property(&self.conn, false, owner, self.atoms.wm_class, 0u32, 0, 64)
+        let deadline = std::time::Instant::now() + TRANSFER_TIMEOUT;
+        let owner = xproto::get_selection_owner(&self.conn, selection)
             .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .map_or_else(String::new, |reply| {
-                String::from_utf8_lossy(&reply.value).into_owned()
-            })
+            .and_then(|cookie| session::reply_before(&self.conn, cookie, deadline));
+        owner.map_or_else(String::new, |reply| {
+            crate::source_identity::owner_identities(&self.conn, reply.owner, deadline).join("\0")
+        })
     }
 
     /// Whether a capture from `selection` with these target names is
@@ -532,17 +567,17 @@ impl Worker {
         if class.is_empty() {
             return false;
         }
-        self.opts
-            .denylist
-            .iter()
-            .any(|entry| !entry.is_empty() && class.contains(&entry.to_lowercase()))
+        clipmonger_platform::paste_policy::program_matches(&[&class], &self.opts.denylist)
     }
 
-    fn clipboard_changed(&mut self, initial: bool) -> Result<()> {
+    fn clipboard_changed(&mut self, initial: bool, mut indicator: Option<String>) -> Result<()> {
         self.deferred.check_terminal()?;
         let owner = session::selection_owner(&self.conn, self.atoms.clipboard);
         if owner == 0 || owner == self.win {
             return Ok(());
+        }
+        if indicator.is_none() && (self.source_policy)() {
+            indicator = (self.snapshot_policy)(owner);
         }
         let Some(names) = self.selection_offers(self.atoms.clipboard)? else {
             return Ok(());
@@ -561,8 +596,12 @@ impl Worker {
         push_event(
             &self.shared,
             CaptureEvent {
+                source_apps: capture_source_apps(!sensitive && (self.source_policy)(), || {
+                    self.owner_class(self.atoms.clipboard)
+                }),
                 native_sequence: None,
                 initial,
+                selection_indicator: indicator,
                 offers,
                 origin: CaptureOrigin::Clipboard,
                 sensitive,
@@ -636,8 +675,10 @@ impl Worker {
         push_event(
             &self.shared,
             CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: self.primary_initial,
+                selection_indicator: None,
                 offers,
                 origin: CaptureOrigin::Primary,
                 sensitive,
@@ -766,6 +807,55 @@ impl Worker {
     }
 }
 
+fn capture_event_token(event: &xfixes::SelectionNotifyEvent) -> String {
+    crate::selection_watch::selection_token(event.owner, event.selection_timestamp)
+}
+
+fn capture_source_apps(split: bool, read: impl FnOnce() -> String) -> Vec<String> {
+    if !split {
+        return Vec::new();
+    }
+    read()
+        .split('\0')
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod capture_token_tests {
+    #[test]
+    fn office_split_monitor_token_uses_selection_timestamp() {
+        let event = super::xfixes::SelectionNotifyEvent {
+            response_type: 0,
+            subtype: super::SelectionEvent::SET_SELECTION_OWNER,
+            sequence: 0,
+            window: 1,
+            owner: 10,
+            selection: 2,
+            timestamp: 999,
+            selection_timestamp: 123,
+        };
+        assert_eq!(super::capture_event_token(&event), "owner:10-ts:123");
+    }
+}
+
+#[cfg(test)]
+mod source_policy_tests {
+    #[test]
+    fn office_split_queries_owner_class_only_when_needed() {
+        for split in [false, true] {
+            let queries = std::cell::Cell::new(0);
+            let ids = super::capture_source_apps(split, || {
+                queries.set(queries.get() + 1);
+                "libreoffice\0libreoffice-writer\0".into()
+            });
+            assert_eq!(queries.get(), usize::from(split));
+            assert_eq!(ids.len(), if split { 2 } else { 0 });
+        }
+    }
+}
+
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
@@ -792,8 +882,10 @@ mod lifecycle_tests {
         for panic in [false, true] {
             let shared = Arc::new(Shared::new(MonitorShared {
                 queue: vec![CaptureEvent {
+                    source_apps: Vec::new(),
                     native_sequence: None,
                     initial: false,
+                    selection_indicator: None,
                     offers: Vec::new(),
                     origin: CaptureOrigin::Clipboard,
                     sensitive: true,
@@ -824,8 +916,10 @@ mod lifecycle_tests {
         let handle = finish_worker(move || {
             let mut queue = producer.lock().unwrap();
             queue.queue.push(CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
+                selection_indicator: None,
                 offers: Vec::new(),
                 origin: CaptureOrigin::Clipboard,
                 sensitive: true,

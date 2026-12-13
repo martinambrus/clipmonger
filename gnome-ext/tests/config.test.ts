@@ -70,3 +70,9 @@ test('a copy noticed after the focus moved to the popup keeps its source', () =>
   assert.deepEqual(copySource(terminal, editor, editor).ids, ['org.gnome.Terminal', 'org.gnome.TextEditor', 'gnome-text-editor'],
     'a switch right after a copy: both windows count');
 });
+
+test('office matching uses the same identities as exclusions', () => {
+  assert.equal(isDenylisted('powerpnt', ['powerpnt.exe']), false);
+  assert.equal(isDenylisted(['other', 'POWERPNT.desktop'], ['powerpnt']), true);
+  assert.deepEqual(mergeConfig({ monitor: { office_picture_split: ['soffice'] } }).monitor.office_picture_split, ['soffice']);
+});

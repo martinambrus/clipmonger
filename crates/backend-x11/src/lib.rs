@@ -23,9 +23,15 @@ pub mod monitor;
 #[cfg(unix)]
 pub mod paste;
 #[cfg(unix)]
+mod selection_watch;
+#[cfg(unix)]
 mod session;
 #[cfg(unix)]
+mod source_identity;
+#[cfg(unix)]
 pub mod transfer;
+#[cfg(unix)]
+mod watch_policy;
 
 #[cfg(unix)]
 pub use autostart::X11Autostart;

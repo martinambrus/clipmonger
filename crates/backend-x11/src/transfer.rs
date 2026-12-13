@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use clipmonger_platform::traits::ClipboardTransfer;
-use clipmonger_platform::types::{Affinity, Error, PayloadMap, Result};
+use clipmonger_platform::types::{Affinity, CaptureOrigin, Error, PayloadMap, Result};
 use x11rb14::connection::Connection as _;
 use x11rb14::protocol::xproto::{self, Window};
 use x11rb14::protocol::Event;
@@ -30,6 +30,107 @@ pub struct X11Transfer {
     stop: Arc<AtomicBool>,
     health: Arc<AtomicU8>,
     worker: Option<JoinHandle<()>>,
+    selection_watch: Arc<CaptureWatch>,
+}
+
+type WatchState = crate::watch_policy::WatchPolicy<crate::selection_watch::SelectionWatch>;
+
+struct CaptureWatch {
+    display: Option<String>,
+    enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+    active: AtomicBool,
+    state: Mutex<Option<WatchState>>,
+}
+
+impl CaptureWatch {
+    fn needed(&self) -> bool {
+        self.active.load(Ordering::Relaxed) && (self.enabled)()
+    }
+
+    fn maintain(&self) {
+        let Some(mut state) = self.take_state() else {
+            return;
+        };
+        state.update(
+            self.needed(),
+            || crate::selection_watch::SelectionWatch::connect(self.display.as_deref()),
+            || {
+                let _ = clipmonger_core::runtime_log::global_emit(
+                    clipmonger_core::runtime_log::Role::Daemon,
+                    clipmonger_core::runtime_log::Severity::Warn,
+                    "capture.office_watch_connect_failed",
+                    &[("class", "unavailable")],
+                );
+            },
+        );
+        if let Some(watch) = state.watch.as_mut() {
+            let _ = watch.drain_pending();
+        }
+        self.put_state(state);
+    }
+
+    // Move the connection out before X calls: neither setup nor capture
+    // round trips may hold the shared watch mutex.
+    fn take_state(&self) -> Option<WatchState> {
+        self.state.try_lock().ok()?.take()
+    }
+
+    fn put_state(&self, mut state: WatchState) {
+        if state
+            .watch
+            .as_ref()
+            .is_some_and(crate::selection_watch::SelectionWatch::failed)
+        {
+            state.invalidate();
+        }
+        if !self.needed() {
+            state.update(
+                false,
+                || Err::<crate::selection_watch::SelectionWatch, ()>(()),
+                || {},
+            );
+        }
+        if let Ok(mut slot) = self.state.lock() {
+            *slot = Some(state);
+        }
+    }
+
+    fn snapshot(&self, origin: CaptureOrigin) -> Option<(String, u64, u64)> {
+        self.read_watch(|watch, deadline| watch.snapshot(origin, deadline))
+            .map(|((token, revision), generation)| (token, revision, generation))
+    }
+
+    fn subscription_snapshot(&self, owner: Window) -> Option<(String, u64)> {
+        self.read_watch(|watch, _| watch.subscription_snapshot(owner))
+            .map(|(snapshot, _)| snapshot)
+    }
+
+    fn read_watch<R>(
+        &self,
+        read: impl FnOnce(&mut crate::selection_watch::SelectionWatch, std::time::Instant) -> Option<R>,
+    ) -> Option<(R, u64)> {
+        if !self.needed() {
+            return None;
+        }
+        let deadline = std::time::Instant::now() + TRANSFER_TIMEOUT;
+        let mut state = loop {
+            if let Some(state) = self.take_state() {
+                break state;
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let snapshot = if self.needed() {
+            state.watch.as_mut().and_then(|watch| read(watch, deadline))
+        } else {
+            None
+        };
+        let generation = state.generation;
+        self.put_state(state);
+        snapshot.map(|snapshot| (snapshot, generation))
+    }
 }
 
 /// Serving connection: locked before [`TransferShared`] everywhere.
@@ -74,7 +175,7 @@ impl X11Transfer {
     ///
     /// Returns [`Error::Unavailable`] without an X session.
     pub fn connect(display: Option<&str>) -> Result<Self> {
-        Self::connect_selection(display, false)
+        Self::connect_selection(display, false, Arc::new(|| false))
     }
 
     /// Connect a persistent PRIMARY owner without taking ownership yet.
@@ -82,10 +183,25 @@ impl X11Transfer {
     /// # Errors
     /// Returns an error when the X server is unavailable.
     pub fn connect_primary(display: Option<&str>) -> Result<Self> {
-        Self::connect_selection(display, true)
+        Self::connect_selection(display, true, Arc::new(|| false))
     }
 
-    fn connect_selection(display: Option<&str>, primary: bool) -> Result<Self> {
+    /// Connect with a live policy controlling the companion-picture watch.
+    ///
+    /// # Errors
+    /// Returns [`Error::Unavailable`] without an X session.
+    pub fn connect_with_capture_policy(
+        display: Option<&str>,
+        policy: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Self> {
+        Self::connect_selection(display, false, policy)
+    }
+
+    fn connect_selection(
+        display: Option<&str>,
+        primary: bool,
+        policy: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Self> {
         #[cfg(not(unix))]
         {
             let _ = display;
@@ -106,6 +222,14 @@ impl X11Transfer {
             let shared = Arc::new(Mutex::new(TransferShared::default()));
             let stop = Arc::new(AtomicBool::new(false));
             let health = Arc::new(AtomicU8::new(SERVING_HEALTHY));
+            let selection_watch = Arc::new(CaptureWatch {
+                display: display_name.clone(),
+                enabled: policy,
+                active: AtomicBool::new(true),
+                state: Mutex::new(Some(crate::watch_policy::WatchPolicy::default())),
+            });
+            selection_watch.maintain();
+            let worker_watch = Arc::clone(&selection_watch);
             let worker_serving = Arc::clone(&serving);
             let worker_shared = Arc::clone(&shared);
             let worker_stop = Arc::clone(&stop);
@@ -116,6 +240,7 @@ impl X11Transfer {
                     &worker_shared,
                     &worker_stop,
                     &worker_health,
+                    &worker_watch,
                 );
             });
             Ok(Self {
@@ -127,8 +252,18 @@ impl X11Transfer {
                 stop,
                 health,
                 worker: Some(worker),
+                selection_watch,
             })
         }
+    }
+
+    /// Reuse the monitor's owner query for a newly subscribed selection.
+    /// No server or owner round trip is made here.
+    #[must_use]
+    pub fn capture_subscription_indicator(&self, owner: Window) -> Option<String> {
+        self.selection_watch
+            .subscription_snapshot(owner)
+            .map(|(token, _)| token)
     }
 
     /// Whether this transfer's retained serving connection is known alive.
@@ -226,6 +361,10 @@ impl X11Transfer {
         Ok(())
     }
 
+    fn selection_snapshot(&self, origin: CaptureOrigin) -> Option<(String, u64, u64)> {
+        self.selection_watch.snapshot(origin)
+    }
+
     /// Read one canonical MIME with a per-call connection.
     fn read_one(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
         self.read_selection(self.primary, mime, max_bytes)
@@ -235,6 +374,11 @@ impl X11Transfer {
         let (conn, screen) = session::connect(self.display.as_deref())?;
         let atoms = Atoms::intern(&conn)?;
         let win = session::create_window(&conn, screen)?;
+        let selection = if primary {
+            atoms.primary
+        } else {
+            atoms.clipboard
+        };
         let target = atoms.atom_for_mime(&conn, mime)?;
         if target == 0 {
             return Err(Error::Unsupported(format!("unknown target '{mime}'")));
@@ -243,11 +387,7 @@ impl X11Transfer {
         let mut deferred = session::DeferredQueue::new();
         let (_actual, value) = session::convert_read(
             &conn,
-            if primary {
-                atoms.primary
-            } else {
-                atoms.clipboard
-            },
+            selection,
             target,
             win,
             atoms.tmp_prop,
@@ -256,14 +396,7 @@ impl X11Transfer {
             &mut serve,
             &mut deferred,
         )?;
-        let observed = session::selection_owner(
-            &conn,
-            if primary {
-                atoms.primary
-            } else {
-                atoms.clipboard
-            },
-        );
+        let observed = session::selection_owner(&conn, selection);
         drop(conn);
         if let Ok(mut shared) = self.shared.lock() {
             if primary == self.primary && shared.last_owner != Some(observed) {
@@ -311,6 +444,8 @@ fn retire_serving(
 
 impl Drop for X11Transfer {
     fn drop(&mut self) {
+        self.selection_watch.active.store(false, Ordering::Relaxed);
+        self.selection_watch.maintain();
         if let Some(worker) = self.worker.take() {
             retire_serving(
                 Arc::clone(&self.serving),
@@ -328,8 +463,10 @@ fn serve_loop(
     shared: &Arc<Mutex<TransferShared>>,
     stop: &Arc<AtomicBool>,
     health: &Arc<AtomicU8>,
+    selection_watch: &CaptureWatch,
 ) {
     while !stop.load(Ordering::Relaxed) {
+        selection_watch.maintain();
         let event = if let Ok(conn) = serving.conn.lock() {
             match conn.poll_for_event() {
                 Ok(event) => {
@@ -447,6 +584,20 @@ impl ClipboardTransfer for X11Transfer {
 
     fn write(&self, payload: &PayloadMap) -> Result<()> {
         self.write(payload.as_slice())
+    }
+
+    fn capture_indicator(&self, selection: CaptureOrigin) -> Option<String> {
+        self.selection_snapshot(selection)
+            .map(|(token, _, _)| token)
+    }
+
+    fn capture_event_indicator(
+        &self,
+        event: &clipmonger_platform::types::CaptureEvent,
+    ) -> Option<String> {
+        let expected = event.selection_indicator.as_ref()?;
+        let (token, revision, generation) = self.selection_snapshot(event.origin)?;
+        (token == *expected).then(|| format!("{token}-seen:{generation}:{revision}"))
     }
 
     fn unchanged_indicator(&self) -> Option<String> {

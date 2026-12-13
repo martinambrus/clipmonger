@@ -110,9 +110,55 @@ test('office text over its limit reports no selection bitmap bytes', () => {
 test('startup identity reaches capture.report after inline and blob payloads', async () => {
     for (const size of [5, CHUNK_RAW_BYTES + 1]) {
         const frames = [];
-        await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, [{ mime: 'text/plain', bytes_hint: size, bytes: new Uint8Array(size), hash: '' }], [], null, [], true);
+        await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, [{ mime: 'text/plain', bytes_hint: size, bytes: new Uint8Array(size), hash: '' }], [], null, [], [], false, true);
         const report = frames.at(-1);
         assert.equal(report.method, 'capture.report');
         assert.equal(report.params.event.initial, true);
     }
+});
+test('office split relays identities, marker and text beside oversized picture metadata', async () => {
+    const diff = new PollDiff();
+    Object.assign(diff, { officePictureSplit: ['SOFFICE.desktop'], maxBytes: 32 });
+    const decision = diff.decide({ offers: [
+            { mime: 'text/plain', bytes: new TextEncoder().encode('slide') },
+            { mime: 'image/png', sizeHint: 100 },
+            { mime: 'application/x-openoffice-embed-source-xml', sizeHint: 0 },
+        ], focusedAppId: ['org.libreoffice', 'soffice.desktop'], nowMs: 0 });
+    assert.ok(decision.kind === 'Report');
+    const frames = [];
+    await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers, ['org.libreoffice', 'soffice.desktop'], decision.officePictures);
+    assert.deepEqual(frames.map((frame) => frame.method), ['capture.report']);
+    const params = frames[0].params;
+    assert.equal(params.payloads['text/plain'], 'c2xpZGU=');
+    assert.deepEqual(params.event.source_apps, ['org.libreoffice', 'soffice.desktop']);
+    assert.ok(params.event.offers.some((offer) => offer.mime.includes('embed-source')));
+    assert.ok(params.event.offers.some((offer) => offer.mime === 'image/png' && offer.bytes_hint === 100));
+});
+test('default Office text relays its marker and text without uploading the selection picture', async () => {
+    for (const size of [2, 100000]) {
+        const diff = new PollDiff({ maxBytes: 32 });
+        const decision = diff.decide({ offers: [
+                { mime: 'text/plain', bytes: new TextEncoder().encode('slide') },
+                { mime: 'image/png', bytes: new Uint8Array(size) },
+                { mime: 'x-os/Embed Source', sizeHint: 0 },
+            ], focusedAppId: ['soffice.bin'], nowMs: 0 });
+        assert.ok(decision.kind === 'Report');
+        const frames = [];
+        await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers, ['soffice.bin'], decision.officePictures);
+        assert.deepEqual(frames.map((frame) => frame.method), ['capture.report']);
+        const params = frames[0].params;
+        assert.equal(params.payloads['text/plain'], 'c2xpZGU=');
+        assert.equal(params.payloads['image/png'], undefined);
+        assert.ok(params.event.offers.some((offer) => offer.mime === 'x-os/Embed Source'));
+        assert.deepEqual(params.event.truncated, []);
+    }
+});
+test('blank Office text retains its selection picture', () => {
+    const decision = new PollDiff().decide({ offers: [
+            { mime: 'text/plain', bytes: new TextEncoder().encode(' \r\n\0') },
+            { mime: 'image/png', bytes: new Uint8Array([1, 2]) },
+            { mime: 'x-os/Embed Source', sizeHint: 0 },
+        ], nowMs: 0 });
+    assert.ok(decision.kind === 'Report');
+    assert.ok(decision.offers.some((offer) => offer.mime === 'image/png' && offer.bytes));
 });

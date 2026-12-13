@@ -18,6 +18,7 @@ export class PollDiff {
     denylist;
     maxBytes;
     formatLimits;
+    officePictureSplit = [];
     formats;
     strict;
     selfWriteTtlMs;
@@ -82,15 +83,23 @@ export class PollDiff {
             return { kind: 'Ignore', reason: 'empty' };
         const wanted = offers.filter((offer) => this.wants(offer.mime));
         const officeMarkers = offers.filter((offer) => officeDocumentOffer(offer.mime));
-        const retained = this.retained(wanted, officeMarkers.length > 0);
+        const officeText = officeMarkers.length > 0 && !this.textDropped(wanted) && wanted.some((offer) => ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0]) && offer.bytes &&
+            /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(offer.bytes)));
+        const includePictures = officeText && !this.strict && isDenylisted(focusedAppId, this.officePictureSplit);
+        const retained = this.retained(wanted, officeMarkers.length > 0)
+            .filter((offer) => !(officeText && !includePictures && offer.mime.startsWith('image/')));
         const truncatedOffers = retained.filter((offer) => !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes))
             .map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes?.length ?? offer.sizeHint ?? 0 }));
         const truncated = truncatedOffers.map((offer) => offer.mime);
+        // This flag permits uploading pictures alongside text; only the daemon splits history.
+        const officePictures = includePictures && truncated.every((mime) => mime.startsWith('image/'));
+        const wholeTruncated = truncated.length > 0 && !officePictures;
         // Decide whole-capture truncation before hashing any payload. Oversized
         // observations need only bounded MIME/size metadata, including for diff.
-        const fp = truncated.length > 0
+        const fp = wholeTruncated
             ? wanted.map((offer) => `${offer.mime}:${offer.bytes?.length ?? offer.sizeHint ?? '?'}:oversize`).sort().join('|')
-            : fingerprintOffers(wanted.map((offer) => retained.includes(offer) ? offer : { mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint }));
+            : fingerprintOffers(wanted.map((offer) => retained.includes(offer) && withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)
+                ? offer : { mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint }));
         if (fp === this.selfWriteFp && this.selfWriteFp !== '') {
             if (nowMs <= this.selfWriteExpiry) {
                 this.selfWriteFp = '';
@@ -111,17 +120,17 @@ export class PollDiff {
             if (!withinCap(size, this.maxBytes))
                 continue;
             reported.push({ mime: offer.mime, bytes_hint: size,
-                bytes: truncated.length > 0 ? undefined : offer.bytes,
-                hash: truncated.length > 0 ? '' : offer.hash ?? (offer.bytes ? sha256Hex(offer.bytes) : '') });
+                bytes: wholeTruncated ? undefined : offer.bytes,
+                hash: wholeTruncated ? '' : offer.hash ?? (offer.bytes ? sha256Hex(offer.bytes) : '') });
         }
-        if (this.textDropped(wanted)) {
+        if (officeMarkers.length > 0) {
             for (const offer of officeMarkers)
                 reported.push({ mime: offer.mime, bytes_hint: 0, hash: '' });
         }
         if (reported.length === 0 && truncated.length === 0)
             return { kind: 'Ignore', reason: 'empty' };
         this.lastFingerprint = fp;
-        return { kind: 'Report', offers: reported, truncated, truncatedOffers };
+        return { kind: 'Report', offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
     }
     reset() { this.lastFingerprint = ''; this.selfWriteFp = ''; this.reading = false; }
 }

@@ -530,6 +530,32 @@ pub fn resolve_paste_method(entries: &[PasteChord], app_ids: &[&str]) -> PasteMe
     .method
 }
 
+/// Case-insensitive substring matching used by native capture exclusions.
+#[must_use]
+pub fn program_matches(app_ids: &[&str], programs: &[String]) -> bool {
+    app_ids.iter().any(|id| {
+        let id = id.to_lowercase();
+        programs
+            .iter()
+            .any(|program| !program.is_empty() && id.contains(&program.to_lowercase()))
+    })
+}
+
+/// GNOME app identities match exactly, ignoring case and desktop suffixes.
+#[must_use]
+pub fn desktop_program_matches(app_ids: &[&str], programs: &[String]) -> bool {
+    app_ids.iter().any(|id| {
+        let id = id.trim().to_ascii_lowercase();
+        programs.iter().any(|program| {
+            program
+                .trim()
+                .to_ascii_lowercase()
+                .trim_end_matches(".desktop")
+                == id.trim_end_matches(".desktop")
+        })
+    })
+}
+
 #[cfg(test)]
 mod shift_paste_tests {
     #[test]

@@ -104,6 +104,8 @@ fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
             bytes_hint: None,
         }],
         initial: false,
+        source_apps: Vec::new(),
+        selection_indicator: None,
     };
     primary
         .write(&[(

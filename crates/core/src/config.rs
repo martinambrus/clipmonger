@@ -230,6 +230,9 @@ pub struct MonitorConfig {
     /// App classes to ignore. Default empty; per-OS classes land with backends.
     #[serde(default)]
     pub ignores: Vec<String>,
+    /// Programs whose Office copies also keep a separate picture entry.
+    #[serde(default)]
+    pub office_picture_split: Vec<String>,
     #[serde(default = "default_poll_ms")]
     pub poll_ms: u64,
     #[serde(default)]
@@ -251,6 +254,7 @@ impl Default for MonitorConfig {
             drop_blank: true,
             scroll_lock_toggle: false,
             ignores: Vec::new(),
+            office_picture_split: Vec::new(),
             poll_ms: default_poll_ms(),
             capture_primary: false,
             primary_debounce_ms: default_primary_debounce_ms(),
@@ -324,6 +328,9 @@ impl MonitorConfig {
         }
         if let Some(v) = env_list("CLIPMONGER_MONITOR_FORMATS") {
             self.formats = v;
+        }
+        if let Some(v) = env_list("CLIPMONGER_MONITOR_OFFICE_PICTURE_SPLIT") {
+            self.office_picture_split = v;
         }
         if let Some(v) = env_list("CLIPMONGER_MONITOR_IGNORES") {
             self.ignores = v;

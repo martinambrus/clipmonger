@@ -7,7 +7,7 @@
 //! Frozen builder API named by this file:
 //!
 //! `config_model`:
-//!   `pub const ROWS: &[Row]` (40 rows, in the seg-03 S6 table order below)
+//!   `pub const ROWS: &[Row]` (41 rows, in the seg-03 S6 table order below)
 //!   `pub struct Row { pub key: &'static str, pub tab: Tab,
 //!                     pub kind: Kind, pub label: &'static str }`
 //!   `pub enum Tab { History, Popup, Advanced, PermanentClips, Privacy,
@@ -152,19 +152,19 @@ fn t901_clips_unicode_query_pins_current_lowercase_rule() {
 #[test]
 fn t901_settings_filter_over_rows_keys() {
     let keys = row_keys();
-    assert_eq!(config_model::ROWS.len(), 40);
+    assert_eq!(config_model::ROWS.len(), 41);
     // Empty query returns every row in ROWS order.
     assert_eq!(
         search::filter_settings(&keys, ""),
-        (0..40).collect::<Vec<usize>>()
+        (0..41).collect::<Vec<usize>>()
     );
-    // The 10 monitor.* rows are the first 10 rows (seg-03 S6 order).
+    // The 11 monitor.* rows are the first 11 rows (seg-03 S6 order).
     assert_eq!(
         search::filter_settings(&keys, "monitor."),
-        vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     // The 17 popup.* rows (case-insensitive).
-    let popup_idx: Vec<usize> = (0..40).filter(|i| keys[*i].starts_with("popup.")).collect();
+    let popup_idx: Vec<usize> = (0..41).filter(|i| keys[*i].starts_with("popup.")).collect();
     assert_eq!(popup_idx.len(), 17, "expected 17 popup.* rows in ROWS");
     assert_eq!(search::filter_settings(&keys, "POPUP."), popup_idx);
     // "keys" selects exactly the popup.keys.* row.
@@ -179,15 +179,15 @@ fn t901_settings_filter_over_rows_keys() {
 fn t901_config_filter_rows_searches_keys_and_labels() {
     assert_eq!(
         config_model::filter_rows(""),
-        (0..40).collect::<Vec<usize>>()
+        (0..41).collect::<Vec<usize>>()
     );
     assert_eq!(
         config_model::filter_rows("monitor."),
-        vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     assert_eq!(
         config_model::filter_rows("POPUP."),
-        (0..40)
+        (0..41)
             .filter(|i| config_model::ROWS[*i].key.starts_with("popup."))
             .collect::<Vec<usize>>()
     );
@@ -511,7 +511,7 @@ fn t905_monitor_rect_falls_back_only_when_size_unknown() {
 // t909_*: settings-coverage matrix (T-909) + ConfigDoc behaviour
 // ---------------------------------------------------------------------------
 
-/// The exact 40 keys (seg-03 S6, analysis S5 T-909), in table order,
+/// The exact 41 keys (seg-03 S6, analysis S5 T-909), in table order,
 /// each with its seg-09 S4 tab (ledger U1-F2) and control kind.
 const EXPECTED_ROWS: &[(&str, config_model::Tab, config_model::Kind)] = {
     use config_model::{Kind as K, Tab as T};
@@ -522,6 +522,7 @@ const EXPECTED_ROWS: &[(&str, config_model::Tab, config_model::Kind)] = {
         ("monitor.min_len", T::History, K::Int),
         ("monitor.drop_blank", T::History, K::Bool),
         ("monitor.scroll_lock_toggle", T::History, K::Bool),
+        ("monitor.office_picture_split", T::History, K::StringList),
         ("monitor.ignores", T::History, K::StringList),
         ("monitor.poll_ms", T::Advanced, K::Int),
         ("monitor.capture_primary", T::History, K::Bool),
@@ -563,8 +564,8 @@ const EXPECTED_ROWS: &[(&str, config_model::Tab, config_model::Kind)] = {
 fn t909_rows_are_exactly_the_v1_keys() {
     assert_eq!(
         config_model::ROWS.len(),
-        40,
-        "ROWS must hold exactly the 40 rows"
+        41,
+        "ROWS must hold exactly the 41 rows"
     );
     let got: Vec<&str> = row_keys();
     let want: Vec<&str> = EXPECTED_ROWS.iter().map(|(key, _, _)| *key).collect();

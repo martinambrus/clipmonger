@@ -13,8 +13,10 @@ use clipmonger_platform::types::{
 fn script() -> Vec<Vec<CaptureEvent>> {
     vec![
         vec![CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".to_string(),
                 bytes_hint: Some(5),
@@ -24,8 +26,10 @@ fn script() -> Vec<Vec<CaptureEvent>> {
         }],
         vec![],
         vec![CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![],
             origin: CaptureOrigin::Primary,
             sensitive: true,
@@ -240,4 +244,42 @@ fn bridged_companion_does_not_hide_a_new_copy_or_survive_failure() {
     assert!(reg.should_suppress_from("whole", None, 1021, Some("x11")));
     assert!(!reg.should_suppress_from("different", None, 1022, Some("wayland")));
     assert!(!reg.should_suppress_from("whole", None, 1023, Some("wayland")));
+}
+
+#[test]
+fn native_program_names_match_any_identity_by_substring() {
+    use clipmonger_platform::paste_policy::program_matches;
+    let programs = vec!["powerpnt".into(), "SOFFICE".into()];
+    assert!(program_matches(&["unrelated", "POWERPNT.EXE"], &programs));
+    assert!(program_matches(&[r"C:\Office\powerpnt.exe"], &programs));
+    assert!(program_matches(&["soffice"], &programs));
+    assert!(program_matches(&["powerpnt-helper"], &programs));
+    assert!(!program_matches(&[], &programs));
+    assert!(!program_matches(&[""], &[String::new()]));
+}
+
+#[test]
+fn desktop_program_names_match_exactly_ignoring_case_and_desktop_suffix() {
+    use clipmonger_platform::paste_policy::desktop_program_matches;
+    for (identity, program, expected) in [
+        ("LIBREOFFICE-CALC", "libreoffice-calc", true),
+        ("libreoffice-calc.desktop", "LIBREOFFICE-CALC", true),
+        ("libreoffice-calc", "libreoffice-calc.desktop", true),
+        ("soffice.bin", "SOFFICE.BIN.desktop", true),
+        ("libreoffice-calc", "libreoffice", false),
+        ("soffice.bin", "soffice", false),
+        ("soffice.bin-helper", "soffice.bin", false),
+        ("other", "libreoffice-calc", false),
+    ] {
+        assert_eq!(
+            desktop_program_matches(&[identity], &[program.into()]),
+            expected,
+            "{identity}: {program}"
+        );
+    }
+    assert!(desktop_program_matches(
+        &["other", "soffice.bin"],
+        &["soffice.bin".into()]
+    ));
+    assert!(!desktop_program_matches(&[], &["soffice.bin".into()]));
 }

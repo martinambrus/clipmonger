@@ -185,6 +185,11 @@ impl ClipboardTransfer for WlTransfer {
         self.write(payload)
     }
 
+    fn capture_indicator(&self, _: clipmonger_platform::types::CaptureOrigin) -> Option<String> {
+        // The own-write counter cannot detect another client's selection changes.
+        None
+    }
+
     fn unchanged_indicator(&self) -> Option<String> {
         self.serial
             .lock()

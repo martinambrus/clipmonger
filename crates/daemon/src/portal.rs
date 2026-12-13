@@ -671,8 +671,10 @@ mod tests {
                     return Err(Error::Unavailable("factory still unavailable".into()));
                 }
                 Ok(FakeMonitor::with_results(vec![Ok(vec![CaptureEvent {
+                    source_apps: Vec::new(),
                     native_sequence: None,
                     initial: false,
+                    selection_indicator: None,
                     offers: Vec::new(),
                     origin: CaptureOrigin::Clipboard,
                     sensitive: true,

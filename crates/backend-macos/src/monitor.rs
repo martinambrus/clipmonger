@@ -88,8 +88,15 @@ fn observe(
         return None;
     }
     Some(CaptureEvent {
+        source_apps: front
+            .into_iter()
+            .flat_map(|app| [&app.bundle_id, &app.name])
+            .flatten()
+            .cloned()
+            .collect(),
         native_sequence: Some(sequence_of(count)),
         initial: false,
+        selection_indicator: None,
         offers,
         origin: CaptureOrigin::Clipboard,
         sensitive,

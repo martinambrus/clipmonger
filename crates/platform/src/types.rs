@@ -85,10 +85,14 @@ pub enum CaptureOrigin {
 /// One monitor observation; `sensitive=true` means record NOTHING.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureEvent {
+    /// Program identities observed by the monitor; empty when unknown.
+    pub source_apps: Vec<String>,
     /// Native clipboard sequence binding for lazy capture reads, when available.
     pub native_sequence: Option<u32>,
     /// Existing selection observed when subscribing, rather than a new copy.
     pub initial: bool,
+    /// Selection owner and server timestamp observed by the monitor, when known.
+    pub selection_indicator: Option<String>,
     /// Formats available for lazy read.
     pub offers: Vec<FormatOffer>,
     /// Buffer the event came from.

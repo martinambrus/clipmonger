@@ -238,8 +238,10 @@ mod tests {
 
     fn event(sensitive: bool) -> CaptureEvent {
         CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".to_string(),
                 bytes_hint: None,

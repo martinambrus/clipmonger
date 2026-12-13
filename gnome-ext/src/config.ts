@@ -7,13 +7,13 @@ export const DEFAULT_POPUP_HOTKEY = 'ctrl+alt+h';
 export const POPUP_TITLE = 'clipmonger';
 
 export interface ExtConfig {
-  monitor: { formats: string[]; format_limits: Record<string, number>; max_bytes: number; ignores: string[]; poll_ms: number };
+  monitor: { formats: string[]; format_limits: Record<string, number>; max_bytes: number; ignores: string[]; office_picture_split: string[]; poll_ms: number };
   popup: { hotkey: string; placement: 'cursor' | 'center' };
   privacy: { denylist: string[]; strict: boolean };
 }
 export function defaultConfig(): ExtConfig {
   return {
-    monitor: { formats: [...DEFAULT_FORMATS], format_limits: {}, max_bytes: DEFAULT_MAX_BYTES, ignores: [], poll_ms: DEFAULT_POLL_MS },
+    monitor: { formats: [...DEFAULT_FORMATS], format_limits: {}, max_bytes: DEFAULT_MAX_BYTES, ignores: [], office_picture_split: [], poll_ms: DEFAULT_POLL_MS },
     popup: { hotkey: DEFAULT_POPUP_HOTKEY, placement: 'cursor' },
     privacy: { denylist: [], strict: false },
   };
@@ -42,6 +42,7 @@ export function mergeConfig(partial: unknown): ExtConfig {
   }
   out.monitor.max_bytes = posNum(mon.max_bytes ?? cfg.max_bytes, out.monitor.max_bytes);
   out.monitor.poll_ms = posNum(mon.poll_ms ?? cfg.poll_ms, out.monitor.poll_ms);
+  out.monitor.office_picture_split = strArr(mon.office_picture_split, out.monitor.office_picture_split);
   out.monitor.ignores = strArr(mon.ignores ?? cfg.ignores, out.monitor.ignores);
   if (typeof pop.hotkey === 'string' && pop.hotkey) out.popup.hotkey = pop.hotkey;
   if (typeof cfg.hotkey === 'string' && cfg.hotkey) out.popup.hotkey = cfg.hotkey;
@@ -51,15 +52,15 @@ export function mergeConfig(partial: unknown): ExtConfig {
   return out;
 }
 
-const stripDesktop = (s: string) => s.trim().toLowerCase().replace(/\.desktop$/, '');
+const programName = (s: string) => s.trim().toLowerCase().replace(/\.desktop$/, '');
 /** Whether the focused app is denylisted. A window has several identities
  * (GTK app id `org.gnome.TextEditor`, WM_CLASS / executable
  * `gnome-text-editor`): any of them matching an entry counts. */
 export function isDenylisted(appId: AppIds, denylist: string[]): boolean {
   const ids = (Array.isArray(appId) ? appId : [appId])
     .filter((id): id is string => typeof id === 'string' && id !== '')
-    .map(stripDesktop);
-  return ids.some((target) => target !== '' && denylist.some((entry) => stripDesktop(entry) === target));
+    .map((id) => programName(id));
+  return ids.some((target) => target !== '' && denylist.some((entry) => programName(entry) === target));
 }
 /** A focused window's identities at one poll. */
 export interface FocusIds { ids: string[]; appId: string | null; popup?: boolean }

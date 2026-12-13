@@ -105,6 +105,12 @@ pub const ROWS: &[Row] = &[
         label: "config.monitor_scroll_lock_toggle",
     },
     Row {
+        key: "monitor.office_picture_split",
+        tab: Tab::History,
+        kind: Kind::StringList,
+        label: "config.monitor_office_picture_split",
+    },
+    Row {
         key: "monitor.ignores",
         tab: Tab::History,
         kind: Kind::StringList,

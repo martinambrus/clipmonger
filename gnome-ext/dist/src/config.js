@@ -7,7 +7,7 @@ export const DEFAULT_POPUP_HOTKEY = 'ctrl+alt+h';
 export const POPUP_TITLE = 'clipmonger';
 export function defaultConfig() {
     return {
-        monitor: { formats: [...DEFAULT_FORMATS], format_limits: {}, max_bytes: DEFAULT_MAX_BYTES, ignores: [], poll_ms: DEFAULT_POLL_MS },
+        monitor: { formats: [...DEFAULT_FORMATS], format_limits: {}, max_bytes: DEFAULT_MAX_BYTES, ignores: [], office_picture_split: [], poll_ms: DEFAULT_POLL_MS },
         popup: { hotkey: DEFAULT_POPUP_HOTKEY, placement: 'cursor' },
         privacy: { denylist: [], strict: false },
     };
@@ -37,6 +37,7 @@ export function mergeConfig(partial) {
     }
     out.monitor.max_bytes = posNum(mon.max_bytes ?? cfg.max_bytes, out.monitor.max_bytes);
     out.monitor.poll_ms = posNum(mon.poll_ms ?? cfg.poll_ms, out.monitor.poll_ms);
+    out.monitor.office_picture_split = strArr(mon.office_picture_split, out.monitor.office_picture_split);
     out.monitor.ignores = strArr(mon.ignores ?? cfg.ignores, out.monitor.ignores);
     if (typeof pop.hotkey === 'string' && pop.hotkey)
         out.popup.hotkey = pop.hotkey;
@@ -49,15 +50,15 @@ export function mergeConfig(partial) {
     out.privacy.denylist = strArr(priv.denylist ?? cfg.denylist, out.privacy.denylist);
     return out;
 }
-const stripDesktop = (s) => s.trim().toLowerCase().replace(/\.desktop$/, '');
+const programName = (s) => s.trim().toLowerCase().replace(/\.desktop$/, '');
 /** Whether the focused app is denylisted. A window has several identities
  * (GTK app id `org.gnome.TextEditor`, WM_CLASS / executable
  * `gnome-text-editor`): any of them matching an entry counts. */
 export function isDenylisted(appId, denylist) {
     const ids = (Array.isArray(appId) ? appId : [appId])
         .filter((id) => typeof id === 'string' && id !== '')
-        .map(stripDesktop);
-    return ids.some((target) => target !== '' && denylist.some((entry) => stripDesktop(entry) === target));
+        .map((id) => programName(id));
+    return ids.some((target) => target !== '' && denylist.some((entry) => programName(entry) === target));
 }
 /**
  * The app a detected clipboard change came from. A poll may notice a copy

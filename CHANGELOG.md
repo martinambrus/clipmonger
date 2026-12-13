@@ -7,6 +7,19 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Settings › History: `monitor.office_picture_split` optionally stores an Office
+  selection as separate picture and text entries, per program; empty by default
+  and disabled by strict privacy. The picture follows capture gates and limits;
+  the text stays newest with its existing metadata. Failed or oversize picture
+  reads keep the text; a failed text write rolls back its companion safely.
+  Changed or unverifiable X11/Wayland selections drop the picture with a bounded
+  runtime diagnostic. X11 follows live settings and identifies helper windows
+  through their client leader or local process; native Wayland has no source id.
+  GNOME needs this version's extension, reloaded after updating, and matches full
+  desktop ids or executable names (for example `libreoffice-calc` or `soffice.bin`),
+  ignoring case and `.desktop`. Ignores and the denylist check every valid GNOME
+  identity; malformed alternate identities are dropped and logged once.
+
 - Popup search ranks leading matches first, then word-boundary matches, then
   interior matches, preserving recency within each tier and permanent-first
   ordering. Searches finish collecting before displaying their sorted rows.
@@ -152,6 +165,10 @@ reserved for the release that passes all seg-11 §5 gates.
   clipboard, for example after picking a clip from the popup. Clipmonger
   now stamps its selection replies with the time of the request, which
   these programs require.
+- GNOME Wayland: a copied spreadsheet cell or other Office text no longer keeps
+  a picture of the selection unless Office picture splitting is enabled. This
+  needs the GNOME extension supplied with this version; reload it after
+  updating.
 - Two copies made within the same millisecond on Windows or macOS could replace
   each other in the history.
 - GNOME Wayland: the popup now hides after losing focus even when another

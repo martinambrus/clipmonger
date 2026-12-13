@@ -106,6 +106,10 @@ impl ClipboardTransfer for FakeTransfer {
         Ok(())
     }
 
+    fn capture_indicator(&self, _selection: crate::types::CaptureOrigin) -> Option<String> {
+        self.indicator.clone()
+    }
+
     fn unchanged_indicator(&self) -> Option<String> {
         self.indicator.clone()
     }

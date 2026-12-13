@@ -18,6 +18,8 @@ use serde_json::Value;
 
 pub mod autostart;
 pub mod capture;
+mod office_split;
+use office_split::{CaptureExtras, OfficePicture};
 mod cli_copy;
 mod paste_methods;
 use cli_copy::dispatch_delivery;
@@ -1390,6 +1392,7 @@ fn store_stub(
     let clip_json = serde_json::json!({
         "id": id,
         "created_ms": now,
+        "source_app": null,
         "source_os": origin,
         "pinned": false,
         "removed": false,
@@ -1426,6 +1429,7 @@ fn with_pasteable_payloads<T>(
 
 struct CaptureReportMetadata<'a> {
     source_app: Option<&'a str>,
+    source_apps: Vec<&'a str>,
     offers: &'a [Value],
     truncated: &'a [Value],
     payloads: &'a Value,
@@ -1448,8 +1452,7 @@ fn bounded_report_array(value: Option<&Value>) -> Result<&[Value], IpcError> {
     }
 }
 
-fn read_report_metadata(params: &Value) -> Result<CaptureReportMetadata<'_>, IpcError> {
-    let event = params.get("event").unwrap_or(&Value::Null);
+fn report_source_identities(event: &Value) -> Result<(Option<&str>, Vec<&str>), IpcError> {
     let source_app = match event.get("source_app") {
         None | Some(Value::Null) => None,
         Some(Value::String(app)) if app.len() <= 256 && !app.chars().any(char::is_control) => {
@@ -1457,6 +1460,38 @@ fn read_report_metadata(params: &Value) -> Result<CaptureReportMetadata<'_>, Ipc
         }
         _ => return Err(invalid_report_metadata()),
     };
+    let mut source_apps = Vec::new();
+    if let Some(value) = event.get("source_apps") {
+        let values = value
+            .as_array()
+            .filter(|values| values.len() <= 16)
+            .ok_or_else(invalid_report_metadata)?;
+        for value in values {
+            if let Some(app) = value
+                .as_str()
+                .filter(|app| app.len() <= 256 && !app.chars().any(char::is_control))
+            {
+                source_apps.push(app);
+            } else {
+                static LOGGED: std::sync::atomic::AtomicBool =
+                    std::sync::atomic::AtomicBool::new(false);
+                if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    daemon_runtime_emit(
+                        clipmonger_core::runtime_log::Severity::Warn,
+                        "capture.invalid_source_identity",
+                        &[],
+                    );
+                }
+            }
+        }
+    }
+    source_apps.extend(source_app);
+    Ok((source_app, source_apps))
+}
+
+fn read_report_metadata(params: &Value) -> Result<CaptureReportMetadata<'_>, IpcError> {
+    let event = params.get("event").unwrap_or(&Value::Null);
+    let (source_app, source_apps) = report_source_identities(event)?;
     let offers = bounded_report_array(event.get("offers"))?;
     let truncated =
         bounded_report_array(event.get("truncated").or_else(|| params.get("truncated")))?;
@@ -1516,6 +1551,7 @@ fn read_report_metadata(params: &Value) -> Result<CaptureReportMetadata<'_>, Ipc
     }
     Ok(CaptureReportMetadata {
         source_app,
+        source_apps,
         offers,
         truncated,
         payloads,
@@ -1576,19 +1612,11 @@ fn short_windows_capture(origin: &str, min_len: u64, payloads: &[(String, Vec<u8
 
 fn report_source_ignored(app: Option<&str>, cfg: &clipmonger_core::Config) -> bool {
     app.is_some_and(|app| {
-        let normalized = app.trim().to_ascii_lowercase();
-        let normalized = normalized.trim_end_matches(".desktop");
-        cfg.privacy
-            .denylist
-            .iter()
-            .chain(&cfg.monitor.ignores)
-            .any(|entry| {
-                entry
-                    .trim()
-                    .to_ascii_lowercase()
-                    .trim_end_matches(".desktop")
-                    == normalized
-            })
+        clipmonger_platform::paste_policy::desktop_program_matches(&[app], &cfg.privacy.denylist)
+            || clipmonger_platform::paste_policy::desktop_program_matches(
+                &[app],
+                &cfg.monitor.ignores,
+            )
     })
 }
 
@@ -1714,6 +1742,8 @@ fn decode_report_payloads(
     meta: &CaptureReportMetadata<'_>,
     cfg: &clipmonger_core::Config,
     format_dropped: &mut bool,
+    optional_images: bool,
+    oversize_images: &mut Vec<OversizeEntry>,
 ) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
     let mut payloads: Vec<(String, Vec<u8>)> = Vec::new();
     let mut decode = |mime: &str, encoded: Option<&str>| -> Result<(), IpcError> {
@@ -1725,10 +1755,26 @@ fn decode_report_payloads(
             *format_dropped = true;
             return Ok(());
         }
-        let encoded = encoded.ok_or_else(invalid_report_metadata)?;
+        let optional = optional_images && mime.starts_with("image/");
+        let Some(encoded) = encoded else {
+            return if optional {
+                Ok(())
+            } else {
+                Err(invalid_report_metadata())
+            };
+        };
         let decoded_len = decoded_report_len(encoded);
         if cfg.monitor.exceeds_format_limit(mime, decoded_len) {
             *format_dropped = true;
+            return Ok(());
+        }
+        if optional && decoded_len > cfg.monitor.max_bytes {
+            if !oversize_images.iter().any(|entry| entry.mime == mime) {
+                oversize_images.push(OversizeEntry {
+                    mime: mime.to_string(),
+                    bytes_hint: Some(decoded_len),
+                });
+            }
             return Ok(());
         }
         if encoded.len() as u64
@@ -1739,14 +1785,27 @@ fn decode_report_payloads(
                 .saturating_div(3)
                 .saturating_mul(4)
         {
+            if optional {
+                return Ok(());
+            }
             return Err(IpcError::new(
                 "backend",
                 "capture.report: inline payload exceeds cap".to_string(),
             ));
         }
-        let bytes = b64_decode(encoded).ok_or_else(invalid_report_metadata)?;
+        let Some(bytes) = b64_decode(encoded) else {
+            return if optional {
+                Ok(())
+            } else {
+                Err(invalid_report_metadata())
+            };
+        };
         if bytes.len() as u64 > cfg.monitor.max_bytes {
-            return Err(invalid_report_metadata());
+            return if optional {
+                Ok(())
+            } else {
+                Err(invalid_report_metadata())
+            };
         }
         payloads.push((mime.to_string(), bytes));
         Ok(())
@@ -2040,8 +2099,10 @@ fn apply_config_key(
 /// Outcome of storing real monitor payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoreDecision {
-    /// Stored (or dedupe-moved) a row.
+    /// Inserted a new row.
     Stored(uuid::Uuid),
+    /// Existing content moved to the top without inserting a row.
+    MovedToTop(uuid::Uuid),
     /// Sensitive: counted in `privacy_skips`, no row written.
     Sensitive,
     /// Store write failed; carries metadata only, never payloads.
@@ -2140,12 +2201,24 @@ fn trim_text_terminators(
 
 /// Store monitor payloads with an independent ID and the capture time as metadata.
 /// Sensitive events only bump `privacy_skips`.
+#[cfg(test)]
 fn store_payloads(
     store: &Store,
     origin: &str,
     sensitive: bool,
     payloads: &[(String, Vec<u8>)],
     now: i64,
+) -> (StoreDecision, Option<StoreFailure>) {
+    store_payloads_from(store, origin, sensitive, payloads, now, None)
+}
+
+fn store_payloads_from(
+    store: &Store,
+    origin: &str,
+    sensitive: bool,
+    payloads: &[(String, Vec<u8>)],
+    now: i64,
+    source_app: Option<&str>,
 ) -> (StoreDecision, Option<StoreFailure>) {
     if sensitive {
         let _ = store.record_privacy_skip();
@@ -2177,6 +2250,7 @@ fn store_payloads(
     let clip_json = serde_json::json!({
         "id": new_id(),
         "created_ms": now,
+        "source_app": source_app,
         "source_os": origin,
         "pinned": false,
         "removed": false,
@@ -2203,10 +2277,13 @@ fn store_payloads(
     match store.insert_clip(&clip, payloads) {
         Ok(outcome) => {
             use clipmonger_core::store::InsertOutcome;
-            let (InsertOutcome::Inserted(id)
-            | InsertOutcome::MovedToTop(id)
-            | InsertOutcome::Stubbed(id)) = outcome;
-            (StoreDecision::Stored(id), None)
+            let decision = match outcome {
+                InsertOutcome::Inserted(id) | InsertOutcome::Stubbed(id) => {
+                    StoreDecision::Stored(id)
+                }
+                InsertOutcome::MovedToTop(id) => StoreDecision::MovedToTop(id),
+            };
+            (decision, None)
         }
         Err(e) => (
             StoreDecision::Failed,
@@ -2619,10 +2696,13 @@ pub struct DaemonState {
     config: Mutex<clipmonger_core::Config>,
     /// Serialize profile operations (backup.create, backup.restore, config.set)
     profile_op: Mutex<()>,
+    capture_ingest: Mutex<()>,
     #[cfg(test)]
     restore_hook: Mutex<Option<RestoreHook>>,
     #[cfg(test)]
     publication_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    capture_store_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// In-flight `blob.put` assemblies keyed by `(clip, mime)`.
     blob_buf: Mutex<HashMap<(String, String), BlobAsm>>,
     /// Latest `hotkey.conflict` note surfaced in caps notes.
@@ -2937,10 +3017,13 @@ impl DaemonState {
             portal_bind_pending: Mutex::new(false),
             config: Mutex::new(config),
             profile_op: Mutex::new(()),
+            capture_ingest: Mutex::new(()),
             #[cfg(test)]
             restore_hook: Mutex::new(None),
             #[cfg(test)]
             publication_hook: Mutex::new(None),
+            #[cfg(test)]
+            capture_store_hook: Mutex::new(None),
             blob_buf: Mutex::new(HashMap::new()),
             hotkey_conflict_note: Mutex::new(None),
             autostart: Mutex::new(None),
@@ -2980,6 +3063,14 @@ impl DaemonState {
         if let Ok(mut slot) = self.thumbnail_snapshot_hook.lock() {
             *slot = hook;
         }
+    }
+
+    /// Whether native capture needs source identities for Office splitting.
+    #[must_use]
+    pub fn office_source_identity_needed(&self) -> bool {
+        self.config
+            .lock()
+            .is_ok_and(|cfg| !cfg.privacy.strict && !cfg.monitor.office_picture_split.is_empty())
     }
 
     /// Replace the stored config (call once at startup with the loaded one).
@@ -3690,8 +3781,17 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         initial: bool,
     ) -> Result<bool, IpcError> {
-        self.ingest_payloads(origin, sensitive, payloads, true, initial)
-            .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+        self.ingest_capture_with(
+            origin,
+            sensitive,
+            payloads,
+            true,
+            CaptureExtras {
+                initial,
+                ..CaptureExtras::default()
+            },
+        )
+        .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
     fn ingest_capture_id(
@@ -3701,16 +3801,22 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         capture: bool,
     ) -> Result<IngestOutcome, IpcError> {
-        self.ingest_payloads(origin, sensitive, payloads, capture, false)
+        self.ingest_capture_with(
+            origin,
+            sensitive,
+            payloads,
+            capture,
+            CaptureExtras::default(),
+        )
     }
 
-    fn ingest_payloads(
+    fn ingest_capture_with(
         &self,
         origin: &str,
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
         capture: bool,
-        initial: bool,
+        mut extras: CaptureExtras<'_>,
     ) -> Result<IngestOutcome, IpcError> {
         if let Some(skipped) = capture
             .then(|| self.mirror_or_sensitive(origin, sensitive))
@@ -3746,7 +3852,7 @@ impl DaemonState {
         if self.blank_capture(payloads, capture)? {
             return Ok(IngestOutcome::Skipped("blank"));
         }
-        if initial && !payloads.is_empty() {
+        if extras.initial && !payloads.is_empty() {
             let store = self.store_read()?;
             let store = store
                 .as_ref()
@@ -3767,30 +3873,95 @@ impl DaemonState {
                 .record_privacy_skip("pattern", capture)
                 .map(|_| IngestOutcome::Skipped("pattern"));
         }
-        self.store_capture_payloads(origin, sensitive, payloads, capture)
+        if self.capture_merged(origin, sensitive, payloads, capture) {
+            return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
+        }
+        if has_visible_text(payloads, cfg.monitor.drop_blank) && !cfg.privacy.strict {
+            if let Some(read) = extras.deferred.take() {
+                match read() {
+                    Ok(picture) => extras.picture = picture,
+                    Err(clipmonger_platform::types::Error::CaptureExcluded) => {
+                        self.record_capture_privacy_skip("private")?;
+                        return Ok(IngestOutcome::Skipped("private"));
+                    }
+                    Err(_) => return Ok(IngestOutcome::Skipped("changed")),
+                }
+            }
+        } else {
+            extras.picture = OfficePicture::default();
+        }
+        // A companion checkpoint must not race another capture's dedupe update.
+        let _capture = self
+            .capture_ingest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cfg = self
+            .config
+            .lock()
+            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
+            .clone();
+        let identities = if extras.source_apps.is_empty() {
+            extras.source_app.into_iter().collect::<Vec<_>>()
+        } else {
+            extras.source_apps.clone()
+        };
+        if !office_split::identities_requested(origin, &identities, &cfg.monitor) {
+            extras.picture = OfficePicture::default();
+        }
+        self.store_capture_pair(origin, sensitive, payloads, capture, extras, &cfg)
     }
 
-    fn store_capture_payloads(
+    fn store_capture_pair(
         &self,
         origin: &str,
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
         capture: bool,
+        extras: CaptureExtras<'_>,
+        cfg: &clipmonger_core::Config,
     ) -> Result<IngestOutcome, IpcError> {
+        #[cfg(test)]
+        {
+            let hook = self.capture_store_hook.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        // Pin the profile across both writes and rollback, even if a restore is waiting.
         let gate = self
             .profile_op
             .lock()
-            .map_err(|_| IpcError::new("internal", "profile op poisoned".to_string()))?;
-        let limits = self
-            .config
-            .lock()
-            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))
-            .map(|cfg| retention_limits(&cfg))?;
+            .map_err(|_| IpcError::new("internal", "profile op poisoned".into()))?;
         let store_opt = self.store_read()?;
         let store = store_opt
             .as_ref()
-            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
         drop(gate);
+        let picture =
+            Self::store_office_picture(store, origin, extras.picture, extras.source_app, cfg);
+        let outcome = self.store_capture_payloads(store, origin, sensitive, payloads, capture);
+        if !matches!(outcome, Ok(IngestOutcome::Stored(_))) {
+            if let Some(picture) = picture {
+                if let Err(error) = Self::rollback_office_picture(store, &picture) {
+                    daemon_runtime_emit(
+                        clipmonger_core::runtime_log::Severity::Error,
+                        "capture.office_picture_rollback_failed",
+                        &[("code", &error.code)],
+                    );
+                }
+            }
+        }
+        outcome
+    }
+
+    #[allow(clippy::unused_self, unused_variables)]
+    fn capture_merged(
+        &self,
+        origin: &str,
+        sensitive: bool,
+        payloads: &[(String, Vec<u8>)],
+        capture: bool,
+    ) -> bool {
         #[cfg(linux_wayland)]
         {
             // Explicit script adds must reach store dedupe, even if a monitor
@@ -3804,12 +3975,32 @@ impl DaemonState {
                         == clipmonger_backend_wayland::merge::MergeDecision::SuppressDuplicate
                 });
                 if duplicate {
-                    return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
+                    return true;
                 }
             }
         }
-        let (decision, reason) = store_payloads(store, origin, sensitive, payloads, now_ms());
-        let stored = matches!(decision, StoreDecision::Stored(_));
+        false
+    }
+
+    fn store_capture_payloads(
+        &self,
+        store: &Store,
+        origin: &str,
+        sensitive: bool,
+        payloads: &[(String, Vec<u8>)],
+        capture: bool,
+    ) -> Result<IngestOutcome, IpcError> {
+        let limits = self
+            .config
+            .lock()
+            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))
+            .map(|cfg| retention_limits(&cfg))?;
+        let (decision, reason) =
+            store_payloads_from(store, origin, sensitive, payloads, now_ms(), None);
+        let stored = matches!(
+            decision,
+            StoreDecision::Stored(_) | StoreDecision::MovedToTop(_)
+        );
         if matches!(decision, StoreDecision::Failed) {
             return Err(capture_store_error(origin, reason));
         }
@@ -3846,7 +4037,7 @@ impl DaemonState {
             self.notify_history_changed();
         }
         Ok(match decision {
-            StoreDecision::Stored(id) => IngestOutcome::Stored(id),
+            StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) => IngestOutcome::Stored(id),
             _ => IngestOutcome::Skipped("private"),
         })
     }
@@ -3995,34 +4186,10 @@ impl DaemonState {
         if self.refill_of_read_copy(event) {
             return Ok(false);
         }
-        let cfg = self
-            .config
-            .lock()
-            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
-            .clone();
-        if self.capture_paused()? {
+        let Some((cfg, mut wanted)) = self.capture_offers(event)? else {
             return Ok(false);
-        }
-        if strict_capture_requires_skip(event, &cfg) {
-            return self.record_capture_privacy_skip("strict");
-        }
-        // Qt offers an image in some 35 formats; only the wanted ones count
-        // against MAX_CAPTURE_FORMATS, the raw list only against a sanity cap.
-        if event.offers.len() > MAX_CAPTURE_OFFERS {
-            return Err(IpcError::new(
-                "backend",
-                "too many capture formats".to_string(),
-            ));
-        }
-        let mut wanted = wanted_offers(event, &cfg);
-        if wanted.len() > MAX_CAPTURE_FORMATS {
-            return Err(IpcError::new(
-                "backend",
-                "too many capture formats".to_string(),
-            ));
-        }
-        // Read only when the text turns out blank, so a large rendering
-        // cannot turn a text copy into an oversize stub either.
+        };
+        // Defer selection pictures so their size cannot replace the text copy.
         let rendering = take_office_rendering(event, &mut wanted);
         let mut format_dropped = limit_capture_offers(&mut wanted, &cfg.monitor);
         let known_oversize = known_capture_oversize(&wanted, &cfg.monitor);
@@ -4044,7 +4211,11 @@ impl DaemonState {
         ) {
             return done;
         }
-        if !rendering.is_empty()
+        let split = !rendering.is_empty()
+            && !format_dropped.text
+            && office_split::requested(origin, event, &cfg.monitor, &payloads);
+        if !split
+            && !rendering.is_empty()
             && !format_dropped.text
             && !has_visible_text(&payloads, cfg.monitor.drop_blank)
         {
@@ -4053,7 +4224,7 @@ impl DaemonState {
                 event,
                 transfer,
                 &cfg.monitor,
-                rendering,
+                rendering.clone(),
                 &mut payloads,
                 &mut read_failed,
                 &mut format_dropped,
@@ -4067,11 +4238,8 @@ impl DaemonState {
             self.finish_limited_capture(origin, event, read_failed, previous_read);
             return Ok(false);
         }
-        let implausible = nothing_plausible(origin, &mut payloads);
-        if implausible || payloads.is_empty() {
+        if nothing_plausible(origin, &mut payloads) {
             self.note_capture_unread();
-        }
-        if implausible {
             return Ok(false);
         }
         if short_windows_capture(origin, cfg.monitor.min_len, &payloads) {
@@ -4083,7 +4251,54 @@ impl DaemonState {
         if !read_failed && self.suppress_capture(origin, event, &payloads) {
             return Ok(false);
         }
-        self.ingest_observation(origin, false, &payloads, event.initial)
+        let mut extras = if split {
+            office_split::deferred_picture(
+                origin,
+                event,
+                transfer,
+                &cfg.monitor,
+                &rendering,
+                &mut log,
+            )
+        } else {
+            CaptureExtras::default()
+        };
+        extras.initial = event.initial;
+        self.ingest_capture_with(origin, false, &payloads, true, extras)
+            .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+    }
+
+    fn capture_offers(
+        &self,
+        event: &clipmonger_platform::types::CaptureEvent,
+    ) -> Result<Option<(clipmonger_core::Config, Vec<OversizeEntry>)>, IpcError> {
+        let cfg = self
+            .config
+            .lock()
+            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
+            .clone();
+        if self.capture_paused()? {
+            return Ok(None);
+        }
+        if strict_capture_requires_skip(event, &cfg) {
+            return self.record_capture_privacy_skip("strict").map(|_| None);
+        }
+        // Qt offers an image in some 35 formats; only the wanted ones count
+        // against MAX_CAPTURE_FORMATS, the raw list only against a sanity cap.
+        if event.offers.len() > MAX_CAPTURE_OFFERS {
+            return Err(IpcError::new(
+                "backend",
+                "too many capture formats".to_string(),
+            ));
+        }
+        let wanted = wanted_offers(event, &cfg);
+        if wanted.len() > MAX_CAPTURE_FORMATS {
+            return Err(IpcError::new(
+                "backend",
+                "too many capture formats".to_string(),
+            ));
+        }
+        Ok(Some((cfg, wanted)))
     }
 
     /// Read `entries` into `payloads`. `Some` is the capture's outcome when
@@ -4945,7 +5160,11 @@ impl DaemonState {
             return Ok(serde_json::json!({"accepted": false}));
         }
         let mut meta = read_report_metadata(params)?;
-        if report_source_ignored(meta.source_app, &cfg) {
+        if meta
+            .source_apps
+            .iter()
+            .any(|app| report_source_ignored(Some(app), &cfg))
+        {
             self.note_skip("app");
             return Ok(serde_json::json!({"accepted": false}));
         }
@@ -4967,13 +5186,28 @@ impl DaemonState {
             .and_then(Value::as_str)
             .unwrap_or_default();
         meta.blob_text_dropped = self.report_blob_text_limited(clip, &meta, &cfg)?;
-        let oversize = report_oversize_entries(&meta, &cfg)?;
-        if !oversize.is_empty() {
+        let office_text = !report_text_limited(&meta, &cfg)
+            && meta.mimes.iter().any(|mime| office_document_offer(mime))
+            && meta.mimes.iter().any(|mime| capture::plain_text(mime));
+        let split = !cfg.privacy.strict
+            && office_text
+            && clipmonger_platform::paste_policy::desktop_program_matches(
+                &meta.source_apps,
+                &cfg.monitor.office_picture_split,
+            );
+        let mut oversize = report_oversize_entries(&meta, &cfg)?;
+        if !oversize.is_empty()
+            && (!office_text
+                || oversize
+                    .iter()
+                    .any(|entry| !entry.mime.starts_with("image/")))
+        {
             let accepted = self.ingest_oversize_observation("gnome", &oversize, initial)?;
             return Ok(serde_json::json!({"accepted": accepted}));
         }
         let mut format_dropped = false;
-        let mut payloads = decode_report_payloads(&meta, &cfg, &mut format_dropped)?;
+        let mut payloads =
+            decode_report_payloads(&meta, &cfg, &mut format_dropped, office_text, &mut oversize)?;
         payloads.extend(self.claim_report_blobs(clip, &meta, &cfg)?);
         if self.report_is_paste_echo(&payloads) {
             return Ok(serde_json::json!({"accepted": false}));
@@ -4989,8 +5223,54 @@ impl DaemonState {
         if payloads.is_empty() {
             return Ok(serde_json::json!({"accepted": false}));
         }
-        let accepted = self.ingest_observation("gnome", false, &payloads, initial)?;
-        Ok(serde_json::json!({"accepted": accepted}))
+        self.ingest_office_report(&meta, &cfg, payloads, &oversize, split, initial)
+    }
+
+    fn ingest_office_report(
+        &self,
+        meta: &CaptureReportMetadata<'_>,
+        cfg: &clipmonger_core::Config,
+        mut payloads: Vec<(String, Vec<u8>)>,
+        oversize: &[OversizeEntry],
+        split: bool,
+        initial: bool,
+    ) -> Result<Value, IpcError> {
+        let mut extras = if meta.mimes.iter().any(|mime| office_document_offer(mime))
+            && has_visible_text(&payloads, cfg.monitor.drop_blank)
+        {
+            let (mut pictures, text) = payloads
+                .into_iter()
+                .partition(|(mime, _)| mime.starts_with("image/"));
+            payloads = text;
+            nothing_plausible("gnome", &mut pictures);
+            if split {
+                CaptureExtras {
+                    source_app: meta
+                        .source_app
+                        .filter(|app| !app.trim().is_empty())
+                        .or_else(|| {
+                            meta.source_apps
+                                .iter()
+                                .copied()
+                                .find(|app| !app.trim().is_empty())
+                        }),
+                    source_apps: meta.source_apps.clone(),
+                    picture: OfficePicture { payloads: pictures },
+                    ..CaptureExtras::default()
+                }
+            } else {
+                CaptureExtras::default()
+            }
+        } else {
+            if !oversize.is_empty() {
+                let accepted = self.ingest_oversize_observation("gnome", oversize, initial)?;
+                return Ok(serde_json::json!({"accepted": accepted}));
+            }
+            CaptureExtras::default()
+        };
+        extras.initial = initial;
+        let outcome = self.ingest_capture_with("gnome", false, &payloads, true, extras)?;
+        Ok(serde_json::json!({"accepted": matches!(outcome, IngestOutcome::Stored(_))}))
     }
 
     /// Whether GNOME extension capture reports add nothing: on an X11
@@ -7154,7 +7434,7 @@ mod tests {
             .is_ok());
     }
 
-    fn fresh_state(name: &str) -> (std::path::PathBuf, DaemonState) {
+    pub(super) fn fresh_state(name: &str) -> (std::path::PathBuf, DaemonState) {
         let dir = std::env::temp_dir().join(format!("cm-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = clipmonger_core::Store::open(&dir).expect("store");
@@ -7198,8 +7478,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -7266,8 +7548,10 @@ mod tests {
         let mut data = payloads;
         data.push(("text/html".into(), b"<b>temporary value</b>".to_vec()));
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: data
                 .iter()
                 .map(|(mime, _)| FormatOffer {
@@ -7299,8 +7583,10 @@ mod tests {
         use clipmonger_platform::fakes::FakeTransfer;
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: sequence,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: Some(12),
@@ -7372,8 +7658,10 @@ mod tests {
         use clipmonger_platform::fakes::FakeTransfer;
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: Some(12),
@@ -7474,8 +7762,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers,
             origin: CaptureOrigin::Clipboard,
             sensitive: false,
@@ -7504,8 +7794,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: offers
                 .iter()
                 .map(|mime| FormatOffer {
@@ -7673,8 +7965,10 @@ mod tests {
             bytes_hint: None,
         };
         let refill = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![
                 offer("text/plain"),
                 offer("application/x-kde-onlyReplaceEmpty"),
@@ -7687,7 +7981,7 @@ mod tests {
             .unwrap());
         let copy = CaptureEvent {
             offers: vec![offer("text/plain")],
-            ..refill
+            ..refill.clone()
         };
         assert!(state
             .capture_event("wayland", &copy, &transfer, |_| {})
@@ -7747,8 +8041,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -7787,8 +8083,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/html".into(),
                 bytes_hint: None,
@@ -7820,8 +8118,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -7854,8 +8154,10 @@ mod tests {
                 None,
             );
             let event = CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
+                selection_indicator: None,
                 offers: vec![FormatOffer {
                     mime: "text/plain".into(),
                     bytes_hint: None,
@@ -7897,8 +8199,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: payloads
                 .iter()
                 .map(|(mime, _)| FormatOffer {
@@ -7951,8 +8255,10 @@ mod tests {
         assert_eq!(data.len(), 2);
         let transfer = FakeTransfer::new(data.keys().cloned().collect(), data, None);
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers,
             origin: CaptureOrigin::Clipboard,
             sensitive: false,
@@ -7986,8 +8292,10 @@ mod tests {
                 clipmonger_core::hash::content_hash(&x11)
             );
             let make_event = |items: &[(String, Vec<u8>)]| CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
+                selection_indicator: None,
                 offers: items
                     .iter()
                     .map(|(mime, _)| FormatOffer {
@@ -8040,8 +8348,10 @@ mod tests {
                 b"same text".to_vec(),
             )];
             let event = CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
+                selection_indicator: None,
                 offers: vec![FormatOffer {
                     mime: payloads[0].0.clone(),
                     bytes_hint: None,
@@ -8091,8 +8401,10 @@ mod tests {
                 None,
             );
             let event = CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
+                selection_indicator: None,
                 offers: projected
                     .iter()
                     .map(|(mime, _)| FormatOffer {
@@ -8141,8 +8453,10 @@ mod tests {
             None,
         );
         let mut event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: Some(41),
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -8177,8 +8491,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: Some(42),
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/uri-list".into(),
                 bytes_hint: None,
@@ -8231,6 +8547,8 @@ mod tests {
             origin: CaptureOrigin::Primary,
             sensitive: false,
             initial: false,
+            source_apps: Vec::new(),
+            selection_indicator: None,
         };
         state
             .self_write_with(&payloads, None, "x11-primary", || -> Result<(), ()> {
@@ -8278,8 +8596,10 @@ mod tests {
             None,
         );
         let mut event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
                 bytes_hint: None,
@@ -8620,8 +8940,10 @@ mod tests {
                                 subscribed: false,
                                 polls: VecDeque::from([
                                     Ok(vec![CaptureEvent {
+                                        source_apps: Vec::new(),
                                         native_sequence: None,
                                         initial: false,
+                                        selection_indicator: None,
                                         offers: Vec::new(),
                                         origin: CaptureOrigin::Clipboard,
                                         sensitive: true,
@@ -8781,8 +9103,10 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: payloads
                 .iter()
                 .map(|(mime, _)| FormatOffer {
@@ -8890,8 +9214,10 @@ mod tests {
                 None,
             );
             let event = CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
+                selection_indicator: None,
                 offers: vec![FormatOffer {
                     mime,
                     bytes_hint: None,
@@ -11684,6 +12010,8 @@ mod cli_add;
 #[cfg(test)]
 mod cli_copy_tests;
 
+#[cfg(test)]
+mod office_split_tests;
 #[cfg(all(test, linux_x11))]
 mod primary_paste_tests;
 #[cfg(test)]

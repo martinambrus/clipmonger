@@ -72,6 +72,19 @@ pub trait ClipboardTransfer: Send {
     /// Backend unchanged-indicator (sequence number / changeCount /
     /// owner+serial / offer token) for the guarded-restore check.
     fn unchanged_indicator(&self) -> Option<String>;
+
+    /// Server-observed selection owner and timestamp for associating deferred capture reads.
+    /// Unknown indicators must not authorize a companion picture.
+    fn capture_indicator(&self, _selection: crate::types::CaptureOrigin) -> Option<String> {
+        None
+    }
+
+    /// Check deferred reads against the selection observed by the monitor.
+    fn capture_event_indicator(&self, event: &crate::types::CaptureEvent) -> Option<String> {
+        let expected = event.selection_indicator.as_ref()?;
+        let current = self.capture_indicator(event.origin)?;
+        (*expected == current).then_some(current)
+    }
 }
 
 /// Global hotkey registration and firing.

@@ -290,8 +290,10 @@ fn capture_event_from_offers(
         })
         .collect();
     CaptureEvent {
+        source_apps: Vec::new(),
         native_sequence: None,
         initial: false,
+        selection_indicator: None,
         offers,
         origin: CaptureOrigin::Clipboard,
         sensitive: refused_privacy_marker || crate::optout::should_skip(&decoded),
@@ -348,8 +350,10 @@ fn current_event(policy: &crate::capture_policy::CapturePolicy) -> Result<Captur
             }
             crate::capture_policy::Admission::OwnerDenied => {
                 return Ok(CaptureEvent {
+                    source_apps: Vec::new(),
                     native_sequence: sequence,
                     initial: false,
+                    selection_indicator: None,
                     offers: vec![FormatOffer {
                         mime: "text/plain".into(),
                         bytes_hint: None,
@@ -363,6 +367,7 @@ fn current_event(policy: &crate::capture_policy::CapturePolicy) -> Result<Captur
         let (offers, probe) = enumerate_with_source(&NativeMarkerSource);
         let mut event = capture_event_from_offers(offers, probe);
         event.native_sequence = sequence;
+        event.source_apps = owner.into_iter().collect();
         Ok(event)
     })
 }
@@ -722,8 +727,10 @@ mod tests {
     fn sensitive_fingerprint_does_not_invoke_reader() {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: offers.to_vec(),
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: true,
@@ -752,8 +759,10 @@ mod tests {
     fn oversize_fingerprint_falls_back_without_reading() {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: offers.to_vec(),
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: false,
@@ -778,8 +787,10 @@ mod tests {
     fn unknown_size_fingerprint_falls_back_without_reading() {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: offers.to_vec(),
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: false,
@@ -804,8 +815,10 @@ mod tests {
     fn normal_text_fingerprint_stable() {
         let offers = [offer("text/plain"), offer("text/html")];
         let event = clipmonger_platform::types::CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
+            selection_indicator: None,
             offers: offers.to_vec(),
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: false,
@@ -983,8 +996,10 @@ mod tests {
                     reads.set(reads.get() + 1);
                     if reads.get() == 1 {
                         Ok(CaptureEvent {
+                            source_apps: Vec::new(),
                             native_sequence: None,
                             initial: false,
+                            selection_indicator: None,
                             offers: vec![offer("text/plain")],
                             origin: CaptureOrigin::Clipboard,
                             sensitive: true,
@@ -1034,8 +1049,10 @@ mod tests {
                 |_| false,
                 || {
                     Ok(CaptureEvent {
+                        source_apps: Vec::new(),
                         native_sequence: None,
                         initial: false,
+                        selection_indicator: None,
                         offers: vec![offer("text/html")],
                         origin: CaptureOrigin::Clipboard,
                         sensitive: false,
@@ -1064,8 +1081,10 @@ mod tests {
 
     fn text_event(sequence: u32) -> clipmonger_platform::types::CaptureEvent {
         clipmonger_platform::types::CaptureEvent {
+            source_apps: Vec::new(),
             native_sequence: Some(sequence),
             initial: false,
+            selection_indicator: None,
             offers: vec![offer("text/plain")],
             origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
             sensitive: false,

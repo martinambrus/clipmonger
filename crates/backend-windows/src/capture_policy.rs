@@ -28,11 +28,11 @@ pub(crate) fn admission(
     let Some(owner) = owner else {
         return Admission::Allow;
     };
-    let owner = owner.to_lowercase();
-    if entries.iter().any(|entry| {
-        let entry = entry.trim().to_lowercase();
-        !entry.is_empty() && owner.contains(&entry)
-    }) {
+    let entries: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.trim().to_string())
+        .collect();
+    if clipmonger_platform::paste_policy::program_matches(&[owner], &entries) {
         Admission::OwnerDenied
     } else {
         Admission::Allow

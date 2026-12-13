@@ -496,6 +496,13 @@ fn admin_consent_loop(
     }
 }
 
+#[cfg(linux_x11)]
+fn x11_capture_snapshot(
+    transfer: Option<Arc<clipmonger_backend_x11::X11Transfer>>,
+) -> Arc<dyn Fn(u32) -> Option<String> + Send + Sync> {
+    Arc::new(move |owner| transfer.as_ref()?.capture_subscription_indicator(owner))
+}
+
 /// Construct the live X11 backend: typed caps, monitor thread (real
 /// payloads via transfer honoring the denylist + privacy counter), and
 /// the popup-hotkey listener (presses trigger the popup, like Windows).
@@ -512,7 +519,12 @@ fn setup_x11_backend(
     };
     use clipmonger_platform::types::SubscribeKind;
 
-    let transfer = match X11Transfer::connect(None) {
+    let source_policy: Arc<dyn Fn() -> bool + Send + Sync> = {
+        let state = Arc::clone(state);
+        Arc::new(move || state.office_source_identity_needed())
+    };
+    let transfer = match X11Transfer::connect_with_capture_policy(None, Arc::clone(&source_policy))
+    {
         Ok(transfer) => Some(Arc::new(transfer)),
         Err(e) => {
             let _ = clipmonger_core::runtime_log::global_emit(
@@ -539,7 +551,14 @@ fn setup_x11_backend(
         kinds.push(SubscribeKind::Primary);
     }
     let monitor = clipmonger_daemon::capture::subscribed(
-        || X11Monitor::connect(None, monitor_opts.clone()),
+        || {
+            X11Monitor::connect_with_capture_snapshot(
+                None,
+                monitor_opts.clone(),
+                Arc::clone(&source_policy),
+                x11_capture_snapshot(transfer.clone()),
+            )
+        },
         &kinds,
     )
     .map_err(|e| eprintln!("daemon: x11 monitor unavailable: {e}"))
@@ -575,10 +594,21 @@ fn setup_x11_backend(
                 || {
                     let missing_transfer = transfer.borrow().is_none();
                     if missing_transfer {
-                        *transfer.borrow_mut() = Some(Arc::new(X11Transfer::connect(None)?));
+                        *transfer.borrow_mut() =
+                            Some(Arc::new(X11Transfer::connect_with_capture_policy(
+                                None,
+                                Arc::clone(&source_policy),
+                            )?));
                     }
                     clipmonger_daemon::capture::resubscribed(
-                        || X11Monitor::connect(None, monitor_opts_clone.clone()),
+                        || {
+                            X11Monitor::connect_with_capture_snapshot(
+                                None,
+                                monitor_opts_clone.clone(),
+                                Arc::clone(&source_policy),
+                                x11_capture_snapshot(transfer.borrow().clone()),
+                            )
+                        },
                         &kinds_clone,
                     )
                 },

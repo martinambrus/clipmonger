@@ -983,6 +983,43 @@ pub(crate) fn serve_property_delete(
     }
 }
 
+/// Abort this connection if a server reply outlives the capture deadline.
+/// x11rb's synchronous reply API has no nonblocking reply poll.
+pub(crate) fn reply_before<R: x11rb14::x11_utils::TryParse>(
+    conn: &RustConnection,
+    cookie: x11rb14::cookie::Cookie<'_, RustConnection, R>,
+    deadline: Instant,
+) -> Option<R> {
+    use std::os::fd::AsRawFd as _;
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    let fd = conn.stream().as_raw_fd();
+    std::thread::scope(|scope| {
+        let (cancel, alarm) = std::sync::mpsc::channel::<()>();
+        let watchdog = scope.spawn(move || {
+            if matches!(
+                alarm.recv_timeout(remaining),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                // Safety: the scoped thread joins before conn can be dropped,
+                // so the descriptor still belongs to this stalled connection.
+                #[allow(unsafe_code)]
+                unsafe {
+                    libc::shutdown(fd, libc::SHUT_RDWR);
+                }
+                return true;
+            }
+            false
+        });
+        let reply = cookie.reply().ok();
+        drop(cancel);
+        if watchdog.join().ok()? {
+            None
+        } else {
+            reply
+        }
+    })
+}
+
 #[cfg(test)]
 mod deferred_tests {
     use super::*;

@@ -602,6 +602,9 @@ pub fn render_config_viewport(
                                 response.request_focus();
                             }
                         }
+                        if key == "monitor.office_picture_split" {
+                            ui.label(strings::text("config.monitor_office_picture_split_help"));
+                        }
                         if key == "monitor.format_limits" {
                             ui.label(strings::text("config.monitor_format_limits_help"));
                         }

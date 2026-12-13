@@ -184,8 +184,10 @@ impl ClipboardMonitor for WlMonitor {
                 if fire {
                     if let Some(pending) = shared.pending_primary.take() {
                         out.push(CaptureEvent {
+                            source_apps: Vec::new(),
                             native_sequence: None,
                             initial: pending.initial,
+                            selection_indicator: None,
                             offers: pending
                                 .mimes
                                 .iter()
@@ -310,8 +312,10 @@ fn regular_selection(
         return;
     }
     let event = CaptureEvent {
+        source_apps: Vec::new(),
         native_sequence: None,
         initial,
+        selection_indicator: None,
         sensitive: is_sensitive(&mimes),
         offers: mimes
             .into_iter()
@@ -391,8 +395,10 @@ fn primary_selection(
         }
         if guard.debouncer.offer(len, now_ms()) {
             guard.queue.push(CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: initial_observation,
+                selection_indicator: None,
                 offers: mime_types
                     .iter()
                     .map(|mime| FormatOffer {
@@ -583,8 +589,10 @@ mod lifecycle_tests {
         for panic in [false, true] {
             let shared = Arc::new(Mutex::new(MonitorShared {
                 queue: vec![CaptureEvent {
+                    source_apps: Vec::new(),
                     native_sequence: None,
                     initial: false,
+                    selection_indicator: None,
                     offers: Vec::new(),
                     origin: CaptureOrigin::Clipboard,
                     sensitive: true,
@@ -615,8 +623,10 @@ mod lifecycle_tests {
         let handle = finish_worker(move || {
             let mut queue = producer.lock().unwrap();
             queue.queue.push(CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
+                selection_indicator: None,
                 offers: Vec::new(),
                 origin: CaptureOrigin::Clipboard,
                 sensitive: true,

@@ -367,6 +367,7 @@ struct OwnerConfig {
     html: Arc<Mutex<Vec<u8>>>,
     /// When true, never answer conversions (timeout leg).
     silent: bool,
+    refuse_timestamp: bool,
     /// Serve payloads larger than this via INCR (0 = never).
     incr_threshold: usize,
     /// Drop the connection after the first INCR chunk (truncation leg).
@@ -538,6 +539,16 @@ fn serve_request(
         return Ok(true);
     }
     if target == atoms.timestamp {
+        if behavior.refuse_timestamp {
+            note(
+                log,
+                OwnerNote::Served {
+                    target: "TIMESTAMP".into(),
+                },
+            );
+            send_notify(conn, requestor, req_time, selection, target, 0)?;
+            return Ok(true);
+        }
         xproto::change_property(
             conn,
             PropMode::REPLACE,
@@ -1018,6 +1029,7 @@ fn start_owned_clipboard(
         text: Arc::new(Mutex::new(text)),
         html: Arc::new(Mutex::new(html)),
         silent: false,
+        refuse_timestamp: false,
         incr_threshold: 0,
         truncate_incr: false,
         reown: Arc::new(AtomicUsize::new(0)),
@@ -1075,6 +1087,7 @@ fn start_gated_clipboard(
         text: Arc::new(Mutex::new(text)),
         html: Arc::new(Mutex::new(html)),
         silent: false,
+        refuse_timestamp: false,
         incr_threshold: 0,
         truncate_incr: false,
         reown: Arc::new(AtomicUsize::new(0)),
@@ -1625,6 +1638,7 @@ fn t505_incr_5mib() {
         text: Arc::new(Mutex::new(big.clone())),
         html: Arc::new(Mutex::new(b"<p>incr</p>".to_vec())),
         silent: false,
+        refuse_timestamp: false,
         incr_threshold: 1,
         truncate_incr: false,
         reown: Arc::new(AtomicUsize::new(0)),
@@ -1671,6 +1685,7 @@ fn t505_incr_5mib() {
         text: Arc::new(Mutex::new(small)),
         html: Arc::new(Mutex::new(Vec::new())),
         silent: false,
+        refuse_timestamp: false,
         incr_threshold: 1,
         truncate_incr: true,
         reown: Arc::new(AtomicUsize::new(0)),
@@ -1724,6 +1739,7 @@ fn t505_owner_timeout() {
         text: Arc::new(Mutex::new(b"unreadable".to_vec())),
         html: Arc::new(Mutex::new(Vec::new())),
         silent: true,
+        refuse_timestamp: false,
         incr_threshold: 0,
         truncate_incr: false,
         reown: Arc::new(AtomicUsize::new(0)),
@@ -1889,6 +1905,7 @@ fn t511_primary_policy() {
         text: Arc::new(Mutex::new(b"primary-one".to_vec())),
         html: Arc::new(Mutex::new(Vec::new())),
         silent: false,
+        refuse_timestamp: false,
         incr_threshold: 0,
         truncate_incr: false,
         reown: Arc::new(AtomicUsize::new(0)),
@@ -2782,6 +2799,7 @@ fn primary_paste_probe(method: clipmonger_platform::paste_policy::PasteMethod) {
         text: Arc::new(Mutex::new(b"previous selection".to_vec())),
         html: Arc::new(Mutex::new(Vec::new())),
         silent: false,
+        refuse_timestamp: false,
         incr_threshold: 0,
         truncate_incr: false,
         reown: Arc::new(AtomicUsize::new(0)),
@@ -3139,4 +3157,244 @@ fn method_override_is_consumed_even_when_the_paste_returns_early() {
         engine.paste_payloads(&target, &clip, &payloads).is_err(),
         "clipboard-only copies also consume the override"
     );
+}
+
+#[test]
+fn office_split_selection_indicator_never_requests_timestamp() {
+    let Some((_guard, xvfb)) = fixture("office_split_selection_indicator_never_requests_timestamp")
+    else {
+        return;
+    };
+    let display = xvfb.addr();
+    let transfer =
+        X11Transfer::connect_with_capture_policy(Some(display), Arc::new(|| true)).unwrap();
+    let behavior = OwnerConfig {
+        selection: "CLIPBOARD",
+        text: Arc::new(Mutex::new(b"slide".to_vec())),
+        html: Arc::new(Mutex::new(b"<b>slide</b>".to_vec())),
+        silent: false,
+        refuse_timestamp: true,
+        incr_threshold: 0,
+        truncate_incr: false,
+        reown: Arc::new(AtomicUsize::new(0)),
+        owned: Arc::new(AtomicBool::new(false)),
+        targets_gate: None,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let log: OwnerLog = Arc::new(Mutex::new(Vec::new()));
+    let owner = spawn_owner(
+        display,
+        behavior.clone(),
+        stop.clone(),
+        log.clone(),
+        Arc::new(Mutex::new(None)),
+    );
+    assert!(poll_until(Duration::from_secs(5), || behavior
+        .owned
+        .load(Ordering::SeqCst)
+        .then_some(()))
+    .is_some());
+    let before = transfer.capture_indicator(CaptureOrigin::Clipboard);
+    assert!(
+        before.is_some(),
+        "owner without TIMESTAMP must have a selection indicator"
+    );
+    assert_eq!(
+        transfer.read("text/plain;charset=utf-8", 1024).unwrap(),
+        b"slide"
+    );
+    assert_eq!(transfer.capture_indicator(CaptureOrigin::Clipboard), before);
+    assert!(!log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, entry)| matches!(entry, OwnerNote::Served { target } if target == "TIMESTAMP")));
+    behavior.reown.fetch_add(1, Ordering::SeqCst);
+    assert!(poll_until(Duration::from_secs(5), || (transfer
+        .capture_indicator(CaptureOrigin::Clipboard)
+        != before)
+        .then_some(()))
+    .is_some());
+    stop_owner(&stop, owner);
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn office_split_stalled_server_bounds_watch_snapshot() {
+    let Some((_guard, xvfb)) = fixture("office_split_stalled_server_bounds_watch_snapshot") else {
+        return;
+    };
+    let owner = X11Transfer::connect(Some(xvfb.addr())).unwrap();
+    owner
+        .write(&[("text/plain".into(), b"slide".to_vec())])
+        .unwrap();
+    let transfer =
+        X11Transfer::connect_with_capture_policy(Some(xvfb.addr()), Arc::new(|| true)).unwrap();
+    // Establish the connection before freezing only this fixture's unreaped child.
+    let _ = transfer.capture_indicator(CaptureOrigin::Clipboard);
+    let pid = i32::try_from(xvfb.child.id()).unwrap();
+    // Safety: the fixture owns this positive PID and keeps Child unreaped until join.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let (indicator, elapsed) = thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(Duration::from_secs(7));
+            // Safety: the scope joins before the owning fixture can reap this child.
+            unsafe { libc::kill(pid, libc::SIGCONT) };
+        });
+        let started = Instant::now();
+        loop {
+            let attempt = Instant::now();
+            let indicator = transfer.capture_indicator(CaptureOrigin::Clipboard);
+            if attempt.elapsed() > Duration::from_millis(100) {
+                break (indicator, started.elapsed());
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "watch query was never attempted"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
+    assert_eq!(indicator, None);
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "unbounded watch: {elapsed:?}"
+    );
+    assert!(
+        poll_until(Duration::from_secs(5), || transfer
+            .capture_indicator(CaptureOrigin::Clipboard))
+        .is_some(),
+        "watch did not recover after the server resumed"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn office_split_monitor_event_and_transfer_guard_agree() {
+    let Some((_guard, xvfb)) = fixture("office_split_monitor_event_and_transfer_guard_agree")
+    else {
+        return;
+    };
+    let display = xvfb.addr();
+    let transfer =
+        X11Transfer::connect_with_capture_policy(Some(display), Arc::new(|| true)).unwrap();
+    let mut monitor = X11Monitor::connect(Some(display), default_opts(false, 0)).unwrap();
+    monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
+    let behavior = OwnerConfig {
+        selection: "CLIPBOARD",
+        text: Arc::new(Mutex::new(b"slide".to_vec())),
+        html: Arc::new(Mutex::new(b"<b>slide</b>".to_vec())),
+        silent: false,
+        refuse_timestamp: true,
+        incr_threshold: 0,
+        truncate_incr: false,
+        reown: Arc::new(AtomicUsize::new(0)),
+        owned: Arc::new(AtomicBool::new(false)),
+        targets_gate: None,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let log: OwnerLog = Arc::new(Mutex::new(Vec::new()));
+    let win_slot = Arc::new(Mutex::new(None));
+    let owner = spawn_owner(
+        display,
+        behavior,
+        stop.clone(),
+        log.clone(),
+        win_slot.clone(),
+    );
+    let event = poll_until(Duration::from_secs(5), || {
+        monitor
+            .poll(Duration::from_millis(20))
+            .unwrap()
+            .into_iter()
+            .find(|event| event.selection_indicator.is_some())
+    })
+    .expect("monitor event with selection token");
+    let before = transfer
+        .capture_event_indicator(&event)
+        .expect("production guard accepts monitor token");
+    let mut wrong = event.clone();
+    wrong.selection_indicator = Some("owner:0-ts:0".into());
+    assert_eq!(
+        transfer.capture_event_indicator(&wrong),
+        None,
+        "event token equality is required"
+    );
+    let (conn, screen) = x11rb::connect(Some(display)).unwrap();
+    let clipboard = xproto::intern_atom(&conn, false, b"CLIPBOARD")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let win = win_slot.lock().unwrap().unwrap();
+    let timestamp: u32 = event
+        .selection_indicator
+        .as_ref()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    thread::sleep(Duration::from_millis(30));
+    // SelectionNotify.timestamp now differs from selection_timestamp. A monitor
+    // using the event time would produce a token the production guard rejects.
+    xproto::set_selection_owner(&conn, win, clipboard, timestamp)
+        .unwrap()
+        .check()
+        .unwrap();
+    let repeated = poll_until(Duration::from_secs(5), || {
+        monitor
+            .poll(Duration::from_millis(20))
+            .unwrap()
+            .into_iter()
+            .next()
+    })
+    .unwrap();
+    assert_eq!(repeated.selection_indicator, event.selection_indicator);
+    assert_eq!(
+        transfer.capture_event_indicator(&repeated),
+        Some(before.clone())
+    );
+    let other = conn.generate_id().unwrap();
+    xproto::create_window(
+        &conn,
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        other,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        10,
+        10,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &xproto::CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    // The owner and selection timestamp return to their original values, but
+    // intervening ownership changes must still change the read guard.
+    xproto::set_selection_owner(&conn, other, clipboard, timestamp)
+        .unwrap()
+        .check()
+        .unwrap();
+    xproto::set_selection_owner(&conn, win, clipboard, timestamp)
+        .unwrap()
+        .check()
+        .unwrap();
+    let after = transfer
+        .capture_event_indicator(&event)
+        .expect("same final owner token");
+    assert_ne!(
+        after, before,
+        "revision suffix detects an ownership round trip"
+    );
+    assert!(!log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, note)| matches!(note, OwnerNote::Served { target } if target == "TIMESTAMP")));
+    stop_owner(&stop, owner);
 }

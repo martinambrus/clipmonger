@@ -34,15 +34,16 @@ impl RunningApp {
     /// of the bundle id or name, as the X11 owner-class check).
     #[must_use]
     pub fn denylisted(&self, denylist: &[String]) -> bool {
-        let ids: Vec<String> = [&self.bundle_id, &self.name]
+        let ids: Vec<&str> = [&self.bundle_id, &self.name]
             .into_iter()
             .flatten()
-            .map(|s| s.to_lowercase())
+            .map(String::as_str)
             .collect();
-        denylist.iter().any(|entry| {
-            let entry = entry.trim().to_lowercase();
-            !entry.is_empty() && ids.iter().any(|id| id.contains(&entry))
-        })
+        let entries: Vec<String> = denylist
+            .iter()
+            .map(|entry| entry.trim().to_string())
+            .collect();
+        clipmonger_platform::paste_policy::program_matches(&ids, &entries)
     }
 }
 

@@ -116,8 +116,10 @@ fn oversize_observation(state: &DaemonState, origin: &str, initial: bool, mode: 
             .capture_event(
                 origin,
                 &CaptureEvent {
+                    source_apps: Vec::new(),
                     native_sequence: None,
                     initial,
+                    selection_indicator: None,
                     offers: vec![FormatOffer {
                         mime: "text/plain".into(),
                         bytes_hint: hint,
@@ -269,8 +271,10 @@ fn x11_observation(state: &DaemonState) -> bool {
         .capture_event(
             "x11",
             &CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
+                selection_indicator: None,
                 offers: vec![FormatOffer {
                     mime: "text/plain".into(),
                     bytes_hint: None,
@@ -338,8 +342,10 @@ fn observe_payloads(
         .capture_event(
             origin,
             &CaptureEvent {
+                source_apps: Vec::new(),
                 native_sequence: None,
                 initial,
+                selection_indicator: None,
                 offers: payloads
                     .iter()
                     .map(|(mime, _)| FormatOffer {

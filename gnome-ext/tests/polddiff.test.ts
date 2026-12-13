@@ -89,3 +89,17 @@ test('a supplied hash keys the fingerprint: cached large payloads are not re-has
   assert.equal(fp, 'image/png:8388608:cafe');
   assert.ok(Date.now() - started < 50, 'no hashing when the hash is known');
 });
+
+test('office split fingerprints text when an oversized picture has the same size', () => {
+  const diff = new PollDiff({ maxBytes: 32 });
+  diff.officePictureSplit = ['soffice'];
+  const copy = (text: string, nowMs: number) => diff.decide({
+    offers: [
+      { mime: 'text/plain', bytes: new TextEncoder().encode(text) },
+      { mime: 'image/png', sizeHint: 100 },
+      { mime: 'application/x-openoffice-embed-source-xml', sizeHint: 0 },
+    ], focusedAppId: ['soffice'], nowMs,
+  });
+  assert.equal(copy('first', 0).kind, 'Report');
+  assert.equal(copy('other', 1).kind, 'Report');
+});

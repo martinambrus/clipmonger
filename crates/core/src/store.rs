@@ -2083,7 +2083,7 @@ impl Store {
         &self,
         incoming: &str,
         payloads: &[(String, Vec<u8>)],
-        exclude: &Uuid,
+        exclude: Option<&Uuid>,
     ) -> Result<Option<Uuid>, CoreError> {
         let conn = self.lock();
         let window = i64_from_usize(DEDUPE_WINDOW)?;
@@ -2099,10 +2099,10 @@ impl Store {
             .collect::<Result<_, _>>()
             .map_err(|e| db_err(&e))?;
         drop(stmt);
-        let skip = exclude.to_string();
+        let skip = exclude.map(ToString::to_string);
         let mut legacy_incoming: Option<String> = None;
         for (id, stored) in &rows {
-            if *id == skip {
+            if skip.as_ref() == Some(id) {
                 continue;
             }
             let Ok(uuid) = id.parse::<Uuid>() else {
@@ -2123,6 +2123,58 @@ impl Store {
             }
         }
         Ok(None)
+    }
+
+    /// Snapshot the dedupe candidate before an optional companion capture.
+    ///
+    /// # Errors
+    /// Returns an error when history or payload metadata cannot be read.
+    pub fn capture_checkpoint(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+    ) -> Result<Option<Clip>, CoreError> {
+        let Some(id) = self.dedupe_hit(&content_hash(payloads), payloads, None)? else {
+            return Ok(None);
+        };
+        Ok(self.get_clip(id)?.map(|(clip, _)| clip))
+    }
+
+    /// Undo an inserted companion or restore a known dedupe checkpoint.
+    /// A dedupe hit without a checkpoint is never deleted.
+    ///
+    /// # Errors
+    /// Returns an error if the write fails or the checkpoint names another clip.
+    pub fn rollback_capture(
+        &self,
+        id: Uuid,
+        previous: Option<&Clip>,
+        inserted: bool,
+    ) -> Result<(), CoreError> {
+        // A missing checkpoint can mean a concurrent writer won the dedupe race.
+        if previous.is_none() && !inserted {
+            return Ok(());
+        }
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(|error| db_err(&error))?;
+        if let Some(previous) = previous {
+            if previous.id != id {
+                return Err(CoreError::Config {
+                    message: "capture checkpoint ID mismatch".into(),
+                });
+            }
+            tx.execute(
+                "UPDATE clips SET last_used_ms=?1, source_app=?2 WHERE id=?3",
+                params![previous.last_used_ms, previous.source_app, id.to_string()],
+            )
+            .map_err(|error| db_err(&error))?;
+        } else {
+            delete_clips(&tx, &[id.to_string()])?;
+            sweep_blobs(&tx, &self.blobs)?;
+        }
+        tx.commit().map_err(|error| db_err(&error))
     }
 
     /// Insert or upsert a clip with payloads; dedupe moves the hit to top.
@@ -2164,11 +2216,11 @@ impl Store {
             .find(|(mime, _)| mime == "text/uri-list")
             .and_then(|(_, bytes)| crate::uri_search::basenames(bytes).ok());
         if !payloads.is_empty() {
-            if let Some(hit) = self.dedupe_hit(&incoming, payloads, &clip.id)? {
+            if let Some(hit) = self.dedupe_hit(&incoming, payloads, Some(&clip.id))? {
                 self.lock()
                     .execute(
-                        "UPDATE clips SET last_used_ms=?1 WHERE id=?2",
-                        params![clip.last_used_ms, hit.to_string()],
+                        "UPDATE clips SET last_used_ms=?1, source_app=COALESCE(?2,source_app) WHERE id=?3",
+                        params![clip.last_used_ms, clip.source_app, hit.to_string()],
                     )
                     .map_err(|e| db_err(&e))?;
                 return Ok(InsertOutcome::MovedToTop(hit));

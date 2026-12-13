@@ -115,7 +115,7 @@ export const hotkeyConflictRequest = (id: string, chord: string, reason: string)
 export const hotkeyConflictClearedRequest = (id: string, chord: string): Envelope =>
   req(id, 'hotkey.conflict', { chord, reason: '', cleared: true });
 export interface CaptureEvent {
-  clip: string; origin: string; source_app: string | null; sensitive: boolean;
+  clip: string; origin: string; source_app: string | null; source_apps?: string[]; sensitive: boolean;
   offers: Array<{ mime: string; bytes_hint: number; inline_b64?: string; blob?: boolean }>;
   truncated?: string[];
   initial?: boolean;

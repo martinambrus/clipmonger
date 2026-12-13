@@ -185,8 +185,10 @@ impl ClipboardTransfer for Transfer {
 
 fn event(offers: &[(&str, Option<u64>)], sensitive: bool) -> CaptureEvent {
     CaptureEvent {
+        source_apps: Vec::new(),
         native_sequence: None,
         initial: false,
+        selection_indicator: None,
         origin: CaptureOrigin::Clipboard,
         sensitive,
         offers: offers
