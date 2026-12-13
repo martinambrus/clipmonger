@@ -28,7 +28,12 @@ pub(super) fn warn_extension_outdated(
             rule.get("chord")
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse::<PasteMethod>().ok())
-                .is_some_and(|method| method != PasteMethod::CtrlV)
+                .is_some_and(|method| {
+                    let app = rule.get("app").and_then(Value::as_str).unwrap_or("*");
+                    let legacy =
+                        clipmonger_platform::paste_policy::resolve_paste_method(&[], &[app]);
+                    method != legacy
+                })
         })
     });
     if unconfirmed && nondefault && !warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -272,6 +277,28 @@ mod tests {
         assert!(!warn_extension_outdated(&custom, &modern, &warned));
         assert!(warn_extension_outdated(&custom, &old, &warned));
         assert!(!warn_extension_outdated(&custom, &old, &warned));
+    }
+
+    #[cfg(linux_wayland)]
+    #[test]
+    fn old_extensions_warn_for_explicit_terminal_ctrl_v_only_when_it_changes_legacy_policy() {
+        let old = serde_json::json!({"ok": true});
+        for (app, chord, expected) in [
+            ("*", "ctrl+v", false),
+            ("editor", "ctrl+v", false),
+            ("KITTY.desktop", "ctrl+v", true),
+            ("kitty", "ctrl+shift+v", false),
+            ("editor", "ctrl+shift+v", true),
+        ] {
+            let warned = std::sync::atomic::AtomicBool::new(false);
+            let rules = serde_json::json!([{ "app": app, "chord": chord }]);
+            assert_eq!(
+                warn_extension_outdated(&rules, &old, &warned),
+                expected,
+                "{app}: {chord}"
+            );
+            assert!(!warn_extension_outdated(&rules, &old, &warned));
+        }
     }
 
     #[test]

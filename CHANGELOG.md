@@ -36,7 +36,8 @@ reserved for the release that passes all seg-11 §5 gates.
   macOS shows the notice only if the popup is still open when the reply arrives. GNOME receives the daemon’s ordered rules,
   retains terminal defaults with older daemons, checks its terminal list against
   the platform policy, and confirms method support;
-  unconfirmed non-default user policies emit one extension-version warning.
+  unconfirmed user rules that change the legacy program shortcut, including terminal
+  Ctrl+V overrides, emit one extension-version warning.
   Linux ignores global typing; explicit typing uses the terminal clipboard shortcut
   or Ctrl+V with one runtime warning. Windows
   keeps the established Ctrl+V chord driver and sends Insert with a mapped scan code
