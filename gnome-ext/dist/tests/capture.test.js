@@ -2838,3 +2838,80 @@ test('t19 window ids include the WM_CLASS instance used by the real denylist pat
     assert.deepEqual(windowAppIds({ get_gtk_application_id: () => 'gtk-id',
         get_wm_class: () => 'class', get_wm_class_instance: () => 'private-instance' }), ['gtk-id', 'class', 'private-instance']);
 });
+test('t19 unanswered requests time out as transport failures and release capture', async () => {
+    const f = fixture();
+    const ipc = new IpcClient();
+    const output = { write_bytes_async: (bytes, _p, _c, done) => queueMicrotask(() => done(output, bytes.data.length)),
+        write_bytes_finish: (size) => size };
+    ipc.out = output;
+    ipc.relay.state = 'Ready';
+    f.relay.ipc = ipc;
+    try {
+        const poll = f.poll();
+        for (let i = 0; i < 20; i++)
+            await Promise.resolve();
+        assert.equal(ipc.relay.pendingCount, 1);
+        const deadline = [...timers].find(([, timer]) => timer.ms === 15000);
+        assert.ok(deadline, 'each request must install an inactivity timeout');
+        timers.delete(deadline[0]);
+        deadline[1].fn();
+        await poll;
+        assert.equal(ipc.relay.pendingCount, 0);
+        assert.equal(f.relay.diff.isReading, false);
+        assert.equal(ipc.relay.consecutiveFailures, 1);
+        assert.equal(ipc.relay.resolveResponse('e1', {}), false);
+    }
+    finally {
+        ipc.disable();
+        f.relay.stop();
+    }
+});
+test('t19 request timeout follows write progress, not the total blob upload duration', async () => {
+    const ipc = new IpcClient();
+    let finish = () => assert.fail('write was not started');
+    const output = { write_bytes_async: (bytes, _p, _c, done) => { finish = () => done(output, bytes.data.length); },
+        write_bytes_finish: (size) => size };
+    ipc.out = output;
+    const pending = ipc.request({ v: 'ipc/v1', id: 'large', kind: 'req', method: 'blob.put', params: { data: 'x'.repeat(300000) } });
+    try {
+        await Promise.resolve();
+        let previous = [...timers].find(([, timer]) => timer.ms === 15000)?.[0];
+        assert.ok(previous);
+        for (let i = 0; i < 5; i++) {
+            assert.ok(finish);
+            finish();
+            for (let turn = 0; turn < 8; turn++)
+                await Promise.resolve();
+            const current = [...timers].find(([, timer]) => timer.ms === 15000)?.[0];
+            assert.ok(current);
+            assert.notEqual(current, previous, 'progress renews timeout');
+            previous = current;
+        }
+        assert.equal(ipc.relay.resolveResponse('large', {}), true);
+        await pending;
+        assert.equal([...timers].filter(([, timer]) => timer.ms === 15000).length, 0);
+    }
+    finally {
+        ipc.disable();
+        await pending.catch(() => { });
+    }
+});
+test('t19 a timed out processed copy retries as an initial observation', async () => {
+    const f = fixture();
+    try {
+        await f.poll();
+        text = 'new copy whose reply is lost';
+        ownerChanged();
+        f.fail(new TransportError('request timed out'));
+        await f.poll();
+        f.recover();
+        await f.poll();
+        assert.deepEqual(flags(f.frames), [true, false, true]);
+        assert.equal(f.frames[1].params.payloads['text/plain'], f.frames[2].params.payloads['text/plain']);
+        await f.poll();
+        assert.equal(f.frames.length, 3);
+    }
+    finally {
+        f.relay.stop();
+    }
+});

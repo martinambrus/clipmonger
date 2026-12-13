@@ -177,6 +177,9 @@ reserved for the release that passes all seg-11 §5 gates.
   disk before they replace the old ones, so a power cut right after a restore
   is much less likely to leave empty files, and on Linux and macOS the
   restored files are readable by your user only.
+- GNOME capture recovers when the clipboard service leaves a request unanswered,
+  without adding the same copy again after a timeout.
+
 - GNOME keeps copies from excluded programs private after you switch windows.
 
 - On GNOME, copying a large picture or a long text no longer freezes the
