@@ -3311,7 +3311,11 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
     let mut monitor = X11Monitor::connect(Some(display), default_opts(false, 0)).unwrap();
     monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
     let initial = poll_until(Duration::from_secs(5), || {
-        monitor.poll(Duration::from_millis(20)).unwrap().into_iter().next()
+        monitor
+            .poll(Duration::from_millis(20))
+            .unwrap()
+            .into_iter()
+            .next()
     })
     .expect("monitor start snapshot");
     assert!(initial.initial);

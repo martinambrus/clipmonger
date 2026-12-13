@@ -202,6 +202,11 @@ fn office_split_x11_helper_leader() {
         .unwrap()
         .pop()
         .expect("resubscription capture");
+    assert!(again.initial, "resubscription is a start snapshot");
+    assert!(!state
+        .capture_event("x11", &again, transfer.as_ref(), |_| {})
+        .unwrap());
+    assert_eq!(rows(&state), clips);
     let (_other_dir, other) = tests::fresh_state("office-split-x11-resubscribe");
     configure(&other, &["soffice"]);
     assert!(other

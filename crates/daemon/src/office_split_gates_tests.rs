@@ -74,6 +74,77 @@ fn probe_event() -> CaptureEvent {
 }
 
 #[test]
+fn office_split_initial_known_text_never_reads_picture_or_consumes_ignore_next() {
+    for origin in ["x11", "windows"] {
+        for armed in [false, true] {
+            let (_dir, state) = tests::fresh_state("office-split-initial-known");
+            configure(&state, &["soffice"]);
+            assert!(matches!(
+                state
+                    .ingest_capture_id(
+                        origin,
+                        false,
+                        &[("text/plain".into(), b"slide".to_vec())],
+                        false
+                    )
+                    .unwrap(),
+                IngestOutcome::Stored(_)
+            ));
+            let before = rows(&state);
+            state
+                .skip_next_copy
+                .store(armed, std::sync::atomic::Ordering::SeqCst);
+            let transfer = ProbeTransfer::new("", None);
+            let mut event = probe_event();
+            event.initial = true;
+            assert!(!state
+                .capture_event(origin, &event, &transfer, |_| {})
+                .unwrap());
+            assert_eq!(rows(&state), before, "{origin}: armed={armed}");
+            assert_eq!(transfer.image_reads.get(), 0, "{origin}: armed={armed}");
+            assert_eq!(
+                transfer.indicator_queries.get(),
+                0,
+                "{origin}: armed={armed}"
+            );
+            assert_eq!(state.skip_next_armed(), armed, "{origin}");
+        }
+    }
+}
+
+#[test]
+fn office_split_initial_new_text_stores_pair_and_repeat_preserves_ignore_next() {
+    for origin in ["x11", "windows"] {
+        let (_dir, state) = tests::fresh_state("office-split-initial-new");
+        configure(&state, &["soffice"]);
+        let transfer = ProbeTransfer::new("", None);
+        let mut event = probe_event();
+        event.initial = true;
+        assert!(state
+            .capture_event(origin, &event, &transfer, |_| {})
+            .unwrap());
+        let before = rows(&state);
+        assert_eq!(before.len(), 2, "{origin}");
+        assert_eq!(before[0].formats, ["text/plain"]);
+        assert_eq!(before[0].search_text, "slide");
+        assert_eq!(before[1].formats, ["image/png"]);
+        assert!(before[0].last_used_ms > before[1].last_used_ms);
+        assert_eq!(transfer.image_reads.get(), 1);
+        let queries = transfer.indicator_queries.get();
+        state
+            .skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!state
+            .capture_event(origin, &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(rows(&state), before);
+        assert!(state.skip_next_armed(), "{origin}");
+        assert_eq!(transfer.image_reads.get(), 1);
+        assert_eq!(transfer.indicator_queries.get(), queries);
+    }
+}
+
+#[test]
 fn office_split_gates_rejected_text_never_reads_picture() {
     for gate in [
         "skip",
