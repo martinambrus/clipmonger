@@ -43,7 +43,7 @@ Function .onInit
   SetShellVarContext all
   StrCpy $INSTDIR "$PROGRAMFILES64\Clipmonger"
   IfFileExists "$PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe" 0 +3
-    MessageBox MB_ICONSTOP "A previous recovery executable remains at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe. Resolve it before installing."
+    MessageBox MB_ICONSTOP "A previous recovery executable remains at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe. Resolve it before installing." /SD IDOK
     Abort
   StrCpy $UpgradeMode 0
   StrCpy $InstallChanged 0
@@ -189,7 +189,7 @@ FunctionEnd
 Function un.ProfileLeave
   ${NSD_GetState} $ProfileCheckbox $0
   ${If} $0 == ${BST_CHECKED}
-    MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON2 "Delete this folder and everything inside it?$\r$\n$\r$\n$ProfilePath" IDYES +2
+    MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON2 "Delete this folder and everything inside it?$\r$\n$\r$\n$ProfilePath" /SD IDNO IDYES +2
     Abort
     StrCpy $ProfileSelected 1
   ${EndIf}
@@ -285,12 +285,12 @@ Section "Uninstall"
   SetOutPath "$INSTDIR"
   File /oname=cleanup.ps1 "cleanup.ps1"
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "The cleanup helper could not be restored. The uninstaller and registration were kept; retry after correcting access or disk space."
+    MessageBox MB_ICONSTOP "The cleanup helper could not be restored. The uninstaller and registration were kept; retry after correcting access or disk space." /SD IDOK
     Abort
   ${EndIf}
   File /oname=profile-removal.cs "profile-removal.cs"
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "The profile helper could not be restored. The uninstaller and registration were kept."
+    MessageBox MB_ICONSTOP "The profile helper could not be restored. The uninstaller and registration were kept." /SD IDOK
     Abort
   ${EndIf}
   StrCpy $0 -1
@@ -298,7 +298,7 @@ Section "Uninstall"
   ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\cleanup.ps1" -InstallDir "$INSTDIR"' $0
   ${If} ${Errors}
   ${OrIf} $0 != 0
-    MessageBox MB_ICONSTOP "Cleanup could not establish ownership or stop installed processes. No program files were removed."
+    MessageBox MB_ICONSTOP "Cleanup could not establish ownership or stop installed processes. No program files were removed." /SD IDOK
     Abort
   ${EndIf}
   ${IfNot} ${Silent}
@@ -308,7 +308,7 @@ Section "Uninstall"
     ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\cleanup.ps1" -InstallDir "$INSTDIR" -Mode ProfileDelete -Expected "$ProfileSnapshot"' $0
     ${If} ${Errors}
     ${OrIf} $0 != 0
-      MessageBox MB_ICONSTOP "Profile removal failed. Some profile contents may already have been removed. The uninstaller and registration were kept."
+      MessageBox MB_ICONSTOP "Profile removal failed. Some profile contents may already have been removed. The uninstaller and registration were kept." /SD IDOK
       Abort
     ${EndIf}
   ${EndIf}
@@ -352,13 +352,13 @@ Section "Uninstall"
   IfFileExists "$SMPROGRAMS\Clipmonger\*.*" 0 +2
   RMDir "$SMPROGRAMS\Clipmonger"
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "Some installed files or shortcuts could not be removed. The uninstaller has been kept."
+    MessageBox MB_ICONSTOP "Some installed files or shortcuts could not be removed. The uninstaller has been kept." /SD IDOK
     Abort
   ${EndIf}
   Delete "$INSTDIR\profile-removal.cs"
   Delete "$INSTDIR\cleanup.ps1"
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "The cleanup helper could not be removed. The uninstaller and registration were kept."
+    MessageBox MB_ICONSTOP "The cleanup helper could not be removed. The uninstaller and registration were kept." /SD IDOK
     Abort
   ${EndIf}
   # Query the key itself: absence is distinct from access or API failures.
@@ -368,28 +368,28 @@ Section "Uninstall"
     StrCpy $8 1
     System::Call 'advapi32::RegCloseKey(p r1) i .r0'
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "The uninstall registration could not be queried. The uninstaller was kept."
+      MessageBox MB_ICONSTOP "The uninstall registration could not be queried. The uninstaller was kept." /SD IDOK
       Abort
     ${EndIf}
   ${ElseIf} $0 != 2
-    MessageBox MB_ICONSTOP "The uninstall registration is inaccessible. The uninstaller was kept."
+    MessageBox MB_ICONSTOP "The uninstall registration is inaccessible. The uninstaller was kept." /SD IDOK
     Abort
   ${EndIf}
   # The recovery name is fixed and never overwritten. It remains available if
   # restoring the original executable fails during finalization.
   IfFileExists "$PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe" 0 +3
-    MessageBox MB_ICONSTOP "A recovery executable already exists at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe. Preserve it and resolve that collision before retrying."
+    MessageBox MB_ICONSTOP "A recovery executable already exists at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe. Preserve it and resolve that collision before retrying." /SD IDOK
     Abort
   ClearErrors
   SetOutPath "$WINDIR"
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "A safe working directory could not be selected. The uninstaller and registration were kept."
+    MessageBox MB_ICONSTOP "A safe working directory could not be selected. The uninstaller and registration were kept." /SD IDOK
     Abort
   ${EndIf}
   ClearErrors
   Rename "$INSTDIR\uninstall.exe" "$PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe"
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "The recovery copy could not be established. The uninstaller was kept."
+    MessageBox MB_ICONSTOP "The recovery copy could not be established. The uninstaller was kept." /SD IDOK
     Abort
   ${EndIf}
   ClearErrors
@@ -398,9 +398,9 @@ Section "Uninstall"
     ClearErrors
     Rename "$PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe" "$INSTDIR\uninstall.exe"
     ${If} ${Errors}
-      MessageBox MB_ICONSTOP "The directory could not be removed. Recovery is at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe; restore it to $INSTDIR\uninstall.exe before retrying."
+      MessageBox MB_ICONSTOP "The directory could not be removed. Recovery is at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe; restore it to $INSTDIR\uninstall.exe before retrying." /SD IDOK
     ${Else}
-      MessageBox MB_ICONSTOP "The directory could not be removed. The uninstaller and registration were kept."
+      MessageBox MB_ICONSTOP "The directory could not be removed. The uninstaller and registration were kept." /SD IDOK
     ${EndIf}
     Abort
   ${EndIf}
@@ -412,9 +412,9 @@ Section "Uninstall"
       CreateDirectory "$INSTDIR"
       Rename "$PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe" "$INSTDIR\uninstall.exe"
       ${If} ${Errors}
-        MessageBox MB_ICONSTOP "The registration could not be removed. Recovery is at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe; restore it to $INSTDIR\uninstall.exe before retrying."
+        MessageBox MB_ICONSTOP "The registration could not be removed. Recovery is at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe; restore it to $INSTDIR\uninstall.exe before retrying." /SD IDOK
       ${Else}
-        MessageBox MB_ICONSTOP "The registration could not be removed. The uninstaller and registration were kept."
+        MessageBox MB_ICONSTOP "The registration could not be removed. The uninstaller and registration were kept." /SD IDOK
       ${EndIf}
       Abort
     ${EndIf}
@@ -422,6 +422,6 @@ Section "Uninstall"
   ClearErrors
   Delete "$PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe"
   ${If} ${Errors}
-    MessageBox MB_ICONEXCLAMATION "Clipmonger was removed, but its recovery executable remains at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe. Remove that file after resolving access."
+    MessageBox MB_ICONEXCLAMATION "Clipmonger was removed, but its recovery executable remains at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe. Remove that file after resolving access." /SD IDOK
   ${EndIf}
 SectionEnd
