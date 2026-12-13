@@ -5,7 +5,7 @@ import St from 'gi://St';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
 import { PollDiff, type OfferInput } from './polddiff.js';
-import { captureReportRequest, newClipId } from './codec.js';
+import { captureReportRequest, newClipId, CodecError, DaemonDecisionError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, type FocusIds } from './config.js';
 import type { IpcClient } from './ipc.js';
@@ -45,6 +45,15 @@ function nativeSha256(bytes: Uint8Array): string | undefined {
   try { return GLib.compute_checksum_for_bytes(GLib.ChecksumType.SHA256, GLib.Bytes.new(bytes)) ?? undefined; } catch { return undefined; }
 }
 
+/** Retrying a refused copy would repeatedly consume privacy/limit decisions.
+ * Transport failures still escape so the next poll can attempt delivery. */
+async function completeReport(send: () => Promise<unknown>): Promise<void> {
+  try { await send(); } catch (error) {
+    if (!(error instanceof DaemonDecisionError) && !(error instanceof CodecError)) throw error;
+    console.log(`clipmonger: capture refused: ${error.message}`);
+  }
+}
+
 /** Bytes of one clipboard format through `St.Clipboard.get_content`
  * (callback or promise form, as the Shell version offers); `null` when the
  * read fails or does not answer within 1.5 s. */
@@ -75,6 +84,7 @@ export class CaptureRelay {
   private loggedFirstRead = false;
   private initialCapture = true;
   private ownerGeneration = 0;
+  private connectionGeneration: number;
   /** The focused window's identities at the previous poll, and of the
    * last focused window that was not the popup. */
   private previousFocus: FocusIds = { ids: [], appId: null };
@@ -93,7 +103,10 @@ export class CaptureRelay {
   private sensitiveTextHash: string | null = null;
   private selectionHandler: number | null = null;
   private pollMs: number;
-  constructor(ipc: IpcClient, diff: PollDiff, pollMs = 500) { this.ipc = ipc; this.diff = diff; this.pollMs = pollMs; }
+  constructor(ipc: IpcClient, diff: PollDiff, pollMs = 500) {
+    this.ipc = ipc; this.diff = diff; this.pollMs = pollMs;
+    this.connectionGeneration = ipc.relay.connectionGeneration;
+  }
   setPollMs(ms: number): void { this.pollMs = ms; }
   /** Remember a paste's own clipboard write. Hashed natively, like the
    * capture: a JS hash of a large image would block the Shell and outlive
@@ -126,6 +139,14 @@ export class CaptureRelay {
 
   private async pollOnce(): Promise<void> {
     if (this.diff.isReading || this.ipc.relay.capturePaused) return;
+    const connectionGeneration = this.ipc.relay.connectionGeneration;
+    if (connectionGeneration !== this.connectionGeneration) {
+      this.connectionGeneration = connectionGeneration;
+      this.diff.invalidateReport();
+      this.initialCapture = true;
+      this.ownerChanged = true;
+      this.sensitiveReported = null;
+    }
     this.diff.setReading(true);
     const initial = this.initialCapture;
     const ownerGeneration = this.ownerGeneration;
@@ -157,13 +178,14 @@ export class CaptureRelay {
       if (privacy?.kind === 'Sensitive') {
         const key = mimes.join('\n');
         if (this.sensitiveReported === key) { this.ipc.relay.recordSuccess(); return; }
-        this.sensitiveReported = key;
         const secret = new TextEncoder().encode(await readText(clipboard));
         this.sensitiveTextHash = secret.length > 0 ? nativeSha256(secret) ?? null : null;
-        await this.ipc.request(captureReportRequest(this.ipc.nextId(), {
+        await completeReport(() => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
           clip: newClipId(), origin: 'Clipboard', source_app: null,
           sensitive: true, offers: [],
-        }));
+        })));
+        if (connectionGeneration === this.ipc.relay.connectionGeneration && ownerGeneration === this.ownerGeneration)
+          this.sensitiveReported = key;
         this.ipc.relay.recordSuccess();
         return;
       }
@@ -231,7 +253,8 @@ export class CaptureRelay {
       const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
       if (decision.kind === 'Report') {
         console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
-        await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, initial && ownerGeneration === this.ownerGeneration);
+        await completeReport(() => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, initial && ownerGeneration === this.ownerGeneration));
+        if (connectionGeneration === this.ipc.relay.connectionGeneration) this.diff.commitReport(decision);
       }
       this.ipc.relay.recordSuccess();
     } catch (e) {

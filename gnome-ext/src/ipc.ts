@@ -4,7 +4,7 @@ import Gio from 'gi://Gio?version=2.0';
 import GLib from 'gi://GLib?version=2.0';
 import {
   decodeEnvelope, encodeEnvelope, createIdGen, helloRequest, pingRequest,
-  configGetRequest, eventsSubscribeRequest, type Envelope,
+  configGetRequest, eventsSubscribeRequest, DaemonDecisionError, type Envelope,
 } from './codec.js';
 import { Relay, type Clock } from './relay.js';
 
@@ -114,7 +114,7 @@ export class IpcClient {
         let env: Envelope;
         try { env = decodeEnvelope(line); } catch { continue; }
         if (env.kind === 'res') {
-          if (env.error) this.relay.rejectResponse(env.id, new Error(env.error.code));
+          if (env.error) this.relay.rejectResponse(env.id, new DaemonDecisionError(env.error.code));
           else this.relay.resolveResponse(env.id, env.result);
         } else if (env.kind === 'event') { this.relay.handleEvent(env.method); this.onEvent(env); }
       }
