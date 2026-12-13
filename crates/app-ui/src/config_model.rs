@@ -646,6 +646,12 @@ pub fn parse_edit(kind: Kind, text: &str) -> Option<Value> {
 /// Settings notice from the daemon's existing full config reply.
 #[must_use]
 pub fn config_load_notice(snapshot: &Value) -> Option<String> {
+    let blocked = match snapshot.get("save_blocked").and_then(Value::as_str) {
+        Some("link") => Some(strings::text("config.load_link")),
+        Some("read_only") => Some(strings::text("config.load_read_only")),
+        Some("unreadable") => Some(strings::text("config.load_unreadable_permissions")),
+        _ => None,
+    };
     let keys = snapshot
         .get("load_problems")?
         .as_array()?
@@ -654,10 +660,15 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
         .collect::<Vec<_>>()
         .join(", ");
     if keys.is_empty() {
-        return snapshot
+        let backup = snapshot
             .get("broken_backup")
             .and_then(Value::as_str)
             .map(|name| strings::text("config.load_backup_saved").replace("{name}", name));
+        return match (blocked, backup) {
+            (Some(message), Some(backup)) => Some(format!("{message} {backup}")),
+            (Some(message), None) => Some(message.to_string()),
+            (None, backup) => backup,
+        };
     }
     let file_problem = snapshot["load_problems"]
         .as_array()?
@@ -669,18 +680,22 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
         .map_or(("config.load_problems_pending", ""), |name| {
             ("config.load_problems_saved", name)
         });
-    let details = if file_problem.is_some_and(|p| p["reason"] == "unreadable") {
+    let details = if let Some(message) = blocked {
+        format!(" {message}")
+    } else if file_problem.is_some_and(|p| p["reason"] == "unreadable") {
         format!(" {}", strings::text("config.load_unreadable_permissions"))
-    } else if file_problem.is_some() && name.is_empty() {
+    } else if name.is_empty() {
         format!(" {}", strings::text("config.load_backup_pending"))
     } else {
         String::new()
     };
-    let id = match (file_problem.is_some(), id) {
+    let id = if blocked.is_some() {
+        if file_problem.is_some() { "config.load_unreadable_pending" } else { "config.load_problems_pending" }
+    } else { match (file_problem.is_some(), id) {
         (true, "config.load_problems_saved") => "config.load_unreadable_saved",
         (true, _) => "config.load_unreadable_pending",
         _ => id,
-    };
+    }};
     Some(
         strings::text(id)
             .replace("{name}", name)
