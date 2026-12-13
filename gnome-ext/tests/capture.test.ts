@@ -484,11 +484,12 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
         else if (failure === 'reject') return Promise.reject(new Error('read failed'));
         else if (failure === 'throw') throw new Error('read failed');
       };
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      for (let attempt = 1; attempt <= 4; attempt++) {
         const pending = f.poll();
         if (failure === 'timeout') await expireClipboardRead();
         await pending;
         assert.equal(f.frames.length, attempt < 3 ? 0 : 1);
+        assert.equal(contentReads.length, attempt < 3 ? 0 : 2);
       }
       const params = f.frames[0].params as any;
       assert.equal(params.payloads['text/plain'], undefined);
