@@ -5297,7 +5297,11 @@ impl DaemonState {
             let reply = self.handle_capture_uncached(params);
             // Retry service failures instead of preserving an outage under this
             // key. Only successful decisions and invalid parameters are final.
-            if reply.is_ok() || reply.as_ref().is_err_and(|error| error.code == "bad_params") {
+            if reply.is_ok()
+                || reply
+                    .as_ref()
+                    .is_err_and(|error| error.code == "bad_params")
+            {
                 if reports.len() == 128 {
                     reports.pop_front();
                 }
@@ -9746,7 +9750,12 @@ mod tests {
         }));
         assert_eq!(state.handle("capture.report", &report).unwrap(), reply);
         assert_eq!(
-            state.handle("capture.report", &keyed_report(Some("shell:after-panic"), b"after panic")).unwrap()["accepted"],
+            state
+                .handle(
+                    "capture.report",
+                    &keyed_report(Some("shell:after-panic"), b"after panic")
+                )
+                .unwrap()["accepted"],
             true
         );
         assert_eq!(history_texts(&state), ["after panic", "already processed"]);
@@ -9757,7 +9766,10 @@ mod tests {
         let (_dir, state) = fresh_state("report-key-unavailable");
         let report = keyed_report(Some("shell:retry-store"), b"retry after store recovers");
         let store = state.store.write().unwrap().take();
-        assert_eq!(state.handle("capture.report", &report).unwrap_err().code, "unavailable");
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap_err().code,
+            "unavailable"
+        );
         assert!(state.capture_reports.lock().unwrap().is_empty());
         *state.store.write().unwrap() = store;
         // A lost-response retry follows the request timeout, beyond the native
@@ -9766,7 +9778,10 @@ mod tests {
         {
             *state.merger.lock().unwrap() = clipmonger_backend_wayland::merge::Merger::new(2000);
         }
-        assert_eq!(state.handle("capture.report", &report).unwrap()["accepted"], true);
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            true
+        );
         assert_eq!(history_texts(&state), ["retry after store recovers"]);
     }
 
@@ -9775,10 +9790,16 @@ mod tests {
         let (_dir, state) = fresh_state("report-key-errors");
         let mut report = keyed_report(Some("shell:backend-error"), b"invalid metadata");
         report["event"]["initial"] = "invalid".into();
-        assert_eq!(state.handle("capture.report", &report).unwrap_err().code, "backend");
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap_err().code,
+            "backend"
+        );
         assert!(state.capture_reports.lock().unwrap().is_empty());
         report["event"]["initial"] = false.into();
-        assert_eq!(state.handle("capture.report", &report).unwrap()["accepted"], true);
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            true
+        );
     }
 
     #[test]
