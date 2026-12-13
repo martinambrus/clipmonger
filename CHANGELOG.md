@@ -220,34 +220,16 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
-- The invalid-config notice describes safer defaults for privacy switches
-  without claiming that every wrong-typed list keeps its protection.
-
-- Backups with ignore patterns past the runtime cap or combined regex limit
-  can be restored; Settings reports those limits again after restore.
-
-- Update-notice choices are marked saved only after the daemon accepts them.
-  A refused choice keeps its previous value and shows the reason in the footer.
-
-- Config safety checks cover preservation failure messages and prevent copies
-  of linked config targets, including files with invalid settings.
-
-- The config link refusal explains how to edit the target or replace the link
-  with a normal file.
-
-- Settings explains blocked config saves, and refused edits do not create an
-  unnecessary copy of the original file.
-
-- Config saves check actual file write access, including group permissions and
-  Windows ACLs, before replacing the file.
-
 - One wrong value in config.toml no longer resets every setting: only that
   setting uses its default, and a wrong privacy switch uses the safer choice.
   Settings lists the settings that were not valid. Before the first change is
   saved over such a file, the original is kept as
-  `config.toml.broken-<number>`. A file that cannot be read, is a link or is
-  read-only is never overwritten; changes are refused instead. Saving settings
-  can no longer leave a half-written file behind.
+  `config.toml.broken-<number>`. Changes are refused, and the file left alone,
+  while it cannot be read, is a link or cannot be written. Saving settings can
+  no longer leave a half-written file behind.
+
+- Turning update checks off from the update notice is shown as saved only
+  after it was saved. If saving fails, the notice says why.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
