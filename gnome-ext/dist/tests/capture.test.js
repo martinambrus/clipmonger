@@ -1038,3 +1038,24 @@ test('a good format after a failing format is cached on the first poll and inclu
         f.relay.stop();
     }
 });
+test('an exception in decide counts toward capture-paused and releases the read guard', async () => {
+    const diff = new PollDiff();
+    let decisions = 0;
+    diff.decide = () => { decisions++; throw new Error('synthetic decision bug'); };
+    const f = fixture(false, diff);
+    try {
+        for (let poll = 1; poll <= 3; poll++) {
+            await f.poll();
+            assert.equal(f.connection.consecutiveFailures, poll);
+            assert.equal(diff.isReading, false);
+        }
+        assert.equal(f.connection.capturePaused, true);
+        await f.poll();
+        assert.equal(decisions, 3);
+        assert.equal(textReads, 3);
+        assert.equal(f.frames.length, 0);
+    }
+    finally {
+        f.relay.stop();
+    }
+});

@@ -329,8 +329,7 @@ export class CaptureRelay {
       this.ipc.relay.recordSuccess();
     } catch (e) {
       console.log(`clipmonger: capture poll failed: ${e instanceof Error ? e.message : String(e)}`);
-      if (e instanceof TransportError) this.ipc.relay.recordFailure();
-      else this.ipc.relay.recordSuccess();
+      this.ipc.relay.recordFailure();
     } finally { this.diff.setReading(false); }
   }
 
