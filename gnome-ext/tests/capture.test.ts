@@ -2781,3 +2781,27 @@ test('fix1 item2 sensitive polls keep focus history current', async () => {
     assert.equal((f.frames[1].params as any).event.sensitive, false);
   } finally { f.relay.stop(); }
 });
+
+test('fix1 item3 allowed owner change uses copy-time focus after leaving excluded window', async () => {
+  const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+  focusWindow = { get_wm_class: () => 'private-editor' };
+  try {
+    await f.poll();
+    focusWindow = { get_wm_class: () => 'allowed-editor' };
+    text = 'allowed copy between polls'; ownerChanged!();
+    for (let i = 0; i < 6; i++) await f.poll();
+    assert.equal(f.frames.length, 1);
+  } finally { f.relay.stop(); }
+});
+test('fix1 item3 excluded switch-in copy switch-out between polls stays private', async () => {
+  const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+  focusWindow = { get_wm_class: () => 'allowed-editor' };
+  try {
+    await f.poll();
+    focusWindow = { get_wm_class: () => 'private-editor' };
+    text = 'excluded copy between polls'; ownerChanged!();
+    focusWindow = { get_wm_class: () => 'allowed-editor' };
+    for (let i = 0; i < 6; i++) await f.poll();
+    assert.equal(f.frames.length, 1);
+  } finally { f.relay.stop(); }
+});

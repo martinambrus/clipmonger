@@ -33,6 +33,11 @@ export function windowAppIds(win) {
     catch { /* process gone or not ours */ }
     return ids.filter((id) => typeof id === 'string' && id !== '');
 }
+function focusedWindowIds() {
+    const win = globalThis.global?.display?.get_focus_window?.() ?? null;
+    return { ids: windowAppIds(win), appId: win?.get_gtk_application_id?.() ?? null,
+        popup: !win || win.get_title?.() === POPUP_TITLE };
+}
 /** The clipboard text. get_text may answer via callback or via a returned
  * promise, depending on Shell version; a callback that never fires must
  * not wedge the poll. null distinguishes failure from an answered empty text. */
@@ -231,6 +236,7 @@ export class CaptureRelay {
     binaryReadFailures = 0;
     /** The focused window's identities at the previous poll, and of the
      * last focused window that was not the popup. */
+    ownerFocus = null;
     previousFocus = { ids: [], appId: null };
     lastOtherFocus = { ids: [], appId: null };
     /** Reuse non-text reads while the owner and limits stay the same. */
@@ -275,6 +281,8 @@ export class CaptureRelay {
             const selection = globalThis.global?.display?.get_selection?.();
             this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
                 if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
+                    const focus = focusedWindowIds();
+                    this.ownerFocus = focus.popup ? this.lastOtherFocus : focus;
                     this.initialCapture = false;
                     this.ownerGeneration++;
                     this.ownerChanged = true;
@@ -386,15 +394,13 @@ export class CaptureRelay {
     }
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
-        const focusWindow = globalThis.global?.display?.get_focus_window?.() ?? null;
-        const current = {
-            ids: windowAppIds(focusWindow),
-            appId: focusWindow?.get_gtk_application_id?.() ?? null,
-            // No focused window (between the popup and the next window) counts
-            // like the popup: the copy came from the last real window.
-            popup: !focusWindow || focusWindow.get_title?.() === POPUP_TITLE,
-        };
-        const { ids: focusedAppIds, appId: focusedAppId } = copySource(current, this.previousFocus, this.lastOtherFocus);
+        const current = focusedWindowIds();
+        // Owner signals sample the copy itself. The current focus adds a safety
+        // check; only signal-less polling needs the previous poll's focus.
+        const source = this.selectionHandler === null
+            ? copySource(current, this.previousFocus, this.lastOtherFocus)
+            : copySource(current.popup ? this.lastOtherFocus : current, this.ownerFocus ?? current, this.lastOtherFocus);
+        const { ids: focusedAppIds, appId: focusedAppId } = source;
         this.previousFocus = current;
         if (!current.popup)
             this.lastOtherFocus = current;
