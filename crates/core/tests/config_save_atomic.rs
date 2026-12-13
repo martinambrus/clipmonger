@@ -193,7 +193,9 @@ fn busy_config_probe_reports_the_os_kind_without_changing_the_file() {
     let mut child = loop {
         match command.spawn() {
             Ok(child) => break child,
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 4 => {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 4 =>
+            {
                 attempts += 1;
                 std::thread::sleep(Duration::from_millis(25));
             }
