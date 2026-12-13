@@ -1296,7 +1296,9 @@ async fn async_main(args: Vec<String>) {
             "startup.config_failed",
             &[("class", clipmonger_core::runtime_log::core_class(&error))],
         );
-        Config::default()
+        // An unreadable file cannot be safely replaced by later Settings edits.
+        eprintln!("daemon: cannot read config.toml");
+        std::process::exit(1);
     });
 
     let state = Arc::new(DaemonState::new(store));

@@ -1,0 +1,222 @@
+use clipmonger_core::{Config, Store};
+use clipmonger_daemon::DaemonState;
+use serde_json::json;
+use std::{fs, path::PathBuf};
+
+struct Profile {
+    dir: PathBuf,
+    state: DaemonState,
+}
+impl Profile {
+    fn new(raw: &[u8]) -> Self {
+        let dir = std::env::temp_dir().join(format!("config-safe-{}", uuid::Uuid::now_v7()));
+        let state = DaemonState::new(Store::open(&dir).unwrap());
+        state.set_profile_dir(&dir);
+        fs::write(dir.join("config.toml"), raw).unwrap();
+        state.set_config(Config::load(&dir.join("config.toml")).unwrap_or_default());
+        Self { dir, state }
+    }
+    fn set(&self, n: u64) -> Result<serde_json::Value, clipmonger_ipc::proto::IpcError> {
+        self.state
+            .handle("config.set", &json!({"key":"history.max_images","value":n}))
+    }
+    fn status(&self) -> serde_json::Value {
+        self.state.handle("config.get", &json!({})).unwrap()
+    }
+    fn backups(&self) -> Vec<PathBuf> {
+        fs::read_dir(&self.dir)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.toml.broken-")
+            })
+            .map(|e| e.path())
+            .collect()
+    }
+}
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn first_edit_preserves_original_once_and_reports_problems() {
+    for raw in [b"# keep these exact bytes\n[history]\nmax_items=17\nmax_images='typo'\n[popup]\nhotkey='ctrl+alt+j'\n".as_slice(), b"this is not [TOML", b"\xff\xfe"] {
+        let profile = Profile::new(raw);
+        let before = profile.status();
+        assert_eq!(before["load_problems"].as_array().unwrap().len(), 1);
+        assert!(before["broken_backup"].is_null());
+        assert_eq!(profile.backups(), Vec::<PathBuf>::new());
+        profile.set(7).unwrap();
+        let backups = profile.backups();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), raw);
+        let after = profile.status();
+        assert_eq!(after["load_problems"], before["load_problems"]);
+        assert_eq!(after["broken_backup"], backups[0].file_name().unwrap().to_str().unwrap());
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&backups[0]).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        profile.set(8).unwrap();
+        assert_eq!(profile.backups(), backups);
+        assert_eq!(fs::read(&backups[0]).unwrap(), raw);
+        if raw.starts_with(b"#") {
+            assert_eq!(profile.status()["config"]["history"]["max_items"], 17);
+            assert_eq!(profile.status()["config"]["popup"]["hotkey"], "ctrl+alt+j");
+        }
+        assert_eq!(Config::load(&profile.dir.join("config.toml")).unwrap().history.max_images, 8);
+    }
+}
+
+#[test]
+fn clean_and_newer_configs_do_not_need_a_broken_backup() {
+    let profile = Profile::new(b"config_version=99\n[history]\nmax_items=17\n");
+    profile.set(7).unwrap();
+    assert_eq!(profile.backups(), Vec::<PathBuf>::new());
+    assert_eq!(profile.status()["load_problems"], json!([]));
+    assert_eq!(profile.status()["warned_newer_version"], true);
+}
+
+#[test]
+fn backup_failure_refuses_to_change_live_config() {
+    let profile = Profile::new(b"[history]\nmax_images='typo'\n");
+    fs::remove_file(profile.dir.join("config.toml")).unwrap();
+    fs::create_dir(profile.dir.join("config.toml")).unwrap();
+    assert!(profile.set(7).is_err());
+    assert_eq!(profile.status()["config"]["history"]["max_images"], 0);
+    assert!(profile.dir.join("config.toml").is_dir());
+}
+
+#[test]
+fn existing_backup_names_are_never_overwritten() {
+    let profile = Profile::new(b"[history]\nmax_images='typo'\n");
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let existing: Vec<_> = (seconds..seconds + 60)
+        .map(|s| {
+            let path = profile.dir.join(format!("config.toml.broken-{s}"));
+            fs::write(&path, b"older backup").unwrap();
+            path
+        })
+        .collect();
+    profile.set(7).unwrap();
+    assert_eq!(profile.backups().len(), 61);
+    for path in existing {
+        assert_eq!(fs::read(path).unwrap(), b"older backup");
+    }
+}
+
+#[test]
+fn invalid_incoming_restore_config_is_refused_before_any_install() {
+    use std::io::{Read, Write};
+    let profile = Profile::new(b"[history]\nmax_items=17\n");
+    let archive = profile.dir.join("incoming.zip");
+    profile
+        .state
+        .handle("backup.create", &json!({"dest":archive}))
+        .unwrap();
+    let mut source = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
+    let entries: Vec<_> = (0..source.len())
+        .map(|i| {
+            let mut entry = source.by_index(i).unwrap();
+            let name = entry.name().unwrap().to_string();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            (name, bytes)
+        })
+        .collect();
+    drop(source);
+    for invalid in ["[history]\nmax_items='bad'\n", "not [TOML"] {
+        let mut output = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, bytes) in &entries {
+            output
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            if name == "config.toml" {
+                output.write_all(invalid.as_bytes()).unwrap();
+            } else if name == "manifest.toml" {
+                let manifest = std::str::from_utf8(bytes)
+                    .unwrap()
+                    .lines()
+                    .filter(|line| {
+                        !line.starts_with("config_bytes") && !line.starts_with("config_sha256")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                output.write_all(manifest.as_bytes()).unwrap();
+            } else {
+                output.write_all(bytes).unwrap();
+            }
+        }
+        output.finish().unwrap();
+        assert!(profile
+            .state
+            .handle("backup.restore", &json!({"src":archive}))
+            .is_err());
+        assert_eq!(profile.status()["config"]["history"]["max_items"], 17);
+        assert_eq!(
+            fs::read(profile.dir.join("config.toml")).unwrap(),
+            b"[history]\nmax_items=17\n"
+        );
+        assert!(profile.state.handle("history.list", &json!({})).is_ok());
+    }
+}
+
+#[test]
+fn valid_restore_preserves_a_broken_destination_before_replacing_it() {
+    let profile = Profile::new(b"[history]\nmax_items=17\n");
+    let archive = profile.dir.join("valid.zip");
+    profile
+        .state
+        .handle("backup.create", &json!({"dest":archive}))
+        .unwrap();
+    let raw = b"[history]\nmax_items='typo'\n";
+    fs::write(profile.dir.join("config.toml"), raw).unwrap();
+    profile
+        .state
+        .set_config(Config::load(&profile.dir.join("config.toml")).unwrap());
+    profile
+        .state
+        .handle("backup.restore", &json!({"src":archive}))
+        .unwrap();
+    assert_eq!(profile.backups().len(), 1);
+    assert_eq!(fs::read(&profile.backups()[0]).unwrap(), raw);
+    assert_eq!(profile.status()["config"]["history"]["max_items"], 17);
+    assert_eq!(profile.status()["load_problems"], json!([]));
+}
+
+#[test]
+fn load_problem_logs_contain_keys_and_never_setting_values() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "load_problem_logs_child", "--ignored"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "owned runtime-log child"]
+fn load_problem_logs_child() {
+    use clipmonger_core::runtime_log::{self, Role};
+    let profile = Profile::new(b"[history]\nmax_items='private-invalid-value'\n[popup]\npaste_chords=[{app='private-program',chord='private-method'}]\n");
+    runtime_log::init_global(&profile.dir, Role::Daemon).unwrap();
+    Config::load(&profile.dir.join("config.toml")).unwrap();
+    let records: Vec<serde_json::Value> = runtime_log::global_tail(&profile.dir, Role::Daemon, 10)
+        .unwrap()
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for key in ["history.max_items", "popup.paste_chords[0]"] {
+        assert_eq!(records.iter().filter(|r| r["key"] == key).count(), 1);
+    }
+    let text = serde_json::to_string(&records).unwrap();
+    for value in ["private-invalid-value", "private-program", "private-method"] {
+        assert!(!text.contains(value));
+    }
+}
