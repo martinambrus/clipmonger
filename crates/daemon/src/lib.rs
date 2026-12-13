@@ -5285,21 +5285,27 @@ impl DaemonState {
             })?;
         // Serialize lookup and processing across connections; concurrent retries
         // must see the first reply before any capture side effects run again.
+        // A panic cannot leave a partial entry: replies are appended only after
+        // processing completes, so recovering this cache preserves valid replies.
         let mut reports = self
             .capture_reports
             .lock()
-            .map_err(|_| IpcError::new("internal", "capture report state poisoned".into()))?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let reply = if let Some(cached) = reports.iter().find(|cached| cached.key == key) {
             cached.reply.clone()
         } else {
             let reply = self.handle_capture_uncached(params);
-            if reports.len() == 128 {
-                reports.pop_front();
+            // Retry service failures instead of preserving an outage under this
+            // key. Only successful decisions and invalid parameters are final.
+            if reply.is_ok() || reply.as_ref().is_err_and(|error| error.code == "bad_params") {
+                if reports.len() == 128 {
+                    reports.pop_front();
+                }
+                reports.push_back(CaptureReportReply {
+                    key: key.to_string(),
+                    reply: reply.clone(),
+                });
             }
-            reports.push_back(CaptureReportReply {
-                key: key.to_string(),
-                reply: reply.clone(),
-            });
             reply
         };
         // A retry can upload fresh blobs before discovering its cached reply.
@@ -9754,6 +9760,12 @@ mod tests {
         assert_eq!(state.handle("capture.report", &report).unwrap_err().code, "unavailable");
         assert!(state.capture_reports.lock().unwrap().is_empty());
         *state.store.write().unwrap() = store;
+        // A lost-response retry follows the request timeout, beyond the native
+        // merge window. Expire that window without sleeping in the test.
+        #[cfg(linux_wayland)]
+        {
+            *state.merger.lock().unwrap() = clipmonger_backend_wayland::merge::Merger::new(2000);
+        }
         assert_eq!(state.handle("capture.report", &report).unwrap()["accepted"], true);
         assert_eq!(history_texts(&state), ["retry after store recovers"]);
     }
