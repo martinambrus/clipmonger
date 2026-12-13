@@ -160,21 +160,13 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- On GNOME desktops that announce each copy, separate oversized copies get
-  separate entries and unknown sizes are labelled correctly. Text with accents
-  is captured more reliably.
-
-- On GNOME, restore clipboard capture when connecting or reconnecting to Clipmonger.
-
-- On GNOME, copies with text over a size limit avoid fetching extra formats
-  that cannot be saved, keeping large copies more responsive.
-
-- On GNOME, large copies are read and sent in bounded pieces and hashed
-  natively, so the desktop no longer freezes for seconds. Unchanged text is
-  read once per clipboard owner.
-
-- On GNOME, copying a large picture or rich text reads only enough to check
-  its size limit, reducing desktop stalls.
+- On GNOME, copying a large picture or a long text no longer freezes the
+  desktop for seconds. Clipmonger reads only as much as the size limit allows,
+  checks the contents natively and sends large copies in pieces. A clip that
+  stays on the clipboard is not read again on every check, and formats that
+  cannot be saved because the text is already too large are skipped. A
+  **Too large** entry from GNOME now says "size unknown", because reading
+  stops at the limit.
 - Silent Windows installs and uninstalls no longer wait for message-box
   answers.
 
