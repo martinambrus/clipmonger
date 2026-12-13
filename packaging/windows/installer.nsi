@@ -7,6 +7,8 @@ Var ProfileSnapshot
 Var ProfilePath
 Var ProfileCheckbox
 Var ProfileSelected
+Var UpgradeMode
+Var InstallChanged
 
 !ifndef INPUT_DIR
   !error "INPUT_DIR is required"
@@ -43,9 +45,45 @@ Function .onInit
   IfFileExists "$PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe" 0 +3
     MessageBox MB_ICONSTOP "A previous recovery executable remains at $PROGRAMFILES64\Clipmonger-Uninstall-Recovery.exe. Resolve it before installing."
     Abort
-  IfFileExists "$INSTDIR\*.*" 0 +3
-    MessageBox MB_ICONSTOP "The installation directory already exists. Remove or uninstall its contents before installing this build."
+  StrCpy $UpgradeMode 0
+  StrCpy $InstallChanged 0
+  IfFileExists "$INSTDIR\*.*" 0 init_done
+  IfFileExists "$INSTDIR\uninstall.exe" 0 check_empty
+  IfFileExists "$INSTDIR\clipmonger.exe" 0 check_empty
+  IfFileExists "$INSTDIR\uninstall.exe\*.*" check_empty 0
+  IfFileExists "$INSTDIR\clipmonger.exe\*.*" check_empty 0
+  # Files identify installations whose registration is missing or incomplete.
+  # A readable registration must not point at another installation.
+  ClearErrors
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "UninstallString"
+  ${IfNot} ${Errors}
+  ${AndIf} $0 != ""
+  ${AndIf} $0 != '$\"$INSTDIR\uninstall.exe$\"'
+  ${AndIf} $0 != "$INSTDIR\uninstall.exe"
+    MessageBox MB_ICONSTOP "The Clipmonger uninstall registration points elsewhere. Resolve it before upgrading this installation." /SD IDOK
+    SetErrorLevel 1
     Abort
+  ${EndIf}
+  StrCpy $UpgradeMode 1
+  Goto init_done
+check_empty:
+  # Empty directories are safe for a fresh install; all other contents need
+  # both installation markers before we may replace anything.
+  ClearErrors
+  FindFirst $0 $1 "$INSTDIR\*.*"
+  ${DoWhileNot} ${Errors}
+    ${If} $1 != "."
+    ${AndIf} $1 != ".."
+      FindClose $0
+      MessageBox MB_ICONSTOP "The installation directory contains files that do not identify a Clipmonger installation. Resolve its contents before installing." /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
+init_done:
+  ClearErrors
 FunctionEnd
 
 Function un.onInit
@@ -159,15 +197,47 @@ FunctionEnd
 
 !macro CheckInstall
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "Installation did not finish. Run $INSTDIR\uninstall.exe to remove this partial installation. If that file was not created, remove the empty $INSTDIR directory and retry."
+    ${If} $InstallChanged == 0
+      MessageBox MB_ICONSTOP "Installation did not start. No installed files or settings were changed. Correct the problem and run this installer again." /SD IDOK
+    ${Else}
+      MessageBox MB_ICONSTOP "Installation did not finish. Some installed files may have changed. Correct any access or disk-space problem and run this installer again." /SD IDOK
+    ${EndIf}
+    SetErrorLevel 1
     Abort
   ${EndIf}
 !macroend
 
 Section "Install"
+  SetOverwrite on
+  ${If} $UpgradeMode == 1
+    # The installed helper may remove autostart settings. Run this version
+    # from temporary storage before changing any installed file instead.
+    ClearErrors
+    InitPluginsDir
+    !insertmacro CheckInstall
+    File /oname=$PLUGINSDIR\cleanup.ps1 "cleanup.ps1"
+    !insertmacro CheckInstall
+    StrCpy $0 -1
+    ClearErrors
+    ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\cleanup.ps1" -InstallDir "$INSTDIR" -Mode StopInstalled' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+      MessageBox MB_ICONSTOP "Installed processes could not be stopped. No installed files or settings were changed. Correct the problem and run this installer again." /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+  ${EndIf}
   ClearErrors
   SetOutPath "$INSTDIR"
   !insertmacro CheckInstall
+  # From here a failed operation may have changed part of the installation.
+  StrCpy $InstallChanged 1
+  ${If} $UpgradeMode == 1
+  ${AndIf} ${FileExists} "$INSTDIR\licenses\*.*"
+    # License names change between versions; do not retain obsolete notices.
+    RMDir /r "$INSTDIR\licenses"
+    !insertmacro CheckInstall
+  ${EndIf}
   WriteUninstaller "$INSTDIR\uninstall.exe"
   !insertmacro CheckInstall
   File "${INPUT_DIR}/clipmonger.exe"
