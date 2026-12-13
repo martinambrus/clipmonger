@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { PollDiff } from '../src/polddiff.js';
+import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
 import { createIdGen, type Envelope } from '../src/codec.js';
 import type { IpcClient } from '../src/ipc.js';
 
@@ -195,5 +195,24 @@ test('relay does not read a discarded Office picture when visible text exceeds i
   await f.poll();
   assert.deepEqual(contentReads, []);
   assert.equal(textReads, 1);
+  f.relay.stop();
+});
+
+test('relay sees the KDE password hint after 32 raw targets including invalid names without reading content', async () => {
+  const f = fixture();
+  text = '';
+  const mimes = ['image/' + 'a'.repeat(123), 'image/\u00e9', 'image/a\n', 'TARGETS',
+    'image/png', ...Array.from({ length: 35 }, (_, i) => `application/x-${i}`), PASSWORD_HINT_MIME];
+  assert.ok(mimes.indexOf(PASSWORD_HINT_MIME) > 32);
+  mimeRead = () => mimes;
+  await f.poll();
+  await f.poll();
+  assert.deepEqual(contentReads, []);
+  const reports = f.frames.filter((frame) => frame.method === 'capture.report');
+  assert.equal(reports.length, 1);
+  const params = reports[0].params as any;
+  assert.equal(params.event.sensitive, true);
+  assert.deepEqual(params.event.offers, []);
+  assert.deepEqual(params.payloads, {});
   f.relay.stop();
 });
