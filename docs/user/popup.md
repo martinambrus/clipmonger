@@ -176,9 +176,10 @@ press Enter to paste. Holding the hotkey down does not race down the list.
   longer text in a tooltip.
 - Hover over an image row to see the image enlarged in a tooltip.
 - Right-click a history row for **Pin entry** (or **Unpin entry**),
-  **Delete entry**, **Make permanent…**, **Show QR code** and **Paste as**.
+  **Make permanent…**, **Show QR code**, **Paste as** and **Delete entry**.
   Permanent clips have no right-click menu.
-- Click a tab to switch between **History** and a permanent group.
+- In the tabs layout, click a tab to switch between **History** and a
+  permanent group.
 - Click **Open settings window** to open Settings.
 
 ### Paste as
@@ -192,7 +193,7 @@ stored clip:
 | **Trimmed** | The text without spaces and line breaks at the start and end. |
 | **UPPERCASE** / **lowercase** | The text in capitals / small letters. |
 | **Title Case** | Each word starting with a capital, the rest of the word in small letters. A word that starts with a digit gets no capital (`21st`). |
-| **Sentence case** | Small letters, with a capital at the start and after `.`, `!` or `?`. |
+| **Sentence case** | Small letters, with a capital at the start and after a `.`, `!` or `?` followed by a space (so `e.g.x` and `3.5` are left alone). |
 | **One line** | Line breaks, and the spaces around them, become one space; spaces at the start and end are removed. |
 | **Without blank lines** | Empty lines (or lines of only spaces) removed. |
 
@@ -200,7 +201,8 @@ It pastes into the same window as Enter would, using the program's paste
 method (see [Paste modes](paste-modes.md)). The original clip moves to the top
 of history; the changed text is not stored as a new entry. A file list is
 treated as its paths, one per line. **Paste as** is greyed out for a picture
-without text, and while the clip's text is still being looked up. If nothing
+without text, when there is no window to paste into, and while the clip's
+text is still being looked up. If nothing
 is left after the change (for example **Trimmed** on a clip of only spaces),
 Clipmonger shows an error instead of pasting.
 
