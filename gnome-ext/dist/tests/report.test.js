@@ -2,7 +2,8 @@ import './native-checksum.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emitCaptureReport } from '../src/report.js';
-import { CHUNK_RAW_BYTES, MAX_LINE_BYTES, encodeEnvelope, createIdGen } from '../src/codec.js';
+import { CHUNK_RAW_BYTES, MAX_LINE_BYTES, encodeEnvelope as encodeEnvelopeBytes, createIdGen } from '../src/codec.js';
+const encodeEnvelope = (env) => encodeEnvelopeBytes(env).line;
 import { PollDiff } from '../src/polddiff.js';
 test('actual relay preflights mixed truncation before any blob upload', async () => {
     const decision = new PollDiff({ maxBytes: CHUNK_RAW_BYTES + 1 }).decide({
@@ -261,3 +262,29 @@ for (const count of [1, 2]) {
         });
     }
 }
+test('blob upload reuses the offer hash and encodes one chunk per awaited request', async () => {
+    const { useNativeBase64, useNativeSha256 } = await import('../src/codec.js');
+    const { createHash } = await import('node:crypto');
+    let encoded = 0;
+    let sent = 0;
+    useNativeBase64(bytes => { encoded++; return Buffer.from(bytes).toString('base64'); }, value => new Uint8Array(Buffer.from(value, 'base64')));
+    useNativeSha256(() => { assert.fail('upload must reuse the capture hash'); });
+    try {
+        const bytes = new Uint8Array(CHUNK_RAW_BYTES * 2 + 1);
+        const hash = createHash('sha256').update(bytes).digest('hex');
+        await emitCaptureReport(createIdGen(), async (frame) => {
+            if (frame.method !== 'blob.put')
+                return;
+            sent++;
+            assert.equal(encoded, sent, 'future chunks must wait for this response');
+            const params = frame.params;
+            assert.equal(params.sha256, params.eof ? hash : undefined);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(encoded, sent, 'no eager work while the daemon response is pending');
+        }, [{ mime: 'image/png', bytes_hint: bytes.length, bytes, hash }], [], null);
+        assert.equal(sent, 3);
+    }
+    finally {
+        useNativeSha256(bytes => createHash('sha256').update(bytes).digest('hex'));
+    }
+});

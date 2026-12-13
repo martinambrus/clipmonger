@@ -87,9 +87,12 @@ function contentOffer(mime: string, bytes: Uint8Array, limit: number): OfferInpu
   return bytes.length > limit ? { mime, sizeHint: bytes.length } : { mime, bytes, hash: nativeSha256(bytes) };
 }
 
+interface BoundedState { unavailable: boolean }
+
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
-function readBounded(mime: string, target: string, limit: number, maxBytes: number): Promise<OfferInput | null> | null {
+function readBounded(state: BoundedState, mime: string, target: string, limit: number, maxBytes: number): Promise<OfferInput | null | undefined> | null {
+  if (state.unavailable) return null;
   let selection: any;
   try { selection = (globalThis as any).global?.display?.get_selection?.(); } catch { return null; }
   if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function') return null;
@@ -100,7 +103,7 @@ function readBounded(mime: string, target: string, limit: number, maxBytes: numb
     let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
       timer = null; finish(null); cancellable.cancel(); return GLib.SOURCE_REMOVE;
     });
-    function finish(offer: OfferInput | null): void {
+    function finish(offer: OfferInput | null | undefined): void {
       if (settled) return;
       settled = true;
       if (timer !== null) GLib.source_remove(timer);
@@ -116,22 +119,30 @@ function readBounded(mime: string, target: string, limit: number, maxBytes: numb
             if (!ok) { finish(null); return; }
             const size = output.get_data_size();
             // Reaching the bound says nothing about the unseen suffix.
-            if (size >= limit + 1) finish({ mime, sizeHint: limit + 1 });
-            else finish(contentOffer(mime, output.steal_as_bytes().get_data()!, Math.min(limit, maxBytes)));
+            if (size >= limit + 1) finish({ mime, sizeHint: limit + 1, sizeUnknown: true });
+            else if (size > Math.min(limit, maxBytes)) finish({ mime, sizeHint: size });
+            else finish(contentOffer(mime, output.steal_as_bytes().get_data() ?? new Uint8Array(), Math.min(limit, maxBytes)));
           } catch { finish(null); }
         });
-    } catch { finish(null); }
+    } catch {
+      state.unavailable = true;
+      console.log('clipmonger: bounded clipboard transfer unavailable, using St');
+      finish(undefined);
+    }
   });
 }
 
-async function readOffer(clipboard: any, mime: string, target: string, limit: number, maxBytes: number, text = false): Promise<OfferInput | null> {
-  const bounded = readBounded(mime, target, limit, maxBytes);
-  if (bounded) return bounded;
+async function readOffer(state: BoundedState, clipboard: any, mime: string, target: string | null, limit: number, maxBytes: number, text = false): Promise<OfferInput | null> {
+  const bounded = target === null ? null : readBounded(state, mime, target, limit, maxBytes);
+  if (bounded) {
+    const offer = await bounded;
+    if (offer !== undefined) return offer;
+  }
   if (text) {
     const value = await readText(clipboard);
     return value === null ? null : contentOffer(mime, new TextEncoder().encode(value), Math.min(limit, maxBytes));
   }
-  const bytes = await readContent(clipboard, target);
+  const bytes = await readContent(clipboard, target!);
   return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
 }
 
@@ -140,6 +151,8 @@ export class CaptureRelay {
   private diff: PollDiff;
   private ipc: IpcClient;
   private loggedFirstRead = false;
+  private boundedState: BoundedState = { unavailable: false };
+  private textOffer: { key: string; offer: OfferInput } | null = null;
   private initialCapture = true;
   private ownerGeneration = 0;
   private pendingReport: { fingerprint: string; initial: boolean; ownerGeneration: number } | null = null;
@@ -273,8 +286,9 @@ export class CaptureRelay {
       const clipboard = St.Clipboard.get_default();
       // get_mimetypes has no watchdog of its own: if the clipboard owner never
       // answers, this await hangs, isReading wedges true, and every later tick
-      // exits silently at the guard. Bound it; on timeout assume text/plain so
-      // the (already bounded) text read below still gets its chance.
+      // exits silently at the guard. On timeout let St negotiate a text target
+      // rather than requesting a MIME name the owner may not offer.
+      let mimesKnown = true;
       const mimes: string[] = await new Promise<string[]>((resolve) => {
         let settled = false;
         let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
@@ -284,6 +298,7 @@ export class CaptureRelay {
           if (settled) return;
           settled = true;
           if (timer !== null) GLib.source_remove(timer);
+          mimesKnown = m !== null;
           resolve(m ?? ['text/plain']);
         };
         try {
@@ -309,7 +324,7 @@ export class CaptureRelay {
         if (!pending.hashed) {
           const secretText = await readText(clipboard);
           const secret = new TextEncoder().encode(secretText ?? '');
-          if (secret.length > 0) this.sensitiveTextHash = nativeSha256(secret) ?? null;
+          if (secret.length > 0) this.sensitiveTextHash = nativeSha256(secret);
           pending.hashed = secretText !== null;
           pending.initial &&= ownerGeneration === this.ownerGeneration;
         }
@@ -347,7 +362,7 @@ export class CaptureRelay {
       let discardOfficePictures = false;
       // A change during this read sets the flag again for the next poll.
       const changed = this.ownerChanged || this.selectionHandler === null;
-      if (changed) this.binaryOffers.clear();
+      if (changed) { this.binaryOffers.clear(); this.textOffer = null; }
       this.ownerChanged = false;
       // Office pictures are useful only after checking whether the text is visible.
       // Read text first even when the owner lists its images before its text.
@@ -367,13 +382,16 @@ export class CaptureRelay {
           // get_text may answer via callback or via a returned promise,
           // depending on Shell version; a callback that never fires must
           // not wedge isReading.
-          const target = mimes.includes(mime) ? mime : 'UTF8_STRING';
-          const textOffer = await readOffer(clipboard, 'text/plain', target, limit, this.diff.maxBytes, true);
-          const text = textOffer?.bytes ? new TextDecoder().decode(textOffer.bytes) : null;
+          const target = mimesKnown ? (mimes.find(m => m.toLowerCase() === 'text/plain;charset=utf-8')
+            ?? mimes.find(m => m === 'UTF8_STRING') ?? mimes.find(m => m.split(';')[0] === 'text/plain') ?? null) : null;
+          const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}`;
+          const textOffer = this.textOffer?.key === key ? this.textOffer.offer
+            : await readOffer(this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true);
           if (!readyAfterRead()) return;
           // A new owner needs its own allowance, including when it changes
           // while an old owner's text read is waiting on the watchdog.
-          if (textOffer === null && ownerGeneration !== this.ownerGeneration) return;
+          if (ownerGeneration !== this.ownerGeneration) return;
+          if (textOffer) this.textOffer = { key, offer: textOffer };
           const textReadOwner = `${this.ownerGeneration}:${mimes.slice().sort().join('\n')}`;
           if (textReadOwner !== this.textReadOwner) {
             this.textReadOwner = textReadOwner;
@@ -392,6 +410,7 @@ export class CaptureRelay {
           } else this.textReadFailures = 0;
           if (!this.loggedFirstRead) {
             this.loggedFirstRead = true;
+            const text = textOffer?.bytes ? new TextDecoder().decode(textOffer.bytes) : null;
             console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${text?.length ?? 'unavailable'} chars)`);
           }
           if (textOffer && (textOffer.sizeHint || textOffer.bytes?.length)) {
@@ -409,7 +428,7 @@ export class CaptureRelay {
           // Without the owner-changed signal every poll reads (fallback).
           const cached = changed ? undefined : this.binaryOffers.get(mime);
           if (cached) { offers.push(cached); continue; }
-          const read = await readOffer(clipboard, mime, mime, limit, this.diff.maxBytes);
+          const read = await readOffer(this.boundedState, clipboard, mime, mime, limit, this.diff.maxBytes);
           if (!readyAfterRead()) return;
           if (ownerGeneration !== this.ownerGeneration) return;
           // Hash once per owner change, natively: the cached offer keeps it,
@@ -434,7 +453,8 @@ export class CaptureRelay {
         }
         for (const offer of failedBinaryOffers) this.binaryOffers.set(offer.mime, offer);
       } else this.binaryReadFailures = 0;
-      const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
+      const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now(),
+        ownerGeneration: this.selectionHandler === null ? undefined : ownerGeneration });
       // Only an empty fallback needs more text reads; a known copy is already covered.
       if (exhaustedText && (decision.kind === 'Report' || (decision.kind === 'Ignore' && decision.reason !== 'empty')))
         this.exhaustedTextOwner = ownerGeneration;

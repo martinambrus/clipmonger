@@ -1,7 +1,8 @@
 import './native-checksum.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeEnvelope, decodeEnvelope, helloRequest, pingRequest, captureReportRequest, hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest, eventsSubscribeRequest, pasteAssistDoneRequest, blobPutRequests, chunkPayload, sha256Hex, base64Encode, base64Decode, createIdGen, CodecError, CHUNK_RAW_BYTES, } from '../src/codec.js';
+import { encodeEnvelope as encodeEnvelopeBytes, decodeEnvelope, helloRequest, pingRequest, captureReportRequest, hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest, eventsSubscribeRequest, pasteAssistDoneRequest, blobPutRequests, chunkPayload, sha256Hex, base64Encode, base64Decode, createIdGen, CodecError, CHUNK_RAW_BYTES, } from '../src/codec.js';
+const encodeEnvelope = (env) => encodeEnvelopeBytes(env).line;
 test('envelope roundtrip: hello keys are exactly the wire shape', () => {
     const line = encodeEnvelope(helloRequest('e1', 'tok123'));
     const obj = JSON.parse(line);
@@ -86,7 +87,7 @@ test('chunk math: 0B, 1B, boundary, and 3MiB -> exactly 12 chunks', () => {
     assert.deepEqual(new Uint8Array(joined), threeMiB);
 });
 test('blobPutRequests: seq/eof/sha placement and id sequence', () => {
-    const frames = blobPutRequests(createIdGen('e'), 'clip-1', 'image/png', new Uint8Array(CHUNK_RAW_BYTES + 1));
+    const frames = [...blobPutRequests(createIdGen('e'), 'clip-1', 'image/png', new Uint8Array(CHUNK_RAW_BYTES + 1), sha256Hex(new Uint8Array(CHUNK_RAW_BYTES + 1)))];
     assert.equal(frames.length, 2);
     assert.equal(frames[0].id, 'e1');
     assert.equal(frames[1].id, 'e2');
@@ -101,4 +102,9 @@ test('blobPutRequests: seq/eof/sha placement and id sequence', () => {
 test('id gen is monotonic', () => {
     const gen = createIdGen();
     assert.deepEqual([gen(), gen(), gen()], ['e1', 'e2', 'e3']);
+});
+test('envelope encoding returns the measured UTF-8 bytes including the wire newline', () => {
+    const encoded = encodeEnvelopeBytes(helloRequest('e1', 'ľšč'));
+    assert.deepEqual(encoded.bytes, new TextEncoder().encode(encoded.line + '\n'));
+    assert.deepEqual(decodeEnvelope(encoded.line), helloRequest('e1', 'ľšč'));
 });

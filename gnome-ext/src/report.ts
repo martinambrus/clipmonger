@@ -41,7 +41,7 @@ export async function emitCaptureReport(
   for (const [index, offer] of offers.entries()) {
     if (!offer.bytes) continue;
     if (eventOffers[index].blob) {
-      for (const frame of blobPutRequests(nextId, clip, offer.mime, offer.bytes)) await request(frame);
+      for (const frame of blobPutRequests(nextId, clip, offer.mime, offer.bytes, offer.hash)) await request(frame);
     } else payloads[offer.mime] = base64Encode(offer.bytes);
   }
   await request(report);

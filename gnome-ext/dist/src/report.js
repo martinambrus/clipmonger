@@ -30,7 +30,7 @@ export async function emitCaptureReport(nextId, request, offers, truncated, sour
         if (!offer.bytes)
             continue;
         if (eventOffers[index].blob) {
-            for (const frame of blobPutRequests(nextId, clip, offer.mime, offer.bytes))
+            for (const frame of blobPutRequests(nextId, clip, offer.mime, offer.bytes, offer.hash))
                 await request(frame);
         }
         else

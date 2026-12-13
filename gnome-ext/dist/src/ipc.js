@@ -118,7 +118,7 @@ export class IpcClient {
     request(env) {
         const promise = this.relay.registerPending(env.id);
         try {
-            void this.writeLine(encodeEnvelope(env)).catch(error => this.relay.rejectResponse(env.id, error));
+            void this.writeLine(encodeEnvelope(env).bytes).catch(error => this.relay.rejectResponse(env.id, error));
         }
         catch (error) {
             this.relay.rejectResponse(env.id, error);
@@ -127,11 +127,11 @@ export class IpcClient {
     }
     notify(env) {
         try {
-            void this.writeLine(encodeEnvelope(env)).catch(() => { });
+            void this.writeLine(encodeEnvelope(env).bytes).catch(() => { });
         }
         catch { /* relay records failure upstream */ }
     }
-    writeLine(line) {
+    writeLine(bytes) {
         const output = this.out;
         const epoch = this.socketEpoch;
         const cancellable = this.cancellable;
@@ -141,7 +141,6 @@ export class IpcClient {
             if (epoch !== this.socketEpoch || output !== this.out)
                 throw new TransportError('disconnected');
             try {
-                const bytes = new TextEncoder().encode(`${line}\n`);
                 // Bound each operation so a large frame lets Shell handle other events.
                 for (let offset = 0; offset < bytes.length; offset += 65536) {
                     if (epoch !== this.socketEpoch || output !== this.out)

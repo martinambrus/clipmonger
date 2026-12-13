@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readCalcTargets } from './calc-targets.js';
 import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
-import { createIdGen, encodeEnvelope, TransportError, type Envelope } from '../src/codec.js';
+import { createIdGen, encodeEnvelope as encodeEnvelopeBytes, TransportError, type Envelope } from '../src/codec.js';
+const encodeEnvelope = (env: Envelope): string => encodeEnvelopeBytes(env).line;
 import { Relay, FakeClock } from '../src/relay.js';
 import type { IpcClient as Client } from '../src/ipc.js';
 
@@ -15,6 +16,9 @@ class OwnedBytes {
   constructor(bytes: Uint8Array) { this.data = bytes.slice(); }
 }
 let boundedTransfer: any = null;
+let transferFinish: () => boolean = () => true;
+let nullData = false;
+let stolen = 0;
 let ownerChanged: (() => void) | null = null;
 let mimeRead: () => string[] | Promise<string[]> = () => ['text/plain'];
 let text = 'synthetic first clipboard';
@@ -34,7 +38,7 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
     MemoryOutputStream: { new_resizable: () => {
       let data: Uint8Array = new Uint8Array();
       return { write: (bytes: Uint8Array) => { data = bytes; }, get_data_size: () => data.length,
-        close: () => {}, steal_as_bytes: () => ({ get_data: () => data }) };
+        close: () => {}, steal_as_bytes: () => { stolen++; return { get_data: () => nullData ? null : data }; } };
     } },
     Cancellable: class { cancelled = false; cancel() { this.cancelled = true; } },
   },
@@ -58,7 +62,7 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
     }, file_read_link: () => '/usr/lib/libreoffice/program/soffice.bin' },
 };
 (globalThis as any).global = { display: { get_focus_window: () => focusWindow, get_selection: () => ({
-  ...(boundedTransfer ? { transfer_async: boundedTransfer, transfer_finish: () => true } : {}),
+  ...(boundedTransfer ? { transfer_async: boundedTransfer, transfer_finish: () => transferFinish() } : {}),
   connect: (_signal: string, changed: (_s: unknown, type: number) => void) => {
     if (hookFails) throw new Error('no owner signal');
     ownerChanged = () => changed(null, 1);
@@ -91,6 +95,8 @@ async function expireClipboardRead(): Promise<void> {
 
 function fixture(failedHook = false, diff = new PollDiff()) {
   boundedTransfer = null;
+  transferFinish = () => true;
+  nullData = false; stolen = 0;
   contentReads = [];
   contentBytes = new Uint8Array([1, 2]);
   contentRead = (_mime, done) => done({ get_data: () => contentBytes });
@@ -127,7 +133,7 @@ function flags(frames: Envelope[]): boolean[] {
 test('relay marks only its first startup poll initial', async () => {
   const f = fixture();
   await f.poll();
-  text = 'synthetic second clipboard';
+  text = 'synthetic second clipboard'; ownerChanged!();
   await f.poll();
   assert.deepEqual(flags(f.frames), [true, false]);
   f.relay.stop();
@@ -144,6 +150,7 @@ test('an owner change before or during the first poll invalidates initial', asyn
     if (during) mimeRead = async () => { ownerChanged!(); return ['text/plain']; };
     else ownerChanged!();
     await f.poll();
+    if (during) { mimeRead = () => ['text/plain']; await f.poll(); }
     assert.deepEqual(flags(f.frames), [false]);
     f.relay.stop();
   }
@@ -153,7 +160,7 @@ test('a failed emit attempt consumes initial', async () => {
   f.fail();
   await f.poll();
   f.recover();
-  text = 'synthetic next copy after failure';
+  text = 'synthetic next copy after failure'; ownerChanged!();
   await f.poll();
   assert.deepEqual(flags(f.frames), [true, false]);
   f.relay.stop();
@@ -162,7 +169,7 @@ test('an empty first poll consumes initial', async () => {
   const f = fixture();
   text = '';
   await f.poll();
-  text = 'synthetic later clipboard';
+  text = 'synthetic later clipboard'; ownerChanged!();
   await f.poll();
   assert.deepEqual(flags(f.frames), [false]);
   f.relay.stop();
@@ -409,7 +416,7 @@ for (const code of ['bad_params', 'format_limit', 'privacy']) {
     try {
       f.fail(refusal);
       for (let copy = 0; copy < 3; copy++) {
-        text = `synthetic refused ${copy}`;
+        text = `synthetic refused ${copy}`; ownerChanged!();
         await f.poll();
         assert.equal(f.connection.consecutiveFailures, 0);
         await f.poll();
@@ -594,7 +601,7 @@ for (const rich of [false, true]) {
       textRead = done => done('text-only recovery');
       await f.poll(); await f.poll();
       assert.equal(f.frames.length, 1);
-      assert.equal(textReads, rich ? 3 : 7);
+      assert.equal(textReads, rich ? 3 : 6);
       const params = f.frames[0].params as any;
       assert.equal(params.payloads['text/plain'], rich ? undefined : Buffer.from('text-only recovery').toString('base64'));
       assert.equal(params.payloads['text/html'], rich ? 'AQI=' : undefined);
@@ -625,7 +632,9 @@ test('an owner change during a delayed MIME reply does not reuse exhausted text 
     textRead = done => done('new Office owner text');
     answer(targets);
     await pending;
-    assert.equal(textReads, 4);
+    assert.equal(f.frames.length, 1);
+    await f.poll();
+    assert.equal(textReads, 5);
     assert.equal(f.frames.length, 2);
     assert.equal((f.frames[1].params as any).payloads['text/plain'], Buffer.from('new Office owner text').toString('base64'));
     await f.poll(); await f.poll();
@@ -662,7 +671,7 @@ test('failed text read allowance resets for a new owner and after a successful r
     textRead = done => done(text);
     await f.poll();
     assert.equal(f.frames.length, 1);
-    textRead = done => done(null);
+    ownerChanged!(); textRead = done => done(null);
     await f.poll(); await f.poll();
     assert.equal(f.frames.length, 1);
     await f.poll();
@@ -822,7 +831,7 @@ test('unclassified send errors are terminal for each fingerprint', async () => {
 });
 
 test('IPC connection and write failures use a dedicated TransportError', async () => {
-  for (const kind of ['not connected', 'write throws', 'write returns false', 'write is short', 'disconnected', 'disabled']) {
+  for (const kind of ['not connected', 'write throws', 'write returns zero', 'disconnected', 'disabled']) {
     const ipc = new IpcClient();
     let pending: Promise<unknown>;
     if (kind === 'disconnected' || kind === 'disabled') {
@@ -833,6 +842,7 @@ test('IPC connection and write failures use a dedicated TransportError', async (
       if (kind !== 'not connected') {
         const out = {
           write_bytes_async: (_bytes: OwnedBytes, _priority: number, _cancel: any, done: any) => {
+            assert.ok(_bytes instanceof OwnedBytes);
             if (kind === 'write throws') throw new Error('Gio write failed');
             queueMicrotask(() => done(out, {}));
           },
@@ -1080,7 +1090,7 @@ test('an exception in decide counts toward capture-paused and releases the read 
     assert.equal(f.connection.capturePaused, true);
     await f.poll();
     assert.equal(decisions, 3);
-    assert.equal(textReads, 3);
+    assert.equal(textReads, 1);
     assert.equal(f.frames.length, 0);
   } finally { f.relay.stop(); }
 });
@@ -1388,6 +1398,7 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded'] as const
             f.fail(); await f.poll(); f.recover();
             // Exercise a fresh binary read while delivery is still pending.
             if (phase === 'binary') (f.relay as any).binaryOffers.clear();
+            if (phase === 'text') (f.relay as any).textOffer = null;
           }
           const pendingBefore = (f.relay as any).pendingReport;
           const failedBefore = (f.relay as any).failedReport;
@@ -1468,7 +1479,7 @@ for (const failure of ['local', 'transport', 'mixed']) {
       if (failure === 'local') {
         assert.equal(f.connection.capturePaused, false);
         assert.equal(pauseLogs, 1);
-        assert.equal(textReads, reads + 1);
+        assert.equal(textReads, reads);
         assert.equal(f.frames.length, 1);
         assert.equal(f.connection.consecutiveFailures, 0);
         // A later failure streak gets a fresh deadline and a single new log.
@@ -1516,7 +1527,7 @@ test('bounded selection reads stop at a limit plus one and never upload the pref
       assert.ok(report);
       const params = report.params as any;
       assert.deepEqual(params.payloads, {});
-      assert.ok(params.event.offers.some((offer: any) => offer.bytes_hint === expected));
+      assert.ok(params.event.offers.some((offer: any) => offer.bytes_hint === (Object.keys(limits).length ? expected : 0)));
       assert.ok(!f.frames.some(frame => frame.method === 'blob.put'));
     } finally { f.relay.stop(); }
   }
@@ -1636,6 +1647,7 @@ test('a zero-length async write closes the socket and rejects queued requests', 
   let closed = 0;
   const out = {
     write_bytes_async: (_bytes: OwnedBytes, _priority: number, _cancel: any, done: any) => {
+      assert.ok(_bytes instanceof OwnedBytes);
       writes++; queueMicrotask(() => done(out, {}));
     },
     write_bytes_finish: () => 0,
@@ -1832,7 +1844,7 @@ test('short writes preserve every byte and share cancellation with the socket re
   (ipc as any).out = out;
   (ipc as any).input = { read_line_async: (_priority: number, cancel: any) => { readCancel = cancel; } };
   void (ipc as any).readLoop();
-  await (ipc as any).writeLine('hello');
+  await (ipc as any).writeLine(new TextEncoder().encode('hello\n'));
   assert.equal(Buffer.concat(buffers).toString(), 'hello\n');
   assert.equal(writeCancel, readCancel);
   ipc.disable();
@@ -1846,28 +1858,191 @@ test('reconnect while a write is pending cancels the old socket and isolates its
   let oldCancel: any;
   const old = {
     write_bytes_async: (owned: OwnedBytes, _priority: number, cancel: any, done: any) => {
+      assert.ok(owned instanceof OwnedBytes);
       oldCancel = cancel; finishOld = () => done(old, owned.data.length);
     }, write_bytes_finish: (size: number) => size,
   };
   client.out = old;
-  const pending = client.writeLine('A'.repeat(70000)).catch((error: unknown) => error);
-  const queued = client.writeLine('stale').catch((error: unknown) => error);
+  const pending = client.writeLine(new TextEncoder().encode('A'.repeat(70000) + '\n')).catch((error: unknown) => error);
+  const queued = client.writeLine(new TextEncoder().encode('stale\n')).catch((error: unknown) => error);
   await Promise.resolve();
   client.closeSocket();
   assert.equal(oldCancel.cancelled, true);
   const received: Uint8Array[] = [];
   const replacement = {
     write_bytes_async: (owned: OwnedBytes, _priority: number, _cancel: any, done: any) => {
+      assert.ok(owned instanceof OwnedBytes);
       received.push(owned.data); queueMicrotask(() => done(replacement, owned.data.length));
     }, write_bytes_finish: (size: number) => size,
   };
   client.out = replacement;
   client.cancellable = new (globalThis as any).__captureShell.Gio.Cancellable();
-  await client.writeLine('new');
+  await client.writeLine(new TextEncoder().encode('new\n'));
   finishOld();
   assert.ok(await pending instanceof TransportError);
   assert.ok(await queued instanceof TransportError);
   assert.equal(client.out, replacement);
   assert.equal(Buffer.concat(received).toString(), 'new\n');
   ipc.disable();
+});
+
+test('oversize owner changes report separately with unknown bounded sizes', async () => {
+  for (const noSignal of [false, true]) {
+    const f = fixture(noSignal, new PollDiff({ maxBytes: 3 }));
+    mimeRead = () => ['image/png'];
+    boundedTransfer = (_type: number, _mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+      stream.write(new Uint8Array(bound)); queueMicrotask(() => done(null, {}));
+    };
+    try {
+      await f.poll(); await f.poll();
+      if (!noSignal) ownerChanged!();
+      await f.poll();
+      assert.equal(f.frames.length, noSignal ? 1 : 2);
+      assert.deepEqual((f.frames[0].params as any).event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+    } finally { f.relay.stop(); }
+  }
+});
+
+test('bounded empty null data is a successful cached empty text offer', async () => {
+  const f = fixture();
+  nullData = true;
+  let reads = 0;
+  boundedTransfer = (_type: number, _mime: string, _bound: number, _stream: any, _cancel: any, done: any) => {
+    reads++; queueMicrotask(() => done(null, {}));
+  };
+  try {
+    await f.poll(); await f.poll();
+    assert.equal(reads, 1);
+    assert.equal((f.relay as any).textReadFailures, 0);
+    assert.equal(f.frames.length, 0);
+  } finally { f.relay.stop(); }
+});
+
+test('bounded text prefers UTF-8 targets independent of offer order', async () => {
+  for (const [mimes, expected] of [
+    [['text/plain', 'UTF8_STRING', 'text/plain;charset=utf-8'], 'text/plain;charset=utf-8'],
+    [['text/plain;charset=iso-8859-1', 'text/plain', 'UTF8_STRING'], 'UTF8_STRING'],
+    [['text/plain;charset=iso-8859-1', 'text/plain'], 'text/plain;charset=iso-8859-1'],
+  ] as Array<[string[], string]>) {
+    const f = fixture();
+    mimeRead = () => mimes;
+    boundedTransfer = (_type: number, target: string, _bound: number, stream: any, _cancel: any, done: any) => {
+      assert.equal(target, expected); stream.write(new TextEncoder().encode('ľšč'));
+      queueMicrotask(() => done(null, {}));
+    };
+    try { await f.poll(); assert.equal((f.frames[0].params as any).payloads['text/plain'], Buffer.from('ľšč').toString('base64')); }
+    finally { f.relay.stop(); }
+  }
+});
+
+test('MIME timeout uses St text negotiation even when bounded transfer is available', async () => {
+  const f = fixture();
+  mimeRead = () => new Promise(() => {});
+  boundedTransfer = () => { assert.fail('unknown text target must use St'); };
+  try {
+    const poll = f.poll(); await expireClipboardRead(); await poll;
+    assert.equal(textReads, 1);
+    assert.ok(f.frames.length);
+  } finally { f.relay.stop(); }
+});
+
+test('synchronous bounded transfer failure falls back to St for the session once', async () => {
+  const f = fixture();
+  let attempts = 0;
+  const log = console.log;
+  const messages: string[] = [];
+  console.log = message => messages.push(String(message));
+  boundedTransfer = () => { attempts++; throw new Error('unsupported binding'); };
+  try {
+    await f.poll(); ownerChanged!(); text = 'second'; await f.poll();
+    assert.equal(attempts, 1);
+    assert.equal(textReads, 2);
+    assert.equal(f.frames.length, 2);
+    assert.equal(messages.filter(message => message.includes('bounded clipboard transfer unavailable')).length, 1);
+  } finally { console.log = log; f.relay.stop(); }
+});
+
+for (const mode of ['throws', 'false']) {
+  test(`transfer_finish ${mode} retries without reporting partial bytes`, async () => {
+    const f = fixture();
+    mimeRead = () => ['image/png'];
+    transferFinish = () => { if (mode === 'throws') throw new Error('transfer failed'); return false; };
+    boundedTransfer = (_type: number, _mime: string, _bound: number, stream: any, _cancel: any, done: any) => {
+      stream.write(new Uint8Array([65])); queueMicrotask(() => done(null, {}));
+    };
+    try {
+      await f.poll(); await f.poll(); assert.equal(f.frames.length, 0);
+      await f.poll();
+      assert.deepEqual((f.frames[0].params as any).payloads, {});
+      assert.equal(f.connection.consecutiveFailures, 0);
+      assert.equal(stolen, 0);
+    } finally { f.relay.stop(); }
+  });
+}
+
+for (const mime of ['text/plain', 'image/png']) {
+  test(`owner change during bounded ${mime} read discards old bytes`, async () => {
+    const f = fixture();
+    mimeRead = () => [mime];
+    let answer: () => void = () => {};
+    boundedTransfer = (_type: number, _mime: string, _bound: number, stream: any, _cancel: any, done: any) => {
+      stream.write(new Uint8Array([65])); answer = () => done(null, {});
+    };
+    try {
+      const poll = f.poll(); await Promise.resolve(); ownerChanged!(); answer(); await poll;
+      assert.equal(f.frames.length, 0);
+      boundedTransfer = (_type: number, _mime: string, _bound: number, stream: any, _cancel: any, done: any) => {
+        stream.write(new Uint8Array([66])); queueMicrotask(() => done(null, {}));
+      };
+      await f.poll();
+      assert.equal((f.frames[0].params as any).payloads[mime], 'Qg==');
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('text is read once per owner, and each poll without an owner signal', async () => {
+  for (const noSignal of [false, true]) {
+    const f = fixture(noSignal);
+    try {
+      await f.poll(); await f.poll();
+      assert.equal(textReads, noSignal ? 2 : 1);
+      if (!noSignal) ownerChanged!();
+      text = 'new owner'; await f.poll();
+      assert.equal(textReads, noSignal ? 3 : 2);
+      assert.equal(f.frames.length, 2);
+    } finally { f.relay.stop(); }
+  }
+});
+
+test('bounded data above max_bytes is sized without copying when its format limit is higher', async () => {
+  const f = fixture(false, new PollDiff({ maxBytes: 3, formatLimits: { image: 10 } }));
+  mimeRead = () => ['image/png'];
+  boundedTransfer = (_type: number, _mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+    assert.equal(bound, 11); stream.write(new Uint8Array(5)); queueMicrotask(() => done(null, {}));
+  };
+  try {
+    await f.poll(); assert.equal(stolen, 0);
+    assert.deepEqual((f.frames[0].params as any).event.offers, [{ mime: 'image/png', bytes_hint: 5 }]);
+  } finally { f.relay.stop(); }
+});
+
+test('socket output reuses the single envelope encoding', async () => {
+  const ipc = new IpcClient();
+  const Encoder = globalThis.TextEncoder;
+  let encodes = 0;
+  const out = {
+    write_bytes_async: (owned: OwnedBytes, _priority: number, _cancel: any, done: any) => {
+      assert.ok(owned instanceof OwnedBytes);
+      queueMicrotask(() => done(out, owned.data.length));
+    }, write_bytes_finish: (size: number) => size,
+  };
+  (ipc as any).out = out;
+  try {
+    globalThis.TextEncoder = class extends Encoder {
+      override encode(input?: string): Uint8Array<ArrayBuffer> { encodes++; return super.encode(input); }
+    };
+    ipc.notify({ v: 'ipc/v1', id: 'encoded', kind: 'cancel' });
+    await (ipc as any).writes;
+    assert.equal(encodes, 1);
+  } finally { globalThis.TextEncoder = Encoder; ipc.disable(); }
 });
