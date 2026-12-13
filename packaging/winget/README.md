@@ -8,7 +8,7 @@ files pass the winget 1.10.0 JSON schemas, and the installer URL resolves.
 
 New releases with the in-place installer must use `UpgradeBehavior: install`.
 The installer stops only programs from `C:\Program Files\Clipmonger`, replaces
-its files and licenses, and keeps the profile, loaded users' `clipmonger` Run
+its files and licenses, and keeps the profile, all users' `clipmonger` Run
 values and the `ClipmongerHelper` task. It never runs the old uninstaller:
 that would remove start-on-login settings and the helper task. Every message
 has a silent default; the installer leaves the app stopped after upgrading.
