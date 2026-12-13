@@ -67,11 +67,11 @@ async function completeReport(send: () => Promise<unknown>): Promise<void> {
 function readContent(clipboard: any, mime: string): Promise<Uint8Array | null> {
   return new Promise((resolve) => {
     let settled = false;
-    const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => { finish(null); return GLib.SOURCE_REMOVE; });
+    let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => { timer = null; finish(null); return GLib.SOURCE_REMOVE; });
     function finish(bytes: any): void {
       if (settled) return;
       settled = true;
-      GLib.source_remove(timer);
+      if (timer !== null) GLib.source_remove(timer);
       try { resolve(bytes ? new Uint8Array(bytes.get_data?.() ?? bytes.toArray?.() ?? []) : null); } catch { resolve(null); }
     }
     try {
@@ -95,6 +95,8 @@ export class CaptureRelay {
   private failedReport: { fingerprint: string; generations: Set<number> } | null = null;
   private textReadFailures = 0;
   private textReadOwner = '';
+  private binaryReadOwner = '';
+  private binaryReadFailures = new Map<string, number>();
   /** The focused window's identities at the previous poll, and of the
    * last focused window that was not the popup. */
   private previousFocus: FocusIds = { ids: [], appId: null };
@@ -129,6 +131,7 @@ export class CaptureRelay {
     if (this.timer !== null) return;
     this.ownerChanged = true;
     this.textReadFailures = 0;
+    this.binaryReadFailures.clear();
     try {
       const selection = (globalThis as any).global?.display?.get_selection?.();
       this.selectionHandler = selection?.connect('owner-changed', (_s: any, type: number) => {
@@ -221,6 +224,11 @@ export class CaptureRelay {
       this.previousFocus = current;
       if (!current.popup) this.lastOtherFocus = current;
       if (this.diff.preflight(mimes, focusedAppIds)) { this.ipc.relay.recordSuccess(); return; }
+      const binaryReadOwner = `${ownerGeneration}:${mimes.slice().sort().join('\n')}`;
+      if (binaryReadOwner !== this.binaryReadOwner) {
+        this.binaryReadOwner = binaryReadOwner;
+        this.binaryReadFailures.clear();
+      }
       const selected = this.diff.captureMimes(mimes);
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
       let textRead = false;
@@ -281,10 +289,22 @@ export class CaptureRelay {
           const cached = changed ? undefined : this.binaryOffers.get(mime);
           if (cached) { offers.push(cached); continue; }
           const bytes = await readContent(clipboard, mime);
+          if (ownerGeneration !== this.ownerGeneration) return;
+          if (bytes === null) {
+            const failures = (this.binaryReadFailures.get(mime) ?? 0) + 1;
+            this.binaryReadFailures.set(mime, failures);
+            if (failures < 3) {
+              this.initialCapture = initial;
+              this.ipc.relay.recordSuccess();
+              return;
+            }
+          } else this.binaryReadFailures.delete(mime);
           // Hash once per owner change, natively: the cached offer keeps it,
           // so later polls never re-hash a large image.
           const offer: OfferInput = bytes && bytes.length > 0 ? { mime, bytes, hash: nativeSha256(bytes) } : { mime, sizeHint: 0 };
-          this.binaryOffers.set(mime, offer);
+          // A timeout says nothing about the format's contents; a later poll
+          // can still obtain it, even after the bounded metadata fallback.
+          if (bytes !== null) this.binaryOffers.set(mime, offer);
           offers.push(offer);
         }
       }
