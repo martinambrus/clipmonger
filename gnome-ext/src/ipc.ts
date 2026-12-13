@@ -143,7 +143,6 @@ export class IpcClient {
     const pending = this.relay.registerPending(env.id);
     let timer: unknown = null;
     let active = true;
-    let written = false;
     const progress = () => {
       // The relay already allows three heartbeat misses before closing.
       if (!active || env.method === 'ping') return;
@@ -152,46 +151,34 @@ export class IpcClient {
       // progress so slow, working uploads have no total-duration deadline.
       timer = systemClock.setTimeout(() => {
         timer = null;
-        if (this.relay.rejectResponse(env.id, new RequestTimeoutError(written, env.method))) {
+        if (this.relay.rejectResponse(env.id, new RequestTimeoutError())) {
           // Cancel queued or partial writes before another frame can use them.
           this.closeSocket();
           this.relay.handleDisconnect();
         }
       }, REQUEST_TIMEOUT_MS);
     };
-    const promise = pending.catch(error => {
-      // A fully written frame may already have been processed. Preserve that
-      // fact for every later transport failure, including heartbeat closure.
-      if (error instanceof RequestTimeoutError) throw new RequestTimeoutError(written, env.method);
-      if (error instanceof TransportError) throw new TransportError(error.message, written, env.method);
-      throw error;
-    }).finally(() => { active = false; if (timer !== null) systemClock.clearTimeout(timer); timer = null; });
+    const promise = pending.finally(() => { active = false; if (timer !== null) systemClock.clearTimeout(timer); timer = null; });
     progress();
-    try { void this.writeLine(encodeEnvelope(env).bytes, progress, () => { written = true; }).catch(error => this.relay.rejectResponse(env.id, error)); }
+    try { void this.writeLine(encodeEnvelope(env).bytes, progress).catch(error => this.relay.rejectResponse(env.id, error)); }
     catch (error) { this.relay.rejectResponse(env.id, error as Error); }
     return promise;
   }
   notify(env: Envelope): void {
     try { void this.writeLine(encodeEnvelope(env).bytes).catch(() => {}); } catch { /* relay records failure upstream */ }
   }
-  private writeLine(bytes: Uint8Array, progress: () => void = () => {}, onWritten: () => void = () => {}): Promise<void> {
+  private writeLine(bytes: Uint8Array, progress: () => void = () => {}): Promise<void> {
     const output = this.out;
     const epoch = this.socketEpoch;
     const cancellable = this.cancellable;
     if (!output) return Promise.reject(new TransportError('not connected'));
-    let written = 0;
-    const advanced = (count: number) => {
-      written += count;
-      if (written === bytes.length) onWritten();
-      progress();
-    };
     const write = this.writes.then(async () => {
       if (epoch !== this.socketEpoch || output !== this.out) throw new TransportError('disconnected');
       try {
         // Bound each operation so a large frame lets Shell handle other events.
         for (let offset = 0; offset < bytes.length; offset += 65536) {
           if (epoch !== this.socketEpoch || output !== this.out) throw new Error('disconnected');
-          await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable, advanced);
+          await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable, progress);
         }
       } catch (error) {
         // A partial frame cannot be followed by another message on this socket.

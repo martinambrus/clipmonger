@@ -2939,7 +2939,7 @@ test('fix2 a timed out processed copy retries with its original initial flag', a
         await f.poll();
         text = 'new copy whose reply is lost';
         ownerChanged();
-        f.fail(new RequestTimeoutError(true, 'capture.report'));
+        f.fail(new RequestTimeoutError());
         await f.poll();
         f.recover();
         await f.poll();
@@ -3800,7 +3800,7 @@ for (const kind of ['ordinary', 'oversize', 'metadata-only', 'sensitive', 'blob'
                 ipc.request = async (frame) => {
                     await request(frame);
                     if (frame.method === 'capture.report')
-                        throw new RequestTimeoutError(true, 'capture.report');
+                        throw new RequestTimeoutError();
                 };
                 const before = f.frames.length;
                 await f.poll();
@@ -3866,7 +3866,7 @@ test('fix2 a lost blob upload restarts with a fresh clip and retains the logical
     mimeRead = () => ['image/png'];
     contentBytes = new Uint8Array(300000);
     try {
-        f.fail(new RequestTimeoutError(true, 'blob.put'));
+        f.fail(new RequestTimeoutError());
         await f.poll();
         const pending = { ...f.relay.pendingReport };
         assert.equal(typeof pending.reportKey, 'string');
