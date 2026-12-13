@@ -157,9 +157,6 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- GNOME Wayland: enabling Office picture splitting after a new copy no longer
-  pairs its text with a picture cached from an earlier copy.
-
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
   extension skips unusable names and keeps privacy checks on the full list.
