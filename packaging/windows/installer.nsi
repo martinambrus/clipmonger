@@ -212,6 +212,21 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+!macro ProbeInstalledExe FileName
+  # Opening an existing image for append detects locks without changing bytes.
+  # Skip missing files so a repair does not create empty executables here.
+  ${If} ${FileExists} "$INSTDIR\${FileName}"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\${FileName}" a
+    ${If} ${Errors}
+      MessageBox MB_ICONSTOP "$INSTDIR\${FileName} could not be opened for writing. Close programs using it and run this installer again. No installed files or settings were changed." /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+    FileClose $0
+  ${EndIf}
+!macroend
+
 Section "Install"
   # Failed writes must reach our checked error path without a native retry dialog.
   SetOverwrite try
@@ -236,8 +251,19 @@ Section "Install"
   ClearErrors
   SetOutPath "$INSTDIR"
   !insertmacro CheckInstall
+  !insertmacro ProbeInstalledExe "clipmonger.exe"
+  !insertmacro ProbeInstalledExe "clipmonger-daemon.exe"
+  !insertmacro ProbeInstalledExe "clipmonger-cli.exe"
   # From here a failed operation may have changed part of the installation.
   StrCpy $InstallChanged 1
+  # Replace the images first: a late lock must not first remove licenses or
+  # replace the working uninstaller.
+  File "${INPUT_DIR}/clipmonger.exe"
+  !insertmacro CheckInstall
+  File "${INPUT_DIR}/clipmonger-daemon.exe"
+  !insertmacro CheckInstall
+  File "${INPUT_DIR}/clipmonger-cli.exe"
+  !insertmacro CheckInstall
   ${If} $UpgradeMode == 1
   ${AndIf} ${FileExists} "$INSTDIR\licenses\*.*"
     # License names change between versions; do not retain obsolete notices.
@@ -245,12 +271,6 @@ Section "Install"
     !insertmacro CheckInstall
   ${EndIf}
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  !insertmacro CheckInstall
-  File "${INPUT_DIR}/clipmonger.exe"
-  !insertmacro CheckInstall
-  File "${INPUT_DIR}/clipmonger-daemon.exe"
-  !insertmacro CheckInstall
-  File "${INPUT_DIR}/clipmonger-cli.exe"
   !insertmacro CheckInstall
   File /oname=cleanup.ps1 "cleanup.ps1"
   !insertmacro CheckInstall
