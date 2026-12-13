@@ -157,6 +157,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Silent Windows installs and uninstalls no longer wait for message-box
+  answers. Silent uninstalls keep the default profile.
+
 - The Windows installer upgrades an existing installation in place, keeping
   the profile, start-on-login settings and helper task. Old license files are
   replaced, and an interrupted upgrade asks you to run the installer again.
