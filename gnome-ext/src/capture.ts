@@ -83,12 +83,13 @@ function readContent(clipboard: any, mime: string): Promise<Uint8Array | null> {
 
 /** Keep only a size hint when the bytes cannot be used; never hash a prefix. */
 function contentOffer(mime: string, bytes: Uint8Array, limit: number): OfferInput {
+  if (bytes.length === 0) return { mime, sizeHint: 0 };
   return bytes.length > limit ? { mime, sizeHint: bytes.length } : { mime, bytes, hash: nativeSha256(bytes) };
 }
 
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
-function readBounded(mime: string, target: string, limit: number): Promise<OfferInput | null> | null {
+function readBounded(mime: string, target: string, limit: number, maxBytes: number): Promise<OfferInput | null> | null {
   let selection: any;
   try { selection = (globalThis as any).global?.display?.get_selection?.(); } catch { return null; }
   if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function') return null;
@@ -116,22 +117,22 @@ function readBounded(mime: string, target: string, limit: number): Promise<Offer
             const size = output.get_data_size();
             // Reaching the bound says nothing about the unseen suffix.
             if (size >= limit + 1) finish({ mime, sizeHint: limit + 1 });
-            else finish(contentOffer(mime, output.steal_as_bytes().get_data()!, limit));
+            else finish(contentOffer(mime, output.steal_as_bytes().get_data()!, Math.min(limit, maxBytes)));
           } catch { finish(null); }
         });
     } catch { finish(null); }
   });
 }
 
-async function readOffer(clipboard: any, mime: string, target: string, limit: number, text = false): Promise<OfferInput | null> {
-  const bounded = readBounded(mime, target, limit);
+async function readOffer(clipboard: any, mime: string, target: string, limit: number, maxBytes: number, text = false): Promise<OfferInput | null> {
+  const bounded = readBounded(mime, target, limit, maxBytes);
   if (bounded) return bounded;
   if (text) {
     const value = await readText(clipboard);
-    return value === null ? null : contentOffer(mime, new TextEncoder().encode(value), limit);
+    return value === null ? null : contentOffer(mime, new TextEncoder().encode(value), Math.min(limit, maxBytes));
   }
   const bytes = await readContent(clipboard, target);
-  return bytes === null ? null : contentOffer(mime, bytes, limit);
+  return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
 }
 
 export class CaptureRelay {
@@ -275,8 +276,16 @@ export class CaptureRelay {
       // exits silently at the guard. Bound it; on timeout assume text/plain so
       // the (already bounded) text read below still gets its chance.
       const mimes: string[] = await new Promise<string[]>((resolve) => {
-        const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => { resolve(['text/plain']); return GLib.SOURCE_REMOVE; });
-        const done = (m: string[] | null) => { GLib.source_remove(timer); resolve(m ?? ['text/plain']); };
+        let settled = false;
+        let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+          timer = null; done(null); return GLib.SOURCE_REMOVE;
+        });
+        const done = (m: string[] | null) => {
+          if (settled) return;
+          settled = true;
+          if (timer !== null) GLib.source_remove(timer);
+          resolve(m ?? ['text/plain']);
+        };
         try {
           if (typeof clipboard.get_mimetypes !== 'function') { done(null); return; }
           const returned: unknown = clipboard.get_mimetypes(St.ClipboardType.CLIPBOARD);
@@ -346,7 +355,8 @@ export class CaptureRelay {
       for (const mime of selected) {
         if (officeDocumentOffer(mime)) continue;
         if (!this.diff.wants(mime)) continue;
-        const limit = Math.min(this.diff.maxBytes, formatLimit(mime, this.diff.formatLimits) || this.diff.maxBytes);
+        // Format limits decide whether to drop one format before applying the whole-copy cap.
+        const limit = formatLimit(mime, this.diff.formatLimits) || this.diff.maxBytes;
         if (mime.startsWith('text/plain') || mime === 'UTF8_STRING') {
           // Every text target carries the same text: read it once.
           if (textRead) continue;
@@ -358,7 +368,7 @@ export class CaptureRelay {
           // depending on Shell version; a callback that never fires must
           // not wedge isReading.
           const target = mimes.includes(mime) ? mime : 'UTF8_STRING';
-          const textOffer = await readOffer(clipboard, 'text/plain', target, limit, true);
+          const textOffer = await readOffer(clipboard, 'text/plain', target, limit, this.diff.maxBytes, true);
           const text = textOffer?.bytes ? new TextDecoder().decode(textOffer.bytes) : null;
           if (!readyAfterRead()) return;
           // A new owner needs its own allowance, including when it changes
@@ -399,7 +409,7 @@ export class CaptureRelay {
           // Without the owner-changed signal every poll reads (fallback).
           const cached = changed ? undefined : this.binaryOffers.get(mime);
           if (cached) { offers.push(cached); continue; }
-          const read = await readOffer(clipboard, mime, mime, limit);
+          const read = await readOffer(clipboard, mime, mime, limit, this.diff.maxBytes);
           if (!readyAfterRead()) return;
           if (ownerGeneration !== this.ownerGeneration) return;
           // Hash once per owner change, natively: the cached offer keeps it,

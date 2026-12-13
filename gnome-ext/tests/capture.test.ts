@@ -15,6 +15,7 @@ let ownerChanged: (() => void) | null = null;
 let mimeRead: () => string[] | Promise<string[]> = () => ['text/plain'];
 let text = 'synthetic first clipboard';
 let textRead: (done: (value: string | null) => void) => unknown = done => done(text);
+let missingRemovals: number[] = [];
 let nextTimer = 1;
 const timers = new Map<number, { ms: number; fn: () => unknown }>();
 let hookFails = false;
@@ -48,7 +49,9 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
     PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
     timeout_add: (_priority: number, ms: number, fn: () => unknown) => {
       const id = nextTimer++; timers.set(id, { ms, fn }); return id;
-    }, source_remove: (id: number) => timers.delete(id), file_read_link: () => '/usr/lib/libreoffice/program/soffice.bin' },
+    }, source_remove: (id: number) => {
+      const removed = timers.delete(id); if (!removed) missingRemovals.push(id); return removed;
+    }, file_read_link: () => '/usr/lib/libreoffice/program/soffice.bin' },
 };
 (globalThis as any).global = { display: { get_focus_window: () => focusWindow, get_selection: () => ({
   ...(boundedTransfer ? { transfer_async: boundedTransfer, transfer_finish: () => true } : {}),
@@ -96,6 +99,7 @@ function fixture(failedHook = false, diff = new PollDiff()) {
   text = 'synthetic first clipboard';
   textRead = done => done(text);
   timers.clear();
+  missingRemovals = [];
   const frames: Envelope[] = [];
   let rejection: Error | null = null;
   let reply: unknown;
@@ -1718,4 +1722,87 @@ test('bounded and skipped formats still suppress the paste that wrote them', asy
   };
   try { await f.poll(); assert.equal(f.frames.length, 0); }
   finally { f.relay.stop(); }
+});
+
+
+test('MIME watchdog ignores late promise success and rejection without removing a dead source', async () => {
+  for (const fail of [false, true]) {
+    const f = fixture();
+    let answer: () => void = () => {};
+    mimeRead = () => new Promise<string[]>((resolve, reject) => {
+      answer = () => fail ? reject(new Error('late MIME failure')) : resolve(['image/png']);
+    });
+    try {
+      const poll = f.poll(); await expireClipboardRead(); await poll;
+      const count = f.frames.length;
+      answer(); await Promise.resolve(); await Promise.resolve();
+      assert.deepEqual(missingRemovals, []);
+      assert.equal(f.frames.length, count);
+      assert.equal(f.connection.consecutiveFailures, 0);
+    } finally { f.relay.stop(); }
+  }
+});
+
+test('text watchdog already ignores duplicate and late callback or promise answers', async () => {
+  for (const promise of [false, true]) {
+    const f = fixture();
+    let answer: () => void = () => {};
+    textRead = done => {
+      if (promise) return new Promise<string>(resolve => { answer = () => resolve('late text'); });
+      answer = () => { done('late text'); done('duplicate text'); };
+    };
+    try {
+      const poll = f.poll(); await expireClipboardRead(); await poll;
+      answer(); await Promise.resolve(); await Promise.resolve();
+      assert.deepEqual(missingRemovals, []);
+      assert.equal(f.frames.length, 0);
+    } finally { f.relay.stop(); }
+  }
+});
+
+
+test('a format limit above max_bytes still takes precedence before dropping the whole copy', async () => {
+  for (const size of [4, 12]) {
+    const diff = new PollDiff({ maxBytes: 3, formatLimits: { text: 10 } });
+    const f = fixture(false, diff);
+    mimeRead = () => ['image/png', 'text/html', 'text/plain'];
+    const reads: Array<[string, number]> = [];
+    boundedTransfer = (_type: number, mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+      reads.push([mime, bound]);
+      stream.write(mime === 'text/plain' ? new Uint8Array(Math.min(size, bound)).fill(65) : new Uint8Array([1, 2]));
+      queueMicrotask(() => done(null, {}));
+    };
+    try {
+      await f.poll();
+      assert.deepEqual(reads[0], ['text/plain', 11]);
+      const params = f.frames[0].params as any;
+      if (size > 10) {
+        assert.deepEqual(reads.map(([mime]) => mime), ['text/plain', 'image/png']);
+        assert.deepEqual(params.payloads, { 'image/png': 'AQI=' });
+        assert.deepEqual(params.event.truncated, []);
+      } else {
+        assert.deepEqual(reads.map(([mime]) => mime), ['text/plain']);
+        assert.deepEqual(params.payloads, {});
+        assert.deepEqual(params.event.truncated, ['text/plain']);
+      }
+    } finally { f.relay.stop(); }
+  }
+});
+
+
+test('empty rich formats stay metadata-only with either clipboard API', async () => {
+  for (const bounded of [false, true]) {
+    const f = fixture();
+    mimeRead = () => ['image/png'];
+    contentBytes = new Uint8Array();
+    if (bounded) boundedTransfer = (_type: number, _mime: string, _bound: number, _stream: any, _cancel: any, done: any) => {
+      queueMicrotask(() => done(null, {}));
+    };
+    try {
+      await f.poll();
+      const params = f.frames[0].params as any;
+      assert.deepEqual(params.payloads, {});
+      assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+    } finally { f.relay.stop(); }
+  }
 });
