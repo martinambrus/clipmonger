@@ -63,7 +63,7 @@ fn display() -> Option<Display> {
         }
     }
     assert!(
-        std::env::var_os("CLIPMONGER_REQUIRE_XVFB").is_none(),
+        std::env::var_os("CLIPMONGER_XVFB_REQUIRED").is_none(),
         "required private Xvfb unavailable"
     );
     eprintln!("SKIP: private Xvfb unavailable; session must run office_split_x11_helper_leader");
@@ -146,7 +146,7 @@ fn office_split_x11_helper_leader() {
     let transfer = Arc::new(
         X11Transfer::connect_with_capture_policy(Some(&display.1), Arc::new(|| true)).unwrap(),
     );
-    let snapshot = {
+    let snapshot: Arc<dyn Fn(u32) -> Option<String> + Send + Sync> = {
         let transfer = Arc::clone(&transfer);
         Arc::new(move |owner| transfer.capture_subscription_indicator(owner))
     };
@@ -154,7 +154,7 @@ fn office_split_x11_helper_leader() {
         Some(&display.1),
         opts.clone(),
         Arc::new(|| true),
-        snapshot,
+        Arc::clone(&snapshot),
     )
     .unwrap();
     monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
@@ -186,8 +186,16 @@ fn office_split_x11_helper_leader() {
     assert_eq!(clips[0].formats, ["text/plain"]);
     assert_eq!(clips[1].formats, ["image/png"]);
     assert_eq!(clips[1].source_app.as_deref(), Some("soffice"));
-    monitor.subscribe(&[]).unwrap();
-    assert_eq!(monitor.poll(Duration::from_millis(150)).unwrap().len(), 0);
+    // The daemon resubscribes with a new monitor (main.rs), which snapshots
+    // the owner that is already there.
+    drop(monitor);
+    let mut monitor = X11Monitor::connect_with_capture_snapshot(
+        Some(&display.1),
+        opts.clone(),
+        Arc::new(|| true),
+        snapshot,
+    )
+    .unwrap();
     monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
     let again = monitor
         .poll(Duration::from_secs(5))

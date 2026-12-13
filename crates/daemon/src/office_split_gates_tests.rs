@@ -252,7 +252,7 @@ fn office_split_nonmatching_source_never_queries_or_reads_picture() {
 }
 
 #[test]
-fn office_split_primary_is_never_split_and_reads_clipboard() {
+fn office_split_primary_is_never_split() {
     for origin in ["x11", "wayland"] {
         let (_dir, state) = tests::fresh_state("office-split-primary-selection");
         configure(&state, &["soffice"]);

@@ -167,7 +167,7 @@ impl DaemonState {
                 .filter(|limit| *limit > 0);
             let read_limit =
                 own_limit.map_or(monitor.max_bytes, |limit| limit.min(monitor.max_bytes));
-            match transfer.read(&entry.mime, read_limit) {
+            match transfer.read_capture(event.origin, &entry.mime, read_limit) {
                 Ok(bytes) if monitor.exceeds_format_limit(&entry.mime, bytes.len() as u64) => {
                     FormatDrops::default().record(&entry.mime);
                 }

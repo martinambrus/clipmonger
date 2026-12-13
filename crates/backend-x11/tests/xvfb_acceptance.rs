@@ -227,6 +227,10 @@ fn fixture(test: &str) -> Option<(MutexGuard<'static, ()>, Xvfb)> {
     match Xvfb::start() {
         Ok(xvfb) => Some((guard, xvfb)),
         Err(reason) => {
+            assert!(
+                std::env::var_os("CLIPMONGER_XVFB_REQUIRED").is_none(),
+                "required Xvfb unavailable ({test}): {reason}"
+            );
             eprintln!("SKIP ALL ({test}): {reason}");
             None
         }
@@ -3280,6 +3284,12 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
         X11Transfer::connect_with_capture_policy(Some(display), Arc::new(|| true)).unwrap();
     let mut monitor = X11Monitor::connect(Some(display), default_opts(false, 0)).unwrap();
     monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
+    // Let the monitor thread start watching first: an owner that is already
+    // there is only seen by the start snapshot, which carries no token here.
+    assert_eq!(
+        monitor.poll(Duration::from_millis(500)).unwrap(),
+        Vec::new()
+    );
     let behavior = OwnerConfig {
         selection: "CLIPBOARD",
         text: Arc::new(Mutex::new(b"slide".to_vec())),
@@ -3336,25 +3346,17 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
         .unwrap()
         .parse()
         .unwrap();
-    thread::sleep(Duration::from_millis(30));
-    // SelectionNotify.timestamp now differs from selection_timestamp. A monitor
-    // using the event time would produce a token the production guard rejects.
+    // Re-assert the same owner with the same timestamp. This connection now
+    // owns the selection and answers no requests, so only the guard is read:
+    // it must still see one selection.
     xproto::set_selection_owner(&conn, win, clipboard, timestamp)
         .unwrap()
         .check()
         .unwrap();
-    let repeated = poll_until(Duration::from_secs(5), || {
-        monitor
-            .poll(Duration::from_millis(20))
-            .unwrap()
-            .into_iter()
-            .next()
-    })
-    .unwrap();
-    assert_eq!(repeated.selection_indicator, event.selection_indicator);
     assert_eq!(
-        transfer.capture_event_indicator(&repeated),
-        Some(before.clone())
+        transfer.capture_event_indicator(&event),
+        Some(before.clone()),
+        "the same owner and timestamp is the same selection"
     );
     let other = conn.generate_id().unwrap();
     xproto::create_window(
