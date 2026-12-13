@@ -157,6 +157,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Closing a program such as LibreOffice after copying rich text no longer adds
+  a second, text-only history entry when the clipboard keeps fewer formats.
+
 - On Windows, macOS and the X11 clipboard, one oversized copy that the system
   announces more than once gets one **Too large** entry instead of several.
   Wayland, the X11 primary selection and the GNOME extension cannot tell such
