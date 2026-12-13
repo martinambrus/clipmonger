@@ -786,3 +786,78 @@ fn t15_initial_new_content_preserves_ignore_next() {
         assert!(state.skip_next_armed(), "{origin}");
     }
 }
+
+#[test]
+fn t15_deleted_startup_payloads_stay_deleted_but_recopies_are_stored() {
+    for legacy in [false, true] {
+        let (path, state) = state(&format!("t15-deleted-{legacy}"));
+        seed(&state, 1);
+        let id = rows(&state)["clips"][0]["id"].as_str().unwrap().to_string();
+        state
+            .handle("history.delete", &json!({"clip": id}))
+            .unwrap();
+        let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
+        let retained: (i64, i64) = conn.query_row(
+            "SELECT removed, (SELECT count(*) FROM clip_payloads WHERE clip_id=?1) FROM clips WHERE id=?1", [&id],
+            |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+        assert_eq!(
+            retained,
+            (1, 1),
+            "deletion keeps both the identity and payload"
+        );
+        if legacy {
+            conn.execute(
+                "UPDATE clips SET content_hash='0123456789abcdef' WHERE id=?1",
+                [&id],
+            )
+            .unwrap();
+        }
+        drop(conn);
+        drop(state);
+        let state = DaemonState::new(Store::open(&path).unwrap());
+        for _ in 0..2 {
+            assert_eq!(
+                report(&state, true, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+                false
+            );
+            assert_eq!(rows(&state)["clips"], json!([]));
+        }
+        assert_eq!(
+            report(&state, false, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+            true
+        );
+        assert_ne!(rows(&state)["clips"][0]["id"], id);
+    }
+}
+
+#[test]
+fn t15_deleted_startup_stub_stays_deleted_until_explicit_recopy() {
+    let (path, state) = state("t15-deleted-stub");
+    state.config.lock().unwrap().monitor.max_bytes = 8;
+    assert!(oversize_observation(&state, "gnome", true, 0));
+    let id = rows(&state)["clips"][0]["id"].as_str().unwrap().to_string();
+    state
+        .handle("history.delete", &json!({"clip": id}))
+        .unwrap();
+    let cfg = state.config.lock().unwrap().clone();
+    drop(state);
+    let state = DaemonState::with_config(Store::open(&path).unwrap(), cfg);
+    assert!(!oversize_observation(&state, "gnome", true, 0));
+    assert_eq!(rows(&state)["clips"], json!([]));
+    assert!(oversize_observation(&state, "gnome", false, 0));
+}
+
+#[test]
+fn t15_purged_content_has_no_startup_identity_to_match() {
+    let (_path, state) = state("t15-purged");
+    seed(&state, 1);
+    let id = rows(&state)["clips"][0]["id"].as_str().unwrap().to_string();
+    state
+        .handle("history.delete", &json!({"clip": id}))
+        .unwrap();
+    state.handle("history.purge_removed", &json!({})).unwrap();
+    assert_eq!(
+        report(&state, true, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+        true
+    );
+}
