@@ -183,6 +183,7 @@ MUST NOT be promised in v1.
   | monitor.poll_ms | int | 500 (macOS/X11-poll) | History | v1 |
   | monitor.capture_primary | bool | false | History | v1 (H-11) |
   | monitor.primary_debounce_ms | int | 500 | History | v1 |
+  | monitor.office_picture_split | string[] (programs) | [] | History | v2 (F-103) |
   | history.max_items | int | 750 | History | v1 |
   | history.max_store_bytes | int | 512 MiB | History | v1 |
   | history.max_age_days | int | 0 (off) | History | v1 |

@@ -7,18 +7,12 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
-- Settings › History: `monitor.office_picture_split` optionally stores an Office
-  selection as separate picture and text entries, per program; empty by default
-  and disabled by strict privacy. The picture follows capture gates and limits;
-  the text stays newest with its existing metadata. Failed or oversize picture
-  reads keep the text; a failed text write rolls back its companion safely.
-  Changed or unverifiable X11/Wayland selections drop the picture with a bounded
-  runtime diagnostic. X11 follows live settings and identifies helper windows
-  through their client leader or local process; native Wayland has no source id.
-  GNOME needs this version's extension, reloaded after updating, and matches full
-  desktop ids or executable names (for example `libreoffice-calc` or `soffice.bin`),
-  ignoring case and `.desktop`. Ignores and the denylist check every valid GNOME
-  identity; malformed alternate identities are dropped and logged once.
+- Settings › History › **Office picture split programs**: a copy from a listed
+  program that holds both a picture and visible text, such as cells from Excel
+  or LibreOffice Calc, is stored as two entries: the picture first, the text
+  newest. Empty (off) by default, and off in strict privacy mode. On GNOME it
+  needs the extension supplied with this version. Other Wayland desktops do not
+  say which program copied, so nothing is split there.
 
 - Popup search ranks leading matches first, then word-boundary matches, then
   interior matches, preserving recency within each tier and permanent-first
@@ -136,6 +130,10 @@ reserved for the release that passes all seg-11 §5 gates.
   copy is kept, and says when the next copy will be ignored.
 
 ### Changed
+
+- Linux (X11): ignored apps and the privacy denylist also recognise a program
+  that owns the clipboard through a helper window, such as LibreOffice, by its
+  main window or its process name.
 
 - Popup history and permanent search rows show leading and trailing spaces
   as `·`, tabs as `→`, and newlines as `↵`, in both the sets and tabs layouts.

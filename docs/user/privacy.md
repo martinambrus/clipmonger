@@ -71,7 +71,7 @@ How an entry is matched depends on the platform:
 |---|---|---|
 | Windows | The executable of the program that owns the clipboard | Case-insensitive, entry may be part of the name (`keepass` matches `KeePass.exe`) |
 | macOS | The frontmost app's bundle id or name | Case-insensitive, entry may be part of it (`1password` matches `com.1password.1password`) |
-| X11 desktops | The window class of the window that owns the clipboard | Case-insensitive, entry may be part of it |
+| X11 desktops | The window class or application id of the window that owns the clipboard. For a helper window without one (LibreOffice uses one), its main window's, else the process name when the program runs on this computer | Case-insensitive, entry may be part of it |
 | GNOME (extension) | The focused app's id, window class or executable | Whole id, case-insensitive; a `.desktop` suffix is ignored (`org.keepassxc.KeePassXC`) |
 
 On Wayland desktops other than GNOME, the system does not tell applications
