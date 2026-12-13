@@ -1,5 +1,5 @@
 // Shell glue: St.Clipboard 500 ms poll feeding PollDiff. Async reads only.
-// Ordinary text reads retry until a fallback is reported; owner signals then
+// Ordinary text reads retry until a fallback is captured or known; owner signals then
 // stop late reads. Local and transport failures can pause capture.
 import St from 'gi://St';
 import Meta from 'gi://Meta';
@@ -470,10 +470,10 @@ export class CaptureRelay {
             else
                 this.binaryReadFailures = 0;
             const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
+            // Only an empty fallback needs more text reads; a known copy is already covered.
+            if (exhaustedText && (decision.kind === 'Report' || (decision.kind === 'Ignore' && decision.reason !== 'empty')))
+                this.exhaustedTextOwner = ownerGeneration;
             if (decision.kind === 'Report') {
-                // Stop late text from creating a second entry only when a fallback exists.
-                if (exhaustedText)
-                    this.exhaustedTextOwner = ownerGeneration;
                 console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
                 const reportInitial = this.beginReport(decision.fingerprint, initial, ownerGeneration);
                 const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));

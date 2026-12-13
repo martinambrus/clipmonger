@@ -572,6 +572,37 @@ test('exhausted text reads stay unavailable until the clipboard owner changes', 
         f.relay.stop();
     }
 });
+test('duplicate rich fallback stops failed text reads until the owner changes', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['text/plain', 'text/html'];
+        textRead = done => done(null);
+        await f.poll();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.equal(textReads, 3);
+        ownerChanged();
+        await f.poll();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.equal(textReads, 6);
+        await f.poll();
+        await f.poll();
+        assert.equal(textReads, 6);
+        assert.equal(f.frames.length, 1);
+        ownerChanged();
+        textRead = done => done('new owner text');
+        await f.poll();
+        assert.equal(textReads, 7);
+        assert.equal(f.frames.length, 2);
+        assert.equal(f.frames[1].params.payloads['text/plain'], Buffer.from('new owner text').toString('base64'));
+    }
+    finally {
+        f.relay.stop();
+    }
+});
 for (const rich of [false, true]) {
     test(`failed text reads ${rich ? 'stop after reporting rich formats' : 'keep retrying when there is nothing to report'}`, async () => {
         const f = fixture();
