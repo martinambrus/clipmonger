@@ -2,7 +2,7 @@ import { TransportError } from './codec.js';
 export class Relay {
     state = 'Disconnected';
     capturePaused = false;
-    /** Successful handshakes identify clipboard observations that need resync. */
+    /** Successful handshakes distinguish report delivery connections. */
     connectionGeneration = 0;
     clock;
     rng;

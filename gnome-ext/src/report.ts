@@ -1,6 +1,6 @@
 // Oversized observations carry only metadata so the daemon can classify the
 // whole copy before any ordinary payload is staged.
-import { base64Encode, captureReportRequest, blobPutRequests, newClipId, CHUNK_RAW_BYTES, type CaptureEvent, type Envelope } from './codec.js';
+import { base64Encode, captureReportRequest, blobPutRequests, newClipId, CHUNK_RAW_BYTES, MAX_LINE_BYTES, type CaptureEvent, type Envelope } from './codec.js';
 import type { ReportedOffer } from './polddiff.js';
 
 export async function emitCaptureReport(
@@ -29,19 +29,41 @@ export async function emitCaptureReport(
     return;
   }
   const payloads: Record<string, string> = {};
-  const eventOffers: CaptureEvent['offers'] = [];
-  for (const offer of offers) {
-    const bytes = offer.bytes;
-    if (bytes && bytes.length > CHUNK_RAW_BYTES) {
-      for (const frame of blobPutRequests(nextId, clip, offer.mime, bytes)) await request(frame);
-      eventOffers.push({ mime: offer.mime, bytes_hint: bytes.length, blob: true });
-    } else if (bytes) {
-      payloads[offer.mime] = base64Encode(bytes);
-      eventOffers.push({ mime: offer.mime, bytes_hint: bytes.length, inline_b64: payloads[offer.mime] });
-    } else eventOffers.push({ mime: offer.mime, bytes_hint: offer.bytes_hint });
-  }
+  const eventOffers: CaptureEvent['offers'] = offers.map(offer => ({
+    mime: offer.mime, bytes_hint: offer.bytes?.length ?? offer.bytes_hint,
+    ...(offer.bytes && offer.bytes.length > CHUNK_RAW_BYTES ? { blob: true } : {}),
+  }));
   const event: CaptureEvent = { clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, initial,
     ...(sourceApps.length ? { source_apps: sourceApps } : {}),
     offers: [...eventOffers, ...truncatedOffers], truncated };
-  await request(captureReportRequest(nextId(), event, payloads));
+  const report = captureReportRequest(nextId(), event, payloads);
+  routeInlinePayloads(report, offers, eventOffers);
+  for (const [index, offer] of offers.entries()) {
+    if (!offer.bytes) continue;
+    if (eventOffers[index].blob) {
+      for (const frame of blobPutRequests(nextId, clip, offer.mime, offer.bytes)) await request(frame);
+    } else payloads[offer.mime] = base64Encode(offer.bytes);
+  }
+  await request(report);
+}
+
+/** Plan the combined frame before encoding payloads, so large multi-format
+ * copies avoid both oversized frames and wasted base64 work on the Shell. */
+function routeInlinePayloads(report: Envelope, offers: ReportedOffer[], eventOffers: CaptureEvent['offers']): void {
+  const encoder = new TextEncoder();
+  const candidates = offers.flatMap((offer, index) => {
+    if (!offer.bytes || eventOffers[index].blob) return [];
+    // JSON's base64 string adds quotes and a colon after the escaped MIME key.
+    const cost = encoder.encode(JSON.stringify(offer.mime)).length + 3 + 4 * Math.ceil(offer.bytes.length / 3);
+    return [{ index, cost, size: offer.bytes.length }];
+  });
+  let count = candidates.length;
+  let size = encoder.encode(JSON.stringify(report)).length
+    + candidates.reduce((sum, candidate) => sum + candidate.cost, 0) + Math.max(0, count - 1);
+  for (const candidate of candidates.sort((a, b) => b.size - a.size)) {
+    if (size <= MAX_LINE_BYTES) break;
+    eventOffers[candidate.index].blob = true;
+    size += ',"blob":true'.length - candidate.cost - (count > 1 ? 1 : 0);
+    count--;
+  }
 }

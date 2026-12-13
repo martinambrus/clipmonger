@@ -819,3 +819,29 @@ test('failed old-owner binary read does not spend the new owner allowance', asyn
     await f.poll(); assert.equal(f.frames.length, 1);
   } finally { f.relay.stop(); }
 });
+
+
+test('a new owner replaces a pending startup observation even with the same contents', async () => {
+  const f = fixture();
+  try {
+    f.fail(); await f.poll();
+    ownerChanged!(); f.recover(); f.reconnect();
+    await f.poll(); await f.poll();
+    assert.deepEqual(flags(f.frames), [true, false]);
+  } finally { f.relay.stop(); }
+});
+
+test('giving up still commits when the third failed request crosses a reconnect', async () => {
+  const f = fixture();
+  try {
+    f.fail(); await f.poll(); f.reconnect(); await f.poll();
+    f.reconnect();
+    const ipc = (f.relay as any).ipc;
+    const request = ipc.request;
+    ipc.request = async (frame: Envelope) => { f.reconnect(); return request(frame); };
+    await f.poll(); ipc.request = request; f.recover();
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 3);
+    assert.equal(f.connection.capturePaused, false);
+  } finally { f.relay.stop(); }
+});

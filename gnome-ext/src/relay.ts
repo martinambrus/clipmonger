@@ -29,7 +29,7 @@ export interface RelayOptions {
 export class Relay {
   state: RelayState = 'Disconnected';
   capturePaused = false;
-  /** Successful handshakes identify clipboard observations that need resync. */
+  /** Successful handshakes distinguish report delivery connections. */
   connectionGeneration = 0;
   private clock: Clock;
   private rng: () => number;
