@@ -831,14 +831,20 @@ for (const answer of [null, '']) {
     try {
       const secret = text;
       mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
-      f.fail(); await f.poll();
+      await f.poll();
       const hash = (f.relay as any).sensitiveTextHash;
       assert.equal(hash, createHash('sha256').update(secret).digest('hex'));
+      // The next owner fails before it has a hash, so delivery retries read it again.
+      ownerChanged!(); textRead = done => done(null);
+      f.fail(); await f.poll();
+      assert.equal(textReads, 2);
+      assert.equal((f.relay as any).pendingSensitive.hashed, false);
       textRead = done => done(answer); f.recover(); f.reconnect(); await f.poll();
+      assert.equal(textReads, 3);
       assert.equal((f.relay as any).sensitiveTextHash, hash);
       ownerChanged!(); mimeRead = () => ['text/plain']; textRead = done => done(secret);
       await f.poll(); await f.poll();
-      assert.equal(f.frames.length, 2);
+      assert.equal(f.frames.length, 3);
       assert.ok(f.frames.every(frame => (frame.params as any).event.sensitive));
       assert.ok(f.frames.every(frame => (frame.params as any).event.offers.length === 0));
     } finally { f.relay.stop(); }
