@@ -158,11 +158,9 @@ reserved for the release that passes all seg-11 §5 gates.
 ### Fixed
 
 - Closing a program such as LibreOffice after copying rich text no longer adds
-  a second, text-only history entry when the clipboard keeps fewer formats.
-  This leaves **Ignore next copy** armed and clears any stale skipped-copy
-  notice. Copying the full clip again still refreshes its place in history,
-  and Office picture companions are kept. An unreadable history entry no
-  longer blocks new copies.
+  a second, text-only history entry. When the clipboard keeps only part of
+  the newest clip, that is not counted as a new copy, so it does not use up
+  **Ignore next copy**.
 
 - On Windows, macOS and the X11 clipboard, one oversized copy that the system
   announces more than once gets one **Too large** entry instead of several.
@@ -178,54 +176,25 @@ reserved for the release that passes all seg-11 §5 gates.
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
   next copy**, including private content from a password manager.
 
-- GNOME Wayland: password hints are still observed while the daemon is
-  unavailable, so a password manager exiting before reconnection cannot
-  expose its copied text in history. Privacy markers wait for reconnection
-  and preserve their startup flag; ordinary payload reads wait too. Each
-  sensitive owner's text is read once after a successful answer, while failed
-  reads keep retrying until delivery resumes.
-
-- GNOME Wayland: capture logs when repeated failures pause it. Pauses from
-  local errors retry after 30 seconds; connection failures still wait for
-  a successful reconnect.
-
-- GNOME Wayland: if the connection drops during clipboard reads, capture
-  waits for a ready connection before building or consuming the report.
-
-- GNOME Wayland: copies with several large formats send each payload once
-  and use blob uploads when their combined report would exceed the IPC limit.
-
-- GNOME Wayland: failed image and rich-format reads are retried instead of
-  cached as empty. After three polls with failed reads, capture keeps the
-  available formats. When clipboard owner signals are available, unread
-  formats are cached with an unknown size, preventing repeated requests
-  and a second clip from a later successful read. The extension logs whether
-  the signal is available when capture starts.
-
-- GNOME Wayland: retrying a sensitive copy preserves its remembered text when
-  a later clipboard read fails or returns empty. Sensitive markers now carry
-  the startup observation flag, including when delivery must be retried.
-
-- GNOME Wayland: a failed clipboard text read is retried before storing the
-  other formats, preventing partial copies followed by a second history entry.
-  After three consecutive failed reads from the same owner, the available
-  formats are captured so an unresponsive program cannot block capture.
-  When clipboard owner signals are available, text reads then stop until the
-  owner changes, also when the other formats match the previous copy. This
-  prevents a second entry if the text becomes readable later. Text-only
-  copies keep retrying until readable, since nothing else could be captured.
-  A new owner gets fresh text reads even if it takes over during a pending
-  format-list read.
-
 - GNOME Wayland: copies made while Clipmonger is stopped or restarting are
-  retried when it reconnects. Refused copies are not repeatedly submitted;
-  a reconnect only retries copies whose delivery is still pending. Delivery
-  gives up after the same copy fails on three connections. Local report
-  errors skip that copy without pausing capture of later copies. Repeated
-  failures while reading or deciding a copy pause capture until reconnection.
-  A reconnect during clipboard reads no longer repeats a report that was
-  delivered on the new connection. Ordinary payload reads and report building
-  wait until the daemon connection is ready.
+  no longer lost. The extension keeps a copy until Clipmonger has accepted it
+  and sends it after reconnecting, and gives up on a copy after three failed
+  connections. A copy Clipmonger refused is not sent again.
+
+- GNOME Wayland: a copy whose text could not be read at first no longer ends
+  up as two history entries (one without the text, then one with it). The
+  extension tries again on the next checks; after three failed reads it keeps
+  the other formats as one entry. The same applies to pictures and other
+  formats, which were stored empty before.
+
+- GNOME Wayland: copies with several large formats (for example a big
+  picture plus rich text) are no longer dropped for being too large to send.
+
+- GNOME Wayland: a password copied while Clipmonger is not running is still
+  recognised, so it is not stored when the password manager exits later.
+
+- GNOME Wayland: when capture pauses after repeated errors, the extension
+  says so in the system log, and it resumes on its own.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
