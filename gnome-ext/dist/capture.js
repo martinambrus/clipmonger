@@ -10,6 +10,9 @@ import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, formatLimit } from './config.js';
 import { nativeSha256 } from './native.js';
+// Module memory survives Shell disabling and enabling the extension.
+const reportNonce = GLib.uuid_string_random();
+let reportCounter = 0;
 const UTF8_TEXT_MIME = /^\s*text\/plain\s*;\s*charset\s*=\s*utf-8\s*$/i;
 /** Every identity of `win` the denylist may name: GTK app id, WM_CLASS
  * class and instance, and the executable name of its process. */
@@ -325,9 +328,9 @@ export class CaptureRelay {
         }
     }
     beginReport(fingerprint, initial, ownerGeneration) {
-        const reportInitial = this.pendingReport?.fingerprint === fingerprint && this.pendingReport.ownerGeneration === ownerGeneration ? this.pendingReport.initial : initial;
-        this.pendingReport = { fingerprint, initial: reportInitial, ownerGeneration };
-        return reportInitial;
+        if (this.pendingReport?.fingerprint !== fingerprint || this.pendingReport.ownerGeneration !== ownerGeneration)
+            this.pendingReport = { fingerprint, initial, ownerGeneration, reportKey: `${reportNonce}:${++reportCounter}` };
+        return this.pendingReport;
     }
     /** A payload that repeatedly breaks new connections must not loop forever.
      * Return true after delivery on the same connection, or after giving up. */
@@ -342,11 +345,6 @@ export class CaptureRelay {
             return generation === this.ipc.relay.connectionGeneration;
         }
         catch (error) {
-            // The daemon skips payloads already in history for initial observations.
-            // An unanswered report may already have been stored, so its retry must
-            // not bump that row or insert it again after the dedupe interval.
-            if (error instanceof TransportError && error.requestWritten && error.requestMethod === 'capture.report' && this.pendingReport?.fingerprint === fingerprint)
-                this.pendingReport.initial = true;
             failedReport.generations.add(generation);
             if (failedReport.generations.size < 3)
                 throw error;
@@ -361,11 +359,11 @@ export class CaptureRelay {
         if (!pending)
             return;
         const fingerprint = `sensitive:${pending.ownerGeneration}:${pending.key}`;
-        const initial = this.beginReport(fingerprint, pending.initial, pending.ownerGeneration);
+        const report = this.beginReport(fingerprint, pending.initial, pending.ownerGeneration);
         const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
             clip: newClipId(), origin: 'Clipboard', source_app: null,
-            sensitive: true, offers: [], initial,
-        })));
+            sensitive: true, offers: [], initial: report.initial,
+        }, {}, report.reportKey)));
         if (delivered) {
             if (pending.ownerGeneration === this.ownerGeneration)
                 this.sensitiveReported = pending.key;
@@ -675,8 +673,8 @@ export class CaptureRelay {
                 this.exhaustedTextOwner = ownerGeneration;
             if (decision.kind === 'Report') {
                 console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
-                const reportInitial = this.beginReport(decision.fingerprint, initial, ownerGeneration);
-                const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));
+                const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
+                const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey));
                 if (delivered) {
                     this.diff.commitReport(decision);
                     this.pendingReport = null;

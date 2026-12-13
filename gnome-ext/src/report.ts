@@ -13,7 +13,10 @@ export async function emitCaptureReport(
   sourceApps: string[] = [],
   officePictures = false,
   initial = false,
+  reportKey?: string,
 ): Promise<void> {
+  // Each attempt uploads again under a fresh clip ID: an earlier report may
+  // have consumed its blobs, or the upload may have vanished on reconnect.
   const clip = newClipId();
   if (truncated.length > 0 && !officePictures) {
     // Keep size-only metadata for ordinary offers, including strict privacy
@@ -25,7 +28,7 @@ export async function emitCaptureReport(
       offers: [...offers.map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes_hint })), ...truncatedOffers],
       truncated,
     };
-    await request(captureReportRequest(nextId(), event));
+    await request(captureReportRequest(nextId(), event, {}, reportKey));
     return;
   }
   const payloads: Record<string, string> = {};
@@ -36,7 +39,7 @@ export async function emitCaptureReport(
   const event: CaptureEvent = { clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, initial,
     ...(sourceApps.length ? { source_apps: sourceApps } : {}),
     offers: [...eventOffers, ...truncatedOffers], truncated };
-  const report = captureReportRequest(nextId(), event, payloads);
+  const report = captureReportRequest(nextId(), event, payloads, reportKey);
   routeInlinePayloads(report, offers, eventOffers);
   for (const [index, offer] of offers.entries()) {
     if (!offer.bytes) continue;

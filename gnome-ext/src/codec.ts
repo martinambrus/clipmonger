@@ -116,8 +116,8 @@ export interface CaptureEvent {
   initial?: boolean;
 }
 /** G-F3: capture.report params = {event, payloads:{mime:base64}}; large payloads go via blobPutRequests first. */
-export function captureReportRequest(id: string, event: CaptureEvent, payloads: Record<string, string> = {}): Envelope {
-  return req(id, 'capture.report', { event, payloads });
+export function captureReportRequest(id: string, event: CaptureEvent, payloads: Record<string, string> = {}, reportKey?: string): Envelope {
+  return req(id, 'capture.report', { event, payloads, ...(reportKey === undefined ? {} : { report_key: reportKey }) });
 }
 export function* blobPutRequests(nextId: () => string, clip: string, mime: string, bytes: Uint8Array, hash: string): Generator<Envelope> {
   const count = Math.max(1, Math.ceil(bytes.length / CHUNK_RAW_BYTES));

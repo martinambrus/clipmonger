@@ -72,7 +72,7 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
     },
   }) } },
   Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
-  GLib: { get_monotonic_time: () => 0, ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes: Uint8Array) => new OwnedBytes(bytes) },
+  GLib: { uuid_string_random: () => '11111111-2222-4333-8444-555555555555', get_monotonic_time: () => 0, ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes: Uint8Array) => new OwnedBytes(bytes) },
     compute_checksum_for_bytes: (_type: number, bytes: OwnedBytes | Uint8Array) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
     PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
     timeout_add: (_priority: number, ms: number, fn: () => unknown) => {
@@ -2451,13 +2451,13 @@ test('t19 request timeout follows write progress, not the total blob upload dura
   } finally { ipc.disable(); await pending.catch(() => {}); }
 });
 
-test('t19 a timed out processed copy retries as an initial observation', async () => {
+test('fix2 a timed out processed copy retries with its original initial flag', async () => {
   const f = fixture();
   try {
     await f.poll(); text = 'new copy whose reply is lost'; ownerChanged!();
     f.fail(new RequestTimeoutError(true, 'capture.report')); await f.poll();
     f.recover(); await f.poll();
-    assert.deepEqual(flags(f.frames), [true, false, true]);
+    assert.deepEqual(flags(f.frames), [true, false, false]);
     assert.equal((f.frames[1].params as any).payloads['text/plain'], (f.frames[2].params as any).payloads['text/plain']);
     await f.poll(); assert.equal(f.frames.length, 3);
   } finally { f.relay.stop(); }
@@ -2862,7 +2862,7 @@ test('fix1 item5 paused signal-less refusal never adopts a later allowed identit
 });
 
 for (const failure of ['timeout', 'disconnect', 'heartbeat']) {
-  test(`fix1 item6 written capture report retries initial after real ${failure}`, async () => {
+  test(`fix2 written capture report preserves key and initial after real ${failure}`, async () => {
     const f = fixture();
     const ipc = new IpcClient();
     const frames: Envelope[] = [];
@@ -2899,7 +2899,9 @@ for (const failure of ['timeout', 'disconnect', 'heartbeat']) {
       const retry = f.poll();
       for (let i = 0; i < 30; i++) await Promise.resolve();
       assert.equal(frames.length, 2);
-      assert.equal((frames[1].params as any).event.initial, true);
+      assert.equal((frames[1].params as any).event.initial, false);
+      assert.equal(typeof (frames[0].params as any).report_key, 'string');
+      assert.equal((frames[1].params as any).report_key, (frames[0].params as any).report_key);
       ipc.relay.resolveResponse(frames[1].id, {}); await retry;
       assert.equal(ipc.relay.pendingCount, 0);
     } finally { ipc.disable(); f.relay.stop(); }
@@ -3041,4 +3043,89 @@ test('fix1 item6 written blob failure cannot mark an unsent capture report initi
     (ipc as any).closeSocket(); ipc.relay.handleDisconnect(); await poll;
     assert.equal((f.relay as any).pendingReport.initial, false, 'no report reached the daemon');
   } finally { ipc.disable(); f.relay.stop(); }
+});
+
+for (const kind of ['ordinary', 'oversize', 'metadata-only', 'sensitive', 'blob']) {
+  for (const startup of [false, true]) {
+    test(`fix2 ${kind} retry keeps its report key and initial=${startup}`, async () => {
+      const diff = new PollDiff();
+      const f = fixture(false, diff);
+      try {
+        if (!startup) { await f.poll(); text = 'later logical report'; ownerChanged!(); }
+        if (kind === 'oversize') diff.maxBytes = 2;
+        if (kind === 'metadata-only') diff.formatLimits = { text: 2 };
+        if (kind === 'sensitive') mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        if (kind === 'blob') {
+          mimeRead = () => ['image/png']; contentBytes = new Uint8Array(300000);
+        }
+        const ipc = (f.relay as any).ipc;
+        const request = ipc.request;
+        ipc.request = async (frame: Envelope) => {
+          await request(frame);
+          if (frame.method === 'capture.report') throw new RequestTimeoutError(true, 'capture.report');
+        };
+        const before = f.frames.length;
+        await f.poll(); ipc.request = request; f.reconnect(); await f.poll();
+        const attempts = f.frames.slice(before);
+        const reports = attempts.filter(frame => frame.method === 'capture.report');
+        assert.equal(reports.length, 2);
+        const [first, retry] = reports.map(frame => frame.params as any);
+        assert.match(first.report_key, /^[0-9a-f-]{36}:\d+$/);
+        assert.equal(retry.report_key, first.report_key);
+        assert.deepEqual(flags(reports), [startup, startup]);
+        if (kind === 'blob') {
+          assert.notEqual(first.event.clip, retry.event.clip);
+          for (const report of [first, retry]) {
+            const chunks = attempts.filter(frame => frame.method === 'blob.put' && (frame.params as any).clip === report.event.clip);
+            assert.ok(chunks.length > 0, 'each attempt must upload its own blobs before reporting');
+            assert.equal((chunks[0].params as any).seq, 0);
+            assert.equal((chunks.at(-1)!.params as any).eof, true);
+          }
+        }
+        diff.formatLimits = {}; diff.maxBytes = 32 * 1024 * 1024;
+        mimeRead = () => ['text/plain']; text = 'different logical copy'; ownerChanged!();
+        await f.poll();
+        assert.notEqual((f.frames.at(-1)!.params as any).report_key, first.report_key);
+      } finally { f.relay.stop(); }
+    });
+  }
+}
+
+test('fix2 report nonce and counter survive disable and enable relay replacement', async () => {
+  const f = fixture();
+  let replacement: InstanceType<typeof CaptureRelay> | null = null;
+  try {
+    await f.poll();
+    const first = (f.frames[0].params as any).report_key;
+    assert.equal(typeof first, 'string');
+    f.relay.stop();
+    const ipc = (f.relay as any).ipc;
+    replacement = new CaptureRelay(ipc, new PollDiff()); replacement.start();
+    text = 'copy after enabling'; ownerChanged!();
+    await (replacement as any).pollOnce();
+    const second = (f.frames.at(-1)!.params as any).report_key;
+    assert.match(first, /^[0-9a-f-]{36}:\d+$/);
+    assert.equal(first.split(':')[0], second.split(':')[0]);
+    assert.ok(Number(second.split(':')[1]) > Number(first.split(':')[1]));
+  } finally { replacement?.stop(); f.relay.stop(); }
+});
+
+test('fix2 a lost blob upload restarts with a fresh clip and retains the logical report key', async () => {
+  const f = fixture();
+  mimeRead = () => ['image/png']; contentBytes = new Uint8Array(300000);
+  try {
+    f.fail(new RequestTimeoutError(true, 'blob.put')); await f.poll();
+    const pending = { ...(f.relay as any).pendingReport };
+    assert.equal(typeof pending.reportKey, 'string');
+    const lostClip = (f.frames[0].params as any).clip;
+    f.recover(); f.reconnect(); await f.poll();
+    const report = f.frames.at(-1)!;
+    assert.equal(report.method, 'capture.report');
+    assert.equal((report.params as any).report_key, pending.reportKey);
+    assert.notEqual((report.params as any).event.clip, lostClip);
+    const chunks = f.frames.slice(1, -1);
+    assert.ok(chunks.length > 0);
+    assert.equal((chunks[0].params as any).seq, 0);
+    assert.ok(chunks.every(frame => frame.method === 'blob.put' && (frame.params as any).clip === (report.params as any).event.clip));
+  } finally { f.relay.stop(); }
 });
