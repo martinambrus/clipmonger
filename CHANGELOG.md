@@ -172,10 +172,11 @@ reserved for the release that passes all seg-11 §5 gates.
 - After you restore a backup, its history limits apply right away instead of
   at the next hourly check.
 
-- Restoring a backup is refused before anything changes when `config.toml`
-  cannot be written. Restored files are saved to disk before they replace the
-  old ones, so a power cut right after a restore cannot leave empty files, and
-  the restored settings file is readable by your user only.
+- Restoring a backup that contains settings is refused before anything
+  changes when `config.toml` cannot be written. Restored files are saved to
+  disk before they replace the old ones, so a power cut right after a restore
+  is much less likely to leave empty files, and on Linux and macOS the
+  restored files are readable by your user only.
 
 - On GNOME, copying a large picture or a long text no longer freezes the
   desktop for seconds. Clipmonger stops reading a copy once it passes the

@@ -159,8 +159,8 @@ Before replacing anything, Clipmonger checks the archive: unsafe file
 names, entries over 1 GiB or archives over 4 GiB in total, checksum
 mismatches and a database that fails the integrity check are refused. A
 refused backup leaves your current data unchanged. If the backup contains
-settings and your current `config.toml` is a link to another file, or cannot
-be written, it is not replaced: the restore is refused instead.
+readable settings and your current `config.toml` is a link to another file,
+or cannot be written, it is not replaced: the restore is refused instead.
 
 A backup is created even while `config.toml` has a setting that is not
 valid; the file is stored exactly as it is. When such a backup is restored,
