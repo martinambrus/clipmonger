@@ -60,7 +60,7 @@ Function .onInit
   ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "UninstallString"
   ${IfNot} ${Errors}
   ${AndIf} $0 != ""
-  ${AndIf} $0 != '$\"$INSTDIR\uninstall.exe$\"'
+  ${AndIf} $0 != '"$INSTDIR\uninstall.exe"'
   ${AndIf} $0 != "$INSTDIR\uninstall.exe"
     MessageBox MB_ICONSTOP "The Clipmonger uninstall registration points elsewhere. Resolve it before upgrading this installation." /SD IDOK
     SetErrorLevel 1
@@ -73,7 +73,7 @@ check_empty:
   # both installation markers before we may replace anything.
   ClearErrors
   FindFirst $0 $1 "$INSTDIR\*.*"
-  ${DoWhileNot} ${Errors}
+  ${DoUntil} ${Errors}
     ${If} $1 != "."
     ${AndIf} $1 != ".."
       FindClose $0
@@ -202,6 +202,8 @@ FunctionEnd
   ${If} ${Errors}
     ${If} $InstallChanged == 0
       MessageBox MB_ICONSTOP "Installation did not start. No installed files or settings were changed. Correct the problem and run this installer again." /SD IDOK
+    ${ElseIf} $UpgradeMode == 0
+      MessageBox MB_ICONSTOP "Installation did not finish. Resolve any partial installation files in $INSTDIR, correct the access or disk-space problem, and run this installer again." /SD IDOK
     ${Else}
       MessageBox MB_ICONSTOP "Installation did not finish. Some installed files may have changed. Correct any access or disk-space problem and run this installer again." /SD IDOK
     ${EndIf}
