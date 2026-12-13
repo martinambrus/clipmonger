@@ -171,7 +171,7 @@ export class CaptureRelay {
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.diff.isReading || this.ipc.relay.capturePaused) return;
+    if (this.diff.isReading || this.ipc.relay.capturePaused || this.ipc.relay.state !== 'Ready') return;
     this.diff.setReading(true);
     const initial = this.initialCapture;
     const ownerGeneration = this.ownerGeneration;

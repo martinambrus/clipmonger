@@ -218,7 +218,7 @@ export class CaptureRelay {
         }
     }
     async pollOnce() {
-        if (this.diff.isReading || this.ipc.relay.capturePaused)
+        if (this.diff.isReading || this.ipc.relay.capturePaused || this.ipc.relay.state !== 'Ready')
             return;
         this.diff.setReading(true);
         const initial = this.initialCapture;

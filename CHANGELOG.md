@@ -194,7 +194,8 @@ reserved for the release that passes all seg-11 §5 gates.
   errors skip that copy without pausing capture of later copies. Repeated
   failures while reading or deciding a copy pause capture until reconnection.
   A reconnect during clipboard reads no longer repeats a report that was
-  delivered on the new connection.
+  delivered on the new connection. Clipboard reads and report building wait
+  until the daemon connection is ready.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
