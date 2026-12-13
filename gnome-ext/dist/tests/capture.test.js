@@ -34,6 +34,7 @@ let nullData = false;
 let stolen = 0;
 let ownerChanged = null;
 let mimeRead = () => ['text/plain'];
+let lastMimes = [];
 let text = 'synthetic first clipboard';
 let textRead = done => done(text);
 let missingRemovals = [];
@@ -60,7 +61,14 @@ globalThis.__captureShell = {
         },
     },
     St: { ClipboardType: { CLIPBOARD: 1 }, Clipboard: { get_default: () => ({
-                get_mimetypes: () => mimeRead(),
+                get_mimetypes: () => {
+                    const result = mimeRead();
+                    if (Array.isArray(result))
+                        lastMimes = result;
+                    else
+                        void result.then(mimes => { lastMimes = mimes; }, () => { });
+                    return result;
+                },
                 get_text: (_type, done) => {
                     textReads++;
                     readOrder.push('text/plain');
@@ -87,8 +95,34 @@ globalThis.__captureShell = {
             return removed;
         }, file_read_link: () => '/usr/lib/libreoffice/program/soffice.bin' },
 };
+// Password tests model Mutter's bounded transfer separately from St's
+// charset-converting ordinary reads. A failing native read still spends
+// the existing textRead fake's allowance without an unbounded St call.
+function sensitiveTransfer(_type, _target, bound, stream, _cancel, done) {
+    textReads++;
+    readOrder.push('text/plain');
+    let settled = false;
+    const finish = (value) => {
+        if (settled)
+            return;
+        settled = true;
+        if (value !== null)
+            stream.write(new TextEncoder().encode(value).subarray(0, bound));
+        done(null, { ok: value !== null });
+    };
+    try {
+        const returned = textRead(finish);
+        if (typeof returned?.then === 'function')
+            void returned.then(finish, () => finish(null));
+    }
+    catch {
+        finish(null);
+    }
+}
 globalThis.global = { display: { get_focus_window: () => focusWindow, get_selection: () => ({
-            ...(boundedTransfer ? { transfer_async: boundedTransfer, transfer_finish: () => transferFinish() } : {}),
+            ...((boundedTransfer || lastMimes.includes(PASSWORD_HINT_MIME)) ? {
+                transfer_async: boundedTransfer ?? sensitiveTransfer, transfer_finish: (result) => result?.ok ?? transferFinish(),
+            } : {}),
             connect: (_signal, changed) => {
                 if (hookFails)
                     throw new Error('no owner signal');
@@ -130,6 +164,7 @@ function fixture(failedHook = false, diff = new PollDiff()) {
     focusWindow = null;
     ownerChanged = null;
     hookFails = failedHook;
+    lastMimes = [];
     mimeRead = () => ['text/plain'];
     text = 'synthetic first clipboard';
     textRead = done => done(text);
@@ -2910,6 +2945,165 @@ test('t19 a timed out processed copy retries as an initial observation', async (
         assert.equal(f.frames[1].params.payloads['text/plain'], f.frames[2].params.payloads['text/plain']);
         await f.poll();
         assert.equal(f.frames.length, 3);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('t19 sensitive read retries after its marker was already delivered', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    let attempts = 0;
+    textRead = done => done(++attempts === 1 ? null : 'retried secret');
+    try {
+        await f.poll();
+        await f.poll();
+        assert.equal(attempts, 2);
+        assert.equal(f.relay.sensitiveTextHash, createHash('sha256').update('retried secret').digest('hex'));
+        ownerChanged();
+        mimeRead = () => ['text/plain'];
+        textRead = done => done('retried secret');
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.equal(f.frames[0].params.event.sensitive, true);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('t19 sensitive read failures have a three-poll allowance and retain the good hash', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    try {
+        await f.poll();
+        const hash = f.relay.sensitiveTextHash;
+        ownerChanged();
+        textRead = done => done(null);
+        for (let i = 0; i < 8; i++)
+            await f.poll();
+        assert.equal(textReads, 4);
+        assert.equal(f.relay.sensitiveTextHash, hash);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('t19 oversized secrets are bounded, hashed natively and recognised on re-offer', async () => {
+    const f = fixture(false, new PollDiff({ maxBytes: 4 }));
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    const secret = new TextEncoder().encode('oversized secret');
+    const bounds = [];
+    boundedTransfer = (_type, _target, bound, stream, _cancel, done) => {
+        bounds.push(bound);
+        stream.write(secret.subarray(0, bound));
+        queueMicrotask(() => done(null, {}));
+    };
+    textRead = () => assert.fail('sensitive path must use the bounded native transfer');
+    try {
+        await f.poll();
+        assert.deepEqual(bounds, [5]);
+        assert.ok(f.relay.sensitiveTextHash?.endsWith(':oversize'));
+        ownerChanged();
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(f.frames[0].params.payloads, {});
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('t19 a second offline hinted copy without owner signals replaces its hash', async () => {
+    const f = fixture(true);
+    f.connection.state = 'Degraded';
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    try {
+        text = 'first offline secret';
+        await f.poll();
+        text = 'second offline secret';
+        await f.poll();
+        assert.equal(f.relay.sensitiveTextHash, createHash('sha256').update(text).digest('hex'));
+        mimeRead = () => ['text/plain'];
+        f.connection.handleHelloOk();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.equal(f.frames[0].params.event.sensitive, true);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('t19 sensitive observation never falls back to unbounded St reads', async () => {
+    const f = fixture();
+    const display = globalThis.global.display;
+    const selection = display.get_selection;
+    display.get_selection = () => ({ connect: () => 1, disconnect: () => { } });
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    try {
+        for (let i = 0; i < 5; i++)
+            await f.poll();
+        assert.equal(textReads, 0, 'unbounded get_text must never read a hinted secret');
+        ownerChanged();
+        mimeRead = () => ['text/plain'];
+        for (let i = 0; i < 3; i++)
+            await f.poll();
+        assert.equal(f.frames.length, 1, 'unidentified secret re-offers remain private');
+        assert.equal(f.frames[0].params.event.sensitive, true);
+        f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+        await f.poll();
+        text = 'new allowed copy after known self-write';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+    }
+    finally {
+        display.get_selection = selection;
+        f.relay.stop();
+    }
+});
+test('t19 raising max_bytes cannot expose an oversized secret on re-offer', async () => {
+    const diff = new PollDiff({ maxBytes: 4 });
+    const f = fixture(false, diff);
+    const secret = new TextEncoder().encode('oversized secret');
+    boundedTransfer = (_type, _target, bound, stream, _cancel, done) => {
+        stream.write(secret.subarray(0, bound));
+        queueMicrotask(() => done(null, {}));
+    };
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    try {
+        await f.poll();
+        ownerChanged();
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        diff.maxBytes = 100;
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1, 'compare using the original secret prefix bound');
+        assert.deepEqual(f.frames[0].params.payloads, {});
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('t19 config change during a sensitive transfer retains the original prefix bound', async () => {
+    const diff = new PollDiff({ maxBytes: 4 });
+    const f = fixture(false, diff);
+    const secret = new TextEncoder().encode('oversized secret');
+    boundedTransfer = (_type, _target, bound, stream, _cancel, done) => {
+        stream.write(secret.subarray(0, bound));
+        diff.maxBytes = 100;
+        queueMicrotask(() => done(null, {}));
+    };
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    try {
+        await f.poll();
+        ownerChanged();
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
     }
     finally {
         f.relay.stop();
