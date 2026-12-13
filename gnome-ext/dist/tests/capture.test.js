@@ -3420,3 +3420,44 @@ test('fix1 item3 excluded switch-in copy switch-out between polls stays private'
         f.relay.stop();
     }
 });
+test('fix1 item4 unchanged ordinary text never rehashes its cached privacy identity', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    const glib = globalThis.__captureShell.GLib;
+    const compute = glib.compute_checksum_for_bytes;
+    let hashes = 0;
+    glib.compute_checksum_for_bytes = (...args) => { hashes++; return compute(...args); };
+    try {
+        await f.poll();
+        mimeRead = () => ['text/plain'];
+        text = 'ordinary cached copy';
+        ownerChanged();
+        await f.poll();
+        const before = hashes;
+        for (let i = 0; i < 10; i++)
+            await f.poll();
+        assert.equal(hashes, before);
+    }
+    finally {
+        glib.compute_checksum_for_bytes = compute;
+        f.relay.stop();
+    }
+});
+test('fix1 item4 changing the privacy identity bound invalidates the text cache', async () => {
+    const f = fixture();
+    text = 'ordinary cached identity';
+    try {
+        await f.poll();
+        const reads = textReads;
+        f.relay.sensitiveTextHash = 'unrelated-secret';
+        f.relay.sensitiveTextBound = 4;
+        await f.poll();
+        assert.equal(textReads, reads + 1);
+        f.relay.sensitiveTextBound = 8;
+        await f.poll();
+        assert.equal(textReads, reads + 2);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
