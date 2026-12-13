@@ -92,6 +92,7 @@ export class CaptureRelay {
   private initialCapture = true;
   private ownerGeneration = 0;
   private pendingReport: { fingerprint: string; initial: boolean } | null = null;
+  private failedReport: { fingerprint: string; generations: Set<number> } | null = null;
   private textReadFailures = 0;
   private textReadOwner = '';
   /** The focused window's identities at the previous poll, and of the
@@ -146,6 +147,23 @@ export class CaptureRelay {
     }
   }
 
+  /** A payload that repeatedly breaks new connections must not loop forever. */
+  private async deliverReport(fingerprint: string, send: () => Promise<unknown>): Promise<void> {
+    if (this.failedReport?.fingerprint !== fingerprint)
+      this.failedReport = { fingerprint, generations: new Set() };
+    const failedReport = this.failedReport;
+    const generation = this.ipc.relay.connectionGeneration;
+    try {
+      await completeReport(send);
+      this.failedReport = null;
+    } catch (error) {
+      failedReport.generations.add(generation);
+      if (failedReport.generations.size < 3) throw error;
+      console.log('clipmonger: capture gave up');
+      this.failedReport = null;
+    }
+  }
+
   private async pollOnce(): Promise<void> {
     if (this.diff.isReading || this.ipc.relay.capturePaused) return;
     const connectionGeneration = this.ipc.relay.connectionGeneration;
@@ -182,7 +200,7 @@ export class CaptureRelay {
         if (this.sensitiveReported === key) { this.ipc.relay.recordSuccess(); return; }
         const secret = new TextEncoder().encode(await readText(clipboard) ?? '');
         this.sensitiveTextHash = secret.length > 0 ? nativeSha256(secret) ?? null : null;
-        await completeReport(() => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
+        await this.deliverReport(`sensitive:${ownerGeneration}:${key}`, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
           clip: newClipId(), origin: 'Clipboard', source_app: null,
           sensitive: true, offers: [],
         })));
@@ -275,7 +293,7 @@ export class CaptureRelay {
         console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
         const reportInitial = this.pendingReport?.fingerprint === decision.fingerprint ? this.pendingReport.initial : initial;
         this.pendingReport = { fingerprint: decision.fingerprint, initial: reportInitial };
-        await completeReport(() => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));
+        await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));
         if (connectionGeneration === this.ipc.relay.connectionGeneration) {
           this.diff.commitReport(decision);
           this.pendingReport = null;
