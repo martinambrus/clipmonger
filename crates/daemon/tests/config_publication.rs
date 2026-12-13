@@ -14,17 +14,23 @@ fn config_save_failure_does_not_publish_live_settings() {
     let scratch = Scratch(std::env::temp_dir().join(format!("config-save-{}", Uuid::now_v7())));
     let state = DaemonState::new(Store::open(&scratch.0).unwrap());
     state.set_profile_dir(&scratch.0);
-    let before = state.handle("config.get", &json!({})).unwrap();
+    let mut before = state.handle("config.get", &json!({})).unwrap();
     fs::create_dir(scratch.0.join("config.toml")).unwrap();
-    assert!(state
+    let refused = state
         .handle(
             "config.set",
-            &json!({"key":"popup.unicode_limit","value":31})
+            &json!({"key":"popup.unicode_limit","value":31}),
         )
-        .is_err());
-    let after = state.handle("config.get", &json!({})).unwrap();
-    assert_eq!(after["config"], before["config"]);
-    assert_eq!(after["load_problems"], before["load_problems"]);
-    // The status now reports why saving is refused; the settings stay unchanged.
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("invalid config target"),
+        "{refused}"
+    );
+    assert!(scratch.0.join("config.toml").is_dir());
+    let mut after = state.handle("config.get", &json!({})).unwrap();
+    // The status now reports why saving is refused; everything else is unchanged.
     assert_eq!(after["save_blocked"], "unreadable");
+    after.as_object_mut().unwrap().remove("save_blocked");
+    before.as_object_mut().unwrap().remove("save_blocked");
+    assert_eq!(after, before);
 }
