@@ -178,13 +178,17 @@ export class CaptureRelay {
       this.previousFocus = current;
       if (!current.popup) this.lastOtherFocus = current;
       if (this.diff.preflight(mimes, focusedAppIds)) { this.ipc.relay.recordSuccess(); return; }
-      const offers: OfferInput[] = [];
+      const selected = this.diff.captureMimes(mimes);
+      const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
       let textRead = false;
       // A change during this read sets the flag again for the next poll.
       const changed = this.ownerChanged || this.selectionHandler === null;
       this.ownerChanged = false;
-      for (const mime of this.diff.captureMimes(mimes)) {
-        if (officeDocumentOffer(mime)) { offers.push({ mime, sizeHint: 0 }); continue; }
+      // Office pictures are useful only after checking whether the text is visible.
+      // Read text first even when the owner lists its images before its text.
+      selected.sort((a, b) => Number(b.startsWith('text/plain')) - Number(a.startsWith('text/plain')));
+      for (const mime of selected) {
+        if (officeDocumentOffer(mime)) continue;
         if (!this.diff.wants(mime)) continue;
         if (mime.startsWith('text/plain') || mime === 'UTF8_STRING') {
           // Every text target carries the same text: read it once.
@@ -206,6 +210,7 @@ export class CaptureRelay {
             offers.push({ mime: 'text/plain', bytes, hash });
           }
         } else {
+          if (mime.startsWith('image/') && this.diff.hasOfficeText(offers) && !this.diff.officePictures(focusedAppIds)) continue;
           // Images, file lists and rich text: read the bytes, so the extension
           // (the only capture path on GNOME Wayland) stores the whole clip.
           // Without the owner-changed signal every poll reads (fallback).
