@@ -174,7 +174,9 @@ reserved for the release that passes all seg-11 §5 gates.
 - GNOME Wayland: password hints are still observed while the daemon is
   unavailable, so a password manager exiting before reconnection cannot
   expose its copied text in history. Privacy markers wait for reconnection
-  and preserve their startup flag; ordinary payload reads wait too.
+  and preserve their startup flag; ordinary payload reads wait too. Each
+  sensitive owner's text is read once after a successful answer, while failed
+  reads keep retrying until delivery resumes.
 
 - GNOME Wayland: capture logs when repeated failures pause it. Pauses from
   local errors retry after 30 seconds; connection failures still wait for

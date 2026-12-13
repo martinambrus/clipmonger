@@ -110,7 +110,7 @@ export class CaptureRelay {
    * not per poll): set until the owner changes; the offered formats key it
    * when the owner-changed signal is missing. */
   private sensitiveReported: string | null = null;
-  private pendingSensitive: { key: string; initial: boolean; ownerGeneration: number } | null = null;
+  private pendingSensitive: { key: string; initial: boolean; ownerGeneration: number; hashed: boolean } | null = null;
   /** SHA-256 of the text of the last sensitive copy, kept only in memory.
    * When the copying app quits, GNOME's clipboard manager offers the same
    * text again without the password hint; that copy is sensitive too. */
@@ -248,11 +248,17 @@ export class CaptureRelay {
           if (readyAfterRead()) this.ipc.relay.recordSuccess();
           return;
         }
-        const secretText = await readText(clipboard);
-        const secret = new TextEncoder().encode(secretText ?? '');
-        if (secret.length > 0) this.sensitiveTextHash = nativeSha256(secret) ?? null;
         if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
-          this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration };
+          this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: false };
+        const pending = this.pendingSensitive;
+        // Retry failed reads, but do not keep pulling a known secret from its owner.
+        if (!pending.hashed) {
+          const secretText = await readText(clipboard);
+          const secret = new TextEncoder().encode(secretText ?? '');
+          if (secret.length > 0) this.sensitiveTextHash = nativeSha256(secret) ?? null;
+          pending.hashed = secretText !== null;
+          pending.initial &&= ownerGeneration === this.ownerGeneration;
+        }
         if (!readyAfterRead()) return;
         await this.deliverSensitive();
         this.ipc.relay.recordSuccess();

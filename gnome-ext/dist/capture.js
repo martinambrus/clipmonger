@@ -306,12 +306,18 @@ export class CaptureRelay {
                         this.ipc.relay.recordSuccess();
                     return;
                 }
-                const secretText = await readText(clipboard);
-                const secret = new TextEncoder().encode(secretText ?? '');
-                if (secret.length > 0)
-                    this.sensitiveTextHash = nativeSha256(secret) ?? null;
                 if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
-                    this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration };
+                    this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: false };
+                const pending = this.pendingSensitive;
+                // Retry failed reads, but do not keep pulling a known secret from its owner.
+                if (!pending.hashed) {
+                    const secretText = await readText(clipboard);
+                    const secret = new TextEncoder().encode(secretText ?? '');
+                    if (secret.length > 0)
+                        this.sensitiveTextHash = nativeSha256(secret) ?? null;
+                    pending.hashed = secretText !== null;
+                    pending.initial &&= ownerGeneration === this.ownerGeneration;
+                }
                 if (!readyAfterRead())
                     return;
                 await this.deliverSensitive();

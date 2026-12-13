@@ -1224,6 +1224,45 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded']) {
         });
     }
 }
+for (const answer of ['offline secret', '']) {
+    test(`offline sensitive reads stop after a successful ${answer ? 'nonempty' : 'empty'} answer`, async () => {
+        const f = fixture();
+        try {
+            f.connection.state = 'Degraded';
+            mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+            // A failed read must leave the same owner eligible for another attempt.
+            textRead = done => done(null);
+            await f.poll();
+            await f.poll();
+            assert.equal(textReads, 2);
+            textRead = done => done(answer);
+            await f.poll();
+            const expectedHash = answer ? createHash('sha256').update(answer).digest('hex') : null;
+            assert.equal(f.relay.sensitiveTextHash, expectedHash);
+            for (let poll = 0; poll < 5; poll++)
+                await f.poll();
+            assert.equal(textReads, 3);
+            assert.equal(f.frames.length, 0);
+            f.connection.handleHelloOk();
+            await f.poll();
+            await f.poll();
+            assert.equal(textReads, 3);
+            assert.deepEqual(flags(f.frames), [true]);
+            assert.equal(f.frames[0].params.event.sensitive, true);
+            assert.equal(f.relay.sensitiveTextHash, expectedHash);
+            ownerChanged();
+            textRead = done => done('next offline secret');
+            f.connection.state = 'Degraded';
+            await f.poll();
+            await f.poll();
+            assert.equal(textReads, 4);
+            assert.equal(f.relay.sensitiveTextHash, createHash('sha256').update('next offline secret').digest('hex'));
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
 test('a sensitive marker observed offline is delivered once when the hint remains', async () => {
     const f = fixture();
     try {
@@ -1460,6 +1499,9 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded']) {
                     mimeRead = () => phase === 'sensitive' ? ['text/plain', PASSWORD_HINT_MIME]
                         : phase === 'binary' ? ['text/plain', 'image/png'] : ['text/plain'];
                     if (pendingReport) {
+                        // Only a failed sensitive read is repeated during pending delivery.
+                        if (phase === 'sensitive')
+                            textRead = done => done(null);
                         f.fail();
                         await f.poll();
                         f.recover();
