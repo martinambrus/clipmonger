@@ -96,3 +96,16 @@ test('disable cancels all timers and emits nothing after', () => {
   clock.advance(120000);
   assert.equal(intents.length, count);
 });
+
+
+test('reconnect resumes paused capture and requests one resync after config', () => {
+  const { relay, clock, intents } = harness();
+  relay.start(); relay.handleConnected(); relay.handleHelloOk();
+  relay.recordFailure(); relay.recordFailure(); relay.recordFailure();
+  relay.handleDisconnect();
+  intents.length = 0;
+  clock.advance(1000); relay.handleConnected(); relay.handleHelloOk();
+  assert.equal(relay.capturePaused, false);
+  assert.equal(relay.consecutiveFailures, 0);
+  assert.deepEqual(kinds(intents), ['connect', 'send-hello', 'capture-resumed', 'send:events.subscribe', 'send:config.get', 'resync']);
+});

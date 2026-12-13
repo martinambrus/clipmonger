@@ -3,13 +3,17 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readCalcTargets } from './calc-targets.js';
 import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
-import { createIdGen, type Envelope } from '../src/codec.js';
-import type { IpcClient } from '../src/ipc.js';
+import { createIdGen, encodeEnvelope, type Envelope } from '../src/codec.js';
+import { Relay, FakeClock } from '../src/relay.js';
+import type { IpcClient as Client } from '../src/ipc.js';
 
 register('./shell-loader.js', import.meta.url);
 let ownerChanged: (() => void) | null = null;
 let mimeRead: () => string[] | Promise<string[]> = () => ['text/plain'];
 let text = 'synthetic first clipboard';
+let textRead: (done: (value: string | null) => void) => unknown = done => done(text);
+let nextTimer = 1;
+const timers = new Map<number, { ms: number; fn: () => unknown }>();
 let hookFails = false;
 let contentReads: string[] = [];
 let textReads = 0;
@@ -19,14 +23,18 @@ let contentBytes = new Uint8Array([1, 2]);
 (globalThis as any).__captureShell = {
   St: { ClipboardType: { CLIPBOARD: 1 }, Clipboard: { get_default: () => ({
     get_mimetypes: () => mimeRead(),
-    get_text: (_type: number, done: (_c: unknown, value: string) => void) => { textReads++; readOrder.push('text/plain'); done(null, text); },
+    get_text: (_type: number, done: (_c: unknown, value: string | null) => void) => {
+      textReads++; readOrder.push('text/plain'); return textRead(value => done(null, value));
+    },
     get_content: (_type: number, mime: string, done: (_c: unknown, value: unknown) => void) => {
       readOrder.push(mime); contentReads.push(mime); done(null, { get_data: () => contentBytes });
     },
   }) } },
   Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
   GLib: { PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
-    timeout_add: () => 1, source_remove: () => {}, file_read_link: () => '/usr/lib/libreoffice/program/soffice.bin' },
+    timeout_add: (_priority: number, ms: number, fn: () => unknown) => {
+      const id = nextTimer++; timers.set(id, { ms, fn }); return id;
+    }, source_remove: (id: number) => timers.delete(id), file_read_link: () => '/usr/lib/libreoffice/program/soffice.bin' },
 };
 (globalThis as any).global = { display: { get_focus_window: () => focusWindow, get_selection: () => ({
   connect: (_signal: string, changed: (_s: unknown, type: number) => void) => {
@@ -36,6 +44,28 @@ let contentBytes = new Uint8Array([1, 2]);
   }, disconnect: () => {},
 }) } };
 const { CaptureRelay } = await import('../src/capture.js');
+const { IpcClient } = await import('../src/ipc.js');
+
+async function daemonError(code: string): Promise<Error> {
+  const ipc = new IpcClient();
+  const error = ipc.relay.registerPending('reply').catch(error => error as Error);
+  let line: string | null = encodeEnvelope({ v: 'ipc/v1', id: 'reply', kind: 'res', error: { code, message: 'refused', retryable: false } });
+  (ipc as any).input = {
+    read_line_async: (_priority: number, _cancel: unknown, done: (input: unknown, result: unknown) => void) => done((ipc as any).input, null),
+    read_line_finish_utf8: () => { const result = line; line = null; return [result]; },
+  };
+  await (ipc as any).readLoop();
+  return await error as Error;
+}
+
+async function expireTextRead(): Promise<void> {
+  // Let the MIME read finish and install the text watchdog without real waits.
+  await Promise.resolve();
+  const watchdog = [...timers].find(([, timer]) => timer.ms === 1500);
+  assert.ok(watchdog, 'text watchdog installed');
+  timers.delete(watchdog[0]);
+  watchdog[1].fn();
+}
 
 function fixture(failedHook = false, diff = new PollDiff()) {
   contentReads = [];
@@ -47,14 +77,22 @@ function fixture(failedHook = false, diff = new PollDiff()) {
   hookFails = failedHook;
   mimeRead = () => ['text/plain'];
   text = 'synthetic first clipboard';
+  textRead = done => done(text);
+  timers.clear();
   const frames: Envelope[] = [];
-  let reject = false;
-  const ipc = { nextId: createIdGen(), relay: { capturePaused: false, recordSuccess() {}, recordFailure() {} },
-    request: async (frame: Envelope) => { frames.push(frame); if (reject) throw new Error('offline'); },
+  let rejection: Error | null = null;
+  let reply: unknown;
+  const clock = new FakeClock();
+  const connection = new Relay({ clock });
+  connection.start(); connection.handleConnected(); connection.handleHelloOk();
+  const ipc = { nextId: createIdGen(), relay: connection,
+    request: async (frame: Envelope) => { frames.push(frame); if (rejection) throw rejection; return reply; },
   };
-  const relay = new CaptureRelay(ipc as unknown as IpcClient, diff);
+  const relay = new CaptureRelay(ipc as unknown as Client, diff);
   relay.start();
-  return { frames, relay, fail: () => { reject = true; }, recover: () => { reject = false; },
+  return { frames, relay, connection, fail: (error = new Error('offline')) => { rejection = error; }, recover: () => { rejection = null; },
+    respond: (result: unknown) => { reply = result; },
+    reconnect: () => { connection.handleDisconnect(); clock.advance(1000); connection.handleConnected(); connection.handleHelloOk(); },
     poll: () => (relay as unknown as { pollOnce(): Promise<void> }).pollOnce() };
 }
 function flags(frames: Envelope[]): boolean[] {
@@ -319,5 +357,171 @@ test('relay rereads pictures after stop and start without an owner signal', asyn
     assert.deepEqual(contentReads, ['image/png', 'image/png']);
     await f.poll();
     assert.deepEqual(contentReads, ['image/png', 'image/png']);
+  } finally { f.relay.stop(); }
+});
+
+
+for (const message of ['not connected', 'timeout', 'disconnected', 'socket closed']) {
+  test(`transport rejection (${message}) retries the same clipboard on the next poll`, async () => {
+    const f = fixture();
+    try {
+      f.fail(new Error(message));
+      await f.poll();
+      f.recover();
+      await f.poll();
+      await f.poll();
+      assert.equal(f.frames.length, 2);
+      assert.deepEqual((f.frames[0].params as any).payloads, (f.frames[1].params as any).payloads);
+      assert.equal(f.connection.consecutiveFailures, 0);
+    } finally { f.relay.stop(); }
+  });
+}
+
+for (const code of ['bad_params', 'format_limit', 'privacy']) {
+  test(`daemon decision (${code}) is consumed once and does not pause capture`, async () => {
+    const refusal = await daemonError(code);
+    const f = fixture();
+    try {
+      f.fail(refusal);
+      for (let copy = 0; copy < 3; copy++) {
+        text = `synthetic refused ${copy}`;
+        await f.poll();
+        assert.equal(f.connection.consecutiveFailures, 0);
+        await f.poll();
+      }
+      assert.equal(f.frames.length, 3);
+      assert.equal(f.connection.consecutiveFailures, 0);
+      assert.equal(f.connection.capturePaused, false);
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('accepted:false is a completed decision and is not retried', async () => {
+  const f = fixture();
+  try {
+    f.respond({ accepted: false });
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+  } finally { f.relay.stop(); }
+});
+
+test('reconnect reports the current clipboard once as an initial observation', async () => {
+  const f = fixture();
+  try {
+    await f.poll();
+    f.reconnect();
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(flags(f.frames), [true, true]);
+    ownerChanged!();
+    text = 'synthetic new copy after reconnect';
+    await f.poll();
+    assert.deepEqual(flags(f.frames), [true, true, false]);
+  } finally { f.relay.stop(); }
+});
+
+test('three offline failures pause until reconnect, then capture the missed clipboard once', async () => {
+  const f = fixture();
+  try {
+    f.fail();
+    for (let poll = 0; poll < 3; poll++) await f.poll();
+    assert.equal(f.connection.capturePaused, true);
+    await f.poll();
+    assert.equal(f.frames.length, 3);
+    f.recover(); f.reconnect();
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 4);
+    assert.equal(flags(f.frames).at(-1), true);
+  } finally { f.relay.stop(); }
+});
+
+test('reconnect preserves the pending self-write suppression', async () => {
+  const f = fixture();
+  try {
+    await f.poll();
+    text = 'synthetic paste after reconnect';
+    f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+    f.reconnect();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+  } finally { f.relay.stop(); }
+});
+
+test('a text timeout skips the partial Office report and retries text plus rich formats once', async () => {
+  const f = fixture();
+  let late: ((value: string | null) => void) | undefined;
+  try {
+    mimeRead = () => ['image/png', 'text/html', 'text/rtf', 'text/plain', 'application/x-openoffice-objectdescriptor-xml'];
+    textRead = done => { late = done; };
+    const pending = f.poll();
+    await expireTextRead(); await pending;
+    assert.equal(f.frames.length, 0);
+    assert.deepEqual(contentReads, []);
+    late!('late answer must not alter the next read');
+    textRead = done => done(text);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    const params = f.frames[0].params as any;
+    assert.equal(params.payloads['text/plain'], Buffer.from(text).toString('base64'));
+    assert.equal(params.payloads['text/html'], 'AQI=');
+    assert.equal(params.payloads['text/rtf'], 'AQI=');
+  } finally { f.relay.stop(); }
+});
+
+for (const failure of ['timeout', 'null', 'reject', 'throw']) {
+  test(`three consecutive failed text reads (${failure}) allow the remaining formats`, async () => {
+    const f = fixture();
+    try {
+      mimeRead = () => ['text/plain', 'text/html', 'image/png'];
+      textRead = done => {
+        if (failure === 'null') done(null);
+        else if (failure === 'reject') return Promise.reject(new Error('read failed'));
+        else if (failure === 'throw') throw new Error('read failed');
+      };
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        const pending = f.poll();
+        if (failure === 'timeout') await expireTextRead();
+        await pending;
+        assert.equal(f.frames.length, attempt < 3 ? 0 : 1);
+      }
+      const params = f.frames[0].params as any;
+      assert.equal(params.payloads['text/plain'], undefined);
+      assert.equal(params.payloads['text/html'], 'AQI=');
+      assert.equal(params.payloads['image/png'], 'AQI=');
+      assert.equal(f.connection.capturePaused, false);
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('an answered empty text retains the available rich copy immediately', async () => {
+  const f = fixture();
+  try {
+    text = '';
+    mimeRead = () => ['text/plain', 'text/html'];
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    assert.equal((f.frames[0].params as any).payloads['text/html'], 'AQI=');
+  } finally { f.relay.stop(); }
+});
+
+test('failed text read allowance resets for a new owner and after a successful read', async () => {
+  const f = fixture();
+  try {
+    mimeRead = () => ['text/plain', 'text/html'];
+    textRead = done => done(null);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 0);
+    ownerChanged!();
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 0);
+    textRead = done => done(text);
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+    textRead = done => done(null);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    await f.poll();
+    assert.equal(f.frames.length, 2);
   } finally { f.relay.stop(); }
 });
