@@ -754,11 +754,22 @@ fn busy_config_reports_unwritable_without_a_permissions_notice() {
     let path = profile.dir.join("config.toml");
     fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
     let ready = profile.dir.join("ready");
-    let mut child = Command::new(&path)
+    let mut command = Command::new(&path);
+    command
         .args(["--exact", "busy_config_status_child", "--ignored"])
-        .env("CLIPMONGER_BUSY_READY", &ready)
-        .spawn()
-        .unwrap();
+        .env("CLIPMONGER_BUSY_READY", &ready);
+    // Another test's fork can briefly inherit the copy's writable descriptor.
+    let mut attempts = 0;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 4 => {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => panic!("could not start busy-config helper: {error}"),
+        }
+    };
     let start = Instant::now();
     while !ready.exists() && start.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(10));
