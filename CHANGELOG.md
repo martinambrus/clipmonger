@@ -163,6 +163,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Windows installer checks also verify the temporary helper used to stop
+  programs during an upgrade.
+
 - Silent Windows installs and uninstalls no longer wait for message-box
   answers. Silent uninstalls keep the default profile.
 
