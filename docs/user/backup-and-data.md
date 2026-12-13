@@ -96,6 +96,10 @@ silently. Its preview reads, for example:
 Too large — not saved (16 MiB limit): image/png (25165824 B)
 ```
 
+When the size is not known, the stub says `(size unknown)` instead. On GNOME
+this is the usual case, because Clipmonger stops reading a copy as soon as it
+passes the limit.
+
 A stub cannot be pasted. To keep larger items, raise **Monitor maximum
 bytes** on the History tab of Settings.
 
