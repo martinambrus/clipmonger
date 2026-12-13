@@ -28,7 +28,7 @@ ShowUninstDetails show
 !define MUI_ICON "clipmonger.ico"
 !define MUI_UNICON "clipmonger.ico"
 
-!define MUI_WELCOMEPAGE_TEXT "This wizard installs Clipmonger or upgrades the existing installation in place.$\r$\n$\r$\nYour profile and start-on-login settings are kept during an upgrade."
+!define MUI_WELCOMEPAGE_TEXT "This wizard installs Clipmonger or upgrades the existing installation in place.$\r$\n$\r$\nYour profile and start-on-login settings are kept during an upgrade.$\r$\n$\r$\nSetup closes Clipmonger if it is running."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TEXT "Clipmonger is installed. It will start at your next sign-in if start-on-login is enabled. You can also start it from the Start menu.$\r$\n$\r$\nClick Finish to close this wizard."
