@@ -39,6 +39,9 @@ export class IpcClient {
   readonly relay: Relay;
   readonly nextId = createIdGen('e');
   onConfig: (result: unknown) => void = () => {};
+  captureReady = true;
+  private configSerial = 0;
+  private configTimer: unknown = null;
   onEvent: (env: Envelope) => void = () => {};
   private conn: any = null;
   private out: any = null;
@@ -60,9 +63,33 @@ export class IpcClient {
         else if (intent.type === 'send-hello') void this.sendHello();
         else if (intent.type === 'send' && intent.method === 'ping') void this.request(pingRequest(this.nextId())).then(() => this.relay.handlePong()).catch(() => {});
         else if (intent.type === 'send' && intent.method === 'events.subscribe') void this.request(eventsSubscribeRequest(this.nextId())).catch(() => {});
-        else if (intent.type === 'send' && intent.method === 'config.get') void this.request(configGetRequest(this.nextId())).then((r) => this.onConfig(r)).catch(() => {});
+        else if (intent.type === 'send' && intent.method === 'config.get') void this.refreshConfig();
       },
     });
+  }
+  private async refreshConfig(): Promise<void> {
+    const epoch = this.socketEpoch;
+    const serial = ++this.configSerial;
+    this.captureReady = false;
+    if (this.configTimer !== null) systemClock.clearTimeout(this.configTimer);
+    // Capture can use the last known config after a bounded wait, even if
+    // this daemon answers pings but never answers its config request.
+    this.configTimer = systemClock.setTimeout(() => {
+      this.configTimer = null;
+      if (epoch === this.socketEpoch && serial === this.configSerial) this.captureReady = true;
+    }, 3000);
+    try {
+      const result = await this.request(configGetRequest(this.nextId()));
+      if (epoch !== this.socketEpoch || serial !== this.configSerial) return;
+      this.onConfig(result);
+      this.captureReady = true;
+    } catch { /* use the last known config when the wait expires */ }
+    finally {
+      if (epoch === this.socketEpoch && serial === this.configSerial && this.captureReady && this.configTimer !== null) {
+        systemClock.clearTimeout(this.configTimer);
+        this.configTimer = null;
+      }
+    }
   }
   start(): void { this.relay.start(); }
   private async connect(): Promise<void> {
@@ -190,6 +217,9 @@ export class IpcClient {
     if (epoch === this.socketEpoch) { this.closeSocket(); this.relay.handleDisconnect(); }
   }
   private closeSocket(): void {
+    this.captureReady = false;
+    if (this.configTimer !== null) systemClock.clearTimeout(this.configTimer);
+    this.configTimer = null;
     this.socketEpoch++; this.writes = Promise.resolve();
     this.cancellable.cancel();
     try { this.conn?.close(null); } catch { /* already closed */ }
