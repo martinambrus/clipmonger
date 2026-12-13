@@ -273,6 +273,18 @@ pub struct BackupRestoreResult {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autostart_warning: Option<AutostartWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_warning: Option<RestoreConfigWarning>,
+}
+/// The archive's settings were skipped while the rest of the profile was restored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreConfigWarning {
+    pub code: RestoreConfigWarningCode,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreConfigWarningCode {
+    Unreadable,
 }
 /// The saved setting could not be applied after restoring the profile.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
