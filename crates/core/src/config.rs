@@ -860,6 +860,9 @@ fn sanitize_table(
             path.join(".").as_str(),
             "privacy.denylist" | "privacy.ignore_patterns" | "monitor.ignores"
         ) {
+            if value.is_str() {
+                *value = toml::Value::Array(vec![value.clone()]);
+            }
             if let Some(entries) = value.as_array_mut() {
                 sanitize_privacy_list(entries, &path.join("."), problems);
                 return true;
@@ -880,14 +883,27 @@ fn sanitize_table(
         if keep_setting(&path, value, problems) {
             return true;
         }
-        let fallback = match path.join(".").as_str() {
-            "privacy.strict" | "popup.hide_from_capture" => true,
-            "updates.check" => false,
-            _ => return false,
-        };
-        *value = toml::Value::Boolean(fallback);
-        true
+        if let Some(fallback) = safer_fallback(&path.join(".")) {
+            *value = fallback;
+            return true;
+        }
+        false
     });
+}
+
+fn safer_fallback(path: &str) -> Option<toml::Value> {
+    let (key, enabled) = match path {
+        "privacy.strict" | "popup.hide_from_capture" => return Some(toml::Value::Boolean(true)),
+        "updates.check" => return Some(toml::Value::Boolean(false)),
+        "privacy" => ("strict", true),
+        "popup" => ("hide_from_capture", true),
+        "updates" => ("check", false),
+        _ => return None,
+    };
+    Some(toml::Value::Table(toml::Table::from_iter([(
+        key.into(),
+        toml::Value::Boolean(enabled),
+    )])))
 }
 
 fn keep_setting(
