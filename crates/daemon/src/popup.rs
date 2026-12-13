@@ -2080,6 +2080,43 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn owner_exit_subset_does_not_push_history_changed() {
+        let (state, sock, _) = served("owner-exit-history-event").await;
+        let mut stream = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[HISTORY_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+        let rich = vec![
+            ("text/plain".into(), b"office selection".to_vec()),
+            ("text/html".into(), b"<b>office selection</b>".to_vec()),
+            ("text/rtf".into(), b"{\\rtf1 office selection}".to_vec()),
+        ];
+        assert!(state.ingest_capture("gnome", false, &rich));
+        state.ingest_capture(
+            "gnome",
+            false,
+            &[(
+                "text/plain;charset=utf-8".into(),
+                b"office selection".to_vec(),
+            )],
+        );
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let _ = tx.send(stream.next_event().map(|(method, _)| method));
+            }
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap(),
+            HISTORY_CHANGED_TOPIC
+        );
+        assert!(
+            rx.recv_timeout(Duration::from_secs(2)).is_err(),
+            "the owner-exit fallback must not announce a history change"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn extension_press_with_the_ui_popup_focused_pushes_toggle() {
         let (state, sock, _) = served("ext-toggle").await;
         let stream = subscribe(&sock);

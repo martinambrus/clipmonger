@@ -2287,6 +2287,30 @@ fn store_payloads_from(
     }
 }
 
+fn newest_capture_contains(
+    store: &Store,
+    payloads: &[(String, Vec<u8>)],
+) -> Result<bool, IpcError> {
+    if payloads.is_empty() {
+        return Ok(false);
+    }
+    let query_error =
+        |_: CoreError| IpcError::new("unavailable", "capture history query failed".into());
+    let newest = store.list_history(1, 0, false).map_err(query_error)?;
+    let Some(clip) = newest.first() else {
+        return Ok(false);
+    };
+    let Some((_, stored)) = store.get_clip(clip.id).map_err(query_error)? else {
+        return Ok(false);
+    };
+    let plain = |mime: &str| clipmonger_core::config::format_class(mime) == Some("text");
+    Ok(payloads.iter().all(|(mime, bytes)| {
+        stored.iter().any(|(old_mime, old_bytes)| {
+            bytes == old_bytes && (mime == old_mime || (plain(mime) && plain(old_mime)))
+        })
+    }))
+}
+
 fn capture_store_error(origin: &str, reason: Option<StoreFailure>) -> IpcError {
     let failure = reason.unwrap_or_else(|| StoreFailure::fixed("store_failed"));
     daemon_runtime_emit(
@@ -3920,6 +3944,11 @@ impl DaemonState {
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
         drop(gate);
+        // A companion write can change the newest row. Compare before either
+        // write so an owner losing formats leaves history and timestamps alone.
+        if capture && !sensitive && newest_capture_contains(store, payloads)? {
+            return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
+        }
         let picture =
             Self::store_office_picture(store, origin, extras.picture, extras.source_app, cfg);
         let outcome = self.store_capture_payloads(store, origin, sensitive, payloads, capture);
@@ -12113,6 +12142,8 @@ mod cli_copy_tests;
 
 #[cfg(test)]
 mod office_split_tests;
+#[cfg(test)]
+mod owner_exit_tests;
 #[cfg(all(test, linux_x11))]
 mod primary_paste_tests;
 #[cfg(test)]
