@@ -1132,7 +1132,7 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
             await f.poll();
             assert.equal(f.frames.length, 1);
             assert.equal(contentReads.length, 3);
-            assert.deepEqual(f.relay.binaryOffers.get('image/png'), { mime: 'image/png', sizeHint: 0 });
+            assert.deepEqual(f.relay.binaryOffers.get('image/png').offer, { mime: 'image/png', sizeHint: 0 });
             assert.equal(f.connection.capturePaused, false);
         }
         finally {
@@ -2431,6 +2431,42 @@ test('bounded data above max_bytes is sized without copying when its format limi
         f.relay.stop();
     }
 });
+for (const setting of ['maxBytes', 'formatLimits']) {
+    test(`binary cache re-reads the same owner when ${setting} changes`, async () => {
+        const diff = new PollDiff({ maxBytes: 10, formatLimits: setting === 'maxBytes' ? {} : { image: 10 } });
+        const f = fixture(false, diff);
+        mimeRead = () => ['image/png'];
+        const bytes = new Uint8Array(50).fill(42);
+        const bounds = [];
+        boundedTransfer = (_type, _mime, bound, stream, _cancel, done) => {
+            bounds.push(bound);
+            stream.write(bytes.subarray(0, bound));
+            queueMicrotask(() => done(null, {}));
+        };
+        try {
+            await f.poll();
+            await f.poll();
+            assert.equal(bounds.length, 1);
+            assert.deepEqual(f.frames[0].params.payloads, {});
+            if (setting === 'maxBytes')
+                diff.maxBytes = 100;
+            else {
+                diff.maxBytes = 100;
+                await f.poll();
+                diff.formatLimits = { image: 100 };
+            }
+            await f.poll();
+            await f.poll();
+            assert.deepEqual(bounds, setting === 'maxBytes' ? [11, 101] : [11, 11, 101]);
+            const report = f.frames.at(-1).params;
+            assert.equal(report.payloads['image/png'], Buffer.from(bytes).toString('base64'));
+            assert.deepEqual(report.event.offers, [{ mime: 'image/png', bytes_hint: bytes.length }]);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
 test('socket output reuses the single envelope encoding', async () => {
     const ipc = new IpcClient();
     const Encoder = globalThis.TextEncoder;

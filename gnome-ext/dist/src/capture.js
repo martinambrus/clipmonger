@@ -212,8 +212,7 @@ export class CaptureRelay {
      * last focused window that was not the popup. */
     previousFocus = { ids: [], appId: null };
     lastOtherFocus = { ids: [], appId: null };
-    /** Non-text offers read since the clipboard owner last changed: an image
-     * is read once per change, not on every poll. */
+    /** Reuse non-text reads while the owner and limits stay the same. */
     binaryOffers = new Map();
     ownerChanged = true;
     /** The sensitive clipboard already reported (one privacy skip per copy,
@@ -463,7 +462,8 @@ export class CaptureRelay {
                 if (!this.diff.wants(mime))
                     continue;
                 // Format limits decide whether to drop one format before applying the whole-copy cap.
-                const limit = formatLimit(mime, this.diff.formatLimits) || this.diff.maxBytes;
+                const maxBytes = this.diff.maxBytes;
+                const limit = formatLimit(mime, this.diff.formatLimits) || maxBytes;
                 if (mime.startsWith('text/plain') || mime === 'UTF8_STRING') {
                     // Every text target carries the same text: read it once.
                     if (textRead)
@@ -534,11 +534,12 @@ export class CaptureRelay {
                     // (the only capture path on GNOME Wayland) stores the whole clip.
                     // Without the owner-changed signal every poll reads (fallback).
                     const cached = changed ? undefined : this.binaryOffers.get(mime);
-                    if (cached) {
-                        offers.push(cached);
+                    // A larger limit needs fresh bytes instead of the old bounded prefix.
+                    if (cached?.limit === limit && cached.maxBytes === maxBytes) {
+                        offers.push(cached.offer);
                         continue;
                     }
-                    const read = await readOffer(this.boundedState, clipboard, mime, mime, limit, this.diff.maxBytes);
+                    const read = await readOffer(this.boundedState, clipboard, mime, mime, limit, maxBytes);
                     if (!readyAfterRead())
                         return;
                     if (ownerGeneration !== this.ownerGeneration)
@@ -548,10 +549,11 @@ export class CaptureRelay {
                     const offer = read ?? { mime, sizeHint: 0 };
                     // Cache the fallback too: a broken owner gets only three requests
                     // and cannot turn the same copy into a second clip on a later poll.
+                    const entry = { offer, limit, maxBytes };
                     if (read === null)
-                        failedBinaryOffers.push(offer);
+                        failedBinaryOffers.push(entry);
                     else
-                        this.binaryOffers.set(mime, offer);
+                        this.binaryOffers.set(mime, entry);
                     offers.push(offer);
                 }
             }
@@ -566,8 +568,8 @@ export class CaptureRelay {
                     this.ipc.relay.recordSuccess();
                     return;
                 }
-                for (const offer of failedBinaryOffers)
-                    this.binaryOffers.set(offer.mime, offer);
+                for (const entry of failedBinaryOffers)
+                    this.binaryOffers.set(entry.offer.mime, entry);
             }
             else
                 this.binaryReadFailures = 0;
