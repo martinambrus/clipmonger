@@ -2581,6 +2581,58 @@ test('t19 capture pause logs once at warning level with its reason and once on r
   } finally { ipc.disable(); console.warn = warn; console.log = log; }
 });
 
+for (const fallback of [false, true]) {
+  test(`t19 reconnect holds capture until config is applied or bounded fallback=${fallback}`, async () => {
+    const diff = new PollDiff();
+    const f = fixture(false, diff);
+    const ipc = new IpcClient();
+    let answer: (config: unknown) => void = () => {};
+    ipc.request = async (frame: Envelope) => {
+      if (frame.method === 'config.get') return await new Promise(resolve => { answer = resolve; });
+      if (frame.method === 'capture.report') f.frames.push(frame);
+      return {};
+    };
+    ipc.onConfig = () => { diff.denylist = ['private-editor']; };
+    (f.relay as any).ipc = ipc;
+    focusWindow = { get_wm_class: () => 'private-editor' };
+    try {
+      ipc.relay.handleHelloOk();
+      await f.poll();
+      assert.equal(f.frames.length, 0, 'old config must not permit the first reconnect capture');
+      assert.equal(textReads, 0);
+      if (fallback) {
+        const deadline = [...timers].find(([, timer]) => timer.ms === 3000);
+        assert.ok(deadline, 'config wait has a bounded fallback');
+        timers.delete(deadline[0]); deadline[1].fn();
+        await f.poll(); assert.equal(f.frames.length, 1);
+      } else {
+        answer({}); await Promise.resolve(); await Promise.resolve();
+        await f.poll(); await f.poll();
+        assert.equal(f.frames.length, 0, 'new denylist applies before capture resumes');
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        await f.poll(); ownerChanged!(); text = 'new allowed copy after config'; await f.poll();
+        assert.equal(f.frames.length, 1);
+      }
+    } finally { ipc.disable(); f.relay.stop(); }
+  });
+}
+
+test('t19 stale config replies cannot apply to a replacement connection', async () => {
+  const ipc = new IpcClient();
+  const answers: Array<(r: unknown) => void> = [];
+  const applied: unknown[] = [];
+  ipc.request = async frame => frame.method === 'config.get' ? await new Promise(resolve => answers.push(resolve)) : {};
+  ipc.onConfig = result => applied.push(result);
+  try {
+    ipc.relay.handleHelloOk();
+    (ipc as any).closeSocket(); ipc.relay.handleHelloOk();
+    answers[0]('stale'); await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(applied, []);
+    answers[1]('current'); await Promise.resolve(); await Promise.resolve();
+    assert.deepEqual(applied, ['current']);
+  } finally { ipc.disable(); }
+});
+
 test('t19 sensitive observation never falls back to unbounded St reads', async () => {
   const f = fixture();
   const display = (globalThis as any).global.display;

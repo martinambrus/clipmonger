@@ -395,7 +395,7 @@ export class CaptureRelay {
         const ownerGeneration = this.ownerGeneration;
         const ownerChanged = this.ownerChanged;
         const readyAfterRead = () => {
-            if (this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused)
+            if (this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused && this.ipc.captureReady !== false)
                 return true;
             // Keep the pending copy and its cache invalidation until delivery resumes.
             if (ownerGeneration === this.ownerGeneration)
@@ -508,10 +508,10 @@ export class CaptureRelay {
             if (this.refusedSource && this.selectionHandler !== null && this.refusedSource.generation !== ownerGeneration)
                 this.refusedSource = null;
             if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist') {
-                this.refusedSource = { generation: ownerGeneration, identity: this.selectionHandler === null && this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused
+                this.refusedSource = { generation: ownerGeneration, identity: this.selectionHandler === null && this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused && this.ipc.captureReady !== false
                         ? await this.refusalIdentity(clipboard, mimes) : null };
             }
-            else if (this.refusedSource && this.selectionHandler === null && this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused) {
+            else if (this.refusedSource && this.selectionHandler === null && this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused && this.ipc.captureReady !== false) {
                 const identity = await this.refusalIdentity(clipboard, mimes);
                 if (identity !== null) {
                     if (this.refusedSource.identity === null)
