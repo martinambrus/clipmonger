@@ -7799,3 +7799,26 @@ fn settings_clean_unwritable_config_shows_write_probe_notice() {
         "Changes cannot be saved because config.toml could not be opened for writing.",
     );
 }
+
+#[test]
+fn update_notice_error_survives_the_other_notice_key_being_applied() {
+    for (button, refused, applied) in [
+        ("OK", "updates.notice_shown", "updates.check"),
+        ("Turn off", "updates.check", "updates.notice_shown"),
+    ] {
+        let mut rig = update_notice_rig();
+        click_popup_widget(&mut rig, button);
+        let message = "config.toml could not be opened for writing";
+        rig.push(UiEvent::ConfigSetFailed {
+            key: refused.into(),
+            message: message.into(),
+        });
+        assert!(rig.show().painted(message));
+        rig.push(UiEvent::ConfigApplied(applied.into()));
+        let pass = rig.show();
+        assert!(pass.painted(strings::text("update.notice")));
+        assert!(pass.painted(message));
+        rig.push(UiEvent::ConfigApplied(refused.into()));
+        assert!(!rig.show().painted(message));
+    }
+}

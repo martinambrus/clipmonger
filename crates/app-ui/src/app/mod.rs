@@ -192,7 +192,7 @@ pub struct PopupApp {
     update_started: Option<Instant>,
     update_notice_seen: bool,
     update_notice_pending: Option<&'static str>,
-    update_notice_error: Option<String>,
+    update_notice_error: Option<(String, String)>,
     /// The feed to check; `None` (tests) never checks or shows the notice.
     update_feed: Option<String>,
     preview_width: u32,
@@ -1057,7 +1057,11 @@ impl PopupApp {
                 }
             }
             UiEvent::ConfigApplied(key) => {
-                if matches!(key.as_str(), "updates.check" | "updates.notice_shown") {
+                if self
+                    .update_notice_error
+                    .as_ref()
+                    .is_some_and(|(refused, _)| refused == &key)
+                {
                     self.update_notice_error = None;
                 }
                 if self.finish_update_notice_save(&key, None) {
@@ -1509,13 +1513,19 @@ impl PopupApp {
         }
         self.update_notice_pending = None;
         if let Some(message) = error {
-            self.update_notice_error = Some(message.to_string());
+            self.update_notice_error = Some((key.to_string(), message.to_string()));
             return true;
         }
         if let Ok(mut config) = self.config.lock() {
             if let Some(doc) = &mut config.doc {
                 doc.set_saved(key, Value::Bool(key == "updates.notice_shown"));
             }
+        }
+        if self
+            .update_settings()
+            .is_some_and(|(enabled, acknowledged)| !enabled || acknowledged)
+        {
+            self.update_notice_error = None;
         }
         if key == "updates.check" {
             self.update = None;
