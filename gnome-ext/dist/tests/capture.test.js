@@ -413,18 +413,18 @@ test('accepted:false is a completed decision and is not retried', async () => {
         f.relay.stop();
     }
 });
-test('reconnect reports the current clipboard once as an initial observation', async () => {
+test('reconnect does not resurrect a deleted clip still on the clipboard', async () => {
     const f = fixture();
     try {
         await f.poll();
         f.reconnect();
         await f.poll();
         await f.poll();
-        assert.deepEqual(flags(f.frames), [true, true]);
+        assert.deepEqual(flags(f.frames), [true]);
         ownerChanged();
         text = 'synthetic new copy after reconnect';
         await f.poll();
-        assert.deepEqual(flags(f.frames), [true, true, false]);
+        assert.deepEqual(flags(f.frames), [true, false]);
     }
     finally {
         f.relay.stop();
@@ -616,5 +616,77 @@ test('text retry preserves the initial observation until a new owner replaces it
         finally {
             f.relay.stop();
         }
+    }
+});
+test('a copy made while capture is paused is sent once after reconnect without initial', async () => {
+    const f = fixture();
+    try {
+        await f.poll();
+        text = 'undelivered before pause';
+        ownerChanged();
+        f.fail();
+        await f.poll();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.connection.capturePaused, true);
+        text = 'new copy while paused';
+        ownerChanged();
+        await f.poll();
+        f.recover();
+        f.reconnect();
+        await f.poll();
+        await f.poll();
+        assert.deepEqual(flags(f.frames), [true, false, false, false, false]);
+        assert.equal(f.frames.at(-1).params.payloads['text/plain'], Buffer.from(text).toString('base64'));
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('pending reports retain their initial flag across reconnect and mid-request changes', async () => {
+    for (const startup of [false, true]) {
+        for (const duringRequest of [false, true]) {
+            const f = fixture();
+            try {
+                if (!startup) {
+                    await f.poll();
+                    text = 'new pending copy';
+                    ownerChanged();
+                }
+                if (duringRequest) {
+                    const ipc = f.relay.ipc;
+                    const request = ipc.request;
+                    ipc.request = async (frame) => { const result = await request(frame); f.reconnect(); return result; };
+                    await f.poll();
+                    ipc.request = request;
+                }
+                else {
+                    f.fail();
+                    await f.poll();
+                    f.recover();
+                    f.reconnect();
+                }
+                await f.poll();
+                await f.poll();
+                assert.deepEqual(flags(f.frames), startup ? [true, true] : [true, false, false]);
+            }
+            finally {
+                f.relay.stop();
+            }
+        }
+    }
+});
+test('reconnect reuses binary offers when the clipboard owner has not changed', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['image/png'];
+        await f.poll();
+        f.reconnect();
+        await f.poll();
+        assert.deepEqual(contentReads, ['image/png']);
+        assert.equal(f.frames.length, 1);
+    }
+    finally {
+        f.relay.stop();
     }
 });

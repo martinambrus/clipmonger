@@ -177,8 +177,8 @@ reserved for the release that passes all seg-11 §5 gates.
   formats are captured so an unresponsive program cannot block capture.
 
 - GNOME Wayland: copies made while Clipmonger is stopped or restarting are
-  retried when it reconnects. Refused copies are not repeatedly submitted,
-  and reconnecting does not duplicate content already in history.
+  retried when it reconnects. Refused copies are not repeatedly submitted;
+  a reconnect only retries copies whose delivery is still pending.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
