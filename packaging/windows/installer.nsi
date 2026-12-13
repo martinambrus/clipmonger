@@ -51,33 +51,36 @@ Function .onInit
   StrCpy $InstallChanged 0
   IfFileExists "$INSTDIR\*.*" 0 init_done
   IfFileExists "$INSTDIR\uninstall.exe" 0 check_empty
-  IfFileExists "$INSTDIR\clipmonger.exe" 0 check_empty
   IfFileExists "$INSTDIR\uninstall.exe\*.*" check_empty 0
-  IfFileExists "$INSTDIR\clipmonger.exe\*.*" check_empty 0
-  # Files identify installations whose registration is missing or incomplete.
-  # A readable registration must not point at another installation.
+  # Matching registration also identifies a damaged install missing its UI.
+  # Without it, require both file markers; a different registration is unsafe.
   ClearErrors
   ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "UninstallString"
   ${IfNot} ${Errors}
   ${AndIf} $0 != ""
-  ${AndIf} $0 != '"$INSTDIR\uninstall.exe"'
-  ${AndIf} $0 != "$INSTDIR\uninstall.exe"
-    MessageBox MB_ICONSTOP "The Clipmonger uninstall registration points elsewhere. Resolve it before upgrading this installation." /SD IDOK
-    SetErrorLevel 1
-    Abort
+    ${If} $0 != '"$INSTDIR\uninstall.exe"'
+    ${AndIf} $0 != "$INSTDIR\uninstall.exe"
+      MessageBox MB_ICONSTOP "The Clipmonger uninstall registration points elsewhere. $INSTDIR cannot be upgraded. If it is a damaged Clipmonger installation, run uninstall.exe in it or remove the folder." /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+    StrCpy $UpgradeMode 1
+    Goto init_done
   ${EndIf}
+  IfFileExists "$INSTDIR\clipmonger.exe" 0 check_empty
+  IfFileExists "$INSTDIR\clipmonger.exe\*.*" check_empty 0
   StrCpy $UpgradeMode 1
   Goto init_done
 check_empty:
-  # Empty directories are safe for a fresh install; all other contents need
-  # both installation markers before we may replace anything.
+  # Empty directories are safe for a fresh install; other contents need the
+  # file markers or the uninstaller plus matching registration checked above.
   ClearErrors
   FindFirst $0 $1 "$INSTDIR\*.*"
   ${DoUntil} ${Errors}
     ${If} $1 != "."
     ${AndIf} $1 != ".."
       FindClose $0
-      MessageBox MB_ICONSTOP "The installation directory contains files that do not identify a Clipmonger installation. Resolve its contents before installing." /SD IDOK
+      MessageBox MB_ICONSTOP "$INSTDIR contains files that do not identify a Clipmonger installation. If it is a damaged Clipmonger installation, run uninstall.exe in it or remove the folder." /SD IDOK
       SetErrorLevel 1
       Abort
     ${EndIf}
