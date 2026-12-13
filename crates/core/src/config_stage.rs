@@ -16,6 +16,34 @@ pub struct ConfigStage {
 }
 
 impl ConfigStage {
+    /// Check that an existing destination can be replaced without bypassing its permissions.
+    ///
+    /// # Errors
+    /// Returns an I/O error for links, other non-files, or a file we cannot write.
+    pub fn check_target(target: &Path) -> std::io::Result<()> {
+        match fs::symlink_metadata(target) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(std::io::Error::other(CONFIG_LINK_MESSAGE));
+            }
+            Ok(meta) if !meta.file_type().is_file() => {
+                return Err(std::io::Error::other("invalid config target"));
+            }
+            Ok(_) => {
+                // A rename must not bypass file permissions or ACLs that forbid writing.
+                let file = fs::OpenOptions::new().write(true).open(target).map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "config.toml is read-only; check its permissions",
+                    )
+                })?;
+                drop(file);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
     /// Write and sync a private temporary file beside the destination.
     ///
     /// # Errors
@@ -23,32 +51,7 @@ impl ConfigStage {
     pub fn create(target: &Path, bytes: &[u8]) -> std::io::Result<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        match fs::symlink_metadata(target) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(std::io::Error::other(CONFIG_LINK_MESSAGE));
-            }
-            Ok(meta) if !meta.file_type().is_file() => {
-                return Err(std::io::Error::other("invalid config target"))
-            }
-            Ok(meta) => {
-                // Atomic replacement must respect an owner's refusal of writes.
-                #[cfg(unix)]
-                let readonly = {
-                    use std::os::unix::fs::PermissionsExt;
-                    meta.permissions().mode() & 0o200 == 0
-                };
-                #[cfg(not(unix))]
-                let readonly = meta.permissions().readonly();
-                if readonly {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "config.toml is read-only; check its permissions",
-                    ));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        Self::check_target(target)?;
         let parent = target
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

@@ -69,6 +69,10 @@ fn failed_save_in_read_only_directory_preserves_old_bytes() {
 #[test]
 fn read_only_config_is_not_replaced_in_a_writable_directory() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if std::process::Command::new("id").arg("-u").output().unwrap().stdout == b"0\n" {
+        eprintln!("skipped: root bypasses file permissions");
+        return;
+    }
     let dir = std::env::temp_dir().join(format!("config-readonly-{}", uuid::Uuid::now_v7()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("config.toml");
@@ -89,4 +93,27 @@ fn read_only_config_is_not_replaced_in_a_writable_directory() {
     assert_eq!(metadata.ino(), inode);
     assert_eq!(metadata.permissions().mode() & 0o777, 0o400);
     assert_eq!(entries, 1);
+}
+
+#[test]
+fn write_access_probe_does_not_change_or_create_a_config() {
+    use clipmonger_core::config_stage::ConfigStage;
+    let dir = std::env::temp_dir().join(format!("config-probe-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    ConfigStage::check_target(&path).unwrap();
+    assert!(!path.exists(), "checking a missing config must not create it");
+    fs::write(&path, b"original bytes").unwrap();
+    ConfigStage::check_target(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"original bytes");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        if fs::OpenOptions::new().write(true).open(&path).is_err() {
+            let error = ConfigStage::check_target(&path).unwrap_err();
+            assert_eq!(error.to_string(), "config.toml is read-only; check its permissions");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
