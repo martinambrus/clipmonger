@@ -587,17 +587,20 @@ fn create_private_dir(prefix: &str) -> Result<PathBuf, CoreError> {
     )))
 }
 
-/// Best-effort directory fsync after renames (Unix only).
-fn fsync_dir(dir: &Path) {
+/// Sync directory entries after creating or renaming files (Unix only).
+///
+/// # Errors
+/// Returns an I/O error if opening or syncing the directory fails on Unix.
+pub fn fsync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        if let Ok(f) = fs::File::open(dir) {
-            let _ = f.sync_all();
-        }
+        fs::File::open(dir)?.sync_all()
     }
     #[cfg(not(unix))]
     {
+        // Non-Unix platforms do not support syncing directories through File::open.
         let _ = dir;
+        Ok(())
     }
 }
 
@@ -1943,7 +1946,7 @@ impl Store {
                 return Ok(());
             }
             fs::rename(&tmp, &final_path).map_err(CoreError::Io)?;
-            fsync_dir(&self.blobs);
+            let _ = fsync_dir(&self.blobs);
             Ok(())
         })();
         if created {
@@ -3371,7 +3374,7 @@ impl Store {
             fs::rename(e.path(), quarantine_dir.join(&name)).map_err(CoreError::Io)?;
             orphaned_files += 1;
         }
-        fsync_dir(&self.blobs);
+        let _ = fsync_dir(&self.blobs);
         Ok(GcReport {
             orphaned_files,
             dangling_blobs: dangling,
@@ -3787,7 +3790,7 @@ impl PreparedRestore {
         })();
         match install {
             Ok(store) => {
-                fsync_dir(&self.profile);
+                let _ = fsync_dir(&self.profile);
                 // Cleanup errors leave an owned recovery directory; never roll back
                 // after a serving connection has been published to the caller.
                 Ok(store)
