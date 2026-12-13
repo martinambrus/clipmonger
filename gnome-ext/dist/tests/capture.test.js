@@ -940,6 +940,43 @@ for (const answer of [null, '']) {
         }
     });
 }
+test('an owner change while a sensitive marker is in flight does not suppress the next hinted copy', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        const ipc = f.relay.ipc;
+        const request = ipc.request;
+        let acknowledge;
+        let entered;
+        const inFlight = new Promise(resolve => { entered = resolve; });
+        ipc.request = async (frame) => {
+            const response = await request(frame);
+            await new Promise(resolve => { acknowledge = resolve; entered(); });
+            return response;
+        };
+        const pending = f.poll();
+        await inFlight;
+        assert.ok(acknowledge);
+        ownerChanged();
+        text = 'next hinted owner with the same formats';
+        acknowledge();
+        await pending;
+        assert.equal(f.relay.sensitiveReported, null);
+        ipc.request = request;
+        await f.poll();
+        await f.poll();
+        assert.equal(textReads, 2);
+        assert.equal(f.frames.length, 2);
+        assert.deepEqual(flags(f.frames), [true, false]);
+        assert.ok(f.frames.every(frame => frame.params.event.sensitive));
+        assert.ok(f.frames.every(frame => frame.params.event.offers.length === 0));
+        assert.ok(f.frames.every(frame => Object.keys(frame.params.payloads).length === 0));
+        assert.equal(f.relay.sensitiveTextHash, createHash('sha256').update(text).digest('hex'));
+    }
+    finally {
+        f.relay.stop();
+    }
+});
 test('sensitive delivery completed during reconnect remains pending until retried', async () => {
     const f = fixture();
     try {
