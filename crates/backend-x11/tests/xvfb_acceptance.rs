@@ -1232,51 +1232,58 @@ fn t505_owner_echoes_request_time() {
         return;
     };
     let display = xvfb.addr().to_string();
-    let owner = X11Transfer::connect(Some(display.as_str())).expect("owner connect");
-    owner
-        .write(&[(
-            "text/plain;charset=utf-8".to_string(),
-            b"echo-time".to_vec(),
-        )])
-        .expect("owner write");
-    let (conn, win) = make_scratch(&display).expect("requestor window");
-    let intern = |name: &[u8]| {
-        conn.intern_atom(false, name)
-            .expect("intern")
-            .reply()
-            .expect("intern reply")
-            .atom
-    };
-    let (clipboard, utf8, prop) = (
-        intern(b"CLIPBOARD"),
-        intern(b"UTF8_STRING"),
-        intern(b"_XT_SELECTION_0"),
-    );
-    conn.convert_selection(win, clipboard, utf8, prop, REQUEST_TIME)
-        .expect("convert")
-        .check()
-        .expect("convert check");
-    conn.flush().expect("flush");
-    let notify = poll_until(Duration::from_secs(5), || {
-        if let Some(Event::SelectionNotify(notify)) = conn.poll_for_event().expect("poll") {
-            return Some(notify);
+    for primary in [false, true] {
+        let owner = if primary {
+            X11Transfer::connect_primary(Some(display.as_str()))
+        } else {
+            X11Transfer::connect(Some(display.as_str()))
         }
-        thread::sleep(Duration::from_millis(5));
-        None
-    })
-    .expect("SelectionNotify for the conversion");
-    assert_eq!(notify.property, prop, "the conversion must succeed");
-    assert_eq!(
-        notify.time, REQUEST_TIME,
-        "the reply must echo the request's time"
-    );
-    let value = conn
-        .get_property(true, win, prop, xproto::AtomEnum::ANY, 0, 1024)
-        .expect("get_property")
-        .reply()
-        .expect("get_property reply")
-        .value;
-    assert_eq!(value, b"echo-time");
+        .expect("owner connect");
+        owner
+            .write(&[(
+                "text/plain;charset=utf-8".to_string(),
+                b"echo-time".to_vec(),
+            )])
+            .expect("owner write");
+        let (conn, win) = make_scratch(&display).expect("requestor window");
+        let intern = |name: &[u8]| {
+            conn.intern_atom(false, name)
+                .expect("intern")
+                .reply()
+                .expect("intern reply")
+                .atom
+        };
+        let (clipboard, utf8, prop) = (
+            intern(if primary { b"PRIMARY" } else { b"CLIPBOARD" }),
+            intern(b"UTF8_STRING"),
+            intern(b"_XT_SELECTION_0"),
+        );
+        conn.convert_selection(win, clipboard, utf8, prop, REQUEST_TIME)
+            .expect("convert")
+            .check()
+            .expect("convert check");
+        conn.flush().expect("flush");
+        let notify = poll_until(Duration::from_secs(5), || {
+            if let Some(Event::SelectionNotify(notify)) = conn.poll_for_event().expect("poll") {
+                return Some(notify);
+            }
+            thread::sleep(Duration::from_millis(5));
+            None
+        })
+        .expect("SelectionNotify for the conversion");
+        assert_eq!(notify.property, prop, "the conversion must succeed");
+        assert_eq!(
+            notify.time, REQUEST_TIME,
+            "the reply must echo the request's time"
+        );
+        let value = conn
+            .get_property(true, win, prop, xproto::AtomEnum::ANY, 0, 1024)
+            .expect("get_property")
+            .reply()
+            .expect("get_property reply")
+            .value;
+        assert_eq!(value, b"echo-time");
+    }
 }
 
 // ---------------------------------------------------------------------------
