@@ -511,15 +511,32 @@ fn t201_backup_restore() {
     roundtrip(&BackupRestoreResult {
         ok: true,
         autostart_warning: None,
+        config_warning: None,
+    });
+    roundtrip(&BackupRestoreResult {
+        ok: true,
+        autostart_warning: None,
+        config_warning: Some(RestoreConfigWarning {
+            code: RestoreConfigWarningCode::Unreadable,
+        }),
     });
     let old: BackupRestoreResult = serde_json::from_value(json!({"ok":true})).unwrap();
     assert_eq!(old.autostart_warning, None);
+    assert_eq!(old.config_warning, None);
+    assert_eq!(serde_json::to_value(old).unwrap(), json!({"ok":true}));
     let warned: BackupRestoreResult =
         serde_json::from_value(json!({"ok":true,"autostart_warning":{"code":"apply_failed"}}))
             .unwrap();
     assert_eq!(
         serde_json::to_value(warned).unwrap()["autostart_warning"]["code"],
         "apply_failed"
+    );
+    let config_warned: BackupRestoreResult =
+        serde_json::from_value(json!({"ok":true,"config_warning":{"code":"unreadable"}}))
+            .unwrap();
+    assert_eq!(
+        serde_json::to_value(config_warned).unwrap()["config_warning"]["code"],
+        "unreadable"
     );
 }
 
