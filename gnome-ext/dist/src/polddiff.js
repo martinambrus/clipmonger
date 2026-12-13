@@ -146,6 +146,8 @@ export class PollDiff {
             : fingerprintOffers(wanted.map((offer) => retained.includes(offer) && withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)
                 ? offer : { mime: offer.mime, sizeHint: 0 }));
         // A bounded prefix cannot identify two different oversized copies.
+        // On Shell 46+, an owner change for the same oversized copy creates another
+        // Too large entry; we accept that so different oversized copies are not merged.
         const fp = truncated.length > 0 && input.ownerGeneration !== undefined
             ? `${contentFp}|owner:${input.ownerGeneration}` : contentFp;
         if (fp === this.selfWriteFp && this.selfWriteFp !== '') {
