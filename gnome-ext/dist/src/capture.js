@@ -197,7 +197,7 @@ export class CaptureRelay {
         }
     }
     /** A payload that repeatedly breaks new connections must not loop forever.
-     * Return true when giving up, which is terminal even across a reconnect. */
+     * Return true after delivery on the same connection, or after giving up. */
     async deliverReport(fingerprint, send) {
         if (this.failedReport?.fingerprint !== fingerprint)
             this.failedReport = { fingerprint, generations: new Set() };
@@ -206,7 +206,7 @@ export class CaptureRelay {
         try {
             await completeReport(send);
             this.failedReport = null;
-            return false;
+            return generation === this.ipc.relay.connectionGeneration;
         }
         catch (error) {
             failedReport.generations.add(generation);
@@ -220,7 +220,6 @@ export class CaptureRelay {
     async pollOnce() {
         if (this.diff.isReading || this.ipc.relay.capturePaused)
             return;
-        const connectionGeneration = this.ipc.relay.connectionGeneration;
         this.diff.setReading(true);
         const initial = this.initialCapture;
         const ownerGeneration = this.ownerGeneration;
@@ -267,11 +266,11 @@ export class CaptureRelay {
                 const secret = new TextEncoder().encode(await readText(clipboard) ?? '');
                 if (secret.length > 0)
                     this.sensitiveTextHash = nativeSha256(secret) ?? null;
-                const gaveUp = await this.deliverReport(`sensitive:${ownerGeneration}:${key}`, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
+                const delivered = await this.deliverReport(`sensitive:${ownerGeneration}:${key}`, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
                     clip: newClipId(), origin: 'Clipboard', source_app: null,
                     sensitive: true, offers: [],
                 })));
-                if ((gaveUp || connectionGeneration === this.ipc.relay.connectionGeneration) && ownerGeneration === this.ownerGeneration)
+                if (delivered && ownerGeneration === this.ownerGeneration)
                     this.sensitiveReported = key;
                 this.ipc.relay.recordSuccess();
                 return;
@@ -406,8 +405,8 @@ export class CaptureRelay {
                 console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
                 const reportInitial = this.pendingReport?.fingerprint === decision.fingerprint && this.pendingReport.ownerGeneration === ownerGeneration ? this.pendingReport.initial : initial;
                 this.pendingReport = { fingerprint: decision.fingerprint, initial: reportInitial, ownerGeneration };
-                const gaveUp = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));
-                if (gaveUp || connectionGeneration === this.ipc.relay.connectionGeneration) {
+                const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));
+                if (delivered) {
                     this.diff.commitReport(decision);
                     this.pendingReport = null;
                 }

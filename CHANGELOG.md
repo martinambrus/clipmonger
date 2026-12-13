@@ -193,6 +193,8 @@ reserved for the release that passes all seg-11 §5 gates.
   gives up after the same copy fails on three connections. Local report
   errors skip that copy without pausing capture of later copies. Repeated
   failures while reading or deciding a copy pause capture until reconnection.
+  A reconnect during clipboard reads no longer repeats a report that was
+  delivered on the new connection.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
