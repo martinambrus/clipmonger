@@ -6513,6 +6513,7 @@ impl DaemonState {
             method,
             probe.primary_supported,
             restore,
+            self.wayland_builtin_paste_method(),
             || {
                 clipmonger_backend_wayland::paste::PrimaryPaste::begin(
                     &offered,
@@ -6521,7 +6522,7 @@ impl DaemonState {
                 )
                 .map_err(|e| e.to_string())
             },
-            || crate::kwin::auto_paste(&self.focus, payloads, method),
+            |method| crate::kwin::auto_paste(&self.focus, payloads, method),
             |primary, injected| {
                 primary
                     .finish_after_injection(*primary_write.borrow_mut(), injected)

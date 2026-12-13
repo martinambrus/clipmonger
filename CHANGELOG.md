@@ -57,7 +57,8 @@ reserved for the release that passes all seg-11 §5 gates.
   it previously stored nothing new.
   Wayland ext/wlr-v2 data-control and GNOME also publish PRIMARY for Shift+Insert
   and guard its restore against later user selections. Routes without PRIMARY
-  support retain their clipboard delivery and emit one runtime warning.
+  support use the built-in program clipboard shortcut (Ctrl+Shift+V for terminals,
+  Ctrl+V otherwise) and emit one runtime warning.
   Wayland PRIMARY setup failures also continue clipboard delivery; restore errors
   preserve the injection result, and skipped injection restores without a dwell.
   Regression checks cover PRIMARY ownership, INCR serving, restoration,

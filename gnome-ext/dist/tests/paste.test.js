@@ -5,7 +5,7 @@ import ts from 'typescript';
 import * as plan from '../src/pasteplan.js';
 // Run the actual Shell glue with a private clipboard and keyboard, never a
 // session clipboard. GI imports are supplied by the harness.
-function harness(previous = 'previous selection') {
+function harness(previous = 'previous selection', ids = ['kitty'], failure) {
     const writes = [];
     const keys = [];
     let primary = previous;
@@ -20,6 +20,8 @@ function harness(previous = 'previous selection') {
     };
     const clipboard = {
         set_text: (sel, text) => {
+            if (sel === 1 && failure === 'write')
+                throw new Error('PRIMARY write failed');
             writes.push({ selection: sel, text });
             if (sel === 1) {
                 primary = text;
@@ -31,11 +33,11 @@ function harness(previous = 'previous selection') {
         get_text: (_, done) => done(clipboard, primary),
     };
     const mocks = {
-        ...plan, St: { Clipboard: { get_default: () => clipboard }, ClipboardType: { CLIPBOARD: 0, PRIMARY: 1 } },
+        ...plan, St: { Clipboard: { get_default: () => clipboard }, ClipboardType: { CLIPBOARD: 0, PRIMARY: failure === 'unsupported' ? undefined : 1 } },
         Meta: { SelectionType: { SELECTION_PRIMARY: 1 } },
         GLib: { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, Bytes: { new: (b) => b },
             timeout_add: (_, _ms, callback) => { queueMicrotask(callback); return 1; }, source_remove: () => { } },
-        Clutter: { ModifierType: { CONTROL_MASK: 1, MOD1_MASK: 2, SHIFT_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16 } }, notify: () => { }, POPUP_TITLE: 'Clipmonger', windowAppIds: () => ['xterm'],
+        Clutter: { ModifierType: { CONTROL_MASK: 1, MOD1_MASK: 2, SHIFT_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16 } }, notify: () => { }, POPUP_TITLE: 'Clipmonger', windowAppIds: () => ids,
         base64Decode: (b) => new Uint8Array(Buffer.from(b, 'base64')),
     };
     const source = readFileSync(new URL('../../src/paste.ts', import.meta.url), 'utf8');
@@ -44,7 +46,8 @@ function harness(previous = 'previous selection') {
     const Assist = new Function(...Object.keys(mocks), `${code}; return PasteAssist;`)(...Object.values(mocks));
     const assist = new Assist();
     assist.pressKeys = (k) => { keys.push(k); };
-    globalThis.global = { display: { get_selection: () => selection, get_focus_window: () => ({ get_stable_sequence: () => 7, get_title: () => 'xterm' }) }, get_pointer: () => [0, 0, 0] };
+    globalThis.global = { display: { get_selection: () => { if (failure === 'connect')
+                throw new Error('PRIMARY unavailable'); return selection; }, get_focus_window: () => ({ get_stable_sequence: () => 7, get_title: () => 'xterm' }) }, get_pointer: () => [0, 0, 0] };
     assist.targetFocused();
     const select = (text) => { primary = text; owner = {}; handler?.(selection, 1, owner); };
     return { assist, writes, keys, select, hasOwner: () => owner !== null };
@@ -82,4 +85,14 @@ test('PRIMARY follows the restore setting and rolls back a failed chord', async 
     failed.assist.pressKeys = () => { throw new Error('injection refused'); };
     assert.equal((await failed.assist.assist(request)).injected, false);
     assert.deepEqual(failed.writes.filter(w => w.selection === 1), [{ selection: 1, text: 'hi' }, { selection: 1, text: 'previous selection' }]);
+});
+test('PRIMARY connection and write failures use the target clipboard shortcut', async () => {
+    for (const failure of ['unsupported', 'connect', 'write']) {
+        for (const ids of [['kitty'], ['editor']]) {
+            const { assist, keys } = harness('previous selection', ids, failure);
+            const result = await assist.assist({ id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true, methods: [{ app: '*', chord: 'shift+insert' }] });
+            assert.equal(result.injected, true);
+            assert.deepEqual(keys, [plan.pasteKeys(ids[0] === 'kitty' ? 'ctrl+shift+v' : 'ctrl+v')]);
+        }
+    }
 });

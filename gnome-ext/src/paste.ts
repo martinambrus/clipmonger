@@ -37,6 +37,7 @@ async function modifiersReleased(): Promise<boolean> {
 export class PasteAssist {
   private capture: CaptureRelay | null;
   private keyboard: any = null;
+  private primaryWarned = false;
   private focusHandler: number | null = null;
   /** Last focused window that is not the popup: stable sequence, time and
    * app identities. */
@@ -139,7 +140,7 @@ export class PasteAssist {
         }
         // Terminals paste with Ctrl+Shift+V; Ctrl+V would do nothing there.
         try {
-          if (method === 'shift+insert') await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null);
+          if (method === 'shift+insert') await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null, requestedPasteMethod(undefined, target?.ids ?? []));
           else this.pressKeys(pasteKeys(method));
           return { id, ok: true, injected: true, ...(unsupported ? { method_unsupported: true } : {}) };
         } catch { /* fall back to the toast */ }
@@ -149,32 +150,47 @@ export class PasteAssist {
     }
   }
 
-  private async pressWithPrimary(mime: string, bytes: Uint8Array, restore: boolean, target: number | null): Promise<void> {
-    const selection = (globalThis as any).global.display.get_selection();
-    const type = Meta.SelectionType.SELECTION_PRIMARY;
+  private async pressWithPrimary(mime: string, bytes: Uint8Array, restore: boolean, target: number | null, fallback: ReturnType<typeof resolvePasteMethod>): Promise<void> {
+    let selection: any;
+    let type: number;
     let currentOwner: any = null;
-    // Mutter passes the source with the signal. Retaining it lets the
-    // restore refuse a new owner even when it offers identical text.
-    const handler = selection.connect('owner-changed', (_s: any, changed: number, owner: any) => {
-      if (changed === type) currentOwner = owner;
-    });
+    let saved: string | null = null;
+    let handler: number | null = null;
     try {
-      const saved = restore ? await this.readPrimary() : null;
+      type = Meta.SelectionType.SELECTION_PRIMARY;
+      if (type === undefined || St.ClipboardType.PRIMARY === undefined) throw new Error('PRIMARY unavailable');
+      selection = (globalThis as any).global.display.get_selection();
+      handler = selection.connect('owner-changed', (_s: any, changed: number, owner: any) => {
+        if (changed === type) currentOwner = owner;
+      });
+      saved = restore ? await this.readPrimary() : null;
       this.write(mime, bytes, true);
-      const writtenOwner = currentOwner;
+    } catch {
+      if (handler !== null) selection.disconnect(handler);
+      if (!this.primaryWarned) {
+        this.primaryWarned = true;
+        console.warn('paste.primary_unsupported: using the program clipboard shortcut');
+      }
+      const focused = (globalThis as any).global.display.get_focus_window?.()?.get_stable_sequence?.();
+      if (focused !== target) throw new Error('paste target changed');
+      this.pressKeys(pasteKeys(fallback));
+      return;
+    }
+    const writtenOwner = currentOwner;
+    try {
+      await sleep(injectSettleMs(mime, bytes.length));
+      const focused = (globalThis as any).global.display.get_focus_window?.()?.get_stable_sequence?.();
+      if (focused !== target) throw new Error('paste target changed');
+      this.pressKeys(pasteKeys('shift+insert'));
+      if (restore) await sleep(1200);
+    } finally {
       try {
-        await sleep(injectSettleMs(mime, bytes.length));
-        const focused = (globalThis as any).global.display.get_focus_window?.()?.get_stable_sequence?.();
-        if (focused !== target) throw new Error('paste target changed');
-        this.pressKeys(pasteKeys('shift+insert'));
-        if (restore) await sleep(1200);
-      } finally {
         if (restore && writtenOwner && currentOwner === writtenOwner) {
           if (saved !== null) this.write('text/plain', new TextEncoder().encode(saved), true);
           else selection.unset_owner(type, writtenOwner);
         }
-      }
-    } finally { selection.disconnect(handler); }
+      } finally { selection.disconnect(handler); }
+    }
   }
 
   private readPrimary(): Promise<string | null> {

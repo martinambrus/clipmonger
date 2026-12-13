@@ -2886,12 +2886,26 @@ fn primary_guard_keeps_user_selection_and_releases_when_previously_empty() {
 }
 
 #[test]
-fn primary_write_failure_rolls_back_clipboard_without_sending_keys() {
+fn primary_write_failure_uses_terminal_clipboard_shortcut_and_restores_clipboard() {
     let Some((_guard, xvfb)) = fixture("primary_write_failure") else {
         return;
     };
     let display = xvfb.addr().to_string();
-    let (_conn, scratch) = make_scratch(&display).unwrap();
+    let (conn, scratch) = make_scratch(&display).unwrap();
+    conn.change_window_attributes(
+        scratch,
+        &xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::KEY_PRESS),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let primary = X11Transfer::connect_primary(Some(&display)).unwrap();
+    primary
+        .write(&[(
+            "text/plain;charset=utf-8".into(),
+            b"original selection".to_vec(),
+        )])
+        .unwrap();
     let clipboard = X11Transfer::connect(Some(&display)).unwrap();
     clipboard
         .write(&[(
@@ -2925,11 +2939,22 @@ fn primary_write_failure_rolls_back_clipboard_without_sending_keys() {
             }
         },
     );
-    assert!(result.is_err());
+    result.unwrap();
+    let v = keysym_to_keycode(&conn, u32::from(b'v')).unwrap();
+    let key = poll_until(Duration::from_secs(2), || {
+        match conn.poll_for_event().unwrap() {
+            Some(Event::KeyPress(event)) if event.detail == v => Some(event),
+            _ => None,
+        }
+    })
+    .expect("the terminal clipboard shortcut");
+    let modifiers = u16::from(xproto::KeyButMask::CONTROL | xproto::KeyButMask::SHIFT);
+    assert_eq!(u16::from(key.state) & modifiers, modifiers);
     assert_eq!(
         clipboard.read("text/plain;charset=utf-8", 1024).unwrap(),
         b"original clipboard"
     );
+    assert_eq!(primary_text(&display), b"original selection");
 }
 
 #[test]

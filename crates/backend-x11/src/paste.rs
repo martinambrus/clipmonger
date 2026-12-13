@@ -251,8 +251,14 @@ impl X11Paste {
         }
         self.revalidate_target(target)?;
 
+        let ids = X11Foreground::connect(self.display.as_deref()).map_or_else(
+            |_| vec![target.app.exe.clone()],
+            |f| f.identities_for_target(target),
+        );
+        let fallback =
+            resolve_paste_method(&[], &ids.iter().map(String::as_str).collect::<Vec<_>>());
         let mut primary_transfer = self.primary.lock().map_err(|e| Error::Io(e.to_string()))?;
-        prepare_primary(&mut primary_transfer, method, || {
+        let mut method = prepare_primary(&mut primary_transfer, method, fallback, || {
             X11Transfer::connect_primary(self.display.as_deref())
         });
         let mut primary = primary_transfer
@@ -261,13 +267,13 @@ impl X11Paste {
             .map(|transfer| SelectionPaste::snapshot(transfer, payloads, restore, true));
         let mut clipboard = SelectionPaste::snapshot(&self.transfer, payloads, restore, false);
         clipboard.publish(payloads, write)?;
-        if let Some(primary) = primary.as_mut() {
-            if let Err(error) = primary.publish(payloads, write) {
-                if restore {
-                    let _ = clipboard.restore(write);
-                }
-                return Err(error);
-            }
+        if primary
+            .as_mut()
+            .is_some_and(|primary| primary.publish(payloads, write).is_err())
+        {
+            warn_primary_unavailable("write");
+            primary = None;
+            method = fallback;
         }
 
         // Every GTK app queries TARGETS when the owner changes; GTK3 drops
@@ -294,24 +300,28 @@ impl X11Paste {
 fn prepare_primary(
     primary: &mut Option<X11Transfer>,
     method: PasteMethod,
+    fallback: PasteMethod,
     connect: impl FnOnce() -> Result<X11Transfer>,
-) {
+) -> PasteMethod {
     if method == PasteMethod::ShiftInsert && primary.is_none() {
-        match connect() {
-            Ok(transfer) => *primary = Some(transfer),
-            Err(_) => warn_primary_unavailable(),
+        if let Ok(transfer) = connect() {
+            *primary = Some(transfer);
+        } else {
+            warn_primary_unavailable("connect");
+            return fallback;
         }
     }
+    method
 }
 
-fn warn_primary_unavailable() {
+fn warn_primary_unavailable(class: &str) {
     static WARNED: std::sync::Once = std::sync::Once::new();
     WARNED.call_once(|| {
         let _ = clipmonger_core::runtime_log::global_emit(
             clipmonger_core::runtime_log::Role::Daemon,
             clipmonger_core::runtime_log::Severity::Warn,
             "paste.primary_unsupported",
-            &[("backend", "x11"), ("class", "connect")],
+            &[("backend", "x11"), ("class", class)],
         );
     });
 }
@@ -626,13 +636,38 @@ mod chord_tests {
     #[test]
     fn primary_connect_is_lazy_and_failure_keeps_clipboard_delivery_available() {
         let mut primary = None;
-        prepare_primary(&mut primary, PasteMethod::CtrlV, || {
-            panic!("Ctrl+V never connects PRIMARY")
-        });
-        prepare_primary(&mut primary, PasteMethod::ShiftInsert, || {
-            Err(Error::Unavailable("PRIMARY connect".into()))
-        });
+        prepare_primary(
+            &mut primary,
+            PasteMethod::CtrlV,
+            PasteMethod::CtrlShiftV,
+            || panic!("Ctrl+V never connects PRIMARY"),
+        );
+        prepare_primary(
+            &mut primary,
+            PasteMethod::ShiftInsert,
+            PasteMethod::CtrlShiftV,
+            || Err(Error::Unavailable("PRIMARY connect".into())),
+        );
         assert!(primary.is_none());
+    }
+
+    #[test]
+    fn unavailable_primary_uses_the_builtin_program_chord() {
+        for (app, expected) in [
+            ("KITTY.desktop", PasteMethod::CtrlShiftV),
+            ("editor", PasteMethod::CtrlV),
+        ] {
+            let mut primary = None;
+            assert_eq!(
+                prepare_primary(
+                    &mut primary,
+                    PasteMethod::ShiftInsert,
+                    resolve_paste_method(&[], &[app]),
+                    || Err(Error::Unavailable("PRIMARY".into()))
+                ),
+                expected
+            );
+        }
     }
 
     #[test]

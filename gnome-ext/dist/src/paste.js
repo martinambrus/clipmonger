@@ -36,6 +36,7 @@ async function modifiersReleased() {
 export class PasteAssist {
     capture;
     keyboard = null;
+    primaryWarned = false;
     focusHandler = null;
     /** Last focused window that is not the popup: stable sequence, time and
      * app identities. */
@@ -154,7 +155,7 @@ export class PasteAssist {
                 // Terminals paste with Ctrl+Shift+V; Ctrl+V would do nothing there.
                 try {
                     if (method === 'shift+insert')
-                        await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null);
+                        await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null, requestedPasteMethod(undefined, target?.ids ?? []));
                     else
                         this.pressKeys(pasteKeys(method));
                     return { id, ok: true, injected: true, ...(unsupported ? { method_unsupported: true } : {}) };
@@ -165,30 +166,49 @@ export class PasteAssist {
             return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
         }
     }
-    async pressWithPrimary(mime, bytes, restore, target) {
-        const selection = globalThis.global.display.get_selection();
-        const type = Meta.SelectionType.SELECTION_PRIMARY;
+    async pressWithPrimary(mime, bytes, restore, target, fallback) {
+        let selection;
+        let type;
         let currentOwner = null;
-        // Mutter passes the source with the signal. Retaining it lets the
-        // restore refuse a new owner even when it offers identical text.
-        const handler = selection.connect('owner-changed', (_s, changed, owner) => {
-            if (changed === type)
-                currentOwner = owner;
-        });
+        let saved = null;
+        let handler = null;
         try {
-            const saved = restore ? await this.readPrimary() : null;
+            type = Meta.SelectionType.SELECTION_PRIMARY;
+            if (type === undefined || St.ClipboardType.PRIMARY === undefined)
+                throw new Error('PRIMARY unavailable');
+            selection = globalThis.global.display.get_selection();
+            handler = selection.connect('owner-changed', (_s, changed, owner) => {
+                if (changed === type)
+                    currentOwner = owner;
+            });
+            saved = restore ? await this.readPrimary() : null;
             this.write(mime, bytes, true);
-            const writtenOwner = currentOwner;
-            try {
-                await sleep(injectSettleMs(mime, bytes.length));
-                const focused = globalThis.global.display.get_focus_window?.()?.get_stable_sequence?.();
-                if (focused !== target)
-                    throw new Error('paste target changed');
-                this.pressKeys(pasteKeys('shift+insert'));
-                if (restore)
-                    await sleep(1200);
+        }
+        catch {
+            if (handler !== null)
+                selection.disconnect(handler);
+            if (!this.primaryWarned) {
+                this.primaryWarned = true;
+                console.warn('paste.primary_unsupported: using the program clipboard shortcut');
             }
-            finally {
+            const focused = globalThis.global.display.get_focus_window?.()?.get_stable_sequence?.();
+            if (focused !== target)
+                throw new Error('paste target changed');
+            this.pressKeys(pasteKeys(fallback));
+            return;
+        }
+        const writtenOwner = currentOwner;
+        try {
+            await sleep(injectSettleMs(mime, bytes.length));
+            const focused = globalThis.global.display.get_focus_window?.()?.get_stable_sequence?.();
+            if (focused !== target)
+                throw new Error('paste target changed');
+            this.pressKeys(pasteKeys('shift+insert'));
+            if (restore)
+                await sleep(1200);
+        }
+        finally {
+            try {
                 if (restore && writtenOwner && currentOwner === writtenOwner) {
                     if (saved !== null)
                         this.write('text/plain', new TextEncoder().encode(saved), true);
@@ -196,9 +216,9 @@ export class PasteAssist {
                         selection.unset_owner(type, writtenOwner);
                 }
             }
-        }
-        finally {
-            selection.disconnect(handler);
+            finally {
+                selection.disconnect(handler);
+            }
         }
     }
     readPrimary() {

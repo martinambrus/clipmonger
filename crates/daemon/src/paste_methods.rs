@@ -143,6 +143,18 @@ impl DaemonState {
     }
 
     #[cfg(linux_wayland)]
+    pub(super) fn wayland_builtin_paste_method(&self) -> PasteMethod {
+        let ids = self
+            .focus
+            .lock()
+            .ok()
+            .and_then(|f| f.target.clone())
+            .unwrap_or_default();
+        let refs: Vec<_> = ids.iter().map(String::as_str).collect();
+        clipmonger_platform::paste_policy::resolve_paste_method(&[], &refs)
+    }
+
+    #[cfg(linux_wayland)]
     pub(super) fn wayland_paste_method(&self) -> PasteMethod {
         let ids = self
             .focus
@@ -572,6 +584,27 @@ mod wayland_delivery_tests {
     }
 
     #[test]
+    fn unavailable_primary_falls_back_before_any_wayland_injector() {
+        for supported in [false, true] {
+            for fallback in [PasteMethod::CtrlV, PasteMethod::CtrlShiftV] {
+                let result = with_wayland_primary(
+                    PasteMethod::ShiftInsert,
+                    supported,
+                    true,
+                    fallback,
+                    || Err::<(), _>("PRIMARY begin failed".into()),
+                    |method| {
+                        assert_eq!(method, fallback);
+                        Ok(true)
+                    },
+                    |(), _| panic!("failed PRIMARY must not restore"),
+                );
+                assert_eq!(result, Ok(true));
+            }
+        }
+    }
+
+    #[test]
     fn ctrl_v_never_begins_primary_and_injection_precedes_restore() {
         for (method, injection) in [
             (PasteMethod::CtrlV, Ok(true)),
@@ -585,11 +618,12 @@ mod wayland_delivery_tests {
                 method,
                 true,
                 true,
+                PasteMethod::CtrlV,
                 || {
                     events.borrow_mut().push("begin");
                     Ok(())
                 },
-                || {
+                |_| {
                     events.borrow_mut().push("inject");
                     injection
                 },
@@ -620,8 +654,9 @@ mod wayland_delivery_tests {
                 PasteMethod::ShiftInsert,
                 true,
                 true,
+                PasteMethod::CtrlV,
                 || Err::<(), _>("PRIMARY unavailable".into()),
-                || Ok(true),
+                |_| Ok(true),
                 |(), _| panic!("no PRIMARY to restore")
             ),
             Ok(true)
@@ -647,8 +682,9 @@ pub(super) fn with_wayland_primary<P>(
     method: PasteMethod,
     supported: bool,
     restore: bool,
+    fallback: PasteMethod,
     begin: impl FnOnce() -> Result<P, String>,
-    inject: impl FnOnce() -> Result<bool, String>,
+    inject: impl FnOnce(PasteMethod) -> Result<bool, String>,
     finish: impl FnOnce(P, bool) -> Result<(), String>,
 ) -> Result<bool, String> {
     let primary = if method == PasteMethod::ShiftInsert && supported {
@@ -661,7 +697,13 @@ pub(super) fn with_wayland_primary<P>(
     } else {
         None
     };
-    let injected = inject();
+    let effective = if method == PasteMethod::ShiftInsert && primary.is_none() {
+        warn_primary_unsupported(method, false);
+        fallback
+    } else {
+        method
+    };
+    let injected = inject(effective);
     if restore {
         if let Some(primary) = primary {
             if finish(primary, matches!(injected, Ok(true))).is_err() {
