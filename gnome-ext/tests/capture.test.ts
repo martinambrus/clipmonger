@@ -2053,6 +2053,33 @@ test('oversize owner changes report separately with unknown bounded sizes', asyn
   }
 });
 
+test('all format-limited images report once per owner, including after the initial observation', async () => {
+  const f = fixture(false, new PollDiff({ maxBytes: 100, formatLimits: { image: 3 } }));
+  mimeRead = () => ['image/png'];
+  let bytes = new Uint8Array(8).fill(65);
+  let reads = 0;
+  boundedTransfer = (_type: number, _mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+    assert.equal(bound, 4);
+    reads++; stream.write(bytes.subarray(0, bound)); queueMicrotask(() => done(null, {}));
+  };
+  try {
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    bytes = new Uint8Array(12).fill(66);
+    ownerChanged!(); await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 2);
+    assert.equal(reads, 2);
+    assert.deepEqual(flags(f.frames), [true, false]);
+    for (const frame of f.frames) {
+      assert.equal(frame.method, 'capture.report');
+      const params = frame.params as any;
+      assert.deepEqual(params.payloads, {});
+      assert.deepEqual(params.event.truncated, []);
+      assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: 4 }]);
+    }
+  } finally { f.relay.stop(); }
+});
+
 test('bounded empty null data is a successful cached empty text offer', async () => {
   const f = fixture();
   mimeRead = () => ['text/plain;charset=utf-8'];

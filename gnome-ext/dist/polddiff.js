@@ -150,11 +150,12 @@ export class PollDiff {
         // With an owner signal, omit unknown-size bounds so changing the limit
         // does not report the same still-oversized copy again. Keep exact sizes
         // and no-signal bounds so their existing change detection still applies.
-        // On Shell 46+, an owner change for the same oversized copy creates another
-        // Too large entry; we accept that so different oversized copies are not merged.
-        const fp = truncated.length > 0 && input.ownerGeneration !== undefined
+        // Unknown sizes also occur when every offer exceeds its format limit.
+        // Keep owners distinct so the daemon can explain each skipped copy.
+        const fp = (truncated.length > 0 || offers.some((offer) => offer.sizeUnknown)) && input.ownerGeneration !== undefined
             ? `${contentFp}|owner:${input.ownerGeneration}` : contentFp;
-        if (fp === this.selfWriteFp && this.selfWriteFp !== '') {
+        // Self-write markers describe content before its clipboard owner is known.
+        if (contentFp === this.selfWriteFp && this.selfWriteFp !== '') {
             if (nowMs <= this.selfWriteExpiry) {
                 this.selfWriteFp = '';
                 return { kind: 'Ignore', reason: 'self-write' };
