@@ -163,9 +163,9 @@ reserved for the release that passes all seg-11 §5 gates.
   repeats apart yet.
 
 - A clip you deleted while it was still on the clipboard no longer comes
-  back when Clipmonger starts again, until removed clips are purged. Copying
-  the same content again still saves it. Some clips saved by older versions
-  can still come back.
+  back when Clipmonger starts again, until removed clips are purged or history
+  is cleared. Copying the same content again still saves it. Some clips saved
+  by older versions can still come back.
 
 - What is already on the clipboard when Clipmonger starts no longer shows as
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
