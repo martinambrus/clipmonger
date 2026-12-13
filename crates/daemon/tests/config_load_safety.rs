@@ -763,7 +763,9 @@ fn busy_config_reports_unwritable_without_a_permissions_notice() {
     let mut child = loop {
         match command.spawn() {
             Ok(child) => break child,
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 4 => {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 4 =>
+            {
                 attempts += 1;
                 std::thread::sleep(Duration::from_millis(25));
             }

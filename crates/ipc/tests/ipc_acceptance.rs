@@ -532,8 +532,7 @@ fn t201_backup_restore() {
         "apply_failed"
     );
     let config_warned: BackupRestoreResult =
-        serde_json::from_value(json!({"ok":true,"config_warning":{"code":"unreadable"}}))
-            .unwrap();
+        serde_json::from_value(json!({"ok":true,"config_warning":{"code":"unreadable"}})).unwrap();
     assert_eq!(
         serde_json::to_value(config_warned).unwrap()["config_warning"]["code"],
         "unreadable"

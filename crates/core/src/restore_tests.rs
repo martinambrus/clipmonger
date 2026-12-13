@@ -538,3 +538,63 @@ fn extracted_file_sync_failures_leave_the_profile_untouched() {
         }));
     }
 }
+
+#[test]
+fn extracted_directory_sync_failures_leave_the_profile_untouched() {
+    use std::io::Write;
+    for nested in [false, true] {
+        let scratch = Scratch::new();
+        let (archive, profile, id) = setup(&scratch);
+        let directory_count = if nested {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&archive)
+                .unwrap();
+            let mut writer = zip::ZipWriter::new_append(file).unwrap();
+            for name in ["blobs/nested/deeper/extra", "extra/branch/file"] {
+                writer
+                    .start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(b"private extra").unwrap();
+            }
+            writer.finish().unwrap();
+            6
+        } else {
+            // Legacy archives without blobs still need the empty destination synced.
+            let empty = Store::open(&scratch.0.join("empty")).unwrap();
+            empty.backup_zip(&archive).unwrap();
+            2
+        };
+        for index in 0..directory_count {
+            faults(&[RestoreFault::ExtractDirSync(index)]);
+            let error = Store::prepare_restore(&archive, &profile)
+                .err()
+                .expect("a directory sync failure must stop restore before installation");
+            assert!(error.to_string().contains("ExtractDirSync"));
+            let store = Store::open(&profile).unwrap();
+            assert_original(&store, id, &profile);
+            store.close().unwrap();
+            assert!(!fs::read_dir(&profile).unwrap().any(|entry| {
+                let name = entry.unwrap().file_name();
+                name.to_string_lossy().starts_with(".restore-") && name != ".restore-older"
+            }));
+        }
+        faults(&[RestoreFault::ExtractDirSync(directory_count)]);
+        let prepared = Store::prepare_restore(&archive, &profile).unwrap();
+        assert!(prepared.incoming().join("blobs").is_dir());
+        RESTORE_FAULTS.with(|faults| {
+            assert_eq!(
+                *faults.borrow(),
+                [RestoreFault::ExtractDirSync(directory_count)]
+            );
+        });
+        prepared.install_and_open().unwrap();
+        if nested {
+            assert_eq!(
+                fs::read(profile.join("blobs/nested/deeper/extra")).unwrap(),
+                b"private extra"
+            );
+        }
+    }
+}

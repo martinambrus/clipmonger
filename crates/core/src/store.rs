@@ -238,6 +238,7 @@ fn norm_hotkey(hotkey: Option<&str>) -> Option<String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RestoreFault {
     ExtractSync(usize),
+    ExtractDirSync(usize),
     OldMove(usize),
     NewMove(usize),
     NewOpen,
@@ -3749,6 +3750,7 @@ impl PreparedRestore {
             mkdir(&blobs)?;
         }
         check_restore_components(&prepared.incoming, prepared.has_config)?;
+        sync_extracted_directories(&prepared.incoming)?;
         Ok(prepared)
     }
 
@@ -4334,6 +4336,29 @@ fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
         // effect without simulating a crash and loss of the filesystem's caches.
         restore_point!(RestoreFault::ExtractSync(sync_index))?;
         out_f.sync_all().map_err(CoreError::Io)?;
+        let _ = sync_index;
+    }
+    Ok(())
+}
+
+// Sync children before their parents so nested blob names survive installation.
+// This also covers the empty blobs directory and any skipped-config removal.
+fn sync_extracted_directories(root: &Path) -> Result<(), CoreError> {
+    let mut directories = vec![root.to_path_buf()];
+    let mut index = 0;
+    while index < directories.len() {
+        for entry in fs::read_dir(&directories[index]).map_err(CoreError::Io)? {
+            let entry = entry.map_err(CoreError::Io)?;
+            if entry.file_type().map_err(CoreError::Io)?.is_dir() {
+                directories.push(entry.path());
+            }
+        }
+        index += 1;
+    }
+    for (sync_index, directory) in directories.into_iter().rev().enumerate() {
+        // As with ExtractSync, this fault proves cleanup, not crash durability.
+        restore_point!(RestoreFault::ExtractDirSync(sync_index))?;
+        fsync_dir(&directory).map_err(CoreError::Io)?;
         let _ = sync_index;
     }
     Ok(())

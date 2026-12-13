@@ -500,7 +500,12 @@ fn restored_files_are_private_even_with_parent_segments() {
     let status = Command::new("sh")
         .args(["-c", "umask 000; exec \"$@\"", "restore-privacy-test"])
         .arg(std::env::current_exe().unwrap())
-        .args(["--exact", "private_restore_child", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "private_restore_child",
+            "--ignored",
+            "--nocapture",
+        ])
         .status()
         .unwrap();
     assert!(status.success());
@@ -514,11 +519,17 @@ fn private_restore_child() {
     let scratch = Scratch::new();
     let archive = scratch.archive(Some(RAW));
     let mut contents = entries(&archive);
-    let config = contents.iter_mut().find(|(name, _)| name == "config.toml").unwrap();
+    let config = contents
+        .iter_mut()
+        .find(|(name, _)| name == "config.toml")
+        .unwrap();
     config.0 = "a/../config.toml".into();
     write_zip(&archive, &contents);
     let mut zip = zip::ZipArchive::new(fs::File::open(&archive).unwrap()).unwrap();
-    let index = contents.iter().position(|(name, _)| name == "a/../config.toml").unwrap();
+    let index = contents
+        .iter()
+        .position(|(name, _)| name == "a/../config.toml")
+        .unwrap();
     let entry = zip.by_index(index).unwrap();
     assert_eq!(entry.name().unwrap(), "a/../config.toml");
     let enclosed = entry.enclosed_name();
@@ -530,10 +541,25 @@ fn private_restore_child() {
     for index in 0..zip.len() {
         let entry = zip.by_index(index).unwrap();
         let path = entry.enclosed_name().unwrap();
-        let mode = fs::metadata(prepared.incoming().join(&path)).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "private extracted file: {}", path.display());
+        let mode = fs::metadata(prepared.incoming().join(&path))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "private extracted file: {}",
+            path.display()
+        );
     }
     prepared.install_and_open().unwrap();
     assert_eq!(fs::read(dest.join("config.toml")).unwrap(), RAW);
-    assert_eq!(fs::metadata(dest.join("config.toml")).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(dest.join("config.toml"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
 }
