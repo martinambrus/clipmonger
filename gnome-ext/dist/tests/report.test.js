@@ -176,7 +176,7 @@ test('200 KiB text plus 200 KiB HTML reports each payload once within the codec 
 });
 test('cumulative inline overflow routes the largest payload as a blob before reporting', async () => {
     const frames = [];
-    const specs = [['text/plain', 256], ['text/html', 250], ['text/rtf', 240], ['image/png', 100]];
+    const specs = [['image/png', 100], ['text/html', 250], ['text/plain', 256], ['text/rtf', 240]];
     const offers = specs.map(([mime, kib]) => ({ mime, bytes_hint: kib * 1024, bytes: new Uint8Array(kib * 1024), hash: '' }));
     await emitCaptureReport(createIdGen(), async (frame) => { encodeEnvelope(frame); frames.push(frame); }, offers, [], 'Ľ'.repeat(128));
     assert.deepEqual(frames.map(frame => frame.method), ['blob.put', 'capture.report']);
@@ -222,5 +222,41 @@ for (const mime of ['text/plain', 'text/x-Ľ"\\\t']) {
                 assert.equal(new Set(frames.map(frame => frame.id)).size, frames.length);
             });
         }
+    }
+}
+for (const count of [1, 2]) {
+    for (const overflow of [0, 1]) {
+        test(`last inline payload boundary with ${count} offers and ${overflow} extra byte`, async () => {
+            const offers = ['text/plain', 'text/html'].slice(0, count).map((mime, index) => ({
+                mime, bytes_hint: 12000 - index * 3000, bytes: new Uint8Array(12000 - index * 3000), hash: '',
+            }));
+            const sample = [];
+            await emitCaptureReport(createIdGen(), async (frame) => { sample.push(frame); }, offers, [], null);
+            // Measure a report with exactly one inline payload left independently
+            // of the estimator, including the empty-object boundary after routing it.
+            const expected = structuredClone(sample[0]);
+            const params = expected.params;
+            params.event.source_app = '';
+            if (count === 2) {
+                params.event.offers[0].blob = true;
+                delete params.payloads[offers[0].mime];
+            }
+            const padding = MAX_LINE_BYTES - new TextEncoder().encode(JSON.stringify(expected)).length;
+            const frames = [];
+            await emitCaptureReport(createIdGen(), async (frame) => { encodeEnvelope(frame); frames.push(frame); }, offers, [], 'x'.repeat(padding + overflow));
+            const blobs = frames.filter(frame => frame.method === 'blob.put');
+            assert.deepEqual(blobs.map(frame => frame.params.mime), offers.slice(0, count - 1 + overflow).map(offer => offer.mime));
+            const report = frames.at(-1);
+            assert.equal(report.method, 'capture.report');
+            const result = report.params;
+            assert.equal(Object.keys(result.payloads).length, 1 - overflow);
+            if (overflow)
+                assert.deepEqual(result.payloads, {});
+            else
+                assert.equal(new TextEncoder().encode(encodeEnvelope(report)).length, MAX_LINE_BYTES);
+            assert.deepEqual(result.event.offers.filter((offer) => offer.blob).map((offer) => offer.mime), blobs.map(frame => frame.params.mime));
+            assert.ok(blobs.every(frame => frame.params.clip === result.event.clip));
+            assert.equal(new Set(frames.map(frame => frame.id)).size, frames.length);
+        });
     }
 }
