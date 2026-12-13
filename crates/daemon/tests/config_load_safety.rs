@@ -332,3 +332,26 @@ fn successful_edits_clear_only_the_key_and_its_children() {
     assert!(profile.status()["broken_backup"].is_null());
     assert_eq!(profile.backups().len(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_config_refuses_plain_edits_with_an_actionable_message() {
+    let profile = Profile::new(b"[history]\nmax_items=17\n");
+    let path = profile.dir.join("config.toml");
+    let external = profile.dir.with_extension("external-config");
+    fs::rename(&path, &external).unwrap();
+    std::os::unix::fs::symlink(&external, &path).unwrap();
+    let before = profile.status();
+    let result = profile.set(7);
+    let bytes = fs::read(&external).unwrap();
+    let linked = fs::symlink_metadata(&path)
+        .unwrap()
+        .file_type()
+        .is_symlink();
+    fs::remove_file(external).unwrap();
+    let error = result.unwrap_err();
+    assert!(error.message.contains("config.toml is a link; Clipmonger does not replace links, edit the target file or replace the link with a file"), "{}", error.message);
+    assert_eq!(bytes, b"[history]\nmax_items=17\n");
+    assert!(linked);
+    assert_eq!(profile.status(), before);
+}

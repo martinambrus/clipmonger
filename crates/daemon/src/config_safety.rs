@@ -84,6 +84,13 @@ impl DaemonState {
                 "config.set: invalid autostart change".into(),
             ));
         }
+        // Links can point outside the managed profile, including during restore.
+        if target.is_symlink() {
+            return Err(IpcError::new(
+                "backend",
+                clipmonger_core::config_stage::CONFIG_LINK_MESSAGE.into(),
+            ));
+        }
         self.preserve_invalid_config(candidate, target)?;
         if key != "autostart.enabled" {
             return candidate
@@ -93,8 +100,9 @@ impl DaemonState {
         let text = candidate
             .to_toml()
             .map_err(|_| IpcError::new("backend", "config.set: serialization failed".into()))?;
-        let stage = ConfigStage::create(target, text.as_bytes())
-            .map_err(|_| IpcError::new("backend", "config.set: staging failed".into()))?;
+        let stage = ConfigStage::create(target, text.as_bytes()).map_err(|error| {
+            IpcError::new("backend", format!("config.set: staging failed: {error}"))
+        })?;
         if let Err(error) = self.apply_autostart_sync(candidate.autostart.enabled) {
             return Err(IpcError::new(
                 super::runtime_platform_class(&error),
