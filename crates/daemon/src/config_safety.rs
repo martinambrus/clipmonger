@@ -27,25 +27,27 @@ pub(super) enum ConfigBackup {
 
 impl DaemonState {
     pub(super) fn config_load_status(&self) -> Value {
-        self.config.lock().map_or(Value::Null, |config| {
-            let (backup, pending) = self.config_backup.lock().map_or((None, true), |backup| {
-                match &*backup {
-                    ConfigBackup::Pending => (None, true),
-                    ConfigBackup::Done(name) => (name.clone(), false),
-                }
-            });
-            json!({
-                "config": &*config,
-                "load_problems": config.load_problems,
-                "broken_backup": backup,
-                "save_blocked": self.config_save_blocked(pending && !config.load_problems.is_empty()),
-                "warned_newer_version": config.warned_newer_version,
-            })
+        let Ok(config) = self.config.lock().map(|config| config.clone()) else {
+            return Value::Null;
+        };
+        let (backup, pending) = self.config_backup.lock().map_or((None, true), |backup| {
+            match &*backup {
+                ConfigBackup::Pending => (None, true),
+                ConfigBackup::Done(name) => (name.clone(), false),
+            }
+        });
+        let save_blocked = self.config_save_blocked(pending && !config.load_problems.is_empty());
+        json!({
+            "config": config,
+            "load_problems": config.load_problems,
+            "broken_backup": backup,
+            "save_blocked": save_blocked,
+            "warned_newer_version": config.warned_newer_version,
         })
     }
 
     fn config_save_blocked(&self, preserve_original: bool) -> Option<&'static str> {
-        let profile = self.profile_dir.lock().ok()?;
+        let profile = self.profile_dir.lock().ok()?.clone();
         if profile.as_os_str().is_empty() {
             return None;
         }
