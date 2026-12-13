@@ -2833,3 +2833,8 @@ test('t19 self-write clears source refusal', async () => {
         f.relay.stop();
     }
 });
+test('t19 window ids include the WM_CLASS instance used by the real denylist path', async () => {
+    const { windowAppIds } = await import('../src/capture.js');
+    assert.deepEqual(windowAppIds({ get_gtk_application_id: () => 'gtk-id',
+        get_wm_class: () => 'class', get_wm_class_instance: () => 'private-instance' }), ['gtk-id', 'class', 'private-instance']);
+});
