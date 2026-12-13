@@ -22,5 +22,9 @@ fn config_save_failure_does_not_publish_live_settings() {
             &json!({"key":"popup.unicode_limit","value":31})
         )
         .is_err());
-    assert_eq!(state.handle("config.get", &json!({})).unwrap(), before);
+    let after = state.handle("config.get", &json!({})).unwrap();
+    assert_eq!(after["config"], before["config"]);
+    assert_eq!(after["load_problems"], before["load_problems"]);
+    // The status now reports why saving is refused; the settings stay unchanged.
+    assert_eq!(after["save_blocked"], "unreadable");
 }
