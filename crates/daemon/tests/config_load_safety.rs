@@ -248,3 +248,15 @@ fn unreadable_file_starts_with_defaults_but_refuses_edits() {
     assert_eq!(profile.status(), before);
     assert_eq!(fs::read(path).unwrap(), raw);
 }
+
+#[test]
+fn removed_invalid_file_does_not_block_edits_or_create_a_later_backup() {
+    let profile = Profile::new(b"[history]\nmax_items='typo'\n");
+    fs::remove_file(profile.dir.join("config.toml")).unwrap();
+    profile.set(7).expect("nothing remains to preserve");
+    assert!(profile.status()["broken_backup"].is_null());
+    assert!(profile.backups().is_empty());
+    profile.set(8).unwrap();
+    assert!(profile.backups().is_empty(), "backup step was already completed");
+    assert_eq!(profile.status()["config"]["history"]["max_images"], 8);
+}
