@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- On GNOME, large copies no longer hold up the desktop while their contents
+  are checked and sent to Clipmonger.
+
 - On GNOME, copying a large picture or rich text reads only enough to check
   its size limit, reducing desktop stalls.
 - Silent Windows installs and uninstalls no longer wait for message-box

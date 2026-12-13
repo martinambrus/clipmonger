@@ -1,3 +1,4 @@
+import './native-checksum.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { encodeEnvelope, decodeEnvelope, helloRequest, pingRequest, captureReportRequest, hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest, eventsSubscribeRequest, pasteAssistDoneRequest, blobPutRequests, chunkPayload, sha256Hex, base64Encode, base64Decode, createIdGen, CodecError, CHUNK_RAW_BYTES, } from '../src/codec.js';

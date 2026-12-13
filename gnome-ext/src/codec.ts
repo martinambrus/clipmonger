@@ -1,7 +1,7 @@
 // Pure IPC wire codec (crates/ipc/src/proto.rs + proto/methods.rs).
 // No gi:// imports: unit-testable under node --test.
-import { sha256Hex } from './sha256.js';
-export { sha256Hex, sha256 } from './sha256.js';
+import { sha256Hex } from './checksum.js';
+export { sha256Hex, useNativeSha256 } from './checksum.js';
 
 export const IPC_VERSION = 'ipc/v1';
 export const MAX_LINE_BYTES = 1_048_576;

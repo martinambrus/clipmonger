@@ -1,5 +1,5 @@
 // Pure poll-diff: offers-set + per-format fingerprint diff -> CaptureDecision. No gi:// imports.
-import { sha256Hex } from './sha256.js';
+import { sha256Hex } from './checksum.js';
 import { isDenylisted, exceedsFormatLimit, withinCap, DEFAULT_MAX_BYTES, DEFAULT_FORMATS, type AppIds } from './config.js';
 
 export interface OfferInput {
