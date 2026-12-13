@@ -231,6 +231,7 @@ export class CaptureRelay {
             const selected = this.diff.captureMimes(mimes);
             const offers = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
             let textRead = false;
+            let discardOfficePictures = false;
             // A change during this read sets the flag again for the next poll.
             const changed = this.ownerChanged || this.selectionHandler === null;
             this.ownerChanged = false;
@@ -265,9 +266,10 @@ export class CaptureRelay {
                         }
                         offers.push({ mime: 'text/plain', bytes, hash });
                     }
+                    discardOfficePictures = this.diff.officePicturePolicy(offers, focusedAppIds).discard;
                 }
                 else {
-                    if (mime.startsWith('image/') && this.diff.officePicturePolicy(offers, focusedAppIds).discard) {
+                    if (mime.startsWith('image/') && discardOfficePictures) {
                         // A later poll may request this picture without another owner change.
                         if (changed)
                             this.binaryOffers.delete(mime);

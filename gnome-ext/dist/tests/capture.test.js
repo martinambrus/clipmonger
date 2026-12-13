@@ -247,3 +247,27 @@ test('relay never reuses a previous copy picture when an unchanged Office owner 
         f.relay.stop();
     }
 });
+test('relay checks Office text visibility once before images and once for the decision per poll', async () => {
+    const images = Array.from({ length: 8 }, (_, i) => `image/x-${i}`);
+    for (const split of [[], ['libreoffice-calc']]) {
+        const diff = new PollDiff({ formats: ['text/plain', ...images] });
+        diff.officePictureSplit = split;
+        const hasOfficeText = diff.hasOfficeText.bind(diff);
+        let visibilityChecks = 0;
+        diff.hasOfficeText = (offers) => { visibilityChecks++; return hasOfficeText(offers); };
+        const f = fixture(false, diff);
+        focusWindow = { get_wm_class: () => 'libreoffice-calc' };
+        mimeRead = () => [...images, 'text/plain', 'application/x-openoffice-objectdescriptor-xml'];
+        try {
+            for (let poll = 0; poll < 2; poll++) {
+                visibilityChecks = 0;
+                await f.poll();
+                assert.ok(visibilityChecks <= 2, `text visibility checked ${visibilityChecks} times in one poll`);
+            }
+            assert.deepEqual(contentReads, split.length ? images : []);
+        }
+        finally {
+            f.relay.stop();
+        }
+    }
+});
