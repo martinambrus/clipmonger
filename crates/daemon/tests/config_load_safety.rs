@@ -271,10 +271,14 @@ fn unreadable_file_starts_with_defaults_but_refuses_edits() {
     assert_eq!(cfg.load_problems[0].reason, "unreadable");
     profile.state.set_config(cfg);
     let before = profile.status();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    // Writing is allowed, so this refusal must come from preserving unreadable bytes.
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+    assert_eq!(profile.status()["save_blocked"], "unreadable");
     let edit = profile.set(7);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(edit.is_err());
+    let error = edit.unwrap_err();
+    assert!(error.message.contains("could not preserve the original file"), "{}", error.message);
+    assert!(profile.backups().is_empty());
     assert_eq!(profile.status(), before);
     assert_eq!(fs::read(path).unwrap(), raw);
 }
@@ -429,4 +433,24 @@ fn read_only_invalid_config_is_refused_before_any_backup() {
     assert_eq!(fs::read(&path).unwrap(), raw);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(profile.status()["save_blocked"].is_null(), "status follows repaired permissions");
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_invalid_config_is_refused_without_copying_the_target() {
+    for raw in [b"[history]\nmax_items='typo'\n".as_slice(), b"not [TOML"] {
+        let profile = Profile::new(raw);
+        let path = profile.dir.join("config.toml");
+        let target = profile.dir.join("target.toml");
+        fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let before = profile.status();
+        assert_eq!(before["save_blocked"], "link");
+        let error = profile.set(7).unwrap_err();
+        assert!(error.message.contains("config.toml is a link; Clipmonger does not replace links. Edit the target file, or replace the link with a normal file."), "{}", error.message);
+        assert!(profile.backups().is_empty(), "the link target must not be copied");
+        assert_eq!(fs::read(&target).unwrap(), raw);
+        assert!(path.is_symlink());
+        assert_eq!(profile.status(), before);
+    }
 }

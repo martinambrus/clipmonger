@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- Config safety checks cover preservation failure messages and prevent copies
+  of linked config targets, including files with invalid settings.
+
 - The config link refusal explains how to edit the target or replace the link
   with a normal file.
 
