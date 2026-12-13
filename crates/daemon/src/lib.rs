@@ -2755,7 +2755,7 @@ pub struct DaemonState {
     portal_bind_pending: Mutex<bool>,
     /// Loaded config served by `config.get`/`config.set`.
     config: Mutex<clipmonger_core::Config>,
-    config_backup: Mutex<Option<String>>,
+    config_backup: Mutex<Option<Option<String>>>,
     /// Serialize profile operations (backup.create, backup.restore, config.set)
     profile_op: Mutex<()>,
     capture_ingest: Mutex<()>,

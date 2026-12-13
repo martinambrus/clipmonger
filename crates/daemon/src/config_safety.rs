@@ -15,7 +15,7 @@ use super::{ConfigStage, DaemonState};
 impl DaemonState {
     pub(super) fn config_load_status(&self) -> Value {
         self.config.lock().map_or(Value::Null, |config| {
-            let backup = self.config_backup.lock().ok().and_then(|b| b.clone());
+            let backup = self.config_backup.lock().ok().and_then(|b| b.clone()).flatten();
             json!({
                 "config": &*config,
                 "load_problems": config.load_problems,
@@ -45,7 +45,7 @@ impl DaemonState {
                         .into(),
                 )
             })?;
-            // Retain the successful copy even if the subsequent save fails.
+            // Remember completion even when the file was removed or the later save fails.
             *backup = Some(name);
         }
         Ok(())
@@ -93,8 +93,12 @@ impl DaemonState {
     }
 }
 
-fn backup_original(target: &Path) -> std::io::Result<String> {
-    let original = fs::read(target)?;
+fn backup_original(target: &Path) -> std::io::Result<Option<String>> {
+    let original = match fs::read(target) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let mut seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(std::io::Error::other)?
@@ -117,7 +121,7 @@ fn backup_original(target: &Path) -> std::io::Result<String> {
                     let _ = fs::remove_file(&path);
                     return Err(error);
                 }
-                return Ok(name);
+                return Ok(Some(name));
             }
             // A prior backup is never replaced, even within the same second.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
