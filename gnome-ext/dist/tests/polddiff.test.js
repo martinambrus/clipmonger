@@ -3,6 +3,44 @@ import assert from 'node:assert/strict';
 import { PollDiff } from '../src/polddiff.js';
 const enc = (s) => new TextEncoder().encode(s);
 const text = (s) => [{ mime: 'text/plain', bytes: enc(s) }];
+for (const marker of [false, true]) {
+    for (const visible of [false, true]) {
+        for (const dropped of [false, true]) {
+            for (const split of [false, true]) {
+                test(`Office picture policy: marker=${marker}, visible=${visible}, dropped=${dropped}, split=${split}`, () => {
+                    const diff = new PollDiff({ formatLimits: { text: dropped ? 1 : 1024 } });
+                    diff.officePictureSplit = split ? ['libreoffice-calc'] : [];
+                    const offers = text(visible ? 'cell text' : ' \u0000\u200b\ufeff');
+                    if (marker)
+                        offers.push({ mime: 'application/x-openoffice-objectdescriptor-xml', sizeHint: 0 });
+                    assert.deepEqual(diff.officePicturePolicy(offers, ['libreoffice-calc']), {
+                        include: marker && visible && !dropped && split,
+                        discard: marker && (dropped || (visible && !split)),
+                    });
+                });
+            }
+        }
+    }
+}
+test('Office splitting reports no picture payload when text exceeds its format limit', () => {
+    const diff = new PollDiff({ formatLimits: { text: 1 } });
+    diff.officePictureSplit = ['libreoffice-calc'];
+    const decision = diff.decide({ offers: [
+            ...text('cell text'),
+            { mime: 'image/png', bytes: new Uint8Array([1, 2]) },
+            { mime: 'application/x-openoffice-objectdescriptor-xml', sizeHint: 0 },
+        ], focusedAppId: ['libreoffice-calc'], nowMs: 0 });
+    assert.ok(decision.kind === 'Report');
+    assert.equal(decision.officePictures, undefined);
+    assert.deepEqual(decision.truncated, []);
+    assert.deepEqual(decision.offers.filter((offer) => offer.bytes), []);
+    // Dropped formats retain size metadata so the daemon can explain the skip.
+    const picture = decision.offers.find((offer) => offer.mime === 'image/png');
+    assert.ok(picture);
+    assert.equal(picture.bytes_hint, 2);
+    assert.equal(picture.bytes, undefined);
+    assert.equal(picture.hash, '');
+});
 test('text change emits exactly once; no-change ticks emit nothing', () => {
     const d = new PollDiff();
     assert.equal(d.decide({ offers: text('hello'), nowMs: 0 }).kind, 'Report');
