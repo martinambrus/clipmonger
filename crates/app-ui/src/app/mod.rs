@@ -1054,7 +1054,9 @@ impl PopupApp {
                 }
             }
             UiEvent::ConfigApplied(key) => {
-                self.update_notice_error = None;
+                if matches!(key.as_str(), "updates.check" | "updates.notice_shown") {
+                    self.update_notice_error = None;
+                }
                 if self.finish_update_notice_save(&key, None) {
                     return;
                 }
@@ -1489,7 +1491,6 @@ impl PopupApp {
         if self.update_notice_pending.is_some() {
             return;
         }
-        self.update_notice_error = None;
         let key = if off {
             "updates.check"
         } else {

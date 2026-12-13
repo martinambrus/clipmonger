@@ -269,3 +269,22 @@ fn config_set_refusal_names_the_key() {
         "config.set error must yield ConfigSetFailed for its key, got {ev:?}"
     );
 }
+
+#[test]
+fn unconfirmed_config_set_replies_keep_the_key() {
+    struct Reply(Value);
+    impl ipc_bridge::Transport for Reply {
+        fn call(&mut self, _: &str, _: &Value) -> Result<Value, clipmonger_ipc::proto::IpcError> {
+            Ok(self.0.clone())
+        }
+    }
+    for reply in [json!({}), json!({"ok":false}), json!({"ok":"true"})] {
+        let (tx, rx) = ipc_bridge::Bridge::spawn(Box::new(Reply(reply)));
+        tx.send(UiCmd::ConfigSet("updates.notice_shown".into(), json!(true)))
+            .unwrap();
+        let event = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            matches!(event, UiEvent::ConfigSetFailed {key, message} if key == "updates.notice_shown" && message == "unconfirmed config.set")
+        );
+    }
+}

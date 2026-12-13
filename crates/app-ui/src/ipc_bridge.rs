@@ -492,7 +492,10 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             if body.get("ok").and_then(Value::as_bool) == Some(true) {
                 UiEvent::ConfigApplied(key)
             } else {
-                UiEvent::Error("unconfirmed config.set".to_string())
+                UiEvent::ConfigSetFailed {
+                    key,
+                    message: crate::strings::text("config.set_unconfirmed").into(),
+                }
             }
         }
         (UiCmd::MonitorToggle | UiCmd::SkipNextCopy, Ok(body)) => UiEvent::MonitorPaused(
