@@ -5725,18 +5725,15 @@ impl DaemonState {
         } else {
             None
         };
-        if candidate
+        if let Some(cfg) = candidate
             .as_ref()
-            .is_some_and(|cfg| !cfg.load_problems.is_empty())
+            .filter(|cfg| !cfg.load_problems.is_empty())
         {
             return Err(IpcError::new(
                 "config",
                 format!(
                     "backup.restore: invalid incoming config: {}",
-                    candidate
-                        .as_ref()
-                        .unwrap()
-                        .load_problems
+                    cfg.load_problems
                         .iter()
                         .map(|problem| problem.key.as_str())
                         .collect::<Vec<_>>()

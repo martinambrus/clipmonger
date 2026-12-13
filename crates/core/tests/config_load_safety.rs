@@ -155,10 +155,10 @@ fn bare_privacy_strings_are_validated_as_single_entries() {
     assert_eq!(cfg.privacy.denylist, ["keepassxc"]);
     assert_eq!(cfg.privacy.ignore_patterns, ["^secret$"]);
     assert_eq!(cfg.monitor.ignores, ["private-app"]);
-    assert!(cfg.load_problems.is_empty());
+    assert_eq!(cfg.load_problems, Vec::new());
 
     let invalid = Profile::new("[privacy]\nignore_patterns='(bad'\n").load();
-    assert!(invalid.privacy.ignore_patterns.is_empty());
+    assert_eq!(invalid.privacy.ignore_patterns, Vec::<String>::new());
     assert_eq!(invalid.load_problems.len(), 1);
     assert_eq!(invalid.load_problems[0].key, "privacy.ignore_patterns[0]");
 }
@@ -184,26 +184,40 @@ fn valid_privacy_flags_keep_the_explicit_choices() {
     assert!(!cfg.privacy.strict);
     assert!(!cfg.popup.hide_from_capture);
     assert!(cfg.updates.check);
-    assert!(cfg.load_problems.is_empty());
+    assert_eq!(cfg.load_problems, Vec::new());
 }
 
 #[test]
 fn load_reports_patterns_dropped_at_the_compile_cap_with_original_indices() {
     use clipmonger_core::ignore_patterns::{IgnorePatterns, MAX_PATTERNS};
-    let mut patterns: Vec<_> = (0..MAX_PATTERNS + 2).map(|i| format!("^secret{i}$")).collect();
+    let mut patterns: Vec<_> = (0..MAX_PATTERNS + 2)
+        .map(|i| format!("^secret{i}$"))
+        .collect();
     patterns.insert(0, "(bad".into());
-    let raw = format!("[privacy]\nignore_patterns={}\n", serde_json::to_string(&patterns).unwrap());
+    let raw = format!(
+        "[privacy]\nignore_patterns={}\n",
+        serde_json::to_string(&patterns).unwrap()
+    );
     let cfg = Profile::new(&raw).load();
     assert_eq!(cfg.privacy.ignore_patterns, patterns[1..=MAX_PATTERNS]);
     let keys: Vec<_> = cfg.load_problems.iter().map(|p| p.key.clone()).collect();
-    assert_eq!(keys, [
-        "privacy.ignore_patterns[0]".to_string(),
-        format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 1),
-        format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 2),
-    ]);
+    assert_eq!(
+        keys,
+        [
+            "privacy.ignore_patterns[0]".to_string(),
+            format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 1),
+            format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 2),
+        ]
+    );
     let compiled = IgnorePatterns::compile(&cfg.privacy.ignore_patterns);
-    assert!(compiled.matches(&[("text/plain".into(), format!("secret{}", MAX_PATTERNS - 1).into_bytes())]));
-    assert!(!compiled.matches(&[("text/plain".into(), format!("secret{MAX_PATTERNS}").into_bytes())]));
+    assert!(compiled.matches(&[(
+        "text/plain".into(),
+        format!("secret{}", MAX_PATTERNS - 1).into_bytes()
+    )]));
+    assert!(!compiled.matches(&[(
+        "text/plain".into(),
+        format!("secret{MAX_PATTERNS}").into_bytes()
+    )]));
 }
 
 #[test]
@@ -213,8 +227,14 @@ fn load_reports_patterns_that_cannot_compile_together() {
     for pattern in &patterns {
         validate(pattern).expect("each pattern must fit on its own");
     }
-    assert!(validate_all(&patterns).is_err(), "the fixture must exceed the combined size limit");
-    let raw = format!("[privacy]\nignore_patterns={}\n", serde_json::to_string(&patterns).unwrap());
+    assert!(
+        validate_all(&patterns).is_err(),
+        "the fixture must exceed the combined size limit"
+    );
+    let raw = format!(
+        "[privacy]\nignore_patterns={}\n",
+        serde_json::to_string(&patterns).unwrap()
+    );
     let cfg = Profile::new(&raw).load();
     assert_eq!(cfg.privacy.ignore_patterns, patterns);
     assert_eq!(cfg.load_problems.len(), 1);
