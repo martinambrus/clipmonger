@@ -166,6 +166,7 @@ reserved for the release that passes all seg-11 §5 gates.
 - The Windows installer upgrades an existing installation in place, keeping
   the profile, start-on-login settings and helper task. Old license files are
   replaced, and an interrupted upgrade asks you to run the installer again.
+  Setup closes a running Clipmonger first.
 - Closing a program such as LibreOffice after copying rich text no longer adds
   a second, text-only history entry. When the clipboard keeps only part of
   the newest clip, that is not counted as a new copy, so it does not use up
