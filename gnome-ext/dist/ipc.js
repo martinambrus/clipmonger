@@ -48,6 +48,7 @@ export class IpcClient {
     input = null;
     writes = Promise.resolve();
     socketEpoch = 0;
+    cancellable = new Gio.Cancellable();
     profileDirPref;
     constructor(profileDirPref = '') {
         this.profileDirPref = profileDirPref;
@@ -88,6 +89,7 @@ export class IpcClient {
                     reject(e);
                 }
             }));
+            this.cancellable = new Gio.Cancellable();
             this.out = Gio.DataOutputStream.new(this.conn.get_output_stream());
             this.input = Gio.DataInputStream.new(this.conn.get_input_stream());
             this._token = found.token;
@@ -132,6 +134,7 @@ export class IpcClient {
     writeLine(line) {
         const output = this.out;
         const epoch = this.socketEpoch;
+        const cancellable = this.cancellable;
         if (!output)
             return Promise.reject(new TransportError('not connected'));
         const write = this.writes.then(async () => {
@@ -143,7 +146,7 @@ export class IpcClient {
                 for (let offset = 0; offset < bytes.length; offset += 65536) {
                     if (epoch !== this.socketEpoch || output !== this.out)
                         throw new Error('disconnected');
-                    await this.writeBytes(output, bytes.subarray(offset, offset + 65536));
+                    await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable);
                 }
             }
             catch (error) {
@@ -159,27 +162,33 @@ export class IpcClient {
         this.writes = write.catch(() => { });
         return write;
     }
-    writeBytes(output, bytes) {
-        return new Promise((resolve, reject) => {
-            output.write_all_async(bytes, GLib.PRIORITY_DEFAULT, null, (stream, result) => {
-                try {
-                    const [ok, written] = stream.write_all_finish(result);
-                    if (!ok || written !== bytes.length)
-                        throw new Error('incomplete socket write');
-                    resolve();
-                }
-                catch (error) {
-                    reject(error);
-                }
+    async writeBytes(output, bytes, cancellable) {
+        // GLib.Bytes owns its copy for the entire asynchronous operation in gjs.
+        let offset = 0;
+        while (offset < bytes.length) {
+            const owned = GLib.Bytes.new(bytes.subarray(offset));
+            const written = await new Promise((resolve, reject) => {
+                output.write_bytes_async(owned, GLib.PRIORITY_DEFAULT, cancellable, (stream, result) => {
+                    try {
+                        resolve(stream.write_bytes_finish(result));
+                    }
+                    catch (error) {
+                        reject(error);
+                    }
+                });
             });
-        });
+            if (written <= 0 || written > bytes.length - offset)
+                throw new Error('incomplete socket write');
+            offset += written;
+        }
     }
     async readLoop() {
         const input = this.input;
+        const cancellable = this.cancellable;
         const epoch = this.socketEpoch;
         try {
             while (epoch === this.socketEpoch) {
-                const line = await new Promise((resolve, reject) => input.read_line_async(GLib.PRIORITY_DEFAULT, null, (s, res) => {
+                const line = await new Promise((resolve, reject) => input.read_line_async(GLib.PRIORITY_DEFAULT, cancellable, (s, res) => {
                     try {
                         const [text] = s.read_line_finish_utf8(res);
                         resolve(text);
@@ -220,6 +229,7 @@ export class IpcClient {
     closeSocket() {
         this.socketEpoch++;
         this.writes = Promise.resolve();
+        this.cancellable.cancel();
         try {
             this.conn?.close(null);
         }

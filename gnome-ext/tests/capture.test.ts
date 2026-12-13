@@ -10,6 +10,10 @@ import { Relay, FakeClock } from '../src/relay.js';
 import type { IpcClient as Client } from '../src/ipc.js';
 
 register('./shell-loader.js', import.meta.url);
+class OwnedBytes {
+  readonly data: Uint8Array;
+  constructor(bytes: Uint8Array) { this.data = bytes.slice(); }
+}
 let boundedTransfer: any = null;
 let ownerChanged: (() => void) | null = null;
 let mimeRead: () => string[] | Promise<string[]> = () => ['text/plain'];
@@ -44,8 +48,8 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
     },
   }) } },
   Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
-  GLib: { ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes: Uint8Array) => bytes },
-    compute_checksum_for_bytes: (_type: number, bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex'),
+  GLib: { ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes: Uint8Array) => new OwnedBytes(bytes) },
+    compute_checksum_for_bytes: (_type: number, bytes: OwnedBytes | Uint8Array) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
     PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
     timeout_add: (_priority: number, ms: number, fn: () => unknown) => {
       const id = nextTimer++; timers.set(id, { ms, fn }); return id;
@@ -828,11 +832,11 @@ test('IPC connection and write failures use a dedicated TransportError', async (
     } else {
       if (kind !== 'not connected') {
         const out = {
-          write_all_async: (_bytes: Uint8Array, _priority: number, _cancel: any, done: any) => {
+          write_bytes_async: (_bytes: OwnedBytes, _priority: number, _cancel: any, done: any) => {
             if (kind === 'write throws') throw new Error('Gio write failed');
             queueMicrotask(() => done(out, {}));
           },
-          write_all_finish: () => [kind !== 'write returns false', 0],
+          write_bytes_finish: () => 0,
         };
         (ipc as any).out = out;
       }
@@ -1594,14 +1598,17 @@ test('large blob socket writes span main-loop turns and preserve concurrent fram
   let active = false;
   const out = {
     put_string: () => { throw new Error('blocking write forbidden'); },
-    write_all_async: (bytes: Uint8Array, _priority: number, _cancel: any, done: any) => {
+    write_all_async: (bytes: unknown) => { assert.ok(bytes instanceof OwnedBytes, 'plain Uint8Array is unsafe for async writes'); },
+    write_bytes_async: (owned: OwnedBytes, _priority: number, _cancel: any, done: any) => {
+      assert.ok(owned instanceof OwnedBytes, 'write path must own GLib.Bytes, never Uint8Array');
+      const bytes = owned.data;
       assert.equal(active, false, 'one Gio operation per stream'); active = true;
       setImmediate(() => {
         turn++; turns.push(turn); buffers.push(bytes);
         active = false; done(out, { size: bytes.length });
       });
     },
-    write_all_finish: (result: any) => [true, result.size],
+    write_bytes_finish: (result: any) => result.size,
   };
   (ipc as any).out = out;
   const first: Envelope = { v: 'ipc/v1', id: 'large', kind: 'req', method: 'blob.put', params: { data_b64: 'A'.repeat(350000) } };
@@ -1622,16 +1629,16 @@ test('large blob socket writes span main-loop turns and preserve concurrent fram
 });
 
 
-test('a partial async write closes the socket and rejects queued requests', async () => {
+test('a zero-length async write closes the socket and rejects queued requests', async () => {
   const ipc = new IpcClient();
   ipc.relay.state = 'Ready';
   let writes = 0;
   let closed = 0;
   const out = {
-    write_all_async: (_bytes: Uint8Array, _priority: number, _cancel: any, done: any) => {
+    write_bytes_async: (_bytes: OwnedBytes, _priority: number, _cancel: any, done: any) => {
       writes++; queueMicrotask(() => done(out, {}));
     },
-    write_all_finish: () => [true, 1],
+    write_bytes_finish: () => 0,
   };
   (ipc as any).out = out;
   (ipc as any).conn = { close: () => { closed++; } };
@@ -1805,4 +1812,62 @@ test('empty rich formats stay metadata-only with either clipboard API', async ()
       assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
     } finally { f.relay.stop(); }
   }
+});
+
+test('short writes preserve every byte and share cancellation with the socket read', async () => {
+  const ipc = new IpcClient();
+  const buffers: Uint8Array[] = [];
+  let writeCancel: any;
+  let readCancel: any;
+  const out = {
+    write_bytes_async: (owned: OwnedBytes, _priority: number, cancel: any, done: any) => {
+      assert.ok(owned instanceof OwnedBytes);
+      writeCancel = cancel;
+      const size = Math.min(2, owned.data.length);
+      buffers.push(owned.data.slice(0, size));
+      queueMicrotask(() => done(out, size));
+    },
+    write_bytes_finish: (size: number) => size,
+  };
+  (ipc as any).out = out;
+  (ipc as any).input = { read_line_async: (_priority: number, cancel: any) => { readCancel = cancel; } };
+  void (ipc as any).readLoop();
+  await (ipc as any).writeLine('hello');
+  assert.equal(Buffer.concat(buffers).toString(), 'hello\n');
+  assert.equal(writeCancel, readCancel);
+  ipc.disable();
+  assert.equal(writeCancel.cancelled, true);
+});
+
+test('reconnect while a write is pending cancels the old socket and isolates its queue', async () => {
+  const ipc = new IpcClient();
+  const client = ipc as any;
+  let finishOld: () => void = () => {};
+  let oldCancel: any;
+  const old = {
+    write_bytes_async: (owned: OwnedBytes, _priority: number, cancel: any, done: any) => {
+      oldCancel = cancel; finishOld = () => done(old, owned.data.length);
+    }, write_bytes_finish: (size: number) => size,
+  };
+  client.out = old;
+  const pending = client.writeLine('A'.repeat(70000)).catch((error: unknown) => error);
+  const queued = client.writeLine('stale').catch((error: unknown) => error);
+  await Promise.resolve();
+  client.closeSocket();
+  assert.equal(oldCancel.cancelled, true);
+  const received: Uint8Array[] = [];
+  const replacement = {
+    write_bytes_async: (owned: OwnedBytes, _priority: number, _cancel: any, done: any) => {
+      received.push(owned.data); queueMicrotask(() => done(replacement, owned.data.length));
+    }, write_bytes_finish: (size: number) => size,
+  };
+  client.out = replacement;
+  client.cancellable = new (globalThis as any).__captureShell.Gio.Cancellable();
+  await client.writeLine('new');
+  finishOld();
+  assert.ok(await pending instanceof TransportError);
+  assert.ok(await queued instanceof TransportError);
+  assert.equal(client.out, replacement);
+  assert.equal(Buffer.concat(received).toString(), 'new\n');
+  ipc.disable();
 });
