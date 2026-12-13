@@ -43,6 +43,8 @@ affiliated with ArsClip or its author.
   passively and does not take over the clipboard.
 - Pause and resume monitoring from the tray, the CLI or (on Windows,
   optional) the Scroll Lock key.
+- Optionally keeps a copy from Office programs you name (Excel, PowerPoint,
+  Word, LibreOffice) as two entries, a picture of the selection and its text.
 
 ### Popup
 
