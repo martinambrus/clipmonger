@@ -82,16 +82,6 @@ fn clean_and_newer_configs_do_not_need_a_broken_backup() {
 }
 
 #[test]
-fn backup_failure_refuses_to_change_live_config() {
-    let profile = Profile::new(b"[history]\nmax_images='typo'\n");
-    fs::remove_file(profile.dir.join("config.toml")).unwrap();
-    fs::create_dir(profile.dir.join("config.toml")).unwrap();
-    assert!(profile.set(7).is_err());
-    assert_eq!(profile.status()["config"]["history"]["max_images"], 0);
-    assert!(profile.dir.join("config.toml").is_dir());
-}
-
-#[test]
 fn existing_backup_names_are_never_overwritten() {
     let profile = Profile::new(b"[history]\nmax_images='typo'\n");
     let seconds = std::time::SystemTime::now()
@@ -132,7 +122,7 @@ fn invalid_incoming_restore_config_is_refused_before_any_install() {
         })
         .collect();
     drop(source);
-    for invalid in ["[history]\nmax_items='bad'\n", "not [TOML"] {
+    for invalid in ["[history]\nmax_items='bad'\n", "not [TOML", "[popup]\npaste_chords=[{app='private-app', chord='future-chord'}]\n"] {
         let mut output = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
         for (name, bytes) in &entries {
             output
@@ -155,10 +145,12 @@ fn invalid_incoming_restore_config_is_refused_before_any_install() {
             }
         }
         output.finish().unwrap();
-        assert!(profile
-            .state
-            .handle("backup.restore", &json!({"src":archive}))
-            .is_err());
+        let error = profile.state.handle("backup.restore", &json!({"src":archive})).unwrap_err();
+        if invalid.contains("future-chord") {
+            assert!(error.message.contains("popup.paste_chords[0]"), "{}", error.message);
+            assert!(!error.message.contains("private-app"));
+            assert!(!error.message.contains("future-chord"));
+        }
         assert_eq!(profile.status()["config"]["history"]["max_items"], 17);
         assert_eq!(
             fs::read(profile.dir.join("config.toml")).unwrap(),

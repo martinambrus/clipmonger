@@ -5788,7 +5788,8 @@ impl DaemonState {
         {
             return Err(IpcError::new(
                 "config",
-                "backup.restore: invalid incoming config".into(),
+                format!("backup.restore: invalid incoming config: {}", candidate.as_ref().unwrap()
+                    .load_problems.iter().map(|problem| problem.key.as_str()).collect::<Vec<_>>().join(", ")),
             ));
         }
         if candidate.is_some() {
