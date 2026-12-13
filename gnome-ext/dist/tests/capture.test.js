@@ -3261,14 +3261,14 @@ test('t19 sensitive observation never falls back to unbounded St reads', async (
         mimeRead = () => ['text/plain'];
         for (let i = 0; i < 3; i++)
             await f.poll();
-        assert.equal(f.frames.length, 1, 'unidentified secret re-offers remain private');
+        assert.equal(f.frames.length, 2, 'ordinary capture resumes when no secret identity is available');
         assert.equal(f.frames[0].params.event.sensitive, true);
         f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
         await f.poll();
         text = 'new allowed copy after known self-write';
         ownerChanged();
         await f.poll();
-        assert.equal(f.frames.length, 2);
+        assert.equal(f.frames.length, 3);
     }
     finally {
         display.get_selection = selection;
@@ -3320,3 +3320,47 @@ test('t19 config change during a sensitive transfer retains the original prefix 
         f.relay.stop();
     }
 });
+for (const failures of [1, 5]) {
+    test(`fix1 item1 ordinary copies resume after ${failures} failed hinted reads`, async () => {
+        const f = fixture();
+        mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        try {
+            for (let i = 0; i < failures; i++)
+                await f.poll();
+            mimeRead = () => ['text/plain'];
+            textRead = done => done(text);
+            for (const value of ['ordinary A', 'ordinary B', 'ordinary C']) {
+                text = value;
+                ownerChanged();
+                await f.poll();
+            }
+            assert.equal(f.frames.length, 4);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+for (const mime of ['image/png', 'text/uri-list']) {
+    test(`fix1 item1 strict ${mime} copy has no text to identify`, async () => {
+        const diff = new PollDiff({ strict: true });
+        const f = fixture(false, diff);
+        let transfers = 0;
+        boundedTransfer = () => { transfers++; throw new Error('unoffered target'); };
+        mimeRead = () => [mime];
+        try {
+            await f.poll();
+            assert.equal(transfers, 0);
+            boundedTransfer = null;
+            mimeRead = () => ['text/plain'];
+            text = 'ordinary after strict image';
+            ownerChanged();
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
