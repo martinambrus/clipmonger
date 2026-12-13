@@ -280,7 +280,7 @@ export class CaptureRelay {
       // The daemon skips payloads already in history for initial observations.
       // An unanswered report may already have been stored, so its retry must
       // not bump that row or insert it again after the dedupe interval.
-      if (error instanceof TransportError && error.message === 'request timed out' && this.pendingReport?.fingerprint === fingerprint)
+      if (error instanceof TransportError && error.requestWritten && error.requestMethod === 'capture.report' && this.pendingReport?.fingerprint === fingerprint)
         this.pendingReport.initial = true;
       failedReport.generations.add(generation);
       if (failedReport.generations.size < 3) throw error;

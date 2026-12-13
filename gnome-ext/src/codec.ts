@@ -17,7 +17,11 @@ export class CodecError extends Error {
 }
 /** Only transport failures leave a capture pending for a later poll. */
 export class TransportError extends Error {
-  constructor(message: string) { super(message); this.name = 'TransportError'; }
+  constructor(message: string, public requestWritten = false, public requestMethod?: string) { super(message); this.name = 'TransportError'; }
+}
+export const REQUEST_TIMEOUT_MS = 15000;
+export class RequestTimeoutError extends TransportError {
+  constructor(written = false, method?: string) { super('request timed out', written, method); this.name = 'RequestTimeoutError'; }
 }
 /** A daemon reply is a completed decision, even when it refuses the copy. */
 export class DaemonDecisionError extends Error {

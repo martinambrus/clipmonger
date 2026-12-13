@@ -192,7 +192,7 @@ reserved for the release that passes all seg-11 §5 gates.
   password identity.
 
 - GNOME capture recovers when the clipboard service leaves a request unanswered,
-  without adding the same copy again after a timeout.
+  without adding the same copy again after a timeout or interrupted connection.
 
 - GNOME uses clipboard-owner notifications to keep copies from excluded
   programs private after you switch windows, including quick switches. Without
