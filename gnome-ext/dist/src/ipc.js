@@ -107,6 +107,9 @@ export class IpcClient {
     }
     start() { this.relay.start(); }
     async connect() {
+        this.closeSocket();
+        const epoch = this.socketEpoch;
+        this.cancellable = new Gio.Cancellable();
         const found = discoverDaemon(this.profileDirPref);
         if (!found) {
             console.log('clipmonger: daemon not discovered (no rendezvous/token)');
@@ -116,7 +119,7 @@ export class IpcClient {
         try {
             const client = new Gio.SocketClient();
             const address = Gio.UnixSocketAddress.new(found.socket);
-            this.conn = await new Promise((resolve, reject) => client.connect_async(address, null, (c, res) => {
+            const connection = await new Promise((resolve, reject) => client.connect_async(address, this.cancellable, (c, res) => {
                 try {
                     resolve(c.connect_finish(res));
                 }
@@ -124,7 +127,15 @@ export class IpcClient {
                     reject(e);
                 }
             }));
-            this.cancellable = new Gio.Cancellable();
+            if (epoch !== this.socketEpoch) {
+                // Cancellation may still deliver a successful socket on a later turn.
+                try {
+                    connection.close(null);
+                }
+                catch { /* already closed */ }
+                return;
+            }
+            this.conn = connection;
             this.out = Gio.DataOutputStream.new(this.conn.get_output_stream());
             this.input = Gio.DataInputStream.new(this.conn.get_input_stream());
             this._token = found.token;
@@ -133,18 +144,26 @@ export class IpcClient {
             void this.readLoop();
         }
         catch (e) {
+            if (epoch !== this.socketEpoch)
+                return;
+            this.closeSocket();
             console.log(`clipmonger: connect failed: ${e instanceof Error ? e.message : String(e)}`);
             this.relay.handleDisconnect();
         }
     }
     async sendHello() {
+        const epoch = this.socketEpoch;
         try {
             const result = await this.request(helloRequest(this.nextId(), this._token ?? ''));
+            if (epoch !== this.socketEpoch)
+                return;
             void result;
             console.log('clipmonger: hello ok');
             this.relay.handleHelloOk();
         }
         catch (e) {
+            if (epoch !== this.socketEpoch)
+                return;
             const code = e instanceof Error ? e.message : 'auth_failed';
             console.log(`clipmonger: hello failed: ${code}`);
             this.relay.handleHelloError(code.includes('auth_failed') ? 'auth_failed' : code);

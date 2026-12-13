@@ -3185,6 +3185,68 @@ test('t19 stale config replies cannot apply to a replacement connection', async 
         ipc.disable();
     }
 });
+for (const outcome of ['success', 'failure']) {
+    test(`t19 disable discards late connect ${outcome}`, async () => {
+        const gio = globalThis.__captureShell.Gio;
+        const names = ['File', 'SocketClient', 'UnixSocketAddress', 'DataOutputStream', 'DataInputStream'];
+        const saved = new Map(names.map(name => [name, gio[name]]));
+        let answer = () => assert.fail('connect not started');
+        let closed = 0;
+        let disconnects = 0;
+        Object.assign(gio, {
+            File: { new_for_path: (path) => ({ load_contents: () => [true,
+                        new TextEncoder().encode(path.endsWith('/token') ? 'test-token' : '{"socket":"/test/socket"}')] }) },
+            UnixSocketAddress: { new: (path) => path },
+            SocketClient: class {
+                connect_async(_address, _cancel, done) { answer = () => done(this, null); }
+                connect_finish() {
+                    if (outcome === 'failure')
+                        throw new Error('late failed connect');
+                    return { close: () => { closed++; }, get_output_stream: () => ({}), get_input_stream: () => ({}) };
+                }
+            },
+            DataOutputStream: { new: (stream) => stream },
+            DataInputStream: { new: (stream) => stream },
+        });
+        const ipc = new IpcClient('/test/profile');
+        ipc.relay.handleDisconnect = () => { disconnects++; };
+        try {
+            const connect = ipc.connect();
+            ipc.disable();
+            answer();
+            await connect;
+            assert.equal(ipc.conn, null, 'disabled extension must never install a late connection');
+            assert.equal(closed, outcome === 'success' ? 1 : 0);
+            assert.equal(disconnects, 0, 'old connect failure must not disturb another lifecycle');
+            assert.equal(ipc.relay.state, 'Disconnected');
+            assert.equal(ipc.relay.pendingCount, 0);
+        }
+        finally {
+            ipc.disable();
+            for (const [name, value] of saved) {
+                if (value === undefined)
+                    delete gio[name];
+                else
+                    gio[name] = value;
+            }
+        }
+    });
+}
+test('t19 disable between hello response and continuation cannot re-enable the relay', async () => {
+    const ipc = new IpcClient();
+    let answer = () => { };
+    ipc.request = () => new Promise(resolve => { answer = resolve; });
+    try {
+        const hello = ipc.sendHello();
+        answer({});
+        ipc.disable();
+        await hello;
+        assert.equal(ipc.relay.state, 'Disconnected');
+    }
+    finally {
+        ipc.disable();
+    }
+});
 test('t19 sensitive observation never falls back to unbounded St reads', async () => {
     const f = fixture();
     const display = globalThis.global.display;
