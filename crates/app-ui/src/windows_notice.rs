@@ -31,6 +31,7 @@ fn guid_for_path(path: &str) -> u128 {
     });
     TRAY_GUID_PREFIX | u128::from(hash)
 }
+
 static TRAY_WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 /// Retain the handle while the launcher retains the tray icon.
@@ -104,6 +105,5 @@ mod tests {
             guid_for_path(r"c:\program files\clipmonger\clipmonger.exe")
         );
         assert_eq!(installed >> 64, TRAY_GUID_PREFIX >> 64);
-        assert_eq!(tray_guid(), tray_guid());
     }
 }

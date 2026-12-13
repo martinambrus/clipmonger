@@ -644,11 +644,14 @@ mod chord_tests {
             || panic!("Ctrl+V never resolves a fallback"),
             || panic!("Ctrl+V never connects PRIMARY"),
         );
-        prepare_primary(
-            &mut primary,
-            PasteMethod::ShiftInsert,
-            || PasteMethod::CtrlShiftV,
-            || Err(Error::Unavailable("PRIMARY connect".into())),
+        assert_eq!(
+            prepare_primary(
+                &mut primary,
+                PasteMethod::ShiftInsert,
+                || PasteMethod::CtrlShiftV,
+                || Err(Error::Unavailable("PRIMARY connect".into())),
+            ),
+            PasteMethod::CtrlShiftV
         );
         assert!(primary.is_none());
     }
