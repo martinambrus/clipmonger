@@ -195,8 +195,6 @@ fn invalid_incoming_config_metadata_and_bytes_are_predestructive() {
             None,
             "config_sha256 = '0000000000000000000000000000000000000000000000000000000000000000'\n",
         ),
-        (Some(vec![0xff]), ""),
-        (Some(b"[history\n".to_vec()), ""),
         (Some(vec![b' '; 1024 * 1024 + 1]), ""),
     ];
     for (config, metadata) in cases {
@@ -421,15 +419,21 @@ fn bad_values_backup_and_restore_without_changing_config_bytes() {
 }
 
 #[test]
-fn non_table_config_is_archived_but_restore_refuses_without_content() {
+fn non_table_config_is_archived_but_restore_keeps_current_settings_and_clips() {
     for raw in [b"private-bad-value = [".as_slice(), b"\xff"] {
         let scratch = Scratch::new();
         let archive = scratch.archive(Some(raw));
         assert_eq!(get(&entries(&archive), "config.toml"), raw);
-        let error = Store::prepare_restore(&archive, &scratch.0.join("restored"))
-            .err()
-            .expect("not a TOML table");
-        assert!(!error.to_string().contains("private-bad-value"));
+        let dest = scratch.0.join("restored");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("config.toml"), RAW).unwrap();
+        let prepared = Store::prepare_restore(&archive, &dest).unwrap();
+        assert!(!prepared.incoming().join("config.toml").exists());
+        let store = prepared.install_and_open().unwrap();
+        let clips = store.list_history(100, 0, true).unwrap();
+        assert_eq!(clips.len(), 1);
+        assert_data(&store, clips[0].id);
+        assert_eq!(fs::read(dest.join("config.toml")).unwrap(), RAW);
     }
 }
 

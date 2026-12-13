@@ -7770,3 +7770,20 @@ fn update_notice_unconfirmed_reply_shows_error_and_allows_retry() {
         "unconfirmed replies must clear pending"
     );
 }
+
+#[test]
+fn skipped_backup_settings_warning_is_shown_in_settings_after_refresh() {
+    use clipmonger_app_ui::ipc_bridge::RestoreWarning;
+    let mut rig = Rig::closed();
+    rig.tray(&[TrayAction::OpenConfig]);
+    rig.tick();
+    rig.push(UiEvent::RestoreDone {
+        warning: Some(RestoreWarning::ConfigUnreadable),
+    });
+    rig.tick();
+    rig.push(UiEvent::RestoredConfig(json!({"config":{}})));
+    rig.tick();
+    assert!(rig.show_settings().texts.iter().any(|text| text.contains(
+        "The backup's settings file could not be read, so your current settings were kept."
+    )));
+}

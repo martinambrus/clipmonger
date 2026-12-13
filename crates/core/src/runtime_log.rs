@@ -223,6 +223,8 @@ fn format_record(
         // Stable metadata vocabulary; payload/secret/path fields cannot be admitted.
         let allowed = if event == "config.backup_failed" {
             matches!(*key, "class" | "code")
+        } else if event == "config.restore_skipped" {
+            matches!(*key, "key" | "kind")
         } else {
             matches!(
                 *key,
