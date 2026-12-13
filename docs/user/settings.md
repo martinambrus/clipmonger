@@ -259,24 +259,27 @@ Hand-editing is possible, with these rules:
    its default; every other setting in the file is kept. In the lists
    `privacy.denylist`, `privacy.ignore_patterns` and `monitor.ignores` only
    the wrong entries are dropped (a single word instead of a list counts as a
-   list of one), and so are ignore patterns that are not valid or go past the
-   limit of 100. A wrong value for `privacy.strict` or
-   `popup.hide_from_capture`, or a wrong `[privacy]` or `[popup]` section,
-   turns that protection on; a wrong `updates.check` turns update checks off.
-   Other settings, such as size limits and how long history is kept, fall back
-   to their defaults. Settings shows which settings were not valid, and the
-   daemon log has a `config.value_invalid` line for each (the setting's name
-   only, never its value).
+   list of one); a number or table in place of the whole list empties it.
+   Ignore patterns that are not valid or go past the limit of 100 are dropped
+   too, and if the patterns together are too large to use, none of them
+   apply. A wrong value for `privacy.strict` or `popup.hide_from_capture`, or
+   a wrong `[privacy]` or `[popup]` section, turns that protection on; a wrong
+   `updates.check` or `[updates]` section turns update checks off. Other
+   settings, such as size limits and how long history is kept, fall back to
+   their defaults. Settings shows which settings were not valid, and the
+   daemon log has a `config.value_invalid` line for each (a wrong
+   `popup.paste_chords` entry logs `paste.method_invalid`), with the
+   setting's name only, never its value.
 4. A file that is not valid TOML, or cannot be read, is not used: Clipmonger
-   starts with the default settings and Settings says so. If the file could
-   not be read at all, changes in Settings are refused until it can be, so
-   the file is never overwritten. Changes are also refused when `config.toml`
-   is a link to another file or is read-only: edit the target file by hand,
-   or replace the link with a normal file.
+   starts with the default settings and Settings says so. Changes in Settings
+   are refused, and the file is left alone, while `config.toml` cannot be
+   read, is a link to another file, or cannot be written; Settings says
+   which. Make the file readable and writable again, edit the link's target
+   by hand, or replace the link with a normal file, then restart Clipmonger.
 5. Before the first **Apply** replaces a file that did not load cleanly,
    Clipmonger keeps a copy of the original next to it as
-   `config.toml.broken-<number>`. Settings shows its name. Copy your settings
-   back from it by hand if you need them.
+   `config.toml.broken-<number>`. Settings shows its name until Clipmonger
+   restarts. Copy your settings back from it by hand if you need them.
 6. The file bypasses the Settings window's checks. For example, a hand-set
    `0` for `history.max_items` or `history.max_store_bytes` means no limit.
    Settings itself requires at least 1.
