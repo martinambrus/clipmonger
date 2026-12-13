@@ -224,7 +224,8 @@ fn format_record(
         let allowed = matches!(
             *key,
             "operation" | "class" | "code" | "origin" | "count" | "backend"
-        ) || (event == "paste.method_invalid" && matches!(*key, "app" | "index"));
+        ) || (matches!(event, "config.value_invalid" | "paste.method_invalid")
+            && *key == "key");
         if !allowed {
             continue;
         }

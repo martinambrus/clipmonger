@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- An invalid value in config.toml now defaults only that setting, preserving
+  other settings and unknown keys instead of resetting the whole configuration.
+
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
   extension skips unusable names and keeps privacy checks on the full list.

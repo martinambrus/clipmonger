@@ -223,10 +223,9 @@ fn case_wrong_typed_value_rejected() {
         let path = dir.join("config.toml");
         std::fs::write(&path, raw).unwrap();
         let loaded = Config::load(&path);
-        assert!(
-            loaded.is_err(),
-            "Config::load should fail on wrong type: {raw}"
-        );
+        let loaded = loaded.expect("file load defaults an invalid bool");
+        assert!(!loaded.autostart.enabled);
+        assert_eq!(loaded.load_problems[0].key, "autostart.enabled");
     }
     // config.set path: JSON roundtrip must also reject wrong types
     let cfg = Config::default();
