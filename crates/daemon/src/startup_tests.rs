@@ -928,7 +928,7 @@ fn t15_session_routes_agree_for_display_environment_matrix() {
 }
 
 #[test]
-fn t15_same_origin_oversize_poll_writes_one_stub() {
+fn t15_identityless_same_origin_oversize_reports_write_two_stubs() {
     for origin in ["x11", "wayland", "windows", "macos", "gnome"] {
         for mode in 0..3 {
             let (_path, mut state) = state(&format!("t15-repeat-stub-{origin}-{mode}"));
@@ -954,8 +954,10 @@ fn t15_same_origin_oversize_poll_writes_one_stub() {
             };
             assert!(observe());
             let before = rows(&state);
-            assert!(!observe(), "origin={origin}/{mode}");
-            assert_eq!(rows(&state), before, "origin={origin}/{mode}");
+            assert!(observe(), "origin={origin}/{mode}");
+            let after = rows(&state);
+            assert_ne!(after, before, "origin={origin}/{mode}");
+            assert_eq!(after["clips"].as_array().unwrap().len(), 2);
         }
     }
 }
