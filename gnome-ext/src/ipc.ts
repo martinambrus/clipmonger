@@ -98,15 +98,33 @@ export class IpcClient {
     }
   }
   request(env: Envelope): Promise<unknown> {
-    const promise = this.relay.registerPending(env.id);
-    try { void this.writeLine(encodeEnvelope(env).bytes).catch(error => this.relay.rejectResponse(env.id, error)); }
+    const pending = this.relay.registerPending(env.id);
+    let timer: unknown = null;
+    let active = true;
+    const progress = () => {
+      if (!active) return;
+      if (timer !== null) systemClock.clearTimeout(timer);
+      // Uploads use acknowledged 256 KiB blob frames. Renew on native write
+      // progress so slow, working uploads have no total-duration deadline.
+      timer = systemClock.setTimeout(() => {
+        timer = null;
+        if (this.relay.rejectResponse(env.id, new TransportError('request timed out'))) {
+          // Cancel queued or partial writes before another frame can use them.
+          this.closeSocket();
+          this.relay.handleDisconnect();
+        }
+      }, 15000);
+    };
+    const promise = pending.finally(() => { active = false; if (timer !== null) systemClock.clearTimeout(timer); timer = null; });
+    progress();
+    try { void this.writeLine(encodeEnvelope(env).bytes, progress).catch(error => this.relay.rejectResponse(env.id, error)); }
     catch (error) { this.relay.rejectResponse(env.id, error as Error); }
     return promise;
   }
   notify(env: Envelope): void {
     try { void this.writeLine(encodeEnvelope(env).bytes).catch(() => {}); } catch { /* relay records failure upstream */ }
   }
-  private writeLine(bytes: Uint8Array): Promise<void> {
+  private writeLine(bytes: Uint8Array, progress: () => void = () => {}): Promise<void> {
     const output = this.out;
     const epoch = this.socketEpoch;
     const cancellable = this.cancellable;
@@ -117,7 +135,7 @@ export class IpcClient {
         // Bound each operation so a large frame lets Shell handle other events.
         for (let offset = 0; offset < bytes.length; offset += 65536) {
           if (epoch !== this.socketEpoch || output !== this.out) throw new Error('disconnected');
-          await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable);
+          await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable, progress);
         }
       } catch (error) {
         // A partial frame cannot be followed by another message on this socket.
@@ -132,7 +150,7 @@ export class IpcClient {
     this.writes = write.catch(() => {});
     return write;
   }
-  private async writeBytes(output: any, bytes: Uint8Array, cancellable: any): Promise<void> {
+  private async writeBytes(output: any, bytes: Uint8Array, cancellable: any, progress: () => void): Promise<void> {
     // GLib.Bytes owns its copy for the entire asynchronous operation in gjs.
     let offset = 0;
     while (offset < bytes.length) {
@@ -144,6 +162,7 @@ export class IpcClient {
       });
       if (written <= 0 || written > bytes.length - offset) throw new Error('incomplete socket write');
       offset += written;
+      progress();
     }
   }
   private async readLoop(): Promise<void> {
