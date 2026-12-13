@@ -573,10 +573,7 @@ export class CaptureRelay {
       this.ipc.relay.recordSuccess();
     } catch (e) {
       console.log(`clipmonger: capture poll failed: ${e instanceof Error ? e.message : String(e)}`);
-      const wasPaused = this.ipc.relay.capturePaused;
       this.ipc.relay.recordFailure(e);
-      if (!wasPaused && this.ipc.relay.capturePaused)
-        console.log('clipmonger: capture paused after repeated failures');
     } finally { this.diff.setReading(false); }
   }
 

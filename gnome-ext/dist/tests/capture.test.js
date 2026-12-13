@@ -81,7 +81,7 @@ globalThis.__captureShell = {
                 },
             }) } },
     Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
-    GLib: { ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes) => new OwnedBytes(bytes) },
+    GLib: { get_monotonic_time: () => 0, ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes) => new OwnedBytes(bytes) },
         compute_checksum_for_bytes: (_type, bytes) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
         PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
         timeout_add: (_priority, ms, fn) => {
@@ -1798,7 +1798,7 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded']) {
     }
 }
 for (const failure of ['local', 'transport', 'mixed']) {
-    test(`${failure} capture pause logs once and ${failure === 'local' ? 'recovers after 30 seconds' : 'waits for hello'}`, async () => {
+    test(`${failure} capture pause ${failure === 'local' ? 'recovers after 30 seconds' : 'waits for hello'}`, async () => {
         const diff = new PollDiff();
         const decide = diff.decide.bind(diff);
         const f = fixture(false, diff);
@@ -1823,7 +1823,6 @@ for (const failure of ['local', 'transport', 'mixed']) {
                 await f.poll();
             }
             assert.equal(f.connection.capturePaused, true);
-            const pauseLogs = messages.filter(message => message === 'clipmonger: capture paused after repeated failures').length;
             assert.deepEqual([timers.size, f.clock.pendingTimers], timerCount, 'no pause timer added');
             const reads = textReads;
             diff.decide = decide;
@@ -1836,18 +1835,16 @@ for (const failure of ['local', 'transport', 'mixed']) {
             await f.poll();
             if (failure === 'local') {
                 assert.equal(f.connection.capturePaused, false);
-                assert.equal(pauseLogs, 1);
                 assert.equal(textReads, reads);
                 assert.equal(f.frames.length, 1);
                 assert.equal(f.connection.consecutiveFailures, 0);
-                // A later failure streak gets a fresh deadline and a single new log.
+                // A later failure streak gets a fresh deadline.
                 text = 'another clipboard';
                 ownerChanged();
                 diff.decide = () => { throw new Error('another policy exception'); };
                 await f.poll();
                 await f.poll();
                 await f.poll();
-                assert.equal(messages.filter(message => message === 'clipmonger: capture paused after repeated failures').length, 2);
                 f.connection.handlePong();
                 f.clock.advance(29999);
                 await f.poll();
@@ -1857,7 +1854,6 @@ for (const failure of ['local', 'transport', 'mixed']) {
                 assert.equal(f.connection.capturePaused, true);
                 assert.equal(textReads, reads);
                 assert.equal(f.frames.length, failure === 'transport' ? 3 : 1);
-                assert.equal(pauseLogs, 1);
             }
             diff.decide = decide;
             f.reconnect();
@@ -3091,6 +3087,31 @@ for (const noSignal of [false, true]) {
         }
     });
 }
+test('t19 capture pause logs once at warning level with its reason and once on resume', () => {
+    const ipc = new IpcClient();
+    const warn = console.warn;
+    const log = console.log;
+    const warnings = [];
+    const messages = [];
+    console.warn = message => warnings.push(String(message));
+    console.log = message => messages.push(String(message));
+    try {
+        for (let i = 0; i < 4; i++)
+            ipc.relay.recordFailure(new Error('private clipboard contents must not be logged'));
+        assert.deepEqual(warnings, ['clipmonger: capture paused (local)']);
+        ipc.relay.recordSuccess();
+        ipc.relay.recordSuccess();
+        assert.deepEqual(messages, ['clipmonger: capture resumed']);
+        for (let i = 0; i < 4; i++)
+            ipc.relay.recordFailure(new TransportError('offline'));
+        assert.deepEqual(warnings, ['clipmonger: capture paused (local)', 'clipmonger: capture paused (transport)']);
+    }
+    finally {
+        ipc.disable();
+        console.warn = warn;
+        console.log = log;
+    }
+});
 test('t19 sensitive observation never falls back to unbounded St reads', async () => {
     const f = fixture();
     const display = globalThis.global.display;
