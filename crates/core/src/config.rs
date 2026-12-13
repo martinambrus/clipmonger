@@ -571,6 +571,9 @@ pub struct Config {
     /// Problems from the original file, retained for the daemon's status channel.
     #[serde(skip)]
     pub load_problems: Vec<ConfigLoadProblem>,
+    /// File settings before environment overrides, used for Settings writes only.
+    #[serde(skip)]
+    pub env_source: Option<Box<Self>>,
 }
 
 fn default_config_version() -> u32 {
@@ -591,6 +594,7 @@ impl Default for Config {
             extra: BTreeMap::new(),
             warned_newer_version: false,
             load_problems: Vec::new(),
+            env_source: None,
         }
     }
 }
@@ -710,8 +714,23 @@ impl Config {
         Ok(())
     }
 
+    /// Return the file settings without process-local environment overrides.
+    #[must_use]
+    pub fn without_env(&self) -> Self {
+        self.env_source.as_deref().unwrap_or(self).clone()
+    }
+
     /// Apply `CLIPMONGER_<SECTION>_<KEY>` overrides (scalars + comma lists).
     pub fn apply_env(&mut self) {
+        let original = self.without_env();
+        *self = original.clone();
+        self.apply_env_values();
+        if *self != original {
+            self.env_source = Some(Box::new(original));
+        }
+    }
+
+    fn apply_env_values(&mut self) {
         self.monitor.apply_env();
         if let Some(v) = env_str("CLIPMONGER_HISTORY_MAX_IMAGES") {
             if let Ok(n) = v.parse::<u64>() {

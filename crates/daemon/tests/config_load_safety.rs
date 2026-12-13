@@ -611,3 +611,36 @@ fn bad_value_backup_restores_with_startup_safety_and_preserves_before_edit() {
         raw
     );
 }
+
+#[test]
+fn config_set_keeps_environment_overrides_out_of_the_file() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "config_set_environment_child", "--ignored"])
+        .env("CLIPMONGER_HISTORY_MAX_ITEMS", "777")
+        .env("CLIPMONGER_AUTOSTART_ENABLED", "true")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "owned environment-isolated helper"]
+fn config_set_environment_child() {
+    let profile = Profile::new(b"[history]\nmax_items=17\n[autostart]\nenabled=false\n");
+    assert_eq!(profile.status()["config"]["history"]["max_items"], 777);
+    profile.set(7).unwrap();
+    let file = fs::read_to_string(profile.dir.join("config.toml")).unwrap();
+    assert!(file.contains("max_items = 17"));
+    assert!(file.contains("max_images = 7"));
+    assert!(file.contains("enabled = false"));
+    assert_eq!(profile.status()["config"]["history"]["max_items"], 777);
+    profile
+        .state
+        .handle("config.set", &json!({"key":"history.max_items","value":19}))
+        .unwrap();
+    profile.set(8).unwrap();
+    let file = fs::read_to_string(profile.dir.join("config.toml")).unwrap();
+    assert!(file.contains("max_items = 19"));
+    assert!(file.contains("max_images = 8"));
+    assert_eq!(profile.status()["config"]["history"]["max_items"], 777);
+}

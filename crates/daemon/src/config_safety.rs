@@ -101,7 +101,9 @@ impl DaemonState {
         key: &str,
         old_enabled: bool,
     ) -> Result<(), IpcError> {
-        if key != "autostart.enabled" && candidate.autostart.enabled != old_enabled {
+        let mut effective = candidate.clone();
+        effective.apply_env();
+        if key != "autostart.enabled" && effective.autostart.enabled != old_enabled {
             return Err(IpcError::new(
                 "backend",
                 "config.set: invalid autostart change".into(),
@@ -121,7 +123,7 @@ impl DaemonState {
         let stage = ConfigStage::create(target, text.as_bytes()).map_err(|error| {
             IpcError::new("backend", format!("config.set: staging failed: {error}"))
         })?;
-        if let Err(error) = self.apply_autostart_sync(candidate.autostart.enabled) {
+        if let Err(error) = self.apply_autostart_sync(effective.autostart.enabled) {
             return Err(IpcError::new(
                 super::runtime_platform_class(&error),
                 "config.set: autostart was not applied; OS state may have changed".into(),
