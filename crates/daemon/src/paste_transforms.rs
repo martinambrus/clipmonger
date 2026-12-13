@@ -17,7 +17,7 @@ pub(super) fn transform_payloads<'a>(
     let transform = name
         .as_str()
         .and_then(TextTransform::parse)
-        .ok_or_else(|| IpcError::new("invalid", "unknown transform".into()))?;
+        .ok_or_else(|| IpcError::new("bad_params", "unknown transform".into()))?;
     let text = plain_text(payloads)
         .ok_or_else(|| IpcError::new("invalid", "no text to transform".into()))?;
     let transformed = transform.apply(&text);

@@ -1682,7 +1682,7 @@ mod tests {
             let error = state
                 .handle("paste.execute", &json!({"clip":id,"transform":transform}))
                 .unwrap_err();
-            assert_eq!(error.code, "invalid");
+            assert_eq!(error.code, "bad_params");
         }
         let crate::IngestOutcome::Stored(picture) = state
             .ingest_capture_id(

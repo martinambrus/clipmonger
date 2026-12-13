@@ -23,7 +23,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - `paste.execute` accepts text transforms (plain, trim, upper, lower, title,
   sentence, one_line and no_blank_lines), delivering UTF-8 plain text while
-  preserving the stored clip and moving the original to the top of history.
+  preserving the stored clip and moving the original to the top of history. Clips
+  without pasteable payloads report the size limit before transform validation;
+  unknown transforms return `bad_params`.
 
 - Popup search ranks leading matches first, then word-boundary matches, then
   interior matches, preserving recency within each tier and permanent-first

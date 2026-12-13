@@ -6464,8 +6464,10 @@ impl DaemonState {
             .map_err(|e| IpcError::new("backend", e.to_string()))?
             .map(|(_, payloads)| payloads)
             .unwrap_or_default();
-        let payloads = paste_transforms::transform_payloads(&payloads, params)?;
-        deliver(clipmonger_platform::types::ClipRef(found), &payloads)
+        with_pasteable_payloads(&payloads, || {
+            let payloads = paste_transforms::transform_payloads(&payloads, params)?;
+            deliver(clipmonger_platform::types::ClipRef(found), &payloads)
+        })
     }
 
     /// Deliver already-resolved payloads through the live backend.
