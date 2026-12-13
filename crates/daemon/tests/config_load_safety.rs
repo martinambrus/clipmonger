@@ -220,3 +220,31 @@ fn load_problem_logs_child() {
         assert!(!text.contains(value));
     }
 }
+
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    std::process::Command::new("id").arg("-u").output().unwrap().stdout == b"0\n"
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_file_starts_with_defaults_but_refuses_edits() {
+    use std::os::unix::fs::PermissionsExt;
+    if running_as_root() { eprintln!("skipped: root bypasses file permissions"); return; }
+    let raw = b"[history]\nmax_items=17\n";
+    let profile = Profile::new(raw);
+    let path = profile.dir.join("config.toml");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let loaded = Config::load(&path);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let cfg = loaded.expect("unreadable config must not prevent startup");
+    assert_eq!(cfg.load_problems[0].reason, "unreadable");
+    profile.state.set_config(cfg);
+    let before = profile.status();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let edit = profile.set(7);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(edit.is_err());
+    assert_eq!(profile.status(), before);
+    assert_eq!(fs::read(path).unwrap(), raw);
+}
