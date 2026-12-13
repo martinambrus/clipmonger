@@ -98,6 +98,7 @@ export class PollDiff {
     const usable = [...new Set(mimes.map(canonicalMime).filter(validCaptureMime))];
     // One document marker is enough to identify Office content in the daemon.
     // Reserve its slot so many wanted formats cannot hide that distinction.
+    // The daemon matches the stand-in by its object-descriptor prefix.
     const marker = usable.find(officeDocumentOffer) ?? (mimes.some(officeDocumentOffer)
       ? 'application/x-openoffice-objectdescriptor-xml' : undefined);
     const wanted = usable.filter((mime) => !officeDocumentOffer(mime) && this.wants(mime))
