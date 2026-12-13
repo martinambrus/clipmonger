@@ -431,6 +431,7 @@ Section "Uninstall"
   ${EndIf}
   Delete "$INSTDIR\profile-removal.cs"
   Delete "$INSTDIR\cleanup.ps1"
+  Delete "$INSTDIR\upgrade-stop.ps1"
   ${If} ${Errors}
     MessageBox MB_ICONSTOP "The cleanup helper could not be removed. The uninstaller and registration were kept." /SD IDOK
     Abort
