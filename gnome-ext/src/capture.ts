@@ -391,6 +391,9 @@ export class CaptureRelay {
           const transfer = readBounded(this.boundedState, 'text/plain', target,
             bound, bound, true);
           const secret = transfer ? await transfer : null;
+          // Mutter may serve the replacement selection while this read waits.
+          // Its text belongs to the new owner, never to the hinted copy.
+          if (ownerGeneration !== this.ownerGeneration) return;
           if (!secret) {
             observation.failures++;
             if (observation.failures === 3) console.warn('clipmonger: sensitive clipboard identity unavailable after three attempts');

@@ -1600,6 +1600,9 @@ test('owner change during the startup sensitive read removes initial', async () 
         mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
         textRead = done => { ownerChanged(); done(text); };
         await f.poll();
+        assert.deepEqual(flags(f.frames), [], 'discard the stale owner observation');
+        textRead = done => done(text);
+        await f.poll();
         assert.deepEqual(flags(f.frames), [false]);
     }
     finally {
@@ -3704,6 +3707,33 @@ for (const sensitive of [false, true]) {
         }
     });
 }
+test('fix1 item10 owner replacement during hinted read cannot poison the secret hash', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    text = 'original secret';
+    try {
+        await f.poll();
+        const previous = f.relay.sensitiveTextHash;
+        ownerChanged();
+        boundedTransfer = (_type, _target, _bound, stream, _cancel, done) => {
+            ownerChanged();
+            text = 'allowed replacement';
+            mimeRead = () => ['text/plain'];
+            stream.write(new TextEncoder().encode(text));
+            queueMicrotask(() => done(null, {}));
+        };
+        await f.poll();
+        assert.equal(f.relay.sensitiveTextHash, previous);
+        assert.equal(f.frames.length, 1, 'stale sensitive observation must not be delivered');
+        boundedTransfer = null;
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+        assert.equal(f.frames[1].params.event.sensitive, false);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
 test('fix1 item6 written blob failure cannot mark an unsent capture report initial', async () => {
     const f = fixture();
     const ipc = new IpcClient();
