@@ -341,7 +341,7 @@ impl PopupApp {
                     footer.notice_ok = ui.button(strings::text("update.notice_ok")).clicked();
                     footer.notice_off = ui.button(strings::text("update.notice_off")).clicked();
                 });
-                if let Some(message) = &self.update_notice_error {
+                if let Some((_, message)) = &self.update_notice_error {
                     ui.colored_label(ui.visuals().error_fg_color, message);
                 }
             }
