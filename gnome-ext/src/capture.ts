@@ -95,6 +95,7 @@ export class CaptureRelay {
   private failedReport: { fingerprint: string; generations: Set<number> } | null = null;
   private textReadFailures = 0;
   private textReadOwner = '';
+  private exhaustedTextOwner: number | null = null;
   private binaryReadOwner = '';
   private binaryReadFailures = 0;
   /** The focused window's identities at the previous poll, and of the
@@ -132,6 +133,7 @@ export class CaptureRelay {
     if (this.timer !== null) return;
     this.ownerChanged = true;
     this.textReadFailures = 0;
+    this.exhaustedTextOwner = null;
     this.binaryReadFailures = 0;
     let selectionError: string | null = null;
     try {
@@ -296,6 +298,9 @@ export class CaptureRelay {
           // Every text target carries the same text: read it once.
           if (textRead) continue;
           textRead = true;
+          // Keep the fallback stable so a late answer cannot create a second
+          // history entry. Without owner signals, polling must still recover.
+          if (this.selectionHandler !== null && this.exhaustedTextOwner === ownerGeneration) continue;
           // get_text may answer via callback or via a returned promise,
           // depending on Shell version; a callback that never fires must
           // not wedge isReading.
@@ -318,6 +323,7 @@ export class CaptureRelay {
               this.ipc.relay.recordSuccess();
               return;
             }
+            this.exhaustedTextOwner = ownerGeneration;
           } else this.textReadFailures = 0;
           if (!this.loggedFirstRead) {
             this.loggedFirstRead = true;

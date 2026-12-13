@@ -486,7 +486,7 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
       };
       for (let attempt = 1; attempt <= 4; attempt++) {
         const pending = f.poll();
-        if (failure === 'timeout') await expireClipboardRead();
+        if (failure === 'timeout' && attempt <= 3) await expireClipboardRead();
         await pending;
         assert.equal(f.frames.length, attempt < 3 ? 0 : 1);
         assert.equal(contentReads.length, attempt < 3 ? 0 : 2);
@@ -508,6 +508,49 @@ test('an answered empty text retains the available rich copy immediately', async
     await f.poll(); await f.poll();
     assert.equal(f.frames.length, 1);
     assert.equal((f.frames[0].params as any).payloads['text/html'], 'AQI=');
+  } finally { f.relay.stop(); }
+});
+
+test('exhausted text reads stay unavailable until the clipboard owner changes', async () => {
+  const f = fixture();
+  try {
+    mimeRead = () => ['text/plain', 'text/html', 'image/png'];
+    textRead = done => done(null);
+    await f.poll(); await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    assert.equal(textReads, 3);
+    const first = f.frames[0].params as any;
+    assert.equal(first.payloads['text/plain'], undefined);
+    assert.equal(first.payloads['text/html'], 'AQI=');
+    textRead = done => done('recovered text');
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    assert.equal(textReads, 3);
+    // A changed target list must not renew this owner's exhausted allowance.
+    mimeRead = () => ['text/plain', 'text/html'];
+    await f.poll();
+    assert.equal(textReads, 3);
+    ownerChanged!();
+    await f.poll();
+    assert.equal(textReads, 4);
+    const latest = f.frames.at(-1)!.params as any;
+    assert.equal(latest.payloads['text/plain'], Buffer.from('recovered text').toString('base64'));
+  } finally { f.relay.stop(); }
+});
+
+test('without an owner signal exhausted text reads keep polling for recovery', async () => {
+  const f = fixture(true);
+  try {
+    mimeRead = () => ['text/plain', 'text/html'];
+    textRead = done => done(null);
+    await f.poll(); await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    textRead = done => done('recovered without owner signal');
+    await f.poll();
+    assert.equal(textReads, 4);
+    assert.equal(f.frames.length, 2);
+    const params = f.frames[1].params as any;
+    assert.equal(params.payloads['text/plain'], Buffer.from('recovered without owner signal').toString('base64'));
   } finally { f.relay.stop(); }
 });
 
