@@ -2340,3 +2340,36 @@ test('socket output reuses the single envelope encoding', async () => {
     assert.equal(encodes, 1);
   } finally { globalThis.TextEncoder = Encoder; ipc.disable(); }
 });
+
+for (const noSignal of [false, true]) {
+  test(`t19 refusal survives focus changes, owner signal=${!noSignal}`, async () => {
+    const f = fixture(noSignal, new PollDiff({ denylist: ['private-editor'] }));
+    focusWindow = { get_wm_class_instance: () => 'private-editor' };
+    try {
+      await f.poll();
+      focusWindow = { get_wm_class: () => 'allowed-editor' };
+      for (let i = 0; i < 8; i++) await f.poll();
+      assert.equal(f.frames.length, 0, 'refused clipboard must never escape on focus change');
+      if (!noSignal) ownerChanged!();
+      text = 'new allowed copy';
+      await f.poll();
+      assert.equal(f.frames.length, 1);
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('t19 self-write clears source refusal', async () => {
+  const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+  focusWindow = { get_wm_class: () => 'private-editor' };
+  try {
+    await f.poll();
+    focusWindow = { get_wm_class: () => 'allowed-editor' };
+    await f.poll(); await f.poll();
+    text = 'paste from history';
+    f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+    await f.poll();
+    text = 'later allowed clipboard'; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    assert.equal(Buffer.from((f.frames[0].params as any).payloads['text/plain'], 'base64').toString(), text);
+  } finally { f.relay.stop(); }
+});
