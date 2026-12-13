@@ -250,3 +250,34 @@ fn sharing_violation_is_not_reported_as_read_only() {
     assert_eq!(fs::read(&path).unwrap(), b"original bytes");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn effective_config_serialization_and_save_keep_environment_overrides_out() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "effective_config_save_child", "--ignored"])
+        .env("CLIPMONGER_HISTORY_MAX_ITEMS", "777")
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "owned environment-isolated helper"]
+fn effective_config_save_child() {
+    let dir = std::env::temp_dir().join(format!("config-env-save-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::write(&path, b"[history]\nmax_items=17\nmax_images=5\n").unwrap();
+    let effective = Config::load(&path).unwrap();
+    assert_eq!(effective.history.max_items, 777);
+    // Both public serialization paths must use the file's own values.
+    let text = effective.to_toml().unwrap();
+    effective.save(&path).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    for text in [text, saved] {
+        let file: toml::Table = text.parse().unwrap();
+        assert_eq!(file["history"]["max_items"].as_integer(), Some(17));
+        assert_eq!(file["history"]["max_images"].as_integer(), Some(5));
+    }
+}
