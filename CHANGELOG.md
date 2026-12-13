@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Per-format limits reject unknown classes and invalid byte counts consistently
+  whether changed as text, an object or an individual class.
+
 - Restoring a backup immediately applies its history and picture limits. A failed
   trim logs a warning while keeping the restored data and settings available.
 

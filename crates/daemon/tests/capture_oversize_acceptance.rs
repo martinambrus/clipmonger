@@ -1351,3 +1351,100 @@ fn format_limits_gnome_blob_text_drops_office_selection_picture_without_hints() 
         "format_limit"
     );
 }
+
+#[test]
+fn format_limits_object_dotted_and_section_edits_share_validation() {
+    let fixture = Fixture::new(Config::default());
+    fixture.state.set_profile_dir(&fixture.path);
+    fixture
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"monitor.format_limits","value":"html=4"}),
+        )
+        .unwrap();
+    for (plain, edits) in [
+        (
+            "typo=4",
+            vec![
+                ("monitor.format_limits", json!({"typo":4})),
+                ("monitor.format_limits.typo", json!(4)),
+                ("monitor", json!({"format_limits":{"typo":4}})),
+            ],
+        ),
+        (
+            "html=-1",
+            vec![
+                ("monitor.format_limits", json!({"html":-1})),
+                ("monitor.format_limits.html", json!(-1)),
+                ("monitor", json!({"format_limits":{"html":-1}})),
+                ("monitor.format_limits.html", json!({"nested":4})),
+            ],
+        ),
+    ] {
+        let expected = fixture
+            .state
+            .handle(
+                "config.set",
+                &json!({"key":"monitor.format_limits","value":plain}),
+            )
+            .unwrap_err();
+        for (key, value) in edits {
+            let before = fixture.state.handle("config.get", &json!({})).unwrap();
+            let bytes = std::fs::read(fixture.path.join("config.toml")).unwrap();
+            let error = fixture
+                .state
+                .handle("config.set", &json!({"key":key,"value":value}))
+                .unwrap_err();
+            assert_eq!(error.message, expected.message, "{key}");
+            assert_eq!(
+                fixture.state.handle("config.get", &json!({})).unwrap(),
+                before
+            );
+            assert_eq!(
+                std::fs::read(fixture.path.join("config.toml")).unwrap(),
+                bytes
+            );
+        }
+    }
+    for (key, value) in [
+        ("monitor.format_limits", json!({"html":8,"image":0})),
+        ("monitor.format_limits.html", json!(16)),
+        ("monitor", json!({"format_limits":{"html":32}})),
+    ] {
+        fixture
+            .state
+            .handle("config.set", &json!({"key":key,"value":value}))
+            .unwrap();
+    }
+    assert_eq!(
+        fixture
+            .state
+            .handle("config.get", &json!({"key":"monitor.format_limits"}))
+            .unwrap()["config"],
+        json!({"html":32})
+    );
+}
+
+#[test]
+fn format_limits_child_edit_keeps_unknown_file_classes_ignored() {
+    let fixture = Fixture::new(Config::default());
+    fixture.state.set_profile_dir(&fixture.path);
+    let path = fixture.path.join("config.toml");
+    std::fs::write(&path, b"[monitor.format_limits]\nfuture=4\nhtml=8\n").unwrap();
+    fixture.state.set_config(Config::load(&path).unwrap());
+    fixture
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"monitor.format_limits.html","value":16}),
+        )
+        .unwrap();
+    assert_eq!(
+        fixture
+            .state
+            .handle("config.get", &json!({"key":"monitor.format_limits"}))
+            .unwrap()["config"],
+        json!({"future":4,"html":16})
+    );
+}
