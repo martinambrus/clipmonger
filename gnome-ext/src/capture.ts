@@ -1,10 +1,10 @@
 // Shell glue: St.Clipboard 500 ms poll feeding PollDiff. Async reads only.
-// Text reads retry on later polls; transport failures can pause capture.
-import { officeDocumentOffer } from './polddiff.js';
+// Ordinary text reads retry until a fallback is reported; owner signals then
+// stop late reads. Local and transport failures can pause capture.
 import St from 'gi://St';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
-import { PollDiff, type OfferInput } from './polddiff.js';
+import { PollDiff, officeDocumentOffer, type OfferInput } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, type FocusIds } from './config.js';
@@ -211,7 +211,7 @@ export class CaptureRelay {
     const ownerGeneration = this.ownerGeneration;
     const ownerChanged = this.ownerChanged;
     const readyAfterRead = (): boolean => {
-      if (this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused) return true;
+      if (this.ipc.relay.state === 'Ready') return true;
       // Keep the pending copy and its cache invalidation until delivery resumes.
       if (ownerGeneration === this.ownerGeneration) this.initialCapture = initial;
       this.ownerChanged ||= ownerChanged;
