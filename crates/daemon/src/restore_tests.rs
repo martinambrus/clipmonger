@@ -724,7 +724,7 @@ fn explicit_autostart_rejects_symlink_before_native_apply() {
             &json!({"key":"autostart.enabled","value":true}),
         )
         .unwrap_err();
-    assert!(error.message.contains("config.toml is a link; Clipmonger does not replace links, edit the target file or replace the link with a file"), "{}", error.message);
+    assert!(error.message.contains("config.toml is a link; Clipmonger does not replace links. Edit the target file, or replace the link with a normal file."), "{}", error.message);
     assert_eq!(fs::read(target).unwrap(), b"untouched");
     assert_eq!(fake.counts(), (0, 0, 0));
 }

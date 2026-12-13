@@ -352,7 +352,7 @@ fn linked_config_refuses_plain_edits_with_an_actionable_message() {
         .is_symlink();
     fs::remove_file(external).unwrap();
     let error = result.unwrap_err();
-    assert!(error.message.contains("config.toml is a link; Clipmonger does not replace links, edit the target file or replace the link with a file"), "{}", error.message);
+    assert!(error.message.contains("config.toml is a link; Clipmonger does not replace links. Edit the target file, or replace the link with a normal file."), "{}", error.message);
     assert_eq!(bytes, b"[history]\nmax_items=17\n");
     assert!(linked);
     assert_eq!(profile.status(), before);

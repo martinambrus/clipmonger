@@ -6,7 +6,7 @@ use std::{
 };
 
 /// Explain the profile boundary when a config destination is a link.
-pub const CONFIG_LINK_MESSAGE: &str = "config.toml is a link; Clipmonger does not replace links, edit the target file or replace the link with a file";
+pub const CONFIG_LINK_MESSAGE: &str = "config.toml is a link; Clipmonger does not replace links. Edit the target file, or replace the link with a normal file.";
 
 /// A complete private config file waiting for atomic replacement.
 pub struct ConfigStage {
