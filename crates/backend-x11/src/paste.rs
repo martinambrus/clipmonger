@@ -251,12 +251,14 @@ impl X11Paste {
         }
         self.revalidate_target(target)?;
 
-        let ids = X11Foreground::connect(self.display.as_deref()).map_or_else(
-            |_| vec![target.app.exe.clone()],
-            |f| f.identities_for_target(target),
-        );
-        let fallback =
-            resolve_paste_method(&[], &ids.iter().map(String::as_str).collect::<Vec<_>>());
+        // Resolved only when PRIMARY fails: it costs an X connection.
+        let fallback = || {
+            let ids = X11Foreground::connect(self.display.as_deref()).map_or_else(
+                |_| vec![target.app.exe.clone()],
+                |f| f.identities_for_target(target),
+            );
+            resolve_paste_method(&[], &ids.iter().map(String::as_str).collect::<Vec<_>>())
+        };
         let mut primary_transfer = self.primary.lock().map_err(|e| Error::Io(e.to_string()))?;
         let mut method = prepare_primary(&mut primary_transfer, method, fallback, || {
             X11Transfer::connect_primary(self.display.as_deref())
@@ -273,7 +275,7 @@ impl X11Paste {
         {
             warn_primary_unavailable("write");
             primary = None;
-            method = fallback;
+            method = fallback();
         }
 
         // Every GTK app queries TARGETS when the owner changes; GTK3 drops
@@ -300,7 +302,7 @@ impl X11Paste {
 fn prepare_primary(
     primary: &mut Option<X11Transfer>,
     method: PasteMethod,
-    fallback: PasteMethod,
+    fallback: impl FnOnce() -> PasteMethod,
     connect: impl FnOnce() -> Result<X11Transfer>,
 ) -> PasteMethod {
     if method == PasteMethod::ShiftInsert && primary.is_none() {
@@ -308,7 +310,7 @@ fn prepare_primary(
             *primary = Some(transfer);
         } else {
             warn_primary_unavailable("connect");
-            return fallback;
+            return fallback();
         }
     }
     method
@@ -639,13 +641,13 @@ mod chord_tests {
         prepare_primary(
             &mut primary,
             PasteMethod::CtrlV,
-            PasteMethod::CtrlShiftV,
+            || panic!("Ctrl+V never resolves a fallback"),
             || panic!("Ctrl+V never connects PRIMARY"),
         );
         prepare_primary(
             &mut primary,
             PasteMethod::ShiftInsert,
-            PasteMethod::CtrlShiftV,
+            || PasteMethod::CtrlShiftV,
             || Err(Error::Unavailable("PRIMARY connect".into())),
         );
         assert!(primary.is_none());
@@ -662,7 +664,7 @@ mod chord_tests {
                 prepare_primary(
                     &mut primary,
                     PasteMethod::ShiftInsert,
-                    resolve_paste_method(&[], &[app]),
+                    || resolve_paste_method(&[], &[app]),
                     || Err(Error::Unavailable("PRIMARY".into()))
                 ),
                 expected
