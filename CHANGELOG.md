@@ -171,6 +171,9 @@ reserved for the release that passes all seg-11 §5 gates.
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
   next copy**, including private content from a password manager.
 
+- GNOME Wayland: retrying a sensitive copy preserves its remembered text when
+  a later clipboard read fails or returns empty.
+
 - GNOME Wayland: a failed clipboard text read is retried before storing the
   other formats, preventing partial copies followed by a second history entry.
   After three consecutive failed reads from the same owner, the available

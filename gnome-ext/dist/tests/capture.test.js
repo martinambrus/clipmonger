@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readCalcTargets } from './calc-targets.js';
@@ -33,7 +34,9 @@ globalThis.__captureShell = {
                 },
             }) } },
     Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
-    GLib: { PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
+    GLib: { ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes) => bytes },
+        compute_checksum_for_bytes: (_type, bytes) => createHash('sha256').update(bytes).digest('hex'),
+        PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
         timeout_add: (_priority, ms, fn) => {
             const id = nextTimer++;
             timers.set(id, { ms, fn });
@@ -791,5 +794,52 @@ test('IPC connection and write failures use a dedicated TransportError', async (
         assert.equal(error.name, 'TransportError', kind);
         assert.equal(ipc.relay.pendingCount, 0);
         ipc.disable();
+    }
+});
+for (const answer of [null, '']) {
+    test(`sensitive retry preserves its previous text hash after ${answer === null ? 'failed' : 'empty'} read`, async () => {
+        const f = fixture();
+        try {
+            const secret = text;
+            mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+            f.fail();
+            await f.poll();
+            const hash = f.relay.sensitiveTextHash;
+            assert.equal(hash, createHash('sha256').update(secret).digest('hex'));
+            textRead = done => done(answer);
+            f.recover();
+            f.reconnect();
+            await f.poll();
+            assert.equal(f.relay.sensitiveTextHash, hash);
+            ownerChanged();
+            mimeRead = () => ['text/plain'];
+            textRead = done => done(secret);
+            await f.poll();
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+            assert.ok(f.frames.every(frame => frame.params.event.sensitive));
+            assert.ok(f.frames.every(frame => frame.params.event.offers.length === 0));
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('sensitive delivery completed during reconnect remains pending until retried', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        const ipc = f.relay.ipc;
+        const request = ipc.request;
+        ipc.request = async (frame) => { const result = await request(frame); f.reconnect(); return result; };
+        await f.poll();
+        ipc.request = request;
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+        assert.ok(f.frames.every(frame => frame.params.event.sensitive));
+    }
+    finally {
+        f.relay.stop();
     }
 });
