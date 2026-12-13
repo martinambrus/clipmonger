@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Update-notice save errors stay visible through unrelated Settings changes and
+  pending retries. An unconfirmed save shows an error and allows another try.
+
 - Settings identifies a directory or other non-file config.toml as an invalid
   target and asks for a normal file, matching the save refusal.
 

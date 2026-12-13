@@ -7654,7 +7654,7 @@ fn update_notice_error_clears_when_settings_resolves_the_notice() {
 }
 
 #[test]
-fn update_notice_error_clears_after_a_later_accepted_set() {
+fn update_notice_error_survives_an_unrelated_accepted_set() {
     let mut rig = update_notice_rig();
     click_popup_widget(&mut rig, "OK");
     let message = "config.set: config.toml cannot be written";
@@ -7667,8 +7667,8 @@ fn update_notice_error_clears_after_a_later_accepted_set() {
     let pass = rig.show();
     assert!(pass.painted(strings::text("update.notice")));
     assert!(
-        !pass.painted(message),
-        "a successful set clears the old refusal"
+        pass.painted(message),
+        "an unrelated successful set must keep the notice refusal"
     );
 }
 
@@ -7713,5 +7713,60 @@ fn settings_clean_non_file_config_shows_invalid_target_notice() {
     assert_clean_config_blocked_notice(
         "invalid",
         "Changes cannot be saved because config.toml is an invalid config target; replace it with a normal file.",
+    );
+}
+
+#[test]
+fn update_notice_retry_keeps_error_until_its_own_key_is_accepted() {
+    let mut rig = update_notice_rig();
+    click_popup_widget(&mut rig, "OK");
+    let message = "config.set: config.toml cannot be written";
+    rig.push(UiEvent::ConfigSetFailed {
+        key: "updates.notice_shown".into(),
+        message: message.into(),
+    });
+    assert!(rig.show().painted(message));
+    click_popup_widget(&mut rig, "OK");
+    assert!(
+        rig.show().painted(message),
+        "a pending retry has not resolved the refusal"
+    );
+    rig.push(UiEvent::ConfigApplied("updates.notice_shown".into()));
+    assert!(!rig.show().painted(message));
+    rig.push(UiEvent::Config(
+        json!({"config":{"updates":{"check":true,"notice_shown":false}}}),
+    ));
+    assert!(!rig.show().painted(message));
+}
+
+#[test]
+fn update_notice_unconfirmed_reply_shows_error_and_allows_retry() {
+    use clipmonger_app_ui::ipc_bridge::{Bridge, Transport};
+    struct Unconfirmed;
+    impl Transport for Unconfirmed {
+        fn call(&mut self, _: &str, _: &Value) -> Result<Value, clipmonger_ipc::proto::IpcError> {
+            Ok(json!({"ok":false}))
+        }
+    }
+    let mut rig = update_notice_rig();
+    let _ = rig.cmds();
+    click_popup_widget(&mut rig, "OK");
+    let command = rig
+        .cmds()
+        .into_iter()
+        .find(|cmd| matches!(cmd, UiCmd::ConfigSet(key, _) if key == "updates.notice_shown"))
+        .unwrap();
+    let (tx, rx) = Bridge::spawn(Box::new(Unconfirmed));
+    tx.send(command).unwrap();
+    rig.push(rx.recv_timeout(Duration::from_secs(2)).unwrap());
+    let pass = rig.show();
+    assert!(pass.painted("unconfirmed config.set"));
+    assert!(!saved_update_flag(&rig, "updates.notice_shown"));
+    click_popup_widget(&mut rig, "OK");
+    assert!(
+        rig.cmds()
+            .iter()
+            .any(|cmd| matches!(cmd, UiCmd::ConfigSet(key, _) if key == "updates.notice_shown")),
+        "unconfirmed replies must clear pending"
     );
 }
