@@ -13,6 +13,11 @@ reserved for the release that passes all seg-11 §5 gates.
   newest. Empty (off) by default, and off in strict privacy mode. On GNOME it
   needs the extension supplied with this version. Other Wayland desktops do not
   say which program copied, so nothing is split there.
+- Right-click a history clip and choose **Paste as** to paste plain text,
+  trimmed text, uppercase, lowercase, title case, sentence case, one line,
+  or text without blank lines. Available in both popup layouts for text and
+  file lists, including mixed clips; the stored clip stays unchanged.
+
 - `paste.execute` accepts text transforms (plain, trim, upper, lower, title,
   sentence, one_line and no_blank_lines), delivering UTF-8 plain text while
   preserving the stored clip and moving the original to the top of history.

@@ -4,6 +4,7 @@
 
 mod colour_ui;
 mod compact;
+mod paste_as_ui;
 mod paste_methods_ui;
 mod popup_ui;
 mod qr_ui;
@@ -466,16 +467,21 @@ impl PopupApp {
         // the UI itself while it is still the active app.
         #[cfg(target_os = "macos")]
         let paste_target = effects.iter().find_map(|effect| match effect {
-            Effect::Send(UiCmd::PasteClipTo(_, target, _, _)) => *target,
+            Effect::Send(
+                UiCmd::PasteClipTo(_, target, _, _) | UiCmd::PasteClipAs(_, target, _, _, _),
+            ) => *target,
             _ => None,
         });
         for effect in effects {
             match effect {
                 Effect::Send(cmd) => {
                     match &cmd {
-                        UiCmd::PasteClipTo(_, target, _, _) => self.record(&TraceEvent::Paste {
-                            target: target.is_some(),
-                        }),
+                        UiCmd::PasteClipTo(_, target, _, _)
+                        | UiCmd::PasteClipAs(_, target, _, _, _) => {
+                            self.record(&TraceEvent::Paste {
+                                target: target.is_some(),
+                            });
+                        }
                         UiCmd::ExecPermanent(_) => {
                             self.record(&TraceEvent::Paste { target: false });
                         }

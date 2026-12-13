@@ -2686,3 +2686,35 @@ fn manual_paste_notice_never_opens_or_focuses_the_popup() {
         )]);
     }
 }
+
+#[test]
+fn transformed_pick_waits_for_confirmed_hide_and_keeps_transform() {
+    use clipmonger_core::text_transform::TextTransform;
+    let mut shell = Shell::new(true);
+    assert_eq!(
+        shell.handle(
+            Event::PickAs {
+                id: id(1),
+                picked_ms: PICKED_MS,
+                transform: TextTransform::Upper,
+            },
+            10
+        ),
+        vec![Effect::AllowForeground, Effect::Hide]
+    );
+    assert_eq!(shell.tick(1_000), Vec::<Effect>::new());
+    assert_eq!(shell.handle(Event::Hidden, 1_000), Vec::<Effect>::new());
+    assert_eq!(shell.tick(1_000 + PASTE_DELAY_MS - 1), Vec::<Effect>::new());
+    assert_eq!(
+        shell.tick(1_000 + PASTE_DELAY_MS),
+        vec![Effect::Send(UiCmd::PasteClipAs(
+            id(1),
+            None,
+            PICKED_MS,
+            None,
+            TextTransform::Upper
+        ))]
+    );
+    assert_eq!(shell.tick(10_000), Vec::<Effect>::new());
+    assert!(!shell.desired().popup_open);
+}

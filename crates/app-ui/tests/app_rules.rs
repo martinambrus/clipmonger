@@ -7251,3 +7251,68 @@ fn qr_small_popup_shows_readability_reason() {
     assert!(rig.is_open());
     assert!(rig.show().painted("QR preview"));
 }
+
+#[test]
+fn paste_as_uppercase_uses_the_pick_target_and_closes_both_layouts() {
+    for sets in [false, true] {
+        let mut rig = qr_rig(sets);
+        rig.push(hotkey(7, 9));
+        rig.show();
+        let commands = rig.cmds();
+        if sets {
+            rig.answer_compact(&commands, &[clip(1, "QR preview")]);
+        } else {
+            rig.push(history(&[clip(1, "QR preview")]));
+        }
+        rig.show();
+        let (clip_id, tag) = qr_menu(&mut rig);
+        rig.push(UiEvent::QrText(
+            clip_id,
+            tag,
+            Ok(json!({"plain_text":"hello"})),
+        ));
+        rig.show();
+        let submenu = popup_widget(&mut rig, "Paste as");
+        rig.input(egui::Event::PointerMoved(submenu.rect.center()));
+        rig.show();
+        rig.show();
+        click_popup_widget(&mut rig, "UPPERCASE");
+        assert!(!rig.desired().popup_open);
+        let commands = rig.cmds();
+        let requests: Vec<_> = commands
+            .iter()
+            .filter(|cmd| clipmonger_app_ui::ipc_bridge::method_for(cmd) == "paste.execute")
+            .collect();
+        assert_eq!(requests.len(), 1, "{commands:?}");
+        let params = clipmonger_app_ui::ipc_bridge::params_for(requests[0]);
+        assert_eq!(params["clip"], id(1).to_string());
+        assert_eq!(params["transform"], "upper");
+        assert_eq!(params["target_hwnd"], 7);
+        assert_eq!(params["gesture"], 9);
+        assert!(params["picked_ms"].as_i64().unwrap() > 0);
+    }
+}
+
+#[test]
+fn paste_as_is_disabled_without_text_in_both_layouts() {
+    for sets in [false, true] {
+        let mut rig = qr_rig(sets);
+        let (id, tag) = qr_menu(&mut rig);
+        rig.push(UiEvent::QrText(id, tag, Ok(json!({"plain_text":null}))));
+        let pass = rig.show();
+        let position = pass
+            .bounds
+            .iter()
+            .find(|(text, ..)| text == "Paste as")
+            .unwrap()
+            .1
+            .center();
+        click_popup_at(&mut rig, position);
+        assert!(!rig.show().painted("UPPERCASE"));
+        assert!(rig.desired().popup_open);
+        assert!(rig
+            .cmds()
+            .iter()
+            .all(|cmd| clipmonger_app_ui::ipc_bridge::method_for(cmd) != "paste.execute"));
+    }
+}

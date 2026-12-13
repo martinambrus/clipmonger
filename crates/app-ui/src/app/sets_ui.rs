@@ -25,6 +25,7 @@ pub(super) struct SetsClicks {
     pub make_permanent: Option<Uuid>,
     /// Show the text fetched for the context menu.
     pub show_qr: bool,
+    pub paste_as: Option<(Uuid, clipmonger_core::text_transform::TextTransform)>,
 }
 
 /// Paint a small triangle, pointing down when `open`, in a slot of its own.
@@ -410,6 +411,7 @@ impl PopupApp {
                     ui.close();
                 }
                 clicks.show_qr |= self.qr_menu_item(ui, row.id, None);
+                clicks.paste_as = self.paste_as_menu(ui, row.id).or(clicks.paste_as);
                 if ui.button(strings::text("popup.delete")).clicked() {
                     clicks.delete = Some(row.id);
                     ui.close();
@@ -435,6 +437,9 @@ impl PopupApp {
         }
         if clicks.show_qr {
             self.open_qr();
+        }
+        if let Some((id, transform)) = clicks.paste_as {
+            self.pick_transformed(id, transform);
         }
         if let Some(id) = clicks.make_permanent {
             self.open_make_permanent(id);

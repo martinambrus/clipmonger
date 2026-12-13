@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use clipmonger_core::text_transform::TextTransform;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -76,6 +77,12 @@ pub enum Event {
         /// Unix milliseconds of the pick.
         picked_ms: i64,
     },
+    /// The user picked a text transform from the clip menu.
+    PickAs {
+        id: Uuid,
+        picked_ms: i64,
+        transform: TextTransform,
+    },
     /// The user picked a permanent clip.
     PickPermanent {
         /// The picked permanent.
@@ -128,6 +135,7 @@ pub enum Effect {
 /// A pick without a paste target, waiting for the popup to be confirmed hidden.
 #[derive(Clone, Debug)]
 struct PendingPaste {
+    transform: Option<TextTransform>,
     id: Uuid,
     picked_ms: i64,
     gesture: Option<u64>,
@@ -372,7 +380,12 @@ impl Shell {
 
     /// Hide the popup and paste the picked clip: at once with a target, else
     /// once the popup is confirmed hidden (see [`Shell::tick`]).
-    fn on_pick(&mut self, id: Uuid, picked_ms: i64) -> Vec<Effect> {
+    fn on_pick(
+        &mut self,
+        id: Uuid,
+        picked_ms: i64,
+        transform: Option<TextTransform>,
+    ) -> Vec<Effect> {
         if !self.want.popup_open {
             return Vec::new();
         }
@@ -380,14 +393,16 @@ impl Shell {
         let mut effects = vec![Effect::AllowForeground];
         effects.extend(self.hide(None));
         if let Some(target) = context.target {
-            effects.push(Effect::Send(UiCmd::PasteClipTo(
+            effects.push(Effect::Send(paste_command(
                 id,
                 Some(target),
                 picked_ms,
                 context.gesture,
+                transform,
             )));
         } else {
             self.pending_paste = Some(PendingPaste {
+                transform,
                 id,
                 picked_ms,
                 gesture: context.gesture,
@@ -520,7 +535,12 @@ impl Shell {
             Event::FocusLost => self.on_focus_lost(now),
             Event::CloseRequest => self.on_close_request(),
             Event::TrayToggle => self.on_tray_toggle(now),
-            Event::Pick { id, picked_ms } => self.on_pick(id, picked_ms),
+            Event::Pick { id, picked_ms } => self.on_pick(id, picked_ms, None),
+            Event::PickAs {
+                id,
+                picked_ms,
+                transform,
+            } => self.on_pick(id, picked_ms, Some(transform)),
             Event::PickPermanent { id } => self.on_pick_permanent(id),
             Event::Hidden => self.on_hidden(now),
             Event::Key => self.on_key(),
@@ -546,11 +566,12 @@ impl Shell {
             if let Some(hidden_at) = self.hidden_at {
                 if !self.want.popup_open && now >= hidden_at.saturating_add(PASTE_DELAY_MS) {
                     self.pending_paste = None;
-                    effects.push(Effect::Send(UiCmd::PasteClipTo(
+                    effects.push(Effect::Send(paste_command(
                         pending.id,
                         None,
                         pending.picked_ms,
                         pending.gesture,
+                        pending.transform,
                     )));
                 }
             }
@@ -614,5 +635,18 @@ impl Shell {
     #[must_use]
     pub fn offline(&self) -> bool {
         self.offline
+    }
+}
+
+fn paste_command(
+    id: Uuid,
+    target: Option<u64>,
+    picked_ms: i64,
+    gesture: Option<u64>,
+    transform: Option<TextTransform>,
+) -> UiCmd {
+    match transform {
+        Some(transform) => UiCmd::PasteClipAs(id, target, picked_ms, gesture, transform),
+        None => UiCmd::PasteClipTo(id, target, picked_ms, gesture),
     }
 }

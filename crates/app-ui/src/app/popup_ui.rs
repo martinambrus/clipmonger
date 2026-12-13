@@ -427,6 +427,7 @@ impl PopupApp {
         let mut sets_clicks = super::sets_ui::SetsClicks::default();
         let mut make_permanent_row: Option<uuid::Uuid> = None;
         let mut show_qr = false;
+        let mut paste_as = None;
         // List content height minus the height the list may use.
         let mut list_overflow: Option<f32> = None;
         if let Some(thumbs) = &mut self.thumbnails {
@@ -839,6 +840,7 @@ impl PopupApp {
                                             .filter(|_| compact.is_none())
                                             .map(|clip| clip.formats.as_slice()),
                                     );
+                                    paste_as = self.paste_as_menu(ui, clip_id).or(paste_as);
                                     if ui.button(strings::text("popup.delete")).clicked() {
                                         delete_row = Some(row);
                                         ui.close();
@@ -1016,6 +1018,9 @@ impl PopupApp {
         }
         if show_qr {
             self.open_qr();
+        }
+        if let Some((id, transform)) = paste_as {
+            self.pick_transformed(id, transform);
         }
         // The form takes the keys while it is open.
         if self.make_permanent.is_none() && !self.qr.visible() {

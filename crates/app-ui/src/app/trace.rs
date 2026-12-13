@@ -86,7 +86,7 @@ pub fn hide_reason(event: &Event) -> &'static str {
         Event::CloseRequest => "close_request",
         Event::Bridge(UiEvent::ShowPopup(_)) => "toggle",
         Event::TrayToggle => "tray",
-        Event::Pick { .. } | Event::PickPermanent { .. } => "pick",
+        Event::Pick { .. } | Event::PickAs { .. } | Event::PickPermanent { .. } => "pick",
         _ => "other",
     }
 }

@@ -59,6 +59,14 @@ pub enum UiCmd {
     /// refuse a request that would land late; the gesture minted with that
     /// press lets it paste into an admin window.
     PasteClipTo(Uuid, Option<u64>, i64, Option<u64>),
+    /// A text-only paste action, with the same target and deadline as a normal pick.
+    PasteClipAs(
+        Uuid,
+        Option<u64>,
+        i64,
+        Option<u64>,
+        clipmonger_core::text_transform::TextTransform,
+    ),
     /// Stop the daemon.
     Stop,
     /// Fetch the full config document.
@@ -304,7 +312,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::CancelCompactHistory(_) => "history.compact.cancel",
         UiCmd::DeleteClip(_) => "history.delete",
         UiCmd::PinClip(_, _) => "history.pin",
-        UiCmd::PasteClipTo(..) => "paste.execute",
+        UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..) => "paste.execute",
         UiCmd::Stop => "daemon.stop",
         UiCmd::ConfigGet | UiCmd::ConfigGetAfterRestore => "config.get",
         UiCmd::ConfigSet(_, _) => "config.set",
@@ -363,8 +371,12 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::DeleteClip(id) => {
             serde_json::json!({ "clip": id.to_string() })
         }
-        UiCmd::PasteClipTo(id, target, picked_ms, gesture) => {
+        UiCmd::PasteClipTo(id, target, picked_ms, gesture)
+        | UiCmd::PasteClipAs(id, target, picked_ms, gesture, _) => {
             let mut params = serde_json::json!({ "clip": id.to_string(), "picked_ms": picked_ms });
+            if let UiCmd::PasteClipAs(_, _, _, _, transform) = cmd {
+                params["transform"] = Value::from(transform.as_str());
+            }
             if let Some(hwnd) = target {
                 params["target_hwnd"] = Value::from(*hwnd);
             }
@@ -462,13 +474,13 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
                 UiEvent::Error("unconfirmed permanent group delete".to_string())
             }
         }
-        (UiCmd::ExecPermanent(_) | UiCmd::PasteClipTo(..), Ok(body))
+        (UiCmd::ExecPermanent(_) | UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..), Ok(body))
             if body.get("toast").and_then(Value::as_str) == Some("paste.manual") =>
         {
             UiEvent::PasteNotice(crate::strings::text("paste.manual").into())
         }
         (UiCmd::ExecPermanent(id), Ok(_)) => UiEvent::PasteDone(id),
-        (UiCmd::PasteClipTo(id, ..), Ok(_)) => UiEvent::PasteDone(id),
+        (UiCmd::PasteClipTo(id, ..) | UiCmd::PasteClipAs(id, ..), Ok(_)) => UiEvent::PasteDone(id),
         (UiCmd::Stop, Ok(_)) => UiEvent::Stopped,
         (UiCmd::ConfigGet, Ok(body)) => UiEvent::Config(body),
         (UiCmd::ConfigGetAfterRestore, Ok(body)) => UiEvent::RestoredConfig(body),
@@ -576,7 +588,9 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             UiEvent::Offline(error.message)
         }
         (UiCmd::Status | UiCmd::ListHistory, Err(error)) => UiEvent::Error(error.message),
-        (UiCmd::PasteClipTo(..), Err(error)) => UiEvent::PasteFailed(error.message),
+        (UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..), Err(error)) => {
+            UiEvent::PasteFailed(error.message)
+        }
         (UiCmd::ExecPermanent(id), Err(error)) => UiEvent::ExecFailed(id, error),
     }
 }

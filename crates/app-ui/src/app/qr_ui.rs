@@ -34,6 +34,18 @@ struct View {
 }
 
 impl QrState {
+    /// The menu lookup also identifies mixed clips and file lists for paste actions.
+    pub(super) fn text_available(&self, id: Uuid) -> bool {
+        self.lookup.as_ref().is_some_and(|lookup| {
+            lookup.id == id
+                && match &lookup.text {
+                    Some(Ok(Text::Ready(text))) => !text.is_empty(),
+                    Some(Ok(Text::TooLong)) => true,
+                    _ => false,
+                }
+        })
+    }
+
     pub(super) fn visible(&self) -> bool {
         self.view.is_some()
     }
