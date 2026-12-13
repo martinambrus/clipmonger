@@ -2246,6 +2246,147 @@ test('reconnect while a write is pending cancels the old socket and isolates its
     assert.equal(Buffer.concat(received).toString(), 'new\n');
     ipc.disable();
 });
+for (const method of ['request', 'notify']) {
+    test(`cancelled pending socket read and ${method} write after close disconnect only once`, async () => {
+        const ipc = new IpcClient();
+        const client = ipc;
+        const cancellation = new Error('Operation was cancelled');
+        let finishRead = () => assert.fail('read was not started');
+        let finishWrite = () => assert.fail('write was not started');
+        let readCancel;
+        let writeCancel;
+        let readFailures = 0;
+        let writeFailures = 0;
+        let disconnects = 0;
+        const unhandled = [];
+        const onUnhandled = (error) => unhandled.push(error);
+        process.on('unhandledRejection', onUnhandled);
+        const input = {
+            read_line_async: (_priority, cancel, done) => {
+                readCancel = cancel;
+                finishRead = () => done(input, null);
+            },
+            read_line_finish_utf8: () => { readFailures++; throw cancellation; },
+        };
+        const output = {
+            write_bytes_async: (owned, _priority, cancel, done) => {
+                assert.ok(owned instanceof OwnedBytes);
+                writeCancel = cancel;
+                finishWrite = () => done(output, null);
+            },
+            write_bytes_finish: () => { writeFailures++; throw cancellation; },
+        };
+        client.input = input;
+        client.out = output;
+        ipc.relay.state = 'Ready';
+        const handleDisconnect = ipc.relay.handleDisconnect.bind(ipc.relay);
+        ipc.relay.handleDisconnect = () => { disconnects++; handleDisconnect(); };
+        try {
+            const read = client.readLoop();
+            const frame = { v: 'ipc/v1', id: 'cancel-me', kind: 'req', method: 'ping', params: {} };
+            const response = method === 'request' ? ipc.request(frame).catch(error => error) : ipc.notify(frame);
+            await Promise.resolve();
+            assert.equal(writeCancel, readCancel);
+            assert.equal(readCancel.cancelled, false);
+            client.closeSocket();
+            ipc.relay.handleDisconnect();
+            assert.equal(readCancel.cancelled, true);
+            // Gio delivers cancellation callbacks on a later main-loop turn.
+            await new Promise(resolve => setImmediate(() => { finishRead(); finishWrite(); resolve(); }));
+            await read;
+            if (method === 'request')
+                assert.ok(await response instanceof TransportError);
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(readFailures, 1);
+            assert.equal(writeFailures, 1);
+            assert.equal(disconnects, 1);
+            assert.equal(ipc.relay.pendingCount, 0);
+            assert.deepEqual(unhandled, []);
+        }
+        finally {
+            ipc.disable();
+            process.off('unhandledRejection', onUnhandled);
+        }
+    });
+}
+test('connect installs a fresh Cancellable and shares it with the new socket read and write', async () => {
+    const gio = globalThis.__captureShell.Gio;
+    const names = ['File', 'SocketClient', 'UnixSocketAddress', 'DataOutputStream', 'DataInputStream'];
+    const saved = new Map(names.map(name => [name, gio[name]]));
+    const reads = [];
+    const writes = [];
+    let closed = 0;
+    const connections = [];
+    Object.assign(gio, {
+        File: { new_for_path: (path) => ({ load_contents: () => [true,
+                    new TextEncoder().encode(path.endsWith('/token') ? 'test-token' : '{"socket":"/test/socket"}')] }) },
+        UnixSocketAddress: { new: (path) => { assert.equal(path, '/test/socket'); return path; } },
+        SocketClient: class {
+            connect_async(_address, _cancel, done) { queueMicrotask(() => done(this, null)); }
+            connect_finish() {
+                const output = {
+                    write_bytes_async: (owned, _priority, cancel, done) => {
+                        assert.ok(owned instanceof OwnedBytes);
+                        writes.push(cancel);
+                        queueMicrotask(() => done(output, owned.data.length));
+                    }, write_bytes_finish: (size) => size,
+                };
+                const input = {
+                    read_line_async: (_priority, cancel, done) => {
+                        reads.push({ cancel, finish: () => done(input, null) });
+                    }, read_line_finish_utf8: () => { throw new Error('Operation was cancelled'); },
+                };
+                const connection = { get_output_stream: () => output, get_input_stream: () => input, close: () => { closed++; } };
+                connections.push(connection);
+                return connection;
+            }
+        },
+        DataOutputStream: { new: (stream) => stream },
+        DataInputStream: { new: (stream) => stream },
+    });
+    const ipc = new IpcClient('/test/profile');
+    const client = ipc;
+    let connected = 0;
+    ipc.relay.handleConnected = () => { connected++; };
+    try {
+        const initial = client.cancellable;
+        await client.connect();
+        const first = client.cancellable;
+        assert.notEqual(first, initial);
+        assert.equal(first.cancelled, false);
+        assert.equal(reads[0].cancel, first);
+        await client.writeLine(new TextEncoder().encode('first\n'));
+        client.closeSocket();
+        assert.equal(first.cancelled, true);
+        await client.connect();
+        const second = client.cancellable;
+        assert.notEqual(second, first);
+        assert.equal(second.cancelled, false);
+        assert.equal(reads[1].cancel, second);
+        await client.writeLine(new TextEncoder().encode('second\n'));
+        assert.deepEqual(writes, [first, second]);
+        reads[0].finish();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(client.conn, connections[1]);
+        assert.equal(second.cancelled, false);
+        assert.equal(connected, 2);
+        assert.equal(closed, 1);
+        ipc.disable();
+        assert.equal(second.cancelled, true);
+        reads[1].finish();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(closed, 2);
+    }
+    finally {
+        ipc.disable();
+        for (const [name, value] of saved) {
+            if (value === undefined)
+                delete gio[name];
+            else
+                gio[name] = value;
+        }
+    }
+});
 test('oversize owner changes report separately with unknown bounded sizes', async () => {
     for (const noSignal of [false, true]) {
         const f = fixture(noSignal, new PollDiff({ maxBytes: 3 }));
