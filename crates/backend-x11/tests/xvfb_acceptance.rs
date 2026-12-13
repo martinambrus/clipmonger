@@ -3282,14 +3282,6 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
     let display = xvfb.addr();
     let transfer =
         X11Transfer::connect_with_capture_policy(Some(display), Arc::new(|| true)).unwrap();
-    let mut monitor = X11Monitor::connect(Some(display), default_opts(false, 0)).unwrap();
-    monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
-    // Let the monitor thread start watching first: an owner that is already
-    // there is only seen by the start snapshot, which carries no token here.
-    assert_eq!(
-        monitor.poll(Duration::from_millis(500)).unwrap(),
-        Vec::new()
-    );
     let behavior = OwnerConfig {
         selection: "CLIPBOARD",
         text: Arc::new(Mutex::new(b"slide".to_vec())),
@@ -3307,11 +3299,24 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
     let win_slot = Arc::new(Mutex::new(None));
     let owner = spawn_owner(
         display,
-        behavior,
+        behavior.clone(),
         stop.clone(),
         log.clone(),
         win_slot.clone(),
     );
+    poll_until(Duration::from_secs(5), || {
+        behavior.owned.load(Ordering::SeqCst).then_some(())
+    })
+    .expect("owner claimed clipboard");
+    let mut monitor = X11Monitor::connect(Some(display), default_opts(false, 0)).unwrap();
+    monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
+    let initial = poll_until(Duration::from_secs(5), || {
+        monitor.poll(Duration::from_millis(20)).unwrap().into_iter().next()
+    })
+    .expect("monitor start snapshot");
+    assert!(initial.initial);
+    // The start snapshot follows XFixes subscription in the worker.
+    behavior.reown.fetch_add(1, Ordering::SeqCst);
     let event = poll_until(Duration::from_secs(5), || {
         monitor
             .poll(Duration::from_millis(20))
@@ -3320,6 +3325,8 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
             .find(|event| event.selection_indicator.is_some())
     })
     .expect("monitor event with selection token");
+    assert!(!event.initial);
+    assert!(event.selection_indicator.is_some());
     let before = transfer
         .capture_event_indicator(&event)
         .expect("production guard accepts monitor token");
@@ -3346,6 +3353,8 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
         .unwrap()
         .parse()
         .unwrap();
+    // Stop reading TARGETS before the test connection takes ownership.
+    drop(monitor);
     // Re-assert the same owner with the same timestamp. This connection now
     // owns the selection and answers no requests, so only the guard is read:
     // it must still see one selection.
