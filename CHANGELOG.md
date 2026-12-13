@@ -171,6 +171,10 @@ reserved for the release that passes all seg-11 §5 gates.
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
   next copy**, including private content from a password manager.
 
+- GNOME Wayland: failed image and rich-format reads are retried instead of
+  cached as empty. After three failures per owner, capture keeps the available
+  formats and reports the unread format with an unknown size.
+
 - GNOME Wayland: retrying a sensitive copy preserves its remembered text when
   a later clipboard read fails or returns empty.
 

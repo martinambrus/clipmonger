@@ -19,6 +19,7 @@ let textReads = 0;
 let readOrder = [];
 let focusWindow = null;
 let contentBytes = new Uint8Array([1, 2]);
+let contentRead = (_mime, done) => done({ get_data: () => contentBytes });
 globalThis.__captureShell = {
     St: { ClipboardType: { CLIPBOARD: 1 }, Clipboard: { get_default: () => ({
                 get_mimetypes: () => mimeRead(),
@@ -30,7 +31,7 @@ globalThis.__captureShell = {
                 get_content: (_type, mime, done) => {
                     readOrder.push(mime);
                     contentReads.push(mime);
-                    done(null, { get_data: () => contentBytes });
+                    return contentRead(mime, value => done(null, value));
                 },
             }) } },
     Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
@@ -64,17 +65,18 @@ async function daemonError(code) {
     await ipc.readLoop();
     return await error;
 }
-async function expireTextRead() {
-    // Let the MIME read finish and install the text watchdog without real waits.
+async function expireClipboardRead() {
+    // Let the MIME read finish and install the clipboard watchdog without real waits.
     await Promise.resolve();
     const watchdog = [...timers].find(([, timer]) => timer.ms === 1500);
-    assert.ok(watchdog, 'text watchdog installed');
+    assert.ok(watchdog, 'clipboard watchdog installed');
     timers.delete(watchdog[0]);
     watchdog[1].fn();
 }
 function fixture(failedHook = false, diff = new PollDiff()) {
     contentReads = [];
     contentBytes = new Uint8Array([1, 2]);
+    contentRead = (_mime, done) => done({ get_data: () => contentBytes });
     textReads = 0;
     readOrder = [];
     focusWindow = null;
@@ -474,7 +476,7 @@ test('a text timeout skips the partial Office report and retries text plus rich 
         mimeRead = () => ['image/png', 'text/html', 'text/rtf', 'text/plain', 'application/x-openoffice-objectdescriptor-xml'];
         textRead = done => { late = done; };
         const pending = f.poll();
-        await expireTextRead();
+        await expireClipboardRead();
         await pending;
         assert.equal(f.frames.length, 0);
         assert.deepEqual(contentReads, []);
@@ -508,7 +510,7 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
             for (let attempt = 1; attempt <= 4; attempt++) {
                 const pending = f.poll();
                 if (failure === 'timeout')
-                    await expireTextRead();
+                    await expireClipboardRead();
                 await pending;
                 assert.equal(f.frames.length, attempt < 3 ? 0 : 1);
             }
@@ -590,7 +592,7 @@ test('a failed old-owner read does not spend the new owner retry allowance', asy
         const pending = f.poll();
         await Promise.resolve();
         ownerChanged();
-        await expireTextRead();
+        await expireClipboardRead();
         await pending;
         textRead = done => done(null);
         await f.poll();
@@ -838,6 +840,121 @@ test('sensitive delivery completed during reconnect remains pending until retrie
         await f.poll();
         assert.equal(f.frames.length, 2);
         assert.ok(f.frames.every(frame => frame.params.event.sensitive));
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('an image-only read timeout is retried and captured on the next poll', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['image/png'];
+        contentRead = () => undefined;
+        const pending = f.poll();
+        await expireClipboardRead();
+        await pending;
+        assert.equal(f.frames.length, 0);
+        contentRead = (_mime, done) => done({ get_data: () => contentBytes });
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.equal(f.frames[0].params.payloads['image/png'], 'AQI=');
+        assert.deepEqual(flags(f.frames), [true]);
+        assert.equal(contentReads.length, 2);
+        assert.equal(f.connection.capturePaused, false);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+for (const failure of ['timeout', 'null', 'reject', 'throw']) {
+    test(`three failed binary reads (${failure}) fall back without caching the failure`, async () => {
+        const f = fixture();
+        try {
+            mimeRead = () => ['image/png'];
+            contentRead = (_mime, done) => {
+                if (failure === 'null')
+                    done(null);
+                else if (failure === 'reject')
+                    return Promise.reject(new Error('read failed'));
+                else if (failure === 'throw')
+                    throw new Error('read failed');
+            };
+            for (let attempt = 1; attempt <= 4; attempt++) {
+                const pending = f.poll();
+                if (failure === 'timeout')
+                    await expireClipboardRead();
+                await pending;
+                assert.equal(f.frames.length, attempt < 3 ? 0 : 1);
+            }
+            assert.deepEqual(f.frames[0].params.event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+            assert.deepEqual(f.frames[0].params.payloads, {});
+            contentRead = (_mime, done) => done({ get_data: () => contentBytes });
+            await f.poll();
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+            assert.equal(f.frames[1].params.payloads['image/png'], 'AQI=');
+            assert.equal(f.connection.capturePaused, false);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('an answered zero-byte binary read is reported immediately and cached', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['image/png'];
+        contentBytes = new Uint8Array();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(f.frames[0].params.event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+        assert.equal(contentReads.length, 1);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('failed binary read allowance resets with the owner and start', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['image/png'];
+        contentRead = (_mime, done) => done(null);
+        await f.poll();
+        await f.poll();
+        ownerChanged();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 0);
+        f.relay.stop();
+        f.relay.start();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 0);
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('failed old-owner binary read does not spend the new owner allowance', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['image/png'];
+        contentRead = () => undefined;
+        const pending = f.poll();
+        await Promise.resolve();
+        ownerChanged();
+        await expireClipboardRead();
+        await pending;
+        contentRead = (_mime, done) => done(null);
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 0);
+        await f.poll();
+        assert.equal(f.frames.length, 1);
     }
     finally {
         f.relay.stop();
