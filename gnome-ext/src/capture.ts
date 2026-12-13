@@ -179,7 +179,7 @@ async function readOffer(state: BoundedState, clipboard: any, mime: string, targ
 
 export interface CapturePrivacyMemory {
   ownerGeneration: number;
-  refusedSource: { generation: number; identity: string | null } | null;
+  refusedSource: { generation: number; identity: { mimes: string; target: string | null; bound: number; hash: string | null } | null } | null;
   sensitiveTextHash: string | null;
   sensitiveTextBound: number;
 }
@@ -275,6 +275,13 @@ export class CaptureRelay {
       try { (globalThis as any).global?.display?.get_selection?.()?.disconnect(this.selectionHandler); } catch { /* shell gone */ }
       this.selectionHandler = null;
     }
+  }
+
+  private async refusalHash(target: string | null, bound: number): Promise<string | null> {
+    if (target === null) return null;
+    const transfer = readBounded(this.boundedState, target, target, 0, 0, true, bound);
+    const offer = transfer ? await transfer : null;
+    return offer?.identityHash ?? null;
   }
 
   private beginReport(fingerprint: string, initial: boolean, ownerGeneration: number) {
@@ -427,15 +434,27 @@ export class CaptureRelay {
         this.refusedSource = null;
       const mimeIdentity = mimes.slice().sort().join('\n');
       if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist') {
-        // Without owner signals, reading a refused app would expose its bytes
-        // to Shell. Use only its MIME set: same-format copies stay refused
-        // until that set changes or focus leaves the excluded app.
-        this.refusedSource = { generation: ownerGeneration,
-          identity: this.selectionHandler === null ? mimeIdentity : null };
+        if (!this.refusedSource || (this.selectionHandler === null && this.refusedSource.identity?.mimes !== mimeIdentity)) {
+          // Polling has no owner identity. Remember a bounded native digest at
+          // refusal time, never clipboard bytes or an identity adopted later.
+          const target = mimes.find(m => UTF8_TEXT_MIME.test(m)) ?? mimes.find(m => m === 'UTF8_STRING')
+            ?? mimes.find(m => m.split(';')[0] === 'text/plain')
+            ?? this.diff.captureMimes(mimes).find(m => !officeDocumentOffer(m)) ?? null;
+          const bound = Math.min(this.diff.maxBytes, 65536);
+          const identity = this.selectionHandler === null
+            ? { mimes: mimeIdentity, target, bound, hash: await this.refusalHash(target, bound) } : null;
+          if (ownerGeneration !== this.ownerGeneration) return;
+          this.refusedSource = { generation: ownerGeneration, identity };
+        }
       } else if (this.refusedSource && this.selectionHandler === null) {
-        // Sample at refusal time, even while paused. Never adopt the identity
-        // of an unrelated copy first seen after delivery resumes.
-        if (this.refusedSource.identity !== mimeIdentity || !current.popup) this.refusedSource = null;
+        const identity = this.refusedSource.identity;
+        // Failed bounded reads stay private. St's unbounded fallback cannot
+        // safely identify an excluded copy, including after a screen lock.
+        if (identity && identity.mimes !== mimeIdentity) this.refusedSource = null;
+        else if (identity?.hash) {
+          const hash = await this.refusalHash(identity.target, identity.bound);
+          if (hash !== null && hash !== identity.hash) this.refusedSource = null;
+        }
       }
       if (!readyAfterRead()) return;
       if (this.pendingSensitive) await this.deliverSensitive();

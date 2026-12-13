@@ -1,5 +1,6 @@
 import './native-checksum.js';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
@@ -2828,18 +2829,20 @@ test('socket output reuses the single envelope encoding', async () => {
 for (const noSignal of [false, true]) {
     test(`t19 refusal survives focus changes, owner signal=${!noSignal}`, async () => {
         const f = fixture(noSignal, new PollDiff({ denylist: ['private-editor'] }));
+        if (noSignal)
+            boundedTransfer = sensitiveTransfer;
         focusWindow = { get_wm_class_instance: () => 'private-editor' };
         try {
             await f.poll();
             focusWindow = { get_wm_class: () => 'allowed-editor' };
             for (let i = 0; i < 8; i++)
                 await f.poll();
-            assert.equal(f.frames.length, noSignal ? 1 : 0, 'signal-less fallback releases after focus leaves');
+            assert.equal(f.frames.length, 0, 'the refused clipboard stays private after focus leaves');
             if (!noSignal)
                 ownerChanged();
             text = 'new allowed copy';
             await f.poll();
-            assert.equal(f.frames.length, noSignal ? 2 : 1);
+            assert.equal(f.frames.length, 1);
         }
         finally {
             f.relay.stop();
@@ -3064,6 +3067,8 @@ test('t19 Ready local pause still observes secrets before their owner exits', as
 for (const noSignal of [false, true]) {
     test(`t19 paused source refusals survive resume without ordinary reads, signal=${!noSignal}`, async () => {
         const f = fixture(noSignal, new PollDiff({ denylist: ['private-editor'] }));
+        if (noSignal)
+            boundedTransfer = sensitiveTransfer;
         for (let i = 0; i < 3; i++)
             f.connection.recordFailure(new Error('local read failure'));
         focusWindow = { get_wm_class: () => 'private-editor' };
@@ -3072,18 +3077,18 @@ for (const noSignal of [false, true]) {
             focusWindow = { get_wm_class: () => 'allowed-editor' };
             for (let i = 0; i < 4; i++)
                 await f.poll();
-            assert.equal(textReads, 0);
+            assert.equal(textReads, noSignal ? 4 : 0);
             assert.deepEqual(contentReads, []);
             assert.equal(f.connection.capturePaused, true);
             f.clock.advance(30000);
             for (let i = 0; i < 4; i++)
                 await f.poll();
-            assert.equal(f.frames.length, noSignal ? 1 : 0);
+            assert.equal(f.frames.length, 0);
             if (!noSignal)
                 ownerChanged();
             text = 'next allowed copy';
             await f.poll();
-            assert.equal(f.frames.length, noSignal ? 2 : 1);
+            assert.equal(f.frames.length, 1);
         }
         finally {
             f.relay.stop();
@@ -3464,17 +3469,19 @@ test('fix1 item4 changing the privacy identity bound invalidates the text cache'
         f.relay.stop();
     }
 });
-test('fix1 item5 signal-less excluded copies never read clipboard bytes', async () => {
+test('fix3 item1 signal-less refusal reads one bounded identity without retaining bytes', async () => {
     const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
     focusWindow = { get_wm_class: () => 'private-editor' };
+    boundedTransfer = sensitiveTransfer;
     mimeRead = () => ['text/plain', 'image/png'];
     try {
         for (let i = 0; i < 4; i++)
             await f.poll();
-        assert.equal(textReads, 0);
+        assert.equal(textReads, 1);
         assert.deepEqual(contentReads, []);
         assert.equal(f.frames.length, 0);
-        assert.equal(f.relay.refusedSource.identity, ['image/png', 'text/plain'].join('\n'));
+        assert.equal(f.relay.textOffer, null);
+        assert.ok(f.relay.refusedSource.identity.hash);
     }
     finally {
         f.relay.stop();
@@ -3482,6 +3489,7 @@ test('fix1 item5 signal-less excluded copies never read clipboard bytes', async 
 });
 test('fix1 item5 paused signal-less refusal never adopts a later allowed identity', async () => {
     const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
+    boundedTransfer = sensitiveTransfer;
     for (let i = 0; i < 3; i++)
         f.connection.recordFailure(new Error('local'));
     focusWindow = { get_wm_class: () => 'private-editor' };
@@ -3879,3 +3887,218 @@ test('fix2 a lost blob upload restarts with a fresh clip and retains the logical
         f.relay.stop();
     }
 });
+test('fix3 item2 revP5c allowed copy before switching into excluded window is reported', async () => {
+    const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+    try {
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        await f.poll();
+        text = 'allowed before quick switch';
+        ownerChanged();
+        focusWindow = { get_wm_class: () => 'private-editor' };
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix3 item3 no-signal sensitive polls update focus history before returning (Mf2b)', async () => {
+    const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
+    boundedTransfer = sensitiveTransfer;
+    try {
+        focusWindow = { get_wm_class: () => 'private-editor' };
+        mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        await f.poll();
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        for (let i = 0; i < 4; i++)
+            await f.poll();
+        mimeRead = () => ['text/plain'];
+        text = 'ordinary after sensitive focus moved';
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'stale private focus must not refuse this allowed copy');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+for (const direction of ['into-private', 'out-of-private']) {
+    test(`fix3 item3 no-signal quick switch ${direction} conservatively refuses until content changes`, async () => {
+        const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
+        boundedTransfer = sensitiveTransfer;
+        try {
+            focusWindow = { get_wm_class: () => direction === 'into-private' ? 'allowed-editor' : 'private-editor' };
+            await f.poll();
+            const before = f.frames.length;
+            text = 'between polls copy';
+            focusWindow = { get_wm_class: () => direction === 'into-private' ? 'private-editor' : 'allowed-editor' };
+            await f.poll();
+            focusWindow = { get_wm_class: () => 'allowed-editor' };
+            for (let i = 0; i < 5; i++)
+                await f.poll();
+            assert.equal(f.frames.length, before);
+            text = 'different allowed copy';
+            await f.poll();
+            assert.equal(f.frames.length, before + 1);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('fix3 item3 extension wiring shares privacy memory across enable cycles and instances', () => {
+    const source = readFileSync(new URL('../src/extension.js', import.meta.url), 'utf8')
+        .replace(/^import .*;\n/gm, '').replace('export default class', 'class');
+    const memories = [];
+    class Stub {
+        active = false;
+        nextId = createIdGen();
+        getSettings() { return { get_string: () => '', get_strv: () => [] }; }
+        enable() { }
+        disable() { }
+        start() { }
+        stop() { }
+        registerPopup() { }
+        unregisterAll() { }
+    }
+    const dependencies = {
+        Extension: Stub, notify: () => { }, IpcClient: Stub,
+        CaptureRelay: class extends Stub {
+            constructor(_ipc, _diff, _ms, memory) { super(); memories.push(memory); }
+        },
+        createCapturePrivacyMemory: () => ({ refusedSource: null }), PollDiff,
+        Hotkeys: Stub, PasteAssist: Stub, PopupPlacer: Stub, PermanentHotkeys: Stub,
+        DEFAULT_POPUP_HOTKEY: '', mergeConfig: () => { }, nativeSha256: () => '',
+        pasteAssistChunkRequest: () => { }, pasteAssistDoneRequest: () => { }, permanentListRequest: () => { },
+        useNativeBase64: () => { }, useNativeSha256: () => { }, GLib: {}, parsePermanents: () => [],
+    };
+    const ExtensionClass = new Function(...Object.keys(dependencies), source + '\nreturn ClipmongerExtension;')(...Object.values(dependencies));
+    const first = new ExtensionClass();
+    first.enable();
+    memories[0].refusedSource = { generation: 7 };
+    first.disable();
+    first.enable();
+    first.disable();
+    const next = new ExtensionClass();
+    next.enable();
+    next.disable();
+    assert.equal(memories.length, 3);
+    assert.ok(memories.every(memory => memory === memories[0]));
+    assert.deepEqual(memories[2].refusedSource, { generation: 7 });
+});
+test('fix3 item5 ordinary identity reuses one content hash below the secret bound', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    const glib = globalThis.__captureShell.GLib;
+    const compute = glib.compute_checksum_for_bytes;
+    try {
+        await f.poll();
+        let hashes = 0;
+        glib.compute_checksum_for_bytes = (...args) => { hashes++; return compute(...args); };
+        boundedTransfer = sensitiveTransfer;
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        text = 'ordinary';
+        ownerChanged();
+        await f.poll();
+        assert.equal(hashes, 1);
+        boundedTransfer = null;
+        mimeRead = () => ['text/plain'];
+        text = 'ordinary fallback';
+        ownerChanged();
+        hashes = 0;
+        await f.poll();
+        assert.equal(hashes, 1);
+    }
+    finally {
+        glib.compute_checksum_for_bytes = compute;
+        f.relay.stop();
+    }
+});
+test('fix3 item6 throwing window title preserves owner changes and poll recovery', async () => {
+    const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+    try {
+        focusWindow = { get_wm_class: () => 'private-editor' };
+        ownerChanged();
+        await f.poll();
+        const generation = f.relay.ownerGeneration;
+        focusWindow = { get_title: () => { throw new Error('disposed window'); } };
+        assert.doesNotThrow(() => ownerChanged());
+        assert.equal(f.relay.ownerGeneration, generation + 1);
+        text = 'copy during focus lookup failure';
+        await assert.doesNotReject(f.poll());
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        text = 'copy after focus recovers';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.at(-1).params.event.sensitive, false);
+        assert.equal(f.relay.diff.isReading, false);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix3 item7 secret identity expires after one monotonic hour across relay replacement', async () => {
+    const f = fixture();
+    const glib = globalThis.__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time;
+    let now = 1000000;
+    glib.get_monotonic_time = () => now;
+    let replacement;
+    try {
+        mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        text = 'secret with lifetime';
+        await f.poll();
+        const memory = f.relay.privacyMemory;
+        const ipc = f.relay.ipc;
+        f.relay.stop();
+        replacement = new CaptureRelay(ipc, new PollDiff(), 500, memory);
+        replacement.start();
+        mimeRead = () => ['text/plain'];
+        ownerChanged();
+        now += 3600 * 1000000 - 1;
+        await replacement.pollOnce();
+        assert.equal(f.frames.length, 1);
+        assert.ok(memory.sensitiveTextHash);
+        now++;
+        await replacement.pollOnce();
+        assert.equal(memory.sensitiveTextHash, null);
+        assert.equal(memory.sensitiveTextBound, 0);
+        assert.equal(f.frames.length, 2);
+    }
+    finally {
+        glib.get_monotonic_time = monotonic;
+        replacement?.stop();
+        f.relay.stop();
+    }
+});
+for (const unavailable of [false, true]) {
+    test(`fix3 item1 no-signal refusal survives relay replacement, failed identity=${unavailable}`, async () => {
+        const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
+        boundedTransfer = unavailable ? () => { throw new Error('no bounded API'); } : sensitiveTransfer;
+        let next;
+        try {
+            focusWindow = { get_wm_class: () => 'private-editor' };
+            await f.poll();
+            const memory = f.relay.privacyMemory;
+            const ipc = f.relay.ipc;
+            f.relay.stop();
+            focusWindow = { get_wm_class: () => 'allowed-editor' };
+            next = new CaptureRelay(ipc, new PollDiff(), 500, memory);
+            next.start();
+            for (let i = 0; i < 5; i++)
+                await next.pollOnce();
+            assert.equal(f.frames.length, 0);
+            if (!unavailable) {
+                text = 'replacement after unlock';
+                await next.pollOnce();
+                assert.equal(f.frames.length, 1);
+            }
+        }
+        finally {
+            next?.stop();
+            f.relay.stop();
+        }
+    });
+}
