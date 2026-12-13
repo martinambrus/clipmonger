@@ -2,12 +2,13 @@
 // Ordinary text reads retry until a fallback is captured or known; owner signals then
 // stop late reads. Local and transport failures can pause capture.
 import St from 'gi://St';
+import Gio from 'gi://Gio?version=2.0';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
 import { PollDiff, officeDocumentOffer, type OfferInput } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
-import { POPUP_TITLE, copySource, type FocusIds } from './config.js';
+import { POPUP_TITLE, copySource, formatLimit, type FocusIds } from './config.js';
 import type { IpcClient } from './ipc.js';
 
 /** Every identity of `win` the denylist may name: GTK app id, WM_CLASS
@@ -82,6 +83,59 @@ function readContent(clipboard: any, mime: string): Promise<Uint8Array | null> {
       }
     } catch { finish(null); }
   });
+}
+
+/** Keep only a size hint when the bytes cannot be used; never hash a prefix. */
+function contentOffer(mime: string, bytes: Uint8Array, limit: number): OfferInput {
+  return bytes.length > limit ? { mime, sizeHint: bytes.length } : { mime, bytes, hash: nativeSha256(bytes) };
+}
+
+/** Mutter caps the native transfer before clipboard bytes enter JavaScript.
+ * Older Shell bindings can still use St without guessing from a partial read. */
+function readBounded(mime: string, target: string, limit: number): Promise<OfferInput | null> | null {
+  let selection: any;
+  try { selection = (globalThis as any).global?.display?.get_selection?.(); } catch { return null; }
+  if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function') return null;
+  return new Promise((resolve) => {
+    const output = Gio.MemoryOutputStream.new_resizable();
+    const cancellable = new Gio.Cancellable();
+    let settled = false;
+    let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+      timer = null; finish(null); cancellable.cancel(); return GLib.SOURCE_REMOVE;
+    });
+    function finish(offer: OfferInput | null): void {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) GLib.source_remove(timer);
+      resolve(offer);
+    }
+    try {
+      selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, limit + 1, output, cancellable,
+        (_selection: any, result: any) => {
+          try {
+            const ok = selection.transfer_finish(result);
+            output.close(null);
+            if (settled) return;
+            if (!ok) { finish(null); return; }
+            const size = output.get_data_size();
+            // Reaching the bound says nothing about the unseen suffix.
+            if (size >= limit + 1) finish({ mime, sizeHint: limit + 1 });
+            else finish(contentOffer(mime, output.steal_as_bytes().get_data()!, limit));
+          } catch { finish(null); }
+        });
+    } catch { finish(null); }
+  });
+}
+
+async function readOffer(clipboard: any, mime: string, target: string, limit: number, text = false): Promise<OfferInput | null> {
+  const bounded = readBounded(mime, target, limit);
+  if (bounded) return bounded;
+  if (text) {
+    const value = await readText(clipboard);
+    return value === null ? null : contentOffer(mime, new TextEncoder().encode(value), limit);
+  }
+  const bytes = await readContent(clipboard, target);
+  return bytes === null ? null : contentOffer(mime, bytes, limit);
 }
 
 export class CaptureRelay {
@@ -219,11 +273,6 @@ export class CaptureRelay {
     };
     this.initialCapture = false;
     try {
-      // VERIFY (T-702, Phase-0): St.Clipboard.get_mimetypes() shape and the
-      // MetaSelection rich read (Meta.get_backend()/display selection,
-      // get_mimetypes + async transfer returning GLib.Bytes) for
-      // image/png + text/uri-list bytes in-Shell. Text path below is the
-      // known-good St.Clipboard text API; rich offers stay behind this call.
       const clipboard = St.Clipboard.get_default();
       // get_mimetypes has no watchdog of its own: if the clipboard owner never
       // answers, this await hangs, isReading wedges true, and every later tick
@@ -301,6 +350,7 @@ export class CaptureRelay {
       for (const mime of selected) {
         if (officeDocumentOffer(mime)) continue;
         if (!this.diff.wants(mime)) continue;
+        const limit = Math.min(this.diff.maxBytes, formatLimit(mime, this.diff.formatLimits) || this.diff.maxBytes);
         if (mime.startsWith('text/plain') || mime === 'UTF8_STRING') {
           // Every text target carries the same text: read it once.
           if (textRead) continue;
@@ -311,17 +361,19 @@ export class CaptureRelay {
           // get_text may answer via callback or via a returned promise,
           // depending on Shell version; a callback that never fires must
           // not wedge isReading.
-          const text = await readText(clipboard);
+          const target = mimes.includes(mime) ? mime : 'UTF8_STRING';
+          const textOffer = await readOffer(clipboard, 'text/plain', target, limit, true);
+          const text = textOffer?.bytes ? new TextDecoder().decode(textOffer.bytes) : null;
           if (!readyAfterRead()) return;
           // A new owner needs its own allowance, including when it changes
           // while an old owner's text read is waiting on the watchdog.
-          if (text === null && ownerGeneration !== this.ownerGeneration) return;
+          if (textOffer === null && ownerGeneration !== this.ownerGeneration) return;
           const textReadOwner = `${this.ownerGeneration}:${mimes.slice().sort().join('\n')}`;
           if (textReadOwner !== this.textReadOwner) {
             this.textReadOwner = textReadOwner;
             this.textReadFailures = 0;
           }
-          if (text === null) {
+          if (textOffer === null) {
             this.textReadFailures++;
             if (this.textReadFailures < 3) {
               // Keep a startup observation initial while retrying
@@ -336,12 +388,11 @@ export class CaptureRelay {
             this.loggedFirstRead = true;
             console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${text?.length ?? 'unavailable'} chars)`);
           }
-          if (text) {
-            const bytes = new TextEncoder().encode(text);
-            const hash = nativeSha256(bytes);
+          if (textOffer && (textOffer.sizeHint || textOffer.bytes?.length)) {
+            const hash = textOffer.hash;
             // The re-offered text of a sensitive copy: skip the whole copy.
             if (this.sensitiveTextHash !== null && hash === this.sensitiveTextHash) { this.ipc.relay.recordSuccess(); return; }
-            offers.push({ mime: 'text/plain', bytes, hash });
+            offers.push(textOffer);
           }
           discardOfficePictures = this.diff.officePicturePolicy(offers, focusedAppIds).discard;
         } else {
@@ -351,15 +402,15 @@ export class CaptureRelay {
           // Without the owner-changed signal every poll reads (fallback).
           const cached = changed ? undefined : this.binaryOffers.get(mime);
           if (cached) { offers.push(cached); continue; }
-          const bytes = await readContent(clipboard, mime);
+          const read = await readOffer(clipboard, mime, mime, limit);
           if (!readyAfterRead()) return;
           if (ownerGeneration !== this.ownerGeneration) return;
           // Hash once per owner change, natively: the cached offer keeps it,
           // so later polls never re-hash a large image.
-          const offer: OfferInput = bytes && bytes.length > 0 ? { mime, bytes, hash: nativeSha256(bytes) } : { mime, sizeHint: 0 };
+          const offer: OfferInput = read ?? { mime, sizeHint: 0 };
           // Cache the fallback too: a broken owner gets only three requests
           // and cannot turn the same copy into a second clip on a later poll.
-          if (bytes === null) failedBinaryOffers.push(offer);
+          if (read === null) failedBinaryOffers.push(offer);
           else this.binaryOffers.set(mime, offer);
           offers.push(offer);
         }

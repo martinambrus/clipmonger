@@ -160,6 +160,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- On GNOME, copying a large picture or rich text reads only enough to check
+  its size limit, reducing desktop stalls.
 - Silent Windows installs and uninstalls no longer wait for message-box
   answers.
 

@@ -7,6 +7,7 @@ import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
 import { createIdGen, encodeEnvelope, TransportError } from '../src/codec.js';
 import { Relay, FakeClock } from '../src/relay.js';
 register('./shell-loader.js', import.meta.url);
+let boundedTransfer = null;
 let ownerChanged = null;
 let mimeRead = () => ['text/plain'];
 let text = 'synthetic first clipboard';
@@ -21,6 +22,17 @@ let focusWindow = null;
 let contentBytes = new Uint8Array([1, 2]);
 let contentRead = (_mime, done) => done({ get_data: () => contentBytes });
 globalThis.__captureShell = {
+    Gio: {
+        MemoryOutputStream: { new_resizable: () => {
+                let data = new Uint8Array();
+                return { write: (bytes) => { data = bytes; }, get_data_size: () => data.length,
+                    close: () => { }, steal_as_bytes: () => ({ get_data: () => data }) };
+            } },
+        Cancellable: class {
+            cancelled = false;
+            cancel() { this.cancelled = true; }
+        },
+    },
     St: { ClipboardType: { CLIPBOARD: 1 }, Clipboard: { get_default: () => ({
                 get_mimetypes: () => mimeRead(),
                 get_text: (_type, done) => {
@@ -45,6 +57,7 @@ globalThis.__captureShell = {
         }, source_remove: (id) => timers.delete(id), file_read_link: () => '/usr/lib/libreoffice/program/soffice.bin' },
 };
 globalThis.global = { display: { get_focus_window: () => focusWindow, get_selection: () => ({
+            ...(boundedTransfer ? { transfer_async: boundedTransfer, transfer_finish: () => true } : {}),
             connect: (_signal, changed) => {
                 if (hookFails)
                     throw new Error('no owner signal');
@@ -74,6 +87,7 @@ async function expireClipboardRead() {
     watchdog[1].fn();
 }
 function fixture(failedHook = false, diff = new PollDiff()) {
+    boundedTransfer = null;
     contentReads = [];
     contentBytes = new Uint8Array([1, 2]);
     contentRead = (_mime, done) => done({ get_data: () => contentBytes });
@@ -1767,3 +1781,92 @@ for (const failure of ['local', 'transport', 'mixed']) {
         }
     });
 }
+test('bounded selection reads stop at a limit plus one and never upload the prefix', async () => {
+    for (const [mime, limits, max, expected] of [
+        ['image/png', { image: 3 }, 100, 4], ['text/html', {}, 3, 4],
+        ['text/plain', { text: 3 }, 100, 4], ['text/plain;charset=utf-8', {}, 3, 4],
+    ]) {
+        const f = fixture(false, new PollDiff({ maxBytes: max, formatLimits: limits }));
+        mimeRead = () => [mime];
+        const calls = [];
+        boundedTransfer = (_type, target, bound, stream, _cancel, done) => {
+            calls.push([target, bound]);
+            stream.write(new Uint8Array(bound).fill(65));
+            queueMicrotask(() => done(null, {}));
+        };
+        try {
+            await f.poll();
+            assert.deepEqual(calls, [[mime, expected]]);
+            assert.deepEqual(contentReads, []);
+            assert.equal(textReads, 0);
+            const report = f.frames.find(frame => frame.method === 'capture.report');
+            assert.ok(report);
+            const params = report.params;
+            assert.deepEqual(params.payloads, {});
+            assert.ok(params.event.offers.some((offer) => offer.bytes_hint === expected));
+            assert.ok(!f.frames.some(frame => frame.method === 'blob.put'));
+        }
+        finally {
+            f.relay.stop();
+        }
+    }
+});
+test('bounded selection preserves complete data below and at the limit', async () => {
+    for (const size of [2, 3]) {
+        const f = fixture(false, new PollDiff({ maxBytes: 3 }));
+        mimeRead = () => ['image/png'];
+        boundedTransfer = (_type, _mime, bound, stream, _cancel, done) => {
+            assert.equal(bound, 4);
+            stream.write(new Uint8Array(size).fill(65));
+            queueMicrotask(() => done(null, {}));
+        };
+        try {
+            await f.poll();
+            const params = f.frames[0].params;
+            assert.equal(params.payloads['image/png'], Buffer.alloc(size, 65).toString('base64'));
+            assert.deepEqual(params.event.truncated, []);
+        }
+        finally {
+            f.relay.stop();
+        }
+    }
+});
+test('bounded UTF8_STRING reads use the original offered target', async () => {
+    const f = fixture();
+    mimeRead = () => ['UTF8_STRING'];
+    boundedTransfer = (_type, mime, _bound, stream, _cancel, done) => {
+        assert.equal(mime, 'UTF8_STRING');
+        stream.write(new TextEncoder().encode('hello'));
+        queueMicrotask(() => done(null, {}));
+    };
+    try {
+        await f.poll();
+        assert.equal(f.frames[0].params.payloads['text/plain'], 'aGVsbG8=');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('bounded transfer watchdog cancels the read and ignores its late answer', async () => {
+    const f = fixture();
+    mimeRead = () => ['image/png'];
+    let cancelled;
+    let answer = () => { };
+    boundedTransfer = (_type, _mime, _bound, stream, cancel, done) => {
+        cancelled = cancel;
+        stream.write(new Uint8Array([65]));
+        answer = () => done(null, {});
+    };
+    try {
+        const poll = f.poll();
+        await expireClipboardRead();
+        await poll;
+        assert.equal(cancelled?.cancelled, true);
+        answer();
+        assert.equal(f.frames.length, 0);
+        assert.equal(f.connection.consecutiveFailures, 0);
+    }
+    finally {
+        f.relay.stop();
+    }
+});

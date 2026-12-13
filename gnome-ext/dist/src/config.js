@@ -138,11 +138,15 @@ export function accelToChord(accel) {
     return [...mods, rest.length === 1 ? rest.toLowerCase() : rest].join('+');
 }
 /** Canonical format classes shared with the daemon's monitor.format_limits. */
-export function exceedsFormatLimit(mime, size, limits) {
+export function formatLimit(mime, limits) {
     const classes = {
         'text/plain': 'text', 'UTF8_STRING': 'text', 'text/html': 'html',
         'text/rtf': 'rtf', 'application/rtf': 'rtf', 'image/png': 'image', 'text/uri-list': 'files',
     };
     const limit = limits[classes[mime.split(';')[0]]];
+    return limit > 0 ? limit : 0;
+}
+export function exceedsFormatLimit(mime, size, limits) {
+    const limit = formatLimit(mime, limits);
     return limit > 0 && size > limit;
 }
