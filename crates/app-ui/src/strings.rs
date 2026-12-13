@@ -111,7 +111,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.monitor_min_len", "Monitor minimum length"),
     ("config.monitor_scroll_lock_toggle", "Toggle monitoring with Scroll Lock"),
     ("config.monitor_office_picture_split", "Office picture split programs"),
-    ("config.monitor_office_picture_split_help", "Keep an Office copy with visible text as two entries: picture first, text newest. Enter program names such as excel, powerpnt, winword or soffice (LibreOffice); on macOS enter the app name, such as Microsoft Excel or LibreOffice. Leave empty to turn this off. On GNOME, install and reload the extension supplied with this version, and enter the full desktop id (for example libreoffice-calc) or program name (soffice.bin). The source program must be known; native Wayland capture cannot identify it."),
+    ("config.monitor_office_picture_split_help", "Keep an Office copy with visible text as two entries: picture first, text newest. Enter program names such as excel, powerpnt, winword or soffice (LibreOffice); on macOS enter the app name, such as Microsoft Excel or LibreOffice. Leave empty to turn this off. On GNOME, install and reload the extension supplied with this version, and enter the app's window class (for example libreoffice-calc) or program file (soffice.bin). The source program must be known; native Wayland capture cannot identify it."),
     ("config.monitor_ignores", "Monitor ignored apps"),
     ("config.monitor_poll_ms", "Monitor poll interval"),
     ("config.monitor_capture_primary", "Capture primary selection"),
@@ -592,6 +592,14 @@ pub fn text(id: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn office_picture_split_help_names_the_gnome_window_class_and_program_file() {
+        assert_eq!(
+            super::text("config.monitor_office_picture_split_help"),
+            "Keep an Office copy with visible text as two entries: picture first, text newest. Enter program names such as excel, powerpnt, winword or soffice (LibreOffice); on macOS enter the app name, such as Microsoft Excel or LibreOffice. Leave empty to turn this off. On GNOME, install and reload the extension supplied with this version, and enter the app's window class (for example libreoffice-calc) or program file (soffice.bin). The source program must be known; native Wayland capture cannot identify it."
+        );
+    }
+
     #[test]
     fn file_search_status_does_not_promise_background_progress() {
         let message = super::text("popup.file_search_incomplete").to_lowercase();
