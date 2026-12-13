@@ -331,6 +331,17 @@ fn observe_payloads(
     sensitive: bool,
     payloads: &[(String, Vec<u8>)],
 ) -> bool {
+    observe_payloads_with_hints(state, origin, initial, sensitive, payloads, false)
+}
+
+fn observe_payloads_with_hints(
+    state: &DaemonState,
+    origin: &str,
+    initial: bool,
+    sensitive: bool,
+    payloads: &[(String, Vec<u8>)],
+    hinted: bool,
+) -> bool {
     use clipmonger_platform::{
         fakes::FakeTransfer,
         types::{CaptureEvent, CaptureOrigin, FormatOffer},
@@ -352,7 +363,7 @@ fn observe_payloads(
                     .iter()
                     .map(|(mime, bytes)| FormatOffer {
                         mime: mime.clone(),
-                        bytes_hint: Some(bytes.len() as u64),
+                        bytes_hint: hinted.then_some(bytes.len() as u64),
                     })
                     .collect(),
                 origin: CaptureOrigin::Clipboard,
@@ -712,7 +723,7 @@ fn check_initial_policy_skips(policy: &str) {
                     IngestOutcome::Stored(_)
                 )
             } else {
-                observe_payloads(&state, origin, initial, false, &payloads)
+                observe_payloads_with_hints(&state, origin, initial, false, &payloads, true)
             };
             assert!(!accepted, "{origin}/{policy}");
             if initial {
@@ -1024,4 +1035,140 @@ fn t15_same_origin_oversize_after_normal_copy_is_new() {
     ));
     assert!(oversize_observation(&state, "windows", false, 0));
     assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 3);
+}
+
+fn assert_read_exclusion_state(
+    path: &std::path::Path,
+    state: &DaemonState,
+    initial: bool,
+    before: &Value,
+) {
+    assert_eq!(state.skip_next_armed(), initial);
+    assert_eq!(privacy_count(path), 1 + u64::from(!initial));
+    if initial {
+        assert_eq!(&state.status_reply()["last_skip"], before);
+    } else {
+        assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+    }
+    assert_eq!(rows(state)["clips"], json!([]));
+}
+
+#[test]
+fn t15_read_time_excluded_deferred_preserves_initial_state() {
+    for origin in ["x11", "wayland"] {
+        for initial in [true, false] {
+            let (path, mut state) = state(&format!("read-excluded-deferred-{origin}-{initial}"));
+            state.caps = CapsAggregator::for_desktop(false);
+            state
+                .handle("monitor.set", &json!({"skip_next": initial}))
+                .unwrap();
+            state
+                .with_store(|store| {
+                    store
+                        .record_privacy_skip()
+                        .map_err(|e| IpcError::new(e.code(), e.to_string()))
+                })
+                .unwrap();
+            state.note_skip("previous");
+            let before = state.status_reply()["last_skip"].clone();
+            let reads = std::cell::Cell::new(0);
+            let outcome = state
+                .ingest_capture_with(
+                    origin,
+                    false,
+                    &[("text/plain".into(), b"safe text before exclusion".to_vec())],
+                    true,
+                    CaptureExtras {
+                        initial,
+                        deferred: Some(Box::new(|| {
+                            reads.set(reads.get() + 1);
+                            Err(clipmonger_platform::types::Error::CaptureExcluded)
+                        })),
+                        ..CaptureExtras::default()
+                    },
+                )
+                .unwrap();
+            assert!(matches!(outcome, IngestOutcome::Skipped("private")));
+            assert_eq!(reads.get(), 1, "deferred read must run");
+            assert_read_exclusion_state(&path, &state, initial, &before);
+        }
+    }
+}
+
+struct ExcludedReadTransfer(std::cell::Cell<usize>);
+impl clipmonger_platform::traits::ClipboardTransfer for ExcludedReadTransfer {
+    const AFFINITY: clipmonger_platform::types::Affinity =
+        clipmonger_platform::types::Affinity::Worker;
+    fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+        Ok(vec!["text/plain".into(), "text/html".into()])
+    }
+    fn read(&self, mime: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+        self.0.set(self.0.get() + 1);
+        if mime == "text/plain" {
+            Ok(b"safe text before exclusion".to_vec())
+        } else {
+            Err(clipmonger_platform::types::Error::CaptureExcluded)
+        }
+    }
+    fn write(
+        &self,
+        _: &clipmonger_platform::types::PayloadMap,
+    ) -> clipmonger_platform::types::Result<()> {
+        unreachable!()
+    }
+    fn unchanged_indicator(&self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn t15_read_time_excluded_windows_preserves_initial_state_and_discards_prior_reads() {
+    use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+    for initial in [true, false] {
+        for hinted in [false, true] {
+            let (path, state) = state(&format!("read-excluded-windows-{initial}-{hinted}"));
+            state
+                .handle("monitor.set", &json!({"skip_next": initial}))
+                .unwrap();
+            state
+                .with_store(|store| {
+                    store
+                        .record_privacy_skip()
+                        .map_err(|e| IpcError::new(e.code(), e.to_string()))
+                })
+                .unwrap();
+            state.note_skip("previous");
+            let before = state.status_reply()["last_skip"].clone();
+            let transfer = ExcludedReadTransfer(std::cell::Cell::new(0));
+            let accepted = state
+                .capture_event(
+                    "windows",
+                    &CaptureEvent {
+                        source_apps: Vec::new(),
+                        native_sequence: Some(1),
+                        selection_indicator: None,
+                        initial,
+                        sensitive: false,
+                        origin: CaptureOrigin::Clipboard,
+                        offers: ["text/plain", "text/html"]
+                            .into_iter()
+                            .map(|mime| FormatOffer {
+                                mime: mime.into(),
+                                bytes_hint: hinted.then_some(25),
+                            })
+                            .collect(),
+                    },
+                    &transfer,
+                    |_| {},
+                )
+                .unwrap();
+            assert!(!accepted);
+            assert_eq!(
+                transfer.0.get(),
+                2,
+                "exclusion follows a successful text read"
+            );
+            assert_read_exclusion_state(&path, &state, initial, &before);
+        }
+    }
 }
