@@ -742,3 +742,56 @@ fn legacy_restore_keeps_read_only_config_untouched() {
     assert_eq!(profile.status()["config"]["history"]["max_items"], 17);
     assert!(profile.state.handle("history.list", &json!({})).is_ok());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn busy_config_reports_unwritable_without_a_permissions_notice() {
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+    let profile = Profile::new(b"[history]\nmax_items=17\n");
+    let path = profile.dir.join("config.toml");
+    fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+    let ready = profile.dir.join("ready");
+    let mut child = Command::new(&path)
+        .args(["--exact", "busy_config_status_child", "--ignored"])
+        .env("CLIPMONGER_BUSY_READY", &ready)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !ready.exists() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = profile.status();
+    let error = profile.set(7).unwrap_err();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(status["save_blocked"], "unwritable");
+    assert!(error.message.contains("could not be opened for writing"));
+    assert!(!error.message.contains("read-only"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "owned executable write-probe helper"]
+fn busy_config_status_child() {
+    fs::write(std::env::var_os("CLIPMONGER_BUSY_READY").unwrap(), b"ready").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+}
+
+#[cfg(windows)]
+#[test]
+fn busy_config_reports_unwritable_on_windows() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let profile = Profile::new(b"[history]\nmax_items=17\n");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(profile.dir.join("config.toml"))
+        .unwrap();
+    assert_eq!(profile.status()["save_blocked"], "unwritable");
+    let error = profile.set(7).unwrap_err();
+    assert!(error.message.contains("could not be opened for writing"));
+    drop(held);
+}

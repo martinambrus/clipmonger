@@ -237,12 +237,16 @@ fn sharing_violation_is_not_reported_as_read_only() {
         .share_mode(0)
         .open(&path)
         .unwrap();
+    let os_error = fs::OpenOptions::new().write(true).open(&path).unwrap_err();
     let error = ConfigStage::check_target(&path).unwrap_err();
     drop(held);
     assert!(error
         .to_string()
         .contains("could not be opened for writing"));
-    assert!(error.to_string().contains(&format!("{:?}", error.kind())));
+    assert_eq!(error.kind(), std::io::ErrorKind::ResourceBusy);
+    assert!(error
+        .to_string()
+        .contains(&format!("{:?}", os_error.kind())));
     assert_eq!(fs::read(&path).unwrap(), b"original bytes");
     fs::remove_dir_all(&dir).unwrap();
 }

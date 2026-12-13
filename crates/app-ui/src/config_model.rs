@@ -650,6 +650,7 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
         Some("link") => Some(strings::text("config.load_link")),
         Some("invalid") => Some(strings::text("config.load_invalid")),
         Some("read_only") => Some(strings::text("config.load_read_only")),
+        Some("unwritable") => Some(strings::text("config.load_unwritable")),
         Some("unreadable") => Some(strings::text("config.load_unreadable_permissions")),
         _ => None,
     };

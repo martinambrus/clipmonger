@@ -7475,6 +7475,10 @@ fn settings_explains_blocked_saves_without_promising_a_backup() {
             "Changes cannot be saved because config.toml cannot be written; check its permissions.",
         ),
         (
+            "unwritable",
+            "Changes cannot be saved because config.toml could not be opened for writing.",
+        ),
+        (
             "unreadable",
             "Changes are not saved until the file can be read; check its permissions.",
         ),
@@ -7786,4 +7790,12 @@ fn skipped_backup_settings_warning_is_shown_in_settings_after_refresh() {
     assert!(rig.show_settings().texts.iter().any(|text| text.contains(
         "The backup's settings file could not be read, so your current settings were kept."
     )));
+}
+
+#[test]
+fn settings_clean_unwritable_config_shows_write_probe_notice() {
+    assert_clean_config_blocked_notice(
+        "unwritable",
+        "Changes cannot be saved because config.toml could not be opened for writing.",
+    );
 }

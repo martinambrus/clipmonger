@@ -129,8 +129,13 @@ fn write_probe_error(error: &std::io::Error) -> std::io::Error {
             "config.toml is read-only; check its permissions",
         )
     } else {
+        let kind = if busy {
+            std::io::ErrorKind::ResourceBusy
+        } else {
+            error.kind()
+        };
         std::io::Error::new(
-            error.kind(),
+            kind,
             format!(
                 "config.toml could not be opened for writing ({:?})",
                 error.kind()
