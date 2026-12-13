@@ -15,6 +15,19 @@ class OwnedBytes {
   readonly data: Uint8Array;
   constructor(bytes: Uint8Array) { this.data = bytes.slice(); }
 }
+const ioErrorDomain = 1;
+// Match gjs errors by their Gio class, domain and code, not just their message.
+class IOErrorEnum extends Error {
+  static CANCELLED = 19;
+  readonly domain = ioErrorDomain;
+  readonly code: number;
+  constructor({ code, message }: { code: number; message: string }) {
+    super(message); this.name = 'Gio.IOErrorEnum'; this.code = code;
+  }
+  matches(domain: number | typeof IOErrorEnum, code: number): boolean {
+    return (domain === this.domain || domain === IOErrorEnum) && code === this.code;
+  }
+}
 let boundedTransfer: any = null;
 let transferFinish: () => boolean = () => true;
 let nullData = false;
@@ -35,6 +48,7 @@ let contentBytes = new Uint8Array([1, 2]);
 let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_mime, done) => done({ get_data: () => contentBytes });
 (globalThis as any).__captureShell = {
   Gio: {
+    IOErrorEnum, io_error_quark: () => ioErrorDomain,
     MemoryOutputStream: { new_resizable: () => {
       let data: Uint8Array = new Uint8Array();
       return { write: (bytes: Uint8Array) => { data = bytes; }, get_data_size: () => data.length,
@@ -1893,7 +1907,8 @@ for (const method of ['request', 'notify'] as const) {
   test(`cancelled pending socket read and ${method} write after close disconnect only once`, async () => {
     const ipc = new IpcClient();
     const client = ipc as any;
-    const cancellation = new Error('Operation was cancelled');
+    const gio = (globalThis as any).__captureShell.Gio;
+    const cancellation = new gio.IOErrorEnum({ code: gio.IOErrorEnum.CANCELLED, message: 'Operation was cancelled' });
     let finishRead: () => void = () => assert.fail('read was not started');
     let finishWrite: () => void = () => assert.fail('write was not started');
     let readCancel: any;
@@ -1969,7 +1984,9 @@ test('connect installs a fresh Cancellable and shares it with the new socket rea
         const input = {
           read_line_async: (_priority: number, cancel: any, done: any) => {
             reads.push({ cancel, finish: () => done(input, null) });
-          }, read_line_finish_utf8: () => { throw new Error('Operation was cancelled'); },
+          }, read_line_finish_utf8: () => {
+            throw new gio.IOErrorEnum({ code: gio.IOErrorEnum.CANCELLED, message: 'Operation was cancelled' });
+          },
         };
         const connection = { get_output_stream: () => output, get_input_stream: () => input, close: () => { closed++; } };
         connections.push(connection); return connection;
