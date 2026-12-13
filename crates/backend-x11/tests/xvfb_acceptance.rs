@@ -2915,7 +2915,8 @@ fn primary_write_failure_uses_terminal_clipboard_shortcut_and_restores_clipboard
         .unwrap();
     let target = PasteTarget {
         app: AppId {
-            exe: "xterm".into(),
+            // xterm has no Ctrl+Shift+V binding and is not in the terminal list.
+            exe: "kitty".into(),
             title_hash: 0,
         },
         window_title_hash: 0,
