@@ -276,3 +276,50 @@ test('relay checks Office text visibility once before images and once for the de
     } finally { f.relay.stop(); }
   }
 });
+
+test('relay invalidates cached pictures when strict mode skips a new copy', async () => {
+  const diff = new PollDiff();
+  const f = fixture(false, diff);
+  mimeRead = () => ['text/plain', 'image/png'];
+  try {
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png']);
+    assert.equal((f.frames.at(-1)!.params as any).payloads['image/png'], 'AQI=');
+
+    diff.strict = true;
+    ownerChanged!();
+    text = 'copy B while strict';
+    contentBytes = new Uint8Array([3, 4]);
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png']);
+
+    diff.strict = false;
+    await f.poll();
+    const report = f.frames.filter((frame) => frame.method === 'capture.report').at(-1)!;
+    assert.equal((report.params as any).payloads['text/plain'], Buffer.from(text).toString('base64'));
+    assert.equal((report.params as any).payloads['image/png'], 'AwQ=');
+    assert.deepEqual(contentReads, ['image/png', 'image/png']);
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png', 'image/png']);
+  } finally { f.relay.stop(); }
+});
+
+test('relay rereads pictures after stop and start without an owner signal', async () => {
+  const f = fixture();
+  mimeRead = () => ['text/plain', 'image/png'];
+  try {
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png']);
+    f.relay.stop();
+    text = 'copy B while stopped';
+    contentBytes = new Uint8Array([3, 4]);
+    f.relay.start();
+    await f.poll();
+    const report = f.frames.filter((frame) => frame.method === 'capture.report').at(-1)!;
+    assert.equal((report.params as any).payloads['image/png'], 'AwQ=');
+    assert.deepEqual(contentReads, ['image/png', 'image/png']);
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png', 'image/png']);
+  } finally { f.relay.stop(); }
+});
