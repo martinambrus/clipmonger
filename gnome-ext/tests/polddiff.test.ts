@@ -107,6 +107,33 @@ test('oversize format skipped, others reported with truncated list', () => {
 
 for (const ownerGeneration of [undefined, 1]) {
   for (const sizeUnknown of [false, true]) {
+    test(`all format-limited images preserve owner diff policy: owner=${ownerGeneration}, unknown=${sizeUnknown}`, () => {
+      const diff = new PollDiff({ maxBytes: 100, formatLimits: { image: 3 } });
+      const decide = (owner: number | undefined, sizeHint = 4) => diff.decide({
+        offers: [{ mime: 'image/png', sizeHint, sizeUnknown }], ownerGeneration: owner, nowMs: 0,
+      });
+      const first = decide(ownerGeneration);
+      assert.ok(first.kind === 'Report');
+      assert.deepEqual(first.truncated, []);
+      assert.deepEqual(first.offers, [{ mime: 'image/png', bytes_hint: 4, hash: '' }]);
+      diff.commitReport(first);
+      assert.deepEqual(decide(ownerGeneration), { kind: 'Ignore', reason: 'no-change' });
+      const nextOwner = ownerGeneration === undefined ? undefined : ownerGeneration + 1;
+      const next = decide(nextOwner, 5);
+      if (sizeUnknown && ownerGeneration !== undefined) {
+        assert.ok(next.kind === 'Report');
+        assert.notEqual(next.fingerprint, first.fingerprint);
+        diff.commitReport(next);
+        assert.deepEqual(decide(nextOwner, 5), { kind: 'Ignore', reason: 'no-change' });
+      } else {
+        assert.deepEqual(next, { kind: 'Ignore', reason: 'no-change' });
+      }
+    });
+  }
+}
+
+for (const ownerGeneration of [undefined, 1]) {
+  for (const sizeUnknown of [false, true]) {
     test(`oversize size changes preserve diff policy: owner=${ownerGeneration}, unknown=${sizeUnknown}`, () => {
       const diff = new PollDiff({ maxBytes: 10 });
       const decide = (sizeHint: number) => diff.decide({
