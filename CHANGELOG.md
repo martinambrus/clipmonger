@@ -157,6 +157,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Repeated reports of one oversized copy from the same capture route no
+  longer add repeated **Too large** entries. Native copy identifiers keep
+  later copies distinct; reports without one use the short merge window.
+
 - Linux capture and copy/paste routing now agree on whether a real X11
   session is present, including when display variables are unset.
 
