@@ -136,10 +136,7 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
-- Windows package submission guidance now explains how future WinGet releases
-  can upgrade in place while keeping start-on-login settings and saved clips.
-
-- Windows installation leaves Clipmonger stopped. The finish page explains
+- The Windows installer leaves Clipmonger closed after an upgrade. The finish page explains
   how to start it from the Start menu or at the next sign-in.
 
 - Linux (X11): ignored apps and the privacy denylist also recognise a program
@@ -163,18 +160,12 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- Windows installer checks also verify the temporary helper used to stop
-  programs during an upgrade.
-
 - Silent Windows installs and uninstalls no longer wait for message-box
-  answers. Silent uninstalls keep the default profile.
+  answers.
 
 - The Windows installer upgrades an existing installation in place, keeping
   the profile, start-on-login settings and helper task. Old license files are
   replaced, and an interrupted upgrade asks you to run the installer again.
-
-- Windows upgrades can stop this installation's running programs without
-  removing start-on-login settings or the helper task.
 - Closing a program such as LibreOffice after copying rich text no longer adds
   a second, text-only history entry. When the clipboard keeps only part of
   the newest clip, that is not counted as a new copy, so it does not use up
