@@ -201,7 +201,6 @@ export class CaptureRelay {
    * text again without the password hint; that copy is sensitive too. */
   private sensitiveTextHash: string | null = null;
   private sensitiveTextBound = 0;
-  private unidentifiedSensitive = false;
   private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number } | null = null;
   private selectionHandler: number | null = null;
   private pollMs: number;
@@ -215,7 +214,6 @@ export class CaptureRelay {
   markSelfWrite(offers: OfferInput[]): void {
     const hashed = offers.map((offer) => (offer.hash || !offer.bytes ? offer : { ...offer, hash: nativeSha256(offer.bytes) }));
     this.refusedSource = null;
-    this.unidentifiedSensitive = false;
     this.diff.markSelfWrite(hashed, Date.now());
   }
 
@@ -229,7 +227,8 @@ export class CaptureRelay {
     try {
       const selection = (globalThis as any).global?.display?.get_selection?.();
       this.selectionHandler = selection?.connect('owner-changed', (_s: any, type: number) => {
-        if (type === Meta.SelectionType.SELECTION_CLIPBOARD) { this.initialCapture = false; this.ownerGeneration++; this.ownerChanged = true; this.sensitiveReported = null; }
+        if (type === Meta.SelectionType.SELECTION_CLIPBOARD) { this.initialCapture = false; this.ownerGeneration++; this.ownerChanged = true; this.sensitiveReported = null;
+        }
       }) ?? null;
     } catch (error) {
       this.selectionHandler = null;
@@ -366,7 +365,7 @@ export class CaptureRelay {
           else done(null);
         } catch { done(null); }
       });
-      // Privacy signals precede source-app queries and all ordinary reads.
+      // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(mimes);
       if (privacy?.kind === 'Sensitive') {
         const key = mimes.join('\n');
@@ -376,23 +375,22 @@ export class CaptureRelay {
         const previousHash = this.sensitiveTextHash;
         // Delivery and text observation have separate lifetimes: a delivered
         // marker must not discard the remaining failed-read allowance.
-        if ((!observation.hashed && observation.failures < 3) || this.selectionHandler === null) {
-          const target = mimes.find(m => UTF8_TEXT_MIME.test(m)) ?? mimes.find(m => m === 'UTF8_STRING')
-            ?? mimes.find(m => m.split(';')[0] === 'text/plain') ?? null;
+        const target = mimes.find(m => UTF8_TEXT_MIME.test(m)) ?? mimes.find(m => m === 'UTF8_STRING')
+          ?? mimes.find(m => m.split(';')[0] === 'text/plain') ?? null;
+        if (target !== null && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
           // St cannot cap a transfer. If Mutter's bounded API is missing,
-          // refuse unidentified re-offers rather than pulling a whole secret.
+          // keep the last known hash rather than pulling a whole secret.
           const bound = this.diff.maxBytes;
-          const transfer = readBounded(this.boundedState, 'text/plain', target ?? 'UTF8_STRING',
+          const transfer = readBounded(this.boundedState, 'text/plain', target,
             bound, bound, true);
           const secret = transfer ? await transfer : null;
           if (!secret) {
             observation.failures++;
-            this.unidentifiedSensitive = true;
+            if (observation.failures === 3) console.warn('clipmonger: sensitive clipboard identity unavailable after three attempts');
           }
           else {
             observation.hashed = true;
             observation.failures = 0;
-            this.unidentifiedSensitive = false;
             if ((secret.bytes?.length ?? secret.sizeHint ?? 0) > 0) {
               this.sensitiveTextHash = secret.identityHash ?? secret.hash ?? null;
               this.sensitiveTextBound = bound;
@@ -439,7 +437,7 @@ export class CaptureRelay {
       if (!readyAfterRead()) return;
       if (this.pendingSensitive) await this.deliverSensitive();
       if (!readyAfterRead()) return;
-      if (sourcePrivacy || this.refusedSource || this.unidentifiedSensitive) { this.ipc.relay.recordSuccess(); return; }
+      if (sourcePrivacy || this.refusedSource) { this.ipc.relay.recordSuccess(); return; }
       const binaryReadOwner = `${ownerGeneration}:${mimes.slice().sort().join('\n')}`;
       if (binaryReadOwner !== this.binaryReadOwner) {
         this.binaryReadOwner = binaryReadOwner;
