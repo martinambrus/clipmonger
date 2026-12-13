@@ -7478,6 +7478,10 @@ fn settings_explains_blocked_saves_without_promising_a_backup() {
             "unreadable",
             "Changes are not saved until the file can be read; check its permissions.",
         ),
+        (
+            "invalid",
+            "Changes cannot be saved because config.toml is an invalid config target; replace it with a normal file.",
+        ),
     ] {
         for (key, reason) in [
             ("history.max_items", "invalid type or value"),
@@ -7701,5 +7705,13 @@ fn settings_clean_read_only_config_shows_blocked_notice_without_a_copy() {
     assert_clean_config_blocked_notice(
         "read_only",
         "Changes cannot be saved because config.toml cannot be written; check its permissions.",
+    );
+}
+
+#[test]
+fn settings_clean_non_file_config_shows_invalid_target_notice() {
+    assert_clean_config_blocked_notice(
+        "invalid",
+        "Changes cannot be saved because config.toml is an invalid config target; replace it with a normal file.",
     );
 }

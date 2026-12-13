@@ -688,3 +688,26 @@ fn restore_read_only_config_refuses_before_preservation_or_profile_changes() {
     assert_eq!(names(), files);
     assert_eq!(profile.backups(), Vec::<PathBuf>::new());
 }
+
+#[cfg(unix)]
+#[test]
+fn non_file_config_targets_report_invalid_without_opening_them() {
+    for fifo in [false, true] {
+        let profile = Profile::new(b"[history]\nmax_items=17\n");
+        let path = profile.dir.join("config.toml");
+        fs::remove_file(&path).unwrap();
+        if fifo {
+            assert!(std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
+        } else {
+            fs::create_dir(&path).unwrap();
+        }
+        assert_eq!(profile.status()["save_blocked"], "invalid");
+        let error = profile.set(7).unwrap_err();
+        assert!(error.message.contains("invalid config target"));
+        assert_eq!(profile.backups(), Vec::<PathBuf>::new());
+    }
+}

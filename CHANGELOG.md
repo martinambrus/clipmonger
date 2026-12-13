@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Settings identifies a directory or other non-file config.toml as an invalid
+  target and asks for a normal file, matching the save refusal.
+
 - A config file held open by another program reports a write-open failure
   instead of incorrectly saying its permissions are read-only.
 
