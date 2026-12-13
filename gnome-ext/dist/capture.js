@@ -120,7 +120,7 @@ export class CaptureRelay {
     loggedFirstRead = false;
     initialCapture = true;
     ownerGeneration = 0;
-    connectionGeneration;
+    pendingReport = null;
     textReadFailures = 0;
     textReadOwner = '';
     /** The focused window's identities at the previous poll, and of the
@@ -145,7 +145,6 @@ export class CaptureRelay {
         this.ipc = ipc;
         this.diff = diff;
         this.pollMs = pollMs;
-        this.connectionGeneration = ipc.relay.connectionGeneration;
     }
     setPollMs(ms) { this.pollMs = ms; }
     /** Remember a paste's own clipboard write. Hashed natively, like the
@@ -196,13 +195,6 @@ export class CaptureRelay {
         if (this.diff.isReading || this.ipc.relay.capturePaused)
             return;
         const connectionGeneration = this.ipc.relay.connectionGeneration;
-        if (connectionGeneration !== this.connectionGeneration) {
-            this.connectionGeneration = connectionGeneration;
-            this.diff.invalidateReport();
-            this.initialCapture = true;
-            this.ownerChanged = true;
-            this.sensitiveReported = null;
-        }
         this.diff.setReading(true);
         const initial = this.initialCapture;
         const ownerGeneration = this.ownerGeneration;
@@ -311,7 +303,7 @@ export class CaptureRelay {
                     if (text === null) {
                         this.textReadFailures++;
                         if (this.textReadFailures < 3) {
-                            // Keep a startup/reconnect observation initial while retrying
+                            // Keep a startup observation initial while retrying
                             // its text, so a delayed read cannot duplicate old history.
                             this.initialCapture = initial;
                             this.ipc.relay.recordSuccess();
@@ -358,9 +350,13 @@ export class CaptureRelay {
             const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
             if (decision.kind === 'Report') {
                 console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
-                await completeReport(() => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, initial && ownerGeneration === this.ownerGeneration));
-                if (connectionGeneration === this.ipc.relay.connectionGeneration)
+                const reportInitial = this.pendingReport?.fingerprint === decision.fingerprint ? this.pendingReport.initial : initial;
+                this.pendingReport = { fingerprint: decision.fingerprint, initial: reportInitial };
+                await completeReport(() => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));
+                if (connectionGeneration === this.ipc.relay.connectionGeneration) {
                     this.diff.commitReport(decision);
+                    this.pendingReport = null;
+                }
             }
             this.ipc.relay.recordSuccess();
         }

@@ -175,8 +175,6 @@ export class PollDiff {
     return { kind: 'Report', fingerprint: fp, offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
   }
   commitReport(decision: Extract<CaptureDecision, { kind: 'Report' }>): void { this.lastFingerprint = decision.fingerprint; }
-  /** Reconnect must observe the current copy without forgetting a paste's self-write. */
-  invalidateReport(): void { this.lastFingerprint = ''; }
   reset(): void { this.lastFingerprint = ''; this.selfWriteFp = ''; this.reading = false; }
 }
 
