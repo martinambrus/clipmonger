@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- Backup refusal is checked with a writable profile and a write-only original,
+  so the regression test proves preservation happens before an atomic save.
+
 - Settings refuse linked config.toml files with instructions for editing the
   target or replacing the link, and preserve owner read-only files. Links stay
   outside the profile replacement boundary used by backup and restore.

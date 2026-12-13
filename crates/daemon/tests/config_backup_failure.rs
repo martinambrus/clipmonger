@@ -23,17 +23,19 @@ fn backup_failure_refuses_a_write_that_would_otherwise_succeed() {
     fs::write(&path, raw).unwrap();
     state.set_config(Config::load(&path).unwrap_or_default());
     let before = state.handle("config.get", &json!({})).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-    // The old direct write can open this file; only creating its backup is denied.
-    let writable = fs::OpenOptions::new().write(true).open(&path).is_ok();
-    let result = state.handle("config.set", &json!({"key":"history.max_images","value":7}));
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+    // Staging needs directory access; preserving the original needs read access.
+    let stage = clipmonger_core::config_stage::ConfigStage::create(&path, b"probe");
+    let writable = stage.is_ok();
+    drop(stage);
+    let result = state.handle("config.set", &json!({"key":"history.max_images","value":7}));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let after_bytes = fs::read(&path).unwrap();
     let after = state.handle("config.get", &json!({})).unwrap();
     drop(state);
     fs::remove_dir_all(&dir).unwrap();
-    assert!(writable);
+    assert!(writable, "staging must succeed independently of the backup");
     assert!(result.is_err(), "backup creation must fail before writing");
     assert_eq!(after_bytes, raw);
     assert_eq!(after, before);
