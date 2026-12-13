@@ -7416,3 +7416,20 @@ fn settings_shows_invalid_config_notice_and_clears_it_after_clean_load() {
     rig.tick();
     assert!(warning(&rig.show_settings()).is_none());
 }
+
+#[test]
+fn settings_explains_whole_file_defaults_and_hides_a_stale_backup() {
+    let mut rig = Rig::closed();
+    for reason in ["invalid TOML", "unreadable"] {
+        rig.push(UiEvent::Config(json!({"config":{},"load_problems":[{"key":"config.toml","reason":reason}],"broken_backup":null})));
+        rig.tick();
+        assert!(rig.show_settings().painted("config.toml could not be read, so all settings use their defaults. A copy of the original file will be saved before it is changed."));
+        rig.push(UiEvent::Config(json!({"config":{},"load_problems":[{"key":"config.toml","reason":reason}],"broken_backup":"config.toml.broken-123"})));
+        rig.tick();
+        assert!(rig.show_settings().painted("config.toml could not be read, so all settings use their defaults. A copy of the original file was saved as config.toml.broken-123 before it was changed."));
+    }
+    rig.push(UiEvent::Config(json!({"config":{},"load_problems":[],"broken_backup":"config.toml.broken-123"})));
+    rig.tick();
+    let cleared = rig.show_settings();
+    assert!(!cleared.texts.iter().any(|text| text.contains("config.toml.broken-123")));
+}

@@ -55,8 +55,13 @@ fn first_edit_preserves_original_once_and_reports_problems() {
         assert_eq!(backups.len(), 1);
         assert_eq!(fs::read(&backups[0]).unwrap(), raw);
         let after = profile.status();
-        assert_eq!(after["load_problems"], before["load_problems"]);
-        assert_eq!(after["broken_backup"], backups[0].file_name().unwrap().to_str().unwrap());
+        if raw.starts_with(b"#") {
+            assert_eq!(after["load_problems"], json!([]));
+            assert!(after["broken_backup"].is_null());
+        } else {
+            assert_eq!(after["load_problems"], before["load_problems"]);
+            assert_eq!(after["broken_backup"], backups[0].file_name().unwrap().to_str().unwrap());
+        }
         #[cfg(unix)] {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&backups[0]).unwrap().permissions().mode() & 0o777, 0o600);
@@ -261,4 +266,22 @@ fn removed_invalid_file_does_not_block_edits_or_create_a_later_backup() {
     profile.set(8).unwrap();
     assert!(profile.backups().is_empty(), "backup step was already completed");
     assert_eq!(profile.status()["config"]["history"]["max_images"], 8);
+}
+
+#[test]
+fn successful_edits_clear_only_the_key_and_its_children() {
+    let profile = Profile::new(b"[history]\nmax_images='typo'\n[privacy]\ndenylist=['keep',5]\nstrict='no'\n");
+    let before = profile.status();
+    assert!(profile.state.handle("config.set", &json!({"key":"history.max_images","value":"bad"})).is_err());
+    assert_eq!(profile.status(), before);
+    profile.set(7).unwrap();
+    let after = profile.status();
+    assert_eq!(after["load_problems"].as_array().unwrap().len(), 2);
+    assert!(after["broken_backup"].is_string());
+    profile.state.handle("config.set", &json!({"key":"privacy.denylist","value":["keep"]})).unwrap();
+    assert_eq!(profile.status()["load_problems"][0]["key"], "privacy.strict");
+    profile.state.handle("config.set", &json!({"key":"privacy","value":{"strict":true}})).unwrap();
+    assert_eq!(profile.status()["load_problems"], json!([]));
+    assert!(profile.status()["broken_backup"].is_null());
+    assert_eq!(profile.backups().len(), 1);
 }
