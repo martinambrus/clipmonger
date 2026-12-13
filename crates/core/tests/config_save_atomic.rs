@@ -294,3 +294,71 @@ fn effective_config_save_child() {
         assert_eq!(file["history"]["max_images"].as_integer(), Some(5));
     }
 }
+
+fn run_effective_config_edit_child(edit: &str) {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "effective_config_edit_child", "--ignored"])
+        .env("CLIPMONGER_HISTORY_MAX_ITEMS", "777")
+        .env("CONFIG_ENV_EDIT", edit)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn effective_config_save_preserves_unrelated_edits() {
+    run_effective_config_edit_child("unrelated");
+}
+
+#[test]
+fn effective_config_save_preserves_overridden_key_edits() {
+    run_effective_config_edit_child("overridden");
+}
+
+#[test]
+fn effective_config_reapply_preserves_edits() {
+    run_effective_config_edit_child("reapply");
+}
+
+#[test]
+#[ignore = "owned environment-isolated helper"]
+fn effective_config_edit_child() {
+    let dir = std::env::temp_dir().join(format!("config-env-edit-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::write(&path, b"[history]\nmax_items=17\nmax_images=5\n").unwrap();
+    let mut effective = Config::load(&path).unwrap();
+    assert_eq!(effective.history.max_items, 777);
+    let edit = std::env::var("CONFIG_ENV_EDIT").unwrap();
+    let expected_items = if edit == "unrelated" { 17 } else { 29 };
+    if edit != "unrelated" {
+        effective.history.max_items = 29;
+    }
+    effective.popup.hotkey = "ctrl+alt+j".into();
+    if edit == "reapply" {
+        effective.apply_env();
+        effective.apply_env();
+        assert_eq!(effective.history.max_items, 777);
+        assert_eq!(effective.popup.hotkey, "ctrl+alt+j");
+    }
+    let text = effective.to_toml().unwrap();
+    effective.save(&path).unwrap();
+    let saved = fs::read_to_string(&path).unwrap();
+    for text in [text, saved] {
+        let file: toml::Table = text.parse().unwrap();
+        assert_eq!(
+            file["history"]["max_items"].as_integer(),
+            Some(expected_items)
+        );
+        assert_eq!(file["history"]["max_images"].as_integer(), Some(5));
+        assert_eq!(file["popup"]["hotkey"].as_str(), Some("ctrl+alt+j"));
+    }
+    if edit == "reapply" {
+        std::env::remove_var("CLIPMONGER_HISTORY_MAX_ITEMS");
+        effective.apply_env();
+        assert_eq!(effective.history.max_items, 29);
+        assert_eq!(effective.popup.hotkey, "ctrl+alt+j");
+        assert!(effective.env_source.is_none());
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
