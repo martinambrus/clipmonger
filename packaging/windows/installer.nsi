@@ -237,7 +237,8 @@ Section "Install"
   SetOverwrite try
   # Never recursively remove a license junction or symlink: its target may
   # belong to another folder. Check before extracting even the stop helper.
-  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\licenses") i .r0'
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\licenses") i .r0 ?e'
+  Pop $1
   ${If} $0 != -1
     IntOp $0 $0 & 0x400
     ${If} $0 != 0
@@ -245,6 +246,12 @@ Section "Install"
       SetErrorLevel 1
       Abort
     ${EndIf}
+  ${ElseIf} $1 != 2
+  ${AndIf} $1 != 3
+    # Only a missing path is safe to skip; an unreadable path may be a link.
+    MessageBox MB_ICONSTOP "$INSTDIR\licenses could not be checked for junctions or symbolic links. Correct access and run this installer again. No installed files or settings were changed." /SD IDOK
+    SetErrorLevel 1
+    Abort
   ${EndIf}
   ${If} $UpgradeMode == 1
     # The installed helper may remove autostart settings. Run this version

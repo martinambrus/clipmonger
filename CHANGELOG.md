@@ -136,8 +136,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
-- The Windows installer leaves Clipmonger closed after an upgrade. The finish page explains
-  how to start it from the Start menu or at the next sign-in.
+- The Windows installer leaves Clipmonger closed after an upgrade. The finish
+  page explains how to start it from the Start menu or at the next sign-in.
 
 - Linux (X11): ignored apps and the privacy denylist also recognise a program
   that owns the clipboard through a helper window, such as LibreOffice, by its
