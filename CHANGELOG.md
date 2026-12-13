@@ -161,12 +161,11 @@ reserved for the release that passes all seg-11 §5 gates.
 ### Fixed
 
 - On GNOME, copying a large picture or a long text no longer freezes the
-  desktop for seconds. Clipmonger reads only as much as the size limit allows,
-  checks the contents natively and sends large copies in pieces. A clip that
-  stays on the clipboard is not read again on every check, and formats that
-  cannot be saved because the text is already too large are skipped. A
-  **Too large** entry from GNOME now says "size unknown", because reading
-  stops at the limit.
+  desktop for seconds. Clipmonger stops reading a copy once it passes the
+  size limit, and a clip that stays on the clipboard is not read again on
+  every check. Formats that cannot be saved because the text is already too
+  large are skipped. A **Too large** entry from GNOME now says "size unknown",
+  because reading stops at the limit.
 - Silent Windows installs and uninstalls no longer wait for message-box
   answers.
 
