@@ -206,7 +206,7 @@ FunctionEnd
     ${If} $InstallChanged == 0
       MessageBox MB_ICONSTOP "Installation did not start. No installed files or settings were changed. Correct the problem and run this installer again." /SD IDOK
     ${ElseIf} $UpgradeMode == 0
-      MessageBox MB_ICONSTOP "Installation did not finish. Resolve any partial installation files in $INSTDIR, correct the access or disk-space problem, and run this installer again." /SD IDOK
+      MessageBox MB_ICONSTOP "Installation did not finish. Run uninstall.exe in $INSTDIR or delete the folder to remove this partial installation, then correct the access or disk-space problem and run this installer again." /SD IDOK
     ${Else}
       MessageBox MB_ICONSTOP "Installation did not finish. Some installed files may have changed. Correct any access or disk-space problem and run this installer again." /SD IDOK
     ${EndIf}
