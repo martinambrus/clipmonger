@@ -14,6 +14,7 @@ pub mod search_matcher;
 mod sql_text_stream;
 pub mod store;
 pub(crate) mod substring_matcher;
+pub mod text_transform;
 pub mod uri_search;
 
 pub use config::{AppPaths, Config, PasteDelivery};

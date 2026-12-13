@@ -431,11 +431,13 @@ fn t201_history_duplicate() {
 #[test]
 fn t201_paste_execute() {
     roundtrip(&PasteExecuteParams {
+        transform: None,
         clip: Uuid::now_v7(),
         target: None,
         deliver: None,
     });
     roundtrip(&PasteExecuteParams {
+        transform: None,
         clip: Uuid::now_v7(),
         target: Some(json!({"app": "xterm"})),
         deliver: Some("clipboard".into()),
@@ -1429,6 +1431,7 @@ fn cli_add_and_delivery_wire_shapes_roundtrip() {
         Some("paste".to_string()),
     ] {
         let paste = PasteExecuteParams {
+            transform: None,
             clip: id,
             target: None,
             deliver: deliver.clone(),
@@ -1461,4 +1464,19 @@ fn cli_add_and_delivery_wire_shapes_roundtrip() {
             .deliver,
         None
     );
+}
+
+#[test]
+fn paste_transform_roundtrips_and_is_optional_for_existing_callers() {
+    let id = Uuid::now_v7();
+    let request: PasteExecuteParams =
+        serde_json::from_value(json!({"clip":id,"transform":"upper"})).unwrap();
+    assert_eq!(request.transform.as_deref(), Some("upper"));
+    roundtrip(&request);
+    let request: PasteExecuteParams = serde_json::from_value(json!({"clip":id})).unwrap();
+    assert!(!serde_json::to_value(request)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .contains_key("transform"));
 }

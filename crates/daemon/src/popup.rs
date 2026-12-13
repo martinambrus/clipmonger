@@ -1616,6 +1616,104 @@ mod tests {
 
     #[cfg(linux_wayland)]
     #[tokio::test(flavor = "multi_thread")]
+    async fn transformed_paste_delivers_text_keeps_original_bumps_and_suppresses_echo() {
+        let (state, sock, _) = served("transformed-paste").await;
+        let original = vec![
+            ("text/html".to_string(), b"<b>straBe</b>".to_vec()),
+            ("text/plain".to_string(), "straße ǆ".as_bytes().to_vec()),
+        ];
+        let crate::IngestOutcome::Stored(id) = state
+            .ingest_capture_id("test", false, &original, false)
+            .unwrap()
+        else {
+            panic!("stored original")
+        };
+        state
+            .ingest_capture_id(
+                "test",
+                false,
+                &[("text/plain".into(), b"newer".to_vec())],
+                false,
+            )
+            .unwrap();
+        state
+            .store_read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .bump_clip(id, 1)
+            .unwrap();
+        let seen = fake_extension(&sock, |params| {
+            Some(json!({"id":params["id"],"ok":true,"injected":true,"paste_methods":1}))
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state
+            .popup
+            .lock()
+            .unwrap()
+            .hub
+            .as_ref()
+            .unwrap()
+            .subscribers(PASTE_ASSIST_TOPIC)
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        state
+            .handle("paste.execute", &json!({"clip":id,"transform":"upper"}))
+            .unwrap();
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(params["mime"], "text/plain;charset=utf-8");
+        let bytes = crate::b64_decode(params["data_b64"].as_str().unwrap()).unwrap();
+        assert_eq!(bytes, "STRASSE Ǆ".as_bytes());
+        assert!(params.get("files_b64").is_none());
+        let store = state.store_read().unwrap();
+        assert_eq!(
+            store.as_ref().unwrap().get_clip(id).unwrap().unwrap().1,
+            original
+        );
+        drop(store);
+        let history = state.handle("history.list", &json!({})).unwrap();
+        assert_eq!(history["clips"][0]["id"], id.to_string());
+        assert_eq!(history["clips"].as_array().unwrap().len(), 2);
+        assert!(state.assist_echo(&[("text/plain".into(), bytes)]));
+        for transform in [json!("unknown"), json!(false), json!(null)] {
+            let error = state
+                .handle("paste.execute", &json!({"clip":id,"transform":transform}))
+                .unwrap_err();
+            assert_eq!(error.code, "invalid");
+        }
+        let crate::IngestOutcome::Stored(picture) = state
+            .ingest_capture_id(
+                "test",
+                false,
+                &[("image/png".into(), vec![0x89, b'P'])],
+                false,
+            )
+            .unwrap()
+        else {
+            panic!("stored picture")
+        };
+        let error = state
+            .handle(
+                "paste.execute",
+                &json!({"clip":picture,"transform":"plain"}),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "invalid");
+        assert_eq!(error.message, "no text to transform");
+        state.handle("paste.execute", &json!({"clip":id})).unwrap();
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(params["mime"], "text/plain");
+        assert_eq!(
+            crate::b64_decode(params["data_b64"].as_str().unwrap()).unwrap(),
+            "straße ǆ".as_bytes()
+        );
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
     async fn extension_paste_round_trips_and_reports_injection() {
         let (state, sock, _) = served("assist").await;
         let text = vec![

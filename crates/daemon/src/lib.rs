@@ -22,6 +22,16 @@ mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
 mod cli_copy;
 mod paste_methods;
+#[cfg(test)]
+mod paste_transform_tests;
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    macos_backend,
+    test
+))]
+mod paste_transforms;
 use cli_copy::dispatch_delivery;
 #[cfg(target_os = "linux")]
 pub mod desktop_entry;
@@ -6409,22 +6419,9 @@ impl DaemonState {
             macos_backend
         ))]
         {
-            let found = self.requested_clip(params)?.ok_or_else(|| {
-                IpcError::new("backend", "paste.execute: unknown clip".to_string())
-            })?;
-            let payloads = self
-                .store_read()?
-                .as_ref()
-                .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-                .get_clip(found)
-                .map_err(|e| IpcError::new("backend", e.to_string()))?
-                .map(|(_, payloads)| payloads)
-                .unwrap_or_default();
-            self.paste_payloads(
-                clipmonger_platform::types::ClipRef(found),
-                &payloads,
-                params,
-            )
+            self.paste_execute_with(params, |clip, payloads| {
+                self.paste_payloads(clip, payloads, params)
+            })
         }
         #[cfg(not(any(
             all(windows, feature = "backend-windows"),
@@ -6439,6 +6436,36 @@ impl DaemonState {
                 format!("paste unavailable: {SKELETON_NOTE}"),
             ))
         }
+    }
+
+    #[cfg(any(
+        all(windows, feature = "backend-windows"),
+        linux_x11,
+        linux_wayland,
+        macos_backend,
+        test
+    ))]
+    fn paste_execute_with(
+        &self,
+        params: &Value,
+        deliver: impl FnOnce(
+            clipmonger_platform::types::ClipRef,
+            &[(String, Vec<u8>)],
+        ) -> Result<Value, IpcError>,
+    ) -> Result<Value, IpcError> {
+        let found = self
+            .requested_clip(params)?
+            .ok_or_else(|| IpcError::new("backend", "paste.execute: unknown clip".to_string()))?;
+        let payloads = self
+            .store_read()?
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
+            .get_clip(found)
+            .map_err(|e| IpcError::new("backend", e.to_string()))?
+            .map(|(_, payloads)| payloads)
+            .unwrap_or_default();
+        let payloads = paste_transforms::transform_payloads(&payloads, params)?;
+        deliver(clipmonger_platform::types::ClipRef(found), &payloads)
     }
 
     /// Deliver already-resolved payloads through the live backend.
@@ -7014,17 +7041,7 @@ impl DaemonState {
             swap.finish_with(dwell, restore, Some(&observer));
             return outcome;
         }
-        let text = payloads
-            .iter()
-            .find(|(mime, _)| mime == "text/plain")
-            .map(|(_, bytes)| bytes.clone())
-            .unwrap_or_default();
-        let payload = String::from_utf8(text).map_err(|_| {
-            IpcError::new(
-                "backend",
-                "paste.execute: helper route needs UTF-8 text".to_string(),
-            )
-        })?;
+        let payload = paste_transforms::helper_text(payloads)?;
         self.send_helper_job(
             target,
             pid,

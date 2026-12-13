@@ -188,6 +188,8 @@ pub struct HistoryAddResult {
 pub struct PasteExecuteParams {
     pub clip: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Value>,
