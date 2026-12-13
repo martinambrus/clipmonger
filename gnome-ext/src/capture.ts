@@ -326,13 +326,13 @@ export class CaptureRelay {
 
   private async pollOnce(): Promise<void> {
     this.ipc.relay.resumeCaptureIfDue();
-    if (this.diff.isReading || (this.ipc.relay.state === 'Ready' && this.ipc.relay.capturePaused)) return;
+    if (this.diff.isReading) return;
     this.diff.setReading(true);
     const initial = this.initialCapture;
     const ownerGeneration = this.ownerGeneration;
     const ownerChanged = this.ownerChanged;
     const readyAfterRead = (): boolean => {
-      if (this.ipc.relay.state === 'Ready') return true;
+      if (this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused) return true;
       // Keep the pending copy and its cache invalidation until delivery resumes.
       if (ownerGeneration === this.ownerGeneration) this.initialCapture = initial;
       this.ownerChanged ||= ownerChanged;
@@ -427,12 +427,14 @@ export class CaptureRelay {
       if (this.refusedSource && this.selectionHandler !== null && this.refusedSource.generation !== ownerGeneration)
         this.refusedSource = null;
       if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist') {
-        this.refusedSource = { generation: ownerGeneration, identity: this.selectionHandler === null
+        this.refusedSource = { generation: ownerGeneration, identity: this.selectionHandler === null && this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused
           ? await this.refusalIdentity(clipboard, mimes) : null };
-      } else if (this.refusedSource && this.selectionHandler === null) {
+      } else if (this.refusedSource && this.selectionHandler === null && this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused) {
         const identity = await this.refusalIdentity(clipboard, mimes);
-        if (identity !== null && this.refusedSource.identity !== null && identity !== this.refusedSource.identity)
-          this.refusedSource = null;
+        if (identity !== null) {
+          if (this.refusedSource.identity === null) this.refusedSource.identity = identity;
+          else if (identity !== this.refusedSource.identity) this.refusedSource = null;
+        }
       }
       if (!readyAfterRead()) return;
       if (this.pendingSensitive) await this.deliverSensitive();
