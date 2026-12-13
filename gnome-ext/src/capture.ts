@@ -186,9 +186,10 @@ export interface CapturePrivacyMemory {
   refusedSource: { generation: number; identity: { mimes: string; target: string | null; bound: number; hash: string | null } | null } | null;
   sensitiveTextHash: string | null;
   sensitiveTextBound: number;
+  sensitiveTextExpiresAt: number;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0 };
+  return { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0 };
 }
 
 export class CaptureRelay {
@@ -227,7 +228,11 @@ export class CaptureRelay {
    * When the copying app quits, GNOME's clipboard manager offers the same
    * text again without the password hint; that copy is sensitive too. */
   private get sensitiveTextHash(): string | null { return this.privacyMemory.sensitiveTextHash; }
-  private set sensitiveTextHash(value: string | null) { this.privacyMemory.sensitiveTextHash = value; }
+  private set sensitiveTextHash(value: string | null) {
+    if (value !== this.privacyMemory.sensitiveTextHash)
+      this.privacyMemory.sensitiveTextExpiresAt = value === null ? 0 : GLib.get_monotonic_time() + 3600 * 1000000;
+    this.privacyMemory.sensitiveTextHash = value;
+  }
   private get sensitiveTextBound(): number { return this.privacyMemory.sensitiveTextBound; }
   private set sensitiveTextBound(value: number) { this.privacyMemory.sensitiveTextBound = value; }
   private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number } | null = null;
@@ -336,6 +341,12 @@ export class CaptureRelay {
 
   private async pollOnce(): Promise<void> {
     this.ipc.relay.resumeCaptureIfDue();
+    // Screen locks retain privacy memory, but an old password must not shadow
+    // unrelated copies for the remainder of the Shell process.
+    if (this.sensitiveTextHash !== null && GLib.get_monotonic_time() >= this.privacyMemory.sensitiveTextExpiresAt) {
+      this.sensitiveTextHash = null;
+      this.sensitiveTextBound = 0;
+    }
     let current: FocusIds = { ids: [], appId: null, popup: true };
     try { current = focusedWindowIds(); } catch { /* unknown focus uses the last poll's fallback */ }
     // A real copy-time window identifies the source even if the user switches

@@ -225,7 +225,7 @@ async function readOffer(state, clipboard, mime, target, limit, maxBytes, text =
     return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
 }
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0 };
+    return { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0 };
 }
 export class CaptureRelay {
     privacyMemory;
@@ -264,7 +264,11 @@ export class CaptureRelay {
      * When the copying app quits, GNOME's clipboard manager offers the same
      * text again without the password hint; that copy is sensitive too. */
     get sensitiveTextHash() { return this.privacyMemory.sensitiveTextHash; }
-    set sensitiveTextHash(value) { this.privacyMemory.sensitiveTextHash = value; }
+    set sensitiveTextHash(value) {
+        if (value !== this.privacyMemory.sensitiveTextHash)
+            this.privacyMemory.sensitiveTextExpiresAt = value === null ? 0 : GLib.get_monotonic_time() + 3600 * 1000000;
+        this.privacyMemory.sensitiveTextHash = value;
+    }
     get sensitiveTextBound() { return this.privacyMemory.sensitiveTextBound; }
     set sensitiveTextBound(value) { this.privacyMemory.sensitiveTextBound = value; }
     sensitiveRead = null;
@@ -388,6 +392,12 @@ export class CaptureRelay {
     }
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
+        // Screen locks retain privacy memory, but an old password must not shadow
+        // unrelated copies for the remainder of the Shell process.
+        if (this.sensitiveTextHash !== null && GLib.get_monotonic_time() >= this.privacyMemory.sensitiveTextExpiresAt) {
+            this.sensitiveTextHash = null;
+            this.sensitiveTextBound = 0;
+        }
         let current = { ids: [], appId: null, popup: true };
         try {
             current = focusedWindowIds();
