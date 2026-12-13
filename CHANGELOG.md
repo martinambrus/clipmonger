@@ -220,20 +220,13 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
-- An invalid value in config.toml now defaults only that setting, preserving
-  other settings and unknown keys. Invalid privacy flags and malformed privacy,
-  popup and updates sections use the stricter choice; valid flags stay as set.
-  Privacy lists keep valid entries and accept bare strings as single entries.
-  Invalid patterns, entries beyond the pattern cap and combined pattern sets
-  that cannot compile are reported. Settings shows rejected keys, clears repaired
-  whole-file and section warnings after saves, and keeps the original backup name
-  visible until restart. Unreadable files start with defaults and a permissions
-  hint. Before the first edit, the original bytes are preserved once in a private
-  config.toml.broken timestamped file. Backup failures refuse the edit and log
-  only their error class and code; removed files do not block edits. Settings
-  saves replace the file atomically, refuse links with repair instructions and
-  preserve owner read-only files. Invalid incoming backup configurations are
-  refused before restore installs anything.
+- One wrong value in config.toml no longer resets every setting: only that
+  setting uses its default, and a wrong privacy setting uses the safer choice.
+  Settings lists the settings that were not valid. Before the first change is
+  saved over such a file, the original is kept as
+  `config.toml.broken-<number>`. A file that cannot be read, is a link or is
+  read-only is never overwritten; changes are refused instead. Saving settings
+  can no longer leave a half-written file behind.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME

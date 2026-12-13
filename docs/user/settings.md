@@ -255,13 +255,32 @@ Hand-editing is possible, with these rules:
    while it runs are ignored and then overwritten.
 2. Comments and formatting are not kept after the next **Apply**. Unknown
    keys are kept.
-3. A file that is not valid TOML is ignored: Clipmonger starts with the
-   default settings and logs a `startup.config_failed` warning in the daemon
-   log. The next **Apply** replaces the broken file.
-4. The file bypasses the Settings window's checks. For example, a hand-set
+3. A setting with a wrong value (a typo, a word where a number belongs) uses
+   its default; every other setting in the file is kept. In the lists
+   `privacy.denylist`, `privacy.ignore_patterns` and `monitor.ignores` only
+   the wrong entries are dropped (a single word instead of a list counts as a
+   list of one), and so are ignore patterns that are not valid or go past the
+   limit of 100. A wrong value for `privacy.strict` or
+   `popup.hide_from_capture`, or a wrong `[privacy]` or `[popup]` section,
+   turns that protection on; a wrong `updates.check` turns update checks off.
+   Other settings, such as size limits and how long history is kept, fall back
+   to their defaults. Settings shows which settings were not valid, and the
+   daemon log has a `config.value_invalid` line for each (the setting's name
+   only, never its value).
+4. A file that is not valid TOML, or cannot be read, is not used: Clipmonger
+   starts with the default settings and Settings says so. If the file could
+   not be read at all, changes in Settings are refused until it can be, so
+   the file is never overwritten. Changes are also refused when `config.toml`
+   is a link to another file or is read-only: edit the target file by hand,
+   or replace the link with a normal file.
+5. Before the first **Apply** replaces a file that did not load cleanly,
+   Clipmonger keeps a copy of the original next to it as
+   `config.toml.broken-<number>`. Settings shows its name. Copy your settings
+   back from it by hand if you need them.
+6. The file bypasses the Settings window's checks. For example, a hand-set
    `0` for `history.max_items` or `history.max_store_bytes` means no limit.
    Settings itself requires at least 1.
-5. Do not change `[autostart]` by hand; use **Start on login**, which also
+7. Do not change `[autostart]` by hand; use **Start on login**, which also
    updates the operating system.
 
 The file also has keys that Settings does not show: `config_version`,
