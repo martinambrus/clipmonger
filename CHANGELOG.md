@@ -195,9 +195,10 @@ reserved for the release that passes all seg-11 §5 gates.
   without adding the same copy again after a timeout or interrupted connection.
 
 - GNOME uses clipboard-owner notifications to keep copies from excluded
-  programs private after you switch windows, including quick switches. Without
-  clipboard-owner notifications, excluded programs are never read; capture
-  resumes when focus leaves or formats change.
+  programs private after you switch windows, including quick switches and
+  screen locks in the same desktop session. Known password identities also
+  survive screen locks. Without clipboard-owner notifications, excluded
+  programs are never read; capture resumes when focus leaves or formats change.
 
 - On GNOME, copying a large picture or a long text no longer freezes the
   desktop for seconds. Clipmonger stops reading a copy once it passes the

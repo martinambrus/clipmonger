@@ -2976,6 +2976,33 @@ test('fix1 item8 text exceeding its format limit still sends metadata with a sec
   } finally { f.relay.stop(); }
 });
 
+for (const sensitive of [false, true]) {
+  test(`fix1 item9 privacy memory survives relay replacement, sensitive=${sensitive}`, async () => {
+    const diff = new PollDiff({ denylist: ['private-editor'] });
+    const f = fixture(false, diff); const ipc = (f.relay as any).ipc; f.relay.stop();
+    const memory = { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0 };
+    const first = new (CaptureRelay as any)(ipc, diff, 500, memory);
+    first.start();
+    focusWindow = { get_wm_class: () => 'private-editor' };
+    text = 'private copy before lock';
+    mimeRead = () => sensitive ? ['text/plain', PASSWORD_HINT_MIME] : ['text/plain'];
+    ownerChanged!(); await first.pollOnce(); first.stop();
+    focusWindow = { get_wm_class: () => 'allowed-editor' };
+    mimeRead = () => ['text/plain'];
+    const next = new (CaptureRelay as any)(ipc, new PollDiff(), 500, memory);
+    next.start();
+    try {
+      for (let i = 0; i < 5; i++) await next.pollOnce();
+      assert.equal(f.frames.length, sensitive ? 1 : 0, 'unlock must not report the private clipboard initial');
+      if (sensitive) assert.ok(memory.sensitiveTextHash);
+      else assert.equal((memory.refusedSource as any)?.generation, memory.ownerGeneration);
+      text = 'new allowed copy after unlock'; ownerChanged!(); await next.pollOnce();
+      assert.equal(f.frames.length, sensitive ? 2 : 1);
+      assert.equal((f.frames.at(-1)!.params as any).event.initial, false);
+    } finally { next.stop(); }
+  });
+}
+
 test('fix1 item6 written blob failure cannot mark an unsent capture report initial', async () => {
   const f = fixture(); const ipc = new IpcClient();
   mimeRead = () => ['image/png']; contentBytes = new Uint8Array(300000);

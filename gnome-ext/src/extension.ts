@@ -2,7 +2,7 @@
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 import { notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { IpcClient } from './ipc.js';
-import { CaptureRelay } from './capture.js';
+import { CaptureRelay, createCapturePrivacyMemory } from './capture.js';
 import { PollDiff } from './polddiff.js';
 import { Hotkeys } from './hotkeys.js';
 import { PasteAssist } from './paste.js';
@@ -13,6 +13,10 @@ import { pasteAssistChunkRequest, pasteAssistDoneRequest, permanentListRequest, 
 import GLib from 'gi://GLib?version=2.0';
 import { PermanentHotkeys } from './permhotkeys.js';
 import { parsePermanents } from './permbind.js';
+
+// Shell disables extensions at screen lock. Module memory lasts until Shell
+// exits, so unlocking cannot turn a refused clipboard into a startup copy.
+const capturePrivacyMemory = createCapturePrivacyMemory();
 
 export default class ClipmongerExtension extends Extension {
   private ipc: IpcClient | null = null;
@@ -30,7 +34,7 @@ export default class ClipmongerExtension extends Extension {
     const prefDenylist: string[] = settings.get_strv('denylist') ?? [];
     this.ipc = new IpcClient(profileDir);
     const diff = new PollDiff({ denylist: prefDenylist });
-    this.capture = new CaptureRelay(this.ipc, diff);
+    this.capture = new CaptureRelay(this.ipc, diff, 500, capturePrivacyMemory);
     this.paste = new PasteAssist(this.capture);
     this.hotkeys = new Hotkeys(settings, this.ipc);
     const hotkeys = this.hotkeys;
