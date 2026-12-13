@@ -168,15 +168,19 @@ Clipmonger tells you at the bottom of the popup when a new version is out
 
 ### Installer
 
-The installer does not install over an existing copy. If you try, it stops
-with **The installation directory already exists.**
+Run the new installer over the old one. It works with any installed
+version.
 
-1. Quit Clipmonger (tray icon, **Quit**).
-2. Open Windows Settings, **Apps**, find **Clipmonger** and uninstall it.
-3. When the uninstaller shows **Delete my default Clipmonger profile and
-   everything inside it**, leave it unticked. Your history, settings and
-   permanent clips stay.
-4. Run the new installer.
+1. Run the new installer and approve the User Account Control prompt.
+2. Setup closes Clipmonger if it is running, then replaces the programs.
+   Your history, settings, permanent clips, start-on-login and the
+   administrator helper stay as they were.
+3. Start Clipmonger from the Start menu. If start-on-login is on, it also
+   starts at your next sign-in.
+
+If setup says Clipmonger could not be closed, quit it for every user signed
+in to the PC (tray icon, **Quit**) and run the installer again. Nothing was
+changed.
 
 ### Portable copy
 

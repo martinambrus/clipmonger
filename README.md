@@ -125,10 +125,10 @@ Every release has a `SHA256SUMS` file; check your download against it
 3. Approve the User Account Control prompt and finish the installer.
 4. Start Clipmonger from the Start menu and press **Ctrl+Alt+H**.
 
-**Upgrading from an older version:** quit Clipmonger (tray icon, Quit), uninstall it in
-Settings, Apps (leave "Delete my default Clipmonger profile" unticked to keep
-your history), then run the new installer. The installer does not install
-over an existing copy.
+**Upgrading from an older version:** run the new installer. It closes
+Clipmonger if it is running, replaces the programs and keeps your history,
+settings, start-on-login and the administrator helper. Start Clipmonger again
+from the Start menu afterwards (or sign out and in, if it starts at login).
 
 The full walk-through, including browser download warnings, checksum
 verification and Windows 11 Smart App Control, is in
@@ -288,8 +288,6 @@ command line, backups and troubleshooting.
   reason.
 - The Linux packages are unsigned and there is no package repository yet;
   download new releases by hand (or run the per-user installer again).
-- On Windows the installer does not upgrade in place: uninstall the old
-  version first (your history is kept).
 - The macOS app is signed ad hoc and not notarized: the first start needs
   **Open** from the context menu (or **Open Anyway**), and Accessibility
   access must be granted again after each update.
