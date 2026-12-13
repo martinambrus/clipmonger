@@ -28,6 +28,8 @@ export interface RelayOptions {
 export class Relay {
   state: RelayState = 'Disconnected';
   capturePaused = false;
+  /** Successful handshakes identify clipboard observations that need resync. */
+  connectionGeneration = 0;
   private clock: Clock;
   private rng: () => number;
   private onIntent?: (i: RelayIntent) => void;
@@ -75,6 +77,7 @@ export class Relay {
   }
   handleHelloOk(): void {
     this.state = 'Ready';
+    this.connectionGeneration++;
     this.attempt = 0; this.misses = 0; this.failures = 0;
     if (this.capturePaused) { this.capturePaused = false; this.emit({ type: 'capture-resumed' }); }
     // Resync ordering: subscribe, then config.get (executed by glue from these intents).

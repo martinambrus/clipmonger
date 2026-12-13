@@ -171,6 +171,10 @@ reserved for the release that passes all seg-11 §5 gates.
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
   next copy**, including private content from a password manager.
 
+- GNOME Wayland: copies made while Clipmonger is stopped or restarting are
+  retried when it reconnects. Refused copies are not repeatedly submitted,
+  and reconnecting does not duplicate content already in history.
+
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
   extension skips unusable names and keeps privacy checks on the full list.

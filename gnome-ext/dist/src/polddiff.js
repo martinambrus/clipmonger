@@ -165,9 +165,11 @@ export class PollDiff {
         }
         if (reported.length === 0 && truncated.length === 0)
             return { kind: 'Ignore', reason: 'empty' };
-        this.lastFingerprint = fp;
-        return { kind: 'Report', offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
+        return { kind: 'Report', fingerprint: fp, offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
     }
+    commitReport(decision) { this.lastFingerprint = decision.fingerprint; }
+    /** Reconnect must observe the current copy without forgetting a paste's self-write. */
+    invalidateReport() { this.lastFingerprint = ''; }
     reset() { this.lastFingerprint = ''; this.selfWriteFp = ''; this.reading = false; }
 }
 /** Document markers distinguish an Office selection picture from copied content. */

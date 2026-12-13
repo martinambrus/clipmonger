@@ -11,7 +11,7 @@ export interface OfferInput {
 export interface ReportedOffer { mime: string; bytes_hint: number; bytes?: Uint8Array; hash: string }
 export type CaptureDecision =
   | { kind: 'Ignore'; reason: 'no-change' | 'denylist' | 'self-write' | 'oversize' | 'empty' }
-  | { kind: 'Report'; officePictures?: boolean; offers: ReportedOffer[]; truncated: string[]; truncatedOffers: Array<{ mime: string; bytes_hint: number }> }
+  | { kind: 'Report'; fingerprint: string; officePictures?: boolean; offers: ReportedOffer[]; truncated: string[]; truncatedOffers: Array<{ mime: string; bytes_hint: number }> }
   | { kind: 'Sensitive'; reason: 'password-hint' | 'strict' };
 
 export const PASSWORD_HINT_MIME = 'x-kde-passwordManagerHint';
@@ -172,9 +172,11 @@ export class PollDiff {
       for (const offer of officeMarkers) reported.push({ mime: offer.mime, bytes_hint: 0, hash: '' });
     }
     if (reported.length === 0 && truncated.length === 0) return { kind: 'Ignore', reason: 'empty' };
-    this.lastFingerprint = fp;
-    return { kind: 'Report', offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
+    return { kind: 'Report', fingerprint: fp, offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
   }
+  commitReport(decision: Extract<CaptureDecision, { kind: 'Report' }>): void { this.lastFingerprint = decision.fingerprint; }
+  /** Reconnect must observe the current copy without forgetting a paste's self-write. */
+  invalidateReport(): void { this.lastFingerprint = ''; }
   reset(): void { this.lastFingerprint = ''; this.selfWriteFp = ''; this.reading = false; }
 }
 

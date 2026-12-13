@@ -16,6 +16,10 @@ export interface Envelope {
 export class CodecError extends Error {
   constructor(public code: string, message: string) { super(message); this.name = 'CodecError'; }
 }
+/** A daemon reply is a completed decision, even when it refuses the copy. */
+export class DaemonDecisionError extends Error {
+  constructor(public code: string) { super(code); this.name = 'DaemonDecisionError'; }
+}
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 /** Native base64 (GLib in the Shell): the pure versions below block the

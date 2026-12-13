@@ -13,6 +13,15 @@ export class CodecError extends Error {
         this.name = 'CodecError';
     }
 }
+/** A daemon reply is a completed decision, even when it refuses the copy. */
+export class DaemonDecisionError extends Error {
+    code;
+    constructor(code) {
+        super(code);
+        this.code = code;
+        this.name = 'DaemonDecisionError';
+    }
+}
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 /** Native base64 (GLib in the Shell): the pure versions below block the
  * Shell's main loop for seconds on a multi-megabyte image. */

@@ -1,6 +1,8 @@
 export class Relay {
     state = 'Disconnected';
     capturePaused = false;
+    /** Successful handshakes identify clipboard observations that need resync. */
+    connectionGeneration = 0;
     clock;
     rng;
     onIntent;
@@ -50,6 +52,7 @@ export class Relay {
     }
     handleHelloOk() {
         this.state = 'Ready';
+        this.connectionGeneration++;
         this.attempt = 0;
         this.misses = 0;
         this.failures = 0;

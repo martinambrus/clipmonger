@@ -2,7 +2,7 @@
 // VERIFY (T-702): Gio.SocketClient/DataInputStream async shapes on GNOME 46-51.
 import Gio from 'gi://Gio?version=2.0';
 import GLib from 'gi://GLib?version=2.0';
-import { decodeEnvelope, encodeEnvelope, createIdGen, helloRequest, pingRequest, configGetRequest, eventsSubscribeRequest, } from './codec.js';
+import { decodeEnvelope, encodeEnvelope, createIdGen, helloRequest, pingRequest, configGetRequest, eventsSubscribeRequest, DaemonDecisionError, } from './codec.js';
 import { Relay } from './relay.js';
 export const systemClock = {
     now: () => GLib.get_monotonic_time() / 1000,
@@ -153,7 +153,7 @@ export class IpcClient {
                 }
                 if (env.kind === 'res') {
                     if (env.error)
-                        this.relay.rejectResponse(env.id, new Error(env.error.code));
+                        this.relay.rejectResponse(env.id, new DaemonDecisionError(env.error.code));
                     else
                         this.relay.resolveResponse(env.id, env.result);
                 }

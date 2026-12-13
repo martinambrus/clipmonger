@@ -43,14 +43,19 @@ test('Office splitting reports no picture payload when text exceeds its format l
 });
 test('text change emits exactly once; no-change ticks emit nothing', () => {
     const d = new PollDiff();
-    assert.equal(d.decide({ offers: text('hello'), nowMs: 0 }).kind, 'Report');
+    const decision = d.decide({ offers: text('hello'), nowMs: 0 });
+    assert.ok(decision.kind === 'Report');
+    assert.equal(d.decide({ offers: text('hello'), nowMs: 250 }).kind, 'Report');
+    d.commitReport(decision);
     assert.deepEqual(d.decide({ offers: text('hello'), nowMs: 500 }), { kind: 'Ignore', reason: 'no-change' });
     assert.equal(d.decide({ offers: text('world'), nowMs: 1000 }).kind, 'Report');
 });
 test('image-only change (same offers, hash differs) emits', () => {
     const d = new PollDiff();
     const img = (b) => [{ mime: 'image/png', bytes: new Uint8Array(b) }];
-    assert.equal(d.decide({ offers: img([1, 2, 3]), nowMs: 0 }).kind, 'Report');
+    const decision = d.decide({ offers: img([1, 2, 3]), nowMs: 0 });
+    assert.ok(decision.kind === 'Report');
+    d.commitReport(decision);
     assert.equal(d.decide({ offers: img([1, 2, 3]), nowMs: 500 }).kind, 'Ignore');
     assert.equal(d.decide({ offers: img([9, 9]), nowMs: 1000 }).kind, 'Report');
 });
