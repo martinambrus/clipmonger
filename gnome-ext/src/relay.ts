@@ -1,6 +1,6 @@
-import { TransportError } from './codec.js';
 // Pure relay state machine: Disconnected/Connecting/Hello/Ready/Degraded.
 // Fake clock + rng injected; no gi:// imports, no real timers.
+import { TransportError } from './codec.js';
 export type RelayState = 'Disconnected' | 'Connecting' | 'Hello' | 'Ready' | 'Degraded';
 export interface Clock {
   now(): number;
