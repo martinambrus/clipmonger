@@ -232,17 +232,31 @@ Section "Install"
   SetOverwrite try
   ${If} $UpgradeMode == 1
     # The installed helper may remove autostart settings. Run this version
-    # from temporary storage before changing any installed file instead.
+    # under a separate name in Program Files, whose ACL prevents unelevated
+    # users from replacing an elevated script in the user's TEMP directory.
     ClearErrors
-    InitPluginsDir
+    SetOutPath "$INSTDIR"
     !insertmacro CheckInstall
-    File /oname=$PLUGINSDIR\cleanup.ps1 "cleanup.ps1"
-    !insertmacro CheckInstall
+    File /oname=upgrade-stop.ps1 "cleanup.ps1"
+    ${If} ${Errors}
+      # Failed extraction may leave a partial helper; remove it before abort.
+      Delete "$INSTDIR\upgrade-stop.ps1"
+      SetErrors
+      !insertmacro CheckInstall
+    ${EndIf}
     StrCpy $0 -1
     ClearErrors
-    ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\cleanup.ps1" -InstallDir "$INSTDIR" -Mode StopInstalled' $0
+    ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\upgrade-stop.ps1" -InstallDir "$INSTDIR" -Mode StopInstalled' $0
+    StrCpy $1 0
     ${If} ${Errors}
     ${OrIf} $0 != 0
+      StrCpy $1 1
+    ${EndIf}
+    # Remove the helper on success and on launch/stop failure alike.
+    ClearErrors
+    Delete "$INSTDIR\upgrade-stop.ps1"
+    !insertmacro CheckInstall
+    ${If} $1 == 1
       MessageBox MB_ICONSTOP "Clipmonger could not be closed. Close Clipmonger for all signed-in users, then run this installer again. No installed files were changed." /SD IDOK
       SetErrorLevel 1
       Abort
