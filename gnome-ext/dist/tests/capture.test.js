@@ -601,6 +601,37 @@ for (const rich of [false, true]) {
         }
     });
 }
+test('an owner change during a delayed MIME reply does not reuse exhausted text reads', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['text/plain', 'text/html'];
+        textRead = done => done(null);
+        await f.poll();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.equal(textReads, 3);
+        let answer;
+        mimeRead = () => new Promise(resolve => { answer = resolve; });
+        const pending = f.poll();
+        assert.ok(answer);
+        ownerChanged();
+        const targets = ['text/plain', 'application/x-openoffice-objectdescriptor-xml'];
+        mimeRead = () => targets;
+        textRead = done => done('new Office owner text');
+        answer(targets);
+        await pending;
+        assert.equal(textReads, 4);
+        assert.equal(f.frames.length, 2);
+        assert.equal(f.frames[1].params.payloads['text/plain'], Buffer.from('new Office owner text').toString('base64'));
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
 test('without an owner signal exhausted text reads keep polling for recovery', async () => {
     const f = fixture(true);
     try {
