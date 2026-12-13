@@ -571,7 +571,7 @@ pub struct Config {
     /// Problems from the original file, retained for the daemon's status channel.
     #[serde(skip)]
     pub load_problems: Vec<ConfigLoadProblem>,
-    /// File settings before environment overrides, used for Settings writes only.
+    /// File settings before process-local environment overrides.
     #[serde(skip)]
     pub env_source: Option<Box<Self>>,
 }
@@ -692,7 +692,7 @@ impl Config {
     ///
     /// Returns `CoreError::Config` if TOML serialization fails.
     pub fn to_toml(&self) -> Result<String, CoreError> {
-        toml::to_string(self).map_err(|e| CoreError::Config {
+        toml::to_string(&self.without_env()).map_err(|e| CoreError::Config {
             message: e.to_string(),
         })
     }
