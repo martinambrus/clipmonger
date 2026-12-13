@@ -1908,7 +1908,7 @@ test('bounded transfer watchdog cancels the read and ignores its late answer', a
         f.relay.stop();
     }
 });
-test('clipboard fingerprints and blob checksums use the installed native hash', async () => {
+test('clipboard fingerprints use the installed native hash and blob requests reuse it', async () => {
     const codec = await import('../src/codec.js');
     assert.equal(typeof codec.useNativeSha256, 'function');
     const { fingerprintOffer } = await import('../src/polddiff.js');
@@ -1923,8 +1923,11 @@ test('clipboard fingerprints and blob checksums use the installed native hash', 
     const diff = new PollDiff();
     const decision = diff.decide({ offers: [{ mime: 'image/png', bytes }], nowMs: 0 });
     assert.equal(decision.kind, 'Report');
-    codec.chunkPayload(bytes);
-    assert.ok(seen.length >= 4, 'fingerprint, decision and blob all hash through the native provider');
+    assert.ok(seen.length >= 3, 'fingerprints and decisions hash through the native provider');
+    const hashes = seen.length;
+    const frames = [...codec.blobPutRequests(createIdGen(), 'clip-1', 'image/png', bytes, expected)];
+    assert.equal(frames[0].params.sha256, expected);
+    assert.equal(seen.length, hashes, 'blob requests reuse the supplied native hash');
     assert.ok(seen.every(value => value === bytes));
 });
 test('large blob socket writes span main-loop turns and preserve concurrent frame order', async () => {
