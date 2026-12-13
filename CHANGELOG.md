@@ -171,6 +171,11 @@ reserved for the release that passes all seg-11 §5 gates.
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
   next copy**, including private content from a password manager.
 
+- GNOME Wayland: password hints are still observed while the daemon is
+  unavailable, so a password manager exiting before reconnection cannot
+  expose its copied text in history. Privacy markers wait for reconnection
+  and preserve their startup flag; ordinary payload reads wait too.
+
 - GNOME Wayland: capture logs when repeated failures pause it. Pauses from
   local errors retry after 30 seconds; connection failures still wait for
   a successful reconnect.
@@ -204,8 +209,8 @@ reserved for the release that passes all seg-11 §5 gates.
   errors skip that copy without pausing capture of later copies. Repeated
   failures while reading or deciding a copy pause capture until reconnection.
   A reconnect during clipboard reads no longer repeats a report that was
-  delivered on the new connection. Clipboard reads and report building wait
-  until the daemon connection is ready.
+  delivered on the new connection. Ordinary payload reads and report building
+  wait until the daemon connection is ready.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME
