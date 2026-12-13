@@ -294,6 +294,7 @@ fn t11_gnome_capture_is_suppressed_before_backend_registration() {
     let (_path, mut state) = state("gnome-gap");
     state.caps = CapsAggregator::for_desktop(true);
     state.wayland_session = true;
+    state.x11_session = false;
     state.begin_capture_setup();
     assert!(
         !x11_observation(&state),
@@ -308,6 +309,7 @@ fn t11_failed_wayland_monitor_keeps_gnome_capture_paused() {
     let (_path, mut state) = state("failed-wayland");
     state.caps = CapsAggregator::for_desktop(true);
     state.wayland_session = true;
+    state.x11_session = false;
     state
         .capture_routes_started
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -420,6 +422,7 @@ fn t11_gnome_stays_paused_across_extension_connections() {
     let (_path, mut state) = state("extension-connections");
     state.caps = CapsAggregator::for_desktop(true);
     state.wayland_session = true;
+    state.x11_session = false;
     state.begin_capture_setup();
     for connected in [false, true, false, true] {
         state.set_extension_connected(connected);
@@ -442,6 +445,7 @@ fn t11_real_x11_and_other_wayland_keep_the_registered_route_rule() {
         let (_path, mut state) = state(&format!("route-{wayland}-{registered}"));
         state.caps = CapsAggregator::for_desktop(false);
         state.wayland_session = wayland;
+        state.x11_session = !wayland;
         state.begin_capture_setup();
         if registered {
             state.register_backend(
@@ -496,6 +500,7 @@ fn t11_desktop_environment_alone_does_not_reserve_library_capture() {
     let (_path, mut state) = state("embedded-capture");
     state.caps = CapsAggregator::for_desktop(true);
     state.wayland_session = true;
+    state.x11_session = false;
     assert!(x11_observation(&state));
 }
 #[test]
@@ -860,4 +865,64 @@ fn t15_purged_content_has_no_startup_identity_to_match() {
         report(&state, true, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
         true
     );
+}
+
+#[cfg(linux_x11)]
+#[test]
+fn t15_session_routes_agree_in_child() {
+    if std::env::var_os("CLIPMONGER_T15_SESSION_CASE").is_none() {
+        return;
+    }
+    let (_path, mut state) = state("t15-session-child");
+    state.caps = CapsAggregator::for_desktop(false);
+    state.register_backend(
+        "wayland",
+        clipmonger_backend_x11::caps::caps_for(false, false),
+    );
+    for started in [false, true] {
+        if started {
+            state.begin_capture_setup();
+        }
+        assert_eq!(
+            state.xwayland_mirror("x11"),
+            !x11_session(),
+            "capture and paste disagree after capture setup={started}"
+        );
+    }
+}
+
+#[cfg(linux_x11)]
+#[test]
+fn t15_session_routes_agree_for_display_environment_matrix() {
+    for (display, wayland) in [
+        (None, None),
+        (Some(""), Some("")),
+        (Some(":synthetic"), None),
+        (Some(":synthetic"), Some("wayland-synthetic")),
+    ] {
+        for session in [None, Some("x11"), Some("wayland")] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "startup_tests::t15_session_routes_agree_in_child",
+                    "--nocapture",
+                ])
+                .env("CLIPMONGER_T15_SESSION_CASE", "1");
+            for (name, value) in [
+                ("DISPLAY", display),
+                ("WAYLAND_DISPLAY", wayland),
+                ("XDG_SESSION_TYPE", session),
+            ] {
+                if let Some(value) = value {
+                    child.env(name, value);
+                } else {
+                    child.env_remove(name);
+                }
+            }
+            let output = child.output().unwrap();
+            assert!(output.status.success(), "DISPLAY={display:?} WAYLAND_DISPLAY={wayland:?} XDG_SESSION_TYPE={session:?}: {} {}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        }
+    }
 }
