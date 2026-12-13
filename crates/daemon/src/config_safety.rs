@@ -7,6 +7,7 @@ use std::{
 };
 
 use clipmonger_core::{
+    config::ConfigLoadProblem,
     config_stage::ConfigStage,
     runtime_log::{core_class, core_code, global_emit, Role, Severity},
     Config,
@@ -27,25 +28,23 @@ pub(super) enum ConfigBackup {
 impl DaemonState {
     pub(super) fn config_load_status(&self) -> Value {
         self.config.lock().map_or(Value::Null, |config| {
-            let backup = self
-                .config_backup
-                .lock()
-                .ok()
-                .and_then(|backup| match &*backup {
-                    ConfigBackup::Pending => None,
-                    ConfigBackup::Done(name) => name.clone(),
-                });
+            let (backup, pending) = self.config_backup.lock().map_or((None, true), |backup| {
+                match &*backup {
+                    ConfigBackup::Pending => (None, true),
+                    ConfigBackup::Done(name) => (name.clone(), false),
+                }
+            });
             json!({
                 "config": &*config,
                 "load_problems": config.load_problems,
                 "broken_backup": backup,
-                "save_blocked": self.config_save_blocked(),
+                "save_blocked": self.config_save_blocked(pending && !config.load_problems.is_empty()),
                 "warned_newer_version": config.warned_newer_version,
             })
         })
     }
 
-    fn config_save_blocked(&self) -> Option<&'static str> {
+    fn config_save_blocked(&self, preserve_original: bool) -> Option<&'static str> {
         let profile = self.profile_dir.lock().ok()?;
         if profile.as_os_str().is_empty() {
             return None;
@@ -55,7 +54,7 @@ impl DaemonState {
         if meta.file_type().is_symlink() {
             return Some("link");
         }
-        if fs::File::open(&target).is_err() {
+        if !meta.file_type().is_file() || (preserve_original && fs::File::open(&target).is_err()) {
             return Some("unreadable");
         }
         if ConfigStage::check_target(&target).is_err() {
@@ -134,6 +133,15 @@ impl DaemonState {
             ));
         }
         Ok(())
+    }
+}
+
+// Backup creation accepts valid TOML even when its regex set exceeds runtime limits.
+pub(super) fn restore_rejects_problem(problem: &ConfigLoadProblem) -> bool {
+    match (problem.key.as_str(), problem.reason.as_str()) {
+        ("privacy.ignore_patterns", "combined pattern set exceeds limits") => false,
+        (key, "too many patterns") if key.starts_with("privacy.ignore_patterns[") => false,
+        _ => true,
     }
 }
 

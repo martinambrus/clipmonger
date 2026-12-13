@@ -30,12 +30,15 @@ impl ConfigStage {
             }
             Ok(_) => {
                 // A rename must not bypass file permissions or ACLs that forbid writing.
-                let file = fs::OpenOptions::new().write(true).open(target).map_err(|_| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "config.toml is read-only; check its permissions",
-                    )
-                })?;
+                let file = fs::OpenOptions::new()
+                    .write(true)
+                    .open(target)
+                    .map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "config.toml is read-only; check its permissions",
+                        )
+                    })?;
                 drop(file);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

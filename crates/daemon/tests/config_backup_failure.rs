@@ -37,7 +37,13 @@ fn backup_failure_refuses_a_write_that_would_otherwise_succeed() {
     fs::remove_dir_all(&dir).unwrap();
     assert!(writable, "staging must succeed independently of the backup");
     let error = result.unwrap_err();
-    assert!(error.message.contains("could not preserve the original file"), "{}", error.message);
+    assert!(
+        error
+            .message
+            .contains("could not preserve the original file"),
+        "{}",
+        error.message
+    );
     assert_eq!(after_bytes, raw);
     assert_eq!(after, before);
 }

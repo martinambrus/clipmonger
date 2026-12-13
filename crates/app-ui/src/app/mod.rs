@@ -1484,7 +1484,11 @@ impl PopupApp {
             return;
         }
         self.update_notice_error = None;
-        let key = if off { "updates.check" } else { "updates.notice_shown" };
+        let key = if off {
+            "updates.check"
+        } else {
+            "updates.notice_shown"
+        };
         self.update_notice_pending = Some(key);
         self.send(UiCmd::ConfigSet(key.into(), Value::Bool(!off)));
     }

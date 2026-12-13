@@ -690,18 +690,27 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
         String::new()
     };
     let id = if blocked.is_some() {
-        if file_problem.is_some() { "config.load_unreadable_pending" } else { "config.load_problems_pending" }
-    } else { match (file_problem.is_some(), id) {
-        (true, "config.load_problems_saved") => "config.load_unreadable_saved",
-        (true, _) => "config.load_unreadable_pending",
-        _ => id,
-    }};
-    Some(
-        strings::text(id)
-            .replace("{name}", name)
-            .replace("{keys}", &keys)
-            .replace("{details}", &details),
-    )
+        if file_problem.is_some() {
+            "config.load_unreadable_pending"
+        } else {
+            "config.load_problems_pending"
+        }
+    } else {
+        match (file_problem.is_some(), id) {
+            (true, "config.load_problems_saved") => "config.load_unreadable_saved",
+            (true, _) => "config.load_unreadable_pending",
+            _ => id,
+        }
+    };
+    let mut notice = strings::text(id)
+        .replace("{name}", name)
+        .replace("{keys}", &keys)
+        .replace("{details}", &details);
+    if blocked.is_some() && !name.is_empty() {
+        notice.push(' ');
+        notice.push_str(&strings::text("config.load_backup_saved").replace("{name}", name));
+    }
+    Some(notice)
 }
 
 /// Staged config document: saved snapshot plus pending edits.
