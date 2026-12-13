@@ -243,7 +243,7 @@ Section "Install"
     ExecWait '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\cleanup.ps1" -InstallDir "$INSTDIR" -Mode StopInstalled' $0
     ${If} ${Errors}
     ${OrIf} $0 != 0
-      MessageBox MB_ICONSTOP "Installed processes could not be stopped. No installed files or settings were changed. Correct the problem and run this installer again." /SD IDOK
+      MessageBox MB_ICONSTOP "Clipmonger could not be closed. Close Clipmonger for all signed-in users, then run this installer again. No installed files were changed." /SD IDOK
       SetErrorLevel 1
       Abort
     ${EndIf}
