@@ -113,7 +113,9 @@ fn write_access_probe_does_not_change_or_create_a_config() {
         "checking a missing config must not create it"
     );
     fs::write(&path, b"original bytes").unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
     ConfigStage::check_target(&path).unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
     assert_eq!(fs::read(&path).unwrap(), b"original bytes");
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     #[cfg(unix)]
@@ -166,4 +168,81 @@ fn commit_keeps_success_after_replacement_when_directory_sync_is_denied() {
     );
     assert_eq!(bytes, b"new bytes");
     assert_eq!(entries, 1, "no staging file is left behind");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn busy_config_probe_reports_the_os_kind_without_changing_the_file() {
+    use clipmonger_core::config_stage::ConfigStage;
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+    let dir = std::env::temp_dir().join(format!("config-busy-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+    let before = fs::metadata(&path).unwrap();
+    let ready = dir.join("ready");
+    let mut child = Command::new(&path)
+        .args(["--exact", "busy_config_probe_child", "--ignored"])
+        .env("CLIPMONGER_PROBE_READY", &ready)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !ready.exists() && start.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let os_error = fs::OpenOptions::new().write(true).open(&path).unwrap_err();
+    let error = ConfigStage::check_target(&path).unwrap_err();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let after = fs::metadata(&path).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(error.kind(), os_error.kind());
+    assert!(error
+        .to_string()
+        .contains("could not be opened for writing"));
+    assert!(error
+        .to_string()
+        .contains(&format!("{:?}", os_error.kind())));
+    assert!(!error.to_string().contains("read-only"));
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "owned executable write-probe helper"]
+fn busy_config_probe_child() {
+    fs::write(
+        std::env::var_os("CLIPMONGER_PROBE_READY").unwrap(),
+        b"ready",
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+}
+
+#[cfg(windows)]
+#[test]
+fn sharing_violation_is_not_reported_as_read_only() {
+    use clipmonger_core::config_stage::ConfigStage;
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("config-shared-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::write(&path, b"original bytes").unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let error = ConfigStage::check_target(&path).unwrap_err();
+    drop(held);
+    assert!(error
+        .to_string()
+        .contains("could not be opened for writing"));
+    assert!(error.to_string().contains(&format!("{:?}", error.kind())));
+    assert_eq!(fs::read(&path).unwrap(), b"original bytes");
+    fs::remove_dir_all(&dir).unwrap();
 }
