@@ -127,7 +127,11 @@ fn invalid_incoming_restore_config_is_refused_before_any_install() {
         })
         .collect();
     drop(source);
-    for invalid in ["[history]\nmax_items='bad'\n", "not [TOML", "[popup]\npaste_chords=[{app='private-app', chord='future-chord'}]\n"] {
+    for invalid in [
+        "[history]\nmax_items='bad'\n",
+        "not [TOML",
+        "[popup]\npaste_chords=[{app='private-app', chord='future-chord'}]\n",
+    ] {
         let mut output = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
         for (name, bytes) in &entries {
             output
@@ -150,9 +154,16 @@ fn invalid_incoming_restore_config_is_refused_before_any_install() {
             }
         }
         output.finish().unwrap();
-        let error = profile.state.handle("backup.restore", &json!({"src":archive})).unwrap_err();
+        let error = profile
+            .state
+            .handle("backup.restore", &json!({"src":archive}))
+            .unwrap_err();
         if invalid.contains("future-chord") {
-            assert!(error.message.contains("popup.paste_chords[0]"), "{}", error.message);
+            assert!(
+                error.message.contains("popup.paste_chords[0]"),
+                "{}",
+                error.message
+            );
             assert!(!error.message.contains("private-app"));
             assert!(!error.message.contains("future-chord"));
         }
@@ -215,7 +226,9 @@ fn load_problem_logs_child() {
     for key in ["history.max_items", "popup.paste_chords[0]"] {
         assert_eq!(records.iter().filter(|r| r["key"] == key).count(), 1);
     }
-    let failure = records.iter().find(|r| r["event"] == "config.backup_failed")
+    let failure = records
+        .iter()
+        .find(|r| r["event"] == "config.backup_failed")
         .expect("backup failure is logged");
     assert_eq!(failure["class"], "io");
     assert!(failure["code"].is_string());
@@ -230,14 +243,22 @@ fn load_problem_logs_child() {
 
 #[cfg(unix)]
 fn running_as_root() -> bool {
-    std::process::Command::new("id").arg("-u").output().unwrap().stdout == b"0\n"
+    std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .unwrap()
+        .stdout
+        == b"0\n"
 }
 
 #[cfg(unix)]
 #[test]
 fn unreadable_file_starts_with_defaults_but_refuses_edits() {
     use std::os::unix::fs::PermissionsExt;
-    if running_as_root() { eprintln!("skipped: root bypasses file permissions"); return; }
+    if running_as_root() {
+        eprintln!("skipped: root bypasses file permissions");
+        return;
+    }
     let raw = b"[history]\nmax_items=17\n";
     let profile = Profile::new(raw);
     let path = profile.dir.join("config.toml");
@@ -262,25 +283,51 @@ fn removed_invalid_file_does_not_block_edits_or_create_a_later_backup() {
     fs::remove_file(profile.dir.join("config.toml")).unwrap();
     profile.set(7).expect("nothing remains to preserve");
     assert!(profile.status()["broken_backup"].is_null());
-    assert!(profile.backups().is_empty());
+    assert_eq!(profile.backups(), Vec::<PathBuf>::new());
     profile.set(8).unwrap();
-    assert!(profile.backups().is_empty(), "backup step was already completed");
+    assert!(
+        profile.backups().is_empty(),
+        "backup step was already completed"
+    );
     assert_eq!(profile.status()["config"]["history"]["max_images"], 8);
 }
 
 #[test]
 fn successful_edits_clear_only_the_key_and_its_children() {
-    let profile = Profile::new(b"[history]\nmax_images='typo'\n[privacy]\ndenylist=['keep',5]\nstrict='no'\n");
+    let profile = Profile::new(
+        b"[history]\nmax_images='typo'\n[privacy]\ndenylist=['keep',5]\nstrict='no'\n",
+    );
     let before = profile.status();
-    assert!(profile.state.handle("config.set", &json!({"key":"history.max_images","value":"bad"})).is_err());
+    assert!(profile
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"history.max_images","value":"bad"})
+        )
+        .is_err());
     assert_eq!(profile.status(), before);
     profile.set(7).unwrap();
     let after = profile.status();
     assert_eq!(after["load_problems"].as_array().unwrap().len(), 2);
     assert!(after["broken_backup"].is_string());
-    profile.state.handle("config.set", &json!({"key":"privacy.denylist","value":["keep"]})).unwrap();
-    assert_eq!(profile.status()["load_problems"][0]["key"], "privacy.strict");
-    profile.state.handle("config.set", &json!({"key":"privacy","value":{"strict":true}})).unwrap();
+    profile
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"privacy.denylist","value":["keep"]}),
+        )
+        .unwrap();
+    assert_eq!(
+        profile.status()["load_problems"][0]["key"],
+        "privacy.strict"
+    );
+    profile
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"privacy","value":{"strict":true}}),
+        )
+        .unwrap();
     assert_eq!(profile.status()["load_problems"], json!([]));
     assert!(profile.status()["broken_backup"].is_null());
     assert_eq!(profile.backups().len(), 1);

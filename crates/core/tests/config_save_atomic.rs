@@ -15,12 +15,20 @@ fn save_replaces_an_existing_file_with_a_private_complete_file() {
     let mut config = Config::default();
     config.history.max_items = 17;
     config.save(&path).unwrap();
-    assert_eq!(fs::read_to_string(&path).unwrap(), config.to_toml().unwrap());
-    #[cfg(unix)] {
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        config.to_toml().unwrap()
+    );
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let metadata = fs::metadata(&path).unwrap();
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-        assert_ne!(metadata.ino(), old_inode, "save must replace the file rather than truncate it");
+        assert_ne!(
+            metadata.ino(),
+            old_inode,
+            "save must replace the file rather than truncate it"
+        );
     }
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     fs::remove_dir_all(dir).unwrap();
@@ -30,7 +38,13 @@ fn save_replaces_an_existing_file_with_a_private_complete_file() {
 #[test]
 fn failed_save_in_read_only_directory_preserves_old_bytes() {
     use std::os::unix::fs::PermissionsExt;
-    if std::process::Command::new("id").arg("-u").output().unwrap().stdout == b"0\n" {
+    if std::process::Command::new("id")
+        .arg("-u")
+        .output()
+        .unwrap()
+        .stdout
+        == b"0\n"
+    {
         eprintln!("skipped: root bypasses directory permissions");
         return;
     }

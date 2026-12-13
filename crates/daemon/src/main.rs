@@ -1297,10 +1297,12 @@ async fn async_main(args: Vec<String>) {
             &[("class", clipmonger_core::runtime_log::core_class(&error))],
         );
         let mut fallback = Config::default();
-        fallback.load_problems.push(clipmonger_core::config::ConfigLoadProblem {
-            key: "config.toml".into(),
-            reason: "unreadable".into(),
-        });
+        fallback
+            .load_problems
+            .push(clipmonger_core::config::ConfigLoadProblem {
+                key: "config.toml".into(),
+                reason: "unreadable".into(),
+            });
         fallback.apply_env();
         fallback
     });

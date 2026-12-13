@@ -121,10 +121,19 @@ fn invalid_privacy_values_keep_valid_entries_and_choose_stricter_flags() {
     assert!(cfg.popup.hide_from_capture);
     assert!(!cfg.updates.check);
     let keys: Vec<_> = cfg.load_problems.iter().map(|p| p.key.as_str()).collect();
-    for key in ["monitor.ignores[1]", "privacy.denylist[1]", "privacy.ignore_patterns[1]", "privacy.ignore_patterns[2]", "privacy.strict", "popup.hide_from_capture", "updates.check"] {
+    for key in [
+        "monitor.ignores[1]",
+        "privacy.denylist[1]",
+        "privacy.ignore_patterns[1]",
+        "privacy.ignore_patterns[2]",
+        "privacy.strict",
+        "popup.hide_from_capture",
+        "updates.check",
+    ] {
         assert!(keys.contains(&key), "missing {key}: {keys:?}");
     }
-    let compiled = clipmonger_core::ignore_patterns::IgnorePatterns::compile(&cfg.privacy.ignore_patterns);
+    let compiled =
+        clipmonger_core::ignore_patterns::IgnorePatterns::compile(&cfg.privacy.ignore_patterns);
     assert!(compiled.matches(&[("text/plain".into(), b"token".to_vec())]));
 }
 

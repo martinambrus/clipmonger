@@ -224,8 +224,10 @@ fn format_record(
         let allowed = if event == "config.backup_failed" {
             matches!(*key, "class" | "code")
         } else {
-            matches!(*key, "operation" | "class" | "code" | "origin" | "count" | "backend")
-                || (matches!(event, "config.value_invalid" | "paste.method_invalid") && *key == "key")
+            matches!(
+                *key,
+                "operation" | "class" | "code" | "origin" | "count" | "backend"
+            ) || (matches!(event, "config.value_invalid" | "paste.method_invalid") && *key == "key")
         };
         if !allowed {
             continue;

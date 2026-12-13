@@ -2688,7 +2688,7 @@ pub struct DaemonState {
     portal_bind_pending: Mutex<bool>,
     /// Loaded config served by `config.get`/`config.set`.
     config: Mutex<clipmonger_core::Config>,
-    config_backup: Mutex<Option<Option<String>>>,
+    config_backup: Mutex<config_safety::ConfigBackup>,
     /// Serialize profile operations (backup.create, backup.restore, config.set)
     profile_op: Mutex<()>,
     capture_ingest: Mutex<()>,
@@ -3013,7 +3013,7 @@ impl DaemonState {
             helper: Mutex::new(HelperSupervisor::new()),
             portal_bind_pending: Mutex::new(false),
             config: Mutex::new(config),
-            config_backup: Mutex::new(None),
+            config_backup: Mutex::new(config_safety::ConfigBackup::Pending),
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
             #[cfg(test)]
@@ -5592,7 +5592,10 @@ impl DaemonState {
         self.save_config_candidate(&candidate, &profile.join("config.toml"), key, old_enabled)?;
         candidate.load_problems.retain(|problem| {
             problem.key != key
-                && !problem.key.strip_prefix(key).is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
+                && !problem
+                    .key
+                    .strip_prefix(key)
+                    .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
         });
         let retention_changed = previous_limits != retention_limits(&candidate);
         self.publish_config(candidate);
@@ -5725,8 +5728,17 @@ impl DaemonState {
         {
             return Err(IpcError::new(
                 "config",
-                format!("backup.restore: invalid incoming config: {}", candidate.as_ref().unwrap()
-                    .load_problems.iter().map(|problem| problem.key.as_str()).collect::<Vec<_>>().join(", ")),
+                format!(
+                    "backup.restore: invalid incoming config: {}",
+                    candidate
+                        .as_ref()
+                        .unwrap()
+                        .load_problems
+                        .iter()
+                        .map(|problem| problem.key.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             ));
         }
         if candidate.is_some() {

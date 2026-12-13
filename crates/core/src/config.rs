@@ -856,7 +856,10 @@ fn sanitize_table(
                 return true;
             }
         }
-        if matches!(path.join(".").as_str(), "privacy.denylist" | "privacy.ignore_patterns" | "monitor.ignores") {
+        if matches!(
+            path.join(".").as_str(),
+            "privacy.denylist" | "privacy.ignore_patterns" | "monitor.ignores"
+        ) {
             if let Some(entries) = value.as_array_mut() {
                 sanitize_privacy_list(entries, &path.join("."), problems);
                 return true;
@@ -912,12 +915,19 @@ fn sanitize_privacy_list(
         let key = format!("{path}[{index}]");
         index += 1;
         let reason = match entry.as_str() {
-            Some(pattern) if path == "privacy.ignore_patterns"
-                && crate::ignore_patterns::validate(pattern).is_err() => "invalid pattern",
+            Some(pattern)
+                if path == "privacy.ignore_patterns"
+                    && crate::ignore_patterns::validate(pattern).is_err() =>
+            {
+                "invalid pattern"
+            }
             Some(_) => return true,
             None => "invalid type or value",
         };
-        problems.push(ConfigLoadProblem { key, reason: reason.into() });
+        problems.push(ConfigLoadProblem {
+            key,
+            reason: reason.into(),
+        });
         false
     });
 }
