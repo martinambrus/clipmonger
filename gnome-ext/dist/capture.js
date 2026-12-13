@@ -139,6 +139,7 @@ export class CaptureRelay {
      * not per poll): set until the owner changes; the offered formats key it
      * when the owner-changed signal is missing. */
     sensitiveReported = null;
+    pendingSensitive = null;
     /** SHA-256 of the text of the last sensitive copy, kept only in memory.
      * When the copying app quits, GNOME's clipboard manager offers the same
      * text again without the password hint; that copy is sensitive too. */
@@ -227,25 +228,39 @@ export class CaptureRelay {
             return true;
         }
     }
+    /** Privacy observations survive the owner exiting before delivery resumes. */
+    async deliverSensitive() {
+        const pending = this.pendingSensitive;
+        if (!pending)
+            return;
+        const fingerprint = `sensitive:${pending.ownerGeneration}:${pending.key}`;
+        const initial = this.beginReport(fingerprint, pending.initial, pending.ownerGeneration);
+        const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
+            clip: newClipId(), origin: 'Clipboard', source_app: null,
+            sensitive: true, offers: [], initial,
+        })));
+        if (delivered) {
+            if (pending.ownerGeneration === this.ownerGeneration)
+                this.sensitiveReported = pending.key;
+            this.pendingSensitive = null;
+            this.pendingReport = null;
+        }
+    }
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
-        if (this.diff.isReading || this.ipc.relay.capturePaused || this.ipc.relay.state !== 'Ready')
+        if (this.diff.isReading || (this.ipc.relay.state === 'Ready' && this.ipc.relay.capturePaused))
             return;
         this.diff.setReading(true);
         const initial = this.initialCapture;
         const ownerGeneration = this.ownerGeneration;
         const ownerChanged = this.ownerChanged;
-        const previousFocus = this.previousFocus;
-        const lastOtherFocus = this.lastOtherFocus;
         const readyAfterRead = () => {
-            if (this.ipc.relay.state === 'Ready')
+            if (this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused)
                 return true;
-            // A drop during a read must not consume the observation or its source.
+            // Keep the pending copy and its cache invalidation until delivery resumes.
             if (ownerGeneration === this.ownerGeneration)
                 this.initialCapture = initial;
             this.ownerChanged ||= ownerChanged;
-            this.previousFocus = previousFocus;
-            this.lastOtherFocus = lastOtherFocus;
             return false;
         };
         this.initialCapture = false;
@@ -280,32 +295,24 @@ export class CaptureRelay {
                     done(null);
                 }
             });
-            if (!readyAfterRead())
-                return;
             // Privacy signals precede source-app queries and all ordinary reads.
             const privacy = this.diff.preflight(mimes);
             if (privacy?.kind === 'Sensitive') {
                 const key = mimes.join('\n');
                 if (this.sensitiveReported === key) {
-                    this.ipc.relay.recordSuccess();
+                    if (readyAfterRead())
+                        this.ipc.relay.recordSuccess();
                     return;
                 }
                 const secretText = await readText(clipboard);
-                if (!readyAfterRead())
-                    return;
                 const secret = new TextEncoder().encode(secretText ?? '');
                 if (secret.length > 0)
                     this.sensitiveTextHash = nativeSha256(secret) ?? null;
-                const fingerprint = `sensitive:${ownerGeneration}:${key}`;
-                const reportInitial = this.beginReport(fingerprint, initial, ownerGeneration);
-                const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
-                    clip: newClipId(), origin: 'Clipboard', source_app: null,
-                    sensitive: true, offers: [], initial: reportInitial && ownerGeneration === this.ownerGeneration,
-                })));
-                if (delivered && ownerGeneration === this.ownerGeneration) {
-                    this.sensitiveReported = key;
-                    this.pendingReport = null;
-                }
+                if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
+                    this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration };
+                if (!readyAfterRead())
+                    return;
+                await this.deliverSensitive();
                 this.ipc.relay.recordSuccess();
                 return;
             }
@@ -321,7 +328,14 @@ export class CaptureRelay {
             this.previousFocus = current;
             if (!current.popup)
                 this.lastOtherFocus = current;
-            if (this.diff.preflight(mimes, focusedAppIds)) {
+            const sourcePrivacy = this.diff.preflight(mimes, focusedAppIds);
+            if (!readyAfterRead())
+                return;
+            if (this.pendingSensitive)
+                await this.deliverSensitive();
+            if (!readyAfterRead())
+                return;
+            if (sourcePrivacy) {
                 this.ipc.relay.recordSuccess();
                 return;
             }

@@ -925,7 +925,7 @@ for (const sensitive of [false, true]) {
 }
 
 for (const pendingReport of [false, true]) {
-  test(`non-Ready polls skip reads and builds with ${pendingReport ? 'a pending report' : 'a startup observation'}`, async () => {
+  test(`non-Ready polls only observe privacy with ${pendingReport ? 'a pending report' : 'a startup observation'}`, async () => {
     const f = fixture();
     try {
       let mimeReads = 0;
@@ -939,7 +939,8 @@ for (const pendingReport of [false, true]) {
       for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded'] as const) {
         f.connection.state = state;
         await f.poll();
-        assert.deepEqual([mimeReads, textReads, contentReads.length, builds, f.frames.length], before);
+        assert.equal(mimeReads, ++before[0]);
+        assert.deepEqual([textReads, contentReads.length, builds, f.frames.length], before.slice(1));
       }
       f.recover(); f.connection.handleHelloOk();
       await f.poll(); await f.poll();
@@ -948,6 +949,94 @@ for (const pendingReport of [false, true]) {
     } finally { f.relay.stop(); }
   });
 }
+
+for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded'] as const) {
+  for (const startup of [false, true]) {
+    test(`privacy remembers a password copied in ${state}, startup=${startup}, after its owner exits`, async () => {
+      const f = fixture();
+      try {
+        if (!startup) { await f.poll(); text = 'later password'; ownerChanged!(); }
+        const before = f.frames.length;
+        f.connection.state = state;
+        // Privacy must also run when transport failures have paused delivery.
+        for (let i = 0; i < 3; i++) f.connection.recordFailure(new TransportError('offline'));
+        mimeRead = () => ['text/plain', 'image/png', PASSWORD_HINT_MIME];
+        const ipc = (f.relay as any).ipc;
+        const nextId = ipc.nextId;
+        let builds = 0;
+        ipc.nextId = () => { builds++; return nextId(); };
+        await f.poll();
+        assert.equal(f.frames.length, before);
+        assert.equal(builds, 0);
+        assert.deepEqual(contentReads, []);
+        assert.equal(f.connection.capturePaused, true);
+        ownerChanged!();
+        mimeRead = () => ['text/plain', 'image/png'];
+        const reads = textReads;
+        await f.poll();
+        assert.equal(textReads, reads);
+        assert.deepEqual(contentReads, []);
+        f.connection.handleHelloOk();
+        await f.poll(); await f.poll();
+        const reports = f.frames.slice(before);
+        assert.equal(reports.length, 1);
+        assert.deepEqual(flags(reports), [startup]);
+        const params = reports[0].params as any;
+        assert.equal(params.event.sensitive, true);
+        assert.deepEqual(params.event.offers, []);
+        assert.deepEqual(params.payloads, {});
+        assert.deepEqual(contentReads, []);
+        assert.equal((f.relay as any).sensitiveTextHash, createHash('sha256').update(text).digest('hex'));
+      } finally { f.relay.stop(); }
+    });
+  }
+}
+
+test('a sensitive marker observed offline is delivered once when the hint remains', async () => {
+  const f = fixture();
+  try {
+    f.connection.state = 'Degraded';
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 0);
+    f.connection.handleHelloOk();
+    await f.poll(); await f.poll();
+    assert.deepEqual(flags(f.frames), [true]);
+    assert.equal((f.frames[0].params as any).event.sensitive, true);
+  } finally { f.relay.stop(); }
+});
+
+test('a pending offline privacy marker retries with its startup flag after the hint disappears', async () => {
+  const f = fixture();
+  try {
+    f.connection.state = 'Degraded';
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    await f.poll();
+    ownerChanged!(); mimeRead = () => ['text/plain'];
+    f.connection.handleHelloOk(); f.fail();
+    await f.poll();
+    f.recover(); f.reconnect();
+    await f.poll(); await f.poll();
+    assert.deepEqual(flags(f.frames), [true, true]);
+    assert.ok(f.frames.every(frame => (frame.params as any).event.sensitive));
+    assert.equal((f.relay as any).pendingReport, null);
+  } finally { f.relay.stop(); }
+});
+
+test('offline privacy observation remembers the source before focus moves to the popup', async () => {
+  const diff = new PollDiff({ denylist: ['private-editor'] });
+  const f = fixture(false, diff);
+  try {
+    f.connection.state = 'Degraded';
+    focusWindow = { get_gtk_application_id: () => 'private-editor' };
+    await f.poll();
+    focusWindow = { get_title: () => 'clipmonger' };
+    f.connection.handleHelloOk();
+    await f.poll();
+    assert.equal(textReads, 0);
+    assert.equal(f.frames.length, 0);
+  } finally { f.relay.stop(); }
+});
 
 for (const startup of [false, true]) {
   for (const delivery of ['success', 'transport retry', 'mid-request reconnect']) {
