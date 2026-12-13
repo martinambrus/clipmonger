@@ -284,58 +284,6 @@ impl MonitorConfig {
         });
         !payloads.is_empty()
     }
-
-    fn apply_env(&mut self) {
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_FORMAT_LIMITS") {
-            if let Ok(limits) = parse_format_limits(&v) {
-                self.format_limits = limits;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_MAX_BYTES") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.max_bytes = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_MIN_LEN") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.min_len = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_DROP_BLANK") {
-            if let Ok(b) = v.parse::<bool>() {
-                self.drop_blank = b;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_SCROLL_LOCK_TOGGLE") {
-            if let Ok(b) = v.parse::<bool>() {
-                self.scroll_lock_toggle = b;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_POLL_MS") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.poll_ms = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_PRIMARY_DEBOUNCE_MS") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.primary_debounce_ms = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_MONITOR_CAPTURE_PRIMARY") {
-            if let Ok(b) = v.parse::<bool>() {
-                self.capture_primary = b;
-            }
-        }
-        if let Some(v) = env_list("CLIPMONGER_MONITOR_FORMATS") {
-            self.formats = v;
-        }
-        if let Some(v) = env_list("CLIPMONGER_MONITOR_OFFICE_PICTURE_SPLIT") {
-            self.office_picture_split = v;
-        }
-        if let Some(v) = env_list("CLIPMONGER_MONITOR_IGNORES") {
-            self.ignores = v;
-        }
-    }
 }
 
 /// `[history]` section.
@@ -542,6 +490,76 @@ pub struct ConfigLoadProblem {
     pub reason: String,
 }
 
+// Keep reading, tracking and removing each override together so a new override
+// cannot accidentally become a file setting. Typed values also cover lists and
+// maps without losing edits to other fields in the same section.
+macro_rules! config_env_overrides {
+    ($($section:ident.$field:ident: $ty:ty = $read:expr;)*) => {
+        /// Values applied by the environment, used to distinguish later edits.
+        #[derive(Debug, Clone, Default, PartialEq)]
+        pub struct ConfigEnvOverrides {
+            $($field: Option<$ty>,)*
+        }
+
+        impl ConfigEnvOverrides {
+            fn apply(config: &mut Config) -> Self {
+                let overrides = Self { $($field: $read,)* };
+                $(if let Some(value) = &overrides.$field {
+                    config.$section.$field.clone_from(value);
+                })*
+                overrides
+            }
+
+            fn restore_unchanged(&self, config: &mut Config, source: &Config) {
+                $(if self.$field.as_ref() == Some(&config.$section.$field) {
+                    config.$section.$field.clone_from(&source.$section.$field);
+                })*
+            }
+
+            fn is_empty(&self) -> bool {
+                true $(&& self.$field.is_none())*
+            }
+        }
+    };
+}
+
+config_env_overrides! {
+    monitor.format_limits: BTreeMap<String, u64> =
+        env_str("CLIPMONGER_MONITOR_FORMAT_LIMITS").and_then(|v| parse_format_limits(&v).ok());
+    monitor.max_bytes: u64 = env_str("CLIPMONGER_MONITOR_MAX_BYTES").and_then(|v| v.parse().ok());
+    monitor.min_len: u64 = env_str("CLIPMONGER_MONITOR_MIN_LEN").and_then(|v| v.parse().ok());
+    monitor.drop_blank: bool = env_str("CLIPMONGER_MONITOR_DROP_BLANK").and_then(|v| v.parse().ok());
+    monitor.scroll_lock_toggle: bool =
+        env_str("CLIPMONGER_MONITOR_SCROLL_LOCK_TOGGLE").and_then(|v| v.parse().ok());
+    monitor.poll_ms: u64 = env_str("CLIPMONGER_MONITOR_POLL_MS").and_then(|v| v.parse().ok());
+    monitor.primary_debounce_ms: u64 =
+        env_str("CLIPMONGER_MONITOR_PRIMARY_DEBOUNCE_MS").and_then(|v| v.parse().ok());
+    monitor.capture_primary: bool =
+        env_str("CLIPMONGER_MONITOR_CAPTURE_PRIMARY").and_then(|v| v.parse().ok());
+    monitor.formats: Vec<String> = env_list("CLIPMONGER_MONITOR_FORMATS");
+    monitor.office_picture_split: Vec<String> = env_list("CLIPMONGER_MONITOR_OFFICE_PICTURE_SPLIT");
+    monitor.ignores: Vec<String> = env_list("CLIPMONGER_MONITOR_IGNORES");
+    history.max_images: u64 = env_str("CLIPMONGER_HISTORY_MAX_IMAGES").and_then(|v| v.parse().ok());
+    history.max_items: u64 = env_str("CLIPMONGER_HISTORY_MAX_ITEMS").and_then(|v| v.parse().ok());
+    history.max_store_bytes: u64 =
+        env_str("CLIPMONGER_HISTORY_MAX_STORE_BYTES").and_then(|v| v.parse().ok());
+    history.max_age_days: u64 = env_str("CLIPMONGER_HISTORY_MAX_AGE_DAYS").and_then(|v| v.parse().ok());
+    history.dedupe_window: usize =
+        env_str("CLIPMONGER_HISTORY_DEDUPE_WINDOW").and_then(|v| v.parse().ok());
+    popup.hotkey: String = env_str("CLIPMONGER_POPUP_HOTKEY");
+    popup.placement: String = env_str("CLIPMONGER_POPUP_PLACEMENT");
+    popup.preview_width: u32 = env_str("CLIPMONGER_POPUP_PREVIEW_WIDTH").and_then(|v| v.parse().ok());
+    popup.preview_lines: u32 = env_str("CLIPMONGER_POPUP_PREVIEW_LINES").and_then(|v| v.parse().ok());
+    popup.dismiss_on_focus_loss: bool =
+        env_str("CLIPMONGER_POPUP_DISMISS_ON_FOCUS_LOSS").and_then(|v| v.parse().ok());
+    popup.unicode_limit: u64 = env_str("CLIPMONGER_POPUP_UNICODE_LIMIT").and_then(|v| v.parse().ok());
+    popup.delivery_dwell_ms: u64 =
+        env_str("CLIPMONGER_POPUP_DELIVERY_DWELL_MS").and_then(|v| v.parse().ok());
+    privacy.strict: bool = env_str("CLIPMONGER_PRIVACY_STRICT").and_then(|v| v.parse().ok());
+    privacy.denylist: Vec<String> = env_list("CLIPMONGER_PRIVACY_DENYLIST");
+    autostart.enabled: bool = env_str("CLIPMONGER_AUTOSTART_ENABLED").and_then(|v| v.parse().ok());
+}
+
 /// Top-level config. Unknown root keys (e.g. future `[tray]`, `[ui]`
 /// sections) survive in `extra`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -574,6 +592,9 @@ pub struct Config {
     /// File settings before process-local environment overrides.
     #[serde(skip)]
     pub env_source: Option<Box<Self>>,
+    /// Applied environment values, skipped when serializing settings.
+    #[serde(skip)]
+    pub env_overrides: ConfigEnvOverrides,
 }
 
 fn default_config_version() -> u32 {
@@ -595,6 +616,7 @@ impl Default for Config {
             warned_newer_version: false,
             load_problems: Vec::new(),
             env_source: None,
+            env_overrides: ConfigEnvOverrides::default(),
         }
     }
 }
@@ -717,89 +739,23 @@ impl Config {
     /// Return the file settings without process-local environment overrides.
     #[must_use]
     pub fn without_env(&self) -> Self {
-        self.env_source.as_deref().unwrap_or(self).clone()
+        let mut file = self.clone();
+        if let Some(source) = file.env_source.take() {
+            // A different current value is an intentional edit, even when the
+            // field was originally controlled by the environment.
+            self.env_overrides.restore_unchanged(&mut file, &source);
+        }
+        file.env_overrides = ConfigEnvOverrides::default();
+        file
     }
 
     /// Apply `CLIPMONGER_<SECTION>_<KEY>` overrides (scalars + comma lists).
     pub fn apply_env(&mut self) {
         let original = self.without_env();
         *self = original.clone();
-        self.apply_env_values();
-        if *self != original {
+        self.env_overrides = ConfigEnvOverrides::apply(self);
+        if !self.env_overrides.is_empty() {
             self.env_source = Some(Box::new(original));
-        }
-    }
-
-    fn apply_env_values(&mut self) {
-        self.monitor.apply_env();
-        if let Some(v) = env_str("CLIPMONGER_HISTORY_MAX_IMAGES") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.history.max_images = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_HISTORY_MAX_ITEMS") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.history.max_items = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_HISTORY_MAX_STORE_BYTES") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.history.max_store_bytes = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_HISTORY_MAX_AGE_DAYS") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.history.max_age_days = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_HISTORY_DEDUPE_WINDOW") {
-            if let Ok(n) = v.parse::<usize>() {
-                self.history.dedupe_window = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_POPUP_HOTKEY") {
-            self.popup.hotkey = v;
-        }
-        if let Some(v) = env_str("CLIPMONGER_POPUP_PLACEMENT") {
-            self.popup.placement = v;
-        }
-        if let Some(v) = env_str("CLIPMONGER_POPUP_PREVIEW_WIDTH") {
-            if let Ok(n) = v.parse::<u32>() {
-                self.popup.preview_width = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_POPUP_PREVIEW_LINES") {
-            if let Ok(n) = v.parse::<u32>() {
-                self.popup.preview_lines = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_POPUP_DISMISS_ON_FOCUS_LOSS") {
-            if let Ok(b) = v.parse::<bool>() {
-                self.popup.dismiss_on_focus_loss = b;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_POPUP_UNICODE_LIMIT") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.popup.unicode_limit = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_POPUP_DELIVERY_DWELL_MS") {
-            if let Ok(n) = v.parse::<u64>() {
-                self.popup.delivery_dwell_ms = n;
-            }
-        }
-        if let Some(v) = env_str("CLIPMONGER_PRIVACY_STRICT") {
-            if let Ok(b) = v.parse::<bool>() {
-                self.privacy.strict = b;
-            }
-        }
-        if let Some(v) = env_list("CLIPMONGER_PRIVACY_DENYLIST") {
-            self.privacy.denylist = v;
-        }
-        if let Some(v) = env_str("CLIPMONGER_AUTOSTART_ENABLED") {
-            if let Ok(b) = v.parse::<bool>() {
-                self.autostart.enabled = b;
-            }
         }
     }
 
