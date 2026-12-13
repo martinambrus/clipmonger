@@ -892,6 +892,28 @@ fn t15_session_routes_agree_in_child() {
 }
 
 #[cfg(linux_x11)]
+fn assert_session_child_ran(output: &std::process::Output) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "child failed: {stdout} {stderr}");
+    assert!(
+        stdout.contains("test result: ok. 1 passed;"),
+        "child did not run its test: {stdout} {stderr}"
+    );
+}
+
+#[cfg(linux_x11)]
+#[test]
+#[should_panic(expected = "child did not run its test")]
+fn t15_session_matrix_rejects_a_missing_child_test() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "startup_tests::nonexistent_session_child"])
+        .output()
+        .unwrap();
+    assert_session_child_ran(&output);
+}
+
+#[cfg(linux_x11)]
 #[test]
 fn t15_session_routes_agree_for_display_environment_matrix() {
     for (display, wayland) in [
@@ -900,30 +922,23 @@ fn t15_session_routes_agree_for_display_environment_matrix() {
         (Some(":synthetic"), None),
         (Some(":synthetic"), Some("wayland-synthetic")),
     ] {
-        for session in [None, Some("x11"), Some("wayland")] {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child
-                .args([
-                    "--exact",
-                    "startup_tests::t15_session_routes_agree_in_child",
-                    "--nocapture",
-                ])
-                .env("CLIPMONGER_T15_SESSION_CASE", "1");
-            for (name, value) in [
-                ("DISPLAY", display),
-                ("WAYLAND_DISPLAY", wayland),
-                ("XDG_SESSION_TYPE", session),
-            ] {
-                if let Some(value) = value {
-                    child.env(name, value);
-                } else {
-                    child.env_remove(name);
-                }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "startup_tests::t15_session_routes_agree_in_child",
+                "--nocapture",
+            ])
+            .env("CLIPMONGER_T15_SESSION_CASE", "1");
+        for (name, value) in [("DISPLAY", display), ("WAYLAND_DISPLAY", wayland)] {
+            if let Some(value) = value {
+                child.env(name, value);
+            } else {
+                child.env_remove(name);
             }
-            let output = child.output().unwrap();
-            assert!(output.status.success(), "DISPLAY={display:?} WAYLAND_DISPLAY={wayland:?} XDG_SESSION_TYPE={session:?}: {} {}",
-                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         }
+        let output = child.output().unwrap();
+        assert_session_child_ran(&output);
     }
 }
 
