@@ -285,7 +285,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
     let built = native_tray_icon(tray_logic::icon_state(&inputs)).and_then(|icon| {
         let builder = tray_icon::TrayIconBuilder::new();
         #[cfg(windows)]
-        let builder = builder.with_guid(clipmonger_app_ui::windows_notice::TRAY_GUID);
+        let builder = builder.with_guid(clipmonger_app_ui::windows_notice::tray_guid());
         builder
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
