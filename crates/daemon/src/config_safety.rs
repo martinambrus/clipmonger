@@ -38,7 +38,11 @@ impl DaemonState {
             .lock()
             .map_err(|_| IpcError::new("internal", "config backup state poisoned".into()))?;
         if backup.is_none() {
-            let name = backup_original(target).map_err(|_| {
+            let name = backup_original(target).map_err(|error| {
+                use clipmonger_core::runtime_log::{global_emit, core_class, core_code, Role, Severity};
+                let error = clipmonger_core::CoreError::Io(error);
+                let _ = global_emit(Role::Daemon, Severity::Warn, "config.backup_failed",
+                    &[("class", core_class(&error)), ("code", &core_code(&error))]);
                 IpcError::new(
                     "backend",
                     "config: could not preserve the original file; the configuration was not changed"

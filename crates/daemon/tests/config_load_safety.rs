@@ -207,6 +207,9 @@ fn load_problem_logs_child() {
     let profile = Profile::new(b"[history]\nmax_items='private-invalid-value'\n[popup]\npaste_chords=[{app='private-program',chord='private-method'}]\n");
     runtime_log::init_global(&profile.dir, Role::Daemon).unwrap();
     Config::load(&profile.dir.join("config.toml")).unwrap();
+    fs::remove_file(profile.dir.join("config.toml")).unwrap();
+    fs::create_dir(profile.dir.join("config.toml")).unwrap();
+    assert!(profile.set(7).is_err());
     let records: Vec<serde_json::Value> = runtime_log::global_tail(&profile.dir, Role::Daemon, 10)
         .unwrap()
         .iter()
@@ -214,6 +217,13 @@ fn load_problem_logs_child() {
         .collect();
     for key in ["history.max_items", "popup.paste_chords[0]"] {
         assert_eq!(records.iter().filter(|r| r["key"] == key).count(), 1);
+    }
+    let failure = records.iter().find(|r| r["event"] == "config.backup_failed")
+        .expect("backup failure is logged");
+    assert_eq!(failure["class"], "io");
+    assert!(failure["code"].is_string());
+    for key in failure.as_object().unwrap().keys() {
+        assert!(["ts", "sev", "event", "class", "code"].contains(&key.as_str()));
     }
     let text = serde_json::to_string(&records).unwrap();
     for value in ["private-invalid-value", "private-program", "private-method"] {

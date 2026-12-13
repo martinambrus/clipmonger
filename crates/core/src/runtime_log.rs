@@ -221,11 +221,12 @@ fn format_record(
     json_string(&mut out, event, available.min(96));
     for (key, value) in fields.iter().take(MAX_FIELDS) {
         // Stable metadata vocabulary; payload/secret/path fields cannot be admitted.
-        let allowed = matches!(
-            *key,
-            "operation" | "class" | "code" | "origin" | "count" | "backend"
-        ) || (matches!(event, "config.value_invalid" | "paste.method_invalid")
-            && *key == "key");
+        let allowed = if event == "config.backup_failed" {
+            matches!(*key, "class" | "code")
+        } else {
+            matches!(*key, "operation" | "class" | "code" | "origin" | "count" | "backend")
+                || (matches!(event, "config.value_invalid" | "paste.method_invalid") && *key == "key")
+        };
         if !allowed {
             continue;
         }
