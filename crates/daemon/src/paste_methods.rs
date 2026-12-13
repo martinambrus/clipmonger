@@ -745,6 +745,18 @@ impl Drop for PrimaryCaptureWindow<'_> {
 
 #[cfg(any(linux_x11, linux_wayland))]
 impl DaemonState {
+    pub(super) fn primary_write_window<'a, T, E>(
+        &'a self,
+        window: &mut Option<PrimaryCaptureWindow<'a>>,
+        write: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let result = write();
+        if result.is_ok() && window.is_none() {
+            *window = self.primary_capture_window(PasteMethod::ShiftInsert);
+        }
+        result
+    }
+
     pub(super) fn primary_capture_window(
         &self,
         method: PasteMethod,
@@ -754,5 +766,44 @@ impl DaemonState {
         }
         let id = self.self_writes.lock().ok()?.begin_primary_window();
         Some(PrimaryCaptureWindow { state: self, id })
+    }
+}
+
+#[cfg(all(test, any(linux_x11, linux_wayland)))]
+mod primary_window_tests {
+    use super::*;
+
+    #[test]
+    fn primary_window_opens_only_after_a_successful_write_and_closes_on_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "cm-primary-window-control-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let state = DaemonState::new(clipmonger_core::Store::open(&dir).unwrap());
+        let mut window = None;
+        let failed = state.primary_write_window(&mut window, || Err::<(), _>("write failed"));
+        assert!(failed.is_err());
+        assert!(
+            window.is_none(),
+            "failed writes must never suppress capture"
+        );
+        let result = (|| {
+            state.primary_write_window(&mut window, || Ok::<_, &str>(()))?;
+            assert!(state
+                .self_writes
+                .lock()
+                .unwrap()
+                .primary_capture_suppressed(u64::MAX));
+            Err::<(), _>("injection failed")
+        })();
+        assert!(result.is_err());
+        drop(window);
+        assert!(!state
+            .self_writes
+            .lock()
+            .unwrap()
+            .primary_capture_suppressed(u64::MAX));
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

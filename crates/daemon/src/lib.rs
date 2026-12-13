@@ -5932,7 +5932,7 @@ impl DaemonState {
             }
             return result;
         }
-        let _primary_window = self.primary_capture_window(method);
+        let mut primary_window = None;
         engine.deliver_with(
             target,
             id,
@@ -5941,7 +5941,9 @@ impl DaemonState {
             &mut |primary, payload, write| {
                 if primary {
                     let projected = Self::x11_projection(payload);
-                    self.self_write_with(&projected, Some(payload), "x11-primary", write)
+                    self.primary_write_window(&mut primary_window, || {
+                        self.self_write_with(&projected, Some(payload), "x11-primary", write)
+                    })
                 } else {
                     self.x11_self_write(payload, write)
                 }
@@ -6496,6 +6498,7 @@ impl DaemonState {
                 IpcError::new("unavailable", format!("paste.execute: {e}"))
             })?;
         let restore = self.paste_budget().3;
+        let mut primary_window = None;
         let mut primary_write = |payload: &[(String, Vec<u8>)],
                                  write: &mut dyn FnMut()
             -> clipmonger_platform::types::Result<()>| {
@@ -6505,10 +6508,12 @@ impl DaemonState {
             let alternate = Some(projected.as_slice());
             #[cfg(not(linux_x11))]
             let alternate = None;
-            self.self_write_with(payload, alternate, "wayland-primary", write)
+            self.primary_write_window(&mut primary_window, || {
+                self.self_write_with(payload, alternate, "wayland-primary", write)
+            })
         };
         let primary_write = std::cell::RefCell::new(&mut primary_write);
-        let _primary_window = self.primary_capture_window(method);
+
         let injected = paste_methods::with_wayland_primary(
             method,
             probe.primary_supported,
