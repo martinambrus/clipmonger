@@ -136,6 +136,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
+- Windows package submission guidance now explains how future WinGet releases
+  can upgrade in place while keeping start-on-login settings and saved clips.
+
 - Windows installation leaves Clipmonger stopped. The finish page explains
   how to start it from the Start menu or at the next sign-in.
 
