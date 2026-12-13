@@ -190,8 +190,15 @@ Expected: the old daemon has exited; one daemon with the new session's caps.
   running): no `Program Files\Clipmonger`, uninstall registry key, Start
   menu folder or process is left; the profile stays unless its box was
   ticked. Watch for: "Some installed files or shortcuts could not be
-  removed" (a licence file missing from the uninstall list). Upgrading over
-  an existing install is refused by design: uninstall first.
+  removed" (a licence file missing from the uninstall list). Upgrade an
+  existing installation interactively and with `/S` while Clipmonger is
+  running: it closes, setup finishes without waiting for a click, and the
+  profile, all users' Run values and `ClipmongerHelper` task are kept. Check
+  the new version and that Clipmonger stays closed. Hold each installed EXE
+  against writes in turn: the upgrade must abort with nothing changed,
+  including licenses and uninstall.exe. Refuse a foreign non-empty install
+  folder without changing its contents. Uninstall the upgraded version both
+  interactively and with `/S`; silent removal keeps the profile.
 - R-53 Defender: copy the installer and the ZIP onto the VM, wait a minute,
   check `Get-MpThreatDetection`; neither may be quarantined.
 - R-54 LibreOffice Calc: copy a cell holding a number, copy some other text,
