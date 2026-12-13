@@ -16,6 +16,10 @@ export interface Envelope {
 export class CodecError extends Error {
   constructor(public code: string, message: string) { super(message); this.name = 'CodecError'; }
 }
+/** Only transport failures leave a capture pending for a later poll. */
+export class TransportError extends Error {
+  constructor(message: string) { super(message); this.name = 'TransportError'; }
+}
 /** A daemon reply is a completed decision, even when it refuses the copy. */
 export class DaemonDecisionError extends Error {
   constructor(public code: string) { super(code); this.name = 'DaemonDecisionError'; }

@@ -4,7 +4,7 @@ import Gio from 'gi://Gio?version=2.0';
 import GLib from 'gi://GLib?version=2.0';
 import {
   decodeEnvelope, encodeEnvelope, createIdGen, helloRequest, pingRequest,
-  configGetRequest, eventsSubscribeRequest, DaemonDecisionError, type Envelope,
+  configGetRequest, eventsSubscribeRequest, DaemonDecisionError, TransportError, type Envelope,
 } from './codec.js';
 import { Relay, type Clock } from './relay.js';
 
@@ -100,8 +100,12 @@ export class IpcClient {
   }
   notify(env: Envelope): void { try { this.writeLine(encodeEnvelope(env)); } catch { /* relay records failure upstream */ } }
   private writeLine(line: string): void {
-    if (!this.out) throw new Error('not connected');
-    this.out.put_string(`${line}\n`, null);
+    if (!this.out) throw new TransportError('not connected');
+    try {
+      if (this.out.put_string(`${line}\n`, null) === false) throw new Error('write failed');
+    } catch (error) {
+      throw new TransportError(error instanceof Error ? error.message : String(error));
+    }
   }
   private async readLoop(): Promise<void> {
     try {

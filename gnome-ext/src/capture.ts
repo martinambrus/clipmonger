@@ -5,7 +5,7 @@ import St from 'gi://St';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
 import { PollDiff, type OfferInput } from './polddiff.js';
-import { captureReportRequest, newClipId, CodecError, DaemonDecisionError } from './codec.js';
+import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, type FocusIds } from './config.js';
 import type { IpcClient } from './ipc.js';
@@ -56,8 +56,8 @@ function nativeSha256(bytes: Uint8Array): string | undefined {
  * Transport failures still escape so the next poll can attempt delivery. */
 async function completeReport(send: () => Promise<unknown>): Promise<void> {
   try { await send(); } catch (error) {
-    if (!(error instanceof DaemonDecisionError) && !(error instanceof CodecError)) throw error;
-    console.log(`clipmonger: capture refused: ${error.message}`);
+    if (error instanceof TransportError) throw error;
+    console.log(`clipmonger: capture refused: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -302,7 +302,8 @@ export class CaptureRelay {
       this.ipc.relay.recordSuccess();
     } catch (e) {
       console.log(`clipmonger: capture poll failed: ${e instanceof Error ? e.message : String(e)}`);
-      this.ipc.relay.recordFailure(); // 3 consecutive -> capture-paused intent
+      if (e instanceof TransportError) this.ipc.relay.recordFailure();
+      else this.ipc.relay.recordSuccess();
     } finally { this.diff.setReading(false); }
   }
 
