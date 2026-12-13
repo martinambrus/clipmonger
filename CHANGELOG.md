@@ -17,7 +17,7 @@ reserved for the release that passes all seg-11 §5 gates.
   trimmed text, uppercase, lowercase, title case, sentence case, one line,
   or text without blank lines. Available in both popup layouts for text and
   file lists, including mixed clips; the stored clip stays unchanged. Title and
-  sentence case keep leading digits lowercase, and sentence case recognises
+  sentence case keep words starting with digits lowercase, and sentence case recognises
   closing quotes and brackets after sentence punctuation. A transform that leaves
   no text returns an error instead of pasting an empty payload.
 

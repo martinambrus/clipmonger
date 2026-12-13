@@ -1639,20 +1639,12 @@ mod tests {
         else {
             panic!("stored newer")
         };
-        state
-            .store_read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .bump_clip(newer, 2)
-            .unwrap();
-        state
-            .store_read()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .bump_clip(id, 1)
-            .unwrap();
+        {
+            let store = state.store_read().unwrap();
+            let store = store.as_ref().unwrap();
+            store.bump_clip(newer, 2).unwrap();
+            store.bump_clip(id, 1).unwrap();
+        }
         let seen = fake_extension(&sock, |params| {
             Some(json!({"id":params["id"],"ok":true,"injected":true,"paste_methods":1}))
         });
