@@ -7667,3 +7667,39 @@ fn update_notice_error_clears_after_a_later_accepted_set() {
         "a successful set clears the old refusal"
     );
 }
+
+fn assert_clean_config_blocked_notice(blocked: &str, sentence: &str) {
+    let mut rig = Rig::closed();
+    rig.push(UiEvent::Config(json!({
+        "config": {},
+        "load_problems": [],
+        "broken_backup": null,
+        "save_blocked": blocked,
+    })));
+    rig.tick();
+    let pass = rig.show_settings();
+    assert!(
+        pass.painted(sentence),
+        "the notice explains why saves are blocked"
+    );
+    assert!(!pass
+        .texts
+        .iter()
+        .any(|text| text.contains("will be saved") || text.contains("was saved")));
+}
+
+#[test]
+fn settings_clean_linked_config_shows_blocked_notice_without_a_copy() {
+    assert_clean_config_blocked_notice(
+        "link",
+        "Changes cannot be saved because config.toml is a link.",
+    );
+}
+
+#[test]
+fn settings_clean_read_only_config_shows_blocked_notice_without_a_copy() {
+    assert_clean_config_blocked_notice(
+        "read_only",
+        "Changes cannot be saved because config.toml cannot be written; check its permissions.",
+    );
+}
