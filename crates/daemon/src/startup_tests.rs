@@ -805,45 +805,61 @@ fn t15_initial_new_content_preserves_ignore_next() {
 
 #[test]
 fn t15_deleted_startup_payloads_stay_deleted_but_recopies_are_stored() {
-    for legacy in [false, true] {
-        let (path, state) = state(&format!("t15-deleted-{legacy}"));
-        seed(&state, 1);
-        let id = rows(&state)["clips"][0]["id"].as_str().unwrap().to_string();
-        state
-            .handle("history.delete", &json!({"clip": id}))
-            .unwrap();
-        let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
-        let retained: (i64, i64) = conn.query_row(
-            "SELECT removed, (SELECT count(*) FROM clip_payloads WHERE clip_id=?1) FROM clips WHERE id=?1", [&id],
-            |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    let (path, state) = state("t15-deleted-canonical");
+    seed(&state, 1);
+    let id = rows(&state)["clips"][0]["id"].as_str().unwrap().to_string();
+    state
+        .handle("history.delete", &json!({"clip": id}))
+        .unwrap();
+    let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
+    let retained: (i64, i64) = conn.query_row(
+        "SELECT removed, (SELECT count(*) FROM clip_payloads WHERE clip_id=?1) FROM clips WHERE id=?1", [&id],
+        |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
+    assert_eq!(
+        retained,
+        (1, 1),
+        "deletion keeps both the identity and payload"
+    );
+    drop(conn);
+    drop(state);
+    let state = DaemonState::new(Store::open(&path).unwrap());
+    for _ in 0..2 {
         assert_eq!(
-            retained,
-            (1, 1),
-            "deletion keeps both the identity and payload"
+            report(&state, true, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+            false
         );
-        if legacy {
-            conn.execute(
-                "UPDATE clips SET content_hash='0123456789abcdef' WHERE id=?1",
-                [&id],
-            )
-            .unwrap();
-        }
-        drop(conn);
-        drop(state);
-        let state = DaemonState::new(Store::open(&path).unwrap());
-        for _ in 0..2 {
-            assert_eq!(
-                report(&state, true, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
-                false
-            );
-            assert_eq!(rows(&state)["clips"], json!([]));
-        }
-        assert_eq!(
-            report(&state, false, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
-            true
-        );
-        assert_ne!(rows(&state)["clips"][0]["id"], id);
+        assert_eq!(rows(&state)["clips"], json!([]));
     }
+    assert_eq!(
+        report(&state, false, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+        true
+    );
+    assert_ne!(rows(&state)["clips"][0]["id"], id);
+}
+
+#[test]
+fn t15_deleted_legacy_hash_does_not_match_startup_payloads() {
+    let (path, state) = state("t15-deleted-legacy");
+    seed(&state, 1);
+    let id = rows(&state)["clips"][0]["id"].as_str().unwrap().to_string();
+    state
+        .handle("history.delete", &json!({"clip": id}))
+        .unwrap();
+    let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
+    conn.execute(
+        "UPDATE clips SET content_hash='0123456789abcdef' WHERE id=?1",
+        [&id],
+    )
+    .unwrap();
+    drop(conn);
+    drop(state);
+    let state = DaemonState::new(Store::open(&path).unwrap());
+    // Only canonical hashes can match removed rows without scanning their payloads.
+    assert_eq!(
+        report(&state, true, "c3ludGhldGljIHN0YXJ0dXAgMA==")["accepted"],
+        true
+    );
+    assert_ne!(rows(&state)["clips"][0]["id"], id);
 }
 
 #[test]

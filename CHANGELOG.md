@@ -165,8 +165,8 @@ reserved for the release that passes all seg-11 §5 gates.
 - History still opens if an optional startup lookup index cannot be created.
 
 - Deleting the clip still on the clipboard no longer brings it back on the
-  next start. Removed history is matched until it is purged; copying the
-  content again still saves it.
+  next start. This applies until history is purged; clips saved by older
+  versions can still reappear. Copying the content again still saves it.
 
 - Startup observations no longer report an old clipboard as a newly skipped
   copy or increase privacy counters. **Ignore next copy** waits for a new copy,
