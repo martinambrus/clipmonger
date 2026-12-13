@@ -64,3 +64,29 @@ fn failed_save_in_read_only_directory_preserves_old_bytes() {
     assert_eq!(bytes, raw);
     assert_eq!(entries, 1, "no partial staging file is left behind");
 }
+
+#[cfg(unix)]
+#[test]
+fn read_only_config_is_not_replaced_in_a_writable_directory() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = std::env::temp_dir().join(format!("config-readonly-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let raw = b"[history]\nmax_items=17\n";
+    fs::write(&path, raw).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let inode = fs::metadata(&path).unwrap().ino();
+    let result = Config::default().save(&path);
+    let bytes = fs::read(&path).unwrap();
+    let metadata = fs::metadata(&path).unwrap();
+    let entries = fs::read_dir(&dir).unwrap().count();
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        result.is_err(),
+        "owner read-only files must not be replaced"
+    );
+    assert_eq!(bytes, raw);
+    assert_eq!(metadata.ino(), inode);
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o400);
+    assert_eq!(entries, 1);
+}

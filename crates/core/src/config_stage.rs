@@ -5,6 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Explain the profile boundary when a config destination is a link.
+pub const CONFIG_LINK_MESSAGE: &str = "config.toml is a link; Clipmonger does not replace links, edit the target file or replace the link with a file";
+
 /// A complete private config file waiting for atomic replacement.
 pub struct ConfigStage {
     target: PathBuf,
@@ -21,10 +24,28 @@ impl ConfigStage {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         match fs::symlink_metadata(target) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(std::io::Error::other(CONFIG_LINK_MESSAGE));
+            }
             Ok(meta) if !meta.file_type().is_file() => {
                 return Err(std::io::Error::other("invalid config target"))
             }
-            Ok(_) => {}
+            Ok(meta) => {
+                // Atomic replacement must respect an owner's refusal of writes.
+                #[cfg(unix)]
+                let readonly = {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode() & 0o200 == 0
+                };
+                #[cfg(not(unix))]
+                let readonly = meta.permissions().readonly();
+                if readonly {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "config.toml is read-only; check its permissions",
+                    ));
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }

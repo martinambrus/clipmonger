@@ -717,13 +717,14 @@ fn explicit_autostart_rejects_symlink_before_native_apply() {
     let target = fixture.path.join("other");
     fs::write(&target, b"untouched").unwrap();
     std::os::unix::fs::symlink(&target, fixture.path.join("config.toml")).unwrap();
-    assert!(fixture
+    let error = fixture
         .state
         .handle(
             "config.set",
-            &json!({"key":"autostart.enabled","value":true})
+            &json!({"key":"autostart.enabled","value":true}),
         )
-        .is_err());
+        .unwrap_err();
+    assert!(error.message.contains("config.toml is a link; Clipmonger does not replace links, edit the target file or replace the link with a file"), "{}", error.message);
     assert_eq!(fs::read(target).unwrap(), b"untouched");
     assert_eq!(fake.counts(), (0, 0, 0));
 }
