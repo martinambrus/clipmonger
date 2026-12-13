@@ -3723,6 +3723,9 @@ impl PreparedRestore {
         // Config is managed only when the validated archive supplies it. Legacy
         // archives must leave unrelated config links and bytes alone.
         check_restore_components(&prepared.profile, prepared.has_config)?;
+        if prepared.has_config {
+            crate::config_stage::ConfigStage::check_target(&prepared.profile.join("config.toml"))?;
+        }
         if is_ancestor_managed(src, &prepared.profile, prepared.has_config)? {
             return Err(CoreError::Unsupported {
                 message: "restore source aliases managed component".to_string(),
@@ -3759,6 +3762,9 @@ impl PreparedRestore {
         let mut installed: Vec<PathBuf> = Vec::new();
         let install = (|| {
             check_restore_components(&self.profile, self.has_config)?;
+            if self.has_config {
+                crate::config_stage::ConfigStage::check_target(&self.profile.join("config.toml"))?;
+            }
             for (index, name) in [
                 DB_NAME,
                 "clipstore.sqlite3-wal",

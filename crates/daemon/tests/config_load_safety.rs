@@ -644,3 +644,47 @@ fn config_set_environment_child() {
     assert!(file.contains("max_images = 8"));
     assert_eq!(profile.status()["config"]["history"]["max_items"], 777);
 }
+
+#[cfg(unix)]
+#[test]
+fn restore_read_only_config_refuses_before_preservation_or_profile_changes() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let profile = Profile::new(b"[history]\nmax_items=17\n");
+    let archive = profile.dir.join("incoming.zip");
+    profile
+        .state
+        .handle("backup.create", &json!({"dest":archive}))
+        .unwrap();
+    let path = profile.dir.join("config.toml");
+    let raw = b"[history]\nmax_items='private-bad-value'\n";
+    fs::write(&path, raw).unwrap();
+    profile.state.set_config(Config::load(&path).unwrap());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let before = profile.status();
+    let inode = fs::metadata(&path).unwrap().ino();
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(&profile.dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let files = names();
+    let result = profile
+        .state
+        .handle("backup.restore", &json!({"src":archive}));
+    let after = profile.status();
+    let bytes = fs::read(&path).unwrap();
+    let new_inode = fs::metadata(&path).unwrap().ino();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let error = result.unwrap_err();
+    assert!(error
+        .message
+        .contains("config.toml is read-only; check its permissions"));
+    assert_eq!(bytes, raw);
+    assert_eq!(inode, new_inode);
+    assert_eq!(after, before);
+    assert_eq!(names(), files);
+    assert_eq!(profile.backups(), Vec::<PathBuf>::new());
+}

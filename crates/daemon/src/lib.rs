@@ -5796,6 +5796,8 @@ impl DaemonState {
             .profile_op
             .lock()
             .map_err(|_| IpcError::new("internal", "profile op poisoned".to_string()))?;
+        clipmonger_core::config_stage::ConfigStage::check_target(&profile.join("config.toml"))
+            .map_err(|error| IpcError::new("backend", format!("backup.restore: {error}")))?;
         // Prepare before closing Store
         let prepared = Store::prepare_restore(Path::new(src), &profile)
             .map_err(|e| IpcError::new(e.code(), e.to_string()))?;

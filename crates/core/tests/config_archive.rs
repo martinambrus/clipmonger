@@ -432,3 +432,36 @@ fn non_table_config_is_archived_but_restore_refuses_without_content() {
         assert!(!error.to_string().contains("private-bad-value"));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn restore_rechecks_config_write_access_before_moving_profile_files() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let scratch = Scratch::new();
+    let archive = scratch.archive(Some(RAW));
+    let dest = scratch.0.join("destination");
+    let store = Store::open(&dest).unwrap();
+    let id = seed(&store);
+    let config = dest.join("config.toml");
+    fs::write(&config, b"# untouched").unwrap();
+    let prepared = Store::prepare_restore(&archive, &dest).unwrap();
+    store.close().unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o400)).unwrap();
+    let before = fs::metadata(&config).unwrap();
+    let db = fs::read(dest.join("clipstore.sqlite3")).unwrap();
+    let result = prepared.install_and_open();
+    let bytes = fs::read(&config).unwrap();
+    let after = fs::metadata(&config).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    let failure = result.unwrap_err();
+    assert!(failure
+        .error
+        .to_string()
+        .contains("config.toml is read-only; check its permissions"));
+    assert!(failure.recovery_dir.is_none());
+    assert_eq!(bytes, b"# untouched");
+    assert_eq!(before.ino(), after.ino());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    assert_eq!(fs::read(dest.join("clipstore.sqlite3")).unwrap(), db);
+    assert_data(failure.store.as_ref().unwrap(), id);
+}
