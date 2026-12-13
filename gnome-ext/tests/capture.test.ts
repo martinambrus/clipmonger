@@ -15,12 +15,13 @@ let contentReads: string[] = [];
 let textReads = 0;
 let readOrder: string[] = [];
 let focusWindow: any = null;
+let contentBytes = new Uint8Array([1, 2]);
 (globalThis as any).__captureShell = {
   St: { ClipboardType: { CLIPBOARD: 1 }, Clipboard: { get_default: () => ({
     get_mimetypes: () => mimeRead(),
     get_text: (_type: number, done: (_c: unknown, value: string) => void) => { textReads++; readOrder.push('text/plain'); done(null, text); },
     get_content: (_type: number, mime: string, done: (_c: unknown, value: unknown) => void) => {
-      readOrder.push(mime); contentReads.push(mime); done(null, { get_data: () => new Uint8Array([1, 2]) });
+      readOrder.push(mime); contentReads.push(mime); done(null, { get_data: () => contentBytes });
     },
   }) } },
   Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
@@ -38,6 +39,7 @@ const { CaptureRelay } = await import('../src/capture.js');
 
 function fixture(failedHook = false, diff = new PollDiff()) {
   contentReads = [];
+  contentBytes = new Uint8Array([1, 2]);
   textReads = 0;
   readOrder = [];
   focusWindow = null;
@@ -213,4 +215,36 @@ test('relay sees the KDE password hint after 32 raw targets including invalid na
   assert.deepEqual(params.event.offers, []);
   assert.deepEqual(params.payloads, {});
   f.relay.stop();
+});
+
+
+test('relay never reuses a previous copy picture when an unchanged Office owner starts splitting', async () => {
+  for (const enableByFocus of [false, true]) {
+    const diff = new PollDiff();
+    const f = fixture(false, diff);
+    mimeRead = () => ['image/png'];
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png']);
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png']);
+
+    ownerChanged!();
+    text = 'Office copy B';
+    contentBytes = new Uint8Array([3, 4]);
+    mimeRead = () => ['image/png', 'text/plain', 'application/x-openoffice-objectdescriptor-xml'];
+    focusWindow = { get_wm_class: () => 'libreoffice-writer' };
+    if (enableByFocus) diff.officePictureSplit = ['libreoffice-calc'];
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png']);
+
+    if (enableByFocus) focusWindow = { get_wm_class: () => 'libreoffice-calc' };
+    else diff.officePictureSplit = ['libreoffice-writer'];
+    await f.poll();
+    const reports = f.frames.filter((frame) => frame.method === 'capture.report');
+    assert.equal((reports.at(-1)!.params as any).payloads['image/png'], 'AwQ=');
+    assert.deepEqual(contentReads, ['image/png', 'image/png']);
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png', 'image/png']);
+    f.relay.stop();
+  }
 });
