@@ -129,10 +129,11 @@ test('raw sanity cap permits 256 targets and privacy still sees names beyond it'
 });
 
 test('real Calc targets request Office pictures with the GNOME identity used by copySource', async () => {
-  const source = copySource({ ids: ['org.libreoffice'], appId: 'org.libreoffice' },
+  const ids = ['org.libreoffice', 'libreoffice-calc', 'soffice.bin'];
+  const source = copySource({ ids, appId: 'org.libreoffice' },
     { ids: [], appId: null }, { ids: [], appId: null });
-  assert.deepEqual(source, { ids: ['org.libreoffice'], appId: 'org.libreoffice' });
-  for (const [program, expected] of [['org.libreoffice', true], ['libreoffice-calc', false]] as const) {
+  assert.deepEqual(source, { ids, appId: 'org.libreoffice' });
+  for (const [program, expected] of [['org.libreoffice', true], ['libreoffice-calc', true], ['soffice.bin', true], ['soffice', false]] as const) {
     const diff = new PollDiff();
     diff.officePictureSplit = [program];
     const decision = diff.decide({ offers: offersFor(calcTargets).map((offer) => offer.mime === 'image/png'
@@ -145,7 +146,7 @@ test('real Calc targets request Office pictures with the GNOME identity used by 
       decision.offers, decision.truncated, source.appId, decision.truncatedOffers, source.ids, decision.officePictures);
     const params = frames.at(-1)!.params as any;
     assert.equal(params.event.source_app, 'org.libreoffice');
-    assert.deepEqual(params.event.source_apps, ['org.libreoffice']);
+    assert.deepEqual(params.event.source_apps, ids);
     assert.equal(params.payloads['text/plain'], 'Q2FsYyBjZWxs');
     assert.equal(params.payloads['image/png'], expected ? 'AQI=' : undefined);
     assert.ok(params.event.offers.some((offer: any) => officeDocumentOffer(offer.mime)));
