@@ -589,7 +589,10 @@ pub struct Config {
     /// Problems from the original file, retained for the daemon's status channel.
     #[serde(skip)]
     pub load_problems: Vec<ConfigLoadProblem>,
-    /// File settings before process-local environment overrides.
+    /// File settings as loaded, before process-local environment overrides.
+    /// Only the overridden keys are kept current here; other fields can be
+    /// stale after in-place edits, so read the file view through
+    /// `without_env()`, never from this field directly.
     #[serde(skip)]
     pub env_source: Option<Box<Self>>,
     /// Applied environment values, skipped when serializing settings.
