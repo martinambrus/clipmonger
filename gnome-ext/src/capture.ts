@@ -257,9 +257,12 @@ export class CaptureRelay {
       const selection = (globalThis as any).global?.display?.get_selection?.();
       this.selectionHandler = selection?.connect('owner-changed', (_s: any, type: number) => {
         if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
-          const focus = focusedWindowIds();
-          this.ownerFocus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
           this.initialCapture = false; this.ownerGeneration++; this.ownerChanged = true; this.sensitiveReported = null;
+          this.ownerFocus = null;
+          try {
+            const focus = focusedWindowIds();
+            this.ownerFocus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
+          } catch { /* a disposed window leaves poll-time focus as the fallback */ }
         }
       }) ?? null;
     } catch (error) {
@@ -333,7 +336,8 @@ export class CaptureRelay {
 
   private async pollOnce(): Promise<void> {
     this.ipc.relay.resumeCaptureIfDue();
-    const current = focusedWindowIds();
+    let current: FocusIds = { ids: [], appId: null, popup: true };
+    try { current = focusedWindowIds(); } catch { /* unknown focus uses the last poll's fallback */ }
     // A real copy-time window identifies the source even if the user switches
     // before polling. Popup-derived or missing samples still need the union.
     const source = this.selectionHandler === null
