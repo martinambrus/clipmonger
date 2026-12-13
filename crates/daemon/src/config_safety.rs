@@ -15,7 +15,11 @@ use super::{ConfigStage, DaemonState};
 impl DaemonState {
     pub(super) fn config_load_status(&self) -> Value {
         self.config.lock().map_or(Value::Null, |config| {
-            let backup = self.config_backup.lock().ok().and_then(|b| b.clone()).flatten();
+            let backup = if config.load_problems.is_empty() {
+                None
+            } else {
+                self.config_backup.lock().ok().and_then(|b| b.clone()).flatten()
+            };
             json!({
                 "config": &*config,
                 "load_problems": config.load_problems,

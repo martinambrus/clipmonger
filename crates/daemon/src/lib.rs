@@ -5657,6 +5657,10 @@ impl DaemonState {
                 })?;
         }
         self.save_config_candidate(&candidate, &profile.join("config.toml"), key, old_enabled)?;
+        candidate.load_problems.retain(|problem| {
+            problem.key != key
+                && !problem.key.strip_prefix(key).is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
+        });
         let retention_changed = previous_limits != retention_limits(&candidate);
         self.publish_config(candidate);
         if retention_changed {

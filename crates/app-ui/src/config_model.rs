@@ -656,12 +656,19 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
     if keys.is_empty() {
         return None;
     }
+    let whole_file = snapshot["load_problems"].as_array()?.iter()
+        .any(|problem| problem["key"] == "config.toml");
     let (id, name) = snapshot
         .get("broken_backup")
         .and_then(Value::as_str)
         .map_or(("config.load_problems_pending", ""), |name| {
             ("config.load_problems_saved", name)
         });
+    let id = match (whole_file, id) {
+        (true, "config.load_problems_saved") => "config.load_unreadable_saved",
+        (true, _) => "config.load_unreadable_pending",
+        _ => id,
+    };
     Some(
         strings::text(id)
             .replace("{name}", name)
