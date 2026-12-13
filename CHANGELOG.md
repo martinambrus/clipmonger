@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- The invalid-config notice describes safer defaults for privacy switches
+  without claiming that every wrong-typed list keeps its protection.
+
 - Backups with ignore patterns past the runtime cap or combined regex limit
   can be restored; Settings reports those limits again after restore.
 
@@ -239,7 +242,7 @@ reserved for the release that passes all seg-11 §5 gates.
   Windows ACLs, before replacing the file.
 
 - One wrong value in config.toml no longer resets every setting: only that
-  setting uses its default, and a wrong privacy setting uses the safer choice.
+  setting uses its default, and a wrong privacy switch uses the safer choice.
   Settings lists the settings that were not valid. Before the first change is
   saved over such a file, the original is kept as
   `config.toml.broken-<number>`. A file that cannot be read, is a link or is
