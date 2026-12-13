@@ -1,6 +1,5 @@
 // Pure IPC wire codec (crates/ipc/src/proto.rs + proto/methods.rs).
 // No gi:// imports: unit-testable under node --test.
-import { sha256Hex } from './checksum.js';
 export { sha256Hex, useNativeSha256 } from './checksum.js';
 
 export const IPC_VERSION = 'ipc/v1';
@@ -81,23 +80,6 @@ export function decodeEnvelope(line: string): Envelope {
   if (!['req', 'res', 'event', 'cancel'].includes(env.kind)) throw new CodecError('decode_failed', `bad kind ${String(env.kind)}`);
   if (typeof env.id !== 'string' || !env.id) throw new CodecError('decode_failed', 'missing id');
   return env;
-}
-
-export interface BlobChunk { seq: number; data_b64: string; eof: boolean; sha256?: string }
-/** Split raw bytes into 256 KiB blob.put chunks; sha256 (total hex) only on the eof chunk. */
-export function chunkPayload(bytes: Uint8Array): BlobChunk[] {
-  const total = sha256Hex(bytes);
-  if (bytes.length === 0) return [{ seq: 0, data_b64: '', eof: true, sha256: total }];
-  const chunks: BlobChunk[] = [];
-  const count = Math.ceil(bytes.length / CHUNK_RAW_BYTES);
-  for (let i = 0; i < count; i++) {
-    const piece = bytes.subarray(i * CHUNK_RAW_BYTES, (i + 1) * CHUNK_RAW_BYTES);
-    const last = i === count - 1;
-    const chunk: BlobChunk = { seq: i, data_b64: base64Encode(piece), eof: last };
-    if (last) chunk.sha256 = total;
-    chunks.push(chunk);
-  }
-  return chunks;
 }
 
 const req = (id: string, method: string, params: unknown): Envelope => ({ v: IPC_VERSION, id, kind: 'req', method, params });

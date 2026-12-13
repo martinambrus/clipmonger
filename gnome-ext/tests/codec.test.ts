@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   encodeEnvelope as encodeEnvelopeBytes, decodeEnvelope, helloRequest, pingRequest, captureReportRequest,
-  hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest, eventsSubscribeRequest, pasteAssistDoneRequest, blobPutRequests, chunkPayload,
+  hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest, eventsSubscribeRequest, pasteAssistDoneRequest, blobPutRequests,
   sha256Hex, base64Encode, base64Decode, createIdGen, CodecError, CHUNK_RAW_BYTES, type Envelope,
 } from '../src/codec.js';
 const encodeEnvelope = (env: Envelope): string => encodeEnvelopeBytes(env).line;
@@ -69,17 +69,19 @@ test('base64 padding cases roundtrip', () => {
 });
 
 test('chunk math: 0B, 1B, boundary, and 3MiB -> exactly 12 chunks', () => {
-  const empty = chunkPayload(new Uint8Array(0));
+  const chunksFor = (bytes: Uint8Array) => [...blobPutRequests(createIdGen(), 'clip-1', 'image/png', bytes, sha256Hex(bytes))]
+    .map(frame => frame.params as { seq: number; data_b64: string; eof: boolean; sha256?: string });
+  const empty = chunksFor(new Uint8Array(0));
   assert.equal(empty.length, 1); assert.equal(empty[0].eof, true); assert.equal(empty[0].data_b64, '');
   assert.equal(empty[0].sha256, sha256Hex(''));
-  assert.equal(chunkPayload(new Uint8Array(1)).length, 1);
-  const exact = chunkPayload(new Uint8Array(CHUNK_RAW_BYTES));
+  assert.equal(chunksFor(new Uint8Array(1)).length, 1);
+  const exact = chunksFor(new Uint8Array(CHUNK_RAW_BYTES));
   assert.equal(exact.length, 1); assert.equal(exact[0].eof, true); assert.ok(exact[0].sha256);
-  const plusOne = chunkPayload(new Uint8Array(CHUNK_RAW_BYTES + 1));
+  const plusOne = chunksFor(new Uint8Array(CHUNK_RAW_BYTES + 1));
   assert.equal(plusOne.length, 2); assert.equal(plusOne[0].sha256, undefined); assert.equal(plusOne[1].seq, 1);
 
   const threeMiB = new Uint8Array(3 * 1024 * 1024).map((_, i) => i % 251);
-  const chunks = chunkPayload(threeMiB);
+  const chunks = chunksFor(threeMiB);
   assert.equal(chunks.length, 12);
   chunks.forEach((c, i) => {
     assert.equal(c.seq, i);
