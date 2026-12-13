@@ -4324,11 +4324,6 @@ fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
             options.mode(0o600);
         }
         let mut out_f = options.open(&out).map_err(CoreError::Io)?;
-        #[cfg(unix)]
-        if out == tmp.join("config.toml") {
-            use std::os::unix::fs::PermissionsExt;
-            out_f.set_permissions(fs::Permissions::from_mode(0o600))?;
-        }
         let mut take = (&mut e).take(RESTORE_MAX_ENTRY + 1);
         let n = std::io::copy(&mut take, &mut out_f).map_err(CoreError::Io)?;
         if n > RESTORE_MAX_ENTRY {
