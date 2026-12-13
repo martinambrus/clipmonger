@@ -983,3 +983,66 @@ test('owner change during the startup sensitive read removes initial', async () 
     assert.deepEqual(flags(f.frames), [false]);
   } finally { f.relay.stop(); }
 });
+
+test('successful delivery clears the give-up slot after failures on two connections', async () => {
+  const f = fixture();
+  try {
+    f.fail(); await f.poll(); f.reconnect(); await f.poll();
+    assert.equal((f.relay as any).failedReport.generations.size, 2);
+    f.recover(); await f.poll();
+    assert.equal((f.relay as any).failedReport, null);
+    assert.equal((f.relay as any).pendingReport, null);
+    await f.poll();
+    assert.equal(f.frames.length, 3);
+  } finally { f.relay.stop(); }
+});
+
+test('a different fingerprint receives a fresh three-connection give-up slot', async () => {
+  const f = fixture();
+  try {
+    f.fail(); await f.poll(); f.reconnect(); await f.poll();
+    text = 'different failing fingerprint'; ownerChanged!(); await f.poll();
+    assert.equal((f.relay as any).failedReport.generations.size, 1);
+    f.reconnect(); await f.poll();
+    assert.equal((f.relay as any).failedReport.generations.size, 2);
+    f.reconnect(); await f.poll();
+    assert.equal((f.relay as any).failedReport, null);
+    f.recover(); await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 5);
+  } finally { f.relay.stop(); }
+});
+
+test('sensitive give-up commits even when its third failed send crosses a reconnect', async () => {
+  const f = fixture();
+  try {
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    f.fail(); await f.poll(); f.reconnect(); await f.poll(); f.reconnect();
+    const ipc = (f.relay as any).ipc;
+    const request = ipc.request;
+    ipc.request = async (frame: Envelope) => { f.reconnect(); return request(frame); };
+    await f.poll(); ipc.request = request; f.recover();
+    assert.equal((f.relay as any).sensitiveReported, ['text/plain', PASSWORD_HINT_MIME].join('\n'));
+    assert.equal((f.relay as any).pendingReport, null);
+    assert.equal((f.relay as any).failedReport, null);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 3);
+    assert.ok(f.frames.every(frame => (frame.params as any).event.sensitive));
+    assert.deepEqual(flags(f.frames), [true, true, true]);
+  } finally { f.relay.stop(); }
+});
+
+test('normal commit clears the pending report after success or a terminal refusal', async () => {
+  for (const refused of [false, true]) {
+    const f = fixture();
+    try {
+      f.fail(); await f.poll();
+      assert.ok((f.relay as any).pendingReport);
+      if (refused) f.fail(new Error('terminal refusal'));
+      else f.recover();
+      await f.poll();
+      assert.equal((f.relay as any).pendingReport, null);
+      await f.poll();
+      assert.equal(f.frames.length, 2);
+    } finally { f.relay.stop(); }
+  }
+});

@@ -210,3 +210,35 @@ test('cumulative inline overflow routes the largest payload as a blob before rep
   assert.ok(params.event.offers.every((offer: any) => offer.inline_b64 === undefined));
   assert.ok(frames.every(frame => new TextEncoder().encode(encodeEnvelope(frame)).length <= MAX_LINE_BYTES));
 });
+
+for (const mime of ['text/plain', 'text/x-Ľ"\\\t']) {
+  for (const routed of [0, 1]) {
+    for (const overflow of [0, 1]) {
+      test(`routing boundary with ${JSON.stringify(mime)}, ${routed} planned blobs and ${overflow} extra byte`, async () => {
+        const offers = [mime, 'text/html', 'text/rtf'].map((key, index) => ({
+          mime: key, bytes_hint: 12000 - index * 3000, bytes: new Uint8Array(12000 - index * 3000), hash: '',
+        }));
+        // Measure the expected wire frame independently of the routing estimator.
+        const sample: Envelope[] = [];
+        await emitCaptureReport(createIdGen(), async frame => { sample.push(frame); }, offers, [], 'Ľ');
+        const expected = structuredClone(sample[0]);
+        const params = expected.params as any;
+        if (routed) { params.event.offers[0].blob = true; delete params.payloads[mime]; }
+        const padding = MAX_LINE_BYTES - new TextEncoder().encode(JSON.stringify(expected)).length;
+        const frames: Envelope[] = [];
+        await emitCaptureReport(createIdGen(), async frame => { encodeEnvelope(frame); frames.push(frame); }, offers, [], 'Ľ' + 'x'.repeat(padding + overflow));
+        const blobs = frames.filter(frame => frame.method === 'blob.put');
+        assert.equal(blobs.length, routed + overflow);
+        assert.deepEqual(blobs.map(frame => (frame.params as any).mime), offers.slice(0, routed + overflow).map(offer => offer.mime));
+        const report = frames.at(-1)!;
+        assert.equal(report.method, 'capture.report');
+        if (!overflow) assert.equal(new TextEncoder().encode(encodeEnvelope(report)).length, MAX_LINE_BYTES);
+        const result = report.params as any;
+        assert.equal(Object.keys(result.payloads).length, offers.length - blobs.length);
+        assert.deepEqual(result.event.offers.filter((offer: any) => offer.blob).map((offer: any) => offer.mime), blobs.map(frame => (frame.params as any).mime));
+        assert.ok(blobs.every(frame => (frame.params as any).clip === result.event.clip));
+        assert.equal(new Set(frames.map(frame => frame.id)).size, frames.length);
+      });
+    }
+  }
+}
