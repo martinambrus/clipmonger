@@ -237,6 +237,7 @@ fn norm_hotkey(hotkey: Option<&str>) -> Option<String> {
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RestoreFault {
+    ExtractSync(usize),
     OldMove(usize),
     NewMove(usize),
     NewOpen,
@@ -4306,7 +4307,7 @@ fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
             indices.push(i);
         }
     }
-    for i in indices {
+    for (sync_index, i) in indices.into_iter().enumerate() {
         let mut e = zip.by_index(i).map_err(|e| zip_err(&e))?;
         let out = tmp.join(
             e.enclosed_name()
@@ -4321,6 +4322,10 @@ fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
         if n > RESTORE_MAX_ENTRY {
             return Err(unsupported("zip entry exceeds size cap"));
         }
+        // Directory syncing after rename cannot make unsynced file data durable.
+        restore_point!(RestoreFault::ExtractSync(sync_index))?;
+        out_f.sync_all().map_err(CoreError::Io)?;
+        let _ = sync_index;
     }
     Ok(())
 }

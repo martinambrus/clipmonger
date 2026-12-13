@@ -515,3 +515,26 @@ fn config_recheck_refuses_changed_type_before_any_old_move() {
     assert!(store.get_clip(id).unwrap().is_some());
     assert!(profile.join("config.toml").is_dir());
 }
+
+#[test]
+fn extracted_file_sync_failures_leave_the_profile_untouched() {
+    let scratch = Scratch::new();
+    let (archive, profile, id) = setup(&scratch);
+    let file_count = zip::ZipArchive::new(fs::File::open(&archive).unwrap())
+        .unwrap()
+        .len();
+    for index in 0..file_count {
+        faults(&[RestoreFault::ExtractSync(index)]);
+        let error = Store::prepare_restore(&archive, &profile)
+            .err()
+            .expect("a file sync failure must stop restore before installation");
+        assert!(error.to_string().contains("ExtractSync"));
+        let store = Store::open(&profile).unwrap();
+        assert_original(&store, id, &profile);
+        store.close().unwrap();
+        assert!(!fs::read_dir(&profile).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name();
+            name.to_string_lossy().starts_with(".restore-") && name != ".restore-older"
+        }));
+    }
+}
