@@ -123,9 +123,16 @@ fn invalid_incoming_restore_config_is_refused_before_any_install() {
         .collect();
     drop(source);
     for invalid in [
-        "[history]\nmax_items='bad'\n",
-        "not [TOML",
-        "[popup]\npaste_chords=[{app='private-app', chord='future-chord'}]\n",
+        "[history]\nmax_items='bad'\n".to_string(),
+        "not [TOML".to_string(),
+        "[popup]\npaste_chords=[{app='private-app', chord='future-chord'}]\n".to_string(),
+        "[privacy]\nignore_patterns=['(bad']\n".to_string(),
+        "[privacy]\nignore_patterns=[5]\n".to_string(),
+        format!(
+            "[history]\nmax_items='bad'\n[privacy]\nignore_patterns={}\n",
+            serde_json::to_string(&(0..101).map(|i| format!("^secret{i}$")).collect::<Vec<_>>())
+                .unwrap()
+        ),
     ] {
         let mut output = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
         for (name, bytes) in &entries {
@@ -213,9 +220,17 @@ fn load_problem_logs_child() {
     #[cfg(unix)]
     if !running_as_root() {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(profile.dir.join("config.toml"), fs::Permissions::from_mode(0o200)).unwrap();
+        fs::set_permissions(
+            profile.dir.join("config.toml"),
+            fs::Permissions::from_mode(0o200),
+        )
+        .unwrap();
         assert!(profile.set(7).is_err());
-        fs::set_permissions(profile.dir.join("config.toml"), fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(
+            profile.dir.join("config.toml"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
     }
     let records: Vec<serde_json::Value> = runtime_log::global_tail(&profile.dir, Role::Daemon, 10)
         .unwrap()
@@ -227,15 +242,15 @@ fn load_problem_logs_child() {
     }
     #[cfg(unix)]
     if !running_as_root() {
-    let failure = records
-        .iter()
-        .find(|r| r["event"] == "config.backup_failed")
-        .expect("backup failure is logged");
-    assert_eq!(failure["class"], "io");
-    assert!(failure["code"].is_string());
-    for key in failure.as_object().unwrap().keys() {
-        assert!(["ts", "sev", "event", "class", "code"].contains(&key.as_str()));
-    }
+        let failure = records
+            .iter()
+            .find(|r| r["event"] == "config.backup_failed")
+            .expect("backup failure is logged");
+        assert_eq!(failure["class"], "io");
+        assert!(failure["code"].is_string());
+        for key in failure.as_object().unwrap().keys() {
+            assert!(["ts", "sev", "event", "class", "code"].contains(&key.as_str()));
+        }
     }
     let text = serde_json::to_string(&records).unwrap();
     for value in ["private-invalid-value", "private-program", "private-method"] {
@@ -277,8 +292,14 @@ fn unreadable_file_starts_with_defaults_but_refuses_edits() {
     let edit = profile.set(7);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let error = edit.unwrap_err();
-    assert!(error.message.contains("could not preserve the original file"), "{}", error.message);
-    assert!(profile.backups().is_empty());
+    assert!(
+        error
+            .message
+            .contains("could not preserve the original file"),
+        "{}",
+        error.message
+    );
+    assert_eq!(profile.backups(), Vec::<PathBuf>::new());
     assert_eq!(profile.status(), before);
     assert_eq!(fs::read(path).unwrap(), raw);
 }
@@ -426,13 +447,25 @@ fn read_only_invalid_config_is_refused_before_any_backup() {
     let path = profile.dir.join("config.toml");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
     let error = profile.set(7).unwrap_err();
-    assert!(error.message.contains("config.toml is read-only; check its permissions"), "{}", error.message);
-    assert!(profile.backups().is_empty(), "a refused edit must not preserve a copy");
+    assert!(
+        error
+            .message
+            .contains("config.toml is read-only; check its permissions"),
+        "{}",
+        error.message
+    );
+    assert!(
+        profile.backups().is_empty(),
+        "a refused edit must not preserve a copy"
+    );
     assert_eq!(profile.status()["save_blocked"], "read_only");
     assert!(profile.status()["broken_backup"].is_null());
     assert_eq!(fs::read(&path).unwrap(), raw);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(profile.status()["save_blocked"].is_null(), "status follows repaired permissions");
+    assert!(
+        profile.status()["save_blocked"].is_null(),
+        "status follows repaired permissions"
+    );
 }
 
 #[cfg(unix)]
@@ -448,9 +481,112 @@ fn linked_invalid_config_is_refused_without_copying_the_target() {
         assert_eq!(before["save_blocked"], "link");
         let error = profile.set(7).unwrap_err();
         assert!(error.message.contains("config.toml is a link; Clipmonger does not replace links. Edit the target file, or replace the link with a normal file."), "{}", error.message);
-        assert!(profile.backups().is_empty(), "the link target must not be copied");
+        assert!(
+            profile.backups().is_empty(),
+            "the link target must not be copied"
+        );
         assert_eq!(fs::read(&target).unwrap(), raw);
         assert!(path.is_symlink());
         assert_eq!(profile.status(), before);
     }
+}
+
+fn restore_pattern_limit_backup(patterns: &[String], expected_key: &str, expected_reason: &str) {
+    let raw = format!(
+        "[privacy]\nignore_patterns={}\n",
+        serde_json::to_string(patterns).unwrap()
+    );
+    let profile = Profile::new(raw.as_bytes());
+    assert_eq!(
+        profile.status()["load_problems"][0]["reason"],
+        expected_reason
+    );
+    let archive = profile.dir.join("pattern-limits.zip");
+    profile
+        .state
+        .handle("backup.create", &json!({"dest":archive}))
+        .expect("this version can create this backup");
+    profile.set(7).unwrap();
+    assert_eq!(
+        profile.backups().len(),
+        1,
+        "the destination already preserved an earlier file"
+    );
+    let path = profile.dir.join("config.toml");
+    fs::write(&path, b"[history]\nmax_items=17\n").unwrap();
+    profile.state.set_config(Config::load(&path).unwrap());
+    profile
+        .state
+        .handle("backup.restore", &json!({"src":archive}))
+        .expect("runtime regex limits must not prevent restoring our own backup");
+    assert_eq!(fs::read(&path).unwrap(), raw.as_bytes());
+    let status = profile.status();
+    assert_eq!(status["load_problems"].as_array().unwrap().len(), 1);
+    assert_eq!(status["load_problems"][0]["key"], expected_key);
+    assert_eq!(status["load_problems"][0]["reason"], expected_reason);
+    assert_eq!(
+        status["config"]["privacy"]["ignore_patterns"]
+            .as_array()
+            .unwrap()
+            .len(),
+        100
+    );
+    assert_eq!(profile.backups().len(), 1);
+    profile.set(8).unwrap();
+    assert_eq!(
+        profile.backups().len(),
+        2,
+        "the restored file needs its own original copy"
+    );
+    let saved = profile.status();
+    let backup = saved["broken_backup"].as_str().unwrap();
+    assert_eq!(fs::read(profile.dir.join(backup)).unwrap(), raw.as_bytes());
+    assert!(profile.state.handle("history.list", &json!({})).is_ok());
+}
+
+#[test]
+fn restore_accepts_a_backup_with_patterns_past_the_cap() {
+    restore_pattern_limit_backup(
+        &(0..101).map(|i| format!("^secret{i}$")).collect::<Vec<_>>(),
+        "privacy.ignore_patterns[100]",
+        "too many patterns",
+    );
+}
+
+#[test]
+fn restore_accepts_a_backup_with_a_combined_pattern_limit() {
+    restore_pattern_limit_backup(
+        &(0..100).map(|i| format!(r"{i}\w{{8}}")).collect::<Vec<_>>(),
+        "privacy.ignore_patterns",
+        "combined pattern set exceeds limits",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn write_only_config_reports_a_block_only_when_preservation_needs_read_access() {
+    use std::os::unix::fs::PermissionsExt;
+    if running_as_root() {
+        eprintln!("skipped: root bypasses file permissions");
+        return;
+    }
+    let profile = Profile::new(b"[history]\nmax_items=17\n");
+    let path = profile.dir.join("config.toml");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+    let blocked = profile.status()["save_blocked"].clone();
+    let result = profile.set(7);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    result.expect("a clean config does not need a preservation read");
+    assert!(blocked.is_null());
+
+    let profile = Profile::new(b"[history]\nmax_images='typo'\n[privacy]\nstrict='typo'\n");
+    profile.set(7).unwrap();
+    let path = profile.dir.join("config.toml");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
+    let blocked = profile.status()["save_blocked"].clone();
+    let result = profile.set(8);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    result.expect("an original already preserved does not need another read");
+    assert!(blocked.is_null());
+    assert_eq!(profile.backups().len(), 1);
 }

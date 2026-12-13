@@ -5725,16 +5725,18 @@ impl DaemonState {
         } else {
             None
         };
-        if let Some(cfg) = candidate
-            .as_ref()
-            .filter(|cfg| !cfg.load_problems.is_empty())
-        {
+        if let Some(cfg) = candidate.as_ref().filter(|cfg| {
+            cfg.load_problems
+                .iter()
+                .any(config_safety::restore_rejects_problem)
+        }) {
             return Err(IpcError::new(
                 "config",
                 format!(
                     "backup.restore: invalid incoming config: {}",
                     cfg.load_problems
                         .iter()
+                        .filter(|problem| config_safety::restore_rejects_problem(problem))
                         .map(|problem| problem.key.as_str())
                         .collect::<Vec<_>>()
                         .join(", ")
@@ -5751,6 +5753,12 @@ impl DaemonState {
         }
         let result = self.install_prepared_restore(prepared)?;
         if let Some(cfg) = candidate {
+            if !cfg.load_problems.is_empty() {
+                if let Ok(mut backup) = self.config_backup.lock() {
+                    // The restored file needs its own original copy before any edit.
+                    *backup = config_safety::ConfigBackup::Pending;
+                }
+            }
             let enabled = cfg.autostart.enabled;
             self.publish_config(cfg);
             let warning = match self.autostart_service() {

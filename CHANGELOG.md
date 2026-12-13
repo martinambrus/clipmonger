@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- Backups with ignore patterns past the runtime cap or combined regex limit
+  can be restored; Settings reports those limits again after restore.
+
 - Update-notice choices are marked saved only after the daemon accepts them.
   A refused choice keeps its previous value and shows the reason in the footer.
 
