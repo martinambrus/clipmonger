@@ -4319,7 +4319,7 @@ fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
         let mut options = fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
-        if out == tmp.join("config.toml") {
+        {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
