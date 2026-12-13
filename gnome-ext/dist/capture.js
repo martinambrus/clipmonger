@@ -356,6 +356,7 @@ export class CaptureRelay {
             const offers = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
             const failedBinaryOffers = [];
             let textRead = false;
+            let exhaustedText = false;
             let discardOfficePictures = false;
             // A change during this read sets the flag again for the next poll.
             const changed = this.ownerChanged || this.selectionHandler === null;
@@ -403,7 +404,7 @@ export class CaptureRelay {
                             this.ipc.relay.recordSuccess();
                             return;
                         }
-                        this.exhaustedTextOwner = ownerGeneration;
+                        exhaustedText = true;
                     }
                     else
                         this.textReadFailures = 0;
@@ -469,6 +470,9 @@ export class CaptureRelay {
                 this.binaryReadFailures = 0;
             const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
             if (decision.kind === 'Report') {
+                // Stop late text from creating a second entry only when a fallback exists.
+                if (exhaustedText)
+                    this.exhaustedTextOwner = ownerGeneration;
                 console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
                 const reportInitial = this.beginReport(decision.fingerprint, initial, ownerGeneration);
                 const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));

@@ -572,6 +572,35 @@ test('exhausted text reads stay unavailable until the clipboard owner changes', 
         f.relay.stop();
     }
 });
+for (const rich of [false, true]) {
+    test(`failed text reads ${rich ? 'stop after reporting rich formats' : 'keep retrying when there is nothing to report'}`, async () => {
+        const f = fixture();
+        try {
+            mimeRead = () => rich ? ['text/plain', 'text/html'] : ['text/plain'];
+            textRead = done => done(null);
+            for (let poll = 0; poll < 5; poll++)
+                await f.poll();
+            assert.equal(f.frames.length, rich ? 1 : 0);
+            assert.equal(textReads, rich ? 3 : 5);
+            textRead = done => done('text-only recovery');
+            await f.poll();
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            assert.equal(textReads, rich ? 3 : 7);
+            const params = f.frames[0].params;
+            assert.equal(params.payloads['text/plain'], rich ? undefined : Buffer.from('text-only recovery').toString('base64'));
+            assert.equal(params.payloads['text/html'], rich ? 'AQI=' : undefined);
+            ownerChanged();
+            textRead = done => done('new owner text');
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+            assert.equal(f.frames[1].params.payloads['text/plain'], Buffer.from('new owner text').toString('base64'));
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
 test('without an owner signal exhausted text reads keep polling for recovery', async () => {
     const f = fixture(true);
     try {

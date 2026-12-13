@@ -203,8 +203,10 @@ reserved for the release that passes all seg-11 §5 gates.
   other formats, preventing partial copies followed by a second history entry.
   After three consecutive failed reads from the same owner, the available
   formats are captured so an unresponsive program cannot block capture.
-  When clipboard owner signals are available, text reads then stop until the
-  owner changes, preventing a second entry if the text becomes readable later.
+  When clipboard owner signals are available and a fallback is reported, text
+  reads then stop until the owner changes, preventing a second entry if the
+  text becomes readable later. Text-only copies keep retrying until readable
+  when failed reads leave nothing to capture.
 
 - GNOME Wayland: copies made while Clipmonger is stopped or restarting are
   retried when it reconnects. Refused copies are not repeatedly submitted;
