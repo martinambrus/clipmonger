@@ -278,8 +278,6 @@ These are known in 0.5.0 and not bugs in your setup:
   used window rather than the one before it.
 - A paste into a Windows administrator window needs the popup to be opened
   with the hotkey.
-- The Windows installer does not upgrade in place: uninstall the old
-  version first (your history is kept).
 - The Linux packages are unsigned and there is no package repository yet.
 - The macOS app is signed ad hoc and not notarized; Accessibility access
   must be granted again after each update.
