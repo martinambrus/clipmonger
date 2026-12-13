@@ -221,6 +221,37 @@ fn load_reports_patterns_dropped_at_the_compile_cap_with_original_indices() {
 }
 
 #[test]
+fn load_stops_validating_patterns_after_the_cap() {
+    use clipmonger_core::ignore_patterns::MAX_PATTERNS;
+    let mut patterns: Vec<_> = (0..MAX_PATTERNS).map(|i| format!("^secret{i}$")).collect();
+    patterns.insert(0, "(bad".into());
+    let kept = patterns[1..].to_vec();
+    patterns.extend((0..200).map(|_| "(bad".to_string()));
+    patterns.push("^overflow$".into());
+    let entries: Vec<_> = patterns
+        .iter()
+        .map(|pattern| serde_json::json!(pattern))
+        .chain([serde_json::json!(7)])
+        .collect();
+    let raw = format!(
+        "[privacy]\nignore_patterns={}\n",
+        serde_json::to_string(&entries).unwrap()
+    );
+    let cfg = Profile::new(&raw).load();
+    assert_eq!(cfg.privacy.ignore_patterns, kept);
+    assert_eq!(cfg.load_problems.len(), 203);
+    assert_eq!(cfg.load_problems[0].key, "privacy.ignore_patterns[0]");
+    assert_eq!(cfg.load_problems[0].reason, "invalid pattern");
+    for (index, problem) in cfg.load_problems[1..].iter().enumerate() {
+        assert_eq!(
+            problem.key,
+            format!("privacy.ignore_patterns[{}]", MAX_PATTERNS + 1 + index)
+        );
+        assert_eq!(problem.reason, "too many patterns");
+    }
+}
+
+#[test]
 fn load_reports_patterns_that_cannot_compile_together() {
     use clipmonger_core::ignore_patterns::{validate, validate_all};
     let patterns: Vec<_> = (0..100).map(|i| format!(r"{i}\w{{8}}")).collect();
