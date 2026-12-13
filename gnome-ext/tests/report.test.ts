@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { emitCaptureReport } from '../src/report.js';
-import { CHUNK_RAW_BYTES, createIdGen, type Envelope } from '../src/codec.js';
+import { CHUNK_RAW_BYTES, MAX_LINE_BYTES, encodeEnvelope, createIdGen, type Envelope } from '../src/codec.js';
 import { PollDiff } from '../src/polddiff.js';
 
 test('actual relay preflights mixed truncation before any blob upload', async () => {
@@ -180,4 +180,33 @@ test('blank Office text retains its selection picture', () => {
   ], nowMs: 0 });
   assert.ok(decision.kind === 'Report');
   assert.ok(decision.offers.some((offer) => offer.mime === 'image/png' && offer.bytes));
+});
+
+
+test('200 KiB text plus 200 KiB HTML reports each payload once within the codec limit', async () => {
+  const frames: Envelope[] = [];
+  const size = 200 * 1024;
+  const offers = ['text/plain', 'text/html'].map(mime => ({ mime, bytes_hint: size, bytes: new Uint8Array(size), hash: '' }));
+  await emitCaptureReport(createIdGen(), async frame => { encodeEnvelope(frame); frames.push(frame); }, offers, [], null);
+  assert.deepEqual(frames.map(frame => frame.method), ['capture.report']);
+  const params = frames[0].params as any;
+  assert.equal(Object.keys(params.payloads).length, 2);
+  for (const offer of params.event.offers) assert.equal(offer.inline_b64, undefined);
+  assert.ok(new TextEncoder().encode(encodeEnvelope(frames[0])).length <= MAX_LINE_BYTES);
+});
+
+test('cumulative inline overflow routes the largest payload as a blob before reporting', async () => {
+  const frames: Envelope[] = [];
+  const specs: Array<[string, number]> = [['text/plain', 256], ['text/html', 250], ['text/rtf', 240], ['image/png', 100]];
+  const offers = specs.map(([mime, kib]) => ({ mime, bytes_hint: kib * 1024, bytes: new Uint8Array(kib * 1024), hash: '' }));
+  await emitCaptureReport(createIdGen(), async frame => { encodeEnvelope(frame); frames.push(frame); }, offers, [], 'Ľ'.repeat(128));
+  assert.deepEqual(frames.map(frame => frame.method), ['blob.put', 'capture.report']);
+  assert.equal((frames[0].params as any).mime, 'text/plain');
+  const params = frames[1].params as any;
+  assert.equal(params.event.clip, (frames[0].params as any).clip);
+  assert.equal(params.payloads['text/plain'], undefined);
+  assert.equal(Object.keys(params.payloads).length, 3);
+  assert.deepEqual(params.event.offers.filter((offer: any) => offer.blob).map((offer: any) => offer.mime), ['text/plain']);
+  assert.ok(params.event.offers.every((offer: any) => offer.inline_b64 === undefined));
+  assert.ok(frames.every(frame => new TextEncoder().encode(encodeEnvelope(frame)).length <= MAX_LINE_BYTES));
 });
