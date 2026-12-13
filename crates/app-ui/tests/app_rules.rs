@@ -7384,7 +7384,7 @@ fn paste_as_is_enabled_for_file_lists_and_too_long_text_in_both_layouts() {
 #[test]
 fn settings_shows_invalid_config_notice_and_clears_it_after_clean_load() {
     let mut rig = Rig::closed();
-    let prefix = "Some settings in config.toml were not valid and use their defaults: ";
+    let prefix = "Some settings in config.toml were not valid: ";
     let warning = |pass: &Pass| {
         pass.texts
             .iter()
@@ -7403,6 +7403,7 @@ fn settings_shows_invalid_config_notice_and_clears_it_after_clean_load() {
     let pending =
         warning(&rig.show_settings()).expect("Settings shows the rejected key before any edit");
     assert!(pending.contains("monitor.format_limits.html"));
+    assert!(pending.contains("Clipmonger uses the default for each, the safer choice for privacy settings, and keeps the valid entries of lists."));
     assert!(pending.contains("will be saved"));
     assert!(!pending.contains("was saved"));
     rig.push(UiEvent::Config(json!({
@@ -7411,7 +7412,7 @@ fn settings_shows_invalid_config_notice_and_clears_it_after_clean_load() {
         "broken_backup":"config.toml.broken-123"
     })));
     rig.tick();
-    assert_eq!(warning(&rig.show_settings()).unwrap(), format!("{prefix}monitor.format_limits.html. A copy of the original file was saved as config.toml.broken-123 before it was changed."));
+    assert_eq!(warning(&rig.show_settings()).unwrap(), format!("{prefix}monitor.format_limits.html. Clipmonger uses the default for each, the safer choice for privacy settings, and keeps the valid entries of lists. A copy of the original file was saved as config.toml.broken-123 before it was changed."));
     rig.push(UiEvent::Config(json!({"config":{},"load_problems":[]})));
     rig.tick();
     assert!(warning(&rig.show_settings()).is_none());
@@ -7420,13 +7421,26 @@ fn settings_shows_invalid_config_notice_and_clears_it_after_clean_load() {
 #[test]
 fn settings_explains_whole_file_defaults_and_hides_a_stale_backup() {
     let mut rig = Rig::closed();
+    let base = "config.toml could not be read, so all settings use their defaults.";
     for reason in ["invalid TOML", "unreadable"] {
+        let permissions = if reason == "unreadable" {
+            " Changes are not saved until the file can be read; check its permissions."
+        } else {
+            ""
+        };
+        let backup_pending = if reason == "unreadable" {
+            ""
+        } else {
+            " A copy of the original file will be saved before it is changed."
+        };
         rig.push(UiEvent::Config(json!({"config":{},"load_problems":[{"key":"config.toml","reason":reason}],"broken_backup":null})));
         rig.tick();
-        assert!(rig.show_settings().painted("config.toml could not be read, so all settings use their defaults. A copy of the original file will be saved before it is changed."));
+        assert!(rig
+            .show_settings()
+            .painted(&format!("{base}{permissions}{backup_pending}")));
         rig.push(UiEvent::Config(json!({"config":{},"load_problems":[{"key":"config.toml","reason":reason}],"broken_backup":"config.toml.broken-123"})));
         rig.tick();
-        assert!(rig.show_settings().painted("config.toml could not be read, so all settings use their defaults. A copy of the original file was saved as config.toml.broken-123 before it was changed."));
+        assert!(rig.show_settings().painted(&format!("{base}{permissions} A copy of the original file was saved as config.toml.broken-123 before it was changed.")));
     }
     rig.push(UiEvent::Config(
         json!({"config":{},"load_problems":[],"broken_backup":"config.toml.broken-123"}),

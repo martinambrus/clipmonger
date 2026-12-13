@@ -656,17 +656,24 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
     if keys.is_empty() {
         return None;
     }
-    let whole_file = snapshot["load_problems"]
+    let file_problem = snapshot["load_problems"]
         .as_array()?
         .iter()
-        .any(|problem| problem["key"] == "config.toml");
+        .find(|problem| problem["key"] == "config.toml");
     let (id, name) = snapshot
         .get("broken_backup")
         .and_then(Value::as_str)
         .map_or(("config.load_problems_pending", ""), |name| {
             ("config.load_problems_saved", name)
         });
-    let id = match (whole_file, id) {
+    let details = if file_problem.is_some_and(|p| p["reason"] == "unreadable") {
+        format!(" {}", strings::text("config.load_unreadable_permissions"))
+    } else if file_problem.is_some() && name.is_empty() {
+        format!(" {}", strings::text("config.load_backup_pending"))
+    } else {
+        String::new()
+    };
+    let id = match (file_problem.is_some(), id) {
         (true, "config.load_problems_saved") => "config.load_unreadable_saved",
         (true, _) => "config.load_unreadable_pending",
         _ => id,
@@ -674,7 +681,8 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
     Some(
         strings::text(id)
             .replace("{name}", name)
-            .replace("{keys}", &keys),
+            .replace("{keys}", &keys)
+            .replace("{details}", &details),
     )
 }
 
