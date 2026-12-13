@@ -2528,6 +2528,47 @@ test('t19 a second offline hinted copy without owner signals replaces its hash',
   } finally { f.relay.stop(); }
 });
 
+test('t19 Ready local pause still observes secrets before their owner exits', async () => {
+  const f = fixture();
+  for (let i = 0; i < 3; i++) f.connection.recordFailure(new Error('local read failure'));
+  mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+  text = 'secret copied while locally paused';
+  try {
+    await f.poll();
+    assert.equal(textReads, 1);
+    assert.equal(f.frames.length, 0);
+    assert.equal(f.connection.capturePaused, true);
+    ownerChanged!(); mimeRead = () => ['text/plain', 'image/png'];
+    await f.poll();
+    assert.equal(textReads, 1); assert.deepEqual(contentReads, []);
+    f.clock.advance(30000);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    assert.equal((f.frames[0].params as any).event.sensitive, true);
+  } finally { f.relay.stop(); }
+});
+
+for (const noSignal of [false, true]) {
+  test(`t19 paused source refusals survive resume without ordinary reads, signal=${!noSignal}`, async () => {
+    const f = fixture(noSignal, new PollDiff({ denylist: ['private-editor'] }));
+    for (let i = 0; i < 3; i++) f.connection.recordFailure(new Error('local read failure'));
+    focusWindow = { get_wm_class: () => 'private-editor' };
+    try {
+      await f.poll();
+      focusWindow = { get_wm_class: () => 'allowed-editor' };
+      for (let i = 0; i < 4; i++) await f.poll();
+      assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
+      assert.equal(f.connection.capturePaused, true);
+      f.clock.advance(30000);
+      for (let i = 0; i < 4; i++) await f.poll();
+      assert.equal(f.frames.length, 0);
+      if (!noSignal) ownerChanged!();
+      text = 'next allowed copy'; await f.poll();
+      assert.equal(f.frames.length, 1);
+    } finally { f.relay.stop(); }
+  });
+}
+
 test('t19 sensitive observation never falls back to unbounded St reads', async () => {
   const f = fixture();
   const display = (globalThis as any).global.display;
