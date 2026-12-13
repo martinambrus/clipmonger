@@ -1,12 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { extensionPackageRoot, readCalcTargets } from './calc-targets.js';
 import { PollDiff, officeDocumentOffer, PASSWORD_HINT_MIME } from '../src/polddiff.js';
 import { copySource } from '../src/config.js';
 import { emitCaptureReport } from '../src/report.js';
 import { createIdGen } from '../src/codec.js';
-const calcTargets = readFileSync(new URL('../../tests/fixtures/calc-targets.txt', import.meta.url), 'utf8')
-    .trimEnd().split('\n').slice(1);
+const calcTargets = readCalcTargets(import.meta.url);
 const enc = (s) => new TextEncoder().encode(s);
 const validMime = (mime) => mime.length <= 128 && mime.includes('/') && /^[\x20-\x7e]+$/.test(mime);
 const offersFor = (mimes) => mimes.map((mime) => ({ mime,
@@ -134,5 +133,14 @@ test('real Calc targets request Office pictures with the GNOME identity used by 
         assert.equal(params.payloads['text/plain'], 'Q2FsYyBjZWxs');
         assert.equal(params.payloads['image/png'], expected ? 'AQI=' : undefined);
         assert.ok(params.event.offers.some((offer) => officeDocumentOffer(offer.mime)));
+    }
+});
+test('Calc fixture loads relative to both source and compiled test modules', () => {
+    const root = extensionPackageRoot(import.meta.url);
+    for (const name of ['mime-targets', 'capture']) {
+        const sourceModule = new URL(`tests/${name}.test.ts`, root);
+        const compiledModule = new URL(`dist/tests/${name}.test.js`, root);
+        assert.deepEqual(readCalcTargets(sourceModule.href), calcTargets);
+        assert.deepEqual(readCalcTargets(compiledModule.href), calcTargets);
     }
 });

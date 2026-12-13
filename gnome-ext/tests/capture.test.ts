@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readCalcTargets } from './calc-targets.js';
 import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
 import { createIdGen, type Envelope } from '../src/codec.js';
 import type { IpcClient } from '../src/ipc.js';
@@ -105,8 +105,7 @@ test('an empty first poll consumes initial', async () => {
 
 test('relay captures exact Calc targets without reading or reporting the long descriptor', async () => {
   const f = fixture();
-  mimeRead = () => readFileSync(new URL('../../tests/fixtures/calc-targets.txt', import.meta.url), 'utf8')
-    .trimEnd().split('\n').slice(1);
+  mimeRead = () => readCalcTargets(import.meta.url);
   await f.poll();
   assert.equal(textReads, 1);
   assert.deepEqual(contentReads, ['text/rtf', 'text/html']);
@@ -150,8 +149,7 @@ test('strict relay sees an invalid configured target among 40 offers before any 
 });
 
 test('relay reads Calc text before pictures and only fetches pictures when the real source ids request splitting', async () => {
-  const targets = readFileSync(new URL('../../tests/fixtures/calc-targets.txt', import.meta.url), 'utf8')
-    .trimEnd().split('\n').slice(1);
+  const targets = readCalcTargets(import.meta.url);
   for (const reversed of [false, true]) {
     for (const split of [[], ['libreoffice-calc'], ['soffice']]) {
       const diff = new PollDiff();
