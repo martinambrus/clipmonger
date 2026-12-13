@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- Settings now names config.toml values that could not be loaded and shows
+  the original file backup name after the first edit.
+
 - Before changing settings loaded from an invalid config.toml, the daemon
   saves the original bytes once to a private config.toml.broken timestamped
   file. Failed backup writes refuse the edit; invalid archive configs remain

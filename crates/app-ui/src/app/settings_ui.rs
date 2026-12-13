@@ -19,6 +19,7 @@ pub struct ConfigWindowState {
     pub tab: String,
     pub edits: std::collections::HashMap<String, String>,
     pub error: String,
+    pub load_notice: Option<String>,
     pub caps_text: String,
     /// When a popup-hotkey change applies (from the daemon caps).
     pub hotkey_apply: config_model::HotkeyApply,
@@ -79,6 +80,7 @@ impl ConfigWindowState {
             tab: "History".to_string(),
             edits: std::collections::HashMap::new(),
             error: String::new(),
+            load_notice: None,
             caps_text: String::new(),
             hotkey_apply: config_model::HotkeyApply::Live,
             version_text: String::new(),
@@ -216,6 +218,10 @@ pub fn render_config_viewport(
                 }
             }
         });
+        if let Some(notice) = &config.load_notice {
+            ui.label(notice);
+            ui.separator();
+        }
         if !config.error.is_empty() {
             ui.label(&config.error);
             ui.separator();
