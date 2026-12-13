@@ -643,6 +643,32 @@ pub fn parse_edit(kind: Kind, text: &str) -> Option<Value> {
     }
 }
 
+/// Settings notice from the daemon's existing full config reply.
+#[must_use]
+pub fn config_load_notice(snapshot: &Value) -> Option<String> {
+    let keys = snapshot
+        .get("load_problems")?
+        .as_array()?
+        .iter()
+        .filter_map(|problem| problem.get("key")?.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if keys.is_empty() {
+        return None;
+    }
+    let (id, name) = snapshot
+        .get("broken_backup")
+        .and_then(Value::as_str)
+        .map_or(("config.load_problems_pending", ""), |name| {
+            ("config.load_problems_saved", name)
+        });
+    Some(
+        strings::text(id)
+            .replace("{name}", name)
+            .replace("{keys}", &keys),
+    )
+}
+
 /// Staged config document: saved snapshot plus pending edits.
 #[derive(Debug, Clone, Default)]
 pub struct ConfigDoc {

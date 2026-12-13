@@ -1130,6 +1130,7 @@ impl PopupApp {
                 if let Ok(mut config) = self.config.lock() {
                     let config = &mut *config;
                     config.doc = Some(doc);
+                    config.load_notice = config_model::config_load_notice(&body);
                     // Keep the typed text of settings that show an error.
                     let errors = &config.field_errors;
                     config.edits.retain(|key, _| errors.contains_key(key));
