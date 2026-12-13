@@ -1103,3 +1103,73 @@ fn skipped_restore_settings_log_child() {
         }
     }
 }
+
+#[test]
+fn retention_purge_logs_the_callers_operation() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "restore_tests::retention_origin_child",
+            "--ignored",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "owned runtime-log child"]
+fn retention_origin_child() {
+    use clipmonger_core::runtime_log::{self, Role};
+    let fixture = Fixture::new();
+    runtime_log::init_global(&fixture.path, Role::Daemon).unwrap();
+    for origin in ["backup_restore", "config_set", "retention_scheduled"] {
+        fixture
+            .state
+            .handle(
+                "config.set",
+                &json!({"key":"history.max_items","value":100}),
+            )
+            .unwrap();
+        assert!(fixture.state.ingest_capture(
+            "test",
+            false,
+            &[("text/plain".into(), origin.as_bytes().to_vec())]
+        ));
+        match origin {
+            "backup_restore" => {
+                fs::write(
+                    fixture.path.join("config.toml"),
+                    b"[history]\nmax_items=1\n",
+                )
+                .unwrap();
+                fixture
+                    .state
+                    .handle("backup.create", &json!({"dest":fixture.archive}))
+                    .unwrap();
+                fixture.restore().unwrap();
+            }
+            "config_set" => {
+                fixture
+                    .state
+                    .handle("config.set", &json!({"key":"history.max_items","value":1}))
+                    .unwrap();
+            }
+            _ => {
+                let mut config = clipmonger_core::Config::default();
+                config.history.max_items = 1;
+                fixture.state.set_config(config);
+                fixture.state.enforce_retention_now().unwrap();
+            }
+        }
+        let record = runtime_log::global_tail(&fixture.path, Role::Daemon, 100)
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|r| r["event"] == "retention.purged")
+            .unwrap();
+        assert_eq!(record["origin"], origin);
+        assert_eq!(fixture.texts().len(), 1);
+    }
+}

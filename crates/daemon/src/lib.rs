@@ -4192,9 +4192,9 @@ impl DaemonState {
             daemon_runtime_emit(
                 clipmonger_core::runtime_log::Severity::Info,
                 "retention.purged",
-                &[("count", &purged.to_string()), ("origin", "scheduled")],
+                &[("count", &purged.to_string()), ("origin", operation)],
             );
-            eprintln!("daemon: scheduled retention purged {purged} clips");
+            eprintln!("daemon: {operation} retention purged {purged} clips");
             self.notify_history_changed();
         }
         Ok(purged)
