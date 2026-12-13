@@ -10,7 +10,8 @@ use clipmonger_core::Config;
 use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
 
-use super::{ConfigStage, DaemonState};
+use super::DaemonState;
+use clipmonger_core::config_stage::ConfigStage;
 
 impl DaemonState {
     pub(super) fn config_load_status(&self) -> Value {
@@ -81,7 +82,7 @@ impl DaemonState {
         let text = candidate
             .to_toml()
             .map_err(|_| IpcError::new("backend", "config.set: serialization failed".into()))?;
-        let mut stage = ConfigStage::create(target, text.as_bytes())
+        let stage = ConfigStage::create(target, text.as_bytes())
             .map_err(|_| IpcError::new("backend", "config.set: staging failed".into()))?;
         if let Err(error) = self.apply_autostart_sync(candidate.autostart.enabled) {
             return Err(IpcError::new(
@@ -89,14 +90,13 @@ impl DaemonState {
                 "config.set: autostart was not applied; OS state may have changed".into(),
             ));
         }
-        if fs::rename(&stage.path, target).is_err() {
+        if stage.commit().is_err() {
             let _ = self.apply_autostart_sync(old_enabled);
             return Err(IpcError::new(
                 "backend",
                 "config.set: commit failed; OS state may differ".into(),
             ));
         }
-        stage.committed = true;
         Ok(())
     }
 }

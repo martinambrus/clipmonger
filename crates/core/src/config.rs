@@ -693,7 +693,7 @@ impl Config {
         })
     }
 
-    /// Save as TOML with user-only (0600) file permissions on Unix.
+    /// Atomically save TOML with user-only (0600) file permissions on Unix.
     ///
     /// # Errors
     ///
@@ -706,14 +706,7 @@ impl Config {
             }
         }
         let text = self.to_toml()?;
-        std::fs::write(path, text)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mut perms = std::fs::metadata(path)?.permissions();
-            perms.set_mode(0o600);
-            std::fs::set_permissions(path, perms)?;
-        }
+        crate::config_stage::ConfigStage::create(path, text.as_bytes())?.commit()?;
         Ok(())
     }
 

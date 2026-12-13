@@ -234,6 +234,7 @@ reserved for the release that passes all seg-11 §5 gates.
 - An invalid value in config.toml now defaults only that setting, preserving
   other settings and unknown keys instead of resetting the whole configuration.
   Invalid privacy flags use the stricter choice and privacy lists keep valid entries.
+  Settings writes replace the file atomically with a private, fully written copy.
 
 - GNOME Wayland: copies from LibreOffice and programs offering many clipboard
   formats are captured even when some target names cannot be used. The GNOME

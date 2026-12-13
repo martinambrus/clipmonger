@@ -1,0 +1,52 @@
+use clipmonger_core::Config;
+use std::fs;
+
+#[test]
+fn save_replaces_an_existing_file_with_a_private_complete_file() {
+    let dir = std::env::temp_dir().join(format!("config-atomic-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    fs::write(&path, b"old bytes").unwrap();
+    #[cfg(unix)]
+    let old_inode = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&path).unwrap().ino()
+    };
+    let mut config = Config::default();
+    config.history.max_items = 17;
+    config.save(&path).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), config.to_toml().unwrap());
+    #[cfg(unix)] {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        assert_ne!(metadata.ino(), old_inode, "save must replace the file rather than truncate it");
+    }
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_save_in_read_only_directory_preserves_old_bytes() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::process::Command::new("id").arg("-u").output().unwrap().stdout == b"0\n" {
+        eprintln!("skipped: root bypasses directory permissions");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("config-atomic-{}", uuid::Uuid::now_v7()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let raw = b"# original bytes\n[history]\nmax_items=17\n";
+    fs::write(&path, raw).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = Config::default().save(&path);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let entries = fs::read_dir(&dir).unwrap().count();
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(result.is_err());
+    assert_eq!(bytes, raw);
+    assert_eq!(entries, 1, "no partial staging file is left behind");
+}
