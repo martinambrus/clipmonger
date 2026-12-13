@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Restoring a backup immediately applies its history and picture limits. A failed
+  trim logs a warning while keeping the restored data and settings available.
+
 - Update-notice save errors stay visible through unrelated Settings changes and
   pending retries. An unconfirmed save shows an error and allows another try.
 

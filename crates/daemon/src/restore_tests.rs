@@ -946,3 +946,103 @@ fn unclean_config_autostart_edit_backs_up_once_even_when_os_apply_fails() {
     assert_eq!(fs::read(fixture.path.join(name)).unwrap(), raw);
     assert_eq!(after["config"]["autostart"]["enabled"], true);
 }
+
+#[test]
+fn restore_applies_item_and_picture_retention_before_replying() {
+    let fixture = Fixture::new();
+    for (mime, bytes) in [
+        ("text/plain", b"second".as_slice()),
+        ("text/plain", b"third".as_slice()),
+        ("image/png", b"picture-one".as_slice()),
+        ("image/png", b"picture-two".as_slice()),
+    ] {
+        assert!(fixture
+            .state
+            .ingest_capture("test", false, &[(mime.into(), bytes.to_vec())]));
+    }
+    let raw = b"[history]\nmax_items=1\nmax_images=1\n";
+    fs::write(fixture.path.join("config.toml"), raw).unwrap();
+    fixture
+        .state
+        .handle("backup.create", &json!({"dest":fixture.archive}))
+        .unwrap();
+    assert_eq!(fixture.texts().len(), 5);
+    // The default fixture has no autostart service, so this also covers warning replies.
+    let reply = fixture.restore().unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["autostart_warning"]["code"], "unavailable");
+    let clips = fixture
+        .state
+        .with_store(|store| Ok(store.list_history(100, 0, false).unwrap()))
+        .unwrap();
+    assert_eq!(clips.len(), 2);
+    assert_eq!(
+        clips
+            .iter()
+            .filter(|clip| clip.formats == ["image/png"])
+            .count(),
+        1
+    );
+    assert!(clips.iter().any(|clip| clip.preview == "third"));
+}
+
+#[test]
+fn restore_retention_failure_warns_once_and_keeps_restored_state() {
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "restore_tests::restore_retention_failure_child",
+            "--ignored",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+#[ignore = "owned runtime-log child"]
+fn restore_retention_failure_child() {
+    use clipmonger_core::runtime_log::{self, Role};
+    let fixture = Fixture::new();
+    assert!(fixture.state.ingest_capture(
+        "test",
+        false,
+        &[("text/plain".into(), b"second".to_vec())]
+    ));
+    let raw = b"[history]\nmax_items=1\n";
+    fs::write(fixture.path.join("config.toml"), raw).unwrap();
+    fixture
+        .state
+        .handle("backup.create", &json!({"dest":fixture.archive}))
+        .unwrap();
+    runtime_log::init_global(&fixture.path, Role::Daemon).unwrap();
+    *fixture.state.restore_hook.lock().unwrap() = Some(Box::new(|prepared| {
+        Connection::open(prepared.incoming().join("clipstore.sqlite3")).unwrap()
+            .execute_batch("CREATE TRIGGER refuse_trim BEFORE DELETE ON clips BEGIN SELECT RAISE(FAIL, 'private-retention-detail'); END;").unwrap();
+    }));
+    assert_eq!(fixture.restore().unwrap()["ok"], true);
+    assert_eq!(
+        fixture
+            .state
+            .handle("config.get", &json!({"key":"history.max_items"}))
+            .unwrap()["config"],
+        1
+    );
+    assert_eq!(fs::read(fixture.path.join("config.toml")).unwrap(), raw);
+    assert_eq!(fixture.texts().len(), 2);
+    let lines = runtime_log::global_tail(&fixture.path, Role::Daemon, 100).unwrap();
+    let records: Vec<serde_json::Value> = lines
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let failures: Vec<_> = records
+        .iter()
+        .filter(|r| r["event"] == "retention.failed")
+        .collect();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0]["sev"], "warn");
+    assert_eq!(failures[0]["operation"], "backup_restore");
+    assert!(failures[0]["class"].is_string());
+    assert!(failures[0]["code"].is_string());
+    assert!(!lines.join("\n").contains("private-retention-detail"));
+}
