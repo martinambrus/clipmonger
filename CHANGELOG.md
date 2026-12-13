@@ -171,6 +171,11 @@ reserved for the release that passes all seg-11 §5 gates.
   a newly skipped copy, raises the privacy skip count or uses up **Ignore
   next copy**, including private content from a password manager.
 
+- GNOME Wayland: a failed clipboard text read is retried before storing the
+  other formats, preventing partial copies followed by a second history entry.
+  After three consecutive failed reads from the same owner, the available
+  formats are captured so an unresponsive program cannot block capture.
+
 - GNOME Wayland: copies made while Clipmonger is stopped or restarting are
   retried when it reconnects. Refused copies are not repeatedly submitted,
   and reconnecting does not duplicate content already in history.

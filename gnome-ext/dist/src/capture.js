@@ -1,6 +1,6 @@
 import { officeDocumentOffer } from './polddiff.js';
-// Shell glue: St.Clipboard 500 ms poll feeding PollDiff. Async reads only; a
-// wedged read degrades to capture-paused (3 failures) and never blocks Shell.
+// Shell glue: St.Clipboard 500 ms poll feeding PollDiff. Async reads only.
+// Text reads retry on later polls; transport failures can pause capture.
 import St from 'gi://St';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
@@ -29,22 +29,36 @@ export function windowAppIds(win) {
     catch { /* process gone or not ours */ }
     return ids.filter((id) => typeof id === 'string' && id !== '');
 }
-/** SHA-256 hex of `bytes` in GLib's C code (the pure-JS hash blocks the
- * Shell's main loop on large payloads); `undefined` lets the pure fallback
- * run if GLib fails. */
 /** The clipboard text. get_text may answer via callback or via a returned
  * promise, depending on Shell version; a callback that never fires must
- * not wedge the poll, so it gives up after 1.5 s with ''. */
+ * not wedge the poll. null distinguishes failure from an answered empty text. */
 function readText(clipboard) {
     return new Promise((resolve) => {
-        const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => { resolve(''); return GLib.SOURCE_REMOVE; });
-        const done = (t) => { GLib.source_remove(timer); resolve(t ?? ''); };
-        const returned = clipboard.get_text(St.ClipboardType.CLIPBOARD, (_c, t) => done(t));
-        if (returned && typeof returned.then === 'function') {
-            returned.then(done, () => done(''));
+        let settled = false;
+        let timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+            timer = null;
+            done(null);
+            return GLib.SOURCE_REMOVE;
+        });
+        function done(text) {
+            if (settled)
+                return;
+            settled = true;
+            if (timer !== null)
+                GLib.source_remove(timer);
+            resolve(typeof text === 'string' ? text : null);
+        }
+        try {
+            const returned = clipboard.get_text(St.ClipboardType.CLIPBOARD, (_c, text) => done(text));
+            if (returned && typeof returned.then === 'function')
+                returned.then(done, () => done(null));
+        }
+        catch {
+            done(null);
         }
     });
 }
+/** Hash natively because large payloads would block the Shell's main loop. */
 function nativeSha256(bytes) {
     try {
         return GLib.compute_checksum_for_bytes(GLib.ChecksumType.SHA256, GLib.Bytes.new(bytes)) ?? undefined;
@@ -107,6 +121,8 @@ export class CaptureRelay {
     initialCapture = true;
     ownerGeneration = 0;
     connectionGeneration;
+    textReadFailures = 0;
+    textReadOwner = '';
     /** The focused window's identities at the previous poll, and of the
      * last focused window that was not the popup. */
     previousFocus = { ids: [], appId: null };
@@ -143,6 +159,7 @@ export class CaptureRelay {
         if (this.timer !== null)
             return;
         this.ownerChanged = true;
+        this.textReadFailures = 0;
         try {
             const selection = globalThis.global?.display?.get_selection?.();
             this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
@@ -229,7 +246,7 @@ export class CaptureRelay {
                     this.ipc.relay.recordSuccess();
                     return;
                 }
-                const secret = new TextEncoder().encode(await readText(clipboard));
+                const secret = new TextEncoder().encode(await readText(clipboard) ?? '');
                 this.sensitiveTextHash = secret.length > 0 ? nativeSha256(secret) ?? null : null;
                 await completeReport(() => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
                     clip: newClipId(), origin: 'Clipboard', source_app: null,
@@ -282,9 +299,30 @@ export class CaptureRelay {
                     // depending on Shell version; a callback that never fires must
                     // not wedge isReading.
                     const text = await readText(clipboard);
+                    // A new owner needs its own allowance, including when it changes
+                    // while an old owner's text read is waiting on the watchdog.
+                    if (text === null && ownerGeneration !== this.ownerGeneration)
+                        return;
+                    const textReadOwner = `${this.ownerGeneration}:${mimes.slice().sort().join('\n')}`;
+                    if (textReadOwner !== this.textReadOwner) {
+                        this.textReadOwner = textReadOwner;
+                        this.textReadFailures = 0;
+                    }
+                    if (text === null) {
+                        this.textReadFailures++;
+                        if (this.textReadFailures < 3) {
+                            // Keep a startup/reconnect observation initial while retrying
+                            // its text, so a delayed read cannot duplicate old history.
+                            this.initialCapture = initial;
+                            this.ipc.relay.recordSuccess();
+                            return;
+                        }
+                    }
+                    else
+                        this.textReadFailures = 0;
                     if (!this.loggedFirstRead) {
                         this.loggedFirstRead = true;
-                        console.log(`clipmonger: clipboard read ok (${mimes.length} mimes, text=${text.length} chars)`);
+                        console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${text?.length ?? 'unavailable'} chars)`);
                     }
                     if (text) {
                         const bytes = new TextEncoder().encode(text);
