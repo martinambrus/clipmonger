@@ -12,6 +12,8 @@ import { POPUP_TITLE, copySource, formatLimit, type FocusIds } from './config.js
 import { nativeSha256 } from './native.js';
 import type { IpcClient } from './ipc.js';
 
+const UTF8_TEXT_MIME = /^\s*text\/plain\s*;\s*charset\s*=\s*utf-8\s*$/i;
+
 /** Every identity of `win` the denylist may name: GTK app id, WM_CLASS
  * class and instance, and the executable name of its process. */
 export function windowAppIds(win: any): string[] {
@@ -140,6 +142,8 @@ async function readOffer(state: BoundedState, clipboard: any, mime: string, targ
     if (offer !== undefined) return offer;
   }
   if (text) {
+    // This rare fallback lets St convert the owner's charset to UTF-8. St has
+    // no read bound, so check the encoded size before retaining the bytes.
     const value = await readText(clipboard);
     return value === null ? null : contentOffer(mime, new TextEncoder().encode(value), Math.min(limit, maxBytes));
   }
@@ -354,7 +358,8 @@ export class CaptureRelay {
         this.binaryReadOwner = binaryReadOwner;
         this.binaryReadFailures = 0;
       }
-      const selected = this.diff.captureMimes(mimes);
+      // Select UTF-8 MIME variants alike, but request the owner's original name.
+      const selected = this.diff.captureMimes(mimes.map(mime => UTF8_TEXT_MIME.test(mime) ? 'text/plain' : mime));
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
       const failedBinaryOffers: CachedBinaryOffer[] = [];
       let textRead = false;
@@ -383,8 +388,10 @@ export class CaptureRelay {
           // get_text may answer via callback or via a returned promise,
           // depending on Shell version; a callback that never fires must
           // not wedge isReading.
-          const target = mimesKnown ? (mimes.find(m => m.toLowerCase() === 'text/plain;charset=utf-8')
-            ?? mimes.find(m => m === 'UTF8_STRING') ?? mimes.find(m => m.split(';')[0] === 'text/plain') ?? null) : null;
+          // Raw bytes must be known UTF-8. Bare text/plain has no explicit
+          // charset, so leave it and other encodings to St's text negotiation.
+          const target = mimesKnown ? (mimes.find(m => UTF8_TEXT_MIME.test(m))
+            ?? mimes.find(m => m === 'UTF8_STRING') ?? null) : null;
           const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}`;
           const textOffer = this.textOffer?.key === key ? this.textOffer.offer
             : await readOffer(this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true);

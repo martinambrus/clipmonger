@@ -1838,7 +1838,7 @@ for (const failure of ['local', 'transport', 'mixed']) {
 test('bounded selection reads stop at a limit plus one and never upload the prefix', async () => {
     for (const [mime, limits, max, expected] of [
         ['image/png', { image: 3 }, 100, 4], ['text/html', {}, 3, 4],
-        ['text/plain', { text: 3 }, 100, 4], ['text/plain;charset=utf-8', {}, 3, 4],
+        ['UTF8_STRING', { text: 3 }, 100, 4], ['text/plain;charset=utf-8', {}, 3, 4],
     ]) {
         const f = fixture(false, new PollDiff({ maxBytes: max, formatLimits: limits }));
         mimeRead = () => [mime];
@@ -2039,18 +2039,18 @@ test('format-limited text skips rich companions while retaining an independent p
     for (const bounded of [false, true]) {
         const diff = new PollDiff({ maxBytes: 10, formatLimits: { text: 2 } });
         const f = fixture(false, diff);
-        mimeRead = () => ['image/png', 'text/html', 'application/rtf', 'text/rtf', 'text/plain'];
+        mimeRead = () => ['image/png', 'text/html', 'application/rtf', 'text/rtf', 'text/plain;charset=utf-8'];
         text = 'too long';
         const reads = [];
         if (bounded)
             boundedTransfer = (_type, mime, bound, stream, _cancel, done) => {
                 reads.push(mime);
-                stream.write(mime === 'text/plain' ? new TextEncoder().encode(text).subarray(0, bound) : new Uint8Array([1, 2]));
+                stream.write(mime === 'text/plain;charset=utf-8' ? new TextEncoder().encode(text).subarray(0, bound) : new Uint8Array([1, 2]));
                 queueMicrotask(() => done(null, {}));
             };
         try {
             await f.poll();
-            assert.deepEqual(bounded ? reads : ['text/plain', ...contentReads], ['text/plain', 'image/png']);
+            assert.deepEqual(bounded ? reads : readOrder, [bounded ? 'text/plain;charset=utf-8' : 'text/plain', 'image/png']);
             const params = f.frames[0].params;
             assert.deepEqual(params.payloads, { 'image/png': 'AQI=' });
             assert.deepEqual(params.event.truncated, []);
@@ -2084,7 +2084,7 @@ test('text over max_bytes skips every later payload and reports their unknown si
 test('bounded and skipped formats still suppress the paste that wrote them', async () => {
     const diff = new PollDiff({ maxBytes: 10, formatLimits: { text: 2 } });
     const f = fixture(false, diff);
-    mimeRead = () => ['text/plain', 'text/html', 'image/png'];
+    mimeRead = () => ['text/plain;charset=utf-8', 'text/html', 'image/png'];
     text = 'too long';
     f.relay.markSelfWrite([
         { mime: 'text/plain', bytes: new TextEncoder().encode(text) },
@@ -2092,7 +2092,7 @@ test('bounded and skipped formats still suppress the paste that wrote them', asy
         { mime: 'image/png', bytes: new Uint8Array([1, 2]) },
     ]);
     boundedTransfer = (_type, mime, bound, stream, _cancel, done) => {
-        stream.write(mime === 'text/plain' ? new TextEncoder().encode(text).subarray(0, bound) : new Uint8Array([1, 2]));
+        stream.write(mime === 'text/plain;charset=utf-8' ? new TextEncoder().encode(text).subarray(0, bound) : new Uint8Array([1, 2]));
         queueMicrotask(() => done(null, {}));
     };
     try {
@@ -2155,24 +2155,24 @@ test('a format limit above max_bytes still takes precedence before dropping the 
     for (const size of [4, 12]) {
         const diff = new PollDiff({ maxBytes: 3, formatLimits: { text: 10 } });
         const f = fixture(false, diff);
-        mimeRead = () => ['image/png', 'text/html', 'text/plain'];
+        mimeRead = () => ['image/png', 'text/html', 'text/plain;charset=utf-8'];
         const reads = [];
         boundedTransfer = (_type, mime, bound, stream, _cancel, done) => {
             reads.push([mime, bound]);
-            stream.write(mime === 'text/plain' ? new Uint8Array(Math.min(size, bound)).fill(65) : new Uint8Array([1, 2]));
+            stream.write(mime === 'text/plain;charset=utf-8' ? new Uint8Array(Math.min(size, bound)).fill(65) : new Uint8Array([1, 2]));
             queueMicrotask(() => done(null, {}));
         };
         try {
             await f.poll();
-            assert.deepEqual(reads[0], ['text/plain', 11]);
+            assert.deepEqual(reads[0], ['text/plain;charset=utf-8', 11]);
             const params = f.frames[0].params;
             if (size > 10) {
-                assert.deepEqual(reads.map(([mime]) => mime), ['text/plain', 'image/png']);
+                assert.deepEqual(reads.map(([mime]) => mime), ['text/plain;charset=utf-8', 'image/png']);
                 assert.deepEqual(params.payloads, { 'image/png': 'AQI=' });
                 assert.deepEqual(params.event.truncated, []);
             }
             else {
-                assert.deepEqual(reads.map(([mime]) => mime), ['text/plain']);
+                assert.deepEqual(reads.map(([mime]) => mime), ['text/plain;charset=utf-8']);
                 assert.deepEqual(params.payloads, {});
                 assert.deepEqual(params.event.truncated, ['text/plain']);
             }
@@ -2430,6 +2430,7 @@ test('oversize owner changes report separately with unknown bounded sizes', asyn
 });
 test('bounded empty null data is a successful cached empty text offer', async () => {
     const f = fixture();
+    mimeRead = () => ['text/plain;charset=utf-8'];
     nullData = true;
     let reads = 0;
     boundedTransfer = (_type, _mime, _bound, _stream, _cancel, done) => {
@@ -2451,18 +2452,79 @@ test('bounded text prefers UTF-8 targets independent of offer order', async () =
     for (const [mimes, expected] of [
         [['text/plain', 'UTF8_STRING', 'text/plain;charset=utf-8'], 'text/plain;charset=utf-8'],
         [['text/plain;charset=iso-8859-1', 'text/plain', 'UTF8_STRING'], 'UTF8_STRING'],
-        [['text/plain;charset=iso-8859-1', 'text/plain'], 'text/plain;charset=iso-8859-1'],
+        [['text/plain; charset = UTF-8'], 'text/plain; charset = UTF-8'],
+        [['TEXT/PLAIN;CHARSET=UTF-8'], 'TEXT/PLAIN;CHARSET=UTF-8'],
+        [[' text/plain ; CHARSET = utf-8 '], ' text/plain ; CHARSET = utf-8 '],
     ]) {
         const f = fixture();
         mimeRead = () => mimes;
+        const reads = [];
         boundedTransfer = (_type, target, _bound, stream, _cancel, done) => {
-            assert.equal(target, expected);
-            stream.write(new TextEncoder().encode('ľšč'));
+            reads.push(target);
+            stream.write(target.includes('iso-8859-1') ? new Uint8Array([0x63, 0x61, 0x66, 0xe9]) : new TextEncoder().encode('café'));
             queueMicrotask(() => done(null, {}));
         };
         try {
             await f.poll();
-            assert.equal(f.frames[0].params.payloads['text/plain'], Buffer.from('ľšč').toString('base64'));
+            assert.deepEqual(reads, [expected]);
+            assert.equal(textReads, 0);
+            assert.equal(f.frames[0].params.payloads['text/plain'], Buffer.from('café').toString('base64'));
+        }
+        finally {
+            f.relay.stop();
+        }
+    }
+});
+test('text without an explicit UTF-8 target uses St to encode Latin-1 as UTF-8', async () => {
+    for (const mimes of [
+        ['text/plain;charset=iso-8859-1'],
+        ['text/plain;charset=iso-8859-1', 'text/plain'],
+        ['text/plain'],
+    ]) {
+        const f = fixture();
+        mimeRead = () => mimes;
+        text = 'café';
+        const reads = [];
+        const latin1 = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
+        contentRead = (_mime, done) => done({ get_data: () => latin1 });
+        boundedTransfer = (_type, target, _bound, stream, _cancel, done) => {
+            reads.push(target);
+            stream.write(latin1);
+            queueMicrotask(() => done(null, {}));
+        };
+        try {
+            await f.poll();
+            const params = f.frames[0].params;
+            assert.equal(params.payloads['text/plain'], Buffer.from('café').toString('base64'));
+            assert.deepEqual(params.event.offers, [{ mime: 'text/plain', bytes_hint: 5 }]);
+            assert.equal(textReads, 1);
+            assert.deepEqual(reads, []);
+            assert.deepEqual(contentReads, []);
+        }
+        finally {
+            f.relay.stop();
+        }
+    }
+});
+test('St charset conversion still applies limits to the UTF-8 byte length', async () => {
+    for (const formatLimit of [false, true]) {
+        const f = fixture(false, new PollDiff(formatLimit
+            ? { maxBytes: 100, formatLimits: { text: 4 } } : { maxBytes: 4 }));
+        mimeRead = () => ['text/plain;charset=iso-8859-1'];
+        text = 'café';
+        const reads = [];
+        boundedTransfer = (_type, target, _bound, stream, _cancel, done) => {
+            reads.push(target);
+            stream.write(new Uint8Array([0x63, 0x61, 0x66, 0xe9]));
+            queueMicrotask(() => done(null, {}));
+        };
+        try {
+            await f.poll();
+            const params = f.frames[0].params;
+            assert.deepEqual(params.payloads, {});
+            assert.equal(textReads, 1);
+            assert.deepEqual(reads, []);
+            assert.deepEqual(params.event.truncated, formatLimit ? [] : ['text/plain']);
         }
         finally {
             f.relay.stop();
@@ -2486,6 +2548,7 @@ test('MIME timeout uses St text negotiation even when bounded transfer is availa
 });
 test('synchronous bounded transfer failure falls back to St for the session once', async () => {
     const f = fixture();
+    mimeRead = () => ['text/plain;charset=utf-8'];
     let attempts = 0;
     const log = console.log;
     const messages = [];
@@ -2530,7 +2593,7 @@ for (const mode of ['throws', 'false']) {
         }
     });
 }
-for (const mime of ['text/plain', 'image/png']) {
+for (const mime of ['text/plain;charset=utf-8', 'image/png']) {
     test(`owner change during bounded ${mime} read discards old bytes`, async () => {
         const f = fixture();
         mimeRead = () => [mime];
@@ -2551,7 +2614,7 @@ for (const mime of ['text/plain', 'image/png']) {
                 queueMicrotask(() => done(null, {}));
             };
             await f.poll();
-            assert.equal(f.frames[0].params.payloads[mime], 'Qg==');
+            assert.equal(f.frames[0].params.payloads[mime.startsWith('text/plain') ? 'text/plain' : mime], 'Qg==');
         }
         finally {
             f.relay.stop();
