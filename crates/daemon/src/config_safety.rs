@@ -174,6 +174,7 @@ fn backup_original(target: &Path) -> std::io::Result<Option<String>> {
         }
         match options.open(&path) {
             Ok(mut file) => {
+                // The backup file must sync even when directory sync is unsupported.
                 let written = file
                     .write_all(&original)
                     .and_then(|()| file.sync_all())
