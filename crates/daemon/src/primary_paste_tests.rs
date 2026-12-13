@@ -294,11 +294,21 @@ fn transformed_paste_none_child() {
     assert!(!formats.contains(&"text/html".to_string()), "{formats:?}");
     let bytes = reader.read("text/plain;charset=utf-8", 1024).unwrap();
     assert_eq!(bytes, "STRASSE Ǆ".as_bytes());
-    // An X11 capture of our write sees the projected formats (the UTF-8 text
-    // and its text/plain twin); that is what must be recognised as our own.
-    let projected = DaemonState::x11_projection(&[("text/plain;charset=utf-8".into(), bytes)]);
-    assert!(projected.len() > 1, "{projected:?}");
-    let hash = clipmonger_core::hash::content_hash(&projected);
+    // What an X11 capture of our write reads, independent of the daemon's own
+    // projection: every advertised format with its bytes. That must be
+    // recognised as our own write.
+    let captured = formats
+        .iter()
+        .map(|mime| (mime.clone(), reader.read(mime, 1024).unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        captured,
+        [
+            ("text/plain;charset=utf-8".to_string(), bytes.clone()),
+            ("text/plain".to_string(), bytes),
+        ]
+    );
+    let hash = clipmonger_core::hash::content_hash(&captured);
     assert!(state.self_writes.lock().unwrap().should_suppress_from(
         &hash,
         None,
