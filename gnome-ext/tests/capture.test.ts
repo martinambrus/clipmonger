@@ -525,3 +525,51 @@ test('failed text read allowance resets for a new owner and after a successful r
     assert.equal(f.frames.length, 2);
   } finally { f.relay.stop(); }
 });
+
+
+for (const answer of ['', 'synthetic promise text']) {
+  test(`promise text answer (${answer ? 'nonempty' : 'empty'}) is captured without retrying`, async () => {
+    const f = fixture();
+    try {
+      mimeRead = () => ['text/plain', 'text/html'];
+      textRead = () => Promise.resolve(answer);
+      await f.poll(); await f.poll();
+      assert.equal(f.frames.length, 1);
+      const params = f.frames[0].params as any;
+      assert.equal(params.payloads['text/plain'], answer ? Buffer.from(answer).toString('base64') : undefined);
+      assert.equal(params.payloads['text/html'], 'AQI=');
+      assert.ok([...timers.values()].every(timer => timer.ms !== 1500));
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('a failed old-owner read does not spend the new owner retry allowance', async () => {
+  const f = fixture();
+  try {
+    mimeRead = () => ['text/plain', 'text/html'];
+    textRead = () => undefined;
+    const pending = f.poll();
+    await Promise.resolve();
+    ownerChanged!();
+    await expireTextRead(); await pending;
+    textRead = done => done(null);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 0);
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+  } finally { f.relay.stop(); }
+});
+
+test('text retry preserves the initial observation until a new owner replaces it', async () => {
+  for (const replaceOwner of [false, true]) {
+    const f = fixture();
+    try {
+      textRead = done => done(null);
+      await f.poll();
+      if (replaceOwner) ownerChanged!();
+      textRead = done => done(text);
+      await f.poll(); await f.poll();
+      assert.deepEqual(flags(f.frames), [!replaceOwner]);
+    } finally { f.relay.stop(); }
+  }
+});
