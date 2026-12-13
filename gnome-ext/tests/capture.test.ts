@@ -2766,3 +2766,18 @@ for (const mime of ['image/png', 'text/uri-list']) {
     } finally { f.relay.stop(); }
   });
 }
+
+test('fix1 item2 sensitive polls keep focus history current', async () => {
+  const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+  focusWindow = { get_wm_class: () => 'private-editor' };
+  try {
+    await f.poll();
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME]; ownerChanged!(); await f.poll();
+    focusWindow = { get_wm_class: () => 'allowed-editor' };
+    for (let i = 0; i < 6; i++) await f.poll();
+    mimeRead = () => ['text/plain']; text = 'allowed after hinted copy'; ownerChanged!();
+    for (let i = 0; i < 4; i++) await f.poll();
+    assert.equal(f.frames.length, 2);
+    assert.equal((f.frames[1].params as any).event.sensitive, false);
+  } finally { f.relay.stop(); }
+});
