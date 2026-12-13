@@ -157,6 +157,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- The Windows installer upgrades an existing installation in place, keeping
+  the profile, start-on-login settings and helper task. Old license files are
+  replaced, and an interrupted upgrade asks you to run the installer again.
+
 - Windows upgrades can stop this installation's running programs without
   removing start-on-login settings or the helper task.
 - Closing a program such as LibreOffice after copying rich text no longer adds
