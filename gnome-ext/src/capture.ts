@@ -88,6 +88,7 @@ function contentOffer(mime: string, bytes: Uint8Array, limit: number): OfferInpu
 }
 
 interface BoundedState { unavailable: boolean }
+interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number }
 
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
@@ -166,9 +167,8 @@ export class CaptureRelay {
    * last focused window that was not the popup. */
   private previousFocus: FocusIds = { ids: [], appId: null };
   private lastOtherFocus: FocusIds = { ids: [], appId: null };
-  /** Non-text offers read since the clipboard owner last changed: an image
-   * is read once per change, not on every poll. */
-  private binaryOffers = new Map<string, OfferInput>();
+  /** Reuse non-text reads while the owner and limits stay the same. */
+  private binaryOffers = new Map<string, CachedBinaryOffer>();
   private ownerChanged = true;
   /** The sensitive clipboard already reported (one privacy skip per copy,
    * not per poll): set until the owner changes; the offered formats key it
@@ -356,7 +356,7 @@ export class CaptureRelay {
       }
       const selected = this.diff.captureMimes(mimes);
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
-      const failedBinaryOffers: OfferInput[] = [];
+      const failedBinaryOffers: CachedBinaryOffer[] = [];
       let textRead = false;
       let exhaustedText = false;
       let discardOfficePictures = false;
@@ -371,7 +371,8 @@ export class CaptureRelay {
         if (officeDocumentOffer(mime)) continue;
         if (!this.diff.wants(mime)) continue;
         // Format limits decide whether to drop one format before applying the whole-copy cap.
-        const limit = formatLimit(mime, this.diff.formatLimits) || this.diff.maxBytes;
+        const maxBytes = this.diff.maxBytes;
+        const limit = formatLimit(mime, this.diff.formatLimits) || maxBytes;
         if (mime.startsWith('text/plain') || mime === 'UTF8_STRING') {
           // Every text target carries the same text: read it once.
           if (textRead) continue;
@@ -427,8 +428,9 @@ export class CaptureRelay {
           // (the only capture path on GNOME Wayland) stores the whole clip.
           // Without the owner-changed signal every poll reads (fallback).
           const cached = changed ? undefined : this.binaryOffers.get(mime);
-          if (cached) { offers.push(cached); continue; }
-          const read = await readOffer(this.boundedState, clipboard, mime, mime, limit, this.diff.maxBytes);
+          // A larger limit needs fresh bytes instead of the old bounded prefix.
+          if (cached?.limit === limit && cached.maxBytes === maxBytes) { offers.push(cached.offer); continue; }
+          const read = await readOffer(this.boundedState, clipboard, mime, mime, limit, maxBytes);
           if (!readyAfterRead()) return;
           if (ownerGeneration !== this.ownerGeneration) return;
           // Hash once per owner change, natively: the cached offer keeps it,
@@ -436,8 +438,9 @@ export class CaptureRelay {
           const offer: OfferInput = read ?? { mime, sizeHint: 0 };
           // Cache the fallback too: a broken owner gets only three requests
           // and cannot turn the same copy into a second clip on a later poll.
-          if (read === null) failedBinaryOffers.push(offer);
-          else this.binaryOffers.set(mime, offer);
+          const entry = { offer, limit, maxBytes };
+          if (read === null) failedBinaryOffers.push(entry);
+          else this.binaryOffers.set(mime, entry);
           offers.push(offer);
         }
       }
@@ -451,7 +454,7 @@ export class CaptureRelay {
           this.ipc.relay.recordSuccess();
           return;
         }
-        for (const offer of failedBinaryOffers) this.binaryOffers.set(offer.mime, offer);
+        for (const entry of failedBinaryOffers) this.binaryOffers.set(entry.offer.mime, entry);
       } else this.binaryReadFailures = 0;
       const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now(),
         ownerGeneration: this.selectionHandler === null ? undefined : ownerGeneration });
