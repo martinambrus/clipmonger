@@ -2681,6 +2681,8 @@ pub struct DaemonState {
     #[cfg(linux_x11)]
     wayland_session: bool,
     #[cfg(linux_x11)]
+    x11_session: bool,
+    #[cfg(linux_x11)]
     capture_routes_started: std::sync::atomic::AtomicBool,
     /// Monitor pause flag toggled by `monitor.set`.
     monitoring_paused: Mutex<bool>,
@@ -3008,6 +3010,8 @@ impl DaemonState {
             caps: CapsAggregator::new(),
             #[cfg(linux_x11)]
             capture_routes_started: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(linux_x11)]
+            x11_session: x11_session(),
             #[cfg(linux_x11)]
             wayland_session: std::env::var_os("WAYLAND_DISPLAY")
                 .is_some_and(|display| !display.is_empty()),
@@ -3647,7 +3651,7 @@ impl DaemonState {
                 .capture_routes_started
                 .load(std::sync::atomic::Ordering::SeqCst);
             let x11 = if started {
-                !self.wayland_session
+                self.x11_session
             } else {
                 x11_session()
             };
