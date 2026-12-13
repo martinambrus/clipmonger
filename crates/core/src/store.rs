@@ -66,7 +66,6 @@ const SCHEMA_STATEMENTS: &[&str] = &[
   origin_dev TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '');",
     "CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_ms DESC);",
     "CREATE INDEX IF NOT EXISTS idx_clips_content ON clips(content_hash);",
-    "CREATE INDEX IF NOT EXISTS idx_clips_recency ON clips(last_used_ms DESC, id DESC);",
     "CREATE INDEX IF NOT EXISTS idx_clips_live_recency ON clips(last_used_ms DESC, id DESC) WHERE removed=0;",
     "CREATE TABLE IF NOT EXISTS clip_payloads(
   clip_id TEXT NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
@@ -1527,6 +1526,34 @@ fn ensure_schema_raw(conn: &Connection, now: i64, budget: &OpenBudget) -> rusqli
     Ok(())
 }
 
+// Startup matching also works without this index; disk or permission failures
+// must not keep an otherwise healthy history from opening.
+fn ensure_recency_index(conn: &Connection, budget: &OpenBudget) {
+    let result = budget
+        .refresh(conn, OpenStage::EnsureSchema)
+        .and_then(|()| {
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_clips_recency ON clips(last_used_ms DESC, id DESC)",
+            )
+        });
+    if let Err(error) = result {
+        let code = match error {
+            rusqlite::Error::SqliteFailure(code, _) => code.extended_code.to_string(),
+            _ => "unavailable".to_string(),
+        };
+        let _ = crate::runtime_log::global_emit(
+            crate::runtime_log::Role::Daemon,
+            crate::runtime_log::Severity::Warn,
+            "startup.store_index_failed",
+            &[
+                ("operation", "store_index"),
+                ("class", "sqlite"),
+                ("code", &code),
+            ],
+        );
+    }
+}
+
 fn probe_fts_opening(conn: &Connection, budget: &OpenBudget) -> rusqlite::Result<bool> {
     budget.refresh(conn, OpenStage::EnsureSchema)?;
     let fts = match conn.execute_batch("CREATE VIRTUAL TABLE temp.fts_probe USING fts5(x)") {
@@ -1772,6 +1799,9 @@ impl Store {
             Err(error) => return Err(opening_error(OpenStage::QuickCheck, error)),
         }
         validate_db_keys_opening(&conn, Some(budget))?;
+        if !read_only {
+            ensure_recency_index(&conn, budget);
+        }
         if read_only {
             blobs_root_ok(blobs)?;
         }
@@ -5482,6 +5512,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn opening_optional_recency_index_failure_keeps_removed_legacy_matching() {
+        let profile = unique_dir("optional-recency-index");
+        let store = Store::open(&profile).unwrap();
+        let clip = sample_clip(Uuid::now_v7(), "removed", "removed", 17);
+        let payloads = text_payloads("removed");
+        store.insert_clip(&clip, &payloads).unwrap();
+        store.soft_delete(clip.id).unwrap();
+        // A table with this name makes CREATE INDEX fail even with IF NOT EXISTS.
+        store.lock().execute_batch("DROP INDEX IF EXISTS idx_clips_recency; CREATE TABLE idx_clips_recency(private_name TEXT)").unwrap();
+        store
+            .lock()
+            .execute("UPDATE clips SET content_hash='0123456789abcdef'", [])
+            .unwrap();
+        drop(store);
+        crate::runtime_log::init_global(&profile, crate::runtime_log::Role::Daemon).unwrap();
+        let store = Store::open(&profile).expect("an optional index must not prevent opening");
+        assert_eq!(store.lock().query_row("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name='idx_clips_recency'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert!(
+            store.contains_payloads(&payloads).unwrap(),
+            "removed legacy rows match without the index"
+        );
+        assert_eq!(history_ids(&store), [] as [Uuid; 0]);
+        assert_no_asides(&profile);
+        let log = std::fs::read_to_string(profile.join("logs/daemon.log")).unwrap();
+        let event: serde_json::Value = log
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|event| event["event"] == "startup.store_index_failed")
+            .expect("optional index failure logged");
+        assert_eq!(event["class"], "sqlite");
+        assert_eq!(event["code"], "1");
+        assert!(!log.contains("private_name"));
+        assert!(!log.contains("already exists"));
+        store
+            .lock()
+            .execute_batch("DROP TABLE idx_clips_recency")
+            .unwrap();
+        drop(store);
+        let store = Store::open(&profile).unwrap();
+        assert_eq!(store.lock().query_row("SELECT count(*) FROM sqlite_schema WHERE type='index' AND name='idx_clips_recency'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        drop(store);
+        std::fs::remove_dir_all(profile).unwrap();
+    }
+
     fn rollback_fixture(tag: &str) -> (PathBuf, Uuid, rusqlite::Connection) {
         let profile = unique_dir(tag);
         let store = Store::open(&profile).unwrap();
@@ -5866,6 +5941,7 @@ mod tests {
             "clips_fts",
             "idx_clips_created",
             "idx_clips_content",
+            "idx_clips_recency",
         ] {
             assert!(names.contains(t), "missing {t}; have {names:?}");
         }
