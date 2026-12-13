@@ -711,3 +711,29 @@ fn non_file_config_targets_report_invalid_without_opening_them() {
         assert_eq!(profile.backups(), Vec::<PathBuf>::new());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn legacy_restore_keeps_read_only_config_untouched() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if running_as_root() {
+        return;
+    }
+    let profile = Profile::new(b"[history]\nmax_items=17\n");
+    let path = profile.dir.join("config.toml");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    let before = fs::metadata(&path).unwrap();
+    let archive =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/backup-zip4.zip");
+    let result = profile
+        .state
+        .handle("backup.restore", &json!({"src":archive}));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(result.unwrap()["ok"], true);
+    assert_eq!(fs::read(&path).unwrap(), b"[history]\nmax_items=17\n");
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(after.ino(), before.ino());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    assert_eq!(profile.status()["config"]["history"]["max_items"], 17);
+    assert!(profile.state.handle("history.list", &json!({})).is_ok());
+}
