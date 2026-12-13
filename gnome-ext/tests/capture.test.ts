@@ -922,3 +922,28 @@ for (const sensitive of [false, true]) {
     } finally { f.relay.stop(); }
   });
 }
+
+for (const pendingReport of [false, true]) {
+  test(`non-Ready polls skip reads and builds with ${pendingReport ? 'a pending report' : 'a startup observation'}`, async () => {
+    const f = fixture();
+    try {
+      let mimeReads = 0;
+      mimeRead = () => { mimeReads++; return ['text/plain', 'image/png']; };
+      const ipc = (f.relay as any).ipc;
+      const nextId = ipc.nextId;
+      let builds = 0;
+      ipc.nextId = () => { builds++; return nextId(); };
+      if (pendingReport) { f.fail(); await f.poll(); }
+      const before = [mimeReads, textReads, contentReads.length, builds, f.frames.length];
+      for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded'] as const) {
+        f.connection.state = state;
+        await f.poll();
+        assert.deepEqual([mimeReads, textReads, contentReads.length, builds, f.frames.length], before);
+      }
+      f.recover(); f.connection.handleHelloOk();
+      await f.poll(); await f.poll();
+      assert.deepEqual(flags(f.frames), pendingReport ? [true, true] : [true]);
+      assert.equal((f.relay as any).pendingReport, null);
+    } finally { f.relay.stop(); }
+  });
+}
