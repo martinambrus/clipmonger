@@ -83,7 +83,8 @@ export class PollDiff {
     const usable = [...new Set(mimes.map(canonicalMime).filter(validCaptureMime))];
     // One document marker is enough to identify Office content in the daemon.
     // Reserve its slot so many wanted formats cannot hide that distinction.
-    const marker = usable.find(officeDocumentOffer);
+    const marker = usable.find(officeDocumentOffer) ?? (mimes.some(officeDocumentOffer)
+      ? 'application/x-openoffice-objectdescriptor-xml' : undefined);
     const wanted = usable.filter((mime) => !officeDocumentOffer(mime) && this.wants(mime))
       .slice(0, MAX_CAPTURE_FORMATS - (marker ? 1 : 0));
     return marker ? [...wanted, marker] : wanted;
@@ -96,7 +97,7 @@ export class PollDiff {
       if (!previous || (offer.bytes?.length ?? offer.sizeHint ?? 0) > (previous.bytes?.length ?? previous.sizeHint ?? 0))
         byMime.set(mime, mime === offer.mime ? offer : { ...offer, mime });
     }
-    return this.captureMimes([...byMime.keys()]).map((mime) => byMime.get(mime)!);
+    return this.captureMimes([...byMime.keys()]).map((mime) => byMime.get(mime) ?? { mime, sizeHint: 0 });
   }
   preflight(mimes: string[], focusedAppId: AppIds = null): CaptureDecision | null {
     if (mimes.includes(PASSWORD_HINT_MIME)) return { kind: 'Sensitive', reason: 'password-hint' };

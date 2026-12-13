@@ -25,6 +25,26 @@ test('exact Calc targets survive preflight and report text with a valid Office m
     assert.ok(decision.offers.some((offer) => officeDocumentOffer(offer.mime)));
     assert.ok(decision.offers.every((offer) => validMime(offer.mime)));
 });
+test('Calc without embed-source retains one valid stand-in for its invalid Office marker', async () => {
+    const mimes = calcTargets.filter((mime) => !mime.includes('embed-source'));
+    assert.ok(mimes.some(officeDocumentOffer));
+    assert.ok(mimes.filter(officeDocumentOffer).every((mime) => !validMime(mime)));
+    const diff = new PollDiff();
+    const selected = diff.captureMimes(mimes);
+    const marker = 'application/x-openoffice-objectdescriptor-xml';
+    assert.deepEqual(selected.filter(officeDocumentOffer), [marker]);
+    assert.ok(selected.every(validMime));
+    const decision = diff.decide({ offers: offersFor(mimes).map((offer) => offer.mime === 'image/png'
+            ? { mime: offer.mime, bytes: new Uint8Array([1, 2]) } : offer), nowMs: 0 });
+    assert.ok(decision.kind === 'Report');
+    assert.deepEqual(decision.offers.filter((offer) => officeDocumentOffer(offer.mime)).map((offer) => offer.mime), [marker]);
+    const frames = [];
+    await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
+    const params = frames.at(-1).params;
+    assert.ok(params.event.offers.every((offer) => validMime(offer.mime)));
+    assert.equal(params.payloads['text/plain'], 'Q2FsYyBjZWxs');
+    assert.equal(params.payloads['image/png'], undefined);
+});
 test('40 raw targets still report their wanted text', () => {
     const diff = new PollDiff();
     assert.equal(diff.preflight(fortyTargets), null);
@@ -54,7 +74,7 @@ test('unusable wanted names are skipped and UTF8_STRING reports as text/plain', 
             { mime: 'application/x-openoffice-objectdescriptor-' + 'x'.repeat(128), sizeHint: 0 },
         ], nowMs: 0 });
     assert.ok(decision.kind === 'Report');
-    assert.deepEqual(decision.offers.map((offer) => offer.mime), ['text/plain']);
+    assert.deepEqual(decision.offers.map((offer) => offer.mime), ['text/plain', 'application/x-openoffice-objectdescriptor-xml']);
     const frames = [];
     await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
     const params = frames.at(-1).params;
