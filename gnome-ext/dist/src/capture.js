@@ -258,7 +258,8 @@ export class CaptureRelay {
                     return;
                 }
                 const secret = new TextEncoder().encode(await readText(clipboard) ?? '');
-                this.sensitiveTextHash = secret.length > 0 ? nativeSha256(secret) ?? null : null;
+                if (secret.length > 0)
+                    this.sensitiveTextHash = nativeSha256(secret) ?? null;
                 await this.deliverReport(`sensitive:${ownerGeneration}:${key}`, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
                     clip: newClipId(), origin: 'Clipboard', source_app: null,
                     sensitive: true, offers: [],
