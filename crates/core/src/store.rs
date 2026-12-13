@@ -66,6 +66,7 @@ const SCHEMA_STATEMENTS: &[&str] = &[
   origin_dev TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '');",
     "CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(created_ms DESC);",
     "CREATE INDEX IF NOT EXISTS idx_clips_content ON clips(content_hash);",
+    "CREATE INDEX IF NOT EXISTS idx_clips_recency ON clips(last_used_ms DESC, id DESC);",
     "CREATE INDEX IF NOT EXISTS idx_clips_live_recency ON clips(last_used_ms DESC, id DESC) WHERE removed=0;",
     "CREATE TABLE IF NOT EXISTS clip_payloads(
   clip_id TEXT NOT NULL REFERENCES clips(id) ON DELETE CASCADE,
@@ -1980,7 +1981,7 @@ impl Store {
         load_payload_rows(blobs, Self::payload_rows(conn, id)?).ok()
     }
 
-    /// Match a live oversize stub by metadata identity, including old labels.
+    /// Match an oversize stub by metadata identity, including removed rows and old labels.
     /// No payload or blob is read and history is left unchanged.
     ///
     /// # Errors
@@ -1993,7 +1994,7 @@ impl Store {
     ) -> Result<bool, CoreError> {
         self.lock()
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM clips c WHERE removed=0 AND bytes_total=0 \
+                "SELECT EXISTS(SELECT 1 FROM clips c WHERE bytes_total=0 \
              AND (content_hash=?1 OR (content_hash=?2 AND preview=?3)) \
              AND NOT EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=c.id))",
                 params![identity, legacy_identity, legacy_preview],
@@ -2002,7 +2003,7 @@ impl Store {
             .map_err(|error| db_err(&error))
     }
 
-    /// Whether these payloads already exist in live history, at any age.
+    /// Whether these payloads already exist in history, including removed rows, at any age.
     /// Canonical identities match at any age; legacy comparison is limited to
     /// the newest 500 rows and a 150 ms deadline checked between row operations.
     /// Startup matching never changes recency or upgrades legacy identities.
@@ -2014,7 +2015,7 @@ impl Store {
         let conn = self.lock();
         if conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM clips WHERE content_hash=?1 AND removed=0)",
+                "SELECT EXISTS(SELECT 1 FROM clips WHERE content_hash=?1)",
                 [incoming],
                 |row| row.get(0),
             )
@@ -2036,7 +2037,7 @@ impl Store {
             let conn = self.lock();
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, content_hash FROM clips WHERE removed=0 \
+                    "SELECT id, content_hash FROM clips \
                  ORDER BY last_used_ms DESC, id DESC LIMIT ?1",
                 )
                 .map_err(|error| db_err(&error))?;

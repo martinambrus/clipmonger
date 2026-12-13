@@ -157,6 +157,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Deleting the clip still on the clipboard no longer brings it back on the
+  next start. Removed history is matched until it is purged; copying the
+  content again still saves it.
+
 - Startup observations no longer report an old clipboard as a newly skipped
   copy or increase privacy counters. **Ignore next copy** waits for a new copy,
   including when previously unknown content is saved at startup.
