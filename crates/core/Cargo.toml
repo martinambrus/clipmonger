@@ -23,5 +23,8 @@ regex = { version = "1.12", default-features = false, features = ["std", "unicod
 
 regex-syntax = "0.8"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [lints]
 workspace = true

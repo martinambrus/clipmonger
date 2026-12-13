@@ -588,19 +588,36 @@ fn create_private_dir(prefix: &str) -> Result<PathBuf, CoreError> {
 }
 
 /// Sync directory entries after creating or renaming files (Unix only).
+/// Filesystems without directory-sync support are accepted.
 ///
 /// # Errors
-/// Returns an I/O error if opening or syncing the directory fails on Unix.
+/// Returns other I/O errors from opening or syncing the directory on Unix.
 pub fn fsync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        fs::File::open(dir)?.sync_all()
+        finish_directory_sync(fs::File::open(dir).and_then(|file| file.sync_all()))
     }
     #[cfg(not(unix))]
     {
         // Non-Unix platforms do not support syncing directories through File::open.
         let _ = dir;
         Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn finish_directory_sync(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        // The file is synced separately; some filesystems cannot sync directories.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::Unsupported
+                || error.raw_os_error().is_some_and(|code| {
+                    [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code)
+                }) =>
+        {
+            Ok(())
+        }
+        other => other,
     }
 }
 
@@ -4435,6 +4452,37 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Barrier;
     use uuid::Uuid;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_sync_tolerates_only_unsupported_errors() {
+        use std::io::{Error, ErrorKind};
+
+        assert!(super::finish_directory_sync(Ok(())).is_ok());
+        for error in [
+            Error::from(ErrorKind::Unsupported),
+            Error::from_raw_os_error(libc::EINVAL),
+            Error::from_raw_os_error(libc::ENOTSUP),
+            Error::from_raw_os_error(libc::EOPNOTSUPP),
+        ] {
+            assert!(super::finish_directory_sync(Err(error)).is_ok());
+        }
+        for error in [
+            Error::from(ErrorKind::PermissionDenied),
+            Error::from(ErrorKind::InvalidInput),
+            Error::other("sync failed"),
+            Error::from_raw_os_error(libc::EACCES),
+            Error::from_raw_os_error(libc::EIO),
+            Error::from_raw_os_error(libc::ENOSPC),
+            Error::from_raw_os_error(libc::ENOENT),
+        ] {
+            let kind = error.kind();
+            let raw = error.raw_os_error();
+            let actual = super::finish_directory_sync(Err(error)).unwrap_err();
+            assert_eq!(actual.kind(), kind);
+            assert_eq!(actual.raw_os_error(), raw);
+        }
+    }
 
     #[test]
     fn fix1_startup_legacy_lookup_stops_after_the_newest_500_rows() {

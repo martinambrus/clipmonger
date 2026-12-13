@@ -932,8 +932,9 @@ fn sanitize_privacy_list(
         let key = format!("{path}[{index}]");
         index += 1;
         let reason = match entry.as_str() {
-            Some(_) if path == "privacy.ignore_patterns"
-                && kept >= crate::ignore_patterns::MAX_PATTERNS =>
+            Some(_)
+                if path == "privacy.ignore_patterns"
+                    && kept >= crate::ignore_patterns::MAX_PATTERNS =>
             {
                 "too many patterns"
             }
