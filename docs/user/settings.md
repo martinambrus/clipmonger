@@ -273,8 +273,9 @@ Hand-editing is possible, with these rules:
 4. A file that is not valid TOML, or cannot be read, is not used: Clipmonger
    starts with the default settings and Settings says so. Changes in Settings
    are refused, and the file is left alone, while `config.toml` cannot be
-   read, is a link to another file, or cannot be written; Settings says
-   which. Make the file readable and writable again, edit the link's target
+   read, is a link to another file, is not a normal file (for example a
+   folder), or cannot be written (because of its permissions, or because
+   another program has it open); Settings says which. Make the file readable and writable again, edit the link's target
    by hand, or replace the link with a normal file, then restart Clipmonger.
 5. Before the first **Apply** replaces a file that did not load cleanly,
    Clipmonger keeps a copy of the original next to it as
@@ -295,5 +296,7 @@ or `CLIPMONGER_PRIVACY_DENYLIST=keepassxc,1password` (lists are
 comma-separated). They exist for `monitor`, `history`, `popup` (except
 `keys`, `paste_chords`, `delivery` and `restore_clipboard`), `privacy` and
 `autostart.enabled`, and are read by the background service when it starts.
-An overridden value becomes part of the running settings, so the next
-**Apply** writes it to `config.toml`.
+An overridden value is used while Clipmonger runs but is never written to
+`config.toml`: **Apply** saves the file's own values. While an override is
+set, Settings shows the overridden value, even after you apply a different
+one; remove the environment variable and restart to use the saved value.

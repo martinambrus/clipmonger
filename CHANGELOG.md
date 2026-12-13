@@ -160,29 +160,22 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- Per-format limits reject unknown classes and invalid byte counts consistently
-  whether changed as text, an object or an individual class.
+- Creating a backup no longer fails while the settings file has a setting
+  that is not valid. Restoring such a backup works too: settings that are not
+  valid fall back to safe values, as they do at startup. If a backup's
+  settings file cannot be read at all, the clips are still restored and your
+  current settings are kept.
 
-- Restoring a backup immediately applies its history and picture limits. A failed
-  trim logs a warning while keeping the restored data and settings available.
+- Settings changed with a `CLIPMONGER_...` environment variable are no longer
+  written into `config.toml` the next time you click **Apply**.
 
-- Update-notice save errors stay visible through unrelated Settings changes and
-  pending retries. An unconfirmed save shows an error and allows another try.
+- After you restore a backup, its history limits apply right away instead of
+  at the next hourly check.
 
-- Settings identifies a directory or other non-file config.toml as an invalid
-  target and asks for a normal file, matching the save refusal.
-
-- A config file held open by another program reports a write-open failure
-  instead of incorrectly saying its permissions are read-only.
-
-- Restoring a backup refuses a read-only config.toml before changing the profile,
-  with the same permissions message as saving a setting.
-
-- Changing a setting keeps environment overrides active without writing them
-  into config.toml. Other saved settings keep their file values.
-
-- Backups keep config.toml exactly as written, including invalid values. Restoring
-  those values uses the same safe defaults and key-only warnings as startup.
+- Restoring a backup is refused before anything changes when `config.toml`
+  cannot be written. Restored files are saved to disk before they replace the
+  old ones, so a power cut right after a restore cannot leave empty files, and
+  the restored settings file is readable by your user only.
 
 - On GNOME, copying a large picture or a long text no longer freezes the
   desktop for seconds. Clipmonger stops reading a copy once it passes the

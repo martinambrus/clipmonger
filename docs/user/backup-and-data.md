@@ -157,11 +157,25 @@ current state first if you may want it back.
 
 Before replacing anything, Clipmonger checks the archive: unsafe file
 names, entries over 1 GiB or archives over 4 GiB in total, checksum
-mismatches and a database that fails the integrity check are refused, and
-so is a backup whose settings file has a value that is not valid (Settings
-names the setting). A refused backup leaves your current data unchanged. If
-your current `config.toml` is a link to another file, it is not replaced:
-the restore is refused instead.
+mismatches and a database that fails the integrity check are refused. A
+refused backup leaves your current data unchanged. If your current
+`config.toml` is a link to another file, or cannot be written, it is not
+replaced: the restore is refused instead.
+
+A backup is created even while `config.toml` has a setting that is not
+valid; the file is stored exactly as it is. When such a backup is restored,
+its settings are treated the same way as at startup: settings that are not
+valid fall back to safe values, and Settings names them (see
+[the configuration file](settings.md#the-configuration-file)). If the
+backup's settings file cannot be read at all, for example because it is not
+valid TOML, your clips are still restored, your current settings are kept,
+and Settings shows "The backup's settings file could not be read, so your
+current settings were kept."
+
+After a restore, the history limits of the restored settings apply at once:
+entries over **History maximum items** or the other history limits are
+removed right away,
+not at the next hourly check.
 
 The restored settings include **Start on login**, which Clipmonger applies
 to the operating system again. If that fails, the restore still succeeds
