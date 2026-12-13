@@ -348,9 +348,9 @@ fn observe_payloads(
                 selection_indicator: None,
                 offers: payloads
                     .iter()
-                    .map(|(mime, _)| FormatOffer {
+                    .map(|(mime, bytes)| FormatOffer {
                         mime: mime.clone(),
-                        bytes_hint: None,
+                        bytes_hint: Some(bytes.len() as u64),
                     })
                     .collect(),
                 origin: CaptureOrigin::Clipboard,
@@ -377,19 +377,11 @@ fn t11_initial_native_routes_preserve_old_history_and_ignore_next() {
         assert_eq!(rows(&state), before);
         assert!(state.skip_next_armed(), "a startup no-op is not a new copy");
         let new_payloads = [("text/plain".into(), b"new synthetic clipboard".to_vec())];
-        assert!(!observe_payloads(
-            &state,
-            origin,
-            true,
-            false,
-            &new_payloads
-        ));
+        assert!(observe_payloads(&state, origin, true, false, &new_payloads));
+        assert!(state.skip_next_armed());
+        assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 106);
+        assert!(!observe_payloads(&state, origin, false, false, &payloads));
         assert!(!state.skip_next_armed());
-        assert_eq!(
-            rows(&state),
-            before,
-            "Ignore next still gates a new startup clip"
-        );
         assert!(observe_payloads(&state, origin, false, false, &payloads));
         assert_ne!(rows(&state), before, "later user copies still bump history");
     }
@@ -648,5 +640,149 @@ fn t15_initial_sensitive_preserves_ignore_next_and_privacy_status() {
             }
             assert_eq!(rows(&state)["clips"], json!([]));
         }
+    }
+}
+
+fn check_initial_policy_skips(policy: &str) {
+    for origin in ["x11", "wayland", "windows", "macos", "gnome", "direct"] {
+        let (path, mut state) = state(&format!("t15-policy-{origin}-{policy}"));
+        state.caps = CapsAggregator::for_desktop(false);
+        let (mime, bytes) = match policy {
+            "blank" => ("text/plain", b" \t".as_slice()),
+            "strict" | "strict-oversize" => ("image/png", b"\x89PNG\r\n\x1a\n".as_slice()),
+            _ => ("text/plain", b"synthetic blocked".as_slice()),
+        };
+        {
+            let mut cfg = state.config.lock().unwrap();
+            match policy {
+                "format" => {
+                    cfg.monitor.format_limits.insert("text".into(), 1);
+                }
+                "pattern" => cfg.privacy.ignore_patterns = vec!["synthetic".into()],
+                "strict" => cfg.privacy.strict = true,
+                "strict-oversize" => {
+                    cfg.privacy.strict = true;
+                    cfg.monitor.max_bytes = 1;
+                }
+                "short" if origin == "windows" => cfg.monitor.min_len = 100,
+                "short" => continue,
+                _ => {}
+            }
+        }
+        if origin == "direct" && policy.starts_with("strict") {
+            continue;
+        }
+        state.note_skip("previous");
+        let before = state.status_reply()["last_skip"].clone();
+        for initial in [true, true, false] {
+            let payloads = [(mime.into(), bytes.to_vec())];
+            let accepted = if origin == "gnome" {
+                let mut encoded = std::collections::BTreeMap::new();
+                encoded.insert(mime, encode_thumbnail_png(bytes));
+                state
+                    .handle(
+                        "capture.report",
+                        &json!({"event": {
+                        "clip": new_id(), "sensitive": false, "initial": initial,
+                        "offers": [{"mime": mime, "bytes_hint": bytes.len()}]
+                    }, "payloads": encoded}),
+                    )
+                    .unwrap()["accepted"]
+                    .as_bool()
+                    .unwrap()
+            } else if origin == "direct" {
+                matches!(
+                    state
+                        .ingest_capture_with(
+                            "windows",
+                            false,
+                            &payloads,
+                            true,
+                            CaptureExtras {
+                                initial,
+                                ..CaptureExtras::default()
+                            }
+                        )
+                        .unwrap(),
+                    IngestOutcome::Stored(_)
+                )
+            } else {
+                observe_payloads(&state, origin, initial, false, &payloads)
+            };
+            assert!(!accepted, "{origin}/{policy}");
+            if initial {
+                assert_eq!(
+                    state.status_reply()["last_skip"],
+                    before,
+                    "{origin}/{policy}"
+                );
+                assert_eq!(privacy_count(&path), 0, "{origin}/{policy}");
+            } else {
+                assert_ne!(
+                    state.status_reply()["last_skip"],
+                    before,
+                    "{origin}/{policy}"
+                );
+                assert_eq!(
+                    privacy_count(&path),
+                    u64::from(policy == "pattern" || policy.starts_with("strict")),
+                    "{origin}/{policy}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn t15_initial_policy_blank() {
+    check_initial_policy_skips("blank");
+}
+
+#[test]
+fn t15_initial_policy_format() {
+    check_initial_policy_skips("format");
+}
+
+#[test]
+fn t15_initial_policy_pattern() {
+    check_initial_policy_skips("pattern");
+}
+
+#[test]
+fn t15_initial_policy_strict() {
+    check_initial_policy_skips("strict");
+}
+
+#[test]
+fn t15_initial_policy_strict_oversize() {
+    check_initial_policy_skips("strict-oversize");
+}
+
+#[test]
+fn t15_initial_policy_short() {
+    check_initial_policy_skips("short");
+}
+
+#[test]
+fn t15_initial_new_content_preserves_ignore_next() {
+    for origin in ["x11", "wayland", "windows", "macos", "gnome"] {
+        let (_path, mut state) = state(&format!("t15-new-ignore-{origin}"));
+        state.caps = CapsAggregator::for_desktop(false);
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
+        let payloads = [("text/plain".into(), b"synthetic new startup".to_vec())];
+        let accepted = if origin == "gnome" {
+            report(&state, true, &encode_thumbnail_png(&payloads[0].1))["accepted"]
+                .as_bool()
+                .unwrap()
+        } else {
+            observe_payloads(&state, origin, true, false, &payloads)
+        };
+        assert!(accepted, "{origin}");
+        assert!(state.skip_next_armed(), "{origin}");
+        state.config.lock().unwrap().monitor.max_bytes = 8;
+        assert!(oversize_observation(&state, origin, true, 0), "{origin}");
+        assert!(state.skip_next_armed(), "{origin}");
     }
 }

@@ -3761,10 +3761,6 @@ impl DaemonState {
         })
     }
 
-    fn skip_blank_capture(&self, payloads: &[(String, Vec<u8>)]) -> Result<bool, IpcError> {
-        self.blank_capture(payloads, true)
-    }
-
     fn blank_capture(
         &self,
         payloads: &[(String, Vec<u8>)],
@@ -3842,13 +3838,13 @@ impl DaemonState {
             cfg.monitor.filter_format_limits(trimmed.to_mut());
         }
         if trimmed.is_empty() && had_payloads {
-            if capture {
+            if capture && !extras.initial {
                 self.note_format_limit();
             }
             return Ok(IngestOutcome::Skipped("format_limit"));
         }
         let payloads: &[(String, Vec<u8>)] = &trimmed;
-        if self.blank_capture(payloads, capture)? {
+        if self.blank_capture(payloads, capture && !extras.initial)? {
             return Ok(IngestOutcome::Skipped("blank"));
         }
         if extras.initial && !payloads.is_empty() {
@@ -3863,13 +3859,13 @@ impl DaemonState {
                 return Ok(IngestOutcome::Skipped("initial observation"));
             }
         }
-        if capture && self.take_skip_next() {
+        if capture && !extras.initial && self.take_skip_next() {
             self.note_skip("skip_next");
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if self.ignored_by_pattern(payloads) {
             return self
-                .record_privacy_skip("pattern", capture)
+                .record_privacy_skip("pattern", capture, extras.initial)
                 .map(|_| IngestOutcome::Skipped("pattern"));
         }
         if self.capture_merged(origin, sensitive, payloads, capture) {
@@ -3880,7 +3876,7 @@ impl DaemonState {
                 match read() {
                     Ok(picture) => extras.picture = picture,
                     Err(clipmonger_platform::types::Error::CaptureExcluded) => {
-                        self.record_capture_privacy_skip("private")?;
+                        self.record_privacy_skip("private", true, extras.initial)?;
                         return Ok(IngestOutcome::Skipped("private"));
                     }
                     Err(_) => return Ok(IngestOutcome::Skipped("changed")),
@@ -4108,10 +4104,18 @@ impl DaemonState {
     }
 
     fn record_capture_privacy_skip(&self, reason: &'static str) -> Result<bool, IpcError> {
-        self.record_privacy_skip(reason, true)
+        self.record_privacy_skip(reason, true, false)
     }
 
-    fn record_privacy_skip(&self, reason: &'static str, capture: bool) -> Result<bool, IpcError> {
+    fn record_privacy_skip(
+        &self,
+        reason: &'static str,
+        capture: bool,
+        initial: bool,
+    ) -> Result<bool, IpcError> {
+        if initial {
+            return Ok(false);
+        }
         if capture {
             self.note_skip(reason);
         }
@@ -4242,7 +4246,9 @@ impl DaemonState {
             return Ok(false);
         }
         if short_windows_capture(origin, cfg.monitor.min_len, &payloads) {
-            if !self.skip_blank_capture(&trim_text_terminators(&payloads))? {
+            if !self.blank_capture(&trim_text_terminators(&payloads), !event.initial)?
+                && !event.initial
+            {
                 self.note_skip("short");
             }
             return Ok(false);
@@ -4280,7 +4286,9 @@ impl DaemonState {
             return Ok(None);
         }
         if strict_capture_requires_skip(event, &cfg) {
-            return self.record_capture_privacy_skip("strict").map(|_| None);
+            return self
+                .record_privacy_skip("strict", true, event.initial)
+                .map(|_| None);
         }
         // Qt offers an image in some 35 formats; only the wanted ones count
         // against MAX_CAPTURE_FORMATS, the raw list only against a sanity cap.
@@ -4354,7 +4362,11 @@ impl DaemonState {
                     if origin == "windows" && event.native_sequence.is_some() {
                         match error {
                             clipmonger_platform::types::Error::CaptureExcluded => {
-                                return Some(self.record_capture_privacy_skip("private"))
+                                return Some(self.record_privacy_skip(
+                                    "private",
+                                    true,
+                                    event.initial,
+                                ))
                             }
                             clipmonger_platform::types::Error::CaptureChanged => {
                                 return Some(Ok(false))
@@ -4404,7 +4416,9 @@ impl DaemonState {
                 .store(previous_read, std::sync::atomic::Ordering::SeqCst);
         } else {
             self.note_capture_unread();
-            self.note_format_limit();
+            if !event.initial {
+                self.note_format_limit();
+            }
         }
     }
 
@@ -4523,7 +4537,7 @@ impl DaemonState {
         }
         let (bounded, drops) = bounded_oversize_entries(entries, &cfg);
         if bounded.is_empty() && drops.any {
-            if capture {
+            if capture && !initial {
                 self.note_format_limit();
             }
             return Ok(IngestOutcome::Skipped("format_limit"));
@@ -4534,7 +4548,7 @@ impl DaemonState {
         }
         if strict_oversize_requires_skip(entries, &cfg) {
             return self
-                .record_privacy_skip("strict", capture)
+                .record_privacy_skip("strict", capture, initial)
                 .map(|_| IngestOutcome::Skipped("strict"));
         }
         if entries.len() > MAX_CAPTURE_FORMATS || origin.len() > 16 || !origin.is_ascii() {
@@ -4552,10 +4566,6 @@ impl DaemonState {
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
         if initial && matches_startup_stub(store, &bounded, cfg.monitor.max_bytes)? {
             return Ok(IngestOutcome::Skipped("initial observation"));
-        }
-        if capture && initial && self.take_skip_next() {
-            self.note_skip("skip_next");
-            return Ok(IngestOutcome::Skipped("skip_next"));
         }
         drop(gate);
         let mut mimes: Vec<String> = bounded.iter().map(|entry| entry.mime.clone()).collect();
@@ -5166,7 +5176,9 @@ impl DaemonState {
             .iter()
             .any(|app| report_source_ignored(Some(app), &cfg))
         {
-            self.note_skip("app");
+            if !initial {
+                self.note_skip("app");
+            }
             return Ok(serde_json::json!({"accepted": false}));
         }
         if cfg.privacy.strict
@@ -5179,7 +5191,7 @@ impl DaemonState {
                 .iter()
                 .any(|mime| wanted_capture_mime(mime, &cfg))
         {
-            self.record_capture_privacy_skip("strict")?;
+            self.record_privacy_skip("strict", true, initial)?;
             return Ok(serde_json::json!({"accepted": false}));
         }
         let clip = event
@@ -5213,7 +5225,8 @@ impl DaemonState {
         if self.report_is_paste_echo(&payloads) {
             return Ok(serde_json::json!({"accepted": false}));
         }
-        if payloads.is_empty()
+        if !initial
+            && payloads.is_empty()
             && (format_dropped
                 || meta.mimes.iter().any(|mime| {
                     wanted_capture_mime(mime, &cfg) && report_format_limited(&meta, mime, &cfg)
