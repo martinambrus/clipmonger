@@ -186,12 +186,17 @@ test('relay keeps the picture of a blank-text Office copy with splitting disable
     f.relay.stop();
 });
 test('relay does not read a discarded Office picture when visible text exceeds its format limit', async () => {
-    const f = fixture(false, new PollDiff({ formatLimits: { text: 1 } }));
-    mimeRead = () => ['image/png', 'text/plain', 'application/x-openoffice-objectdescriptor-xml'];
-    await f.poll();
-    assert.deepEqual(contentReads, []);
-    assert.equal(textReads, 1);
-    f.relay.stop();
+    for (const split of [[], ['libreoffice-calc']]) {
+        const diff = new PollDiff({ formatLimits: { text: 1 } });
+        diff.officePictureSplit = split;
+        const f = fixture(false, diff);
+        focusWindow = { get_wm_class: () => 'libreoffice-calc' };
+        mimeRead = () => ['image/png', 'text/plain', 'application/x-openoffice-objectdescriptor-xml'];
+        await f.poll();
+        assert.deepEqual(contentReads, []);
+        assert.equal(textReads, 1);
+        f.relay.stop();
+    }
 });
 test('relay sees the KDE password hint after 32 raw targets including invalid names without reading content', async () => {
     const f = fixture();

@@ -210,7 +210,7 @@ export class CaptureRelay {
             offers.push({ mime: 'text/plain', bytes, hash });
           }
         } else {
-          if (mime.startsWith('image/') && this.diff.hasOfficeText(offers) && !this.diff.officePictures(focusedAppIds)) {
+          if (mime.startsWith('image/') && this.diff.officePicturePolicy(offers, focusedAppIds).discard) {
             // A later poll may request this picture without another owner change.
             if (changed) this.binaryOffers.delete(mime);
             continue;
