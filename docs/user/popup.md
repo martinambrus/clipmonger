@@ -234,6 +234,8 @@ Deleting a clip with **Delete** or **Delete entry** removes it from the
 popup at once. There is no confirmation. The clip is marked as removed in the
 database; **Purge removed clips** (Settings) or `clipmonger-cli purge-removed`
 removes such clips for good. See [Backup and data](backup-and-data.md).
+Until then, a deleted clip whose content is still on the clipboard is not
+saved again when Clipmonger starts; copying it again saves it as usual.
 
 ## Closing the popup
 
