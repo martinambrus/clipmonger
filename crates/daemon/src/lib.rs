@@ -18,6 +18,7 @@ use serde_json::Value;
 
 pub mod autostart;
 pub mod capture;
+mod config_safety;
 mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
 mod cli_copy;
@@ -2140,8 +2141,10 @@ fn apply_config_key(
         .as_object_mut()
         .ok_or_else(|| format!("{key}: not an object"))?
         .insert(last.to_string(), value.clone());
-    let candidate: clipmonger_core::Config =
+    let mut candidate: clipmonger_core::Config =
         serde_json::from_value(root).map_err(|e| format!("{key}: {e}"))?;
+    candidate.load_problems.clone_from(&config.load_problems);
+    candidate.warned_newer_version = config.warned_newer_version;
     for entry in &candidate.popup.paste_chords {
         entry
             .chord
@@ -2752,6 +2755,7 @@ pub struct DaemonState {
     portal_bind_pending: Mutex<bool>,
     /// Loaded config served by `config.get`/`config.set`.
     config: Mutex<clipmonger_core::Config>,
+    config_backup: Mutex<Option<String>>,
     /// Serialize profile operations (backup.create, backup.restore, config.set)
     profile_op: Mutex<()>,
     capture_ingest: Mutex<()>,
@@ -3076,6 +3080,7 @@ impl DaemonState {
             helper: Mutex::new(HelperSupervisor::new()),
             portal_bind_pending: Mutex::new(false),
             config: Mutex::new(config),
+            config_backup: Mutex::new(None),
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
             #[cfg(test)]
@@ -5563,13 +5568,14 @@ impl DaemonState {
 
     /// Dispatch `config.get`: full stored config JSON, or one dotted key.
     fn handle_config_get(&self, params: &Value) -> Value {
-        let full = self.config_json();
-        let Some(key) = params.get("key").and_then(Value::as_str) else {
-            return serde_json::json!({"config": full});
+        let Some(key) = params
+            .get("key")
+            .and_then(Value::as_str)
+            .filter(|key| !key.is_empty())
+        else {
+            return self.config_load_status();
         };
-        if key.is_empty() {
-            return serde_json::json!({"config": full});
-        }
+        let full = self.config_json();
         let mut cursor = &full;
         for part in key.split('.') {
             match cursor.get(part) {
@@ -5650,38 +5656,7 @@ impl DaemonState {
                     )
                 })?;
         }
-        if key == "autostart.enabled" {
-            let text = candidate
-                .to_toml()
-                .map_err(|_| IpcError::new("backend", "config.set: serialization failed".into()))?;
-            let target = profile.join("config.toml");
-            let mut stage = ConfigStage::create(&target, text.as_bytes())
-                .map_err(|_| IpcError::new("backend", "config.set: staging failed".into()))?;
-            if let Err(error) = self.apply_autostart_sync(candidate.autostart.enabled) {
-                return Err(IpcError::new(
-                    runtime_platform_class(&error),
-                    "config.set: autostart was not applied; OS state may have changed".into(),
-                ));
-            }
-            if fs::rename(&stage.path, &target).is_err() {
-                let _ = self.apply_autostart_sync(old_enabled);
-                return Err(IpcError::new(
-                    "backend",
-                    "config.set: commit failed; OS state may differ".into(),
-                ));
-            }
-            stage.committed = true;
-        } else {
-            if candidate.autostart.enabled != old_enabled {
-                return Err(IpcError::new(
-                    "backend",
-                    "config.set: invalid autostart change".into(),
-                ));
-            }
-            candidate
-                .save(&profile.join("config.toml"))
-                .map_err(|e| IpcError::new("backend", format!("config.set: {e}")))?;
-        }
+        self.save_config_candidate(&candidate, &profile.join("config.toml"), key, old_enabled)?;
         let retention_changed = previous_limits != retention_limits(&candidate);
         self.publish_config(candidate);
         if retention_changed {
@@ -5807,6 +5782,23 @@ impl DaemonState {
         } else {
             None
         };
+        if candidate
+            .as_ref()
+            .is_some_and(|cfg| !cfg.load_problems.is_empty())
+        {
+            return Err(IpcError::new(
+                "config",
+                "backup.restore: invalid incoming config".into(),
+            ));
+        }
+        if candidate.is_some() {
+            let current = self
+                .config
+                .lock()
+                .map_err(|_| IpcError::new("internal", "config state poisoned".into()))?
+                .clone();
+            self.preserve_invalid_config(&current, &profile.join("config.toml"))?;
+        }
         let result = self.install_prepared_restore(prepared)?;
         if let Some(cfg) = candidate {
             let enabled = cfg.autostart.enabled;

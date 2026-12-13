@@ -910,3 +910,38 @@ fn restored_config_and_data_survive_partial_native_failure() {
         true
     );
 }
+
+#[test]
+fn unclean_config_autostart_edit_backs_up_once_even_when_os_apply_fails() {
+    use super::autostart::{AutostartService, FakeAutostartCounter};
+    let fixture = Fixture::new();
+    let raw = b"# original bytes\n[history]\nmax_items='bad'\n[autostart]\nenabled=false\n";
+    fs::write(fixture.path.join("config.toml"), raw).unwrap();
+    fixture
+        .state
+        .set_config(clipmonger_core::Config::load(&fixture.path.join("config.toml")).unwrap());
+    let fake = Arc::new(FakeAutostartCounter::new());
+    fake.set_fail_enable(true);
+    fixture
+        .state
+        .set_autostart_service(AutostartService::with_fake(fake.clone(), false))
+        .unwrap();
+    let set = || {
+        fixture.state.handle(
+            "config.set",
+            &json!({"key":"autostart.enabled","value":true}),
+        )
+    };
+    assert!(set().is_err());
+    let before = fixture.state.handle("config.get", &json!({})).unwrap();
+    let name = before["broken_backup"].as_str().unwrap();
+    assert_eq!(fs::read(fixture.path.join(name)).unwrap(), raw);
+    assert_eq!(fs::read(fixture.path.join("config.toml")).unwrap(), raw);
+    fake.set_fail_enable(false);
+    set().unwrap();
+    let after = fixture.state.handle("config.get", &json!({})).unwrap();
+    assert_eq!(after["broken_backup"], before["broken_backup"]);
+    assert_eq!(after["load_problems"], before["load_problems"]);
+    assert_eq!(fs::read(fixture.path.join(name)).unwrap(), raw);
+    assert_eq!(after["config"]["autostart"]["enabled"], true);
+}
