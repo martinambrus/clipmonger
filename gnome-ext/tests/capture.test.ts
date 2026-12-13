@@ -222,7 +222,6 @@ test('relay sees the KDE password hint after 32 raw targets including invalid na
   f.relay.stop();
 });
 
-
 test('relay never reuses a previous copy picture when an unchanged Office owner starts splitting', async () => {
   for (const enableByFocus of [false, true]) {
     const diff = new PollDiff();
@@ -253,7 +252,6 @@ test('relay never reuses a previous copy picture when an unchanged Office owner 
     f.relay.stop();
   }
 });
-
 
 test('relay checks Office text visibility once before images and once for the decision per poll', async () => {
   const images = Array.from({ length: 8 }, (_, i) => `image/x-${i}`);
