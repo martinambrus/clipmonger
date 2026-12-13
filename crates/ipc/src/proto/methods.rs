@@ -384,6 +384,9 @@ pub struct PopupOpenResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureReportParams {
     pub event: Value,
+    /// Stable identity of one logical report, retained across reconnects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_key: Option<String>,
 }
 /// Capture relay output for `capture.report`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

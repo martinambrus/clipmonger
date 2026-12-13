@@ -4,7 +4,7 @@
 //! Implements the frozen binary contract (seg-02 S1/S9, D-F20/F21/F22).
 //! No payload bytes are ever logged; only metadata reaches stderr.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -2721,6 +2721,11 @@ impl PermanentX11Engine for clipmonger_backend_x11::X11Paste {
     }
 }
 
+struct CaptureReportReply {
+    key: String,
+    reply: Result<Value, IpcError>,
+}
+
 /// Shared daemon request state behind the IPC handler.
 pub struct DaemonState {
     self_writes: std::sync::Arc<Mutex<clipmonger_platform::paste_policy::SuppressionRegistry>>,
@@ -2763,6 +2768,8 @@ pub struct DaemonState {
     /// Serialize profile operations (backup.create, backup.restore, config.set)
     profile_op: Mutex<()>,
     capture_ingest: Mutex<()>,
+    /// Replies survive reconnects so a lost response cannot repeat a copy.
+    capture_reports: Mutex<VecDeque<CaptureReportReply>>,
     #[cfg(test)]
     restore_hook: Mutex<Option<RestoreHook>>,
     #[cfg(test)]
@@ -3087,6 +3094,7 @@ impl DaemonState {
             config_backup: Mutex::new(config_safety::ConfigBackup::Pending),
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
+            capture_reports: Mutex::new(VecDeque::new()),
             #[cfg(test)]
             restore_hook: Mutex::new(None),
             #[cfg(test)]
@@ -5266,6 +5274,49 @@ impl DaemonState {
     /// Dispatch GNOME's existing capture.report contract. Decide the entire
     /// capture from bounded metadata before decoding any ordinary payload.
     fn handle_capture(&self, params: &Value) -> Result<Value, IpcError> {
+        let Some(key) = params.get("report_key") else {
+            return self.handle_capture_uncached(params);
+        };
+        let key = key
+            .as_str()
+            .filter(|key| !key.is_empty() && key.len() <= 128)
+            .ok_or_else(|| {
+                IpcError::new("bad_params", "capture.report: invalid report_key".into())
+            })?;
+        // Serialize lookup and processing across connections; concurrent retries
+        // must see the first reply before any capture side effects run again.
+        let mut reports = self
+            .capture_reports
+            .lock()
+            .map_err(|_| IpcError::new("internal", "capture report state poisoned".into()))?;
+        let reply = if let Some(cached) = reports.iter().find(|cached| cached.key == key) {
+            cached.reply.clone()
+        } else {
+            let reply = self.handle_capture_uncached(params);
+            if reports.len() == 128 {
+                reports.pop_front();
+            }
+            reports.push_back(CaptureReportReply {
+                key: key.to_string(),
+                reply: reply.clone(),
+            });
+            reply
+        };
+        // A retry can upload fresh blobs before discovering its cached reply.
+        // Release those unused bytes, including formats refused before ingest.
+        if let Some(clip) = params
+            .get("event")
+            .and_then(|event| event.get("clip"))
+            .and_then(Value::as_str)
+        {
+            if let Ok(mut blobs) = self.blob_buf.lock() {
+                blobs.retain(|(id, _), _| id != clip);
+            }
+        }
+        reply
+    }
+
+    fn handle_capture_uncached(&self, params: &Value) -> Result<Value, IpcError> {
         if self.extension_report_redundant() {
             return Ok(serde_json::json!({"accepted": false}));
         }

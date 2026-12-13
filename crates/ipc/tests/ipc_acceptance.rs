@@ -565,7 +565,12 @@ fn t201_events_subscribe() {
 fn t201_capture_report() {
     roundtrip(&CaptureReportParams {
         event: json!({"offers": [], "origin": "Clipboard"}),
+        report_key: Some("shell:1".into()),
     });
+    let legacy = json!({"event": {"offers": []}});
+    let params: CaptureReportParams = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(params.report_key, None);
+    assert_eq!(serde_json::to_value(params).unwrap(), legacy);
     roundtrip(&CaptureReportResult { accepted: true });
 }
 
