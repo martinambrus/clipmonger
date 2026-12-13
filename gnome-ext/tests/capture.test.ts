@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readCalcTargets } from './calc-targets.js';
 import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
-import { createIdGen, encodeEnvelope, type Envelope } from '../src/codec.js';
+import { createIdGen, encodeEnvelope, TransportError, type Envelope } from '../src/codec.js';
 import { Relay, FakeClock } from '../src/relay.js';
 import type { IpcClient as Client } from '../src/ipc.js';
 
@@ -90,7 +90,7 @@ function fixture(failedHook = false, diff = new PollDiff()) {
   };
   const relay = new CaptureRelay(ipc as unknown as Client, diff);
   relay.start();
-  return { frames, relay, connection, fail: (error = new Error('offline')) => { rejection = error; }, recover: () => { rejection = null; },
+  return { frames, relay, connection, fail: (error = new TransportError('offline')) => { rejection = error; }, recover: () => { rejection = null; },
     respond: (result: unknown) => { reply = result; },
     reconnect: () => { connection.handleDisconnect(); clock.advance(1000); connection.handleConnected(); connection.handleHelloOk(); },
     poll: () => (relay as unknown as { pollOnce(): Promise<void> }).pollOnce() };
@@ -365,7 +365,7 @@ for (const message of ['not connected', 'timeout', 'disconnected', 'socket close
   test(`transport rejection (${message}) retries the same clipboard on the next poll`, async () => {
     const f = fixture();
     try {
-      f.fail(new Error(message));
+      f.fail(new TransportError(message));
       await f.poll();
       f.recover();
       await f.poll();
@@ -644,4 +644,58 @@ test('delivery gives up once after failures in three connection generations', as
     text = 'next copy after giving up'; ownerChanged!(); await f.poll();
     assert.equal(f.frames.length, 5);
   } finally { console.log = log; f.relay.stop(); }
+});
+
+
+test('a throwing report builder is terminal and does not pause the next copy', async () => {
+  const f = fixture();
+  const ipc = (f.relay as any).ipc;
+  const nextId = ipc.nextId;
+  let builds = 0;
+  ipc.nextId = () => { builds++; throw new Error('broken report builder'); };
+  try {
+    await f.poll(); await f.poll(); await f.poll();
+    assert.equal(builds, 1);
+    assert.equal(f.connection.capturePaused, false);
+    assert.equal(f.connection.consecutiveFailures, 0);
+    ipc.nextId = nextId;
+    text = 'next copy after local failure'; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 1);
+  } finally { f.relay.stop(); }
+});
+
+test('unclassified send errors are terminal for each fingerprint', async () => {
+  const f = fixture();
+  try {
+    f.fail(new Error('local serialization error'));
+    await f.poll(); await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    assert.equal(f.connection.capturePaused, false);
+    assert.equal(f.connection.consecutiveFailures, 0);
+    f.recover(); text = 'next copy after local send error'; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 2);
+  } finally { f.relay.stop(); }
+});
+
+test('IPC connection and write failures use a dedicated TransportError', async () => {
+  for (const kind of ['not connected', 'write throws', 'write returns false', 'disconnected', 'disabled']) {
+    const ipc = new IpcClient();
+    let pending: Promise<unknown>;
+    if (kind === 'disconnected' || kind === 'disabled') {
+      pending = ipc.relay.registerPending('transport');
+      if (kind === 'disabled') ipc.disable();
+      else { ipc.relay.state = 'Ready'; ipc.relay.handleDisconnect(); }
+    } else {
+      if (kind !== 'not connected') (ipc as any).out = { put_string: () => {
+        if (kind === 'write throws') throw new Error('Gio write failed');
+        return false;
+      } };
+      pending = ipc.request({ v: 'ipc/v1', id: 'transport', kind: 'req', method: 'ping' });
+    }
+    const error = await pending.catch(error => error);
+    assert.ok(error instanceof Error);
+    assert.equal(error.name, 'TransportError', kind);
+    assert.equal(ipc.relay.pendingCount, 0);
+    ipc.disable();
+  }
 });

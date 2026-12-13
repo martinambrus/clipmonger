@@ -4,7 +4,7 @@ import { officeDocumentOffer } from './polddiff.js';
 import St from 'gi://St';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
-import { captureReportRequest, newClipId, CodecError, DaemonDecisionError } from './codec.js';
+import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource } from './config.js';
 /** Every identity of `win` the denylist may name: GTK app id, WM_CLASS
@@ -74,9 +74,9 @@ async function completeReport(send) {
         await send();
     }
     catch (error) {
-        if (!(error instanceof DaemonDecisionError) && !(error instanceof CodecError))
+        if (error instanceof TransportError)
             throw error;
-        console.log(`clipmonger: capture refused: ${error.message}`);
+        console.log(`clipmonger: capture refused: ${error instanceof Error ? error.message : String(error)}`);
     }
 }
 /** Bytes of one clipboard format through `St.Clipboard.get_content`
@@ -381,7 +381,10 @@ export class CaptureRelay {
         }
         catch (e) {
             console.log(`clipmonger: capture poll failed: ${e instanceof Error ? e.message : String(e)}`);
-            this.ipc.relay.recordFailure(); // 3 consecutive -> capture-paused intent
+            if (e instanceof TransportError)
+                this.ipc.relay.recordFailure();
+            else
+                this.ipc.relay.recordSuccess();
         }
         finally {
             this.diff.setReading(false);

@@ -13,6 +13,10 @@ export class CodecError extends Error {
         this.name = 'CodecError';
     }
 }
+/** Only transport failures leave a capture pending for a later poll. */
+export class TransportError extends Error {
+    constructor(message) { super(message); this.name = 'TransportError'; }
+}
 /** A daemon reply is a completed decision, even when it refuses the copy. */
 export class DaemonDecisionError extends Error {
     code;

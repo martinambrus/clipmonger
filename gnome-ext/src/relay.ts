@@ -1,3 +1,4 @@
+import { TransportError } from './codec.js';
 // Pure relay state machine: Disconnected/Connecting/Hello/Ready/Degraded.
 // Fake clock + rng injected; no gi:// imports, no real timers.
 export type RelayState = 'Disconnected' | 'Connecting' | 'Hello' | 'Ready' | 'Degraded';
@@ -93,7 +94,7 @@ export class Relay {
   handleDisconnect(): void { if (this.state !== 'Disconnected') this.scheduleReconnect(); }
   private scheduleReconnect(): void {
     this.clearHeartbeat();
-    this.rejectAllPending(new Error('disconnected'));
+    this.rejectAllPending(new TransportError('disconnected'));
     if (this.disabled) { this.state = 'Disconnected'; return; }
     this.state = 'Degraded';
     const delay = this.backoffDelayMs();
@@ -164,7 +165,7 @@ export class Relay {
   disable(): void {
     this.disabled = true;
     this.clearHeartbeat(); this.clearReconnect();
-    this.rejectAllPending(new Error('disabled'));
+    this.rejectAllPending(new TransportError('disabled'));
     this.state = 'Disconnected';
   }
   private clearHeartbeat(): void { if (this.heartbeatTimer !== null) { this.clock.clearTimeout(this.heartbeatTimer); this.heartbeatTimer = null; } }

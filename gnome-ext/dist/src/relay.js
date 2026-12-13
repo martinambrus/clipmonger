@@ -1,3 +1,4 @@
+import { TransportError } from './codec.js';
 export class Relay {
     state = 'Disconnected';
     capturePaused = false;
@@ -75,7 +76,7 @@ export class Relay {
         this.scheduleReconnect(); }
     scheduleReconnect() {
         this.clearHeartbeat();
-        this.rejectAllPending(new Error('disconnected'));
+        this.rejectAllPending(new TransportError('disconnected'));
         if (this.disabled) {
             this.state = 'Disconnected';
             return;
@@ -156,7 +157,7 @@ export class Relay {
         this.disabled = true;
         this.clearHeartbeat();
         this.clearReconnect();
-        this.rejectAllPending(new Error('disabled'));
+        this.rejectAllPending(new TransportError('disabled'));
         this.state = 'Disconnected';
     }
     clearHeartbeat() { if (this.heartbeatTimer !== null) {
