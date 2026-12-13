@@ -1,5 +1,5 @@
-# Machine-wide uninstall cleanup and separately selected default-profile removal.
-param([Parameter(Mandatory=$true)][string]$InstallDir, [ValidateSet("Cleanup", "ProfileInfo", "ProfileDelete", "TaskExceptionClassifier")][string]$Mode = "Cleanup", [string]$Expected = "")
+# Stop installed processes, clean up an uninstall, or remove a selected default profile.
+param([Parameter(Mandatory=$true)][string]$InstallDir, [ValidateSet("Cleanup", "StopInstalled", "ProfileInfo", "ProfileDelete", "TaskExceptionClassifier")][string]$Mode = "Cleanup", [string]$Expected = "")
 $ErrorActionPreference = 'Stop'
 # Accept the missing-task HRESULT, including through the wrappers used by the
 # PowerShell COM adapter. Unknown wrappers and other HRESULTs remain failures.
@@ -12,7 +12,7 @@ function Test-MissingTaskException([Exception]$exception) {
 }
 # This read-only mode exposes the exact classifier to focused policy-respecting tests.
 if ($Mode -eq 'TaskExceptionClassifier') { return ${function:Test-MissingTaskException} }
-if ($Mode -ne 'Cleanup') {
+if ($Mode -in 'ProfileInfo', 'ProfileDelete') {
     Add-Type -Path (Join-Path $InstallDir 'profile-removal.cs')
     if ($Mode -eq 'ProfileInfo') {
         $d = [ClipmongerProfileRemoval]::Discover()
@@ -70,6 +70,21 @@ $ui = Join-Path $root 'clipmonger.exe'
 $daemon = Join-Path $root 'clipmonger-daemon.exe'
 $cli = Join-Path $root 'clipmonger-cli.exe'
 
+# Snapshot names narrow the candidates; image identity is re-read from an open
+# handle and that same handle is used for termination and wait.
+function Stop-InstalledProcesses {
+    foreach ($process in Get-Process -Name 'clipmonger','clipmonger-daemon','clipmonger-cli' -ErrorAction SilentlyContinue) {
+        [void][ClipmongerCleanup]::StopIfInstalled([uint32]$process.Id, $ui, $daemon, $cli)
+    }
+}
+
+# Upgrades keep the task and Run entries, which still name the same directory.
+# Return before even querying those settings or loading the profile helper.
+if ($Mode -eq 'StopInstalled') {
+    Stop-InstalledProcesses
+    exit 0
+}
+
 # Task Scheduler gives structured actions, not marker text. An unrelated task
 # with the same name is preserved; any query or shape uncertainty stops cleanup.
 $service = New-Object -ComObject 'Schedule.Service'
@@ -111,8 +126,4 @@ foreach ($sid in $users.GetSubKeyNames()) {
     } finally { $run.Dispose() }
 }
 
-# Snapshot names narrow the candidates; image identity is re-read from an open
-# handle and that same handle is used for termination and wait.
-foreach ($process in Get-Process -Name 'clipmonger','clipmonger-daemon','clipmonger-cli' -ErrorAction SilentlyContinue) {
-    [void][ClipmongerCleanup]::StopIfInstalled([uint32]$process.Id, $ui, $daemon, $cli)
-}
+Stop-InstalledProcesses
