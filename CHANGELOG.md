@@ -21,54 +21,22 @@ reserved for the release that passes all seg-11 §5 gates.
   each file name separately, so `^` and `$` anchor to
   each part. Regex searches the first 1 MiB of each text and shows an
   invalid pattern's error on one line above the status.
-- Settings now edits per-program paste rules as program fields and method
-  dropdowns, with buttons to add and remove rows. Empty program names show a
-  validation message, and the editor explains rule precedence.
-
-- Paste rules now select Ctrl+V, Shift+Insert, Ctrl+Shift+V, native typing or
-  clipboard-only delivery. Explicit rules override `popup.delivery`; the default
-  table preserves global typing on Windows and macOS. macOS terminals keep Command+V, and global
-  typing keeps rich clips on the clipboard and counts the text limit in characters.
-  Clipboard-only rules show
-  “Copied — paste it yourself” without reopening or focusing the popup, including
-  permanent picks. Linux also notifies for permanent hotkeys from native workers;
-  Windows shows a balloon through its existing tray icon for popup picks;
-  macOS shows the notice only if the popup is still open when the reply arrives. GNOME receives the daemon’s ordered rules,
-  retains terminal defaults with older daemons, checks its terminal list against
-  the platform policy, and confirms method support;
-  unconfirmed user rules that change the legacy program shortcut, including terminal
-  Ctrl+V overrides, emit one extension-version warning.
-  Linux ignores global typing; explicit typing uses the terminal clipboard shortcut
-  or Ctrl+V with one runtime warning. Windows
-  keeps the established Ctrl+V chord driver and sends Insert with a mapped scan code
-  and the extended flag. Windows terminals use Ctrl+Shift+V; elevated helpers warn
-  about unsupported chords only when requested by a user rule.
-  KWin reports no injection for clipboard-only delivery.
-  Shift+Insert publishes the clip to X11 PRIMARY as well as CLIPBOARD.
-  X11 creates its PRIMARY owner lazily, releases served payloads on release,
-  replaces cached engines when either serving connection dies, and consumes
-  each resolved method once, including clipboard-only copies. A missing Insert key
-  falls back to Ctrl+V with one warning.
-  When restore is enabled, each selection restores independently after the dwell;
-  PRIMARY releases when no readable selection preceded it. Own PRIMARY writes
-  use selection-aware capture reads and self-write suppression. PRIMARY capture
-  stays suppressed from the first successful PRIMARY write through restore plus its
-  debounce and 500 ms.
-  With “Capture primary selection” on, selected text (3+ characters) is now stored;
-  it previously stored nothing new.
-  Wayland ext/wlr-v2 data-control and GNOME also publish PRIMARY for Shift+Insert
-  and guard its restore against later user selections. Routes without PRIMARY
-  support use the built-in program clipboard shortcut (Ctrl+Shift+V for terminals,
-  Ctrl+V otherwise) and emit one runtime warning.
-  Wayland PRIMARY setup failures also continue clipboard delivery; restore errors
-  preserve the injection result, and skipped injection restores without a dwell.
-  Regression checks cover PRIMARY ownership, INCR serving, restoration,
-  self-write suppression, user-selection races and untouched Ctrl+V delivery.
-
-- Per-program paste rules match application identities in this order:
-  Specific programs first, then a * row other than Ctrl+V, then the built-in terminal rule. Method names ignore case and surrounding spaces. Invalid methods in
-  hand-edited files are dropped with a runtime warning naming the app and zero-based row index,
-  preserving defaults.
+- Choose how Clipmonger pastes into each program: Settings › Popup ›
+  **Paste method per program** offers Ctrl+V, Shift+Insert, Ctrl+Shift+V,
+  Type text and Clipboard only. A rule names a program by its executable
+  name, window class or app id (case and a `.exe` or `.desktop` ending are
+  ignored), or `*` for every program. A rule overrides **Popup paste
+  delivery** for its program. See the paste modes guide for details.
+  - **Clipboard only** leaves the clip on the clipboard, presses nothing and
+    says "Copied — paste it yourself" (a notification on Linux, a tray
+    balloon on Windows).
+  - **Shift+Insert** also puts the clip in the Linux primary selection, so
+    xterm and similar programs paste the clip rather than the last selected
+    text. With **Restore clipboard after paste** on, the previous selection
+    comes back too.
+  - **Type text** types on Windows and macOS. Linux cannot type yet and
+    presses the program's usual paste key instead.
+  - On GNOME, rules need the extension from this version.
 
 - Colour codes in popup history rows show a small swatch in both layouts,
   with a checkerboard for transparency and a normalised value on hover.
@@ -156,9 +124,6 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
-- Regression checks now cover per-program paste matching, clipboard-only
-  delivery, native key flags and Settings method validation.
-
 - Popup history and permanent search rows show leading and trailing spaces
   as `·`, tabs as `→`, and newlines as `↵`, in both the sets and tabs layouts.
   Picture rows with blank text show only the thumbnail. Trailing marks are
@@ -175,6 +140,9 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- Linux: with **Capture primary selection** on, newly selected text was not
+  stored. It is now.
 
 - X11: xterm and other Xt programs pasted nothing when Clipmonger held the
   clipboard, for example after picking a clip from the popup. Clipmonger

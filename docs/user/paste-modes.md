@@ -78,6 +78,43 @@ Use **Unicode injection** when:
 Typing long text keystroke by keystroke is slower, and some applications act
 on the typed keys (auto-indent, autocomplete), which can change the result.
 
+## Per-program paste methods
+
+Some programs need a different paste. **Paste method per program**
+(Settings, Popup tab) sets the method for each program:
+
+| Method | What Clipmonger does |
+|---|---|
+| Ctrl+V | Writes the clip to the clipboard and presses Ctrl+V (Cmd+V on macOS). |
+| Shift+Insert | Writes the clip to the clipboard and, on Linux, to the primary selection, then presses Shift+Insert. |
+| Ctrl+Shift+V | Writes the clip to the clipboard and presses Ctrl+Shift+V. |
+| Type text | Types the text, as with Unicode injection. Windows and macOS only; Linux presses the program's usual paste key instead. |
+| Clipboard only | Writes the clip to the clipboard and presses nothing. A notification (a tray balloon on Windows) says "Copied — paste it yourself". |
+
+Each row names a program by its executable name (`xterm`, `winword`),
+window class or app id (`org.gnome.TextEditor`). Case does not matter, and a
+`.exe` or `.desktop` ending is ignored. A `*` row applies to every program.
+
+When several rows could apply, a row for the specific program wins, then a
+`*` row with a method other than Ctrl+V, then the built-in terminal rule
+(see [Terminals](#terminals)). A rule for a program also overrides **Popup
+paste delivery** for it.
+
+Notes:
+
+- Shift+Insert in xterm and similar X11 programs pastes the primary
+  selection, which is why Clipmonger writes the clip there as well. With
+  **Restore clipboard after paste** on, both the clipboard and the previous
+  selection come back afterwards.
+- If a Wayland desktop offers no primary selection, Clipmonger presses the
+  program's usual paste key instead (Ctrl+Shift+V in a terminal, otherwise
+  Ctrl+V) and writes one warning to the runtime log.
+- With **Capture primary selection** on, text you select less than
+  **Primary debounce interval** before a Shift+Insert paste is not added to
+  history. The selection itself is kept.
+- On GNOME, per-program rules need the Clipmonger extension from the same
+  version.
+
 ## Linux
 
 ### Terminals
@@ -89,8 +126,8 @@ GNOME Terminal, GNOME Console (`kgx`), Ptyxis, Konsole, Xfce Terminal,
 Tilix, Terminator, Alacritty, kitty, foot, WezTerm, Guake, Tilda,
 Terminology, st and COSMIC Terminal.
 
-In any other terminal, the clip is still put on the clipboard; paste it with
-the terminal's own paste key.
+For any other terminal, add it under
+[Per-program paste methods](#per-program-paste-methods) with its paste key.
 
 ### How the key press is sent
 
