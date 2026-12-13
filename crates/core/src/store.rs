@@ -4358,7 +4358,11 @@ fn sync_extracted_directories(root: &Path) -> Result<(), CoreError> {
     for (sync_index, directory) in directories.into_iter().rev().enumerate() {
         // As with ExtractSync, this fault proves cleanup, not crash durability.
         restore_point!(RestoreFault::ExtractDirSync(sync_index))?;
-        fsync_dir(&directory).map_err(CoreError::Io)?;
+        // Best effort, like every other directory sync: some network and FUSE
+        // mounts refuse directory fsync, and refusing the whole restore there
+        // would be worse than the small durability gap. File data is still
+        // synced strictly in extract_zip.
+        let _ = fsync_dir(&directory);
         let _ = sync_index;
     }
     Ok(())
