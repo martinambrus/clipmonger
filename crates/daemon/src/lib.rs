@@ -12055,6 +12055,37 @@ mod oversize_source_controls {
     }
 
     #[test]
+    fn repeat_stub_equal_identity_still_requires_metadata() {
+        let last = StubSeen::new(
+            "windows",
+            &entry("text/plain"),
+            Some("copy-1".into()),
+            1_000,
+        );
+        let next = StubSeen {
+            metadata: "different metadata".into(),
+            ..last.clone()
+        };
+        assert!(!repeat_stub(Some(&last), &next));
+    }
+
+    #[test]
+    fn repeat_stub_equal_identity_still_requires_mimes() {
+        let last = StubSeen::new(
+            "windows",
+            &entry("text/plain"),
+            Some("copy-1".into()),
+            1_000,
+        );
+        // Keep metadata equal so this assertion independently guards the format check.
+        let next = StubSeen {
+            mimes: vec!["text/html".into()],
+            ..last.clone()
+        };
+        assert!(!repeat_stub(Some(&last), &next));
+    }
+
+    #[test]
     fn entropy_failure_on_either_draw_has_no_store_write() {
         for fail_at in [0, 1] {
             let (path, state) = state();

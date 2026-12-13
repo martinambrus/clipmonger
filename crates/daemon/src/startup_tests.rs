@@ -1075,6 +1075,93 @@ fn t15_same_origin_oversize_copy_identifiers_distinguish_recopies() {
 }
 
 #[test]
+fn t15_same_origin_oversize_changed_metadata_or_mimes_writes_two_stubs() {
+    for (case, mime, bytes) in [("metadata", "text/plain", 65), ("mimes", "text/html", 64)] {
+        for origin in ["windows", "macos", "x11"] {
+            let (_path, mut state) = state(&format!("t15-stub-{case}-{origin}"));
+            state.caps = CapsAggregator::for_desktop(false);
+            state.config.lock().unwrap().monitor.max_bytes = 8;
+            assert!(identified_oversize_observation(
+                &state,
+                origin,
+                Some(1),
+                "text/plain",
+                64
+            ));
+            assert!(
+                identified_oversize_observation(&state, origin, Some(1), mime, bytes),
+                "{case}/{origin}"
+            );
+            assert_eq!(
+                rows(&state)["clips"].as_array().unwrap().len(),
+                2,
+                "{case}/{origin}"
+            );
+        }
+    }
+}
+
+#[test]
+fn t15_same_origin_oversize_mixed_identity_presence_writes_two_stubs() {
+    for (case, first, second) in [("first", Some(1), None), ("second", None, Some(1))] {
+        for origin in ["windows", "macos", "x11"] {
+            let (_path, mut state) = state(&format!("t15-stub-mixed-{case}-{origin}"));
+            state.caps = CapsAggregator::for_desktop(false);
+            state.config.lock().unwrap().monitor.max_bytes = 8;
+            assert!(identified_oversize_observation(
+                &state,
+                origin,
+                first,
+                "text/plain",
+                64
+            ));
+            assert!(
+                identified_oversize_observation(&state, origin, second, "text/plain", 64),
+                "{case}/{origin}"
+            );
+            assert_eq!(
+                rows(&state)["clips"].as_array().unwrap().len(),
+                2,
+                "{case}/{origin}"
+            );
+        }
+    }
+}
+
+fn identified_oversize_observation(
+    state: &DaemonState,
+    origin: &str,
+    copy: Option<u32>,
+    mime: &str,
+    bytes: u64,
+) -> bool {
+    use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+    state
+        .capture_event(
+            origin,
+            &CaptureEvent {
+                source_apps: Vec::new(),
+                native_sequence: if origin == "x11" { None } else { copy },
+                selection_indicator: if origin == "x11" {
+                    copy.map(|copy| format!("selection-{copy}"))
+                } else {
+                    None
+                },
+                initial: false,
+                offers: vec![FormatOffer {
+                    mime: mime.into(),
+                    bytes_hint: Some(bytes),
+                }],
+                origin: CaptureOrigin::Clipboard,
+                sensitive: false,
+            },
+            &OversizeTransfer(false),
+            |_| {},
+        )
+        .unwrap()
+}
+
+#[test]
 fn t15_same_origin_oversize_after_normal_copy_is_new() {
     let (_path, state) = state("t15-stub-after-normal");
     state.config.lock().unwrap().monitor.max_bytes = 8;
