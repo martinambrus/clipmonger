@@ -535,6 +535,13 @@ impl Default for WindowsConfig {
     }
 }
 
+/// A rejected file setting, without its potentially private value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigLoadProblem {
+    pub key: String,
+    pub reason: String,
+}
+
 /// Top-level config. Unknown root keys (e.g. future `[tray]`, `[ui]`
 /// sections) survive in `extra`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -561,6 +568,9 @@ pub struct Config {
     /// Set by `load` when the file is newer than this code. Skipped in TOML.
     #[serde(skip, default)]
     pub warned_newer_version: bool,
+    /// Problems from the original file, retained for the daemon's status channel.
+    #[serde(skip)]
+    pub load_problems: Vec<ConfigLoadProblem>,
 }
 
 fn default_config_version() -> u32 {
@@ -580,6 +590,7 @@ impl Default for Config {
             updates: UpdatesConfig::default(),
             extra: BTreeMap::new(),
             warned_newer_version: false,
+            load_problems: Vec::new(),
         }
     }
 }
@@ -593,44 +604,34 @@ pub struct AppPaths {
 }
 
 impl Config {
-    /// Load from `path`. A missing file yields defaults. A newer
-    /// `config_version` loads with `warned_newer_version` set (run + warn).
-    /// Env overrides apply in both cases.
+    /// Load valid settings, defaulting only rejected keys. Unknown keys survive.
+    /// Invalid TOML uses all defaults; a missing file is a clean default load.
+    /// Environment overrides apply after file validation.
     ///
     /// # Errors
-    ///
-    /// Returns [`CoreError::Config`] when the file is not valid TOML, or
-    /// [`CoreError::Io`] when an existing file cannot be read.
+    /// Returns [`CoreError::Io`] when an existing file cannot be read.
     pub fn load(path: &Path) -> Result<Self, CoreError> {
-        let mut cfg = match std::fs::read_to_string(path) {
-            Ok(text) => toml::from_str::<Self>(&text).map_err(|e| CoreError::Config {
-                message: e.to_string(),
-            })?,
+        let mut problems = Vec::new();
+        let mut cfg = match std::fs::read(path) {
+            Ok(bytes) => Self::load_bytes(&bytes, &mut problems)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(e) => return Err(CoreError::Io(e)),
         };
-        if cfg.config_version > CONFIG_VERSION {
-            cfg.warned_newer_version = true;
+        cfg.warned_newer_version = cfg.config_version > CONFIG_VERSION;
+        for problem in &problems {
+            let event = if problem.reason == "unsupported paste method" {
+                "paste.method_invalid"
+            } else {
+                "config.value_invalid"
+            };
+            let _ = crate::runtime_log::global_emit(
+                crate::runtime_log::Role::Daemon,
+                crate::runtime_log::Severity::Warn,
+                event,
+                &[("key", &problem.key)],
+            );
         }
-        let mut entry_index = 0;
-        cfg.popup.paste_chords.retain(|entry| {
-            let index = entry_index;
-            entry_index += 1;
-            if entry.chord.parse::<PasteMethod>().is_err() {
-                let _ = crate::runtime_log::global_emit(
-                    crate::runtime_log::Role::Daemon,
-                    crate::runtime_log::Severity::Warn,
-                    "paste.method_invalid",
-                    &[
-                        ("class", "unknown_method"),
-                        ("app", &entry.app),
-                        ("index", &index.to_string()),
-                    ],
-                );
-                return false;
-            }
-            true
-        });
+        cfg.load_problems = problems;
         cfg.apply_env();
         if cfg
             .monitor
@@ -651,6 +652,28 @@ impl Config {
             }
         }
         Ok(cfg)
+    }
+
+    fn load_bytes(bytes: &[u8], problems: &mut Vec<ConfigLoadProblem>) -> Result<Self, CoreError> {
+        let parsed = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok());
+        let Some(mut table) = parsed else {
+            problems.push(ConfigLoadProblem {
+                key: "config.toml".into(),
+                reason: "invalid TOML".into(),
+            });
+            return Ok(Self::default());
+        };
+        let defaults = toml::Value::try_from(Self::default()).map_err(|e| CoreError::Config {
+            message: e.to_string(),
+        })?;
+        sanitize_table(&mut table, defaults.as_table().unwrap(), &[], problems);
+        toml::Value::Table(table)
+            .try_into()
+            .map_err(|e: toml::de::Error| CoreError::Config {
+                message: e.to_string(),
+            })
     }
 
     /// Serialize using the same format as the saved configuration.
@@ -804,6 +827,83 @@ impl Config {
             cache_dir,
         }
     }
+}
+
+// Validate isolated keys through the real serde schema so new typed fields
+// inherit this policy without maintaining a second list of accepted types.
+fn valid_setting(path: &[String], value: &toml::Value) -> bool {
+    let mut root = value.clone();
+    for key in path.iter().rev() {
+        root = toml::Value::Table(toml::Table::from_iter([(key.clone(), root)]));
+    }
+    root.try_into::<Config>().is_ok()
+}
+
+fn sanitize_table(
+    table: &mut toml::Table,
+    defaults: &toml::Table,
+    path: &[String],
+    problems: &mut Vec<ConfigLoadProblem>,
+) {
+    table.retain(|key, value| {
+        let Some(default) = defaults.get(key) else {
+            return true;
+        };
+        let mut path = path.to_vec();
+        path.push(key.to_string());
+        if path == ["popup", "paste_chords"] {
+            if let Some(entries) = value.as_array_mut() {
+                sanitize_paste_chords(entries, problems);
+                return true;
+            }
+        }
+        if let (Some(children), Some(schema)) = (value.as_table_mut(), default.as_table()) {
+            if schema.is_empty() {
+                children.retain(|key, value| {
+                    let mut entry_path = path.clone();
+                    entry_path.push(key.to_string());
+                    keep_setting(&entry_path, value, problems)
+                });
+            } else {
+                sanitize_table(children, schema, &path, problems);
+            }
+            return true;
+        }
+        keep_setting(&path, value, problems)
+    });
+}
+
+fn keep_setting(
+    path: &[String],
+    value: &toml::Value,
+    problems: &mut Vec<ConfigLoadProblem>,
+) -> bool {
+    if valid_setting(path, value) {
+        return true;
+    }
+    problems.push(ConfigLoadProblem {
+        key: path.join("."),
+        reason: "invalid type or value".into(),
+    });
+    false
+}
+
+fn sanitize_paste_chords(entries: &mut Vec<toml::Value>, problems: &mut Vec<ConfigLoadProblem>) {
+    let mut index = 0;
+    entries.retain(|entry| {
+        let key = format!("popup.paste_chords[{index}]");
+        index += 1;
+        let reason = match entry.clone().try_into::<PasteChord>() {
+            Ok(entry) if entry.chord.parse::<PasteMethod>().is_ok() => return true,
+            Ok(_) => "unsupported paste method",
+            Err(_) => "invalid paste rule",
+        };
+        problems.push(ConfigLoadProblem {
+            key,
+            reason: reason.into(),
+        });
+        false
+    });
 }
 
 fn env_str(key: &str) -> Option<String> {
