@@ -188,6 +188,18 @@ export class CaptureRelay {
     this.diff.setReading(true);
     const initial = this.initialCapture;
     const ownerGeneration = this.ownerGeneration;
+    const ownerChanged = this.ownerChanged;
+    const previousFocus = this.previousFocus;
+    const lastOtherFocus = this.lastOtherFocus;
+    const readyAfterRead = (): boolean => {
+      if (this.ipc.relay.state === 'Ready') return true;
+      // A drop during a read must not consume the observation or its source.
+      if (ownerGeneration === this.ownerGeneration) this.initialCapture = initial;
+      this.ownerChanged ||= ownerChanged;
+      this.previousFocus = previousFocus;
+      this.lastOtherFocus = lastOtherFocus;
+      return false;
+    };
     this.initialCapture = false;
     try {
       // VERIFY (T-702, Phase-0): St.Clipboard.get_mimetypes() shape and the
@@ -211,12 +223,15 @@ export class CaptureRelay {
           else done(null);
         } catch { done(null); }
       });
+      if (!readyAfterRead()) return;
       // Privacy signals precede source-app queries and all ordinary reads.
       const privacy = this.diff.preflight(mimes);
       if (privacy?.kind === 'Sensitive') {
         const key = mimes.join('\n');
         if (this.sensitiveReported === key) { this.ipc.relay.recordSuccess(); return; }
-        const secret = new TextEncoder().encode(await readText(clipboard) ?? '');
+        const secretText = await readText(clipboard);
+        if (!readyAfterRead()) return;
+        const secret = new TextEncoder().encode(secretText ?? '');
         if (secret.length > 0) this.sensitiveTextHash = nativeSha256(secret) ?? null;
         const fingerprint = `sensitive:${ownerGeneration}:${key}`;
         const reportInitial = this.beginReport(fingerprint, initial, ownerGeneration);
@@ -271,6 +286,7 @@ export class CaptureRelay {
           // depending on Shell version; a callback that never fires must
           // not wedge isReading.
           const text = await readText(clipboard);
+          if (!readyAfterRead()) return;
           // A new owner needs its own allowance, including when it changes
           // while an old owner's text read is waiting on the watchdog.
           if (text === null && ownerGeneration !== this.ownerGeneration) return;
@@ -309,6 +325,7 @@ export class CaptureRelay {
           const cached = changed ? undefined : this.binaryOffers.get(mime);
           if (cached) { offers.push(cached); continue; }
           const bytes = await readContent(clipboard, mime);
+          if (!readyAfterRead()) return;
           if (ownerGeneration !== this.ownerGeneration) return;
           // Hash once per owner change, natively: the cached offer keeps it,
           // so later polls never re-hash a large image.
@@ -320,6 +337,7 @@ export class CaptureRelay {
           offers.push(offer);
         }
       }
+      if (!readyAfterRead()) return;
       // Spend one retry per poll, after reading every needed format. Successful
       // formats stay cached while the same owner's broken formats are retried.
       if (failedBinaryOffers.length > 0) {
