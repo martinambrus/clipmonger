@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Restoring a backup refuses a read-only config.toml before changing the profile,
+  with the same permissions message as saving a setting.
+
 - Changing a setting keeps environment overrides active without writing them
   into config.toml. Other saved settings keep their file values.
 
