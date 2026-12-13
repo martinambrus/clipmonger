@@ -294,7 +294,7 @@ export class CaptureRelay {
             this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
                 if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
                     const focus = focusedWindowIds();
-                    this.ownerFocus = focus.popup ? this.lastOtherFocus : focus;
+                    this.ownerFocus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
                     this.initialCapture = false;
                     this.ownerGeneration++;
                     this.ownerChanged = true;
@@ -381,11 +381,12 @@ export class CaptureRelay {
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
         const current = focusedWindowIds();
-        // Owner signals sample the copy itself. The current focus adds a safety
-        // check; only signal-less polling needs the previous poll's focus.
+        // A real copy-time window identifies the source even if the user switches
+        // before polling. Popup-derived or missing samples still need the union.
         const source = this.selectionHandler === null
             ? copySource(current, this.previousFocus, this.lastOtherFocus)
-            : copySource(current.popup ? this.lastOtherFocus : current, this.ownerFocus ?? current, this.lastOtherFocus);
+            : this.ownerFocus && !this.ownerFocus.popup ? this.ownerFocus
+                : copySource(current.popup ? this.lastOtherFocus : current, this.ownerFocus ?? current, this.lastOtherFocus);
         const { ids: focusedAppIds, appId: focusedAppId } = source;
         this.previousFocus = current;
         if (!current.popup)
