@@ -62,8 +62,12 @@ impl DaemonState {
         if preserve_original && fs::File::open(&target).is_err() {
             return Some("unreadable");
         }
-        if ConfigStage::check_target(&target).is_err() {
-            return Some("read_only");
+        if let Err(error) = ConfigStage::check_target(&target) {
+            return Some(if error.kind() == std::io::ErrorKind::PermissionDenied {
+                "read_only"
+            } else {
+                "unwritable"
+            });
         }
         None
     }
