@@ -5817,7 +5817,7 @@ impl DaemonState {
                 .clone();
             self.preserve_invalid_config(&current, &profile.join("config.toml"))?;
         }
-        let result = self.install_prepared_restore(prepared)?;
+        let mut result = self.install_prepared_restore(prepared)?;
         if let Some(cfg) = candidate {
             if !cfg.load_problems.is_empty() {
                 if let Ok(mut backup) = self.config_backup.lock() {
@@ -5837,9 +5837,11 @@ impl DaemonState {
                 Err(_) => Some("unavailable"),
             };
             if let Some(code) = warning {
-                return Ok(serde_json::json!({"ok": true, "autostart_warning": {"code": code}}));
+                result = serde_json::json!({"ok": true, "autostart_warning": {"code": code}});
             }
         }
+        // The restored settings are already live; warn once and retry on the hourly run.
+        let _ = self.enforce_retention_locked("backup_restore");
         Ok(result)
     }
 
