@@ -1047,3 +1047,23 @@ test('normal commit clears the pending report after success or a terminal refusa
     } finally { f.relay.stop(); }
   }
 });
+
+for (const hookup of ['connected', 'missing', 'throws']) {
+  test(`start logs the owner-changed hookup once when ${hookup}`, () => {
+    const display = (globalThis as any).global.display;
+    const selection = display.get_selection;
+    const log = console.log;
+    const messages: string[] = [];
+    let relay: InstanceType<typeof CaptureRelay> | undefined;
+    try {
+      console.log = message => { messages.push(String(message)); };
+      if (hookup === 'missing') display.get_selection = undefined;
+      const f = fixture(hookup === 'throws');
+      relay = f.relay;
+      relay.start();
+      const expected = hookup === 'connected' ? 'clipmonger: owner-changed signal connected'
+        : 'clipmonger: owner-changed signal unavailable, polling every format' + (hookup === 'throws' ? ': no owner signal' : '');
+      assert.deepEqual(messages, [expected]);
+    } finally { relay?.stop(); display.get_selection = selection; console.log = log; }
+  });
+}

@@ -164,6 +164,7 @@ export class CaptureRelay {
         this.ownerChanged = true;
         this.textReadFailures = 0;
         this.binaryReadFailures = 0;
+        let selectionError = null;
         try {
             const selection = globalThis.global?.display?.get_selection?.();
             this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
@@ -175,9 +176,13 @@ export class CaptureRelay {
                 }
             }) ?? null;
         }
-        catch {
+        catch (error) {
             this.selectionHandler = null;
+            selectionError = error instanceof Error ? error.message : String(error);
         }
+        console.log(this.selectionHandler === null
+            ? `clipmonger: owner-changed signal unavailable, polling every format${selectionError === null ? '' : `: ${selectionError}`}`
+            : 'clipmonger: owner-changed signal connected');
         if (this.selectionHandler === null)
             this.initialCapture = false;
         const tick = () => { void this.pollOnce(); return GLib.SOURCE_CONTINUE; };

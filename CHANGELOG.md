@@ -175,9 +175,11 @@ reserved for the release that passes all seg-11 §5 gates.
   and use blob uploads when their combined report would exceed the IPC limit.
 
 - GNOME Wayland: failed image and rich-format reads are retried instead of
-  cached as empty. After three polls with failed reads per owner, capture keeps the available
-  formats and caches the unread format with an unknown size, preventing
-  repeated owner requests and a second clip from a later successful read.
+  cached as empty. After three polls with failed reads, capture keeps the
+  available formats. When clipboard owner signals are available, unread
+  formats are cached with an unknown size, preventing repeated requests
+  and a second clip from a later successful read. The extension logs whether
+  the signal is available when capture starts.
 
 - GNOME Wayland: retrying a sensitive copy preserves its remembered text when
   a later clipboard read fails or returns empty. Sensitive markers now carry
