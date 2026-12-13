@@ -1,0 +1,82 @@
+//! Stage configuration writes so failed writes cannot truncate the user's file.
+use std::{fs, io::Write, path::{Path, PathBuf}};
+
+/// A complete private config file waiting for atomic replacement.
+pub struct ConfigStage {
+    target: PathBuf,
+    path: PathBuf,
+    committed: bool,
+}
+
+impl ConfigStage {
+    /// Write and sync a private temporary file beside the destination.
+    ///
+    /// # Errors
+    /// Returns an I/O error if staging cannot finish without touching the destination.
+    pub fn create(target: &Path, bytes: &[u8]) -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        match fs::symlink_metadata(target) {
+            Ok(meta) if !meta.file_type().is_file() => {
+                return Err(std::io::Error::other("invalid config target"))
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let parent = target.parent().filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        for _ in 0..32 {
+            let path = parent.join(format!(
+                ".config.toml.stage-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)] {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(mut file) => {
+                    let stage = Self {
+                        target: target.to_path_buf(),
+                        path,
+                        committed: false,
+                    };
+                    let written = (|| -> std::io::Result<()> {
+                        file.write_all(bytes)?;
+                        file.sync_all()
+                    })();
+                    drop(file);
+                    written?;
+                    return Ok(stage);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "stage names exhausted",
+        ))
+    }
+    /// Atomically replace the destination, including existing files on Windows.
+    ///
+    /// # Errors
+    /// Returns an I/O error if replacement fails; the staged file is then removed.
+    pub fn commit(mut self) -> std::io::Result<()> {
+        fs::rename(&self.path, &self.target)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+impl Drop for ConfigStage {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
