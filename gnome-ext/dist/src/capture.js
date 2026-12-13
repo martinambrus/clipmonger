@@ -378,7 +378,7 @@ export class CaptureRelay {
                     textRead = true;
                     // Keep the fallback stable so a late answer cannot create a second
                     // history entry. Without owner signals, polling must still recover.
-                    if (this.selectionHandler !== null && this.exhaustedTextOwner === ownerGeneration)
+                    if (this.selectionHandler !== null && this.exhaustedTextOwner === this.ownerGeneration)
                         continue;
                     // get_text may answer via callback or via a returned promise,
                     // depending on Shell version; a callback that never fires must
