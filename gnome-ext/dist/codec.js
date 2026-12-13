@@ -121,8 +121,8 @@ export const hotkeyConflictRequest = (id, chord, reason) => req(id, 'hotkey.conf
 /** `chord` registered after an earlier conflict: the daemon drops its note. */
 export const hotkeyConflictClearedRequest = (id, chord) => req(id, 'hotkey.conflict', { chord, reason: '', cleared: true });
 /** G-F3: capture.report params = {event, payloads:{mime:base64}}; large payloads go via blobPutRequests first. */
-export function captureReportRequest(id, event, payloads = {}) {
-    return req(id, 'capture.report', { event, payloads });
+export function captureReportRequest(id, event, payloads = {}, reportKey) {
+    return req(id, 'capture.report', { event, payloads, ...(reportKey === undefined ? {} : { report_key: reportKey }) });
 }
 export function* blobPutRequests(nextId, clip, mime, bytes, hash) {
     const count = Math.max(1, Math.ceil(bytes.length / CHUNK_RAW_BYTES));

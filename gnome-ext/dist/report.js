@@ -1,7 +1,9 @@
 // Oversized observations carry only metadata so the daemon can classify the
 // whole copy before any ordinary payload is staged.
 import { base64Encode, captureReportRequest, blobPutRequests, newClipId, CHUNK_RAW_BYTES, MAX_LINE_BYTES } from './codec.js';
-export async function emitCaptureReport(nextId, request, offers, truncated, sourceApp, truncatedOffers = [], sourceApps = [], officePictures = false, initial = false) {
+export async function emitCaptureReport(nextId, request, offers, truncated, sourceApp, truncatedOffers = [], sourceApps = [], officePictures = false, initial = false, reportKey) {
+    // Each attempt uploads again under a fresh clip ID: an earlier report may
+    // have consumed its blobs, or the upload may have vanished on reconnect.
     const clip = newClipId();
     if (truncated.length > 0 && !officePictures) {
         // Keep size-only metadata for ordinary offers, including strict privacy
@@ -13,7 +15,7 @@ export async function emitCaptureReport(nextId, request, offers, truncated, sour
             offers: [...offers.map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes_hint })), ...truncatedOffers],
             truncated,
         };
-        await request(captureReportRequest(nextId(), event));
+        await request(captureReportRequest(nextId(), event, {}, reportKey));
         return;
     }
     const payloads = {};
@@ -24,7 +26,7 @@ export async function emitCaptureReport(nextId, request, offers, truncated, sour
     const event = { clip, origin: 'Clipboard', source_app: sourceApp, sensitive: false, initial,
         ...(sourceApps.length ? { source_apps: sourceApps } : {}),
         offers: [...eventOffers, ...truncatedOffers], truncated };
-    const report = captureReportRequest(nextId(), event, payloads);
+    const report = captureReportRequest(nextId(), event, payloads, reportKey);
     routeInlinePayloads(report, offers, eventOffers);
     for (const [index, offer] of offers.entries()) {
         if (!offer.bytes)
