@@ -66,8 +66,9 @@ fn capitalise(text: &str, words: bool) -> String {
         if c.is_whitespace() {
             first |= words || sentence_end;
         } else {
-            sentence_end = matches!(c, '.' | '!' | '?');
-            if first && c.is_alphabetic() {
+            sentence_end = matches!(c, '.' | '!' | '?')
+                || (sentence_end && matches!(c, '"' | '\'' | ')' | ']' | '»' | '”' | '’'));
+            if first && c.is_alphanumeric() {
                 out.extend(c.to_uppercase());
                 first = false;
                 continue;
