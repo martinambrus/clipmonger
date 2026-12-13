@@ -164,6 +164,8 @@ reserved for the release that passes all seg-11 §5 gates.
 - Linux capture and copy/paste routing now agree on whether a real X11
   session is present, including when display variables are unset.
 
+- History still opens if an optional startup lookup index cannot be created.
+
 - Deleting the clip still on the clipboard no longer brings it back on the
   next start. Removed history is matched until it is purged; copying the
   content again still saves it.
