@@ -2044,14 +2044,7 @@ fn apply_config_key(
     if key.trim().is_empty() {
         return Err("config.set: empty key".to_string());
     }
-    let parsed;
-    let value = if key == "monitor.format_limits" && value.is_string() {
-        let limits = clipmonger_core::config::parse_format_limits(value.as_str().unwrap())?;
-        parsed = serde_json::to_value(limits).map_err(|e| e.to_string())?;
-        &parsed
-    } else {
-        value
-    };
+    let value = validated_config_value(key, value)?;
     let mut root = serde_json::to_value(&*config).map_err(|e| e.to_string())?;
     let parts: Vec<&str> = key.split('.').collect();
     if parts.iter().any(|part| part.is_empty()) {
@@ -2073,7 +2066,7 @@ fn apply_config_key(
     cursor
         .as_object_mut()
         .ok_or_else(|| format!("{key}: not an object"))?
-        .insert(last.to_string(), value.clone());
+        .insert(last.to_string(), value);
     let mut candidate: clipmonger_core::Config =
         serde_json::from_value(root).map_err(|e| format!("{key}: {e}"))?;
     candidate.load_problems.clone_from(&config.load_problems);
@@ -2086,6 +2079,49 @@ fn apply_config_key(
     }
     *config = candidate;
     Ok(())
+}
+
+// Validate the supplied edit only: unknown classes inherited from a file stay ignored.
+fn validated_config_value(key: &str, value: &Value) -> Result<Value, String> {
+    if key == "monitor.format_limits" {
+        return format_limits_value(value);
+    }
+    if let Some(class) = key.strip_prefix("monitor.format_limits.") {
+        format_limit_entry(class, value)?;
+    }
+    let mut value = value.clone();
+    if key == "monitor" {
+        if let Some(limits) = value.get_mut("format_limits") {
+            *limits = format_limits_value(limits)?;
+        }
+    }
+    Ok(value)
+}
+
+fn format_limits_value(value: &Value) -> Result<Value, String> {
+    let limits = if let Some(text) = value.as_str() {
+        clipmonger_core::config::parse_format_limits(text)?
+    } else {
+        let object = value.as_object().ok_or("expected class=bytes")?;
+        let mut limits = std::collections::BTreeMap::new();
+        for (class, bytes) in object {
+            limits.extend(format_limit_entry(class, bytes)?);
+        }
+        limits
+    };
+    serde_json::to_value(limits).map_err(|e| e.to_string())
+}
+
+fn format_limit_entry(
+    class: &str,
+    bytes: &Value,
+) -> Result<std::collections::BTreeMap<String, u64>, String> {
+    use clipmonger_core::config::parse_format_limits;
+    let probe = parse_format_limits(&format!("{class}=0"))?;
+    if probe.len() != 1 || !probe.contains_key(class) {
+        return Err(format!("unknown format class: {class}"));
+    }
+    parse_format_limits(&format!("{class}={bytes}"))
 }
 
 /// Outcome of storing real monitor payloads.
