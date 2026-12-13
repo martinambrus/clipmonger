@@ -233,6 +233,17 @@ FunctionEnd
 Section "Install"
   # Failed writes must reach our checked error path without a native retry dialog.
   SetOverwrite try
+  # Never recursively remove a license junction or symlink: its target may
+  # belong to another folder. Check before extracting even the stop helper.
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\licenses") i .r0'
+  ${If} $0 != -1
+    IntOp $0 $0 & 0x400
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "$INSTDIR\licenses is a junction or symbolic link. Remove the link and run this installer again. No installed files or settings were changed." /SD IDOK
+      SetErrorLevel 1
+      Abort
+    ${EndIf}
+  ${EndIf}
   ${If} $UpgradeMode == 1
     # The installed helper may remove autostart settings. Run this version
     # under a separate name in Program Files, whose ACL prevents unelevated
