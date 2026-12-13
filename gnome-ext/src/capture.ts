@@ -137,10 +137,13 @@ function readBounded(state: BoundedState, mime: string, target: string, limit: n
             // prefix for oversize data. A matching prefix stays refused.
             if (identity) {
               const bytes = output.steal_as_bytes().get_data() ?? new Uint8Array();
-              const identityHash = nativeSha256(bytes.subarray(0, identityBound + 1)) + (size >= identityBound + 1 ? ':oversize' : '');
-              finish(size > Math.min(limit, maxBytes)
-                ? { mime, sizeHint: size, sizeUnknown: size >= transferBound + 1, identityHash }
-                : { ...contentOffer(mime, bytes, Math.min(limit, maxBytes)), identityHash });
+              const offer: OfferInput = size > Math.min(limit, maxBytes)
+                ? { mime, sizeHint: size, sizeUnknown: size >= transferBound + 1 }
+                : contentOffer(mime, bytes, Math.min(limit, maxBytes));
+              // A complete content digest already identifies this bounded text.
+              const identityHash = (bytes.length <= identityBound ? offer.hash : undefined)
+                ?? nativeSha256(bytes.subarray(0, identityBound + 1)) + (size >= identityBound + 1 ? ':oversize' : '');
+              finish({ ...offer, identityHash });
               return;
             }
             // Reaching the bound says nothing about the unseen suffix.
@@ -170,7 +173,8 @@ async function readOffer(state: BoundedState, clipboard: any, mime: string, targ
     if (value === null) return null;
     const bytes = new TextEncoder().encode(value);
     const offer: ReadOffer = contentOffer(mime, bytes, Math.min(limit, maxBytes));
-    if (identity) offer.identityHash = nativeSha256(bytes.subarray(0, identityBound + 1)) + (bytes.length >= identityBound + 1 ? ':oversize' : '');
+    if (identity) offer.identityHash = (bytes.length <= identityBound ? offer.hash : undefined)
+      ?? nativeSha256(bytes.subarray(0, identityBound + 1)) + (bytes.length >= identityBound + 1 ? ':oversize' : '');
     return offer;
   }
   const bytes = await readContent(clipboard, target!);
