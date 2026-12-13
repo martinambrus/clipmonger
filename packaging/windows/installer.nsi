@@ -96,6 +96,7 @@ Function un.onInit
 FunctionEnd
 
 Function un.ProfileNotice
+  SetOverwrite try
   StrCpy $ProfileSelected 0
   StrCpy $ProfileSnapshot ""
   StrCpy $ProfilePath ""
@@ -210,7 +211,8 @@ FunctionEnd
 !macroend
 
 Section "Install"
-  SetOverwrite on
+  # Failed writes must reach our checked error path without a native retry dialog.
+  SetOverwrite try
   ${If} $UpgradeMode == 1
     # The installed helper may remove autostart settings. Run this version
     # from temporary storage before changing any installed file instead.
@@ -282,6 +284,7 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
+  SetOverwrite try
   SetRegView 64
   ClearErrors
   SetOutPath "$INSTDIR"
