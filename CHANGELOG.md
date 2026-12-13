@@ -136,6 +136,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
+- Windows installation leaves Clipmonger stopped. The finish page explains
+  how to start it from the Start menu or at the next sign-in.
+
 - Linux (X11): ignored apps and the privacy denylist also recognise a program
   that owns the clipboard through a helper window, such as LibreOffice, by its
   main window or its process name.
