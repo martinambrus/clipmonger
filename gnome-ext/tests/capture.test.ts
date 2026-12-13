@@ -2158,6 +2158,38 @@ test('bounded data above max_bytes is sized without copying when its format limi
   } finally { f.relay.stop(); }
 });
 
+test('unknown-size image reports once through limit changes, again for a new owner, then uploads once', async () => {
+  const diff = new PollDiff({ maxBytes: 10 });
+  const f = fixture(false, diff);
+  mimeRead = () => ['image/png'];
+  const bytes = new Uint8Array(50).fill(42);
+  const bounds: number[] = [];
+  boundedTransfer = (_type: number, _mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+    bounds.push(bound); stream.write(bytes.subarray(0, bound)); queueMicrotask(() => done(null, {}));
+  };
+  try {
+    for (const limit of [10, 20, 10]) {
+      diff.maxBytes = limit;
+      await f.poll(); await f.poll();
+      assert.equal(f.frames.length, 1, `same owner still oversize at limit ${limit}`);
+    }
+    assert.deepEqual(bounds, [11, 21, 11]);
+    assert.deepEqual((f.frames[0].params as any).payloads, {});
+    assert.deepEqual((f.frames[0].params as any).event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+    ownerChanged!(); await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 2);
+    assert.deepEqual((f.frames[1].params as any).payloads, {});
+    assert.deepEqual((f.frames[1].params as any).event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+    diff.maxBytes = 100;
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 3);
+    assert.deepEqual(bounds, [11, 21, 11, 11, 101]);
+    const report = f.frames[2].params as any;
+    assert.deepEqual(report.payloads, { 'image/png': Buffer.from(bytes).toString('base64') });
+    assert.deepEqual(report.event.offers, [{ mime: 'image/png', bytes_hint: bytes.length }]);
+  } finally { f.relay.stop(); }
+});
+
 for (const setting of ['maxBytes', 'formatLimits']) {
   test(`binary cache re-reads the same owner when ${setting} changes`, async () => {
     const diff = new PollDiff({ maxBytes: 10, formatLimits: setting === 'maxBytes' ? {} : { image: 10 } });

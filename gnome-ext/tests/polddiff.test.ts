@@ -105,6 +105,28 @@ test('oversize format skipped, others reported with truncated list', () => {
   if (allBigDecision.kind === 'Report') assert.deepEqual(allBigDecision.truncated, ['text/plain']);
 });
 
+for (const ownerGeneration of [undefined, 1]) {
+  for (const sizeUnknown of [false, true]) {
+    test(`oversize size changes preserve diff policy: owner=${ownerGeneration}, unknown=${sizeUnknown}`, () => {
+      const diff = new PollDiff({ maxBytes: 10 });
+      const decide = (sizeHint: number) => diff.decide({
+        offers: [{ mime: 'image/png', sizeHint, sizeUnknown }], ownerGeneration, nowMs: 0,
+      });
+      const first = decide(11);
+      assert.ok(first.kind === 'Report');
+      diff.commitReport(first);
+      diff.maxBytes = 20;
+      const next = decide(21);
+      if (sizeUnknown && ownerGeneration !== undefined) {
+        assert.deepEqual(next, { kind: 'Ignore', reason: 'no-change' });
+      } else {
+        assert.ok(next.kind === 'Report');
+        assert.notEqual(next.fingerprint, first.fingerprint);
+      }
+    });
+  }
+}
+
 test('self-write suppressed within TTL (one-shot), real copy after TTL kept', () => {
   const d = new PollDiff();
   d.markSelfWrite(text('pasted'), 1000);
