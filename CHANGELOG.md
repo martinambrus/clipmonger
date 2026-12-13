@@ -173,8 +173,8 @@ reserved for the release that passes all seg-11 §5 gates.
   now stamps its selection replies with the time of the request, which
   these programs require.
 - GNOME Wayland: a copied spreadsheet cell or other Office text no longer keeps
-  a picture of the selection unless Office picture splitting is enabled. This
-  needs the GNOME extension supplied with this version; reload it after
+  a picture of the selection unless Office picture splitting is enabled, and
+  does not read that picture when it will be discarded. This needs the GNOME extension supplied with this version; reload it after
   updating.
 - Two copies made within the same millisecond on Windows or macOS could replace
   each other in the history.

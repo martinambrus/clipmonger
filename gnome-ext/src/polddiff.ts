@@ -62,6 +62,14 @@ export class PollDiff {
       !(textDropped && (['text/html', 'text/rtf', 'application/rtf'].includes(offer.mime.split(';')[0]) ||
         (office && offer.mime.startsWith('image/')))));
   }
+  hasOfficeText(offers: OfferInput[]): boolean {
+    return offers.some((offer) => officeDocumentOffer(offer.mime)) && offers.some((offer) =>
+      ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0]) && offer.bytes &&
+      /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(offer.bytes)));
+  }
+  officePictures(focusedAppId: AppIds): boolean {
+    return !this.strict && isDenylisted(focusedAppId, this.officePictureSplit);
+  }
   /** Register a paste-assist self-write so the next poll of the same content is ignored (one-shot, 5 s TTL). */
   markSelfWrite(offers: OfferInput[], nowMs: number): void {
     const wanted = this.selectedOffers(offers).filter((offer) => !officeDocumentOffer(offer.mime));
@@ -117,10 +125,8 @@ export class PollDiff {
     const selected = this.selectedOffers(offers);
     const wanted = selected.filter((offer) => !officeDocumentOffer(offer.mime));
     const officeMarkers = selected.filter((offer) => officeDocumentOffer(offer.mime));
-    const officeText = officeMarkers.length > 0 && !this.textDropped(wanted) && wanted.some((offer) =>
-      ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0]) && offer.bytes &&
-      /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(offer.bytes)));
-    const includePictures = officeText && !this.strict && isDenylisted(focusedAppId, this.officePictureSplit);
+    const officeText = this.hasOfficeText(selected) && !this.textDropped(wanted);
+    const includePictures = officeText && this.officePictures(focusedAppId);
     const retained = this.retained(wanted, officeMarkers.length > 0)
       .filter((offer) => !(officeText && !includePictures && offer.mime.startsWith('image/')));
     const truncatedOffers = retained.filter((offer) => !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes))

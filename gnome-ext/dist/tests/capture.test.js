@@ -11,20 +11,23 @@ let text = 'synthetic first clipboard';
 let hookFails = false;
 let contentReads = [];
 let textReads = 0;
+let readOrder = [];
+let focusWindow = null;
 globalThis.__captureShell = {
     St: { ClipboardType: { CLIPBOARD: 1 }, Clipboard: { get_default: () => ({
                 get_mimetypes: () => mimeRead(),
-                get_text: (_type, done) => { textReads++; done(null, text); },
+                get_text: (_type, done) => { textReads++; readOrder.push('text/plain'); done(null, text); },
                 get_content: (_type, mime, done) => {
+                    readOrder.push(mime);
                     contentReads.push(mime);
                     done(null, { get_data: () => new Uint8Array([1, 2]) });
                 },
             }) } },
     Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
     GLib: { PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
-        timeout_add: () => 1, source_remove: () => { } },
+        timeout_add: () => 1, source_remove: () => { }, file_read_link: () => '/usr/lib/libreoffice/program/soffice.bin' },
 };
-globalThis.global = { display: { get_selection: () => ({
+globalThis.global = { display: { get_focus_window: () => focusWindow, get_selection: () => ({
             connect: (_signal, changed) => {
                 if (hookFails)
                     throw new Error('no owner signal');
@@ -36,6 +39,8 @@ const { CaptureRelay } = await import('../src/capture.js');
 function fixture(failedHook = false, diff = new PollDiff()) {
     contentReads = [];
     textReads = 0;
+    readOrder = [];
+    focusWindow = null;
     ownerChanged = null;
     hookFails = failedHook;
     mimeRead = () => ['text/plain'];
@@ -105,7 +110,7 @@ test('relay captures exact Calc targets without reading or reporting the long de
         .trimEnd().split('\n').slice(1);
     await f.poll();
     assert.equal(textReads, 1);
-    assert.deepEqual(contentReads, ['text/rtf', 'text/html', 'image/png']);
+    assert.deepEqual(contentReads, ['text/rtf', 'text/html']);
     const report = f.frames.find((frame) => frame.method === 'capture.report');
     assert.ok(report);
     const params = report.params;
@@ -140,5 +145,51 @@ test('strict relay sees an invalid configured target among 40 offers before any 
     assert.ok(report);
     assert.equal(report.params.event.sensitive, true);
     assert.deepEqual(report.params.event.offers, []);
+    f.relay.stop();
+});
+test('relay reads Calc text before pictures and only fetches pictures when the real source ids request splitting', async () => {
+    const targets = readFileSync(new URL('../../tests/fixtures/calc-targets.txt', import.meta.url), 'utf8')
+        .trimEnd().split('\n').slice(1);
+    for (const reversed of [false, true]) {
+        for (const split of [[], ['libreoffice-calc'], ['soffice']]) {
+            const diff = new PollDiff();
+            diff.officePictureSplit = split;
+            const f = fixture(false, diff);
+            focusWindow = { get_gtk_application_id: () => 'org.libreoffice',
+                get_wm_class: () => 'libreoffice-calc', get_pid: () => 123 };
+            mimeRead = () => reversed ? [...targets].reverse() : targets;
+            await f.poll();
+            await f.poll();
+            const expected = split.includes('libreoffice-calc');
+            assert.deepEqual(contentReads.filter((mime) => mime.startsWith('image/')), expected ? ['image/png'] : []);
+            assert.equal(readOrder[0], 'text/plain');
+            const report = f.frames.find((frame) => frame.method === 'capture.report');
+            assert.ok(report);
+            const params = report.params;
+            assert.equal(params.event.source_app, 'org.libreoffice');
+            assert.deepEqual(params.event.source_apps, ['org.libreoffice', 'libreoffice-calc', 'soffice.bin']);
+            assert.equal(params.payloads['image/png'], expected ? 'AQI=' : undefined);
+            f.relay.stop();
+        }
+    }
+});
+test('relay keeps the picture of a blank-text Office copy with splitting disabled', async () => {
+    const f = fixture();
+    text = ' \u0000\u200b\ufeff';
+    mimeRead = () => ['image/png', 'application/x-openoffice-objectdescriptor-xml', 'text/plain'];
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png']);
+    assert.equal(readOrder[0], 'text/plain');
+    const report = f.frames.find((frame) => frame.method === 'capture.report');
+    assert.ok(report);
+    assert.equal(report.params.payloads['image/png'], 'AQI=');
+    f.relay.stop();
+});
+test('relay does not read a discarded Office picture when visible text exceeds its format limit', async () => {
+    const f = fixture(false, new PollDiff({ formatLimits: { text: 1 } }));
+    mimeRead = () => ['image/png', 'text/plain', 'application/x-openoffice-objectdescriptor-xml'];
+    await f.poll();
+    assert.deepEqual(contentReads, []);
+    assert.equal(textReads, 1);
     f.relay.stop();
 });
