@@ -26,9 +26,9 @@ fn backup_failure_refuses_a_write_that_would_otherwise_succeed() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o200)).unwrap();
     // Staging needs directory access; preserving the original needs read access.
-    let stage = clipmonger_core::config_stage::ConfigStage::create(&path, b"probe");
-    let writable = stage.is_ok();
-    drop(stage);
+    let probe = clipmonger_core::config_stage::ConfigStage::create(&path, b"probe");
+    let writable = probe.is_ok();
+    drop(probe);
     let result = state.handle("config.set", &json!({"key":"history.max_images","value":7}));
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     let after_bytes = fs::read(&path).unwrap();

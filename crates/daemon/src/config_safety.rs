@@ -6,12 +6,18 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use clipmonger_core::Config;
+use clipmonger_core::{
+    config_stage::ConfigStage,
+    runtime_log::{core_class, core_code, global_emit, Role, Severity},
+    Config,
+};
 use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
 
 use super::DaemonState;
-use clipmonger_core::config_stage::ConfigStage;
+
+const PRESERVE_FAILED: &str =
+    "config: could not preserve the original file; the configuration was not changed";
 
 pub(super) enum ConfigBackup {
     Pending,
@@ -52,15 +58,14 @@ impl DaemonState {
             .map_err(|_| IpcError::new("internal", "config backup state poisoned".into()))?;
         if matches!(*backup, ConfigBackup::Pending) {
             let name = backup_original(target).map_err(|error| {
-                use clipmonger_core::runtime_log::{global_emit, core_class, core_code, Role, Severity};
                 let error = clipmonger_core::CoreError::Io(error);
-                let _ = global_emit(Role::Daemon, Severity::Warn, "config.backup_failed",
-                    &[("class", core_class(&error)), ("code", &core_code(&error))]);
-                IpcError::new(
-                    "backend",
-                    "config: could not preserve the original file; the configuration was not changed"
-                        .into(),
-                )
+                let _ = global_emit(
+                    Role::Daemon,
+                    Severity::Warn,
+                    "config.backup_failed",
+                    &[("class", core_class(&error)), ("code", &core_code(&error))],
+                );
+                IpcError::new("backend", PRESERVE_FAILED.into())
             })?;
             // Remember completion even when the file was removed or the later save fails.
             *backup = ConfigBackup::Done(name);
