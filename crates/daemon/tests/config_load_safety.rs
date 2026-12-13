@@ -122,18 +122,7 @@ fn invalid_incoming_restore_config_is_refused_before_any_install() {
         })
         .collect();
     drop(source);
-    for invalid in [
-        "[history]\nmax_items='bad'\n".to_string(),
-        "not [TOML".to_string(),
-        "[popup]\npaste_chords=[{app='private-app', chord='future-chord'}]\n".to_string(),
-        "[privacy]\nignore_patterns=['(bad']\n".to_string(),
-        "[privacy]\nignore_patterns=[5]\n".to_string(),
-        format!(
-            "[history]\nmax_items='bad'\n[privacy]\nignore_patterns={}\n",
-            serde_json::to_string(&(0..101).map(|i| format!("^secret{i}$")).collect::<Vec<_>>())
-                .unwrap()
-        ),
-    ] {
+    for invalid in ["private-bad-value [TOML".to_string()] {
         let mut output = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
         for (name, bytes) in &entries {
             output
@@ -160,15 +149,7 @@ fn invalid_incoming_restore_config_is_refused_before_any_install() {
             .state
             .handle("backup.restore", &json!({"src":archive}))
             .unwrap_err();
-        if invalid.contains("future-chord") {
-            assert!(
-                error.message.contains("popup.paste_chords[0]"),
-                "{}",
-                error.message
-            );
-            assert!(!error.message.contains("private-app"));
-            assert!(!error.message.contains("future-chord"));
-        }
+        assert!(!error.message.contains("private-bad-value"));
         assert_eq!(profile.status()["config"]["history"]["max_items"], 17);
         assert_eq!(
             fs::read(profile.dir.join("config.toml")).unwrap(),
@@ -232,13 +213,22 @@ fn load_problem_logs_child() {
         )
         .unwrap();
     }
+    let archive = profile.dir.join("logged.zip");
+    profile
+        .state
+        .handle("backup.create", &json!({"dest":archive}))
+        .unwrap();
+    profile
+        .state
+        .handle("backup.restore", &json!({"src":archive}))
+        .unwrap();
     let records: Vec<serde_json::Value> = runtime_log::global_tail(&profile.dir, Role::Daemon, 10)
         .unwrap()
         .iter()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     for key in ["history.max_items", "popup.paste_chords[0]"] {
-        assert_eq!(records.iter().filter(|r| r["key"] == key).count(), 1);
+        assert_eq!(records.iter().filter(|r| r["key"] == key).count(), 2);
     }
     #[cfg(unix)]
     if !running_as_root() {
@@ -589,4 +579,35 @@ fn write_only_config_reports_a_block_only_when_preservation_needs_read_access() 
     result.expect("an original already preserved does not need another read");
     assert!(blocked.is_null());
     assert_eq!(profile.backups().len(), 1);
+}
+
+#[test]
+fn bad_value_backup_restores_with_startup_safety_and_preserves_before_edit() {
+    let raw = b"[history]\nmax_items='private-bad-value'\n[privacy]\nstrict='private-bad-value'\n";
+    let profile = Profile::new(raw);
+    let before = profile.status();
+    let archive = profile.dir.join("bad-values.zip");
+    let reply = profile
+        .state
+        .handle("backup.create", &json!({"dest":archive}))
+        .unwrap();
+    assert!(!reply.to_string().contains("private-bad-value"));
+    profile.set(7).unwrap();
+    let reply = profile
+        .state
+        .handle("backup.restore", &json!({"src":archive}))
+        .unwrap();
+    assert!(!reply.to_string().contains("private-bad-value"));
+    assert_eq!(fs::read(profile.dir.join("config.toml")).unwrap(), raw);
+    let restored = profile.status();
+    assert_eq!(restored["load_problems"], before["load_problems"]);
+    assert_eq!(restored["config"], before["config"]);
+    assert!(!restored.to_string().contains("private-bad-value"));
+    profile.set(8).unwrap();
+    assert_eq!(profile.backups().len(), 2);
+    let status = profile.status();
+    assert_eq!(
+        fs::read(profile.dir.join(status["broken_backup"].as_str().unwrap())).unwrap(),
+        raw
+    );
 }
