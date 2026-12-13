@@ -1,3 +1,4 @@
+import './native-checksum.js';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -928,7 +929,7 @@ test('unclassified send errors are terminal for each fingerprint', async () => {
     }
 });
 test('IPC connection and write failures use a dedicated TransportError', async () => {
-    for (const kind of ['not connected', 'write throws', 'write returns false', 'disconnected', 'disabled']) {
+    for (const kind of ['not connected', 'write throws', 'write returns false', 'write is short', 'disconnected', 'disabled']) {
         const ipc = new IpcClient();
         let pending;
         if (kind === 'disconnected' || kind === 'disabled') {
@@ -941,12 +942,17 @@ test('IPC connection and write failures use a dedicated TransportError', async (
             }
         }
         else {
-            if (kind !== 'not connected')
-                ipc.out = { put_string: () => {
+            if (kind !== 'not connected') {
+                const out = {
+                    write_all_async: (_bytes, _priority, _cancel, done) => {
                         if (kind === 'write throws')
                             throw new Error('Gio write failed');
-                        return false;
-                    } };
+                        queueMicrotask(() => done(out, {}));
+                    },
+                    write_all_finish: () => [kind !== 'write returns false', 0],
+                };
+                ipc.out = out;
+            }
             pending = ipc.request({ v: 'ipc/v1', id: 'transport', kind: 'req', method: 'ping' });
         }
         const error = await pending.catch(error => error);
@@ -1869,4 +1875,108 @@ test('bounded transfer watchdog cancels the read and ignores its late answer', a
     finally {
         f.relay.stop();
     }
+});
+test('clipboard fingerprints and blob checksums use the installed native hash', async () => {
+    const codec = await import('../src/codec.js');
+    assert.equal(typeof codec.useNativeSha256, 'function');
+    const { fingerprintOffer } = await import('../src/polddiff.js');
+    const seen = [];
+    codec.useNativeSha256((bytes) => {
+        seen.push(bytes);
+        return globalThis.__captureShell.GLib.compute_checksum_for_bytes(0, bytes);
+    });
+    const bytes = new Uint8Array([9, 8, 7]);
+    const expected = createHash('sha256').update(bytes).digest('hex');
+    assert.equal(fingerprintOffer({ mime: 'image/png', bytes }), `image/png:3:${expected}`);
+    const diff = new PollDiff();
+    const decision = diff.decide({ offers: [{ mime: 'image/png', bytes }], nowMs: 0 });
+    assert.equal(decision.kind, 'Report');
+    codec.chunkPayload(bytes);
+    assert.ok(seen.length >= 4, 'fingerprint, decision and blob all hash through the native provider');
+    assert.ok(seen.every(value => value === bytes));
+});
+test('large blob socket writes span main-loop turns and preserve concurrent frame order', async () => {
+    const ipc = new IpcClient();
+    const buffers = [];
+    const turns = [];
+    let turn = 0;
+    let active = false;
+    const out = {
+        put_string: () => { throw new Error('blocking write forbidden'); },
+        write_all_async: (bytes, _priority, _cancel, done) => {
+            assert.equal(active, false, 'one Gio operation per stream');
+            active = true;
+            setImmediate(() => {
+                turn++;
+                turns.push(turn);
+                buffers.push(bytes);
+                active = false;
+                done(out, { size: bytes.length });
+            });
+        },
+        write_all_finish: (result) => [true, result.size],
+    };
+    ipc.out = out;
+    const first = { v: 'ipc/v1', id: 'large', kind: 'req', method: 'blob.put', params: { data_b64: 'A'.repeat(350000) } };
+    const second = { v: 'ipc/v1', id: 'after', kind: 'req', method: 'ping' };
+    const p1 = ipc.request(first);
+    ipc.notify({ v: 'ipc/v1', id: 'notice', kind: 'cancel' });
+    const p2 = ipc.request(second);
+    try {
+        for (let i = 0; i < 30; i++)
+            await new Promise(resolve => setImmediate(resolve));
+        ipc.relay.resolveResponse(first.id, {});
+        ipc.relay.resolveResponse(second.id, {});
+        await Promise.all([p1, p2]);
+        const lines = Buffer.concat(buffers).toString('utf8').trimEnd().split('\n');
+        assert.deepEqual(lines.map(line => JSON.parse(line).id), ['large', 'notice', 'after']);
+        assert.equal(lines[0], encodeEnvelope(first));
+        assert.ok(turns.length > 2, 'large frame must yield between bounded writes');
+        assert.ok(buffers.every(bytes => bytes.length <= 65536));
+    }
+    finally {
+        ipc.disable();
+    }
+});
+test('a partial async write closes the socket and rejects queued requests', async () => {
+    const ipc = new IpcClient();
+    ipc.relay.state = 'Ready';
+    let writes = 0;
+    let closed = 0;
+    const out = {
+        write_all_async: (_bytes, _priority, _cancel, done) => {
+            writes++;
+            queueMicrotask(() => done(out, {}));
+        },
+        write_all_finish: () => [true, 1],
+    };
+    ipc.out = out;
+    ipc.conn = { close: () => { closed++; } };
+    const frame = (id) => ({ v: 'ipc/v1', kind: 'req', id, method: 'ping' });
+    const results = await Promise.all([
+        ipc.request(frame('first')).catch(error => error), ipc.request(frame('queued')).catch(error => error),
+    ]);
+    assert.ok(results.every(error => error instanceof TransportError));
+    assert.equal(writes, 1);
+    assert.equal(closed, 1);
+    assert.equal(ipc.relay.pendingCount, 0);
+    ipc.disable();
+});
+test('a late read failure from a closed socket leaves its replacement connected', async () => {
+    const ipc = new IpcClient();
+    ipc.relay.state = 'Ready';
+    let answer = () => { };
+    ipc.input = {
+        read_line_async: (_priority, _cancel, done) => { answer = () => done(null, {}); },
+        read_line_finish_utf8: () => { throw new Error('old socket closed'); },
+    };
+    const read = ipc.readLoop();
+    ipc.closeSocket();
+    const replacement = {};
+    ipc.input = replacement;
+    answer();
+    await read;
+    assert.equal(ipc.relay.state, 'Ready');
+    assert.equal(ipc.input, replacement);
+    ipc.disable();
 });

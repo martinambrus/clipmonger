@@ -1,5 +1,5 @@
 // Pure poll-diff: offers-set + per-format fingerprint diff -> CaptureDecision. No gi:// imports.
-import { sha256Hex } from './sha256.js';
+import { sha256Hex } from './checksum.js';
 import { isDenylisted, exceedsFormatLimit, withinCap, DEFAULT_MAX_BYTES, DEFAULT_FORMATS } from './config.js';
 export const PASSWORD_HINT_MIME = 'x-kde-passwordManagerHint';
 const MAX_CAPTURE_OFFERS = 256;

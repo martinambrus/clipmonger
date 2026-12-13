@@ -9,6 +9,7 @@ import { PollDiff, officeDocumentOffer, type OfferInput } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, formatLimit, type FocusIds } from './config.js';
+import { nativeSha256 } from './native.js';
 import type { IpcClient } from './ipc.js';
 
 /** Every identity of `win` the denylist may name: GTK app id, WM_CLASS
@@ -46,11 +47,6 @@ function readText(clipboard: any): Promise<string | null> {
         (returned as Promise<string | null>).then(done, () => done(null));
     } catch { done(null); }
   });
-}
-
-/** Hash natively because large payloads would block the Shell's main loop. */
-function nativeSha256(bytes: Uint8Array): string | undefined {
-  try { return GLib.compute_checksum_for_bytes(GLib.ChecksumType.SHA256, GLib.Bytes.new(bytes)) ?? undefined; } catch { return undefined; }
 }
 
 /** Retrying a refused copy would repeatedly consume privacy/limit decisions.

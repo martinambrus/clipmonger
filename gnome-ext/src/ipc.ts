@@ -43,6 +43,8 @@ export class IpcClient {
   private conn: any = null;
   private out: any = null;
   private input: any = null;
+  private writes: Promise<void> = Promise.resolve();
+  private socketEpoch = 0;
   private profileDirPref: string;
 
   constructor(profileDirPref = '') {
@@ -95,25 +97,60 @@ export class IpcClient {
   }
   request(env: Envelope): Promise<unknown> {
     const promise = this.relay.registerPending(env.id);
-    try { this.writeLine(encodeEnvelope(env)); } catch (e) { this.relay.rejectResponse(env.id, e as Error); }
+    try { void this.writeLine(encodeEnvelope(env)).catch(error => this.relay.rejectResponse(env.id, error)); }
+    catch (error) { this.relay.rejectResponse(env.id, error as Error); }
     return promise;
   }
-  notify(env: Envelope): void { try { this.writeLine(encodeEnvelope(env)); } catch { /* relay records failure upstream */ } }
-  private writeLine(line: string): void {
-    if (!this.out) throw new TransportError('not connected');
-    try {
-      if (this.out.put_string(`${line}\n`, null) === false) throw new Error('write failed');
-    } catch (error) {
-      throw new TransportError(error instanceof Error ? error.message : String(error));
-    }
+  notify(env: Envelope): void {
+    try { void this.writeLine(encodeEnvelope(env)).catch(() => {}); } catch { /* relay records failure upstream */ }
+  }
+  private writeLine(line: string): Promise<void> {
+    const output = this.out;
+    const epoch = this.socketEpoch;
+    if (!output) return Promise.reject(new TransportError('not connected'));
+    const write = this.writes.then(async () => {
+      if (epoch !== this.socketEpoch || output !== this.out) throw new TransportError('disconnected');
+      try {
+        const bytes = new TextEncoder().encode(`${line}\n`);
+        // Bound each operation so a large frame lets Shell handle other events.
+        for (let offset = 0; offset < bytes.length; offset += 65536) {
+          if (epoch !== this.socketEpoch || output !== this.out) throw new Error('disconnected');
+          await this.writeBytes(output, bytes.subarray(offset, offset + 65536));
+        }
+      } catch (error) {
+        // A partial frame cannot be followed by another message on this socket.
+        if (epoch === this.socketEpoch && output === this.out) {
+          this.closeSocket();
+          this.relay.handleDisconnect();
+        }
+        throw new TransportError(error instanceof Error ? error.message : String(error));
+      }
+    });
+    // Gio permits only one pending operation; notifications share the same queue.
+    this.writes = write.catch(() => {});
+    return write;
+  }
+  private writeBytes(output: any, bytes: Uint8Array): Promise<void> {
+    return new Promise((resolve, reject) => {
+      output.write_all_async(bytes, GLib.PRIORITY_DEFAULT, null, (stream: any, result: any) => {
+        try {
+          const [ok, written] = stream.write_all_finish(result);
+          if (!ok || written !== bytes.length) throw new Error('incomplete socket write');
+          resolve();
+        } catch (error) { reject(error); }
+      });
+    });
   }
   private async readLoop(): Promise<void> {
+    const input = this.input;
+    const epoch = this.socketEpoch;
     try {
-      for (;;) {
+      while (epoch === this.socketEpoch) {
         const line: string | null = await new Promise((resolve, reject) =>
-          this.input.read_line_async(GLib.PRIORITY_DEFAULT, null, (s: any, res: any) => {
+          input.read_line_async(GLib.PRIORITY_DEFAULT, null, (s: any, res: any) => {
             try { const [text] = s.read_line_finish_utf8(res); resolve(text); } catch (e) { reject(e); }
           }));
+        if (epoch !== this.socketEpoch) return;
         if (line === null) break;
         let env: Envelope;
         try { env = decodeEnvelope(line); } catch { continue; }
@@ -123,8 +160,12 @@ export class IpcClient {
         } else if (env.kind === 'event') { this.relay.handleEvent(env.method); this.onEvent(env); }
       }
     } catch { /* fall through to disconnect */ }
-    this.relay.handleDisconnect();
+    if (epoch === this.socketEpoch) { this.closeSocket(); this.relay.handleDisconnect(); }
   }
-  private closeSocket(): void { try { this.conn?.close(null); } catch { /* already closed */ } this.conn = null; this.out = null; this.input = null; }
+  private closeSocket(): void {
+    this.socketEpoch++; this.writes = Promise.resolve();
+    try { this.conn?.close(null); } catch { /* already closed */ }
+    this.conn = null; this.out = null; this.input = null;
+  }
   disable(): void { this.relay.disable(); this.closeSocket(); }
 }

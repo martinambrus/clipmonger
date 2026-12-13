@@ -1,3 +1,4 @@
+import './native-checksum.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { extensionPackageRoot, readCalcTargets } from './calc-targets.js';

@@ -8,7 +8,8 @@ import { Hotkeys } from './hotkeys.js';
 import { PasteAssist } from './paste.js';
 import { PopupPlacer } from './placer.js';
 import { DEFAULT_POPUP_HOTKEY, mergeConfig } from './config.js';
-import { pasteAssistChunkRequest, pasteAssistDoneRequest, permanentListRequest, useNativeBase64 } from './codec.js';
+import { nativeSha256 } from './native.js';
+import { pasteAssistChunkRequest, pasteAssistDoneRequest, permanentListRequest, useNativeBase64, useNativeSha256 } from './codec.js';
 import GLib from 'gi://GLib?version=2.0';
 import { PermanentHotkeys } from './permhotkeys.js';
 import { parsePermanents } from './permbind.js';
@@ -20,6 +21,7 @@ export default class ClipmongerExtension extends Extension {
     permanents = null;
     paste = null;
     enable() {
+        useNativeSha256(nativeSha256);
         useNativeBase64((bytes) => GLib.base64_encode(bytes), (text) => GLib.base64_decode(text));
         const settings = this.getSettings();
         const profileDir = settings.get_string('profile-dir') ?? '';
