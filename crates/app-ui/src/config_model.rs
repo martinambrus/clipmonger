@@ -654,7 +654,10 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
         .collect::<Vec<_>>()
         .join(", ");
     if keys.is_empty() {
-        return None;
+        return snapshot
+            .get("broken_backup")
+            .and_then(Value::as_str)
+            .map(|name| strings::text("config.load_backup_saved").replace("{name}", name));
     }
     let file_problem = snapshot["load_problems"]
         .as_array()?

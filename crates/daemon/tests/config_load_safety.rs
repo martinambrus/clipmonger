@@ -44,7 +44,7 @@ impl Drop for Profile {
 
 #[test]
 fn first_edit_preserves_original_once_and_reports_problems() {
-    for raw in [b"# keep these exact bytes\n[history]\nmax_items=17\nmax_images='typo'\n[popup]\nhotkey='ctrl+alt+j'\n".as_slice(), b"this is not [TOML", b"\xff\xfe"] {
+    for raw in [b"this is not [TOML".as_slice(), b"\xff\xfe", b"# keep these exact bytes\n[history]\nmax_items=17\nmax_images='typo'\n[popup]\nhotkey='ctrl+alt+j'\n"] {
         let profile = Profile::new(raw);
         let before = profile.status();
         assert_eq!(before["load_problems"].as_array().unwrap().len(), 1);
@@ -55,13 +55,8 @@ fn first_edit_preserves_original_once_and_reports_problems() {
         assert_eq!(backups.len(), 1);
         assert_eq!(fs::read(&backups[0]).unwrap(), raw);
         let after = profile.status();
-        if raw.starts_with(b"#") {
-            assert_eq!(after["load_problems"], json!([]));
-            assert!(after["broken_backup"].is_null());
-        } else {
-            assert_eq!(after["load_problems"], before["load_problems"]);
-            assert_eq!(after["broken_backup"], backups[0].file_name().unwrap().to_str().unwrap());
-        }
+        assert_eq!(after["load_problems"], json!([]));
+        assert_eq!(after["broken_backup"], backups[0].file_name().unwrap().to_str().unwrap());
         #[cfg(unix)] {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(fs::metadata(&backups[0]).unwrap().permissions().mode() & 0o777, 0o600);
@@ -329,7 +324,7 @@ fn successful_edits_clear_only_the_key_and_its_children() {
         )
         .unwrap();
     assert_eq!(profile.status()["load_problems"], json!([]));
-    assert!(profile.status()["broken_backup"].is_null());
+    assert!(profile.status()["broken_backup"].is_string());
     assert_eq!(profile.backups().len(), 1);
 }
 
@@ -354,4 +349,55 @@ fn linked_config_refuses_plain_edits_with_an_actionable_message() {
     assert_eq!(bytes, b"[history]\nmax_items=17\n");
     assert!(linked);
     assert_eq!(profile.status(), before);
+}
+
+#[test]
+fn saving_a_section_child_clears_the_section_problem_only() {
+    let profile = Profile::new(b"popup=5\n[history]\nmax_items='typo'\n");
+    profile
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"popup.hotkey","value":"ctrl+alt+j"}),
+        )
+        .unwrap();
+    assert_eq!(
+        profile.status()["load_problems"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        profile.status()["load_problems"][0]["key"],
+        "history.max_items"
+    );
+    assert!(profile.status()["broken_backup"].is_string());
+}
+
+#[test]
+fn saving_a_shared_prefix_keeps_the_sibling_problem() {
+    let profile = Profile::new(b"[popup.keys]\nx=5\n");
+    assert_eq!(profile.status()["load_problems"][0]["key"], "popup.keys.x");
+    profile
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"popup.key","value":"future-key"}),
+        )
+        .unwrap();
+    assert_eq!(profile.status()["load_problems"][0]["key"], "popup.keys.x");
+    profile
+        .state
+        .handle(
+            "config.set",
+            &json!({"key":"popup.keys","value":{"x":"escape"}}),
+        )
+        .unwrap();
+    assert_eq!(profile.status()["load_problems"], json!([]));
+    let status = profile.status();
+    let backup = status["broken_backup"]
+        .as_str()
+        .expect("backup stays visible after repair");
+    assert_eq!(
+        fs::read(profile.dir.join(backup)).unwrap(),
+        b"[popup.keys]\nx=5\n"
+    );
 }
