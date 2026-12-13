@@ -2092,6 +2092,7 @@ mod tests {
             ("text/rtf".into(), b"{\\rtf1 office selection}".to_vec()),
         ];
         assert!(state.ingest_capture("gnome", false, &rich));
+        state.note_skip("app");
         state.ingest_capture(
             "gnome",
             false,
@@ -2100,6 +2101,7 @@ mod tests {
                 b"office selection".to_vec(),
             )],
         );
+        assert!(state.last_skip.lock().unwrap().is_none());
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for _ in 0..2 {
@@ -2113,6 +2115,41 @@ mod tests {
         assert!(
             rx.recv_timeout(Duration::from_secs(2)).is_err(),
             "the owner-exit fallback must not announce a history change"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn owner_exit_identical_recopy_pushes_history_changed() {
+        let (state, sock, _) = served("owner-exit-identical-event").await;
+        let mut stream = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[HISTORY_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+        let payloads = [("text/plain".into(), b"same copy".to_vec())];
+        assert!(state.ingest_capture("gnome", false, &payloads));
+        state.note_skip("app");
+        // Model a later copy outside the clipboard bridge's merge window.
+        #[cfg(linux_wayland)]
+        {
+            *state.merger.lock().unwrap() = clipmonger_backend_wayland::merge::Merger::new(2000);
+        }
+        assert!(state.ingest_capture("gnome", false, &payloads));
+        assert!(state.last_skip.lock().unwrap().is_none());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let _ = tx.send(stream.next_event().map(|(method, _)| method));
+            }
+        });
+        for _ in 0..2 {
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(2)).unwrap().unwrap(),
+                HISTORY_CHANGED_TOPIC
+            );
+        }
+        assert!(
+            rx.recv_timeout(Duration::from_secs(2)).is_err(),
+            "one event per stored dedupe"
         );
     }
 

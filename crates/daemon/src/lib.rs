@@ -2351,6 +2351,8 @@ fn store_payloads_from(
     }
 }
 
+/// Only strict format subsets can be an owner-exit echo. Check metadata first
+/// so equal or unrelated format sets do not read the newest clip's blobs.
 fn newest_capture_contains(
     store: &Store,
     payloads: &[(String, Vec<u8>)],
@@ -2364,10 +2366,19 @@ fn newest_capture_contains(
     let Some(clip) = newest.first() else {
         return Ok(false);
     };
+    let plain = |mime: &str| clipmonger_core::config::format_class(mime) == Some("text");
+    if payloads.len() >= clip.formats.len()
+        || !payloads.iter().all(|(mime, _)| {
+            clip.formats
+                .iter()
+                .any(|old_mime| mime == old_mime || (plain(mime) && plain(old_mime)))
+        })
+    {
+        return Ok(false);
+    }
     let Some((_, stored)) = store.get_clip(clip.id).map_err(query_error)? else {
         return Ok(false);
     };
-    let plain = |mime: &str| clipmonger_core::config::format_class(mime) == Some("text");
     Ok(payloads.iter().all(|(mime, bytes)| {
         stored.iter().any(|(old_mime, old_bytes)| {
             bytes == old_bytes && (mime == old_mime || (plain(mime) && plain(old_mime)))
@@ -3933,6 +3944,17 @@ impl DaemonState {
                 return Ok(IngestOutcome::Skipped("initial observation"));
             }
         }
+        // A deferred Office picture is still part of the copy. Let its existing
+        // read and storage path run rather than discard it based on text alone.
+        let compare = capture
+            && !sensitive
+            && extras.picture.payloads.is_empty()
+            && extras.deferred.is_none();
+        let capture_guard = compare.then(|| self.lock_capture_ingest());
+        if compare && self.owner_exit_capture(payloads) {
+            self.clear_capture_skip();
+            return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
+        }
         if capture && !extras.initial && self.take_skip_next() {
             self.note_skip("skip_next");
             return Ok(IngestOutcome::Skipped("skip_next"));
@@ -3959,11 +3981,9 @@ impl DaemonState {
         } else {
             extras.picture = OfficePicture::default();
         }
-        // A companion checkpoint must not race another capture's dedupe update.
-        let _capture = self
-            .capture_ingest
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Keep comparison and storage serialized, but never hold this lock
+        // while a deferred picture read talks to the clipboard owner.
+        let _capture = capture_guard.unwrap_or_else(|| self.lock_capture_ingest());
         let cfg = self
             .config
             .lock()
@@ -3978,6 +3998,43 @@ impl DaemonState {
             extras.picture = OfficePicture::default();
         }
         self.store_capture_pair(origin, sensitive, payloads, capture, extras, &cfg)
+    }
+
+    fn lock_capture_ingest(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.capture_ingest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn owner_exit_capture(&self, payloads: &[(String, Vec<u8>)]) -> bool {
+        let contains = (|| {
+            let guard = self.store_read()?;
+            let store = guard
+                .as_ref()
+                .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
+            newest_capture_contains(store, payloads)
+        })();
+        if let Ok(contains) = contains {
+            contains
+        } else {
+            static LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                daemon_runtime_emit(
+                    clipmonger_core::runtime_log::Severity::Warn,
+                    "capture.newest_compare_failed",
+                    &[],
+                );
+            }
+            false
+        }
+    }
+
+    fn clear_capture_skip(&self) {
+        if let Ok(mut last) = self.last_stub.lock() {
+            *last = None;
+        }
+        self.clear_skip();
     }
 
     fn store_capture_pair(
@@ -4006,11 +4063,6 @@ impl DaemonState {
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
         drop(gate);
-        // A companion write can change the newest row. Compare before either
-        // write so an owner losing formats leaves history and timestamps alone.
-        if capture && !sensitive && newest_capture_contains(store, payloads)? {
-            return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
-        }
         let picture =
             Self::store_office_picture(store, origin, extras.picture, extras.source_app, cfg);
         let outcome = self.store_capture_payloads(store, origin, sensitive, payloads, capture);
@@ -4080,10 +4132,7 @@ impl DaemonState {
         }
         if stored {
             if capture {
-                if let Ok(mut last) = self.last_stub.lock() {
-                    *last = None;
-                }
-                self.clear_skip();
+                self.clear_capture_skip();
             }
             match store.enforce_retention(&limits) {
                 Ok(0) => {}
@@ -4220,7 +4269,7 @@ impl DaemonState {
         }
     }
 
-    /// A copy was stored: the last skip no longer describes the latest copy.
+    /// The clipboard holds stored content, so the last skip note is stale.
     fn clear_skip(&self) {
         if let Ok(mut slot) = self.last_skip.lock() {
             *slot = None;
@@ -7559,6 +7608,16 @@ mod tests {
     }
 
     pub(super) fn fresh_state(name: &str) -> (std::path::PathBuf, DaemonState) {
+        let name: String = name
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
         let dir = std::env::temp_dir().join(format!("cm-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = clipmonger_core::Store::open(&dir).expect("store");
