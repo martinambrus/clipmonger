@@ -160,6 +160,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- On GNOME, restore clipboard capture when connecting or reconnecting to Clipmonger.
+
 - On GNOME, copies with text over a size limit avoid fetching extra formats
   that cannot be saved, keeping large copies more responsive.
 
