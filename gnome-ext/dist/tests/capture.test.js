@@ -100,7 +100,7 @@ function fixture(failedHook = false, diff = new PollDiff()) {
     };
     const relay = new CaptureRelay(ipc, diff);
     relay.start();
-    return { frames, relay, connection, fail: (error = new TransportError('offline')) => { rejection = error; }, recover: () => { rejection = null; },
+    return { frames, relay, connection, clock, fail: (error = new TransportError('offline')) => { rejection = error; }, recover: () => { rejection = null; },
         respond: (result) => { reply = result; },
         reconnect: () => { connection.handleDisconnect(); clock.advance(1000); connection.handleConnected(); connection.handleHelloOk(); },
         poll: () => relay.pollOnce() };
@@ -1355,4 +1355,77 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded']) {
             });
         }
     }
+}
+for (const failure of ['local', 'transport', 'mixed']) {
+    test(`${failure} capture pause logs once and ${failure === 'local' ? 'recovers after 30 seconds' : 'waits for hello'}`, async () => {
+        const diff = new PollDiff();
+        const decide = diff.decide.bind(diff);
+        const f = fixture(false, diff);
+        const log = console.log;
+        const messages = [];
+        try {
+            console.log = message => { messages.push(String(message)); };
+            if (failure === 'transport')
+                f.fail();
+            else
+                diff.decide = () => { throw new Error('temporary policy exception'); };
+            const timerCount = [timers.size, f.clock.pendingTimers];
+            for (let poll = 0; poll < 3; poll++) {
+                if (failure === 'mixed' && poll === 1) {
+                    diff.decide = decide;
+                    f.fail();
+                }
+                else if (failure === 'mixed' && poll === 2) {
+                    f.recover();
+                    diff.decide = () => { throw new Error('temporary policy exception'); };
+                }
+                await f.poll();
+            }
+            assert.equal(f.connection.capturePaused, true);
+            const pauseLogs = messages.filter(message => message === 'clipmonger: capture paused after repeated failures').length;
+            assert.deepEqual([timers.size, f.clock.pendingTimers], timerCount, 'no pause timer added');
+            const reads = textReads;
+            diff.decide = decide;
+            f.recover();
+            f.clock.advance(29999);
+            await f.poll();
+            assert.equal(textReads, reads);
+            assert.equal(f.connection.capturePaused, true);
+            f.clock.advance(1);
+            await f.poll();
+            if (failure === 'local') {
+                assert.equal(f.connection.capturePaused, false);
+                assert.equal(pauseLogs, 1);
+                assert.equal(textReads, reads + 1);
+                assert.equal(f.frames.length, 1);
+                assert.equal(f.connection.consecutiveFailures, 0);
+                // A later failure streak gets a fresh deadline and a single new log.
+                text = 'another clipboard';
+                ownerChanged();
+                diff.decide = () => { throw new Error('another policy exception'); };
+                await f.poll();
+                await f.poll();
+                await f.poll();
+                assert.equal(messages.filter(message => message === 'clipmonger: capture paused after repeated failures').length, 2);
+                f.connection.handlePong();
+                f.clock.advance(29999);
+                await f.poll();
+                assert.equal(f.connection.capturePaused, true);
+            }
+            else {
+                assert.equal(f.connection.capturePaused, true);
+                assert.equal(textReads, reads);
+                assert.equal(f.frames.length, failure === 'transport' ? 3 : 1);
+                assert.equal(pauseLogs, 1);
+            }
+            diff.decide = decide;
+            f.reconnect();
+            await f.poll();
+            assert.equal(f.connection.capturePaused, false);
+        }
+        finally {
+            console.log = log;
+            f.relay.stop();
+        }
+    });
 }
