@@ -220,6 +220,9 @@ reserved for the release that passes all seg-11 §5 gates.
   delivered on the new connection. Ordinary payload reads and report building
   wait until the daemon connection is ready.
 
+- Settings explain safer privacy fallbacks and retained list entries, and
+  unreadable files show a permissions hint without promising an unreadable copy.
+
 - Backup refusal is checked with a writable profile and a write-only original,
   so the regression test proves preservation happens before an atomic save.
 
