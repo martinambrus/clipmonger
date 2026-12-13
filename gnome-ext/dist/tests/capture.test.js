@@ -3629,6 +3629,43 @@ test('fix1 item7 M10 same-connection stale config serial cannot apply or unlock 
         ipc.disable();
     }
 });
+test('fix1 item8 already-reported hinted copies reset capture failure streaks', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    try {
+        await f.poll();
+        f.connection.recordFailure(new Error('local'));
+        f.connection.recordFailure(new Error('local'));
+        await f.poll();
+        assert.equal(f.connection.consecutiveFailures, 0);
+        assert.equal(f.frames.length, 1);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix1 item8 text exceeding its format limit still sends metadata with a secret hash', async () => {
+    const diff = new PollDiff({ maxBytes: 100 });
+    const f = fixture(false, diff);
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    text = 'private';
+    try {
+        await f.poll();
+        diff.formatLimits = { text: 4 };
+        mimeRead = () => ['text/plain'];
+        text = 'ordinary over format limit';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+        const params = f.frames[1].params;
+        assert.deepEqual(params.payloads, {});
+        assert.equal(params.event.sensitive, false);
+        assert.ok(params.event.offers.some((offer) => offer.mime === 'text/plain' && offer.bytes_hint > 4));
+    }
+    finally {
+        f.relay.stop();
+    }
+});
 test('fix1 item6 written blob failure cannot mark an unsent capture report initial', async () => {
     const f = fixture();
     const ipc = new IpcClient();
