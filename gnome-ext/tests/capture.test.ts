@@ -947,3 +947,39 @@ for (const pendingReport of [false, true]) {
     } finally { f.relay.stop(); }
   });
 }
+
+for (const startup of [false, true]) {
+  for (const delivery of ['success', 'transport retry', 'mid-request reconnect']) {
+    test(`sensitive marker keeps initial=${startup} through ${delivery}`, async () => {
+      const f = fixture();
+      try {
+        if (!startup) { await f.poll(); text = 'later sensitive copy'; ownerChanged!(); }
+        mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        const ipc = (f.relay as any).ipc;
+        const request = ipc.request;
+        if (delivery === 'transport retry') f.fail();
+        if (delivery === 'mid-request reconnect')
+          ipc.request = async (frame: Envelope) => { const result = await request(frame); f.reconnect(); return result; };
+        await f.poll();
+        ipc.request = request;
+        if (delivery === 'transport retry') { f.recover(); f.reconnect(); }
+        await f.poll(); await f.poll();
+        const markers = f.frames.filter(frame => (frame.params as any).event.sensitive);
+        assert.equal(markers.length, delivery === 'success' ? 1 : 2);
+        assert.deepEqual(flags(markers), markers.map(() => startup));
+        assert.ok(markers.every(frame => (frame.params as any).event.offers.length === 0));
+        assert.equal((f.relay as any).pendingReport, null);
+      } finally { f.relay.stop(); }
+    });
+  }
+}
+
+test('owner change during the startup sensitive read removes initial', async () => {
+  const f = fixture();
+  try {
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    textRead = done => { ownerChanged!(); done(text); };
+    await f.poll();
+    assert.deepEqual(flags(f.frames), [false]);
+  } finally { f.relay.stop(); }
+});

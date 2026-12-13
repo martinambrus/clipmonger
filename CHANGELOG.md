@@ -180,7 +180,8 @@ reserved for the release that passes all seg-11 §5 gates.
   repeated owner requests and a second clip from a later successful read.
 
 - GNOME Wayland: retrying a sensitive copy preserves its remembered text when
-  a later clipboard read fails or returns empty.
+  a later clipboard read fails or returns empty. Sensitive markers now carry
+  the startup observation flag, including when delivery must be retried.
 
 - GNOME Wayland: a failed clipboard text read is retried before storing the
   other formats, preventing partial copies followed by a second history entry.

@@ -196,6 +196,11 @@ export class CaptureRelay {
             this.selectionHandler = null;
         }
     }
+    beginReport(fingerprint, initial, ownerGeneration) {
+        const reportInitial = this.pendingReport?.fingerprint === fingerprint && this.pendingReport.ownerGeneration === ownerGeneration ? this.pendingReport.initial : initial;
+        this.pendingReport = { fingerprint, initial: reportInitial, ownerGeneration };
+        return reportInitial;
+    }
     /** A payload that repeatedly breaks new connections must not loop forever.
      * Return true after delivery on the same connection, or after giving up. */
     async deliverReport(fingerprint, send) {
@@ -266,12 +271,16 @@ export class CaptureRelay {
                 const secret = new TextEncoder().encode(await readText(clipboard) ?? '');
                 if (secret.length > 0)
                     this.sensitiveTextHash = nativeSha256(secret) ?? null;
-                const delivered = await this.deliverReport(`sensitive:${ownerGeneration}:${key}`, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
+                const fingerprint = `sensitive:${ownerGeneration}:${key}`;
+                const reportInitial = this.beginReport(fingerprint, initial, ownerGeneration);
+                const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
                     clip: newClipId(), origin: 'Clipboard', source_app: null,
-                    sensitive: true, offers: [],
+                    sensitive: true, offers: [], initial: reportInitial && ownerGeneration === this.ownerGeneration,
                 })));
-                if (delivered && ownerGeneration === this.ownerGeneration)
+                if (delivered && ownerGeneration === this.ownerGeneration) {
                     this.sensitiveReported = key;
+                    this.pendingReport = null;
+                }
                 this.ipc.relay.recordSuccess();
                 return;
             }
@@ -403,8 +412,7 @@ export class CaptureRelay {
             const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now() });
             if (decision.kind === 'Report') {
                 console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
-                const reportInitial = this.pendingReport?.fingerprint === decision.fingerprint && this.pendingReport.ownerGeneration === ownerGeneration ? this.pendingReport.initial : initial;
-                this.pendingReport = { fingerprint: decision.fingerprint, initial: reportInitial, ownerGeneration };
+                const reportInitial = this.beginReport(decision.fingerprint, initial, ownerGeneration);
                 const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, reportInitial && ownerGeneration === this.ownerGeneration));
                 if (delivered) {
                     this.diff.commitReport(decision);
