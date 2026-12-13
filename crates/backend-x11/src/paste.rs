@@ -658,10 +658,13 @@ mod chord_tests {
 
     #[test]
     fn unavailable_primary_uses_the_builtin_program_chord() {
-        for (app, expected) in [
-            ("KITTY.desktop", PasteMethod::CtrlShiftV),
-            ("editor", PasteMethod::CtrlV),
-        ] {
+        // macOS terminals keep Command+V in the built-in table.
+        let terminal = if cfg!(target_os = "macos") {
+            PasteMethod::CtrlV
+        } else {
+            PasteMethod::CtrlShiftV
+        };
+        for (app, expected) in [("KITTY.desktop", terminal), ("editor", PasteMethod::CtrlV)] {
             let mut primary = None;
             assert_eq!(
                 prepare_primary(
