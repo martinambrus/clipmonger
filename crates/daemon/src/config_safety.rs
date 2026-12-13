@@ -56,7 +56,10 @@ impl DaemonState {
         if meta.file_type().is_symlink() {
             return Some("link");
         }
-        if !meta.file_type().is_file() || (preserve_original && fs::File::open(&target).is_err()) {
+        if !meta.file_type().is_file() {
+            return Some("invalid");
+        }
+        if preserve_original && fs::File::open(&target).is_err() {
             return Some("unreadable");
         }
         if ConfigStage::check_target(&target).is_err() {

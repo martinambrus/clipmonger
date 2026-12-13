@@ -29,7 +29,7 @@ fn config_save_failure_does_not_publish_live_settings() {
     assert!(scratch.0.join("config.toml").is_dir());
     let mut after = state.handle("config.get", &json!({})).unwrap();
     // The status now reports why saving is refused; everything else is unchanged.
-    assert_eq!(after["save_blocked"], "unreadable");
+    assert_eq!(after["save_blocked"], "invalid");
     after.as_object_mut().unwrap().remove("save_blocked");
     before.as_object_mut().unwrap().remove("save_blocked");
     assert_eq!(after, before);

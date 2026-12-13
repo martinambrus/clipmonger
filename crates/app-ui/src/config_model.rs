@@ -648,6 +648,7 @@ pub fn parse_edit(kind: Kind, text: &str) -> Option<Value> {
 pub fn config_load_notice(snapshot: &Value) -> Option<String> {
     let blocked = match snapshot.get("save_blocked").and_then(Value::as_str) {
         Some("link") => Some(strings::text("config.load_link")),
+        Some("invalid") => Some(strings::text("config.load_invalid")),
         Some("read_only") => Some(strings::text("config.load_read_only")),
         Some("unreadable") => Some(strings::text("config.load_unreadable_permissions")),
         _ => None,
