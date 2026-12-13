@@ -3882,6 +3882,9 @@ impl DaemonState {
                 return Ok(IngestOutcome::Skipped("initial observation"));
             }
         }
+        // A privacy rule can be added after this content was stored. Keep its
+        // ordinary skip path, including Ignore next taking precedence.
+        let ignored_by_pattern = self.ignored_by_pattern(payloads);
         // A deferred Office picture is still part of the copy. Let its existing
         // read and storage path run rather than discard it based on text alone.
         let compare = capture
@@ -3889,7 +3892,7 @@ impl DaemonState {
             && extras.picture.payloads.is_empty()
             && extras.deferred.is_none();
         let capture_guard = compare.then(|| self.lock_capture_ingest());
-        if compare && self.owner_exit_capture(payloads) {
+        if compare && !ignored_by_pattern && self.owner_exit_capture(payloads) {
             self.clear_capture_skip();
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
@@ -3897,7 +3900,7 @@ impl DaemonState {
             self.note_skip("skip_next");
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
-        if self.ignored_by_pattern(payloads) {
+        if ignored_by_pattern {
             return self
                 .record_privacy_skip("pattern", capture, extras.initial)
                 .map(|_| IngestOutcome::Skipped("pattern"));

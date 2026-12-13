@@ -214,6 +214,76 @@ fn owner_exit_subset_preserves_armed_ignore_next() {
     assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "skip_next");
 }
 
+fn privacy_skips(dir: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(dir.join("clipstore.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT CAST(v AS INTEGER) FROM meta WHERE k='privacy_skips'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn owner_exit_pattern_subset_records_skip_and_refuses_plain_paste() {
+    let (dir, state) = tests::fresh_state("owner-exit-pattern");
+    assert!(state.ingest_capture("gnome", false, &rich()));
+    let before = rows(&state);
+    state.config.lock().unwrap().privacy.ignore_patterns = vec!["^office selection$".into()];
+    state.note_skip("app");
+    let outcome = state
+        .ingest_capture_id(
+            "gnome",
+            false,
+            &[text("text/plain;charset=utf-8", "office selection")],
+            true,
+        )
+        .unwrap();
+    assert!(matches!(outcome, IngestOutcome::Skipped("pattern")));
+    assert_eq!(rows(&state), before);
+    assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "pattern");
+    assert_eq!(
+        state.plain_paste_payloads().unwrap_err().code,
+        "unavailable"
+    );
+    assert_eq!(privacy_skips(&dir), 1);
+}
+
+#[test]
+fn owner_exit_pattern_subset_spends_ignore_next_once_before_pattern_skip() {
+    let (dir, state) = tests::fresh_state("owner-exit-pattern-ignore-next");
+    assert!(state.ingest_capture("gnome", false, &rich()));
+    let before = rows(&state);
+    state.config.lock().unwrap().privacy.ignore_patterns = vec!["^office selection$".into()];
+    state
+        .skip_next_copy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let incoming = [text("text/plain;charset=utf-8", "office selection")];
+    let outcome = state
+        .ingest_capture_id("gnome", false, &incoming, true)
+        .unwrap();
+    assert!(matches!(outcome, IngestOutcome::Skipped("skip_next")));
+    assert!(!state
+        .skip_next_copy
+        .load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "skip_next");
+    assert_eq!(
+        state.plain_paste_payloads().unwrap_err().code,
+        "unavailable"
+    );
+    assert_eq!(privacy_skips(&dir), 0);
+    let outcome = state
+        .ingest_capture_id("gnome", false, &incoming, true)
+        .unwrap();
+    assert!(matches!(outcome, IngestOutcome::Skipped("pattern")));
+    assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "pattern");
+    assert_eq!(privacy_skips(&dir), 1);
+    assert!(state.ingest_capture("gnome", false, &[text("text/plain", "next real copy")]));
+    assert_eq!(rows(&state).len(), before.len() + 1);
+    assert!(state.last_skip.lock().unwrap().is_none());
+}
+
 #[test]
 fn owner_exit_identical_newest_recopy_refreshes_last_used_and_clears_skip() {
     let (_dir, state) = tests::fresh_state("owner-exit-identical");
