@@ -274,8 +274,8 @@ Hand-editing is possible, with these rules:
    starts with the default settings and Settings says so. Changes in Settings
    are refused, and the file is left alone, while `config.toml` cannot be
    read, is a link to another file, is not a normal file (for example a
-   folder), or cannot be written (because of its permissions, or because
-   another program has it open); Settings says which. Make the file readable and writable again, edit the link's target
+   folder), or cannot be written (because of its permissions, or, mostly on
+   Windows, because another program has it open); Settings says which. Make the file readable and writable again, edit the link's target
    by hand, or replace the link with a normal file, then restart Clipmonger.
 5. Before the first **Apply** replaces a file that did not load cleanly,
    Clipmonger keeps a copy of the original next to it as
