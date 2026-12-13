@@ -72,9 +72,10 @@ export function encodeEnvelope(env) {
     if (env.v !== IPC_VERSION)
         throw new CodecError('version_mismatch', `expected ${IPC_VERSION}, got ${env.v}`);
     const line = JSON.stringify(env);
-    if (new TextEncoder().encode(line).length > MAX_LINE_BYTES)
+    const bytes = new TextEncoder().encode(`${line}\n`);
+    if (bytes.length - 1 > MAX_LINE_BYTES)
         throw new CodecError('oversize', `frame exceeds ${MAX_LINE_BYTES} bytes`);
-    return line;
+    return { line, bytes };
 }
 export function decodeEnvelope(line) {
     if (new TextEncoder().encode(line).length > MAX_LINE_BYTES)
@@ -130,13 +131,14 @@ export const hotkeyConflictClearedRequest = (id, chord) => req(id, 'hotkey.confl
 export function captureReportRequest(id, event, payloads = {}) {
     return req(id, 'capture.report', { event, payloads });
 }
-export function blobPutRequests(nextId, clip, mime, bytes) {
-    return chunkPayload(bytes).map((c) => {
-        const params = { clip, mime, seq: c.seq, data_b64: c.data_b64, eof: c.eof };
-        if (c.sha256 !== undefined)
-            params.sha256 = c.sha256;
-        return req(nextId(), 'blob.put', params);
-    });
+export function* blobPutRequests(nextId, clip, mime, bytes, hash) {
+    const count = Math.max(1, Math.ceil(bytes.length / CHUNK_RAW_BYTES));
+    // Encode the next piece only after the previous request has completed.
+    for (let seq = 0; seq < count; seq++) {
+        const eof = seq === count - 1;
+        const data_b64 = base64Encode(bytes.subarray(seq * CHUNK_RAW_BYTES, (seq + 1) * CHUNK_RAW_BYTES));
+        yield req(nextId(), 'blob.put', { clip, mime, seq, data_b64, eof, ...(eof ? { sha256: hash } : {}) });
+    }
 }
 /** Mint a UUID-shaped clip id (ext-side, per BlobPutParams.clip). Not RFC4122 v7 timing; random form. */
 export function newClipId(rng = Math.random) {

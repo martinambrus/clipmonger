@@ -6,6 +6,8 @@ export interface OfferInput {
   mime: string;
   bytes?: Uint8Array;
   sizeHint?: number;
+  // Keep the lower bound for format policy, but never show it as an exact size.
+  sizeUnknown?: boolean;
   hash?: string;
 }
 export interface ReportedOffer { mime: string; bytes_hint: number; bytes?: Uint8Array; hash: string }
@@ -131,7 +133,7 @@ export class PollDiff {
     if (mimes.length > MAX_CAPTURE_OFFERS) return { kind: 'Ignore', reason: 'empty' };
     return null;
   }
-  decide(input: { offers: OfferInput[]; focusedAppId?: AppIds; hintValue?: string | null; nowMs: number }): CaptureDecision {
+  decide(input: { offers: OfferInput[]; focusedAppId?: AppIds; hintValue?: string | null; ownerGeneration?: number; nowMs: number }): CaptureDecision {
     const { offers, focusedAppId = null, nowMs } = input;
     const preflight = this.preflight(offers.map((offer) => offer.mime), focusedAppId);
     if (preflight) return preflight;
@@ -146,17 +148,20 @@ export class PollDiff {
     const retained = this.retained(wanted, officeMarkers.length > 0)
       .filter((offer) => !(picturePolicy.discard && offer.mime.startsWith('image/')));
     const truncatedOffers = retained.filter((offer) => !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes))
-      .map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes?.length ?? offer.sizeHint ?? 0 }));
+      .map((offer) => ({ mime: offer.mime, bytes_hint: offer.sizeUnknown ? 0 : offer.bytes?.length ?? offer.sizeHint ?? 0 }));
     const truncated = truncatedOffers.map((offer) => offer.mime);
     // This flag permits uploading pictures alongside text; only the daemon splits history.
     const officePictures = includePictures && truncated.every((mime) => mime.startsWith('image/'));
     const wholeTruncated = truncated.length > 0 && !officePictures;
     // Decide whole-capture truncation before hashing any payload. Oversized
     // observations need only bounded MIME/size metadata, including for diff.
-    const fp = wholeTruncated
+    const contentFp = wholeTruncated
       ? wanted.map((offer) => `${offer.mime}:${offer.bytes?.length ?? offer.sizeHint ?? '?'}:oversize`).sort().join('|')
       : fingerprintOffers(wanted.map((offer) => retained.includes(offer) && withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)
         ? offer : { mime: offer.mime, sizeHint: 0 }));
+    // A bounded prefix cannot identify two different oversized copies.
+    const fp = truncated.length > 0 && input.ownerGeneration !== undefined
+      ? `${contentFp}|owner:${input.ownerGeneration}` : contentFp;
     if (fp === this.selfWriteFp && this.selfWriteFp !== '') {
       if (nowMs <= this.selfWriteExpiry) { this.selfWriteFp = ''; return { kind: 'Ignore', reason: 'self-write' }; }
       this.selfWriteFp = '';
