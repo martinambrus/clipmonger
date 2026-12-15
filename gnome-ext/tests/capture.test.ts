@@ -119,6 +119,7 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
       if (bytes.length === 1 && bytes[0] === 0x20) charsetProbes.push(from);
       else conversions.push(from);
       if (bytes.length === 0) throw new Error('g_convert requires nonempty input');
+      if (from.toUpperCase() === 'UCS-2LE' && bytes.length === 1) return [new Uint8Array(), 0];
       if (/^utf-?16(?:le|be)?$/i.test(from)) {
         const generic = /^utf-?16$/i.test(from);
         const bigBom = bytes[0] === 0xfe && bytes[1] === 0xff;
@@ -203,7 +204,7 @@ const nativeSelection = {
   }, disconnect: (id: number) => { selectionHandlers.delete(id); },
 };
 (globalThis as any).global = { display: { get_focus_window: () => focusWindow, get_selection: () => nativeSelection } };
-const { CaptureRelay } = await import('../src/capture.js');
+const { CaptureRelay, createCapturePrivacyMemory } = await import('../src/capture.js');
 const { IpcClient } = await import('../src/ipc.js');
 
 async function daemonError(code: string): Promise<Error> {
@@ -3094,7 +3095,7 @@ for (const sensitive of [false, true]) {
   test(`fix1 item9 privacy memory survives relay replacement, sensitive=${sensitive}`, async () => {
     const diff = new PollDiff({ denylist: ['private-editor'] });
     const f = fixture(false, diff); const ipc = (f.relay as any).ipc; f.relay.stop();
-    const memory = { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0 };
+    const memory = createCapturePrivacyMemory();
     const first = new (CaptureRelay as any)(ipc, diff, 500, memory);
     first.start();
     focusWindow = { get_wm_class: () => 'private-editor' };
@@ -3843,8 +3844,9 @@ for (const charset of ['utf-8', 'iso-8859-1']) {
         for (let i = 0; i < 5; i++) await f.poll();
         assert.deepEqual(conversions, [], 'GLib rejects a zero-length input');
         assert.equal((f.relay as any).sensitiveTextHash, null, 'empty text retains no secret identity');
-        assert.equal((f.relay as any).sensitiveRead.failures, 0);
-        assert.equal((f.relay as any).sensitiveRead.hashed, true);
+        assert.equal((f.relay as any).sensitiveRead.failures, 3);
+        assert.equal((f.relay as any).sensitiveRead.hashed, false);
+        assert.notEqual((f.relay as any).privacyMemory.uncertainTextMimes, null);
         assert.equal(f.frames.length, 1);
         assert.deepEqual((f.frames[0].params as any).event.offers, []);
       } finally { f.relay.stop(); }
@@ -5768,6 +5770,7 @@ for (const existing of [false, true]) {
         assert.equal(reads, Math.min(attempt, 3), 'empty native answers spend the failed-read allowance');
         if (existing || attempt >= 3)
           assert.notEqual((f.relay as any).privacyMemory.uncertainTextMimes, null);
+        else assert.equal((f.relay as any).privacyMemory.uncertainTextMimes, null);
       }
       mimeRead = () => ['text/plain;charset=utf-8']; ownerChanged!();
       textRead = done => done('unidentified secret');
@@ -5838,3 +5841,55 @@ test('round2 item5 uncertain refusal logs once per owner generation across relay
     assert.equal(f.frames.length, 1);
   } finally { console.warn = warn; next?.stop(); f.relay.stop(); }
 });
+
+
+test('round2 item6 quoted spaced probed charset is negotiated for an ordinary copy', async () => {
+  const f = fixture(); const target = 'text/plain;charset="CP 874"';
+  let reads = 0;
+  boundedTransfer = (_t: number, mime: string, _bound: number, stream: any, _c: any, done: any) => {
+    assert.equal(mime, target); reads++; stream.write(new Uint8Array([0x41])); done(null, { ok: true });
+  };
+  try {
+    mimeRead = () => [target]; await f.poll();
+    assert.equal(reads, 1, 'ordinary negotiation must recognize a quoted label with internal spaces');
+    assert.equal(f.frames.length, 1);
+    assert.equal(Buffer.from(payloadMap((f.frames[0].params as any).payloads)['text/plain;charset=utf-8'], 'base64').toString(), 'A');
+  } finally { f.relay.stop(); }
+});
+
+test('round2 item6 a converter that consumes zero probe bytes is refused', async () => {
+  const f = fixture(); charsetProbes = [];
+  let transfers = 0;
+  boundedTransfer = () => { transfers++; throw new Error('must not transfer'); };
+  try {
+    const [converted, consumed] = (globalThis as any).__captureShell.GLib.convert(new Uint8Array([0x20]), 'UTF-8', 'UCS-2LE');
+    assert.equal(converted.length, 0); assert.equal(consumed, 0);
+    charsetProbes = [];
+    mimeRead = () => ['text/plain;charset=UCS-2LE', PASSWORD_HINT_MIME];
+    for (let poll = 0; poll < 4; poll++) await f.poll();
+    assert.equal(textCharacterWidth('UCS-2LE'), null);
+    assert.deepEqual(charsetProbes, ['UCS-2LE']);
+    assert.equal(transfers, 0);
+    mimeRead = () => ['text/plain;charset=UCS-2LE']; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 1);
+  } finally { f.relay.stop(); }
+});
+
+for (const applied of [false, true]) {
+  test(`round2 item6 IPC onConfig throws after privacy applied ${applied}`, async () => {
+    fixture().relay.stop();
+    const ipc = new IpcClient(); ipc.relay.state = 'Ready';
+    const warn = console.warn; const warnings: string[] = [];
+    console.warn = message => warnings.push(String(message));
+    ipc.request = async () => ({ config: { privacy: { denylist: [], strict: false } }, load_problems: [] });
+    ipc.onConfig = () => { ipc.captureReady = applied; throw new Error('settings failed'); };
+    try {
+      await (ipc as any).refreshConfig();
+      assert.equal(ipc.captureReady, applied);
+      assert.match(warnings[0], applied ? /privacy applied; later settings update failed/ : /config error; capture remains off/);
+      assert.equal((ipc as any).configRetryTimer !== null, !applied);
+      assert.equal((ipc as any).configTimer, null);
+    } finally { ipc.disable(); console.warn = warn; }
+  });
+}
+

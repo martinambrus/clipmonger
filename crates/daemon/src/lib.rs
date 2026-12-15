@@ -9963,6 +9963,54 @@ mod tests {
     }
 
     #[test]
+    fn round2_capture_report_skip_memory_never_writes_to_profile() {
+        fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+            let mut found = std::collections::BTreeMap::new();
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    found.extend(files(&path));
+                } else {
+                    found.insert(path.clone(), std::fs::read(path).unwrap());
+                }
+            }
+            found
+        }
+        let (dir, state) = fresh_state("round2-skip-memory");
+        state.set_profile_dir(&dir);
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        let before = files(&dir);
+        assert!(
+            !before.is_empty(),
+            "the real store must be under this profile"
+        );
+        let mut report = keyed_report(None, b"skipped only in memory");
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            false
+        );
+        assert!(!state.skip_next_armed());
+        assert!(
+            files(&dir) == before,
+            "skip identities must write no profile files"
+        );
+        report["event"]["initial"] = true.into();
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            false
+        );
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+        assert!(
+            files(&dir) == before,
+            "reconnect must write no skip identities"
+        );
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn round1_initial_skipped_report_is_forgotten_after_daemon_restart() {
         let (dir, state) = fresh_state("t24-skip-restart");
         state.set_profile_dir(&dir);

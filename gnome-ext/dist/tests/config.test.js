@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chordToAccel, accelToChord, isDenylisted, withinCap, mergeConfig, copySource, DEFAULT_MAX_BYTES, formatLimit } from '../src/config.js';
+import { chordToAccel, accelToChord, isDenylisted, withinCap, mergeConfig, copySource, DEFAULT_MAX_BYTES, formatLimit, hasPrivacyConfig } from '../src/config.js';
 test('chord -> accel conversion', () => {
     assert.equal(chordToAccel('ctrl+alt+v'), '<Control><Alt>v');
     assert.equal(chordToAccel('Control+Shift+k'), '<Control><Shift>k');
@@ -79,4 +79,13 @@ test('round2 format classes match the daemon including X11 aliases and trimming'
     }
     for (const limit of [0, -1])
         assert.equal(formatLimit('STRING', { text: limit }), 0);
+});
+test('round2 item6 hasPrivacyConfig accepts the daemon nested reply and rejects invalid privacy', () => {
+    const privacy = { denylist: ['private-editor'], strict: false };
+    assert.equal(hasPrivacyConfig({ config: { privacy }, load_problems: [] }), true);
+    assert.equal(hasPrivacyConfig({ privacy }), true);
+    for (const reply of [null, [], {}, { config: {} }, { config: { privacy: null } },
+        { config: { privacy: { denylist: [42] } } }, { config: { privacy: { denylist: [], strict: 'false' } } },
+        { privacy, config: { privacy: { denylist: null } } }])
+        assert.equal(hasPrivacyConfig(reply), false, JSON.stringify(reply));
 });

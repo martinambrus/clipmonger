@@ -5,7 +5,7 @@ import St from 'gi://St';
 import Gio from 'gi://Gio?version=2.0';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
-import { PollDiff, PASSWORD_HINT_MIME, officeDocumentOffer, type OfferInput } from './polddiff.js';
+import { PollDiff, officeDocumentOffer, type OfferInput } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, formatClass, formatLimit, programName, type FocusIds } from './config.js';
