@@ -227,9 +227,13 @@ impl SuppressionRegistry {
     ) -> bool {
         self.prune(now_ms);
         let matches_hash = |id, hash: &str| {
-            hash == content_hash || self.hash_aliases.iter().any(|(entry_id, canonical, alias)| {
-                *entry_id == id && canonical == hash && alias == content_hash
-            })
+            hash == content_hash
+                || self
+                    .hash_aliases
+                    .iter()
+                    .any(|(entry_id, canonical, alias)| {
+                        *entry_id == id && canonical == hash && alias == content_hash
+                    })
         };
         if let Some(pos) = self.expectations.iter().position(|e| {
             e.ready
@@ -239,9 +243,10 @@ impl SuppressionRegistry {
                         (Some(actual), Some(primary)) if actual == primary => {
                             matches_hash(e.id, &e.hash)
                         }
-                        (Some(actual), Some(primary)) if bridge_peer(primary) == Some(actual) => {
-                            e.alternate_hash.as_deref().is_some_and(|hash| matches_hash(e.id, hash))
-                        }
+                        (Some(actual), Some(primary)) if bridge_peer(primary) == Some(actual) => e
+                            .alternate_hash
+                            .as_deref()
+                            .is_some_and(|hash| matches_hash(e.id, hash)),
                         _ => false,
                     }
                 } else {
@@ -328,7 +333,10 @@ impl SuppressionRegistry {
             .retain(|(_, _, _, expires)| *expires > now_ms);
         self.hash_aliases.retain(|(id, _, _)| {
             self.expectations.iter().any(|entry| entry.id == *id)
-                || self.companions.iter().any(|(entry_id, _, _, _)| entry_id == id)
+                || self
+                    .companions
+                    .iter()
+                    .any(|(entry_id, _, _, _)| entry_id == id)
         });
     }
 }

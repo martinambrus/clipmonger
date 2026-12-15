@@ -105,26 +105,41 @@ impl CaptureWatch {
         &self,
         event: &clipmonger_platform::types::CaptureEvent,
     ) -> Result<Option<String>> {
-        let Some((token, _, _)) = self.snapshot(event.origin) else {
-            if !self.guard_unavailable_logged.swap(true, Ordering::Relaxed) {
-                let _ = clipmonger_core::runtime_log::global_emit(
-                    clipmonger_core::runtime_log::Role::Daemon,
-                    clipmonger_core::runtime_log::Severity::Warn,
-                    "capture.guard_unavailable",
-                    &[],
-                );
+        self.guard_snapshot(event, self.snapshot(event.origin))
+    }
+
+    fn guard_snapshot(
+        &self,
+        event: &clipmonger_platform::types::CaptureEvent,
+        snapshot: Option<(String, u64, u64)>,
+    ) -> Result<Option<String>> {
+        if let Some((token, _, _)) = snapshot {
+            let changed = event.selection_indicator.as_ref().is_some_and(|expected| {
+                match (expected.rsplit_once("-ts:"), token.rsplit_once("-ts:")) {
+                    (Some((expected_owner, expected_time)), Some((owner, time))) => {
+                        expected_owner != owner
+                            || (expected_time != "0" && time != "0" && expected_time != time)
+                    }
+                    _ => *expected != token,
+                }
+            });
+            if changed {
+                return Err(Error::CaptureChanged);
             }
-            return Ok(None);
-        };
-        if event
-            .selection_indicator
-            .as_ref()
-            .is_some_and(|expected| *expected != token)
-        {
-            return Err(Error::CaptureChanged);
+            // A reconnected watch seeds the owner with timestamp zero until a notification arrives.
+            if !token.ends_with("-ts:0") {
+                return Ok(Some(token));
+            }
         }
-        // A watch reconnect changes its local generation, not the selection.
-        Ok(Some(token))
+        if !self.guard_unavailable_logged.swap(true, Ordering::Relaxed) {
+            let _ = clipmonger_core::runtime_log::global_emit(
+                clipmonger_core::runtime_log::Role::Daemon,
+                clipmonger_core::runtime_log::Severity::Warn,
+                "capture.guard_unavailable",
+                &[],
+            );
+        }
+        Ok(None)
     }
 
     fn subscription_snapshot(&self, owner: Window) -> Option<(String, u64)> {
@@ -686,6 +701,46 @@ mod serving_health_tests {
 #[cfg(test)]
 mod capture_guard_tests {
     use super::*;
+
+    #[test]
+    fn reconnect_with_an_unknown_timestamp_does_not_discard_the_read() {
+        let watch = CaptureWatch {
+            display: None,
+            enabled: Arc::new(|| true),
+            active: AtomicBool::new(true),
+            guard_unavailable_logged: AtomicBool::new(false),
+            state: Mutex::new(Some(WatchState::default())),
+        };
+        let event = clipmonger_platform::types::CaptureEvent {
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+            native_sequence: None,
+            offers: vec![],
+            initial: false,
+            source_apps: vec![],
+            selection_indicator: Some("owner:10-ts:8".into()),
+        };
+        assert_eq!(
+            watch
+                .guard_snapshot(&event, Some(("owner:10-ts:8".into(), 1, 1)))
+                .unwrap(),
+            watch
+                .guard_snapshot(&event, Some(("owner:10-ts:8".into(), 0, 2)))
+                .unwrap()
+        );
+        assert!(matches!(
+            watch.guard_snapshot(&event, Some(("owner:10-ts:0".into(), 0, 2))),
+            Ok(None)
+        ));
+        assert!(matches!(
+            watch.guard_snapshot(&event, Some(("owner:11-ts:0".into(), 0, 2))),
+            Err(Error::CaptureChanged)
+        ));
+        assert!(matches!(
+            watch.guard_snapshot(&event, Some(("owner:10-ts:9".into(), 1, 1))),
+            Err(Error::CaptureChanged)
+        ));
+    }
 
     #[test]
     fn real_guard_without_a_watch_allows_unguarded_capture() {
