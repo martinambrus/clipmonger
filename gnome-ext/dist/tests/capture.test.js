@@ -2271,7 +2271,7 @@ test('text watchdog already ignores duplicate and late callback or promise answe
         }
     }
 });
-test('a format limit above max_bytes still takes precedence before dropping the whole copy', async () => {
+test('a higher text format limit stops at max_bytes without reading later payloads', async () => {
     for (const size of [4, 12]) {
         const diff = new PollDiff({ maxBytes: 3, formatLimits: { text: 10 } });
         const f = fixture(false, diff);
@@ -2284,18 +2284,11 @@ test('a format limit above max_bytes still takes precedence before dropping the 
         };
         try {
             await f.poll();
-            assert.deepEqual(reads[0], ['text/plain;charset=utf-8', 11]);
+            assert.deepEqual(reads[0], ['text/plain;charset=utf-8', 4]);
             const params = f.frames[0].params;
-            if (size > 10) {
-                assert.deepEqual(reads.map(([mime]) => mime), ['text/plain;charset=utf-8', 'image/png']);
-                assert.deepEqual(payloadMap(params.payloads), { 'image/png': 'AQI=' });
-                assert.deepEqual(params.event.truncated, []);
-            }
-            else {
-                assert.deepEqual(reads.map(([mime]) => mime), ['text/plain;charset=utf-8']);
-                assert.deepEqual(payloadMap(params.payloads), {});
-                assert.deepEqual(params.event.truncated, ['text/plain']);
-            }
+            assert.deepEqual(reads.map(([mime]) => mime), ['text/plain;charset=utf-8']);
+            assert.deepEqual(payloadMap(params.payloads), {});
+            assert.deepEqual(params.event.truncated, ['text/plain']);
         }
         finally {
             f.relay.stop();
@@ -2799,14 +2792,14 @@ test('bounded data above max_bytes is sized without copying when its format limi
     const f = fixture(false, new PollDiff({ maxBytes: 3, formatLimits: { image: 10 } }));
     mimeRead = () => ['image/png'];
     boundedTransfer = (_type, _mime, bound, stream, _cancel, done) => {
-        assert.equal(bound, 11);
-        stream.write(new Uint8Array(5));
+        assert.equal(bound, 4);
+        stream.write(new Uint8Array(bound));
         queueMicrotask(() => done(null, {}));
     };
     try {
         await f.poll();
         assert.equal(stolen, 0);
-        assert.deepEqual(f.frames[0].params.event.offers, [{ mime: 'image/png', bytes_hint: 5 }]);
+        assert.deepEqual(f.frames[0].params.event.offers, [{ mime: 'image/png', bytes_hint: null }]);
     }
     finally {
         f.relay.stop();
@@ -5421,6 +5414,28 @@ for (const mode of ['unsupported', 'unavailable', 'throws']) {
             assert.equal(textReads, 1);
             assert.equal(f.frames.length, 1);
             assert.deepEqual(payloadMap(f.frames[0].params.payloads), { 'text/plain': Buffer.from(text).toString('base64') });
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+for (const [mime, charset, width] of [['image/png', '', 1], ['text/plain;charset=iso-8859-1', 'iso-8859-1', 1],
+    ['text/plain;charset=utf-16le', 'utf-16le', 2], ['text/plain;charset=utf-32be', 'utf-32be', 4]]) {
+    test(`fix6 ordinary ${mime} read never exceeds the smaller cap plus one unit`, async () => {
+        const f = fixture(false, new PollDiff({ maxBytes: 3, formatLimits: { image: 100, text: 100 } }));
+        mimeRead = () => [mime];
+        const bounds = [];
+        const raw = charset ? encodedText('a'.repeat(100), charset) : new Uint8Array(100).fill(65);
+        boundedTransfer = (_t, _m, bound, stream, _c, done) => {
+            bounds.push(bound);
+            stream.write(raw.subarray(0, bound));
+            done(null, { ok: true });
+        };
+        try {
+            await f.poll();
+            assert.deepEqual(bounds, [width * 4]);
+            assert.deepEqual(f.frames[0].params.event.truncated, [charset ? 'text/plain;charset=utf-8' : mime]);
         }
         finally {
             f.relay.stop();
