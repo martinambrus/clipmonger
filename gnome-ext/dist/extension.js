@@ -79,15 +79,22 @@ export default class ClipmongerExtension extends Extension {
         this.ipc.onConfig = (result) => {
             cfg = mergeConfig(result);
             updateDenylist();
-            diff.maxBytes = cfg.monitor.max_bytes;
-            diff.formatLimits = cfg.monitor.format_limits;
-            diff.officePictureSplit = cfg.monitor.office_picture_split;
-            diff.formats = cfg.monitor.formats;
-            diff.strict = cfg.privacy.strict;
-            this.capture?.setPollMs(cfg.monitor.poll_ms);
-            hotkeys.registerPopup(cfg.popup.hotkey);
-            placer.placement = cfg.popup.placement;
-            loadPermanents();
+            try {
+                diff.maxBytes = cfg.monitor.max_bytes;
+                diff.formatLimits = cfg.monitor.format_limits;
+                diff.officePictureSplit = cfg.monitor.office_picture_split;
+                diff.formats = cfg.monitor.formats;
+                diff.strict = cfg.privacy.strict;
+                this.capture?.setPollMs(cfg.monitor.poll_ms);
+                hotkeys.registerPopup(cfg.popup.hotkey);
+                placer.placement = cfg.popup.placement;
+                loadPermanents();
+            }
+            finally {
+                // Privacy is already applied; unrelated settings failures must not
+                // leave clipboard capture closed until the next daemon reconnect.
+                ipc.captureReady = true;
+            }
         };
         // Pre-config fallback so the popup chord exists before the first resync.
         this.hotkeys.registerPopup(DEFAULT_POPUP_HOTKEY);

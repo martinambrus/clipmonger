@@ -19,6 +19,16 @@ function strArr(v, fallback) {
 function posNum(v, fallback) {
     return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
 }
+/** Capture needs the daemon's actual privacy list, rather than merge defaults. */
+export function hasPrivacyConfig(reply) {
+    if (!isObj(reply))
+        return false;
+    const cfg = isObj(reply.config) ? reply.config : reply;
+    const privacy = cfg.privacy;
+    return isObj(privacy) && Array.isArray(privacy.denylist)
+        && privacy.denylist.every(entry => typeof entry === 'string')
+        && (privacy.strict === undefined || typeof privacy.strict === 'boolean');
+}
 /** Merge a (possibly partial / flat) daemon config.get payload over defaults. */
 export function mergeConfig(partial) {
     const out = defaultConfig();

@@ -3241,13 +3241,13 @@ for (const fallback of [false, true]) {
                 await f.poll();
                 assert.equal(f.frames.length, 0);
                 assert.equal(ipc.captureReady, false);
-                answer({});
+                answer({ privacy: { denylist: [] } });
                 await Promise.resolve();
                 await Promise.resolve();
                 assert.equal(ipc.captureReady, true);
             }
             else {
-                answer({});
+                answer({ privacy: { denylist: [] } });
                 await Promise.resolve();
                 await Promise.resolve();
                 await f.poll();
@@ -3729,15 +3729,15 @@ test('fix1 item7 M10 same-connection stale config serial cannot apply or unlock 
     try {
         ipc.relay.handleHelloOk();
         ipc.relay.handleEvent('config.changed');
-        answers[0]('stale serial');
+        answers[0]({ privacy: { denylist: ['stale serial'] } });
         for (let i = 0; i < 4; i++)
             await Promise.resolve();
         assert.deepEqual(applied, []);
         assert.equal(ipc.captureReady, false);
-        answers[1]('current serial');
+        answers[1]({ privacy: { denylist: ['current serial'] } });
         for (let i = 0; i < 4; i++)
             await Promise.resolve();
-        assert.deepEqual(applied, ['current serial']);
+        assert.deepEqual(applied, [{ privacy: { denylist: ['current serial'] } }]);
         assert.equal(ipc.captureReady, true);
     }
     finally {
@@ -7030,3 +7030,60 @@ for (const mime of ['image/png', 'text/uri-list', 'text/html', 'application/rtf'
         }
     });
 }
+for (const kind of ['error', 'invalid', 'missing-privacy']) {
+    test(`round1 D5 ${kind} config stays closed and retries with backoff`, async () => {
+        fixture().relay.stop();
+        const ipc = new IpcClient();
+        ipc.relay.state = 'Ready';
+        let requests = 0;
+        let applied = 0;
+        ipc.request = async () => {
+            requests++;
+            if (requests > 2)
+                return { privacy: { denylist: [] } };
+            if (kind === 'error')
+                throw new Error('daemon error');
+            return kind === 'invalid' ? { privacy: { denylist: [42] } } : {};
+        };
+        ipc.onConfig = () => { applied++; };
+        const warn = console.warn;
+        const warnings = [];
+        console.warn = m => warnings.push(String(m));
+        try {
+            await ipc.refreshConfig();
+            assert.equal(ipc.captureReady, false);
+            assert.equal(applied, 0);
+            assert.match(warnings[0], kind === 'error' ? /config.*error/ : /config.*invalid/);
+            for (const [low, high] of [[800, 1200], [1600, 2400]]) {
+                const retry = [...timers].find(([, t]) => t.ms >= low && t.ms <= high);
+                assert.ok(retry, 'config failures must retry using reconnect backoff');
+                timers.delete(retry[0]);
+                retry[1].fn();
+                for (let i = 0; i < 6; i++)
+                    await Promise.resolve();
+            }
+            assert.equal(requests, 3);
+            assert.equal(ipc.captureReady, true);
+            assert.equal(applied, 1);
+        }
+        finally {
+            ipc.disable();
+            console.warn = warn;
+        }
+    });
+}
+test('round1 D5 later settings failure leaves applied denylist ready', async () => {
+    const f = await extensionFixture();
+    f.extension.enable();
+    const ipc = f.relays[0].ipc;
+    f.extension.hotkeys.registerPopup = () => { throw new Error('hotkey registration failed'); };
+    try {
+        ipc.captureReady = false;
+        assert.throws(() => ipc.onConfig({ privacy: { denylist: ['daemon-private'] } }));
+        assert.deepEqual(f.relays[0].diff.denylist, ['daemon-private', 'private-editor']);
+        assert.equal(ipc.captureReady, true, 'capture must open after the denylist was applied');
+    }
+    finally {
+        f.extension.disable();
+    }
+});
