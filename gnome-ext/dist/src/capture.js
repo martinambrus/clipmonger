@@ -8,7 +8,7 @@ import GLib from 'gi://GLib?version=2.0';
 import { officeDocumentOffer } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
-import { POPUP_TITLE, copySource, formatLimit } from './config.js';
+import { POPUP_TITLE, copySource, formatLimit, programName } from './config.js';
 import { nativeSha256 } from './native.js';
 // Module memory survives Shell disabling and enabling the extension.
 const reportNonce = GLib.uuid_string_random();
@@ -511,7 +511,7 @@ export class CaptureRelay {
         if (this.stopped)
             return true;
         // Blank entries match no program, so they must not turn capture off.
-        const blocked = this.selectionHandler === null && this.diff.denylist.some((entry) => entry.trim() !== '');
+        const blocked = this.selectionHandler === null && this.diff.denylist.some((entry) => programName(entry) !== '');
         if (blocked !== this.denylistBlocked) {
             this.denylistBlocked = blocked;
             if (!blocked) {

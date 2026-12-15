@@ -4264,7 +4264,7 @@ test('fix4 item1 config denylist changes switch no-signal capture and warn once 
     }
 });
 test('no-signal denylist of blank entries keeps capture on', async () => {
-    const diff = new PollDiff({ denylist: ['', '  '] });
+    const diff = new PollDiff({ denylist: ['', '  ', '.desktop', ' .DeSkToP '] });
     const f = fixture(true, diff);
     const warn = console.warn;
     const warnings = [];
