@@ -363,6 +363,7 @@ export class CaptureRelay {
     exhaustedTextOwner = null;
     binaryReadOwner = '';
     binaryReadFailures = 0;
+    identityReadFailures = 0;
     /** The focused window's identities at the previous poll, and of the
      * last focused window that was not the popup. */
     get ownerFocus() {
@@ -422,6 +423,7 @@ export class CaptureRelay {
         this.textReadFailures = 0;
         this.exhaustedTextOwner = null;
         this.binaryReadFailures = 0;
+        this.identityReadFailures = 0;
         let selectionError = null;
         try {
             const selection = globalThis.global?.display?.get_selection?.();
@@ -724,6 +726,7 @@ export class CaptureRelay {
                 this.binaryReadOwner = binaryReadOwner;
                 this.binaryOffers.clear();
                 this.binaryReadFailures = 0;
+                this.identityReadFailures = 0;
             }
             // Select UTF-8 MIME variants alike, but request the owner's original name.
             const selected = this.diff.captureMimes(boundedMimes.map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
@@ -736,6 +739,7 @@ export class CaptureRelay {
                     this.binaryOffers.delete(mime);
             const offers = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
             const failedBinaryOffers = [];
+            const failedIdentityOffers = [];
             let textRead = false;
             let exhaustedText = false;
             let discardOfficePictures = false;
@@ -862,7 +866,7 @@ export class CaptureRelay {
                             // Without an identity, raw bytes could expose a former secret.
                             // Transient failures need another identity attempt on a later poll.
                             // Only an unsupported charset or unavailable API can stay refused.
-                            failedBinaryOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true,
+                            failedIdentityOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true,
                                 retryable: !this.boundedState.permanentFailure });
                             continue;
                         }
@@ -894,19 +898,19 @@ export class CaptureRelay {
                 return;
             // Spend one retry per poll, after reading every needed format. Successful
             // formats stay cached while the same owner's broken formats are retried.
-            if (failedBinaryOffers.length > 0) {
-                this.binaryReadFailures++;
-                if (this.binaryReadFailures < 3) {
-                    this.initialCapture = initial;
-                    this.ipc.relay.recordSuccess();
-                    return;
-                }
-                for (const entry of failedBinaryOffers)
-                    if (!entry.retryable)
-                        this.binaryOffers.set(entry.offer.mime, entry);
+            // Identity refusals must not spend the raw reads' allowance: a recovered
+            // identity or an expired password hash can still meet a transient read error.
+            this.binaryReadFailures = failedBinaryOffers.length > 0 ? this.binaryReadFailures + 1 : 0;
+            this.identityReadFailures = failedIdentityOffers.length > 0 ? this.identityReadFailures + 1 : 0;
+            if ((failedBinaryOffers.length > 0 && this.binaryReadFailures < 3) ||
+                (failedIdentityOffers.length > 0 && this.identityReadFailures < 3)) {
+                this.initialCapture = initial;
+                this.ipc.relay.recordSuccess();
+                return;
             }
-            else
-                this.binaryReadFailures = 0;
+            for (const entry of [...failedBinaryOffers, ...failedIdentityOffers])
+                if (!entry.retryable)
+                    this.binaryOffers.set(entry.offer.mime, entry);
             // Text must be read first for policy, while the report keeps the owner's order.
             const rank = (mime) => advertisedOrder.get(mime)
                 ?? (mime === 'text/plain;charset=utf-8' ? advertisedOrder.get('text/plain') : undefined) ?? selected.length;

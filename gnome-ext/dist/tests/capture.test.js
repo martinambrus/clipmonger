@@ -6223,3 +6223,80 @@ for (const mime of ['text/html ; charset=utf-8', 'text/rtf ; charset=utf-8', 'ap
         }
     });
 }
+for (const noSignal of [false, true]) {
+    for (const recovery of ['identity', 'expiry', 'control']) {
+        test(`round6 item1 raw read retains retries after ${recovery}: noSignal=${noSignal}`, async () => {
+            const mime = 'text/plain;charset=utf-8;format=flowed';
+            const f = fixture(noSignal, new PollDiff({ formats: ['text/plain', mime] }));
+            const glib = globalThis.__captureShell.GLib;
+            const monotonic = glib.get_monotonic_time;
+            let now = 1000000;
+            glib.get_monotonic_time = () => now;
+            const raw = new TextEncoder().encode('new public clipboard text');
+            const calls = [];
+            try {
+                if (recovery !== 'control') {
+                    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+                    boundedTransfer = (_type, _target, bound, stream, _cancel, done) => {
+                        stream.write(new TextEncoder().encode('private clipboard text').subarray(0, bound));
+                        done(null, { ok: true });
+                    };
+                    await f.poll();
+                }
+                const before = f.frames.length;
+                mimeRead = () => [mime];
+                if (!noSignal)
+                    ownerChanged();
+                if (recovery !== 'control') {
+                    boundedTransfer = (_type, _target, _bound, _stream, _cancel, done) => {
+                        calls.push('identity:fail');
+                        done(null, { ok: false });
+                    };
+                    for (let poll = 0; poll < 4; poll++)
+                        await f.poll();
+                    assert.equal(f.frames.length, before, 'failed identities must never produce a report');
+                    assert.equal(calls.length, 4);
+                }
+                if (recovery === 'expiry')
+                    now = f.relay.privacyMemory.sensitiveTextExpiresAt;
+                let identityNext = recovery === 'identity';
+                let failRaw = true;
+                boundedTransfer = (_type, _target, bound, stream, _cancel, done) => {
+                    if (identityNext) {
+                        calls.push('identity:ok');
+                        identityNext = false;
+                    }
+                    else {
+                        calls.push(failRaw ? 'raw:fail' : 'raw:ok');
+                        if (failRaw) {
+                            failRaw = false;
+                            done(null, { ok: false });
+                            return;
+                        }
+                    }
+                    stream.write(raw.subarray(0, bound));
+                    done(null, { ok: true });
+                };
+                await f.poll();
+                assert.equal(f.frames.length, before, 'a failed raw read must retry before any metadata-only report');
+                if (noSignal && recovery === 'identity')
+                    identityNext = true;
+                await f.poll();
+                assert.equal(f.frames.length, before + 1);
+                assert.deepEqual(f.frames[before].params.payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
+                for (let poll = 0; poll < 3; poll++) {
+                    if (noSignal && recovery === 'identity')
+                        identityNext = true;
+                    await f.poll();
+                }
+                assert.equal(f.frames.length, before + 1, 'capture the bytes exactly once');
+                assert.deepEqual(calls.filter(call => call.startsWith('raw:')).slice(0, 2), ['raw:fail', 'raw:ok']);
+                assert.deepEqual(contentReads, []);
+            }
+            finally {
+                glib.get_monotonic_time = monotonic;
+                f.relay.stop();
+            }
+        });
+    }
+}
