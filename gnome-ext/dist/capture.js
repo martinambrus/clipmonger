@@ -651,7 +651,7 @@ export class CaptureRelay {
                 // Delivery and text observation have separate lifetimes: a delivered
                 // marker must not discard the remaining failed-read allowance.
                 const target = privacy.reason === 'strict' ? null : boundedMimes.find(m => UTF8_TEXT_MIME.test(m)) ?? boundedMimes.find(m => m === 'UTF8_STRING')
-                    ?? boundedMimes.find(m => m.split(';')[0] === 'text/plain') ?? null;
+                    ?? boundedMimes.find(m => m.split(';')[0].trim() === 'text/plain') ?? null;
                 if (target !== null && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
                     // St cannot cap a transfer. If Mutter's bounded API is missing,
                     // keep the last known hash rather than pulling a whole secret.

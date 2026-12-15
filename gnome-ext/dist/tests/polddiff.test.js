@@ -327,3 +327,26 @@ test('fix10 oversized self-write hash mismatch wins over matching size bounds', 
     assert.deepEqual(diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 4, sizeUnknown: true }],
         ownerGeneration: 2, nowMs: 2 }), { kind: 'Ignore', reason: 'self-write' });
 });
+const spacedTextMime = 'text/plain ; format=flowed';
+test('round4 spaced plain text format limits skip and drop rich text', () => {
+    const diff = new PollDiff({ formats: [spacedTextMime, 'text/html', 'text/rtf'], formatLimits: { text: 2 } });
+    const offers = [{ mime: spacedTextMime, bytes: enc('long text') }];
+    assert.equal(diff.skipRead('text/html', offers), true);
+    assert.equal(diff.skipRead('text/rtf', offers), true);
+    const decision = diff.decide({ offers: [...offers, { mime: 'text/html', bytes: enc('<b>long text</b>') },
+            { mime: 'text/rtf', bytes: enc('{long text}') }], nowMs: 0 });
+    assert.ok(decision.kind === 'Report');
+    assert.deepEqual(decision.offers.filter(offer => offer.bytes).map(offer => offer.mime), []);
+});
+test('round4 spaced plain text whole-copy limits skip companions', () => {
+    const diff = new PollDiff({ formats: [spacedTextMime, 'image/png'], maxBytes: 2 });
+    assert.equal(diff.skipRead('image/png', [{ mime: spacedTextMime, bytes: enc('long text') }]), true);
+});
+test('round4 spaced plain text participates in Office picture policy', () => {
+    const diff = new PollDiff({ formats: [spacedTextMime, 'image/png'] });
+    const offers = [{ mime: spacedTextMime, bytes: enc('visible text') },
+        { mime: 'image/png', bytes: new Uint8Array([1, 2]) },
+        { mime: 'application/x-openoffice-objectdescriptor-xml', sizeHint: 0 }];
+    assert.equal(diff.hasOfficeText(offers), true);
+    assert.deepEqual(diff.officePicturePolicy(offers, null), { include: false, discard: true });
+});
