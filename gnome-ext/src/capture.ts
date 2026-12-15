@@ -139,6 +139,17 @@ function textCharacterWidth(charset: string): number | null {
   if (/^(?:iso8859(?:[1-9]|1[013456])|latin(?:[1-9]|10)|l(?:[1-8]|10)|(?:cp|ibm)819|(?:us)?ascii|ansix3\.41968|(?:windows|cp)125[0-8]|koi8[ru])$/.test(label)) return 1;
   return null;
 }
+function negotiableText(mime: string): boolean {
+  return mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) ||
+    (CHARSET_TEXT_MIME.test(mime) && textCharacterWidth(textCharset(mime)) !== null));
+}
+function textTransferTarget(mimes: string[]): string | null {
+  // Classification and transfer must agree, even when an unsupported charset
+  // appears before a supported one in the owner's advertisement.
+  return mimes.find(mime => mime.length <= 128 && UTF8_TEXT_MIME.test(mime))
+    ?? mimes.find(mime => mime === 'UTF8_STRING')
+    ?? mimes.find(negotiableText) ?? null;
+}
 function normalizedSecret(bytes: Uint8Array, charset: string, truncated: boolean, bound: number): Uint8Array {
   // Empty buffers are invalid GLib input. UTF-8 identities use raw bytes,
   // including invalid or partial characters, just like ordinary capture.
@@ -556,8 +567,7 @@ export class CaptureRelay {
       });
       if (reads.cancelled || this.captureBlockedByDenylist()) return;
       const boundedMimes = mimes.slice(0, 256);
-      const negotiatedMimes = boundedMimes.map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) ||
-        (CHARSET_TEXT_MIME.test(mime) && textCharacterWidth(textCharset(mime)) !== null)) ? 'text/plain' : mime);
+      const negotiatedMimes = boundedMimes.map(mime => negotiableText(mime) ? 'text/plain' : mime);
       // Strict classification must see the text that negotiation can produce.
       // Keep every original name too, so no password hint is hidden by the cap.
       const preflightMimes = [...mimes, ...negotiatedMimes];
@@ -576,13 +586,17 @@ export class CaptureRelay {
         const previousHash = this.sensitiveTextHash;
         // Delivery and text observation have separate lifetimes: a delivered
         // marker must not discard the remaining failed-read allowance.
-        const target = privacy.reason === 'strict' ? null : boundedMimes.find(m => UTF8_TEXT_MIME.test(m)) ?? boundedMimes.find(m => m === 'UTF8_STRING')
-          ?? boundedMimes.find(m => m.split(';')[0].trim() === 'text/plain') ?? null;
-        if (target !== null && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
+        const target = privacy.reason === 'strict' ? null : textTransferTarget(boundedMimes)
+          ?? boundedMimes.find(m => m.length <= 128 && m.split(';')[0].trim() === 'text/plain'
+            && textCharacterWidth(textCharset(m)) !== null) ?? null;
+        // Unsupported text still counts as a failed identity observation,
+        // without requesting bytes that cannot be converted safely.
+        const hasText = target !== null || boundedMimes.some(m => m.split(';')[0].trim() === 'text/plain');
+        if (privacy.reason !== 'strict' && hasText && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
           // St cannot cap a transfer. If Mutter's bounded API is missing,
           // keep the last known hash rather than pulling a whole secret.
           const bound = this.diff.maxBytes;
-          const transfer = readBounded(reads, this.boundedState, 'text/plain', target,
+          const transfer = target === null ? null : readBounded(reads, this.boundedState, 'text/plain', target,
             bound, bound, true, bound, true);
           const secret = transfer ? await transfer : null;
           // Mutter may serve the replacement selection while this read waits.
@@ -676,9 +690,7 @@ export class CaptureRelay {
           // not wedge isReading.
           // Bare text/plain still needs St negotiation. Declared charsets
           // use the same bounded conversion as sensitive text.
-          const target = mimesKnown ? (boundedMimes.find(m => UTF8_TEXT_MIME.test(m))
-            ?? boundedMimes.find(m => m === 'UTF8_STRING')
-            ?? boundedMimes.find(m => m.length <= 128 && CHARSET_TEXT_MIME.test(m)) ?? null) : null;
+          const target = mimesKnown ? textTransferTarget(boundedMimes) : null;
           const normalizeText = target !== null && CHARSET_TEXT_MIME.test(target) && !UTF8_TEXT_MIME.test(target);
           const textMime = normalizeText ? 'text/plain;charset=utf-8' : 'text/plain';
           const identity = this.sensitiveTextHash !== null;
