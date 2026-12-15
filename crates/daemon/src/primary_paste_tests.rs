@@ -333,3 +333,103 @@ fn transformed_paste_none_child() {
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn real_x11_guard_discards_a_mid_read_owner_change_then_captures_the_next_event() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use clipmonger_platform::types::{Affinity, CaptureEvent, FormatOffer, PayloadMap, Result};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    struct Replaced {
+        reader: X11Transfer,
+        replacement: X11Transfer,
+        replaced: AtomicBool,
+    }
+    impl ClipboardTransfer for Replaced {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            self.reader.formats()
+        }
+        fn read(&self, mime: &str, limit: u64) -> Result<Vec<u8>> {
+            let bytes = self.reader.read(mime, limit)?;
+            if !self.replaced.swap(true, Ordering::SeqCst) {
+                self.replacement.write(&[
+                    ("text/plain".into(), b"copy B".to_vec()),
+                    ("text/html".into(), b"<b>copy B</b>".to_vec()),
+                ])?;
+            }
+            Ok(bytes)
+        }
+        fn write(&self, _: &PayloadMap) -> Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+        fn capture_read_guard(&self, event: &CaptureEvent) -> Result<Option<String>> {
+            self.reader.capture_read_guard(event)
+        }
+    }
+    let Some((_server, display)) = private_server() else {
+        return;
+    };
+    let owner = X11Transfer::connect(Some(&display)).unwrap();
+    owner
+        .write(&[
+            ("text/plain".into(), b"copy A".to_vec()),
+            ("text/html".into(), b"<b>copy A</b>".to_vec()),
+        ])
+        .unwrap();
+    let reader =
+        X11Transfer::connect_with_capture_policy(Some(&display), Arc::new(|| true)).unwrap();
+    let transfer = Replaced {
+        reader,
+        replacement: X11Transfer::connect(Some(&display)).unwrap(),
+        replaced: AtomicBool::new(false),
+    };
+    let event = CaptureEvent {
+        origin: CaptureOrigin::Clipboard,
+        sensitive: false,
+        native_sequence: None,
+        initial: false,
+        source_apps: vec![],
+        selection_indicator: None,
+        offers: ["text/plain", "text/html"]
+            .into_iter()
+            .map(|mime| FormatOffer {
+                mime: mime.into(),
+                bytes_hint: None,
+            })
+            .collect(),
+    };
+    let (_dir, state) = tests::fresh_state("real-x11-guard");
+    assert!(transfer
+        .reader
+        .capture_read_guard(&event)
+        .unwrap()
+        .is_some());
+    assert!(!state
+        .capture_event("x11", &event, &transfer, |_| {})
+        .unwrap());
+    assert_eq!(
+        state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap()["clips"],
+        serde_json::json!([])
+    );
+    assert!(state
+        .capture_event("x11", &event, &transfer, |_| {})
+        .unwrap());
+    assert_eq!(
+        state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap()["clips"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
