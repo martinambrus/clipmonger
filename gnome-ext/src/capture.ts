@@ -237,6 +237,7 @@ export class CaptureRelay {
   private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number } | null = null;
   private selectionHandler: number | null = null;
   private denylistBlocked = false;
+  private stopped = false;
   private pollMs: number;
   constructor(ipc: IpcClient, diff: PollDiff, pollMs = 500, private privacyMemory = createCapturePrivacyMemory()) {
     this.ipc = ipc; this.diff = diff; this.pollMs = pollMs;
@@ -253,6 +254,8 @@ export class CaptureRelay {
 
   start(): void {
     if (this.timer !== null) return;
+    this.stopped = false;
+    this.denylistBlocked = false;
     this.ownerChanged = true;
     this.textReadFailures = 0;
     this.exhaustedTextOwner = null;
@@ -282,6 +285,7 @@ export class CaptureRelay {
     this.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this.pollMs, tick);
   }
   stop(): void {
+    this.stopped = true;
     if (this.timer !== null) { GLib.source_remove(this.timer); this.timer = null; }
     if (this.selectionHandler !== null) {
       try { (globalThis as any).global?.display?.get_selection?.()?.disconnect(this.selectionHandler); } catch { /* shell gone */ }
@@ -292,7 +296,11 @@ export class CaptureRelay {
   private captureBlockedByDenylist(): boolean {
     // Polling cannot attribute a copy to its owner. Reading an identity would
     // still guess after a quick focus change, so require owner notifications.
-    const blocked = this.selectionHandler === null && this.diff.denylist.length > 0;
+    // A stopped relay reports nothing. Answer without logging, so a poll that
+    // finishes after disable does not claim owner notifications are missing.
+    if (this.stopped) return true;
+    // Blank entries match no program, so they must not turn capture off.
+    const blocked = this.selectionHandler === null && this.diff.denylist.some((entry) => entry.trim() !== '');
     if (blocked !== this.denylistBlocked) {
       this.denylistBlocked = blocked;
       console.warn(blocked

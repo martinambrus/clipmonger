@@ -273,6 +273,7 @@ export class CaptureRelay {
     sensitiveRead = null;
     selectionHandler = null;
     denylistBlocked = false;
+    stopped = false;
     pollMs;
     constructor(ipc, diff, pollMs = 500, privacyMemory = createCapturePrivacyMemory()) {
         this.privacyMemory = privacyMemory;
@@ -292,6 +293,8 @@ export class CaptureRelay {
     start() {
         if (this.timer !== null)
             return;
+        this.stopped = false;
+        this.denylistBlocked = false;
         this.ownerChanged = true;
         this.textReadFailures = 0;
         this.exhaustedTextOwner = null;
@@ -327,6 +330,7 @@ export class CaptureRelay {
         this.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this.pollMs, tick);
     }
     stop() {
+        this.stopped = true;
         if (this.timer !== null) {
             GLib.source_remove(this.timer);
             this.timer = null;
@@ -342,7 +346,12 @@ export class CaptureRelay {
     captureBlockedByDenylist() {
         // Polling cannot attribute a copy to its owner. Reading an identity would
         // still guess after a quick focus change, so require owner notifications.
-        const blocked = this.selectionHandler === null && this.diff.denylist.length > 0;
+        // A stopped relay reports nothing. Answer without logging, so a poll that
+        // finishes after disable does not claim owner notifications are missing.
+        if (this.stopped)
+            return true;
+        // Blank entries match no program, so they must not turn capture off.
+        const blocked = this.selectionHandler === null && this.diff.denylist.some((entry) => entry.trim() !== '');
         if (blocked !== this.denylistBlocked) {
             this.denylistBlocked = blocked;
             console.warn(blocked
