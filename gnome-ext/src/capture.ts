@@ -132,7 +132,8 @@ function textCharacterWidth(charset: string): number | null {
   if (/^utf-?32(?:le|be)?$/i.test(charset)) return 4;
   // Only known single-byte families have a safe one-byte minimum. Unknown
   // encodings stay unreadable rather than multiplying a Shell-thread read.
-  if (/^(?:iso-?8859-?(?:[1-9]|1[013456])|latin(?:[1-9]|10)|(?:us-)?ascii|(?:windows-?|cp)125[0-8]|koi8-[ru])$/i.test(charset)) return 1;
+  const label = charset.toLowerCase().replace(/[_ -]/g, '');
+  if (/^(?:iso8859(?:[1-9]|1[013456])|latin(?:[1-9]|10)|l(?:[1-8]|10)|(?:cp|ibm)819|(?:us)?ascii|ansix3\.41968|(?:windows|cp)125[0-8]|koi8[ru])$/.test(label)) return 1;
   return null;
 }
 function normalizedSecret(bytes: Uint8Array, charset: string, truncated: boolean, bound: number): Uint8Array {
