@@ -286,3 +286,15 @@ test('fix4 ordinary Office pictures do not make a recopy differ by owner', () =>
     assert.ok(!first.fingerprint.includes('|owner:'));
     assert.deepEqual(diff.decide({ offers, ownerGeneration: 2, nowMs: 1 }), { kind: 'Ignore', reason: 'no-change' });
 });
+test('fix10 oversized self-write hash mismatch wins over matching size bounds', () => {
+    const diff = new PollDiff({ maxBytes: 3 });
+    diff.markSelfWrite(text('paste'), 0);
+    const hash = new PollDiff().decide({ offers: text('other'), nowMs: 0 });
+    assert.ok(hash.kind === 'Report');
+    const other = diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 4, sizeUnknown: true,
+                hash: hash.offers[0].hash }], ownerGeneration: 1, nowMs: 1 });
+    assert.ok(other.kind === 'Report');
+    assert.deepEqual(other.truncated, ['text/plain']);
+    assert.deepEqual(diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 4, sizeUnknown: true }],
+        ownerGeneration: 2, nowMs: 2 }), { kind: 'Ignore', reason: 'self-write' });
+});

@@ -5533,3 +5533,93 @@ test('fix9 text-only charset conversion failure exhausts the owner after three a
         f.relay.stop();
     }
 });
+test('fix10 relay captures capped advertisements with more than 256 names', async () => {
+    const f = fixture();
+    mimeRead = () => ['UTF8_STRING', 'image/png', ...Array.from({ length: 254 }, (_, i) => `application/x-${i}`), 'text/html'];
+    try {
+        await f.poll();
+        assert.deepEqual(readOrder, ['text/plain', 'image/png']);
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(f.frames[0].params.event.offers.map((o) => o.mime), ['text/plain', 'image/png']);
+        assert.deepEqual(f.frames[0].params.payloads.map((o) => o.mime), ['text/plain', 'image/png']);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix10 relay selects more than 32 wanted formats using daemon grouping', async () => {
+    const names = ['text/html', ...Array.from({ length: 31 }, (_, i) => `application/x-${i}`), 'image/jpeg', 'image/png', 'text/plain'];
+    const f = fixture(false, new PollDiff({ formats: names }));
+    mimeRead = () => names;
+    const expected = ['text/plain', 'image/jpeg', 'image/png', 'text/html', ...names.slice(1, 29)];
+    try {
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(readOrder, expected);
+        assert.deepEqual(f.frames[0].params.event.offers.map((o) => o.mime), expected);
+        assert.deepEqual(f.frames[0].params.payloads.map((o) => o.mime), expected);
+        assert.equal(f.relay.binaryOffers.size, 31);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix10 binary cache prune runs when only configured selection changes', async () => {
+    const diff = new PollDiff();
+    const f = fixture(false, diff);
+    mimeRead = () => ['image/png', 'text/html'];
+    try {
+        await f.poll();
+        assert.deepEqual(contentReads, ['image/png', 'text/html']);
+        const key = f.relay.binaryReadOwner;
+        diff.formats = ['text/html'];
+        await f.poll();
+        assert.equal(f.relay.binaryReadOwner, key, 'stable MIME list does not clear the cache');
+        assert.deepEqual(contentReads, ['image/png', 'text/html']);
+        assert.deepEqual([...f.relay.binaryOffers.keys()], ['text/html']);
+        diff.formats = ['image/png', 'text/html'];
+        await f.poll();
+        assert.deepEqual(contentReads, ['image/png', 'text/html', 'image/png']);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix10 strict refusal without a valid MIME uses sensitive fallback', async () => {
+    const invalid = 'image/' + 'x'.repeat(128);
+    const diff = new PollDiff({ strict: true, formats: [invalid] });
+    const f = fixture(false, diff);
+    mimeRead = () => [invalid];
+    try {
+        assert.deepEqual(diff.strictRefusalMimes([invalid]), []);
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        const params = f.frames[0].params;
+        assert.equal(params.event.sensitive, true);
+        assert.deepEqual(params.event.offers, []);
+        assert.deepEqual(params.payloads, {});
+        assert.equal(textReads, 0);
+        assert.deepEqual(contentReads, []);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix10 relay hash mismatch preserves an equal-size real copy during self-write TTL', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain'];
+    text = 'other';
+    f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode('paste') }]);
+    try {
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(f.frames[0].params.payloads, [{ mime: 'text/plain', inline_b64: Buffer.from('other').toString('base64') }]);
+        text = 'paste';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 1, 'the real echo still consumes the one-shot self-write marker');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
