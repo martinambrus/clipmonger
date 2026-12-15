@@ -293,8 +293,27 @@ fn read_text_candidates(mut read: impl FnMut(u32) -> Result<Vec<u8>>) -> Result<
     Err(Error::Unavailable("text/plain not available".to_string()))
 }
 
-// The callback checks native availability and reads only within the raw DIB
-// cap. The PNG cap applies after conversion, not to the raw bitmap.
+#[cfg(any(windows, test))]
+fn copy_dib_bounded(dib: &[u8], max_bytes: u64) -> Result<Vec<u8>> {
+    if dib.len() as u64 > crate::dib::MAX_DIB_BYTES {
+        return Err(Error::TooLarge(
+            "clipboard bitmap over the decode limit".into(),
+        ));
+    }
+    let minimum = crate::dib::png_lower_bound(dib).map_err(|error| match error {
+        crate::dib::DibDecodeError::Limit(message) => Error::TooLarge(message),
+        crate::dib::DibDecodeError::Unsupported(message) => Error::Unsupported(message),
+    })?;
+    if minimum > max_bytes {
+        return Err(Error::ReadLimit(
+            "clipboard bitmap cannot fit the PNG cap".into(),
+        ));
+    }
+    Ok(dib.to_vec())
+}
+
+// The callback checks the borrowed header before copying within the native
+// guard. The exact PNG cap still applies after conversion.
 #[cfg(any(windows, test))]
 fn read_dib_candidates(
     ids: [u32; 2],
@@ -627,7 +646,9 @@ pub(crate) mod imp {
     /// Readers that open the clipboard themselves use `read_png_outside`, so
     /// the conversion runs with the clipboard closed.
     pub(crate) fn read_png(max_bytes: u64) -> Result<Vec<u8>> {
-        super::read_png_outside(max_bytes, &|body| body(), &|| png_raw(max_bytes), &dib_raw)
+        super::read_png_outside(max_bytes, &|body| body(), &|| png_raw(max_bytes), &|id| {
+            dib_raw(id, max_bytes)
+        })
     }
 
     /// A registered "PNG" format holding a real PNG (clipboard open).
@@ -644,24 +665,13 @@ pub(crate) mod imp {
     }
 
     /// The raw bytes of one bitmap format (clipboard open).
-    pub(crate) fn dib_raw(id: u32) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn dib_raw(id: u32, max_bytes: u64) -> Result<Option<Vec<u8>>> {
         if !raw::is_format_avail(id) {
             return Ok(None);
         }
-        // Checked before reading: a bitmap can be hundreds of MB.
-        if raw::size(id).is_some_and(|n| n.get() as u64 > crate::dib::MAX_DIB_BYTES) {
-            return Err(Error::TooLarge(
-                "clipboard bitmap over the decode limit".to_string(),
-            ));
-        }
-        // Raw DIB size is limited by the 64 MP native allocation guard,
-        // never by the normalized PNG cap: a larger DIB may compress well.
-        read_native_bounded(id, crate::dib::MAX_DIB_BYTES)
+        // Inspect only the header while borrowed, before allocating a copy.
+        crate::sys::with_clipboard_bytes(id, |bytes| super::copy_dib_bounded(bytes, max_bytes))
             .map(Some)
-            .map_err(|error| match error {
-                Error::ReadLimit(message) => Error::TooLarge(message),
-                other => other,
-            })
     }
 
     /// `text/uri-list` from the `CF_HDROP` file list.
@@ -812,12 +822,9 @@ impl ClipboardTransfer for WinCaptureTransfer {
                         }
                     })
                 };
-                return read_png_outside(
-                    max_bytes,
-                    &open,
-                    &|| imp::png_raw(max_bytes),
-                    &imp::dib_raw,
-                );
+                return read_png_outside(max_bytes, &open, &|| imp::png_raw(max_bytes), &|id| {
+                    imp::dib_raw(id, max_bytes)
+                });
             }
             imp::with_open("capture read", || {
                 let actual = clipboard_win::raw::seq_num().map(std::num::NonZeroU32::get);
@@ -888,7 +895,7 @@ impl ClipboardTransfer for WinTransfer {
                     max_bytes,
                     &|body| imp::with_open("read", body),
                     &|| imp::png_raw(max_bytes),
-                    &imp::dib_raw,
+                    &|id| imp::dib_raw(id, max_bytes),
                 );
             }
             imp::with_open("read", || read_open(mime, max_bytes))
@@ -1340,6 +1347,20 @@ mod bounded_tests {
         let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(decoded.dimensions(), (9000, 1));
         assert_eq!(decoded.get_pixel(8999, 0).0, [30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn native_dib_copy_checks_png_feasibility_before_copying_pixels() {
+        assert!(matches!(
+            copy_dib_bounded(&dib_header(4096, 4096), 4096),
+            Err(Error::ReadLimit(_))
+        ));
+        assert!(matches!(
+            copy_dib_bounded(&dib_header(8000, 8001), 4096),
+            Err(Error::TooLarge(_))
+        ));
+        let compressible = solid_dib(128, 128);
+        assert_eq!(copy_dib_bounded(&compressible, 4096).unwrap(), compressible);
     }
 
     #[test]

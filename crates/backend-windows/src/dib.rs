@@ -96,6 +96,20 @@ pub(crate) enum DibDecodeError {
     Unsupported(String),
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn png_lower_bound(dib: &[u8]) -> Result<u64, DibDecodeError> {
+    let decoder = BmpDecoder::new_without_file_header(Cursor::new(dib))
+        .map_err(|e| DibDecodeError::Unsupported(format!("bitmap decode failed: {e}")))?;
+    let (width, height) = decoder.dimensions();
+    check_size((width, height)).map_err(DibDecodeError::Limit)?;
+    // Our PNG encoder always writes RGBA8 rows with one filter byte per row.
+    // DEFLATE (RFC 1951) can emit at most 258 bytes per length/distance
+    // pair, using at least two bits: at most 1032 decoded bytes per byte.
+    // Ignoring PNG/zlib headers only weakens this lower bound, so even a
+    // perfectly compressible bitmap is never refused if its PNG could fit.
+    Ok((u64::from(height) * (u64::from(width) * 4 + 1)).div_ceil(1032))
+}
+
 pub(crate) fn dib_to_png_classified(dib: &[u8]) -> Result<Vec<u8>, DibDecodeError> {
     let decoder = BmpDecoder::new_without_file_header(Cursor::new(dib))
         .map_err(|e| DibDecodeError::Unsupported(format!("bitmap decode failed: {e}")))?;
@@ -226,6 +240,29 @@ mod tests {
         00ff0000ff000000aaa000ffaaa028ffaaa050ffaaa078ffaaa0a0ffaa5000ff
         aa5028ffaa5050ffaa5078ffaa50a0ffaa0000ffaa0028ffaa0050ffaa0078ff
         aa00a0ff";
+
+    #[test]
+    fn capture_png_lower_bound_rejects_impossible_sizes_before_pixel_reads() {
+        let header = header_only(4096, 4096);
+        assert!(png_lower_bound(&header).unwrap() > 4096);
+        assert!(matches!(
+            png_lower_bound(&header_only(8000, 8001)),
+            Err(DibDecodeError::Limit(_))
+        ));
+        assert!(matches!(
+            png_lower_bound(b"not a bitmap"),
+            Err(DibDecodeError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn capture_png_lower_bound_keeps_both_real_windows_fixtures() {
+        for fixture in [REAL_CF_DIB, REAL_CF_DIBV5] {
+            let dib = hex(fixture);
+            let png = dib_to_png(&dib).unwrap();
+            assert!(png_lower_bound(&dib).unwrap() <= png.len() as u64);
+        }
+    }
 
     #[test]
     fn real_windows_bitmaps_decode() {
