@@ -3531,7 +3531,7 @@ for (const [charset, value, bound] of [
 }
 
 for (const [charset, raw] of [
-  ['us-ascii', new Uint8Array([0xff])], ['utf-8', new Uint8Array([0xc3])],
+  ['us-ascii', new Uint8Array([0xff])],
   ['unknown-charset', new Uint8Array([0x61])],
 ] as const) {
   test(`fix5 item1 invalid or unsupported ${charset} is a failed read without a raw hash`, async () => {
@@ -3699,4 +3699,26 @@ for (const charset of ['utf-8', 'iso-8859-1']) {
       } finally { f.relay.stop(); }
     });
   }
+}
+
+
+for (const target of ['UTF8_STRING', 'text/plain;charset=utf-8', 'text/plain;charset="UTF-8"', 'text/plain']) {
+  test(`fix6 D2 hinted ${target} keeps the ordinary raw UTF-8 identity`, async () => {
+    const f = fixture();
+    const raw = new Uint8Array([0x61, 0xff, 0xc3]);
+    boundedTransfer = (_t: number, _m: string, max: number, stream: any, _c: any, done: any) => {
+      stream.write(raw.subarray(0, max)); done(null, { ok: true });
+    };
+    mimeRead = () => [target, PASSWORD_HINT_MIME];
+    try {
+      await f.poll();
+      assert.equal((f.relay as any).sensitiveTextHash, createHash('sha256').update(raw).digest('hex'));
+      assert.deepEqual(conversions, [], 'ordinary UTF-8 hashing performs no charset validation');
+      assert.equal((f.relay as any).sensitiveRead.failures, 0);
+      assert.equal(f.frames.length, 1);
+      mimeRead = () => ['UTF8_STRING']; ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, 1, 'an identical raw re-offer stays private');
+      assert.deepEqual(contentReads, []);
+    } finally { f.relay.stop(); }
+  });
 }

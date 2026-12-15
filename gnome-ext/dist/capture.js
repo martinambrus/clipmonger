@@ -124,23 +124,19 @@ function contentOffer(mime, bytes, limit) {
     return bytes.length > limit ? { mime, sizeHint: bytes.length } : { mime, bytes, hash: nativeSha256(bytes) };
 }
 /** St treats the standard text targets as UTF-8 unless a charset is declared.
- * Native conversion rejects invalid and unknown encodings instead of remembering
- * their raw bytes as an identity that ordinary text could never match. */
+ * Other charsets need conversion so their identities match ordinary UTF-8 text. */
 function textCharset(target) {
     const match = /;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(target);
     return match?.[1] ?? match?.[2] ?? 'UTF-8';
 }
 function normalizedSecret(bytes, charset, truncated, bound) {
-    // GLib rejects an empty input buffer; empty text needs no conversion.
-    if (bytes.length === 0)
+    // Empty buffers are invalid GLib input. UTF-8 identities use raw bytes,
+    // including invalid or partial characters, just like ordinary capture.
+    if (bytes.length === 0 || /^utf-?8$/i.test(charset))
         return bytes;
     const [utf8, consumed] = GLib.convert(bytes, 'UTF-8', charset);
     if (consumed !== bytes.length && !truncated)
         throw new Error('incomplete clipboard text');
-    // A bounded UTF-8 transfer can split its final character. Its raw prefix
-    // already uses the comparison's byte units, including that partial character.
-    if (/^utf-?8$/i.test(charset))
-        return bytes;
     if (truncated && utf8.length < bound + 1)
         throw new Error('incomplete clipboard identity');
     return utf8;
