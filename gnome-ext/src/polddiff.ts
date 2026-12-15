@@ -219,7 +219,9 @@ export class PollDiff {
       this.lastFingerprint = fp;
       return { kind: 'Ignore', reason: 'no-change' };
     }
-    if ((previous?.stored && contentFp === previous.fingerprint) || fp === this.lastFingerprint) {
+    // Partially stored copies also carry an owner suffix. Compare both full
+    // fingerprints so restoring a limit cannot report that stored copy again.
+    if ((previous?.stored && fp === previous.fingerprint) || fp === this.lastFingerprint) {
       if (previous) { previous.maxBytes = this.maxBytes; previous.formatLimits = { ...this.formatLimits }; }
       this.lastFingerprint = fp;
       return { kind: 'Ignore', reason: 'no-change' };

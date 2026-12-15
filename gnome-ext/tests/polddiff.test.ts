@@ -278,6 +278,35 @@ test('t22 item6e a stored payload remains stored when another format was dropped
   { kind: 'Ignore', reason: 'no-change' });
 });
 
+for (const droppedText of [false, true]) {
+  for (const ownerGeneration of [undefined, 1]) {
+    test(`round3 lowering and restoring max_bytes never re-reports stored content: droppedText=${droppedText}, owner=${ownerGeneration}`, () => {
+      const diff = new PollDiff({ maxBytes: 100, formatLimits: droppedText ? { text: 2 } : {} });
+      const textOffer = droppedText ? { mime: 'text/plain', sizeHint: 3, sizeUnknown: true }
+        : { mime: 'text/plain', bytes: enc('hi') };
+      const offers = [textOffer, { mime: 'image/png', bytes: new Uint8Array(8) }];
+      const first = diff.decide({ offers, ownerGeneration, nowMs: 0 });
+      assert.ok(first.kind === 'Report');
+      assert.ok(first.offers.find(offer => offer.mime === 'image/png')?.bytes);
+      assert.equal(first.offers.find(offer => offer.mime === 'text/plain')?.bytes !== undefined, !droppedText);
+      diff.commitReport(first);
+      for (let cycle = 0; cycle < 2; cycle++) {
+        diff.maxBytes = 3;
+        for (let poll = 0; poll < 2; poll++) assert.deepEqual(diff.decide({
+          offers: [textOffer, { mime: 'image/png', sizeHint: 4, sizeUnknown: true }], ownerGeneration, nowMs: 1,
+        }), { kind: 'Ignore', reason: 'no-change' });
+        diff.maxBytes = 100;
+        for (let poll = 0; poll < 2; poll++) assert.deepEqual(diff.decide({ offers, ownerGeneration, nowMs: 2 }),
+          { kind: 'Ignore', reason: 'no-change' }, 'restoring the limit cannot restore a deleted history entry');
+      }
+      if (ownerGeneration !== undefined) assert.equal(diff.decide({ offers, ownerGeneration: 2, nowMs: 3 }).kind,
+        droppedText ? 'Report' : 'Ignore', 'a new owner must still distinguish copies with genuinely dropped formats');
+      assert.equal(diff.decide({ offers: [textOffer, { mime: 'image/png', bytes: new Uint8Array(8).fill(1) }],
+        ownerGeneration, nowMs: 4 }).kind, 'Report', 'different content must still be captured');
+    });
+  }
+}
+
 for (const crowded of [false, true]) {
   test(`fix3 daemon grouping preserves group order, crowded=${crowded}`, () => {
     const names = ['text/html', 'image/jpeg', 'application/x-first', 'text/plain;format=flowed',

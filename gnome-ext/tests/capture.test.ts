@@ -4166,6 +4166,34 @@ for (const mime of [
   }
 }
 
+for (const droppedText of [false, true]) {
+  for (const failedHook of [false, true]) {
+    test(`round3 relay lowering and restoring max_bytes never re-reports an image: droppedText=${droppedText}, noSignal=${failedHook}`, async () => {
+      const diff = new PollDiff({ maxBytes: 100, formatLimits: droppedText ? { text: 2 } : {} });
+      const f = fixture(failedHook, diff);
+      mimeRead = () => ['text/plain;charset=utf-8', 'image/png'];
+      const image = new Uint8Array(8).fill(1);
+      const companion = new TextEncoder().encode(droppedText ? 'companion exceeds its text limit' : 'hi');
+      boundedTransfer = (_type: number, mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+        stream.write((mime === 'image/png' ? image : companion).subarray(0, bound)); done(null, { ok: true });
+      };
+      try {
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        const payloads = payloadMap((f.frames[0].params as any).payloads);
+        assert.equal(payloads['image/png'], Buffer.from(image).toString('base64'));
+        assert.equal(payloads['text/plain'] !== undefined, !droppedText);
+        diff.maxBytes = 3;
+        for (let poll = 0; poll < 2; poll++) await f.poll();
+        assert.equal(f.frames.length, 1, 'lowering the limit must leave the stored copy alone');
+        diff.maxBytes = 100;
+        for (let poll = 0; poll < 2; poll++) await f.poll();
+        assert.equal(f.frames.length, 1, 'restoring the limit must not send a report that could restore deleted history');
+      } finally { f.relay.stop(); }
+    });
+  }
+}
+
 test('round3 bare charset normalization does not read an unconfigured parameterized target', async () => {
   const f = fixture();
   const target = 'text/plain;charset=iso-8859-1';
