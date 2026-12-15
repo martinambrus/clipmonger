@@ -126,7 +126,9 @@ from the history still works.
 To keep just one copy out of the history, for example a password you are
 about to copy, choose **Ignore next copy** in the tray menu (or run
 `clipmonger-cli --profile-dir <profile> ignore-next`). The next copy is not
-stored, and monitoring then carries on as before. Until that copy happens,
+stored, and monitoring then carries on as before. A copy that would not be
+stored anyway (a private copy, an empty one, or one over the size limits)
+does not use it up. Until that copy happens,
 the popup's status line says **the next copy will not be stored**. You can
 bind the command to a desktop keyboard shortcut.
 
@@ -174,7 +176,8 @@ All on the History tab of Settings:
 - **Monitor formats**: which kinds of content are recorded.
 - **Monitor maximum bytes**: larger copies are not stored. They appear in the
   popup as a **Too large — not saved** row that names the formats, without
-  their content.
+  their content. Copying the same large item again moves that row to the top
+  instead of adding another one.
 - **Capture primary selection** (Linux only): also record text you select
   with the mouse, not only what you copy.
 - **History retention days**, **History maximum items** and **History maximum

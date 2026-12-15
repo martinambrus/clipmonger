@@ -160,17 +160,24 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- Copies advertising many formats still reach history, with plain text and pictures kept first. Settings now explain the limit of 32 monitored formats.
+- A copy that offers a very long list of formats is no longer lost; Clipmonger
+  keeps plain text and pictures first. **Monitor formats** accepts up to 32
+  formats.
 
-- Linux captures no longer combine formats from different copies when the clipboard changes during a read.
+- On Linux, a copy is no longer stored mixed with parts of the next copy when
+  the clipboard changes while Clipmonger is reading it.
 
-- Copying the same oversized item again moves its Too large row to the top instead of adding another row. Retrying a failed report also reuses that row.
+- Copying the same oversized item again moves its **Too large** row to the top
+  instead of adding another row.
 
-- Command-line adds retry once when format size limits rise while stdin is being read.
+- If the format size limits change while `clipmonger-cli add` reads its
+  input, it retries once instead of failing.
 
-- Ignore next copy stays armed when a copy is already refused for privacy, blank content or format size limits.
+- **Ignore next copy** is no longer used up by a copy that would not have been
+  stored anyway: a private copy, an empty one, or one over the size limits.
 
-- Copies rejected by format size limits no longer hide unrelated copies after a paste.
+- A copy whose formats are all over their size limits is no longer ignored
+  when it comes right after a paste from Clipmonger.
 
 - Creating a backup no longer fails while the settings file has a setting
   that is not valid. Restoring such a backup works too: settings that are not
