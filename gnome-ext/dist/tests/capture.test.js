@@ -6506,3 +6506,110 @@ for (const charset of ['US-ASCII', 'UTF-16LE']) {
         });
     }
 }
+for (const strict of [false, true]) {
+    for (const unsupported of ['shift_jis', 'gb2312']) {
+        test(`round8 supported text after ${unsupported} is captured: strict=${strict}`, async () => {
+            const f = fixture(false, new PollDiff({ strict }));
+            const target = 'text/plain;charset=iso-8859-1';
+            const image = new Uint8Array([1, 2]);
+            const reads = [];
+            mimeRead = () => [`text/plain;charset=${unsupported}`, target, ...(unsupported === 'gb2312' ? ['image/png'] : [])];
+            boundedTransfer = (_type, mime, bound, stream, _cancel, done) => {
+                reads.push(mime);
+                stream.write((mime === 'image/png' ? image : Buffer.from('café', 'latin1')).subarray(0, bound));
+                done(null, { ok: true });
+            };
+            try {
+                await f.poll();
+                assert.equal(f.frames.length, 1, 'supported text must be delivered on the first poll');
+                const payloads = [{ mime: 'text/plain;charset=utf-8', inline_b64: Buffer.from('café').toString('base64') }];
+                if (!strict && unsupported === 'gb2312')
+                    payloads.push({ mime: 'image/png', inline_b64: Buffer.from(image).toString('base64') });
+                assert.deepEqual(f.frames[0].params.payloads, payloads);
+                assert.deepEqual(reads, [target, ...(!strict && unsupported === 'gb2312' ? ['image/png'] : [])]);
+                assert.deepEqual(conversions, ['iso-8859-1']);
+                assert.equal(textReads, 0);
+                assert.deepEqual(contentReads, []);
+                await f.poll();
+                assert.equal(f.frames.length, 1, 'cached text must not produce another report');
+                assert.equal(reads.filter(mime => mime === target).length, 1);
+            }
+            finally {
+                f.relay.stop();
+            }
+        });
+    }
+    test(`round8 unsupported charset alone stays uncaptured: strict=${strict}`, async () => {
+        const f = fixture(false, new PollDiff({ strict }));
+        mimeRead = () => ['text/plain;charset=shift_jis'];
+        const reads = [];
+        boundedTransfer = (_type, mime) => { reads.push(mime); };
+        try {
+            for (let poll = 0; poll < 4; poll++)
+                await f.poll();
+            assert.deepEqual(f.frames, []);
+            assert.deepEqual(reads, []);
+            assert.equal(textReads, 0);
+            assert.deepEqual(contentReads, []);
+            assert.deepEqual(conversions, []);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+for (const unsupported of ['shift_jis', 'gb2312']) {
+    test(`round8 sensitive identity skips ${unsupported} before supported text`, async () => {
+        const f = fixture();
+        const target = 'text/plain;charset=iso-8859-1';
+        const reads = [];
+        let hinted = true;
+        let raw = Buffer.from('café', 'latin1');
+        mimeRead = () => [`text/plain;charset=${unsupported}`, target, ...(hinted ? [PASSWORD_HINT_MIME] : [])];
+        boundedTransfer = (_type, mime, bound, stream, _cancel, done) => {
+            reads.push(mime);
+            stream.write(raw.subarray(0, bound));
+            done(null, { ok: true });
+        };
+        try {
+            await f.poll();
+            assert.deepEqual(reads, [target], 'hash the supported representation of the hinted text');
+            assert.equal(f.relay.sensitiveTextHash, createHash('sha256').update('café').digest('hex'));
+            assert.equal(f.frames.length, 1);
+            assert.equal(f.frames[0].params.event.sensitive, true);
+            hinted = false;
+            ownerChanged();
+            await f.poll();
+            assert.deepEqual(reads, [target, target], 'the ordinary identity uses the same supported target');
+            assert.equal(f.frames.length, 1, 'removing the hint must not expose the secret');
+            raw = Buffer.from('public café', 'latin1');
+            ownerChanged();
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+            assert.deepEqual(f.frames[1].params.payloads, [{ mime: 'text/plain;charset=utf-8', inline_b64: Buffer.from('public café').toString('base64') }]);
+            assert.equal(textReads, 0);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('round8 St fallback cache ignores unsupported charset target order', async () => {
+    const f = fixture();
+    let reordered = false;
+    mimeRead = () => [...(reordered ? ['text/plain;charset=shift_jis'] : []), 'text/plain', 'text/plain;charset=gb2312'];
+    text = 'bare fallback';
+    try {
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.equal(textReads, 1);
+        reordered = true;
+        await f.poll();
+        assert.equal(textReads, 1, 'an unsupported target must not change the cached St read key');
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(f.frames[0].params.payloads, [{ mime: 'text/plain', inline_b64: Buffer.from(text).toString('base64') }]);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
