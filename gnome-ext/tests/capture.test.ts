@@ -4268,7 +4268,7 @@ for (const mode of ['unsupported', 'unavailable', 'throws']) {
 
 for (const [mime, charset, width] of [['image/png', '', 1], ['text/plain;charset=iso-8859-1', 'iso-8859-1', 1],
   ['text/plain;charset=utf-16le', 'utf-16le', 2], ['text/plain;charset=utf-32be', 'utf-32be', 4]] as const) {
-  test(`fix6 ordinary ${mime} read never exceeds the smaller cap plus one unit`, async () => {
+  test(`fix6 ordinary ${mime} read allows BOM and surrogate units beyond the smaller cap`, async () => {
     const f = fixture(false, new PollDiff({ maxBytes: 3, formatLimits: { image: 100, text: 100 } }));
     mimeRead = () => [mime]; const bounds: number[] = [];
     const raw = charset ? encodedText('a'.repeat(100), charset) : new Uint8Array(100).fill(65);
@@ -4277,7 +4277,7 @@ for (const [mime, charset, width] of [['image/png', '', 1], ['text/plain;charset
     };
     try {
       await f.poll();
-      assert.deepEqual(bounds, [width * 4]);
+      assert.deepEqual(bounds, [width * (3 + (width === 2 ? 3 : width === 4 ? 2 : 1))]);
       assert.deepEqual((f.frames[0].params as any).event.truncated, [charset ? 'text/plain;charset=utf-8' : mime]);
     } finally { f.relay.stop(); }
   });
@@ -4420,3 +4420,33 @@ test('fix9 bare St fallback keeps recovering when no charset conversion ran', as
     assert.deepEqual((f.frames[0].params as any).payloads, [{ mime: 'text/plain', inline_b64: Buffer.from('recovered bare text').toString('base64') }]);
   } finally { f.relay.stop(); }
 });
+
+for (const [charset, value] of [
+  ['utf-16', 'a'.repeat(100)], ['utf-32', 'a'.repeat(100)],
+  ['utf-16', 'a'.repeat(3)], ['utf-32', 'a'.repeat(3)],
+  ['utf-16le', 'aaa😀 suffix'],
+] as const) {
+  for (const limited of [false, true]) {
+    test(`round2 ordinary ${charset} ${value.length} units survives BOM or surrogate edge, limited=${limited}`, async () => {
+      const diff = new PollDiff({ maxBytes: limited ? 100 : 3, formatLimits: limited ? { text: 3 } : {} });
+      const f = fixture(false, diff); mimeRead = () => [`text/plain;charset=${charset}`];
+      const raw = encodedText((/^utf-(16|32)$/.test(charset) ? '\ufeff' : '') + value, charset);
+      boundedTransfer = (_t: number, _m: string, bound: number, stream: any, _c: any, done: any) => {
+        stream.write(raw.subarray(0, bound)); done(null, { ok: true });
+      };
+      try {
+        await f.poll(); assert.equal(f.frames.length, 1);
+        const params = f.frames[0].params as any;
+        if (value.length === 3) {
+          assert.deepEqual(params.payloads, [{ mime: 'text/plain;charset=utf-8', inline_b64: 'YWFh' }]);
+        } else if (limited) {
+          assert.ok(params.event.offers[0].bytes_hint > 3);
+          assert.deepEqual(params.payloads, []); assert.deepEqual(params.event.truncated, []);
+        } else {
+          assert.deepEqual(params.event.truncated, ['text/plain;charset=utf-8']);
+        }
+        assert.equal(textReads, 0);
+      } finally { f.relay.stop(); }
+    });
+  }
+}
