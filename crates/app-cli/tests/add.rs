@@ -189,3 +189,44 @@ fn add_class_limit_keeps_boundary_zero_and_other_class_inputs() {
         assert_eq!(requests[2]["params"]["data_b64"], "AP8BAg==");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn add_class_limit_above_max_and_missing_format_limits_keep_size_cap() {
+    use serde_json::json;
+    for monitor in [
+        json!({"max_bytes":4,"format_limits":{"text":100}}),
+        json!({"max_bytes":4}),
+    ] {
+        let (output, requests) = support::run(
+            &["add"],
+            b"123456",
+            vec![
+                ("config.get", json!({"config":monitor})),
+                ("history.add", json!({"id":"stub-id"})),
+            ],
+        );
+        assert!(output.status.success());
+        assert_eq!(requests[2]["params"]["bytes"], 5);
+        assert!(requests[2]["params"].get("upload").is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn add_config_failure_stops_before_upload() {
+    let (output, requests) = support::run_with_replies(
+        &["add"],
+        b"123456",
+        vec![(
+            "config.get",
+            Err(clipmonger_ipc::proto::IpcError::new(
+                "unavailable",
+                "config unavailable".into(),
+            )),
+        )],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(requests.len(), 2);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("config unavailable"));
+}
