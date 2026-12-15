@@ -152,8 +152,8 @@ function contentOffer(mime, bytes, limit) {
 /** St treats the standard text targets as UTF-8 unless a charset is declared.
  * Other charsets need conversion so their identities match ordinary UTF-8 text. */
 function textCharset(target) {
-    const match = /;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(target);
-    return match?.[1] ?? match?.[2] ?? 'UTF-8';
+    const match = /;\s*charset\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(target);
+    return (match?.[1] ?? match?.[2] ?? 'UTF-8').trim();
 }
 function negotiableText(mime) {
     return mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) ||
