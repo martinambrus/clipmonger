@@ -37,7 +37,15 @@ pub(super) fn run(profile: &Path, mime: &str) -> ExitCode {
 }
 
 fn add(client: &Client, mime: &str, first: u8, input: impl Read) -> Result<Value, IpcError> {
-    let config = client.call("config.get", json!({"key":"monitor"}))?;
+    add_with(
+        &mut |method, params| client.call(method, params),
+        mime,
+        first,
+        input,
+    )
+}
+
+fn monitor_limits(config: &Value, mime: &str) -> Result<(u64, u64), IpcError> {
     let monitor = &config["config"];
     let max_bytes = monitor["max_bytes"]
         .as_u64()
@@ -46,46 +54,163 @@ fn add(client: &Client, mime: &str, first: u8, input: impl Read) -> Result<Value
         .and_then(|class| monitor["format_limits"].get(class))
         .and_then(Value::as_u64)
         .filter(|limit| *limit > 0);
-    let limit = class_limit.map_or(max_bytes, |limit| limit.min(max_bytes));
-    let (bytes, size) = read_bounded(first, input, limit)?;
-    let mut params = json!({"mime":mime,"bytes":size});
-    if let Some(bytes) = bytes {
+    Ok((
+        max_bytes,
+        class_limit.map_or(max_bytes, |limit| limit.min(max_bytes)),
+    ))
+}
+
+fn add_with(
+    call: &mut impl FnMut(&str, Value) -> Result<Value, IpcError>,
+    mime: &str,
+    first: u8,
+    mut input: impl Read,
+) -> Result<Value, IpcError> {
+    let config = call("config.get", json!({"key":"monitor"}))?;
+    let (_, mut limit) = monitor_limits(&config, mime)?;
+    let mut bytes = vec![first];
+    extend_bounded(&mut bytes, &mut input, limit)?;
+    let reply = send_add(call, mime, &bytes, limit);
+    if !matches!(&reply, Err(error) if error.code == "upload_required" && error.retryable) {
+        return reply;
+    }
+    // Keep the refused prefix so a setting change can retry without losing stdin.
+    let config = call("config.get", json!({"key":"monitor"}))?;
+    (_, limit) = monitor_limits(&config, mime)?;
+    extend_bounded(&mut bytes, &mut input, limit)?;
+    send_add(call, mime, &bytes, limit)
+}
+
+fn send_add(
+    call: &mut impl FnMut(&str, Value) -> Result<Value, IpcError>,
+    mime: &str,
+    bytes: &[u8],
+    limit: u64,
+) -> Result<Value, IpcError> {
+    let mut params = json!({"mime":mime,"bytes":bytes.len()});
+    if bytes.len() as u64 <= limit {
         let upload = format!(
             "cli-{}",
             clipmonger_core::entropy::random_u64()
                 .map_err(|error| IpcError::new("unavailable", error.to_string()))?
         );
-        for chunk in clipmonger_ipc::framing::chunk_blob(&bytes) {
-            client.call("blob.put", json!({"clip":upload,"mime":mime,"seq":chunk.seq,"data_b64":chunk.data_b64,"eof":chunk.eof,"sha256":chunk.sha256}))?;
+        for chunk in clipmonger_ipc::framing::chunk_blob(bytes) {
+            call(
+                "blob.put",
+                json!({"clip":upload,"mime":mime,"seq":chunk.seq,"data_b64":chunk.data_b64,"eof":chunk.eof,"sha256":chunk.sha256}),
+            )?;
         }
         params["upload"] = Value::from(upload);
     }
-    client.call("history.add", params)
+    call("history.add", params)
 }
 
+fn extend_bounded(bytes: &mut Vec<u8>, input: impl Read, limit: u64) -> Result<(), IpcError> {
+    input
+        .take(limit.saturating_add(1).saturating_sub(bytes.len() as u64))
+        .read_to_end(bytes)
+        .map_err(|error| IpcError::new("stdin_failed", format!("stdin: {error}")))?;
+    Ok(())
+}
+
+#[cfg(test)]
 fn read_bounded(
     first: u8,
-    mut input: impl Read,
+    input: impl Read,
     limit: u64,
 ) -> Result<(Option<Vec<u8>>, u64), IpcError> {
-    let io_error = |error: std::io::Error| IpcError::new("stdin_failed", format!("stdin: {error}"));
     let mut bytes = vec![first];
-    input
-        .by_ref()
-        .take(limit)
-        .read_to_end(&mut bytes)
-        .map_err(io_error)?;
+    extend_bounded(&mut bytes, input, limit)?;
     let size = bytes.len() as u64;
-    if size > limit {
-        Ok((None, size))
-    } else {
-        Ok((Some(bytes), size))
-    }
+    Ok(((size <= limit).then_some(bytes), size))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn add_retries_raised_class_limit_with_complete_stdin_once() {
+        let mut methods = Vec::new();
+        let mut adds = 0;
+        let result = add_with(&mut |method, params| {
+            methods.push(method.to_string());
+            match method {
+                "config.get" => Ok(json!({"config":{"max_bytes":64,"format_limits":{"text": if adds == 0 {4} else {32}}}})),
+                "history.add" => {
+                    adds += 1;
+                    if adds == 1 {
+                        assert_eq!(params["bytes"], 5);
+                        assert!(params.get("upload").is_none());
+                        let mut error = IpcError::new("upload_required", "limits changed".into());
+                        error.retryable = true;
+                        Err(error)
+                    } else {
+                        assert_eq!(params["bytes"], 9);
+                        assert!(params.get("upload").is_some());
+                        Ok(json!({"id":"stored"}))
+                    }
+                }
+                "blob.put" => {
+                    assert_eq!(params["data_b64"], "MTIzNDU2Nzg5");
+                    Ok(json!({"ok":true}))
+                }
+                _ => panic!("unexpected method"),
+            }
+        }, "text/plain", b'1', &b"23456789"[..]).unwrap();
+        assert_eq!(result["id"], "stored");
+        assert_eq!(
+            methods,
+            [
+                "config.get",
+                "history.add",
+                "config.get",
+                "blob.put",
+                "history.add"
+            ]
+        );
+    }
+
+    #[test]
+    fn add_limit_metadata_and_config_errors_without_sockets() {
+        for config in [
+            json!({"config":{"max_bytes":4,"format_limits":{"text":100}}}),
+            json!({"config":{"max_bytes":4}}),
+        ] {
+            let mut methods = Vec::new();
+            let result = add_with(
+                &mut |method, params| {
+                    methods.push(method.to_string());
+                    if method == "config.get" {
+                        return Ok(config.clone());
+                    }
+                    assert_eq!(method, "history.add");
+                    assert_eq!(params["bytes"], 5);
+                    assert!(params.get("upload").is_none());
+                    Ok(json!({"id":"stub"}))
+                },
+                "text/plain",
+                b'1',
+                &b"23456"[..],
+            )
+            .unwrap();
+            assert_eq!(result["id"], "stub");
+            assert_eq!(methods, ["config.get", "history.add"]);
+        }
+        let mut calls = 0;
+        assert!(add_with(
+            &mut |method, _| {
+                calls += 1;
+                assert_eq!(method, "config.get");
+                Err(IpcError::new("unavailable", "config failed".into()))
+            },
+            "text/plain",
+            b'1',
+            &b"23"[..]
+        )
+        .is_err());
+        assert_eq!(calls, 1);
+    }
 
     #[test]
     fn stdin_bound_preserves_binary_and_counts_oversize() {

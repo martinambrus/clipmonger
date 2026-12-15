@@ -61,6 +61,14 @@ impl DaemonState {
         if cfg.monitor.exceeds_format_limit(mime, size) {
             return Err(refused("format_limit"));
         }
+        if size <= cfg.monitor.max_bytes && assembled.is_none() && params.get("upload").is_none() {
+            let mut error = IpcError::new(
+                "upload_required",
+                "history.add: limits changed; retry with the complete input upload".into(),
+            );
+            error.retryable = true;
+            return Err(error);
+        }
         let outcome = if clipmonger_core::policy::needs_stub(size, cfg.monitor.max_bytes) {
             self.ingest_oversize_id(
                 "clipmonger-cli",

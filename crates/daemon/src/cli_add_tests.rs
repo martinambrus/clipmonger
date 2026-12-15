@@ -341,3 +341,25 @@ fn add_limit_contract_images_obey_picture_retention() {
     let (_, payloads) = get(&newest).unwrap();
     assert_eq!(payloads, [("image/png".into(), vec![0, 255, 3, 4])]);
 }
+
+#[test]
+fn add_requests_retry_when_class_limit_was_raised_before_metadata_add() {
+    let state = state("limit-race");
+    // The client bounded stdin at the old text limit, then the setting rose.
+    state
+        .config
+        .lock()
+        .unwrap()
+        .monitor
+        .format_limits
+        .insert("text".into(), 64);
+    let error = state
+        .handle(
+            "history.add",
+            &serde_json::json!({"mime":"text/plain","bytes":5}),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "upload_required");
+    assert!(error.retryable);
+    assert!(add(&state, "text/plain", b"123456789").is_ok());
+}
