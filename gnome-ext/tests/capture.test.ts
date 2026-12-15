@@ -31,6 +31,7 @@ class IOErrorEnum extends Error {
   }
 }
 let boundedTransfer: any = null;
+let conversions: string[] = [];
 let transferFinish: () => boolean = () => true;
 let nullData = false;
 let stolen = 0;
@@ -82,6 +83,8 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
     compute_checksum_for_bytes: (_type: number, bytes: OwnedBytes | Uint8Array) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
     convert: (bytes: Uint8Array, to: string, from: string) => {
       assert.equal(to, 'UTF-8');
+      conversions.push(from);
+      if (bytes.length === 0) throw new Error('g_convert requires nonempty input');
       if (/^(iso-8859-1|latin1)$/i.test(from))
         return [new TextEncoder().encode(Buffer.from(bytes).toString('latin1')), bytes.length];
       if (/^(us-ascii|ascii)$/i.test(from)) {
@@ -161,7 +164,7 @@ async function expireClipboardRead(): Promise<void> {
 }
 
 function fixture(failedHook = false, diff = new PollDiff()) {
-  boundedTransfer = null;
+  boundedTransfer = null; conversions = [];
   transferFinish = () => true;
   nullData = false; stolen = 0;
   contentReads = [];
@@ -3677,4 +3680,23 @@ for (const kind of ['progress', 'stalled'] as const) {
       }
     } finally { ipc.disable(); await observed; Object.assign(systemClock, original); }
   });
+}
+
+
+for (const charset of ['utf-8', 'iso-8859-1']) {
+  for (const noSignal of [false, true]) {
+    test(`fix6 D1 empty hinted ${charset} without conversion (no signal: ${noSignal})`, async () => {
+      const f = fixture(noSignal);
+      text = ''; mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
+      try {
+        for (let i = 0; i < 5; i++) await f.poll();
+        assert.deepEqual(conversions, [], 'GLib rejects a zero-length input');
+        assert.equal((f.relay as any).sensitiveTextHash, null, 'empty text retains no secret identity');
+        assert.equal((f.relay as any).sensitiveRead.failures, 0);
+        assert.equal((f.relay as any).sensitiveRead.hashed, true);
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual((f.frames[0].params as any).event.offers, []);
+      } finally { f.relay.stop(); }
+    });
+  }
 }
