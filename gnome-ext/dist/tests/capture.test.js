@@ -4323,11 +4323,17 @@ for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
         const ipc = f.relay.ipc;
         ipc.start = () => { };
         ipc.disable = () => { };
-        const prefDenylist = source === 'gsettings' ? ['settings-private'] : [];
+        let prefDenylist = source === 'gsettings' ? ['settings-private'] : [];
+        let changed = null;
+        let disconnected = false;
         const relays = [];
         class Stub {
             active = false;
-            getSettings() { return { get_string: () => '', get_strv: () => prefDenylist }; }
+            getSettings() {
+                return { get_string: () => '', get_strv: () => prefDenylist,
+                    connect: (signal, callback) => { assert.equal(signal, 'changed::denylist'); changed = callback; return 42; },
+                    disconnect: (id) => { assert.equal(id, 42); disconnected = true; } };
+            }
             enable() { }
             disable() { }
             registerPopup() { }
@@ -4366,10 +4372,22 @@ for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
             ipc.onConfig({ config: {} });
             await relay.pollOnce();
             assert.equal(f.frames.length, source === 'gsettings' ? 0 : 1);
+            assert.ok(changed, 'settings changes must be connected');
+            prefDenylist = ['edited-setting'];
+            changed();
+            assert.deepEqual(relay.diff.denylist, ['edited-setting']);
+            ipc.onConfig({ config: { privacy: { denylist: ['daemon-private'] }, monitor: { ignores: ['ignore-private'] } } });
+            prefDenylist = ['second-edit'];
+            changed();
+            assert.deepEqual(relay.diff.denylist, ['daemon-private', 'second-edit', 'ignore-private']);
+            prefDenylist = [];
+            changed();
+            assert.deepEqual(relay.diff.denylist, ['daemon-private', 'ignore-private']);
         }
         finally {
             extension.disable();
         }
+        assert.equal(disconnected, true);
     });
 }
 test('fix4 item4 M-N re-copying the same password extends expiry by a full hour', async () => {

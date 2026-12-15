@@ -3426,11 +3426,14 @@ for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
     const f = fixture(true); f.relay.stop();
     const ipc = (f.relay as any).ipc;
     ipc.start = () => {}; ipc.disable = () => {};
-    const prefDenylist = source === 'gsettings' ? ['settings-private'] : [];
+    let prefDenylist = source === 'gsettings' ? ['settings-private'] : [];
+    let changed: (() => void) | null = null; let disconnected = false;
     const relays: any[] = [];
     class Stub {
       active = false;
-      getSettings() { return { get_string: () => '', get_strv: () => prefDenylist }; }
+      getSettings() { return { get_string: () => '', get_strv: () => prefDenylist,
+        connect: (signal: string, callback: () => void) => { assert.equal(signal, 'changed::denylist'); changed = callback; return 42; },
+        disconnect: (id: number) => { assert.equal(id, 42); disconnected = true; } }; }
       enable() {} disable() {} registerPopup() {} unregisterAll() {}
     }
     const dependencies: Record<string, any> = {
@@ -3459,7 +3462,16 @@ for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
       assert.equal(textReads, 0); assert.deepEqual(contentReads, []); assert.equal(f.frames.length, 0);
       ipc.onConfig({ config: {} }); await relay.pollOnce();
       assert.equal(f.frames.length, source === 'gsettings' ? 0 : 1);
+      assert.ok(changed, 'settings changes must be connected');
+      prefDenylist = ['edited-setting']; (changed as unknown as () => void)();
+      assert.deepEqual(relay.diff.denylist, ['edited-setting']);
+      ipc.onConfig({ config: { privacy: { denylist: ['daemon-private'] }, monitor: { ignores: ['ignore-private'] } } });
+      prefDenylist = ['second-edit']; (changed as unknown as () => void)();
+      assert.deepEqual(relay.diff.denylist, ['daemon-private', 'second-edit', 'ignore-private']);
+      prefDenylist = []; (changed as unknown as () => void)();
+      assert.deepEqual(relay.diff.denylist, ['daemon-private', 'ignore-private']);
     } finally { extension.disable(); }
+    assert.equal(disconnected, true);
   });
 }
 
