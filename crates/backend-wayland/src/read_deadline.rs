@@ -26,10 +26,10 @@ fn timeout() -> Error {
 }
 
 pub(crate) fn run<T: Send + 'static>(
-    timeout: Duration,
+    deadline_after: Duration,
     operation: impl FnOnce(Instant) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + deadline_after;
     let (send, receive_result) = std::sync::mpsc::channel();
     // Setup can block inside the protocol library before a pipe is available.
     // Detaching here keeps that handshake within the caller's deadline too.
