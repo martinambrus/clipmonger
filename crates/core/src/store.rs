@@ -2027,6 +2027,39 @@ impl Store {
             .map_err(|error| db_err(&error))
     }
 
+    /// Bump a live metadata-only capture with the same full oversize identity.
+    ///
+    /// # Errors
+    /// Returns an error when history is read-only or the lookup/update fails.
+    pub fn bump_stub(&self, identity: &str, now_ms: i64) -> Result<Option<Uuid>, CoreError> {
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        let conn = self.lock();
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM clips c WHERE removed=0 AND bytes_total=0 AND content_hash=?1 \
+             AND NOT EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=c.id) \
+             ORDER BY last_used_ms DESC, id DESC LIMIT 1",
+                params![identity],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| db_err(&error))?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let parsed = Uuid::parse_str(&id).map_err(|_| CoreError::Corrupt {
+            message: "invalid stub id".into(),
+        })?;
+        conn.execute(
+            "UPDATE clips SET last_used_ms=?1 WHERE id=?2",
+            params![now_ms, id],
+        )
+        .map_err(|error| db_err(&error))?;
+        Ok(Some(parsed))
+    }
+
     /// Whether these payloads already exist in history, including removed rows, at any age.
     /// Canonical identities match at any age, including removed rows. Legacy
     /// comparison covers only the newest 500 live rows, with a 150 ms deadline

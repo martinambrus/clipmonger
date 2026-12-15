@@ -1275,8 +1275,8 @@ impl StubSeen {
 /// Whether `next` is another capture path's report of the last stub's copy.
 /// On GNOME Xorg one oversized copy is seen by the X11 watcher and by the
 /// extension; a stub has no content for the payload merge to compare, so
-/// formats, origin and timing decide. The same path reporting again is a
-/// new copy and keeps its own row unless both reports identify the same copy.
+/// formats, origin and timing decide. A later same-path recopy reaches store
+/// dedupe and refreshes recency unless both reports identify the same copy.
 fn repeat_stub(last: Option<&StubSeen>, next: &StubSeen) -> bool {
     last.is_some_and(|last| {
         if last.mimes != next.mimes {
@@ -1393,6 +1393,12 @@ fn store_stub(
     mut random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
     bounded_input: bool,
 ) -> Result<uuid::Uuid, IpcError> {
+    if let Some(id) = store
+        .bump_stub(&oversize_identity(entries), now)
+        .map_err(|error| IpcError::new(error.code(), error.to_string()))?
+    {
+        return Ok(id);
+    }
     // Existing OS entropy is fallible on every platform. No timestamp, /proc
     // or counter fallback: failure must happen before any Store write.
     let high = random().map_err(|error| IpcError::new("unavailable", error.to_string()))?;
