@@ -6680,3 +6680,25 @@ test('t24 item3 lifting the no-signal block refreshes focus history', async () =
         f.relay.stop();
     }
 });
+test('t24 item5 stopping during MIME discovery remembers the password copy', async () => {
+    const f = fixture();
+    const memory = f.relay.privacyMemory;
+    let release = () => { };
+    mimeRead = () => new Promise(resolve => { release = resolve; });
+    const pending = f.poll();
+    f.relay.stop();
+    release(['text/plain;charset=utf-8', PASSWORD_HINT_MIME]);
+    await pending;
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    nativeMimeTypes = mimeRead();
+    const ipc = f.relay.ipc;
+    const restarted = new CaptureRelay(ipc, new PollDiff(), 500, memory);
+    try {
+        restarted.start();
+        await restarted.pollOnce();
+        assert.equal(f.frames.length, 0, 'a hinted observation cancelled at MIME discovery stays unreported after restart');
+    }
+    finally {
+        restarted.stop();
+    }
+});

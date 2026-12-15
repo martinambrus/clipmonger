@@ -351,7 +351,7 @@ function forgetCopySource(memory) {
     memory.refusedSource = null;
 }
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0 };
+    return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0 };
 }
 export class CaptureRelay {
     privacyMemory;
@@ -410,6 +410,7 @@ export class CaptureRelay {
     selectionHandler = null;
     denylistBlocked = false;
     stopped = false;
+    discoveringMimes = false;
     pollMs;
     constructor(ipc, diff, pollMs = 500, privacyMemory = createCapturePrivacyMemory()) {
         this.privacyMemory = privacyMemory;
@@ -486,6 +487,10 @@ export class CaptureRelay {
     }
     stop() {
         this.stopped = true;
+        // Cancellation can hide the password hint itself. Keep that unidentified
+        // copy private across disable/enable for the password memory lifetime.
+        if (this.discoveringMimes)
+            this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
         this.reads.cancel();
         this.binaryOffers.clear();
         this.textOffer = null;
@@ -586,6 +591,8 @@ export class CaptureRelay {
         }
         if (this.captureBlockedByDenylist())
             return;
+        if (GLib.get_monotonic_time() < this.privacyMemory.uncertainTextExpiresAt)
+            return;
         const reads = this.reads;
         let current = { ids: [], appId: null, popup: true };
         try {
@@ -628,6 +635,7 @@ export class CaptureRelay {
             // exits silently at the guard. On timeout let St negotiate a text target
             // rather than requesting a MIME name the owner may not offer.
             let mimesKnown = true;
+            this.discoveringMimes = true;
             const mimes = await new Promise((resolve) => {
                 let settled = false;
                 let timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
@@ -663,6 +671,7 @@ export class CaptureRelay {
                     done(null);
                 }
             });
+            this.discoveringMimes = false;
             if (reads.cancelled || this.captureBlockedByDenylist())
                 return;
             const boundedMimes = mimes.slice(0, 256);
