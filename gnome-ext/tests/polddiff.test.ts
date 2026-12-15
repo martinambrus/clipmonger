@@ -215,3 +215,13 @@ test('t22 item1 raw advertisements are capped before selection', () => {
   assert.equal(diff.preflight(names), null);
   assert.equal(diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 1 }, ...names.map(mime => ({ mime, sizeHint: 1 }))], nowMs: 0 }).kind, 'Report');
 });
+
+test('t22 item2 wanted names use exact matching with the UTF-8 twin only', () => {
+  const diff = new PollDiff({ formats: ['text/plain'] });
+  for (const mime of ['text/plain', 'text/plain;charset=utf-8', 'UTF8_STRING']) assert.equal(diff.wants(mime), true, mime);
+  for (const mime of ['text/plain;foo=bar', 'text/plain;charset=iso-8859-1', 'text/plain;charset=UTF-8']) assert.equal(diff.wants(mime), false, mime);
+  assert.equal(new PollDiff({ formats: ['text/plain;charset=utf-8'] }).wants('text/plain'), true);
+  const explicit = new PollDiff({ formats: ['text/plain;foo=bar'] });
+  assert.equal(explicit.wants('text/plain;foo=bar'), true);
+  assert.equal(explicit.wants('text/plain'), false);
+});

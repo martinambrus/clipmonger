@@ -99,7 +99,8 @@ export class PollDiff {
   private configuredWants(mime: string): boolean {
     const canonical = canonicalMime(mime);
     return this.formats.some((format) => format === canonical ||
-      (format.split(';')[0] === 'text/plain' && canonical.split(';')[0] === 'text/plain'));
+      (format === 'text/plain' && canonical === 'text/plain;charset=utf-8') ||
+      (format === 'text/plain;charset=utf-8' && canonical === 'text/plain'));
   }
   wants(mime: string): boolean {
     return this.configuredWants(mime) && (!this.strict || mime.split(';')[0] === 'text/plain' || mime === 'UTF8_STRING');
