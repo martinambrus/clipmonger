@@ -5336,3 +5336,4 @@ test('t24 item6 unidentified password refusal expires after one hour', async () 
     assert.equal(f.frames.length, 2); assert.deepEqual(contentReads, ['text/html']);
   } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
 });
+

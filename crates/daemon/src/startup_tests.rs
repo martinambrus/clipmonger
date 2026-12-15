@@ -390,9 +390,18 @@ fn t11_initial_native_routes_preserve_old_history_and_ignore_next() {
         assert_eq!(rows(&state), before);
         assert!(state.skip_next_armed(), "a startup no-op is not a new copy");
         let new_payloads = [("text/plain".into(), b"new synthetic clipboard".to_vec())];
-        assert!(observe_payloads(&state, origin, true, false, &new_payloads));
-        assert!(state.skip_next_armed());
-        assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 106);
+        assert!(!observe_payloads(
+            &state,
+            origin,
+            true,
+            false,
+            &new_payloads
+        ));
+        assert!(!state.skip_next_armed());
+        assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 105);
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
         assert!(!observe_payloads(&state, origin, false, false, &payloads));
         assert!(!state.skip_next_armed());
         assert!(observe_payloads(&state, origin, false, false, &payloads));
@@ -780,7 +789,7 @@ fn t15_initial_policy_short() {
 }
 
 #[test]
-fn t15_initial_new_content_preserves_ignore_next() {
+fn t24_initial_new_content_consumes_ignore_next() {
     for origin in ["x11", "wayland", "windows", "macos", "gnome"] {
         let (_path, mut state) = state(&format!("t15-new-ignore-{origin}"));
         state.caps = CapsAggregator::for_desktop(false);
@@ -795,11 +804,22 @@ fn t15_initial_new_content_preserves_ignore_next() {
         } else {
             observe_payloads(&state, origin, true, false, &payloads)
         };
-        assert!(accepted, "{origin}");
-        assert!(state.skip_next_armed(), "{origin}");
+        assert!(!accepted, "{origin}");
+        assert!(!state.skip_next_armed(), "{origin}");
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
         state.config.lock().unwrap().monitor.max_bytes = 8;
-        assert!(oversize_observation(&state, origin, true, 0), "{origin}");
-        assert!(state.skip_next_armed(), "{origin}");
+        assert!(!oversize_observation(&state, origin, true, 0), "{origin}");
+        assert!(!state.skip_next_armed(), "{origin}");
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
+        assert!(!oversize_observation(&state, origin, true, 0), "{origin}");
+        assert!(
+            state.skip_next_armed(),
+            "a skipped oversize startup copy is a no-op: {origin}"
+        );
     }
 }
 
