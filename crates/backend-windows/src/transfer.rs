@@ -1364,6 +1364,29 @@ mod bounded_tests {
     }
 
     #[test]
+    fn large_solid_dib_png_respects_preflight_bound_and_exact_cap() {
+        let dib = solid_dib(4096, 4096);
+        let bound = crate::dib::png_lower_bound(&dib).unwrap();
+        let png = crate::dib::dib_to_png(&dib).unwrap();
+        assert_eq!(bound, 65_032);
+        assert!(png.len() as u64 >= bound, "encoder output: {}", png.len());
+        for cap in [bound, bound + 1, png.len() as u64] {
+            assert_eq!(copy_dib_bounded(&dib, cap).unwrap(), dib);
+        }
+        assert!(matches!(
+            copy_dib_bounded(&dib, bound - 1),
+            Err(Error::ReadLimit(_))
+        ));
+        // Preflight accepts equality; conversion still enforces the real PNG size.
+        if png.len() as u64 > bound {
+            assert!(matches!(
+                read_dib_candidates([17, 8], bound, |_| Some(Ok(dib.clone()))),
+                Err(Error::ReadLimit(_))
+            ));
+        }
+    }
+
+    #[test]
     fn raw_dib_above_png_cap_is_accepted_when_encoded_png_fits() {
         let dib = solid_dib(128, 128);
         let cap = 4096;
