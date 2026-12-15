@@ -314,7 +314,7 @@ export class CaptureRelay {
    * not per poll): set until the owner changes; the offered formats key it
    * when the owner-changed signal is missing. */
   private sensitiveReported: string | null = null;
-  private pendingSensitive: { key: string; initial: boolean; ownerGeneration: number; hashed: boolean } | null = null;
+  private pendingSensitive: { key: string; initial: boolean; ownerGeneration: number; hashed: boolean; strictMimes: string[] } | null = null;
   /** SHA-256 of the text of the last sensitive copy, kept only in memory.
    * When the copying app quits, GNOME's clipboard manager offers the same
    * text again without the password hint; that copy is sensitive too. */
@@ -452,7 +452,8 @@ export class CaptureRelay {
     const report = this.beginReport(fingerprint, pending.initial, pending.ownerGeneration);
     const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
       clip: newClipId(), origin: 'Clipboard', source_app: null,
-      sensitive: true, offers: [], initial: report.initial,
+      sensitive: pending.strictMimes.length === 0,
+      offers: pending.strictMimes.map(mime => ({ mime, bytes_hint: null })), initial: report.initial,
     }, {}, report.reportKey)));
     if (delivered) {
       if (pending.ownerGeneration === this.ownerGeneration) this.sensitiveReported = pending.key;
@@ -537,7 +538,7 @@ export class CaptureRelay {
         const previousHash = this.sensitiveTextHash;
         // Delivery and text observation have separate lifetimes: a delivered
         // marker must not discard the remaining failed-read allowance.
-        const target = mimes.find(m => UTF8_TEXT_MIME.test(m)) ?? mimes.find(m => m === 'UTF8_STRING')
+        const target = privacy.reason === 'strict' ? null : mimes.find(m => UTF8_TEXT_MIME.test(m)) ?? mimes.find(m => m === 'UTF8_STRING')
           ?? mimes.find(m => m.split(';')[0] === 'text/plain') ?? null;
         if (target !== null && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
           // St cannot cap a transfer. If Mutter's bounded API is missing,
@@ -570,7 +571,8 @@ export class CaptureRelay {
           return;
         }
         if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
-          this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: observation.hashed };
+          this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: observation.hashed,
+            strictMimes: privacy.reason === 'strict' ? this.diff.strictRefusalMimes(mimes) : [] };
         this.pendingSensitive.hashed = observation.hashed;
         this.pendingSensitive.initial &&= ownerGeneration === this.ownerGeneration;
         if (!readyAfterRead()) return;

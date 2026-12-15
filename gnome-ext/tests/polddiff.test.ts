@@ -225,3 +225,10 @@ test('t22 item2 wanted names use exact matching with the UTF-8 twin only', () =>
   assert.equal(explicit.wants('text/plain;foo=bar'), true);
   assert.equal(explicit.wants('text/plain'), false);
 });
+
+test('t22 item4 strict privacy refuses an image beside an unconfigured overlong text name', () => {
+  const diff = new PollDiff({ strict: true });
+  const offers = [{ mime: 'image/png', sizeHint: 2 }, { mime: 'text/plain;name=' + 'x'.repeat(128), sizeHint: 2 }];
+  assert.deepEqual(diff.preflight(offers.map(offer => offer.mime)), { kind: 'Sensitive', reason: 'strict' });
+  assert.deepEqual(diff.decide({ offers, nowMs: 0 }), { kind: 'Sensitive', reason: 'strict' });
+});

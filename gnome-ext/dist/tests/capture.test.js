@@ -5257,6 +5257,22 @@ for (const charset of ['iso-8859-1', 'windows-1252', 'utf-16le', 'utf-32be', 'un
         }
     });
 }
+test('t22 item4 strict refusal reaches the daemon strict metadata branch', async () => {
+    const f = fixture(false, new PollDiff({ strict: true }));
+    mimeRead = () => ['image/png', 'text/plain;name=' + 'x'.repeat(128)];
+    try {
+        await f.poll();
+        const params = f.frames[0].params;
+        assert.equal(params.event.sensitive, false, 'sensitive=true is recorded as private, before the daemon strict check');
+        assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: null }]);
+        assert.deepEqual(params.payloads, {});
+        assert.equal(textReads, 0);
+        assert.deepEqual(contentReads, []);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
 test('t22 item1 text-first reads preserve advertised report order within the budget', async () => {
     const f = fixture();
     mimeRead = () => ['image/png', 'text/html', 'text/plain'];
