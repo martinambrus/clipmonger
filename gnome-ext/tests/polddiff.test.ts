@@ -421,3 +421,17 @@ for (const ownerGeneration of [undefined, 1]) {
     }
   });
 }
+
+for (const mime of ['text/html ; charset=utf-8', 'text/rtf ; charset=utf-8', 'application/rtf ; charset=utf-8']) {
+  test(`round5 spaced rich text is skipped when plain text exceeds its format limit: ${mime}`, () => {
+    const diff = new PollDiff({ formats: ['text/plain', mime], formatLimits: { text: 2 } });
+    assert.equal(diff.skipRead(mime, text('long text')), true);
+  });
+  test(`round5 spaced rich text bytes are dropped when plain text exceeds its format limit: ${mime}`, () => {
+    const diff = new PollDiff({ formats: ['text/plain', mime], formatLimits: { text: 2 } });
+    const decision = diff.decide({ offers: [...text('long text'), { mime, bytes: enc('rich text') }], nowMs: 0 });
+    assert.ok(decision.kind === 'Report');
+    assert.deepEqual(decision.offers.filter(offer => offer.bytes), []);
+    assert.ok(decision.offers.some(offer => offer.mime === mime), 'dropped companions retain metadata');
+  });
+}

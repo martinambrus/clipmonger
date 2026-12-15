@@ -66,14 +66,14 @@ export class PollDiff {
   /** Once text decides the outcome, more clipboard data cannot change it. */
   skipRead(mime: string, offers: OfferInput[]): boolean {
     const textDropped = this.textDropped(offers);
-    if (textDropped && ['text/html', 'text/rtf', 'application/rtf'].includes(mime.split(';')[0])) return true;
+    if (textDropped && ['text/html', 'text/rtf', 'application/rtf'].includes(mime.split(';')[0].trim())) return true;
     return !textDropped && offers.some((offer) => offer.mime.split(';')[0].trim() === 'text/plain' &&
       !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes));
   }
   private retained(offers: OfferInput[], office: boolean): OfferInput[] {
     const textDropped = this.textDropped(offers);
     return offers.filter((offer) => !exceedsFormatLimit(offer.mime, offer.bytes?.length ?? offer.sizeHint ?? 0, this.formatLimits) &&
-      !(textDropped && (['text/html', 'text/rtf', 'application/rtf'].includes(offer.mime.split(';')[0]) ||
+      !(textDropped && (['text/html', 'text/rtf', 'application/rtf'].includes(offer.mime.split(';')[0].trim()) ||
         (office && offer.mime.startsWith('image/')))));
   }
   hasOfficeText(offers: OfferInput[]): boolean {

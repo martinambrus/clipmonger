@@ -4881,3 +4881,24 @@ for (const noSignal of [false, true]) {
     } finally { f.relay.stop(); }
   });
 }
+
+for (const mime of ['text/html ; charset=utf-8', 'text/rtf ; charset=utf-8', 'application/rtf ; charset=utf-8']) {
+  test(`round5 spaced rich text relay skips companions of format-limited text: ${mime}`, async () => {
+    const f = fixture(false, new PollDiff({ formats: ['text/plain', mime], formatLimits: { text: 2 } }));
+    const calls: string[] = [];
+    mimeRead = () => ['text/plain;charset=utf-8', mime];
+    boundedTransfer = (_type: number, target: string, bound: number, stream: any, _cancel: any, done: any) => {
+      calls.push(target);
+      stream.write(new TextEncoder().encode(target.startsWith('text/plain') ? 'long text' : 'rich text').subarray(0, bound));
+      done(null, { ok: true });
+    };
+    try {
+      await f.poll();
+      assert.deepEqual(calls, ['text/plain;charset=utf-8']);
+      assert.equal(f.frames.length, 1);
+      assert.deepEqual(payloadMap((f.frames[0].params as any).payloads), {});
+      await f.poll();
+      assert.equal(f.frames.length, 1);
+    } finally { f.relay.stop(); }
+  });
+}
