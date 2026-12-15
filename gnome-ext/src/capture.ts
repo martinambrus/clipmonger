@@ -8,7 +8,7 @@ import GLib from 'gi://GLib?version=2.0';
 import { PollDiff, officeDocumentOffer, type OfferInput } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
-import { POPUP_TITLE, copySource, formatLimit, type FocusIds } from './config.js';
+import { POPUP_TITLE, copySource, formatLimit, programName, type FocusIds } from './config.js';
 import { nativeSha256 } from './native.js';
 import type { IpcClient } from './ipc.js';
 
@@ -446,7 +446,7 @@ export class CaptureRelay {
     // finishes after disable does not claim owner notifications are missing.
     if (this.stopped) return true;
     // Blank entries match no program, so they must not turn capture off.
-    const blocked = this.selectionHandler === null && this.diff.denylist.some((entry) => entry.trim() !== '');
+    const blocked = this.selectionHandler === null && this.diff.denylist.some((entry) => programName(entry) !== '');
     if (blocked !== this.denylistBlocked) {
       this.denylistBlocked = blocked;
       if (!blocked) {

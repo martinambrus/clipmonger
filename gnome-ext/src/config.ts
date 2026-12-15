@@ -52,7 +52,7 @@ export function mergeConfig(partial: unknown): ExtConfig {
   return out;
 }
 
-const programName = (s: string) => s.trim().toLowerCase().replace(/\.desktop$/, '');
+export const programName = (s: string) => s.trim().toLowerCase().replace(/\.desktop$/, '');
 /** Whether the focused app is denylisted. A window has several identities
  * (GTK app id `org.gnome.TextEditor`, WM_CLASS / executable
  * `gnome-text-editor`): any of them matching an entry counts. */
