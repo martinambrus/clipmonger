@@ -4286,3 +4286,64 @@ test('fix4 item4 M-N re-copying the same password extends expiry by a full hour'
         f.relay.stop();
     }
 });
+test('fix4 item2 M-K unknown poll focus keeps the last private window as its fallback', async () => {
+    const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+    try {
+        await f.poll();
+        focusWindow = { get_wm_class: () => 'private-editor' };
+        await f.poll();
+        focusWindow = { get_title: () => { throw new Error('disposed window'); } };
+        text = 'private copy with unknown focus';
+        ownerChanged();
+        await f.poll();
+        for (let i = 0; i < 5; i++)
+            await f.poll();
+        assert.equal(f.frames.length, 1, 'unknown focus must use the last private window');
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        text = 'later allowed copy';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix4 item2 M-L failed owner lookup cannot reuse an earlier allowed owner focus', async () => {
+    const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+    try {
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        ownerChanged();
+        await f.poll();
+        focusWindow = { get_title: () => { throw new Error('disposed window'); } };
+        text = 'private copy whose owner lookup throws';
+        ownerChanged();
+        focusWindow = { get_wm_class: () => 'private-editor' };
+        await f.poll();
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        for (let i = 0; i < 5; i++)
+            await f.poll();
+        assert.equal(f.frames.length, 1, 'poll-time private focus must replace the stale allowed owner sample');
+        text = 'allowed copy after recovery';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('fix4 item1 no-signal empty denylist ignores earlier signal-mode refusal memory', async () => {
+    const f = fixture(true);
+    f.relay.refusedSource = { generation: f.relay.ownerGeneration };
+    try {
+        await f.poll();
+        text = 'ordinary copy with earlier refusal memory';
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+        assert.equal(Buffer.from(f.frames[1].params.payloads['text/plain'], 'base64').toString(), text);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
