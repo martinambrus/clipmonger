@@ -144,6 +144,83 @@ fn oversize_report_retry_after_retention_failure_never_adds_a_second_stub() {
 }
 
 #[test]
+fn klipper_refill_after_rejected_read_guard_is_stored() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use clipmonger_platform::types::{Affinity, Error, PayloadMap, Result};
+    use std::cell::Cell;
+
+    struct GuardedTransfer {
+        inner: FakeTransfer,
+        reject: Cell<bool>,
+        reads: Cell<usize>,
+    }
+    impl ClipboardTransfer for GuardedTransfer {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            self.inner.formats()
+        }
+        fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
+            self.reads.set(self.reads.get() + 1);
+            self.inner.read(mime, max_bytes)
+        }
+        fn write(&self, payload: &PayloadMap) -> Result<()> {
+            self.inner.write(payload)
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            self.inner.unchanged_indicator()
+        }
+        fn capture_read_guard(&self, _: &CaptureEvent) -> Result<Option<String>> {
+            if self.reject.replace(false) {
+                Err(Error::CaptureChanged)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    let (_dir, state) = tests::fresh_state("klipper-after-rejected-guard");
+    let payloads = vec![("text/plain".into(), b"only via klipper".to_vec())];
+    let transfer = GuardedTransfer {
+        inner: FakeTransfer::new(
+            vec!["text/plain".into()],
+            payloads.clone().into_iter().collect(),
+            None,
+        ),
+        reject: Cell::new(true),
+        reads: Cell::new(0),
+    };
+    let mut observed = event("text/plain", 16);
+    observed.offers[0].bytes_hint = None;
+    assert!(!state
+        .capture_event("x11", &observed, &transfer, |_| {})
+        .unwrap());
+    assert_eq!(transfer.reads.get(), 0);
+    assert_eq!(
+        state.handle("history.list", &json!({})).unwrap()["clips"],
+        json!([])
+    );
+
+    observed.offers.push(FormatOffer {
+        mime: "x-os/application/x-kde-onlyReplaceEmpty".into(),
+        bytes_hint: None,
+    });
+    assert!(state
+        .capture_event("x11", &observed, &transfer, |_| {})
+        .unwrap());
+    assert_eq!(transfer.reads.get(), 1);
+    let guard = state.store_read().unwrap();
+    let store = guard.as_ref().unwrap();
+    let clips = store.list_history(10, 0, false).unwrap();
+    assert_eq!(clips.len(), 1);
+    assert_eq!(store.get_clip(clips[0].id).unwrap().unwrap().1, payloads);
+    drop(guard);
+    assert!(!state
+        .capture_event("x11", &observed, &transfer, |_| {})
+        .unwrap());
+    assert_eq!(transfer.reads.get(), 1);
+}
+
+#[test]
 fn changing_x11_owner_or_timestamp_discards_multiformat_capture() {
     use clipmonger_platform::traits::ClipboardTransfer;
     use clipmonger_platform::types::{Affinity, PayloadMap, Result};
@@ -331,17 +408,21 @@ fn large_target_lists_keep_prioritized_formats_and_ignore_long_names() {
 }
 
 #[test]
-fn windows_exclusion_during_the_first_read_preserves_ignore_next() {
+fn windows_read_policy_errors_preserve_ignore_next_and_track_unread_changes() {
     use clipmonger_platform::traits::ClipboardTransfer;
     use clipmonger_platform::types::{Affinity, Error, PayloadMap, Result};
-    struct Excluded;
-    impl ClipboardTransfer for Excluded {
+    struct Rejected(bool);
+    impl ClipboardTransfer for Rejected {
         const AFFINITY: Affinity = Affinity::Worker;
         fn formats(&self) -> Result<Vec<String>> {
             Ok(vec![])
         }
         fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
-            Err(Error::CaptureExcluded)
+            Err(if self.0 {
+                Error::CaptureExcluded
+            } else {
+                Error::CaptureChanged
+            })
         }
         fn write(&self, _: &PayloadMap) -> Result<()> {
             unreachable!()
@@ -350,17 +431,28 @@ fn windows_exclusion_during_the_first_read_preserves_ignore_next() {
             None
         }
     }
-    let (_dir, state) = tests::fresh_state("t21-windows-first-read-exclusion");
-    state
-        .skip_next_copy
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let mut observed = event("text/plain", 6);
-    observed.native_sequence = Some(42);
-    assert!(!state
-        .capture_event("windows", &observed, &Excluded, |_| {})
-        .unwrap());
-    assert!(state.skip_next_armed());
-    assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+    for excluded in [true, false] {
+        let (_dir, state) = tests::fresh_state(&format!("t21-windows-read-policy-{excluded}"));
+        state
+            .skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut observed = event("text/plain", 6);
+        observed.native_sequence = Some(42);
+        assert!(!state
+            .capture_event("windows", &observed, &Rejected(excluded), |_| {})
+            .unwrap());
+        assert!(state.skip_next_armed());
+        if excluded {
+            assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+        }
+        assert_eq!(
+            state
+                .last_capture_read
+                .load(std::sync::atomic::Ordering::SeqCst),
+            excluded,
+            "privacy refusals suppress refills; selection changes leave the copy unread"
+        );
+    }
 }
 
 #[test]

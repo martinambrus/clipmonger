@@ -4516,6 +4516,7 @@ impl DaemonState {
         let selection = match transfer.capture_read_guard(event) {
             Ok(selection) => selection,
             Err(error) => {
+                self.note_capture_unread();
                 log_capture_read_skipped(&error);
                 return Ok(false);
             }
@@ -4753,7 +4754,8 @@ impl DaemonState {
                                 ))
                             }
                             clipmonger_platform::types::Error::CaptureChanged => {
-                                return Some(Ok(false))
+                                self.note_capture_unread();
+                                return Some(Ok(false));
                             }
                             _ => {}
                         }
