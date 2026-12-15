@@ -435,3 +435,33 @@ for (const mime of ['text/html ; charset=utf-8', 'text/rtf ; charset=utf-8', 'ap
     assert.ok(decision.offers.some(offer => offer.mime === mime), 'dropped companions retain metadata');
   });
 }
+
+
+for (const row of [8, 9, 10]) {
+  for (const ownerSignal of [false, true]) {
+    test(`round6 item2 same-length text survives a limit-change poll: row=${row}, signal=${ownerSignal}`, () => {
+      const diff = new PollDiff({ maxBytes: 100 });
+      const image = new Uint8Array(8).fill(1);
+      let ownerGeneration = ownerSignal ? 1 : undefined;
+      const first = diff.decide({ offers: [...text('hi'), { mime: 'image/png', bytes: image }], ownerGeneration, nowMs: 0 });
+      assert.ok(first.kind === 'Report');
+      diff.commitReport(first);
+      let reports = 0;
+      for (const limit of row === 8 ? [4] : [4, 6]) {
+        const changedText = row !== 10 || limit === 6;
+        if (ownerSignal && changedText) ownerGeneration = 2;
+        diff.formatLimits = { image: limit };
+        const offers = [...text(changedText ? 'yo' : 'hi'), { mime: 'image/png', sizeHint: limit + 1, sizeUnknown: true }];
+        const decision = diff.decide({ offers, ownerGeneration, nowMs: limit });
+        assert.equal(decision.kind, changedText && reports === 0 ? 'Report' : 'Ignore');
+        if (decision.kind === 'Report') {
+          reports++;
+          assert.deepEqual(decision.offers.find(offer => offer.mime === 'text/plain')?.bytes, enc('yo'));
+          diff.commitReport(decision);
+        }
+        assert.deepEqual(diff.decide({ offers, ownerGeneration, nowMs: limit + 1 }), { kind: 'Ignore', reason: 'no-change' });
+      }
+      assert.equal(reports, 1, 'report the new same-length text exactly once');
+    });
+  }
+}
