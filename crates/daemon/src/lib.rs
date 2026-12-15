@@ -4173,38 +4173,28 @@ impl DaemonState {
         let known = store
             .contains_payloads(payloads)
             .map_err(|_| IpcError::new("unavailable", "startup history query failed".into()))?;
-        Ok(known || self.known_capture_skip(&clipmonger_core::hash::content_hash(payloads))?)
+        Ok(known || self.known_capture_skip(&clipmonger_core::hash::content_hash(payloads)))
     }
 
-    fn known_capture_skip(&self, hash: &str) -> Result<bool, IpcError> {
-        let profile = self
-            .profile_dir
-            .lock()
-            .map_err(|_| invalid_report_metadata())?;
+    fn known_capture_skip(&self, hash: &str) -> bool {
         self.capture_skips
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&profile, hash)
+            .contains(hash, std::time::Instant::now())
     }
 
-    fn skip_capture_identity(&self, hash: String) -> Result<bool, IpcError> {
-        if !self.skip_next_armed() {
-            return Ok(false);
-        }
-        let profile = self
-            .profile_dir
-            .lock()
-            .map_err(|_| invalid_report_metadata())?;
-        // Persist before disarming: a write failure must leave Ignore next armed.
-        self.capture_skips
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remember(&profile, hash)?;
+    fn skip_capture_identity(&self, hash: String) -> bool {
         if !self.take_skip_next() {
-            return Ok(false);
+            return false;
         }
+        // Skipped secrets must leave no digest on disk. A daemon restart
+        // deliberately forgets these short-lived reconnect identities.
+        self.capture_skips
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remember(hash, std::time::Instant::now());
         self.note_skip("skip_next");
-        Ok(true)
+        true
     }
 
     fn lock_capture_ingest(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -5034,11 +5024,11 @@ impl DaemonState {
         )]);
         if initial
             && (matches_startup_stub(store, &bounded, cfg.monitor.max_bytes)?
-                || self.known_capture_skip(&identity)?)
+                || self.known_capture_skip(&identity))
         {
             return Ok(IngestOutcome::Skipped("initial observation"));
         }
-        if capture && self.skip_capture_identity(identity)? {
+        if capture && self.skip_capture_identity(identity) {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         drop(gate);
@@ -5111,7 +5101,7 @@ impl DaemonState {
         if !capture || !self.skip_next_armed() {
             return Ok(false);
         }
-        self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads))
+        Ok(self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads)))
     }
 
     /// Disarm "ignore next copy", returning whether it was armed: the copy
@@ -9977,7 +9967,7 @@ mod tests {
     }
 
     #[test]
-    fn t24_initial_skipped_report_stays_skipped_after_daemon_restart() {
+    fn round1_initial_skipped_report_is_forgotten_after_daemon_restart() {
         let (dir, state) = fresh_state("t24-skip-restart");
         state.set_profile_dir(&dir);
         state
@@ -9994,9 +9984,9 @@ mod tests {
         report["event"]["initial"] = true.into();
         assert_eq!(
             state.handle("capture.report", &report).unwrap()["accepted"],
-            false
+            true
         );
-        assert_eq!(history_texts(&state), Vec::<String>::new());
+        assert_eq!(history_texts(&state), ["skipped before restart"]);
     }
 
     #[test]

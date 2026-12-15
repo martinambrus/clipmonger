@@ -1336,3 +1336,38 @@ fn t15_read_time_excluded_windows_preserves_initial_state_and_discards_prior_rea
         }
     }
 }
+
+#[test]
+fn round1_oversize_skip_identity_expires_without_consuming_ignore_next() {
+    let (_path, state) = state("round1-oversize-expiry");
+    state.config.lock().unwrap().monitor.max_bytes = 8;
+    state
+        .handle("monitor.set", &json!({"skip_next": true}))
+        .unwrap();
+    assert!(!oversize_observation(&state, "gnome", true, 0));
+    assert!(!state.skip_next_armed());
+    state
+        .handle("monitor.set", &json!({"skip_next": true}))
+        .unwrap();
+    assert!(!oversize_observation(&state, "gnome", true, 0));
+    assert!(
+        state.skip_next_armed(),
+        "a live skipped identity consumes no copy"
+    );
+    state
+        .capture_skips
+        .lock()
+        .unwrap()
+        .forget_expired(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    assert!(!oversize_observation(&state, "gnome", true, 0));
+    assert!(
+        !state.skip_next_armed(),
+        "expired identity must consume the new skip"
+    );
+    state
+        .capture_skips
+        .lock()
+        .unwrap()
+        .forget_expired(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    assert!(oversize_observation(&state, "gnome", true, 0));
+}
