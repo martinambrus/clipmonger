@@ -342,7 +342,7 @@ export class CaptureRelay {
       const mimes = selectionMimes(selection);
       // Changed native formats identify an off-time replacement. No signal may
       // survive disable(), so an off-time copy with identical formats uses the
-      // remembered focus and fails closed: at most that one copy is not stored.
+      // remembered focus and fails closed: at most one copy per period the extension was off is not stored.
       if (remembered && (remembered.selection !== selection
         || (remembered.mimes !== null && mimes !== null && remembered.mimes !== mimes)))
         forgetCopySource(this.privacyMemory);
