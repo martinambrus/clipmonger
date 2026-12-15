@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readCalcTargets } from './calc-targets.js';
 import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
-import { mergeConfig } from '../src/config.js';
+import { mergeConfig, POPUP_TITLE } from '../src/config.js';
 import { createIdGen, encodeEnvelope as encodeEnvelopeBytes, TransportError, RequestTimeoutError, type Envelope } from '../src/codec.js';
 const encodeEnvelope = (env: Envelope): string => encodeEnvelopeBytes(env).line;
 import { Relay, FakeClock } from '../src/relay.js';
@@ -3579,8 +3579,7 @@ for (const [charset, raw] of [
 }
 
 
-for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes'] as const) {
-  test(`fix5 item2 actual enable wiring retains copy-time focus across lock: ${offChange}`, async () => {
+async function extensionFixture() {
     const f = fixture(); f.relay.stop();
     const ipc = (f.relay as any).ipc;
     ipc.start = () => {}; ipc.disable = () => {};
@@ -3603,7 +3602,14 @@ for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']
     const compiled = readFileSync(new URL('../src/extension.js', import.meta.url), 'utf8')
       .replace(/^import .*;\n/gm, '').replace('export default class', 'class');
     const ExtensionClass = new Function(...Object.keys(dependencies), compiled + '\nreturn ClipmongerExtension;')(...Object.values(dependencies));
-    const extension = new ExtensionClass(); extension.enable();
+    const extension = new ExtensionClass();
+    return { ...f, extension, relays };
+}
+
+for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes'] as const) {
+  test(`fix5 item2 actual enable wiring retains copy-time focus across lock: ${offChange}`, async () => {
+    const f = await extensionFixture();
+    const { extension, relays } = f; extension.enable();
     focusWindow = { get_wm_class: () => 'private-editor' };
     nativeMimeTypes = ['text/plain'];
     text = 'private copy just before lock'; ownerChanged!();
@@ -3865,5 +3871,109 @@ for (const changed of [false, true]) {
       assert.equal(f.frames.length, changed ? 1 : 0);
       assert.equal(textReads, changed ? 1 : 0);
     } finally { next.stop(); }
+  });
+}
+
+
+for (const [charset, value, bound] of [
+  ['utf-16le', 'sëcret 😀 end', 1024], ['utf-16be', 'sëcret 😀 end', 1024],
+  ['utf-16', 'sëcret 😀 end', 1024], ['utf-32', 'sëcret 😀 end', 1024],
+  ['utf-32le', 'sëcret 😀 end', 1024], ['utf-32be', 'sëcret 😀 end', 1024],
+  ['utf-16le', 'a'.repeat(1000), 31], ['utf-32le', 'a'.repeat(1000), 31],
+  ['utf-8', 'a😀'.repeat(100), 1], ['utf-16le', 'ë😀'.repeat(100), 1],
+  ['utf-16be', 'ëëë😀'.repeat(100), 3], ['utf-32be', '😀'.repeat(100), 2],
+] as const) {
+  test(`fix6 D4 ${charset} identity and re-offer for ${value.length} characters at bound ${bound}`, async () => {
+    const f = fixture(false, new PollDiff({ maxBytes: bound }));
+    const bom = /^utf-(16|32)$/.test(charset) ? '\ufeff' : '';
+    const raw = encodedText(bom + value, charset); const sizes: number[] = [];
+    boundedTransfer = (_t: number, _m: string, max: number, stream: any, _c: any, done: any) => {
+      sizes.push(max); stream.write(raw.subarray(0, max)); done(null, { ok: true });
+    };
+    mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
+    try {
+      await f.poll();
+      const utf8 = new TextEncoder().encode(value);
+      const expected = createHash('sha256').update(utf8.subarray(0, bound + 1)).digest('hex')
+        + (utf8.length >= bound + 1 ? ':oversize' : '');
+      assert.equal((f.relay as any).sensitiveTextHash, expected, 'identity includes the same partial UTF-8 byte as ordinary capture');
+      const width = /16/.test(charset) ? 2 : /32/.test(charset) ? 4 : 1;
+      assert.deepEqual(sizes, [width * (bound + 1)]);
+      assert.equal((f.relay as any).sensitiveRead.failures, 0);
+      assert.deepEqual((f.frames[0].params as any).event.offers, []);
+      assert.deepEqual((f.frames[0].params as any).payloads, {});
+      boundedTransfer = (_t: number, _m: string, max: number, stream: any, _c: any, done: any) => {
+        stream.write(utf8.subarray(0, max)); done(null, { ok: true });
+      };
+      mimeRead = () => ['UTF8_STRING']; ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, 1, 'a converted secret must match its raw UTF-8 re-offer');
+    } finally { f.relay.stop(); }
+  });
+}
+
+for (const [charset, raw] of [
+  ['utf-16le', new Uint8Array([0x00, 0xd8])],
+  ['utf-32le', new Uint8Array([0x00, 0x00, 0x11, 0x00])],
+  ['utf-32be', new Uint8Array([0x00, 0x00, 0x61])],
+] as const) {
+  test(`fix6 D4 incomplete or invalid ${charset} retains the previous identity`, async () => {
+    const f = fixture();
+    mimeRead = () => ['UTF8_STRING', PASSWORD_HINT_MIME]; text = 'last known secret';
+    try {
+      await f.poll(); const previous = (f.relay as any).sensitiveTextHash;
+      boundedTransfer = (_t: number, _m: string, _max: number, stream: any, _c: any, done: any) => {
+        stream.write(raw); done(null, { ok: true });
+      };
+      mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME]; ownerChanged!();
+      for (let i = 0; i < 4; i++) await f.poll();
+      assert.equal((f.relay as any).sensitiveTextHash, previous);
+      assert.equal((f.relay as any).sensitiveRead.failures, 3);
+      assert.equal(f.frames.length, 2);
+    } finally { f.relay.stop(); }
+  });
+}
+
+for (const shape of ['refused-before-lock', 'allowed-before-lock', 'popup-focus', 'two-locks']) {
+  test(`fix6 D4 actual enable wiring preserves ${shape}`, async () => {
+    const f = await extensionFixture(); const { extension, relays } = f;
+    extension.enable(); const first = relays[0];
+    nativeMimeTypes = ['text/plain'];
+    focusWindow = { get_gtk_application_id: () => shape === 'allowed-before-lock' ? 'allowed-editor' : 'private-editor' };
+    text = `copy before lock: ${shape}`;
+    try {
+      if (shape === 'popup-focus') {
+        await first.pollOnce();
+        focusWindow = { get_title: () => POPUP_TITLE };
+      }
+      ownerChanged!();
+      if (shape === 'refused-before-lock' || shape === 'two-locks') {
+        await first.pollOnce();
+        assert.ok(first.privacyMemory.refusedSource, 'relay 1 remembers its polled refusal');
+      }
+      if (shape === 'popup-focus') assert.equal(first.privacyMemory.copySource.focus.popup, true);
+      const cycles = shape === 'two-locks' ? 2 : 1;
+      for (let cycle = 0; cycle < cycles; cycle++) {
+        extension.disable();
+        assert.equal(selectionHandlers.size, 0); assert.equal(timers.size, 0);
+        focusWindow = { get_gtk_application_id: () => shape === 'allowed-before-lock' ? 'private-editor' : 'allowed-editor' };
+        extension.enable(); const next = relays[cycle + 1];
+        for (let i = 0; i < 5; i++) await next.pollOnce();
+        if (shape === 'allowed-before-lock') {
+          assert.equal(f.frames.length, 1, 'the allowed pre-lock copy is reported once at startup');
+          const params = f.frames[0].params as any;
+          assert.equal(params.event.initial, true); assert.equal(params.event.source_app, 'allowed-editor');
+          assert.equal(Buffer.from(params.payloads['text/plain'], 'base64').toString(), text);
+        } else {
+          assert.equal(f.frames.length, 0); assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
+        }
+      }
+      focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
+      text = 'new public copy after lock cycles'; ownerChanged!();
+      await relays.at(-1).pollOnce();
+      assert.equal(f.frames.length, shape === 'allowed-before-lock' ? 2 : 1);
+      assert.equal((f.frames.at(-1)!.params as any).event.initial, false);
+    } finally {
+      extension.disable(); assert.equal(selectionHandlers.size, 0); assert.equal(timers.size, 0);
+    }
   });
 }
