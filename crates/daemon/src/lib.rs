@@ -10392,6 +10392,99 @@ mod tests {
     }
 
     #[test]
+    fn gnome_report_inline_array_and_legacy_object_keep_offer_order() {
+        for array in [true, false] {
+            let (_dir, state) = fresh_state(&format!("gnome-inline-{array}"));
+            let payloads = if array {
+                serde_json::json!([
+                    {"mime": "text/plain", "inline_b64": "aGk="},
+                    {"mime": "text/html", "inline_b64": "PGI+aGk8L2I+"}
+                ])
+            } else {
+                serde_json::json!({"text/html": "PGI+aGk8L2I+", "text/plain": "aGk="})
+            };
+            let reply = state.handle_capture(&serde_json::json!({
+                "report_key": "inline-copy",
+                "event": {"clip": "01900000-0000-7000-8000-0000000000ab",
+                    "origin": "Clipboard", "source_app": null, "sensitive": false, "initial": false,
+                    "offers": [{"mime": "text/plain", "bytes_hint": 2},
+                               {"mime": "text/html", "bytes_hint": 9}], "truncated": []},
+                "payloads": payloads
+            })).expect("valid report shape");
+            assert_eq!(reply, serde_json::json!({"accepted": true}));
+            let clips = state
+                .handle("history.list", &serde_json::json!({}))
+                .unwrap();
+            assert_eq!(clips["clips"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                clips["clips"][0]["formats"],
+                serde_json::json!(["text/plain", "text/html"])
+            );
+            assert_eq!(history_texts(&state), ["hi"]);
+        }
+    }
+
+    #[test]
+    fn gnome_report_inline_array_and_large_blob_keep_offer_order() {
+        let (_dir, state) = fresh_state("gnome-array-blob");
+        let clip = "01900000-0000-7000-8000-0000000000ac";
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(262_145, 0);
+        for (seq, bytes) in png.chunks(262_144).enumerate() {
+            state
+                .handle(
+                    "blob.put",
+                    &serde_json::json!({
+                        "clip": clip, "mime": "image/png", "seq": seq,
+                        "data_b64": super::encode_thumbnail_png(bytes), "eof": seq == 1
+                    }),
+                )
+                .expect("extension-sized blob chunk");
+        }
+        let reply = state
+            .handle_capture(&serde_json::json!({
+                "report_key": "mixed-copy",
+                "event": {"clip": clip, "origin": "Clipboard", "source_app": null,
+                    "sensitive": false, "initial": false,
+                    "offers": [{"mime": "image/png", "bytes_hint": png.len(), "blob": true},
+                               {"mime": "text/plain", "bytes_hint": 2},
+                               {"mime": "text/html", "bytes_hint": 9}], "truncated": []},
+                "payloads": [{"mime": "text/plain", "inline_b64": "aGk="},
+                             {"mime": "text/html", "inline_b64": "PGI+aGk8L2I+"}]
+            }))
+            .expect("valid mixed array report");
+        assert_eq!(reply, serde_json::json!({"accepted": true}));
+        let clips = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(clips["clips"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            clips["clips"][0]["formats"],
+            serde_json::json!(["image/png", "text/plain", "text/html"])
+        );
+        assert!(state.blob_buf.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn gnome_report_empty_inline_array_accepts_metadata_without_storing_a_row() {
+        let (_dir, state) = fresh_state("gnome-array-empty");
+        let reply = state
+            .handle_capture(&serde_json::json!({
+                "report_key": "empty-copy",
+                "event": {"clip": "01900000-0000-7000-8000-0000000000ad",
+                    "origin": "Clipboard", "source_app": null, "sensitive": false, "initial": false,
+                    "offers": [{"mime": "text/plain", "bytes_hint": null}], "truncated": []},
+                "payloads": []
+            }))
+            .expect("empty array is valid metadata");
+        assert_eq!(reply, serde_json::json!({"accepted": false}));
+        let clips = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(clips["clips"], serde_json::json!([]));
+    }
+
+    #[test]
     fn blob_put_assembles_and_verifies_sha() {
         let (_dir, state) = fresh_state("blob-asm");
         let clip = "01900000-0000-7000-8000-000000000001";
