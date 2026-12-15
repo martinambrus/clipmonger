@@ -168,7 +168,7 @@ reserved for the release that passes all seg-11 §5 gates.
 - On GNOME, a copy marked as a password is kept out more reliably: its
   formatted (HTML or RTF) form is not stored either, and a marked copy whose
   text cannot be read keeps out copies that contain text for an hour.
-  Pictures and files copied meanwhile are stored as usual.
+  Pictures and files without text copied meanwhile are stored as usual.
 
 - **Ignore next copy** is no longer used up, or bypassed, when the GNOME
   extension reconnects and reports a clipboard that is already in the history

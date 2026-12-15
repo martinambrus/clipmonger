@@ -60,11 +60,12 @@ offers the same text again, that copy is skipped too. This memory lasts for
 up to an hour and survives a screen lock; it is kept in memory only, never on
 disk. If Clipmonger cannot read the text of a marked copy (for example because
 it uses an unusual text encoding), it keeps out every copy that contains
-text for the same hour, because any of them could be the password offered
-again; pictures and files are still stored. The GNOME Shell log has a line
-when this starts and ends. While a marked copy is remembered, a copy that
-offers only formatted text (HTML or RTF) is not stored either, and a picture
-copied together with formatted text is stored without that text.
+text or formatted text for the same hour, because any of them could be the
+password offered again; pictures and files that come without any text are
+still stored. The GNOME Shell log has a line when this starts and ends.
+While a marked copy whose text was read is remembered, a copy that offers
+only formatted text (HTML or RTF) is not stored either, and a picture copied
+together with formatted text is stored without that text.
 
 ## Denylist of applications
 
