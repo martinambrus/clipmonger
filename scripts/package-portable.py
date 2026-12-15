@@ -54,8 +54,16 @@ def validate_schema(xml, compiled):
 
 def validate_extension_files(extension):
     # Only the flattened runtime is shipped; src and tests are build output.
-    expected = {name for name in EXTENSION if name.endswith('.js')}
-    actual = {path.name for path in extension.glob('*.js')}
+    expected = set(EXTENSION)
+    actual = set()
+    for path in extension.rglob('*'):
+        name = path.relative_to(extension).as_posix()
+        if name.split('/')[0] in ('src', 'tests'):
+            continue
+        if path.is_symlink():
+            raise ValueError(f'extension symlink: {name}')
+        if path.is_file():
+            actual.add(name)
     if actual != expected:
         raise ValueError(f'extension runtime files differ: missing={sorted(expected - actual)}, extra={sorted(actual - expected)}')
 
@@ -132,7 +140,8 @@ def validate(path, platform):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest='command', required=True)
+    parser.add_argument('--check-extension', type=Path, help='check built extension files without packaging')
+    sub = parser.add_subparsers(dest='command')
     build = sub.add_parser('build')
     build.add_argument('--platform', choices=('windows', 'linux'), required=True)
     build.add_argument('--version', required=True)
@@ -154,6 +163,13 @@ def main():
         command.add_argument('--scan-receipt', required=True, type=Path)
         command.add_argument('--scan-tool', required=True, type=Path)
     args = parser.parse_args()
+    if args.check_extension is not None:
+        if args.command is not None:
+            parser.error('--check-extension cannot be combined with a packaging command')
+        validate_extension_files(args.check_extension)
+        return
+    if args.command is None:
+        parser.error('a packaging command or --check-extension is required')
     expected_notices = verified_notices(args.scan_data, args.scan_receipt, args.scan_tool)
     if args.command == 'check':
         validate(args.archive, args.platform)
