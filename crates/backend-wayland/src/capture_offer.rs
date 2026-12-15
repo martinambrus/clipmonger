@@ -181,6 +181,53 @@ mod tests {
     }
 
     #[test]
+    fn offer_read_uses_its_own_deadline_when_the_worker_is_blocked() {
+        use crate::read_deadline::READ_TIMEOUT;
+        use std::time::{Duration, Instant};
+
+        let (requests, receiver) = mpsc::channel::<Request>();
+        let (release, blocked) = mpsc::channel::<()>();
+        let (started, ready) = mpsc::channel();
+        let (exited, exit) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let request = receiver.recv().unwrap();
+            started.send(request.deadline).unwrap();
+            blocked.recv().unwrap();
+            exited
+                .send(request.reply.send(Ok(b"late bytes".to_vec())).is_err())
+                .unwrap();
+        });
+        let reader = OfferReader {
+            requests: Some(requests),
+            worker: Some(worker),
+        };
+        let (done, result) = mpsc::channel();
+        let start = Instant::now();
+        let caller = std::thread::spawn(move || {
+            let outcome = reader.read("text/plain", 64);
+            drop(reader);
+            done.send(outcome).unwrap();
+        });
+        let deadline = ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        let outcome = result.recv_timeout(READ_TIMEOUT + Duration::from_secs(1));
+        let returned = Instant::now();
+        let still_blocked = exit.try_recv().is_err();
+        release.send(()).unwrap();
+        caller.join().unwrap();
+        assert!(
+            exit.recv_timeout(Duration::from_secs(1)).unwrap(),
+            "late reply must be discarded"
+        );
+        assert!(
+            still_blocked,
+            "snapshot cleanup must detach the blocked worker"
+        );
+        assert!(matches!(outcome, Ok(Err(Error::Timeout(_)))), "{outcome:?}");
+        assert!(returned >= deadline);
+        assert!(returned.duration_since(start) < READ_TIMEOUT + Duration::from_secs(1));
+    }
+
+    #[test]
     fn retained_offer_requests_preserve_each_format_and_its_limit() {
         let (requests, receiver) = mpsc::channel();
         let worker = std::thread::spawn(move || {
