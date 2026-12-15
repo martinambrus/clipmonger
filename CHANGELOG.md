@@ -177,31 +177,7 @@ reserved for the release that passes all seg-11 §5 gates.
   disk before they replace the old ones, so a power cut right after a restore
   is much less likely to leave empty files, and on Linux and macOS the
   restored files are readable by your user only.
-- Disabling the GNOME extension also stops a connection still opening in the
-  background.
 
-- GNOME waits briefly for current privacy and capture settings after reconnecting
-  before sending clipboard content.
-
-- GNOME keeps observing password hints and excluded programs while capture is
-  temporarily paused after an error.
-
-- GNOME retries failed password clipboard reads and recognises oversized secrets
-  when a clipboard manager offers them again. If a password cannot be checked
-  safely, capture continues after bounded retries and keeps the last known
-  password identity.
-
-- GNOME capture recovers when the clipboard service leaves a request unanswered,
-  without adding the same copy again after a timeout or interrupted connection.
-  Retrying preserves Ignore next copy and moves an existing clip only once.
-
-- GNOME uses clipboard-owner notifications to keep copies from excluded
-  programs private after you switch windows, including quick switches and
-  screen locks in the same desktop session. Known password identities also
-  survive screen locks for up to an hour. Without clipboard-owner notifications,
-  a bounded native read remembers an excluded copy without keeping its bytes;
-  it stays private until its content or formats change. If that read fails,
-  the same formats stay refused until they change or Clipmonger writes a copy.
 - On GNOME, a copy made in a program on the denylist is no longer stored
   after you switch to another window. It also stays out after a quick switch
   or a screen lock.
