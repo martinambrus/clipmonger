@@ -4327,3 +4327,20 @@ for (const sensitive of [false, true]) {
     } finally { f.relay.stop(); }
   });
 }
+
+test('fix9 text-only charset conversion failure exhausts the owner after three attempts', async () => {
+  const f = fixture(); mimeRead = () => ['text/plain;charset=ascii'];
+  let raw = new Uint8Array([255]); let transfers = 0;
+  boundedTransfer = (_t: number, _m: string, _bound: number, stream: any, _c: any, done: any) => {
+    transfers++; stream.write(raw); done(null, { ok: true });
+  };
+  try {
+    for (let poll = 0; poll < 10; poll++) await f.poll();
+    assert.equal(transfers, 3); assert.equal(conversions.length, 3);
+    assert.equal(textReads, 0); assert.equal(f.frames.length, 0);
+    assert.equal((f.relay as any).exhaustedTextOwner, 0);
+    raw = new Uint8Array([65]); ownerChanged!(); await f.poll();
+    assert.equal(transfers, 4); assert.equal(f.frames.length, 1);
+    assert.deepEqual((f.frames[0].params as any).payloads, [{ mime: 'text/plain;charset=utf-8', inline_b64: 'QQ==' }]);
+  } finally { f.relay.stop(); }
+});
