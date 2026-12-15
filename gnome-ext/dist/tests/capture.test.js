@@ -4590,13 +4590,14 @@ for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']
         assert.equal(textReads, 0);
         assert.equal(f.frames.length, 0);
         extension.disable();
-        assert.equal(selectionHandlers.size, 1, 'only a one-shot invalidation watcher survives lock');
+        assert.equal(selectionHandlers.size, 0, 'disable disconnects every clipboard signal');
+        assert.equal(timers.size, 0, 'disable removes every clipboard timer');
         focusWindow = { get_wm_class: () => 'allowed-editor' };
         if (offChange !== 'none') {
             text = 'public copy while capture is disabled';
             if (offChange === 'signal-same-mimes') {
                 ownerChanged();
-                assert.equal(selectionHandlers.size, 0, 'off-time invalidation disconnects itself');
+                assert.equal(selectionHandlers.size, 0, 'off-time copies have no listener');
                 assert.equal(textReads, 0);
                 assert.deepEqual(contentReads, []);
                 assert.equal(f.frames.length, 0);
@@ -4608,11 +4609,11 @@ for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']
         }
         extension.enable();
         const next = relays[1];
-        assert.equal(selectionHandlers.size, 1, 'enable replaces the invalidation watcher with the active handler');
+        assert.equal(selectionHandlers.size, 1, 'enable installs only its active handler');
         try {
             for (let i = 0; i < 5; i++)
                 await next.pollOnce();
-            if (offChange === 'none') {
+            if (offChange !== 'missed-signal-new-mimes') {
                 assert.equal(textReads, 0, 'lock must not erase the copy-time source before its first poll');
                 assert.deepEqual(contentReads, []);
                 assert.equal(f.frames.length, 0);
@@ -4624,7 +4625,7 @@ for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']
             text = 'new public copy after unlock';
             ownerChanged();
             await next.pollOnce();
-            assert.equal(f.frames.length, offChange === 'none' ? 1 : 2);
+            assert.equal(f.frames.length, offChange !== 'missed-signal-new-mimes' ? 1 : 2);
         }
         finally {
             extension.disable();
@@ -4822,6 +4823,98 @@ for (const [charset, width] of [
         }
         finally {
             f.relay.stop();
+        }
+    });
+}
+test('fix6 D5 stop leaves no signal connections or timers with remembered focus', async () => {
+    const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+    nativeMimeTypes = ['text/plain'];
+    focusWindow = { get_wm_class: () => 'private-editor' };
+    ownerChanged();
+    await f.poll();
+    assert.ok(f.relay.privacyMemory.copySource);
+    assert.ok(f.relay.privacyMemory.refusedSource);
+    f.relay.stop();
+    assert.equal(selectionHandlers.size, 0);
+    assert.equal(timers.size, 0);
+    f.relay.stop();
+    assert.deepEqual(missingRemovals, [], 'stop is idempotent');
+});
+for (const stage of ['mime', 'text', 'content', 'bounded-secret', 'bounded-ordinary']) {
+    test(`fix6 D5 stop cancels the pending ${stage} read and every timer`, async () => {
+        const f = fixture();
+        let late = null;
+        let cancellable = null;
+        nativeMimeTypes = ['text/plain'];
+        ownerChanged();
+        if (stage === 'mime')
+            mimeRead = () => new Promise(resolve => { late = () => resolve(['text/plain']); });
+        else if (stage === 'text')
+            textRead = done => { late = () => done(text); };
+        else if (stage === 'content') {
+            mimeRead = () => ['image/png'];
+            contentRead = (_mime, done) => { late = () => done({ get_data: () => contentBytes }); };
+        }
+        else {
+            mimeRead = () => stage === 'bounded-secret' ? ['UTF8_STRING', PASSWORD_HINT_MIME] : ['UTF8_STRING'];
+            boundedTransfer = (_t, _m, _max, stream, cancel, done) => {
+                cancellable = cancel;
+                late = () => { stream.write(new TextEncoder().encode(text)); done(null, { ok: true }); };
+            };
+        }
+        const pending = f.poll();
+        for (let i = 0; i < 6; i++)
+            await Promise.resolve();
+        assert.ok(late, 'read is waiting for its callback');
+        assert.ok([...timers.values()].some(timer => timer.ms === 1500));
+        try {
+            f.relay.stop();
+            assert.equal(selectionHandlers.size, 0);
+            assert.equal(timers.size, 0, 'read watchdogs must not survive stop');
+            if (cancellable)
+                assert.equal(cancellable.cancelled, true);
+            await pending;
+            assert.equal(f.relay.diff.isReading, false);
+            assert.equal(f.relay.sensitiveTextHash, null);
+            late();
+            await Promise.resolve();
+            assert.equal(f.frames.length, 0);
+            assert.equal(timers.size, 0);
+            assert.deepEqual(missingRemovals, [], 'late callbacks do not remove an expired timer twice');
+        }
+        finally {
+            f.relay.stop();
+            late();
+            await pending;
+        }
+    });
+}
+for (const changed of [false, true]) {
+    test(`fix6 D5 startup-only refusal checks native formats after lock: changed=${changed}`, async () => {
+        const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+        nativeMimeTypes = ['text/plain'];
+        focusWindow = { get_wm_class: () => 'private-editor' };
+        await f.poll();
+        const memory = f.relay.privacyMemory;
+        const ipc = f.relay.ipc;
+        assert.equal(memory.copySource, null);
+        assert.ok(memory.refusedSource);
+        f.relay.stop();
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        if (changed)
+            nativeMimeTypes = ['text/plain', 'text/html'];
+        mimeRead = () => nativeMimeTypes;
+        text = 'clipboard on return';
+        const next = new CaptureRelay(ipc, new PollDiff({ denylist: ['private-editor'] }), 500, memory);
+        next.start();
+        try {
+            assert.equal(memory.refusedSource === null, changed, 'format change clears refusal before the startup poll');
+            await next.pollOnce();
+            assert.equal(f.frames.length, changed ? 1 : 0);
+            assert.equal(textReads, changed ? 1 : 0);
+        }
+        finally {
+            next.stop();
         }
     });
 }
