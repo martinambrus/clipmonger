@@ -5978,3 +5978,30 @@ for (const exactFirst of [false, true]) {
         }
     });
 }
+test('round4 spaced plain text hinted identity suppresses an unhinted re-offer', async () => {
+    const mime = 'text/plain ; format=flowed';
+    const f = fixture(false, new PollDiff({ formats: [mime] }));
+    const raw = new TextEncoder().encode('private clipboard text');
+    const calls = [];
+    mimeRead = () => [mime, PASSWORD_HINT_MIME];
+    boundedTransfer = (_type, target, bound, stream, _cancel, done) => {
+        calls.push(target);
+        stream.write(raw.subarray(0, bound));
+        done(null, { ok: true });
+    };
+    try {
+        await f.poll();
+        assert.deepEqual(calls, [mime]);
+        assert.ok(f.relay.sensitiveTextHash);
+        mimeRead = () => [mime];
+        ownerChanged();
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1, 'a spaced MIME name must preserve sensitive text identity');
+        assert.equal(f.frames[0].params.event.sensitive, true);
+        assert.deepEqual(calls, [mime, mime]);
+    }
+    finally {
+        f.relay.stop();
+    }
+});

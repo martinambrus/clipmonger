@@ -60,14 +60,14 @@ export class PollDiff {
   setReading(v: boolean): void { this.reading = v; }
   get isReading(): boolean { return this.reading; }
   private textDropped(offers: OfferInput[]): boolean {
-    return offers.some((offer) => ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0]) &&
+    return offers.some((offer) => ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0].trim()) &&
       exceedsFormatLimit(offer.mime, offer.bytes?.length ?? offer.sizeHint ?? 0, this.formatLimits));
   }
   /** Once text decides the outcome, more clipboard data cannot change it. */
   skipRead(mime: string, offers: OfferInput[]): boolean {
     const textDropped = this.textDropped(offers);
     if (textDropped && ['text/html', 'text/rtf', 'application/rtf'].includes(mime.split(';')[0])) return true;
-    return !textDropped && offers.some((offer) => offer.mime.split(';')[0] === 'text/plain' &&
+    return !textDropped && offers.some((offer) => offer.mime.split(';')[0].trim() === 'text/plain' &&
       !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes));
   }
   private retained(offers: OfferInput[], office: boolean): OfferInput[] {
@@ -78,7 +78,7 @@ export class PollDiff {
   }
   hasOfficeText(offers: OfferInput[]): boolean {
     return offers.some((offer) => officeDocumentOffer(offer.mime)) && offers.some((offer) =>
-      ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0]) && offer.bytes &&
+      ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0].trim()) && offer.bytes &&
       /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(offer.bytes)));
   }
   officePictures(focusedAppId: AppIds): boolean {
