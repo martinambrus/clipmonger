@@ -9,7 +9,7 @@ export async function emitCaptureReport(
   offers: ReportedOffer[],
   truncated: string[],
   sourceApp: string | null,
-  truncatedOffers: Array<{ mime: string; bytes_hint: number }> = [],
+  truncatedOffers: Array<{ mime: string; bytes_hint: number | null }> = [],
   sourceApps: string[] = [],
   officePictures = false,
   initial = false,

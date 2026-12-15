@@ -787,7 +787,7 @@ export class CaptureRelay {
                     if (mime.startsWith('image/') && discardOfficePictures)
                         continue;
                     if (this.diff.skipRead(mime, offers)) {
-                        offers.push({ mime, sizeHint: 0 });
+                        offers.push({ mime, sizeUnknown: true });
                         continue;
                     }
                     // Images, file lists and rich text: read the bytes, so the extension

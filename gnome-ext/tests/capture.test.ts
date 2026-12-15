@@ -1632,7 +1632,7 @@ test('bounded selection reads stop at a limit plus one and never upload the pref
       assert.ok(report);
       const params = report.params as any;
       assert.deepEqual(params.payloads, {});
-      assert.ok(params.event.offers.some((offer: any) => offer.bytes_hint === (Object.keys(limits).length ? expected : 0)));
+      assert.ok(params.event.offers.some((offer: any) => offer.bytes_hint === null));
       assert.ok(!f.frames.some(frame => frame.method === 'blob.put'));
     } finally { f.relay.stop(); }
   }
@@ -1811,7 +1811,7 @@ test('format-limited text skips rich companions while retaining an independent p
       const params = f.frames[0].params as any;
       assert.deepEqual(params.payloads, { 'image/png': 'AQI=' });
       assert.deepEqual(params.event.truncated, []);
-      assert.ok(params.event.offers.some((offer: any) => offer.mime === 'text/html' && offer.bytes_hint === 0));
+      assert.ok(params.event.offers.some((offer: any) => offer.mime === 'text/html' && offer.bytes_hint === null));
     } finally { f.relay.stop(); }
   }
 });
@@ -1830,7 +1830,7 @@ test('text over max_bytes skips every later payload and reports their unknown si
     assert.deepEqual(params.payloads, {});
     assert.deepEqual(params.event.truncated, ['text/plain']);
     for (const mime of ['image/png', 'text/html', 'text/rtf', 'text/uri-list'])
-      assert.ok(params.event.offers.some((offer: any) => offer.mime === mime && offer.bytes_hint === 0), mime);
+      assert.ok(params.event.offers.some((offer: any) => offer.mime === mime && offer.bytes_hint === null), mime);
   } finally { f.relay.stop(); }
 });
 
@@ -2139,7 +2139,7 @@ test('oversize owner changes report separately with unknown bounded sizes', asyn
       if (!noSignal) ownerChanged!();
       await f.poll();
       assert.equal(f.frames.length, noSignal ? 1 : 2);
-      assert.deepEqual((f.frames[0].params as any).event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+      assert.deepEqual((f.frames[0].params as any).event.offers, [{ mime: 'image/png', bytes_hint: null }]);
     } finally { f.relay.stop(); }
   }
 });
@@ -2166,7 +2166,7 @@ test('all format-limited images report once per owner, including after the initi
       const params = frame.params as any;
       assert.deepEqual(params.payloads, {});
       assert.deepEqual(params.event.truncated, []);
-      assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: 4 }]);
+      assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: null }]);
     }
   } finally { f.relay.stop(); }
 });
@@ -2372,11 +2372,11 @@ test('unknown-size image reports once through limit changes, again for a new own
     }
     assert.deepEqual(bounds, [11, 21, 11]);
     assert.deepEqual((f.frames[0].params as any).payloads, {});
-    assert.deepEqual((f.frames[0].params as any).event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+    assert.deepEqual((f.frames[0].params as any).event.offers, [{ mime: 'image/png', bytes_hint: null }]);
     ownerChanged!(); await f.poll(); await f.poll();
     assert.equal(f.frames.length, 2);
     assert.deepEqual((f.frames[1].params as any).payloads, {});
-    assert.deepEqual((f.frames[1].params as any).event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
+    assert.deepEqual((f.frames[1].params as any).event.offers, [{ mime: 'image/png', bytes_hint: null }]);
     diff.maxBytes = 100;
     await f.poll(); await f.poll();
     assert.equal(f.frames.length, 3);
@@ -4147,6 +4147,35 @@ for (const charset of ['iso-8859-1', 'windows-1252', 'utf-16le', 'utf-32be', 'un
         assert.equal(f.frames.length, 1);
         assert.deepEqual((f.frames[0].params as any).payloads, { 'text/plain;charset=utf-8': Buffer.from(value).toString('base64') });
       }
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('t22 item6a relay suppresses an oversized paste including skipped companions', async () => {
+  const f = fixture(false, new PollDiff({ maxBytes: 3 }));
+  text = 'pasted text'; mimeRead = () => ['UTF8_STRING', 'text/html', 'image/png'];
+  f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) },
+    { mime: 'text/html', bytes: new Uint8Array([1, 2]) }, { mime: 'image/png', bytes: new Uint8Array([1, 2]) }]);
+  boundedTransfer = (_type: number, _mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+    stream.write(new TextEncoder().encode(text).subarray(0, bound)); done(null, { ok: true });
+  };
+  try { await f.poll(); assert.equal(f.frames.length, 0); assert.deepEqual(contentReads, []); }
+  finally { f.relay.stop(); }
+});
+
+for (const noSignal of [false, true]) {
+  test(`t22 item6e changing a stored copy's cap does not duplicate it, no signals=${noSignal}`, async () => {
+    const diff = new PollDiff({ maxBytes: 100 }); const f = fixture(noSignal, diff);
+    mimeRead = () => ['UTF8_STRING']; text = 'stored text';
+    boundedTransfer = (_type: number, _mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+      stream.write(new TextEncoder().encode(text).subarray(0, bound)); done(null, { ok: true });
+    };
+    try {
+      await f.poll(); assert.equal(f.frames.length, 1);
+      diff.maxBytes = 3; await f.poll(); await f.poll(); assert.equal(f.frames.length, 1);
+      diff.maxBytes = 100; await f.poll(); assert.equal(f.frames.length, 1);
+      text = 'another stored text'; if (!noSignal) ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, 2);
     } finally { f.relay.stop(); }
   });
 }

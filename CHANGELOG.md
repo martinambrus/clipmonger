@@ -189,6 +189,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - A copy whose formats are all over their size limits is no longer ignored
   when it comes right after a paste from Clipmonger.
+- GNOME suppresses oversized paste echoes, keeps unknown clipboard sizes honest, distinguishes skipped copies, and avoids a new “Too large” entry when the size limit is lowered for an already stored copy.
+
 - Strict privacy on GNOME records a refusal when a picture is accompanied only by an unsupported text format name.
 
 - GNOME captures text offered in supported non-UTF-8 encodings and stores the converted UTF-8 text.
