@@ -38,18 +38,36 @@ function focusedWindowIds(): FocusIds {
     popup: !win || win.get_title?.() === POPUP_TITLE };
 }
 
+// Pending clipboard callbacks must release their watchdogs when Shell disables
+// the extension, even if the clipboard owner never answers.
+class ClipboardReads {
+  private pending = new Set<() => void>();
+  cancelled = false;
+  watch(stop: () => void): () => void {
+    this.pending.add(stop);
+    return () => { this.pending.delete(stop); };
+  }
+  cancel(): void {
+    this.cancelled = true;
+    for (const stop of [...this.pending]) stop();
+  }
+}
+
 /** The clipboard text. get_text may answer via callback or via a returned
  * promise, depending on Shell version; a callback that never fires must
  * not wedge the poll. null distinguishes failure from an answered empty text. */
-function readText(clipboard: any): Promise<string | null> {
+function readText(reads: ClipboardReads, clipboard: any): Promise<string | null> {
+  if (reads.cancelled) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
     let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
       timer = null; done(null); return GLib.SOURCE_REMOVE;
     });
+    const unwatch = reads.watch(() => done(null));
     function done(text: string | null): void {
       if (settled) return;
       settled = true;
+      unwatch();
       if (timer !== null) GLib.source_remove(timer);
       resolve(typeof text === 'string' ? text : null);
     }
@@ -73,13 +91,16 @@ async function completeReport(send: () => Promise<unknown>): Promise<void> {
 /** Bytes of one clipboard format through `St.Clipboard.get_content`
  * (callback or promise form, as the Shell version offers); `null` when the
  * read fails or does not answer within 1.5 s. */
-function readContent(clipboard: any, mime: string): Promise<Uint8Array | null> {
+function readContent(reads: ClipboardReads, clipboard: any, mime: string): Promise<Uint8Array | null> {
+  if (reads.cancelled) return Promise.resolve(null);
   return new Promise((resolve) => {
     let settled = false;
     let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => { timer = null; finish(null); return GLib.SOURCE_REMOVE; });
+    const unwatch = reads.watch(() => finish(null));
     function finish(bytes: any): void {
       if (settled) return;
       settled = true;
+      unwatch();
       if (timer !== null) GLib.source_remove(timer);
       try { resolve(bytes ? new Uint8Array(bytes.get_data?.() ?? bytes.toArray?.() ?? []) : null); } catch { resolve(null); }
     }
@@ -130,8 +151,8 @@ interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number
 
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
-function readBounded(state: BoundedState, mime: string, target: string, limit: number, maxBytes: number, identity = false, identityBound = limit, normalizeText = false): Promise<ReadOffer | null | undefined> | null {
-  if (state.unavailable) return null;
+function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, target: string, limit: number, maxBytes: number, identity = false, identityBound = limit, normalizeText = false): Promise<ReadOffer | null | undefined> | null {
+  if (reads.cancelled || state.unavailable) return null;
   let selection: any;
   try { selection = (globalThis as any).global?.display?.get_selection?.(); } catch { return null; }
   if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function') return null;
@@ -146,9 +167,11 @@ function readBounded(state: BoundedState, mime: string, target: string, limit: n
     let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
       timer = null; finish(null); cancellable.cancel(); return GLib.SOURCE_REMOVE;
     });
+    const unwatch = reads.watch(() => { finish(null); cancellable.cancel(); });
     function finish(offer: ReadOffer | null | undefined): void {
       if (settled) return;
       settled = true;
+      unwatch();
       if (timer !== null) GLib.source_remove(timer);
       resolve(offer);
     }
@@ -189,8 +212,8 @@ function readBounded(state: BoundedState, mime: string, target: string, limit: n
   });
 }
 
-async function readOffer(state: BoundedState, clipboard: any, mime: string, target: string | null, limit: number, maxBytes: number, text = false, identity = false, identityBound = limit): Promise<ReadOffer | null> {
-  const bounded = target === null ? null : readBounded(state, mime, target, limit, maxBytes, identity, identityBound);
+async function readOffer(reads: ClipboardReads, state: BoundedState, clipboard: any, mime: string, target: string | null, limit: number, maxBytes: number, text = false, identity = false, identityBound = limit): Promise<ReadOffer | null> {
+  const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound);
   if (bounded) {
     const offer = await bounded;
     if (offer !== undefined) return offer;
@@ -198,7 +221,7 @@ async function readOffer(state: BoundedState, clipboard: any, mime: string, targ
   if (text) {
     // This rare fallback lets St convert the owner's charset to UTF-8. St has
     // no read bound, so check the encoded size before retaining the bytes.
-    const value = await readText(clipboard);
+    const value = await readText(reads, clipboard);
     if (value === null) return null;
     const bytes = new TextEncoder().encode(value);
     const offer: ReadOffer = contentOffer(mime, bytes, Math.min(limit, maxBytes));
@@ -206,7 +229,7 @@ async function readOffer(state: BoundedState, clipboard: any, mime: string, targ
       ?? nativeSha256(bytes.subarray(0, identityBound + 1)) + (bytes.length >= identityBound + 1 ? ':oversize' : '');
     return offer;
   }
-  const bytes = await readContent(clipboard, target!);
+  const bytes = await readContent(reads, clipboard, target!);
   return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
 }
 
@@ -215,11 +238,6 @@ function selectionMimes(selection: any): string | null {
     const mimes = selection?.get_mimetypes?.(Meta.SelectionType.SELECTION_CLIPBOARD);
     return Array.isArray(mimes) ? mimes.slice().sort().join('\n') : null;
   } catch { return null; }
-}
-function clearOwnerWatch(memory: CapturePrivacyMemory): void {
-  const watch = memory.ownerWatch;
-  memory.ownerWatch = null;
-  try { watch?.selection.disconnect(watch.handler); } catch { /* selection gone */ }
 }
 function forgetCopySource(memory: CapturePrivacyMemory): void {
   memory.ownerGeneration++;
@@ -230,18 +248,19 @@ function forgetCopySource(memory: CapturePrivacyMemory): void {
 export interface CapturePrivacyMemory {
   ownerGeneration: number;
   copySource: { generation: number; focus: FocusIds | null; selection: any; mimes: string | null } | null;
-  ownerWatch: { selection: any; handler: number } | null;
-  refusedSource: { generation: number } | null;
+  refusedSource: { generation: number; selection: any; mimes: string | null } | null;
   sensitiveTextHash: string | null;
   sensitiveTextBound: number;
   sensitiveTextExpiresAt: number;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, copySource: null, ownerWatch: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0 };
+  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0 };
 }
 
 export class CaptureRelay {
   private timer: number | null = null;
+  private reads = new ClipboardReads();
+  private selection: any = null;
   private diff: PollDiff;
   private ipc: IpcClient;
   private loggedFirstRead = false;
@@ -306,6 +325,7 @@ export class CaptureRelay {
   start(): void {
     if (this.timer !== null) return;
     this.stopped = false;
+    this.reads = new ClipboardReads();
     this.denylistBlocked = false;
     this.ownerChanged = true;
     this.textReadFailures = 0;
@@ -314,12 +334,11 @@ export class CaptureRelay {
     let selectionError: string | null = null;
     try {
       const selection = (globalThis as any).global?.display?.get_selection?.();
-      clearOwnerWatch(this.privacyMemory);
-      const remembered = this.privacyMemory.copySource;
+      const remembered = this.privacyMemory.copySource ?? this.privacyMemory.refusedSource;
       const mimes = selectionMimes(selection);
-      // A missed notification with changed formats is still a new copy. Mutter
-      // has no public current-owner getter, so the off-time watcher below also
-      // invalidates replacements that keep exactly the same formats.
+      // Changed native formats identify an off-time replacement. No signal may
+      // survive disable(), so an off-time copy with identical formats uses the
+      // remembered focus and fails closed: at most that one copy is not stored.
       if (remembered && (remembered.selection !== selection
         || (remembered.mimes !== null && mimes !== null && remembered.mimes !== mimes)))
         forgetCopySource(this.privacyMemory);
@@ -335,6 +354,7 @@ export class CaptureRelay {
           } catch { /* a disposed window leaves poll-time focus as the fallback */ }
         }
       }) ?? null;
+      this.selection = this.selectionHandler === null ? null : selection;
     } catch (error) {
       this.selectionHandler = null;
       selectionError = error instanceof Error ? error.message : String(error);
@@ -348,30 +368,13 @@ export class CaptureRelay {
   }
   stop(): void {
     this.stopped = true;
+    this.reads.cancel();
     if (this.timer !== null) { GLib.source_remove(this.timer); this.timer = null; }
     if (this.selectionHandler !== null) {
-      try { (globalThis as any).global?.display?.get_selection?.()?.disconnect(this.selectionHandler); } catch { /* shell gone */ }
+      try { this.selection?.disconnect(this.selectionHandler); } catch { /* shell gone */ }
       this.selectionHandler = null;
-      this.watchDisabledOwner();
+      this.selection = null;
     }
-  }
-
-  private watchDisabledOwner(): void {
-    const memory = this.privacyMemory;
-    clearOwnerWatch(memory);
-    if (!memory.copySource && !memory.refusedSource) return;
-    try {
-      const selection = (globalThis as any).global?.display?.get_selection?.();
-      // Only invalidation survives disable: no focus lookup, clipboard read,
-      // report, or reference to the discarded relay is needed. The first new
-      // owner removes this watcher; enable removes it if no copy intervenes.
-      const handler = selection?.connect('owner-changed', (_s: any, type: number) => {
-        if (type !== Meta.SelectionType.SELECTION_CLIPBOARD) return;
-        forgetCopySource(memory);
-        clearOwnerWatch(memory);
-      });
-      if (handler != null) memory.ownerWatch = { selection, handler };
-    } catch { /* retain the privacy decision if observation is unavailable */ }
   }
 
   private captureBlockedByDenylist(): boolean {
@@ -443,6 +446,7 @@ export class CaptureRelay {
       this.sensitiveTextBound = 0;
     }
     if (this.captureBlockedByDenylist()) return;
+    const reads = this.reads;
     let current: FocusIds = { ids: [], appId: null, popup: true };
     try { current = focusedWindowIds(); } catch { /* unknown focus uses the last poll's fallback */ }
     // A real copy-time window identifies the source even if the user switches
@@ -460,7 +464,7 @@ export class CaptureRelay {
     const ownerGeneration = this.ownerGeneration;
     const ownerChanged = this.ownerChanged;
     const readyAfterRead = (): boolean => {
-      if (this.captureBlockedByDenylist()) return false;
+      if (reads.cancelled || this.captureBlockedByDenylist()) return false;
       if (this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused && this.ipc.captureReady !== false) return true;
       // Keep the pending copy and its cache invalidation until delivery resumes.
       if (ownerGeneration === this.ownerGeneration) this.initialCapture = initial;
@@ -483,10 +487,12 @@ export class CaptureRelay {
         const done = (m: string[] | null) => {
           if (settled) return;
           settled = true;
+          unwatch();
           if (timer !== null) GLib.source_remove(timer);
           mimesKnown = m !== null;
           resolve(m ?? ['text/plain']);
         };
+        const unwatch = reads.watch(() => done(null));
         try {
           if (typeof clipboard.get_mimetypes !== 'function') { done(null); return; }
           const returned: unknown = clipboard.get_mimetypes(St.ClipboardType.CLIPBOARD);
@@ -495,7 +501,7 @@ export class CaptureRelay {
           else done(null);
         } catch { done(null); }
       });
-      if (this.captureBlockedByDenylist()) return;
+      if (reads.cancelled || this.captureBlockedByDenylist()) return;
       // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(mimes);
       if (privacy?.kind === 'Sensitive') {
@@ -512,12 +518,12 @@ export class CaptureRelay {
           // St cannot cap a transfer. If Mutter's bounded API is missing,
           // keep the last known hash rather than pulling a whole secret.
           const bound = this.diff.maxBytes;
-          const transfer = readBounded(this.boundedState, 'text/plain', target,
+          const transfer = readBounded(reads, this.boundedState, 'text/plain', target,
             bound, bound, true, bound, true);
           const secret = transfer ? await transfer : null;
           // Mutter may serve the replacement selection while this read waits.
           // Its text belongs to the new owner, never to the hinted copy.
-          if (ownerGeneration !== this.ownerGeneration) return;
+          if (reads.cancelled || ownerGeneration !== this.ownerGeneration) return;
           if (!secret) {
             observation.failures++;
             if (observation.failures === 3) console.warn('clipmonger: sensitive clipboard identity unavailable after three attempts');
@@ -551,7 +557,7 @@ export class CaptureRelay {
       if (this.selectionHandler !== null) {
         if (this.refusedSource && this.refusedSource.generation !== ownerGeneration) this.refusedSource = null;
         if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist')
-          this.refusedSource = { generation: ownerGeneration };
+          this.refusedSource = { generation: ownerGeneration, selection: this.selection, mimes: selectionMimes(this.selection) };
       }
       if (!readyAfterRead()) return;
       if (this.pendingSensitive) await this.deliverSensitive();
@@ -600,7 +606,7 @@ export class CaptureRelay {
           const bound = this.sensitiveTextBound;
           const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}:${identity}:${bound}`;
           const textOffer = this.textOffer?.key === key ? this.textOffer.offer
-            : await readOffer(this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true, identity, bound);
+            : await readOffer(reads, this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true, identity, bound);
           if (!readyAfterRead()) return;
           // A new owner needs its own allowance, including when it changes
           // while an old owner's text read is waiting on the watchdog.
@@ -645,7 +651,7 @@ export class CaptureRelay {
           const cached = changed ? undefined : this.binaryOffers.get(mime);
           // A larger limit needs fresh bytes instead of the old bounded prefix.
           if (cached?.limit === limit && cached.maxBytes === maxBytes) { offers.push(cached.offer); continue; }
-          const read = await readOffer(this.boundedState, clipboard, mime, mime, limit, maxBytes);
+          const read = await readOffer(reads, this.boundedState, clipboard, mime, mime, limit, maxBytes);
           if (!readyAfterRead()) return;
           if (ownerGeneration !== this.ownerGeneration) return;
           // Hash once per owner change, natively: the cached offer keeps it,
