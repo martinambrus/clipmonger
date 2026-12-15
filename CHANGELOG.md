@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Windows skips copying raw rich text and private clipboard formats when their
+  advertised size already exceeds a capture limit.
+
 - Windows avoids copying a large bitmap when its picture cannot possibly fit
   the capture size limit, while still accepting pictures that compress well.
 

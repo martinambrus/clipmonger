@@ -660,3 +660,78 @@ fn exactly_32_wanted_formats_keep_the_advertised_order() {
         names
     );
 }
+
+struct HintOnlyTransfer;
+impl clipmonger_platform::traits::ClipboardTransfer for HintOnlyTransfer {
+    const AFFINITY: clipmonger_platform::types::Affinity =
+        clipmonger_platform::types::Affinity::Worker;
+    fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+        unreachable!()
+    }
+    fn read(&self, _: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+        panic!("a known refused size must not copy clipboard data")
+    }
+    fn write(
+        &self,
+        _: &clipmonger_platform::types::PayloadMap,
+    ) -> clipmonger_platform::types::Result<()> {
+        unreachable!()
+    }
+    fn unchanged_indicator(&self) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn exact_native_hints_preserve_limited_echo_identity_and_sequence() {
+    for (size, sequence, echo) in [(64, 42, true), (65, 42, false), (64, 43, false)] {
+        let (_dir, state) = tests::fresh_state(&format!("native-hint-echo-{size}-{sequence}"));
+        state
+            .config
+            .lock()
+            .unwrap()
+            .monitor
+            .format_limits
+            .insert("rtf".into(), 4);
+        let payloads = [("text/rtf".into(), vec![b'x'; 64])];
+        let hash = limited_payload_identity(&payloads);
+        {
+            let mut registry = state.self_writes.lock().unwrap();
+            let id = registry.register_pending(hash.clone(), state.self_write_now());
+            registry.register_hash_alias(id, hash, limited_mime_identity(&payloads));
+            registry.finalize_pending(id, "42".into());
+        }
+        state.note_skip("private");
+        let before = state.status_reply()["last_skip"].clone();
+        let mut observed = event("text/rtf", size);
+        observed.native_sequence = Some(sequence);
+        assert!(!state
+            .capture_event("windows", &observed, &HintOnlyTransfer, |_| {})
+            .unwrap());
+        assert_eq!(
+            state.self_writes.lock().unwrap().suppressed_count(),
+            u64::from(echo)
+        );
+        if echo {
+            assert_eq!(state.status_reply()["last_skip"], before);
+        } else {
+            assert_eq!(state.status_reply()["last_skip"]["reason"], "format_limit");
+        }
+    }
+}
+
+#[test]
+fn exact_native_hints_skip_global_oversize_reads_and_dedupe_same_copy() {
+    let (_dir, state) = tests::fresh_state("native-hint-global");
+    state.config.lock().unwrap().monitor.max_bytes = 8;
+    let mut observed = event("text/rtf", 64);
+    observed.native_sequence = Some(42);
+    assert!(state
+        .capture_event("windows", &observed, &HintOnlyTransfer, |_| {})
+        .unwrap());
+    assert!(!state
+        .capture_event("windows", &observed, &HintOnlyTransfer, |_| {})
+        .unwrap());
+    let rows = state.handle("history.list", &json!({})).unwrap();
+    assert_eq!(rows["clips"].as_array().unwrap().len(), 1);
+}
