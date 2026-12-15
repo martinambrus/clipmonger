@@ -16,6 +16,9 @@ import type { IpcClient } from './ipc.js';
 const reportNonce = GLib.uuid_string_random();
 let reportCounter = 0;
 
+// Text negotiation produces a canonical UTF-8 offer; arbitrary parameters
+// still require an exact configured name in PollDiff.
+const CHARSET_TEXT_MIME = /^text\/plain\s*;\s*charset\s*=/i;
 const UTF8_TEXT_MIME = /^\s*text\/plain\s*;\s*charset\s*=\s*utf-8\s*$/i;
 
 /** Every identity of `win` the denylist may name: GTK app id, WM_CLASS
@@ -582,7 +585,7 @@ export class CaptureRelay {
         this.binaryReadFailures = 0;
       }
       // Select UTF-8 MIME variants alike, but request the owner's original name.
-      const selected = this.diff.captureMimes(mimes.map(mime => UTF8_TEXT_MIME.test(mime) ? 'text/plain' : mime));
+      const selected = this.diff.captureMimes(mimes.slice(0, 256).map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
       const failedBinaryOffers: CachedBinaryOffer[] = [];
       let textRead = false;
