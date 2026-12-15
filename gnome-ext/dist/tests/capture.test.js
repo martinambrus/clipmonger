@@ -95,9 +95,10 @@ globalThis.__captureShell = {
             conversions.push(from);
             if (bytes.length === 0)
                 throw new Error('g_convert requires nonempty input');
-            if (/^(iso-8859-1|latin1)$/i.test(from))
+            const label = from.toLowerCase().replace(/[_ -]/g, '');
+            if (/^(iso88591|latin1|l1|(?:cp|ibm)819)$/.test(label))
                 return [new TextEncoder().encode(Buffer.from(bytes).toString('latin1')), bytes.length];
-            if (/^(us-ascii|ascii)$/i.test(from)) {
+            if (/^(usascii|ascii|ansix3\.41968)$/.test(label)) {
                 if (bytes.some(byte => byte > 127))
                     throw new Error('invalid ASCII');
                 return [bytes.slice(), bytes.length];
@@ -132,8 +133,15 @@ globalThis.__captureShell = {
                 }
                 return [new TextEncoder().encode(String.fromCodePoint(...points)), consumed];
             }
-            if (/^(windows-1252|cp1252)$/i.test(from))
+            if (/^(windows1252|cp1252)$/.test(label))
                 return [new TextEncoder().encode(new TextDecoder('windows-1252').decode(bytes)), bytes.length];
+            // These table cases use ASCII, whose bytes are shared by these encodings.
+            // Reject other bytes rather than pretending to implement their mappings.
+            if (/^(?:iso8859(?:[2-9]|1[013456])|(?:latin|l)(?:[2-9]|10)|(?:windows|cp)125[01345678]|koi8[ru])$/.test(label)) {
+                if (bytes.some(byte => byte > 127))
+                    throw new Error('mock needs a charset-specific fixture');
+                return [bytes.slice(), bytes.length];
+            }
             if (!/^utf-?8$/i.test(from))
                 throw new Error('unknown charset');
             for (let missing = 0; missing <= Math.min(3, bytes.length); missing++) {
@@ -5105,6 +5113,49 @@ for (const [charset, value, bound] of [
             ownerChanged();
             await f.poll();
             assert.equal(f.frames.length, 1, 'the ordinary re-offer stays private');
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+const singleByteAliases = [
+    ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16].flatMap(part => [...(part === 11 || part === 13 ? [`ISO-8859-${part}`] : [`ISO_8859-${part}`]), `ISO8859-${part}`, `iSo 8859 ${part}`]),
+    ...Array.from({ length: 10 }, (_, index) => [`latin${index + 1}`, ...(index === 8 ? [] : [`l${index + 1}`])]).flat(),
+    'cp819', 'IBM819',
+    ...Array.from({ length: 9 }, (_, index) => [`windows-125${index}`, `WINDOWS-125${index}`, `cp125${index}`]).flat(),
+    'KOI8-R', 'koi8-r', 'KOI8 U', 'ascii', 'us-ascii', 'US-ASCII', 'ANSI_X3.4-1968',
+];
+for (const charset of [...singleByteAliases, 'ISO-8859-12', 'unknown charset', 'shift_jis']) {
+    test(`fix7 D-B single-byte alias ${charset}`, async () => {
+        const supported = singleByteAliases.includes(charset);
+        const bound = 7;
+        const f = fixture(false, new PollDiff({ maxBytes: bound }));
+        const raw = new TextEncoder().encode('a'.repeat(100));
+        const sizes = [];
+        boundedTransfer = (_t, _m, max, stream, _c, done) => {
+            sizes.push(max);
+            stream.write(raw.subarray(0, max));
+            done(null, { ok: true });
+        };
+        mimeRead = () => [`text/plain;charset="${charset}"`, PASSWORD_HINT_MIME];
+        try {
+            await f.poll();
+            assert.deepEqual(sizes, supported ? [bound + 1] : [], 'only known single-byte aliases may read');
+            assert.deepEqual(conversions, supported ? [charset] : []);
+            assert.equal(f.relay.sensitiveRead.failures, supported ? 0 : 1);
+            assert.equal(f.relay.sensitiveTextHash, supported
+                ? createHash('sha256').update(raw.subarray(0, bound + 1)).digest('hex') + ':oversize' : null);
+            assert.equal(textReads, 0, 'unrecognised labels never fall back to St');
+            assert.equal(f.frames.length, 1);
+            assert.deepEqual(f.frames[0].params.event.offers, []);
+            assert.deepEqual(f.frames[0].params.payloads, {});
+            if (supported) {
+                mimeRead = () => ['UTF8_STRING'];
+                ownerChanged();
+                await f.poll();
+                assert.equal(f.frames.length, 1, 'a recognised alias retains the ordinary prefix identity');
+            }
         }
         finally {
             f.relay.stop();
