@@ -4886,7 +4886,7 @@ for (const charset of ['utf-8', 'iso-8859-1']) {
                 assert.equal(f.relay.sensitiveTextHash, null, 'empty text retains no secret identity');
                 assert.equal(f.relay.sensitiveRead.failures, 3);
                 assert.equal(f.relay.sensitiveRead.hashed, false);
-                assert.notEqual(f.relay.privacyMemory.uncertainTextMimes, null);
+                assert.equal(f.relay.privacyMemory.uncertainText, true);
                 assert.equal(f.frames.length, 1);
                 assert.deepEqual(f.frames[0].params.event.offers, []);
             }
@@ -7009,7 +7009,7 @@ for (const kind of ['empty', 'no-text', 'unrelated', 'same-shape']) {
             mimeRead = () => kind === 'unrelated' ? ['text/plain'] : ['text/html', 'text/plain;charset=utf-8'];
             ownerChanged();
             await f.poll();
-            assert.equal(f.frames.length, kind === 'same-shape' ? 1 : 2);
+            assert.equal(f.frames.length, kind === 'same-shape' || kind === 'unrelated' ? 1 : 2);
         }
         finally {
             console.warn = warn;
@@ -7316,9 +7316,9 @@ test('round1 D1 cancelled discovery without owner signals refuses only the pendi
         next.stop();
     }
 });
-for (const kind of ['html-added', 'html-dropped', 'x11-added', 'text-subset', 'different-text']) {
+for (const kind of ['html-added', 'html-dropped', 'x11-added', 'text-subset', 'different-text', 'charset-alias', 'compound-text', 'html-only', 'rtf-only', 'markdown-only', 'image-markup', 'mixed-case', 'image', 'files']) {
     test(`round2 item1 uncertain re-offer ${kind}`, async () => {
-        const f = fixture();
+        const f = fixture(false, new PollDiff({ formats: ['text/plain', 'image/png', 'text/uri-list', 'text/html', 'application/rtf', 'text/markdown'] }));
         try {
             const original = kind === 'html-dropped' ? ['text/plain;charset=utf-8', 'text/html']
                 : kind === 'text-subset' ? ['text/plain;charset=utf-8', 'UTF8_STRING', 'STRING', 'TEXT']
@@ -7328,13 +7328,25 @@ for (const kind of ['html-added', 'html-dropped', 'x11-added', 'text-subset', 'd
             await f.poll();
             const offered = kind === 'html-added' ? [...original, 'text/html']
                 : kind === 'x11-added' ? [...original, 'TIMESTAMP']
-                    : kind === 'different-text' ? ['text/plain'] : ['text/plain;charset=utf-8'];
+                    : kind === 'different-text' ? ['text/plain']
+                        : kind === 'charset-alias' ? ['text/plain;charset=utf8', 'image/png']
+                            : kind === 'compound-text' ? ['COMPOUND_TEXT', 'image/png']
+                                : kind === 'html-only' ? ['text/html']
+                                    : kind === 'rtf-only' ? ['application/rtf']
+                                        : kind === 'markdown-only' ? ['text/markdown']
+                                            : kind === 'image-markup' ? ['image/png', 'text/html']
+                                                : kind === 'mixed-case' ? ['Application/RTF', 'image/png']
+                                                    : kind === 'image' ? ['image/png']
+                                                        : kind === 'files' ? ['text/uri-list'] : ['text/plain;charset=utf-8'];
             mimeRead = () => offered;
             textRead = done => done('public copy');
+            const readsBefore = textReads;
             ownerChanged();
             await f.poll();
-            assert.equal(f.frames.length, kind === 'different-text' ? 2 : 1);
-            assert.deepEqual(contentReads, []);
+            assert.equal(textReads, readsBefore, 'an armed refusal never reads a later text identity');
+            const nonText = kind === 'image' || kind === 'files';
+            assert.equal(f.frames.length, nonText ? 2 : 1);
+            assert.deepEqual(contentReads, nonText ? offered : []);
         }
         finally {
             f.relay.stop();
@@ -7357,9 +7369,9 @@ for (const existing of [false, true]) {
                 await f.poll();
                 assert.equal(reads, Math.min(attempt, 3), 'empty native answers spend the failed-read allowance');
                 if (existing || attempt >= 3)
-                    assert.notEqual(f.relay.privacyMemory.uncertainTextMimes, null);
+                    assert.equal(f.relay.privacyMemory.uncertainText, true);
                 else
-                    assert.equal(f.relay.privacyMemory.uncertainTextMimes, null);
+                    assert.equal(f.relay.privacyMemory.uncertainText, false);
             }
             mimeRead = () => ['text/plain;charset=utf-8'];
             ownerChanged();
@@ -7398,23 +7410,20 @@ for (const markup of ['text/html', 'text/rtf', 'application/rtf', 'text/markdown
     }
 }
 for (const armed of [false, true]) {
-    test(`round2 item4 re-offer normalization is lazy and bounded, armed ${armed}`, async () => {
-        const f = fixture();
-        let normalized = 0;
-        class ObservedName extends String {
-            trim() { normalized++; return super.trim(); }
-        }
+    test(`round3 item1 text classification is bounded and needs arming ${armed}`, async () => {
+        const f = fixture(false, new PollDiff({ formats: ['text/plain', 'image/png', 'text/html'] }));
         try {
             if (armed) {
                 mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
                 textRead = done => done(null);
                 await f.poll();
             }
-            const observed = new ObservedName('text/plain;charset=unsupported');
-            mimeRead = () => armed ? ['text/plain;charset=utf-8', ...Array(255).fill('TIMESTAMP'), observed] : [observed];
+            mimeRead = () => armed ? ['image/png', ...Array(255).fill('TIMESTAMP'), 'text/html'] : ['image/png', 'text/html'];
             ownerChanged();
             await f.poll();
-            assert.equal(normalized, 0, 'normalize no names while unarmed, and no names beyond the offer cap');
+            assert.equal(f.frames.length, armed ? 2 : 1);
+            assert.deepEqual(contentReads, armed ? ['image/png'] : ['image/png', 'text/html']);
+            assert.deepEqual(Object.keys(payloadMap(f.frames.at(-1).params.payloads)), contentReads);
         }
         finally {
             f.relay.stop();
@@ -7538,6 +7547,49 @@ test('round2 item7 start initializes the selection once', () => {
         assert.equal(selectionHandlers.size, 1);
     }
     finally {
+        f.relay.stop();
+    }
+});
+test('round3 item1 re-arming extends the global refusal for every text shape', async () => {
+    const f = fixture();
+    const glib = globalThis.__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time;
+    let now = 1000000;
+    const warn = console.warn;
+    const warnings = [];
+    glib.get_monotonic_time = () => now;
+    console.warn = message => warnings.push(String(message));
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        await f.poll();
+        now += 1800 * 1000000;
+        mimeRead = () => ['STRING', PASSWORD_HINT_MIME];
+        ownerChanged();
+        await f.poll();
+        now += 1800 * 1000000;
+        textRead = done => done('public copy');
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'the first shape stays refused after its original expiry');
+        mimeRead = () => ['text/plain'];
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'a new text shape also stays refused');
+        now += 1800 * 1000000 - 1;
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+        now++;
+        textRead = done => done('public copy');
+        await f.poll();
+        assert.equal(f.frames.length, 3, 'capture resumes one hour after the last arming');
+        assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length, 1);
+        assert.equal(warnings.filter(m => m.includes('unidentified password refusal lifted')).length, 1);
+    }
+    finally {
+        glib.get_monotonic_time = monotonic;
+        console.warn = warn;
         f.relay.stop();
     }
 });

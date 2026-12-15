@@ -338,19 +338,15 @@ function selectionMimes(selection) {
     }
 }
 function textBearingMime(mime) {
-    return /^(text\/plain|utf8_string|string|text)$/i.test(mime.split(';')[0].trim());
+    return /^(text\/plain|utf8_string|string|text|compound_text)$/i.test(mime.split(';')[0].trim());
 }
-function passwordReofferMimes(mimes) {
-    const normalized = mimes.filter(textBearingMime).map(mime => mime.trim().toLowerCase()
-        .replace(/\s*([;=])\s*/g, '$1')
-        .replace(/(;charset=)(?:"([^"]+)"|([^;]+))/g, (_match, prefix, quoted, bare) => prefix + (quoted ?? bare).replace(/ /g, '')));
-    return [...new Set(normalized)].sort().join('\n');
-}
-function couldReofferPassword(names, armed) {
-    if (!names || armed === null)
-        return false;
-    const original = new Set(armed.split('\n'));
-    return names.split('\n').every(name => original.has(name));
+function couldCarryPassword(mime) {
+    if (textBearingMime(mime))
+        return true;
+    const name = mime.split(';')[0].trim().toLowerCase();
+    const kind = formatClass(name);
+    return kind === 'html' || kind === 'rtf' || kind === 'text'
+        || (kind === undefined && name.startsWith('text/'));
 }
 function forgetCopySource(memory) {
     memory.ownerGeneration++;
@@ -358,7 +354,7 @@ function forgetCopySource(memory) {
     memory.refusedSource = null;
 }
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0, uncertainTextMimes: null, uncertainRefusedGeneration: null };
+    return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0, uncertainText: false, uncertainRefusedGeneration: null };
 }
 export class CaptureRelay {
     privacyMemory;
@@ -589,16 +585,16 @@ export class CaptureRelay {
             this.pendingReport = null;
         }
     }
-    armUncertainText(mimes) {
-        if (this.privacyMemory.uncertainTextMimes === null)
-            console.warn('clipmonger: unidentified password refusal armed for matching clipboard formats');
-        this.privacyMemory.uncertainTextMimes = passwordReofferMimes(mimes);
+    armUncertainText() {
+        if (!this.privacyMemory.uncertainText)
+            console.warn('clipmonger: unidentified password refusal armed for text and markup copies');
+        this.privacyMemory.uncertainText = true;
         this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
     }
     liftUncertainText() {
-        if (this.privacyMemory.uncertainTextMimes === null)
+        if (!this.privacyMemory.uncertainText)
             return;
-        this.privacyMemory.uncertainTextMimes = null;
+        this.privacyMemory.uncertainText = false;
         this.privacyMemory.uncertainTextExpiresAt = 0;
         console.warn('clipmonger: unidentified password refusal lifted');
     }
@@ -610,7 +606,7 @@ export class CaptureRelay {
             this.sensitiveTextHash = null;
             this.sensitiveTextBound = 0;
         }
-        if (this.privacyMemory.uncertainTextMimes !== null && GLib.get_monotonic_time() >= this.privacyMemory.uncertainTextExpiresAt)
+        if (this.privacyMemory.uncertainText && GLib.get_monotonic_time() >= this.privacyMemory.uncertainTextExpiresAt)
             this.liftUncertainText();
         if (this.refusedSource?.expiresAt !== undefined && GLib.get_monotonic_time() >= this.refusedSource.expiresAt)
             this.refusedSource = null;
@@ -737,7 +733,7 @@ export class CaptureRelay {
                     // releasing an earlier refusal, and arm when its allowance runs out.
                     const emptyIdentity = secret != null && (secret.bytes?.length ?? secret.sizeHint ?? 0) === 0;
                     if ((!secret || ownerGeneration !== this.ownerGeneration || (emptyIdentity && observation.failures === 2)) && !observation.uncertain) {
-                        this.armUncertainText(boundedMimes);
+                        this.armUncertainText();
                         observation.uncertain = true;
                     }
                     if (reads.cancelled || ownerGeneration !== this.ownerGeneration)
@@ -778,10 +774,9 @@ export class CaptureRelay {
                 this.ipc.relay.recordSuccess();
                 return;
             }
-            // Clipboard managers can change companion formats or drop text aliases.
-            // A new text name still distinguishes an unrelated copy.
-            if (this.privacyMemory.uncertainTextMimes !== null
-                && couldReofferPassword(passwordReofferMimes(boundedMimes), this.privacyMemory.uncertainTextMimes)) {
+            // Without an identity, changed text names or markup cannot distinguish
+            // an ordinary copy from a manager's re-offer of the password.
+            if (this.privacyMemory.uncertainText && boundedMimes.some(couldCarryPassword)) {
                 if (this.privacyMemory.uncertainRefusedGeneration !== ownerGeneration) {
                     this.privacyMemory.uncertainRefusedGeneration = ownerGeneration;
                     console.warn('clipmonger: copy kept out because it may be a re-offered password');
