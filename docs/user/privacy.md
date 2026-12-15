@@ -83,7 +83,12 @@ How an entry is matched depends on the platform:
 On GNOME, the program is the one that was focused when the copy was made.
 A copy from a program on the denylist stays out of the history after you
 switch to another window, lock the screen or quickly switch back and forth;
-the next copy from an allowed program is stored as usual.
+the next copy from an allowed program is stored as usual. If the desktop
+cannot tell Clipmonger when the clipboard changes (this should not happen on
+the supported GNOME versions), Clipmonger cannot tell which program made a
+copy, so capture stays off while the denylist is not empty; the GNOME Shell
+log then has a line starting with `clipmonger: clipboard-owner notifications
+unavailable`.
 
 On Wayland desktops other than GNOME, the system does not tell applications
 which program copied something, so the denylist cannot be applied there. Rely
