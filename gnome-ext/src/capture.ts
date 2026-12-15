@@ -732,11 +732,7 @@ export class CaptureRelay {
       if (this.sensitiveTextHash !== null && !selected.some(textBearingMime)) {
         // Without a text identity, rich text could still carry the password.
         // Keep pictures and file lists; custom text formats need the same care.
-        selected = selected.filter(mime => {
-          const kind = formatClass(mime);
-          return kind !== 'html' && kind !== 'rtf' && kind !== 'text'
-            && !(kind === undefined && mime.split(';')[0].trim().toLowerCase().startsWith('text/'));
-        });
+        selected = selected.filter(mime => !couldCarryPassword(mime));
         if (selected.length === 0) return;
       }
       // A producer can change its advertised formats without a new owner.

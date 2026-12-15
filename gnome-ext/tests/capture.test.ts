@@ -2804,8 +2804,10 @@ test('t19 sensitive observation never falls back to unbounded St reads', async (
     assert.equal((f.frames[0].params as any).event.sensitive, true);
     f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
     await f.poll(); mimeRead = () => ['text/plain;charset=utf-8', 'text/html'];
-    text = 'new allowed copy after known self-write'; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 2);
+    text = 'ordinary copy after known self-write'; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 1, 'a self-write cannot identify the unread password or release its text refusal');
+    assert.equal(textReads, 0);
+    assert.deepEqual(contentReads, []);
   } finally { display.get_selection = selection; f.relay.stop(); }
 });
 
@@ -2844,7 +2846,7 @@ test('t19 config change during a sensitive transfer retains the original prefix 
 });
 
 for (const failures of [1, 5]) {
-  test(`fix1 item1 unrelated copies resume after ${failures} failed hinted reads`, async () => {
+  test(`fix1 item1 unrelated text stays refused after ${failures} failed hinted reads`, async () => {
     const f = fixture();
     mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
     textRead = done => done(null);
@@ -2854,7 +2856,9 @@ for (const failures of [1, 5]) {
       for (const value of ['ordinary A', 'ordinary B', 'ordinary C']) {
         text = value; ownerChanged!(); await f.poll();
       }
-      assert.equal(f.frames.length, 4);
+      assert.equal(f.frames.length, 1, 'unidentified password memory refuses ordinary text throughout the hour');
+      assert.equal(textReads, Math.min(failures, 3));
+      assert.deepEqual(contentReads, []);
     } finally { f.relay.stop(); }
   });
 }
@@ -6016,3 +6020,38 @@ test('round3 item3 no-signal refusal logs once per observed MIME fingerprint', a
     assert.deepEqual(contentReads, Array(3).fill('image/png'), 'without owner signals, ordinary pictures are read on every poll');
   } finally { console.warn = warn; next?.stop(); f.relay.stop(); }
 });
+
+
+for (const markup of ['Application/RTF', 'APPLICATION/RTF;charset=utf-8', 'TeXt/HtMl', 'TeXt/RtF', 'TeXt/Markdown;charset=utf-8']) {
+  for (const picture of [false, true]) {
+    test(`round3 item4 live password strips mixed-case ${markup}, picture ${picture}`, async () => {
+      const f = fixture(false, new PollDiff({ formats: ['text/plain', 'image/png', markup] }));
+      try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        text = 'private text'; await f.poll();
+        mimeRead = () => picture ? ['image/png', markup] : [markup]; ownerChanged!();
+        await f.poll(); await f.poll();
+        assert.equal(f.frames.length, picture ? 2 : 1);
+        assert.deepEqual(contentReads, picture ? ['image/png'] : [], 'mixed-case markup must never be read');
+        if (picture) assert.deepEqual(Object.keys(payloadMap((f.frames[1].params as any).payloads)), ['image/png']);
+      } finally { f.relay.stop(); }
+    });
+  }
+}
+
+for (const armed of [false, true]) {
+  test(`round3 item4 mixed-case files stay captured, unidentified refusal ${armed}`, async () => {
+    const mime = 'TeXt/UrI-LiSt';
+    const f = fixture(false, new PollDiff({ formats: ['text/plain', mime] }));
+    try {
+      mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+      if (armed) textRead = done => done(null);
+      else text = 'private text';
+      await f.poll();
+      mimeRead = () => [mime]; ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, 2);
+      assert.deepEqual(contentReads, [mime]);
+      assert.deepEqual(Object.keys(payloadMap((f.frames[1].params as any).payloads)), [mime]);
+    } finally { f.relay.stop(); }
+  });
+}
