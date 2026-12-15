@@ -189,15 +189,23 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - A copy whose formats are all over their size limits is no longer ignored
   when it comes right after a paste from Clipmonger.
-- GNOME suppresses oversized paste echoes, keeps unknown clipboard sizes honest, distinguishes skipped copies, and avoids a new “Too large” entry when the size limit is lowered for an already stored copy.
+- On GNOME, text copied from programs that use an older text encoding
+  (such as Latin-1 or UTF-16) is now saved, converted to ordinary text.
 
-- Strict privacy on GNOME records a refusal when a picture is accompanied only by an unsupported text format name.
+- On GNOME, a copy that offers many formats keeps its text and picture, and
+  a copy that lists more than 256 formats is no longer lost. Formats are kept
+  in the order the program offered them, as on other desktops.
 
-- GNOME captures text offered in supported non-UTF-8 encodings and stores the converted UTF-8 text.
+- On GNOME, **Monitor formats** matches format names exactly, as on other
+  desktops; plain text with or without "charset=utf-8" counts as the same.
 
-- GNOME matches configured clipboard format names exactly, treating plain text and its standard UTF-8 name as equivalents.
+- On GNOME, a format skipped by its own size limit shows up as skipped, and
+  lowering a size limit no longer adds a "Too large" entry for a copy that is
+  already saved. Pasting a clip that is over a size limit no longer adds a
+  "Too large" entry.
 
-- GNOME keeps text and pictures when a program offers many clipboard formats and still captures copies advertising more than 256 formats.
+- With strict privacy on GNOME, a picture copied together with an unknown
+  text format is refused instead of saved.
 
 - Creating a backup no longer fails while the settings file has a setting
   that is not valid. Restoring such a backup works too: settings that are not
