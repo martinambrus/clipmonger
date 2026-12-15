@@ -92,24 +92,28 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
         return [bytes.slice(), bytes.length];
       }
       if (/^utf-?16(?:le|be)?$/i.test(from)) {
-        const encoding = /be$/i.test(from) ? 'utf-16be' : 'utf-16le';
+        const generic = /^utf-?16$/i.test(from);
+        const bigBom = bytes[0] === 0xfe && bytes[1] === 0xff;
+        const encoding = /be$/i.test(from) || (generic && bigBom) ? 'utf-16be' : 'utf-16le';
         for (let missing = 0; missing <= Math.min(3, bytes.length); missing++) {
           try {
-            const value = new TextDecoder(encoding, { fatal: true }).decode(bytes.subarray(0, bytes.length - missing));
+            const value = new TextDecoder(encoding, { fatal: true, ignoreBOM: !generic }).decode(bytes.subarray(0, bytes.length - missing));
             return [new TextEncoder().encode(value), bytes.length - missing];
           } catch { /* iconv returns a complete prefix for an incomplete tail */ }
         }
         throw new Error('invalid UTF-16');
       }
       if (/^utf-?32(?:le|be)?$/i.test(from)) {
-        const little = !/be$/i.test(from);
+        const generic = /^utf-?32$/i.test(from);
+        const bigBom = bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0xfe && bytes[3] === 0xff;
+        const little = !/be$/i.test(from) && !(generic && bigBom);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const points: number[] = [];
         let consumed = 0;
         while (consumed + 4 <= bytes.length) {
           const point = view.getUint32(consumed, little);
           if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) throw new Error('invalid UTF-32');
-          if (consumed !== 0 || point !== 0xfeff) points.push(point);
+          if (!generic || consumed !== 0 || point !== 0xfeff) points.push(point);
           consumed += 4;
         }
         return [new TextEncoder().encode(String.fromCodePoint(...points)), consumed];
@@ -3787,7 +3791,7 @@ for (const [charset, width] of [
     mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
     try {
       await f.poll();
-      assert.deepEqual(sizes, width ? [width * (bound + 1)] : [], 'unknown charsets must fail before reading');
+      assert.deepEqual(sizes, width ? [width * (bound + (width > 1 ? 2 : 1))] : [], 'unknown charsets must fail before reading');
       if (width) {
         const expected = createHash('sha256').update('a'.repeat(bound + 1)).digest('hex') + ':oversize';
         assert.equal((f.relay as any).sensitiveTextHash, expected);
@@ -3898,7 +3902,7 @@ for (const [charset, value, bound] of [
         + (utf8.length >= bound + 1 ? ':oversize' : '');
       assert.equal((f.relay as any).sensitiveTextHash, expected, 'identity includes the same partial UTF-8 byte as ordinary capture');
       const width = /16/.test(charset) ? 2 : /32/.test(charset) ? 4 : 1;
-      assert.deepEqual(sizes, [width * (bound + 1)]);
+      assert.deepEqual(sizes, [width * (bound + (width > 1 ? 2 : 1))]);
       assert.equal((f.relay as any).sensitiveRead.failures, 0);
       assert.deepEqual((f.frames[0].params as any).event.offers, []);
       assert.deepEqual((f.frames[0].params as any).payloads, {});
@@ -3975,5 +3979,52 @@ for (const shape of ['refused-before-lock', 'allowed-before-lock', 'popup-focus'
     } finally {
       extension.disable(); assert.equal(selectionHandlers.size, 0); assert.equal(timers.size, 0);
     }
+  });
+}
+
+
+for (const charset of ['utf-16', 'utf-32']) {
+  test(`fix7 D-A ${charset} mock consumes the BOM without adding UTF-8 bytes`, () => {
+    const width = charset === 'utf-16' ? 2 : 4;
+    const raw = encodedText('\ufeff' + 'a'.repeat(100), charset).subarray(0, width * 32);
+    const [utf8, consumed] = (globalThis as any).__captureShell.GLib.convert(raw, 'UTF-8', charset);
+    assert.equal(consumed, width * 32);
+    assert.deepEqual(utf8, new TextEncoder().encode('a'.repeat(31)), 'matches GLib with a capped BOM-bearing transfer');
+  });
+}
+
+for (const [charset, value, bound] of [
+  ['utf-16', 'a'.repeat(100), 31], ['utf-32', 'a'.repeat(100), 31],
+  ['utf-16', 'a'.repeat(31), 31], ['utf-32', 'a'.repeat(31), 31],
+  ['utf-16le', 'a'.repeat(31) + '😀 suffix', 31],
+  ['utf-16be', 'a'.repeat(31) + '😀 suffix', 31],
+  ['utf-16le', 'a'.repeat(32) + '😀 suffix', 31],
+  ['utf-16le', 'ë\ud800', 1],
+] as const) {
+  test(`fix7 D-A ${charset} keeps a matching identity for ${value.length} units at bound ${bound}`, async () => {
+    const f = fixture(false, new PollDiff({ maxBytes: bound }));
+    const bom = /^utf-(16|32)$/.test(charset) ? '\ufeff' : '';
+    const raw = encodedText(bom + value, charset); const sizes: number[] = [];
+    boundedTransfer = (_t: number, _m: string, max: number, stream: any, _c: any, done: any) => {
+      sizes.push(max); stream.write(raw.subarray(0, max)); done(null, { ok: true });
+    };
+    mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
+    try {
+      await f.poll();
+      const utf8 = new TextEncoder().encode(value);
+      const expected = createHash('sha256').update(utf8.subarray(0, bound + 1)).digest('hex')
+        + (utf8.length >= bound + 1 ? ':oversize' : '');
+      assert.equal((f.relay as any).sensitiveTextHash, expected, 'converted identity uses the ordinary UTF-8 prefix');
+      assert.equal((f.relay as any).sensitiveRead.failures, 0);
+      const width = /16/.test(charset) ? 2 : 4;
+      assert.deepEqual(sizes, [width * (bound + 2)]);
+      assert.deepEqual((f.frames[0].params as any).event.offers, []);
+      assert.deepEqual((f.frames[0].params as any).payloads, {});
+      boundedTransfer = (_t: number, _m: string, max: number, stream: any, _c: any, done: any) => {
+        stream.write(utf8.subarray(0, max)); done(null, { ok: true });
+      };
+      mimeRead = () => ['UTF8_STRING']; ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, 1, 'the ordinary re-offer stays private');
+    } finally { f.relay.stop(); }
   });
 }
