@@ -648,7 +648,7 @@ export class CaptureRelay {
       const failedIdentityOffers: CachedBinaryOffer[] = [];
       let textRead = false;
       let exhaustedText = false;
-      let discardOfficePictures = false;
+      let discardOfficePictures: boolean | null = null;
       // A change during this read sets the flag again for the next poll.
       const changed = this.ownerChanged || this.selectionHandler === null;
       if (changed) { this.binaryOffers.clear(); this.textOffer = null; this.identityOffer = null; }
@@ -722,9 +722,13 @@ export class CaptureRelay {
             if (this.sensitiveTextHash !== null && hash === this.sensitiveTextHash) { this.ipc.relay.recordSuccess(); return; }
             offers.push(textOffer);
           }
-          discardOfficePictures = this.diff.officePicturePolicy(offers, focusedAppIds).discard;
         } else {
-          if (mime.startsWith('image/') && discardOfficePictures) continue;
+          if (mime.startsWith('image/')) {
+            // All plain text, including cached exact targets, is available now.
+            // Decide once so discarded pictures cannot delay the text report.
+            discardOfficePictures ??= this.diff.officePicturePolicy(offers, focusedAppIds).discard;
+            if (discardOfficePictures) continue;
+          }
           if (this.diff.skipRead(mime, offers)) { offers.push({ mime, sizeUnknown: true }); continue; }
           // Images, file lists and rich text: read the bytes, so the extension
           // (the only capture path on GNOME Wayland) stores the whole clip.

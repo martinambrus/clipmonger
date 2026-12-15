@@ -750,7 +750,7 @@ export class CaptureRelay {
             const failedIdentityOffers = [];
             let textRead = false;
             let exhaustedText = false;
-            let discardOfficePictures = false;
+            let discardOfficePictures = null;
             // A change during this read sets the flag again for the next poll.
             const changed = this.ownerChanged || this.selectionHandler === null;
             if (changed) {
@@ -841,11 +841,15 @@ export class CaptureRelay {
                         }
                         offers.push(textOffer);
                     }
-                    discardOfficePictures = this.diff.officePicturePolicy(offers, focusedAppIds).discard;
                 }
                 else {
-                    if (mime.startsWith('image/') && discardOfficePictures)
-                        continue;
+                    if (mime.startsWith('image/')) {
+                        // All plain text, including cached exact targets, is available now.
+                        // Decide once so discarded pictures cannot delay the text report.
+                        discardOfficePictures ??= this.diff.officePicturePolicy(offers, focusedAppIds).discard;
+                        if (discardOfficePictures)
+                            continue;
+                    }
                     if (this.diff.skipRead(mime, offers)) {
                         offers.push({ mime, sizeUnknown: true });
                         continue;

@@ -5053,6 +5053,45 @@ test('round7 item1 strict normalized text still honors a password hint beyond th
   } finally { f.relay.stop(); }
 });
 
+for (const bounded of [false, true]) {
+  for (const pictureFailure of ['failure', 'stall']) {
+    test(`round7 item2 parameterized Office text skips a ${pictureFailure} picture, bounded=${bounded}`, async () => {
+      const target = 'text/plain;format=flowed';
+      const diff = new PollDiff({ formats: [target, 'image/png'] });
+      const f = fixture(false, diff);
+      const raw = new TextEncoder().encode('Office text');
+      const reads: string[] = [];
+      mimeRead = () => ['image/png', target, 'application/x-openoffice-objectdescriptor-xml'];
+      contentRead = (mime, done) => {
+        reads.push(mime);
+        if (mime === target) done({ get_data: () => raw });
+        else if (pictureFailure === 'failure') done(null);
+      };
+      if (bounded) boundedTransfer = (_type: number, mime: string, _bound: number, stream: any, _cancel: any, done: any) => {
+        reads.push(mime);
+        if (mime === target) { stream.write(raw); done(null, { ok: true }); }
+        else if (pictureFailure === 'failure') done(null, { ok: false });
+      };
+      try {
+        for (let poll = 0; poll < 2; poll++) {
+          let settled = false;
+          const pending = f.poll().then(() => { settled = true; });
+          for (let tick = 0; tick < 30 && !settled; tick++) await Promise.resolve();
+          const stalled = !settled;
+          if (stalled) await expireClipboardRead();
+          await pending;
+          assert.equal(stalled, false, 'discarded pictures must not hold back the text');
+          assert.equal(f.frames.length, 1, 'text is delivered on the first poll without duplicates');
+          const params = f.frames[0].params as any;
+          assert.deepEqual(params.payloads, [{ mime: target, inline_b64: Buffer.from(raw).toString('base64') }]);
+          assert.equal(params.event.offers.some((offer: any) => offer.mime.startsWith('image/')), false);
+          assert.deepEqual(reads, [target], 'cached text must also decide picture policy before any image read');
+        }
+      } finally { f.relay.stop(); }
+    });
+  }
+}
+
 for (const charset of ['US-ASCII', 'UTF-16LE']) {
   for (const release of ['expiry', 'owner']) {
     test(`round6 item3 deterministic identity conversion refusal is cached: charset=${charset}, release=${release}`, async () => {
