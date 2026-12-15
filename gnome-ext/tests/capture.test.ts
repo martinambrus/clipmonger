@@ -2781,8 +2781,9 @@ test('t19 sensitive observation never falls back to unbounded St reads', async (
     assert.equal(f.frames.length, 1, 'capture stays closed when the hinted identity is unavailable');
     assert.equal((f.frames[0].params as any).event.sensitive, true);
     f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
-    await f.poll(); text = 'new allowed copy after known self-write'; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 1);
+    await f.poll(); mimeRead = () => ['text/plain', 'text/html'];
+    text = 'new allowed copy after known self-write'; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 2);
   } finally { display.get_selection = selection; f.relay.stop(); }
 });
 
@@ -2821,17 +2822,17 @@ test('t19 config change during a sensitive transfer retains the original prefix 
 });
 
 for (const failures of [1, 5]) {
-  test(`fix1 item1 unidentified copies stay private after ${failures} failed hinted reads`, async () => {
+  test(`fix1 item1 unrelated copies resume after ${failures} failed hinted reads`, async () => {
     const f = fixture();
     mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
     textRead = done => done(null);
     try {
       for (let i = 0; i < failures; i++) await f.poll();
-      mimeRead = () => ['text/plain']; textRead = done => done(text);
+      mimeRead = () => ['text/plain', 'text/html']; textRead = done => done(text);
       for (const value of ['ordinary A', 'ordinary B', 'ordinary C']) {
         text = value; ownerChanged!(); await f.poll();
       }
-      assert.equal(f.frames.length, 1);
+      assert.equal(f.frames.length, 4);
     } finally { f.relay.stop(); }
   });
 }
@@ -5320,7 +5321,8 @@ for (const mode of ['unsupported-hint', 'unsupported-reoffer', 'failed-text', 'f
     const exact = 'text/plain;charset=unknown-charset;format=flowed';
     const f = fixture(false, new PollDiff({ formats: ['text/plain', exact, 'text/html', 'text/rtf'] }));
     try {
-      mimeRead = () => [mode === 'unsupported-hint' ? 'text/plain;charset=unknown-charset' : 'text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+      mimeRead = () => [mode === 'unsupported-hint' ? 'text/plain;charset=unknown-charset' : 'text/plain;charset=utf-8',
+        ...(mode === 'unsupported-hint' ? ['text/html', 'text/rtf'] : []), PASSWORD_HINT_MIME];
       text = 'private text'; await f.poll();
       const before = f.frames.length;
       mimeRead = () => [...(mode === 'html-only' ? [] : [mode === 'failed-exact' ? exact
@@ -5341,9 +5343,9 @@ test('t24 item6 unidentified password refusal expires after one hour', async () 
   const monotonic = glib.get_monotonic_time; let now = 1000000;
   glib.get_monotonic_time = () => now;
   try {
-    mimeRead = () => ['text/plain;charset=unsupported', PASSWORD_HINT_MIME];
+    mimeRead = () => ['text/plain;charset=unsupported', 'text/html', PASSWORD_HINT_MIME];
     await f.poll();
-    mimeRead = () => ['text/html']; ownerChanged!();
+    mimeRead = () => ['text/plain;charset=unsupported', 'text/html']; ownerChanged!();
     now += 3600 * 1000000 - 1; await f.poll();
     assert.equal(f.frames.length, 1); assert.deepEqual(contentReads, []);
     now++; await f.poll();
@@ -5472,10 +5474,46 @@ test('t24 item6 an unread second hinted copy cannot reuse the first password ide
     mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
     text = 'first private text'; await f.poll();
     textRead = done => done(null); await f.poll();
-    mimeRead = () => ['text/plain', 'text/html'];
+    mimeRead = () => ['text/plain;charset=utf-8'];
     text = 'second private text'; textRead = done => done(text);
     for (let poll = 0; poll < 5; poll++) await f.poll();
     assert.equal(f.frames.length, 1);
     assert.deepEqual(contentReads, []);
   } finally { f.relay.stop(); }
+});
+
+for (const kind of ['empty', 'no-text', 'unrelated', 'same-shape'] as const) {
+  test(`round1 D1 unidentified hinted copy: ${kind}`, async () => {
+    const f = fixture();
+    const warn = console.warn; const warnings: string[] = [];
+    console.warn = message => warnings.push(String(message));
+    try {
+      mimeRead = () => [...(kind === 'no-text' ? [] : ['text/plain;charset=utf-8']), 'text/html', PASSWORD_HINT_MIME];
+      text = kind === 'empty' ? '' : 'secret';
+      if (kind === 'unrelated' || kind === 'same-shape') textRead = done => done(null);
+      await f.poll(); await f.poll();
+      assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length,
+        kind === 'unrelated' || kind === 'same-shape' ? 1 : 0);
+      textRead = done => done('public copy');
+      mimeRead = () => kind === 'unrelated' ? ['text/plain'] : ['text/html', 'text/plain;charset=utf-8'];
+      ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, kind === 'same-shape' ? 1 : 2);
+    } finally { console.warn = warn; f.relay.stop(); }
+  });
+}
+
+test('round1 D1 normalized MIME lists and one expiry warning', async () => {
+  const f = fixture(); const glib = (globalThis as any).__captureShell.GLib;
+  const monotonic = glib.get_monotonic_time; let now = 1000000;
+  const warn = console.warn; const warnings: string[] = [];
+  glib.get_monotonic_time = () => now; console.warn = m => warnings.push(String(m));
+  try {
+    mimeRead = () => ['text/plain;charset=unsupported', 'text/html', PASSWORD_HINT_MIME]; await f.poll();
+    now += 100; await f.poll();
+    mimeRead = () => [' TEXT/HTML ', 'text/plain; charset=unsupported']; ownerChanged!();
+    await f.poll(); assert.equal(f.frames.length, 1);
+    now = 3600 * 1000000 + 1000000; await f.poll(); await f.poll();
+    assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length, 1);
+    assert.equal(warnings.filter(m => m.includes('unidentified password refusal lifted')).length, 1);
+  } finally { glib.get_monotonic_time = monotonic; console.warn = warn; f.relay.stop(); }
 });
