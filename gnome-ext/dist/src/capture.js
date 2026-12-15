@@ -251,6 +251,14 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
                         finish({ ...offer, identityHash });
                         return;
                     }
+                    if (normalizeText) {
+                        const raw = output.steal_as_bytes().get_data() ?? new Uint8Array();
+                        const bytes = normalizedSecret(raw, charset, size >= readSize, limit);
+                        finish(bytes.length > Math.min(limit, maxBytes)
+                            ? { mime, sizeHint: bytes.length, sizeUnknown: size >= readSize }
+                            : contentOffer(mime, bytes, Math.min(limit, maxBytes)));
+                        return;
+                    }
                     // Reaching the bound says nothing about the unseen suffix.
                     if (size >= limit + 1)
                         finish({ mime, sizeHint: limit + 1, sizeUnknown: true });
@@ -271,13 +279,15 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
         }
     });
 }
-async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes, text = false, identity = false, identityBound = limit) {
-    const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound);
+async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes, text = false, identity = false, identityBound = limit, normalizeText = false) {
+    const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound, normalizeText);
     if (bounded) {
         const offer = await bounded;
         if (offer !== undefined)
             return offer;
     }
+    if (normalizeText)
+        return null;
     if (text) {
         // This rare fallback lets St convert the owner's charset to UTF-8. St has
         // no read bound, so check the encoded size before retaining the bytes.
@@ -715,15 +725,18 @@ export class CaptureRelay {
                     // get_text may answer via callback or via a returned promise,
                     // depending on Shell version; a callback that never fires must
                     // not wedge isReading.
-                    // Raw bytes must be known UTF-8. Bare text/plain has no explicit
-                    // charset, so leave it and other encodings to St's text negotiation.
+                    // Bare text/plain still needs St negotiation. Declared charsets
+                    // use the same bounded conversion as sensitive text.
                     const target = mimesKnown ? (mimes.find(m => UTF8_TEXT_MIME.test(m))
-                        ?? mimes.find(m => m === 'UTF8_STRING') ?? null) : null;
+                        ?? mimes.find(m => m === 'UTF8_STRING')
+                        ?? mimes.find(m => m.length <= 128 && CHARSET_TEXT_MIME.test(m)) ?? null) : null;
+                    const normalizeText = target !== null && CHARSET_TEXT_MIME.test(target) && !UTF8_TEXT_MIME.test(target);
+                    const textMime = normalizeText ? 'text/plain;charset=utf-8' : 'text/plain';
                     const identity = this.sensitiveTextHash !== null;
                     const bound = this.sensitiveTextBound;
                     const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}:${identity}:${bound}`;
                     const textOffer = this.textOffer?.key === key ? this.textOffer.offer
-                        : await readOffer(reads, this.boundedState, clipboard, 'text/plain', target, limit, this.diff.maxBytes, true, identity, bound);
+                        : await readOffer(reads, this.boundedState, clipboard, textMime, target, limit, this.diff.maxBytes, true, identity, bound, normalizeText);
                     if (!readyAfterRead())
                         return;
                     // A new owner needs its own allowance, including when it changes
