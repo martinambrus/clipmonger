@@ -2212,7 +2212,7 @@ test('bounded text prefers UTF-8 targets independent of offer order', async () =
   }
 });
 
-test('text without an explicit UTF-8 target uses St to encode Latin-1 as UTF-8', async () => {
+test('declared Latin-1 uses bounded conversion while bare text uses St', async () => {
   for (const mimes of [
     ['text/plain;charset=iso-8859-1'],
     ['text/plain;charset=iso-8859-1', 'text/plain'],
@@ -2231,16 +2231,17 @@ test('text without an explicit UTF-8 target uses St to encode Latin-1 as UTF-8',
     try {
       await f.poll();
       const params = f.frames[0].params as any;
-      assert.equal(params.payloads['text/plain'], Buffer.from('café').toString('base64'));
-      assert.deepEqual(params.event.offers, [{ mime: 'text/plain', bytes_hint: 5 }]);
-      assert.equal(textReads, 1);
-      assert.deepEqual(reads, []);
+      const mime = mimes[0].includes('charset') ? 'text/plain;charset=utf-8' : 'text/plain';
+      assert.equal(params.payloads[mime], Buffer.from('café').toString('base64'));
+      assert.deepEqual(params.event.offers, [{ mime, bytes_hint: 5 }]);
+      assert.equal(textReads, mimes[0].includes('charset') ? 0 : 1);
+      assert.deepEqual(reads, mimes[0].includes('charset') ? [mimes[0]] : []);
       assert.deepEqual(contentReads, []);
     } finally { f.relay.stop(); }
   }
 });
 
-test('St charset conversion still applies limits to the UTF-8 byte length', async () => {
+test('bounded charset conversion applies limits to the UTF-8 byte length', async () => {
   for (const formatLimit of [false, true]) {
     const f = fixture(false, new PollDiff(formatLimit
       ? { maxBytes: 100, formatLimits: { text: 4 } } : { maxBytes: 4 }));
@@ -2255,9 +2256,9 @@ test('St charset conversion still applies limits to the UTF-8 byte length', asyn
       await f.poll();
       const params = f.frames[0].params as any;
       assert.deepEqual(params.payloads, {});
-      assert.equal(textReads, 1);
-      assert.deepEqual(reads, []);
-      assert.deepEqual(params.event.truncated, formatLimit ? [] : ['text/plain']);
+      assert.equal(textReads, 0);
+      assert.deepEqual(reads, ['text/plain;charset=iso-8859-1']);
+      assert.deepEqual(params.event.truncated, formatLimit ? [] : ['text/plain;charset=utf-8']);
     } finally { f.relay.stop(); }
   }
 });
@@ -4122,6 +4123,29 @@ for (const charset of [...singleByteAliases, 'ISO-8859-12', 'unknown charset', '
       if (supported) {
         mimeRead = () => ['UTF8_STRING']; ownerChanged!(); await f.poll();
         assert.equal(f.frames.length, 1, 'a recognised alias retains the ordinary prefix identity');
+      }
+    } finally { f.relay.stop(); }
+  });
+}
+
+for (const charset of ['iso-8859-1', 'windows-1252', 'utf-16le', 'utf-32be', 'unknown-charset']) {
+  test(`t22 item3 ordinary ${charset} text is bounded and normalized`, async () => {
+    const f = fixture();
+    const value = 'café';
+    const raw = encodedText(value, charset); const calls: string[] = [];
+    mimeRead = () => [`text/plain;charset=${charset}`];
+    textRead = done => done(null);
+    boundedTransfer = (_type: number, target: string, bound: number, stream: any, _cancel: any, done: any) => {
+      calls.push(target); stream.write(raw.subarray(0, bound)); done(null, { ok: true });
+    };
+    try {
+      await f.poll();
+      assert.equal(textReads, 0);
+      if (charset === 'unknown-charset') { assert.deepEqual(calls, []); assert.equal(f.frames.length, 0); }
+      else {
+        assert.deepEqual(calls, [`text/plain;charset=${charset}`]);
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual((f.frames[0].params as any).payloads, { 'text/plain;charset=utf-8': Buffer.from(value).toString('base64') });
       }
     } finally { f.relay.stop(); }
   });

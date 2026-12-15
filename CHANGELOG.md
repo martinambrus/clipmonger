@@ -189,6 +189,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - A copy whose formats are all over their size limits is no longer ignored
   when it comes right after a paste from Clipmonger.
+- GNOME captures text offered in supported non-UTF-8 encodings and stores the converted UTF-8 text.
+
 - GNOME matches configured clipboard format names exactly, treating plain text and its standard UTF-8 name as equivalents.
 
 - GNOME keeps text and pictures when a program offers many clipboard formats and still captures copies advertising more than 256 formats.
