@@ -319,7 +319,7 @@ async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes,
 function selectionMimes(selection) {
     try {
         const mimes = selection?.get_mimetypes?.(Meta.SelectionType.SELECTION_CLIPBOARD);
-        return Array.isArray(mimes) ? mimes.slice().sort().join('\n') : null;
+        return Array.isArray(mimes) ? mimes.slice(0, 256).sort().join('\n') : null;
     }
     catch {
         return null;
@@ -638,7 +638,7 @@ export class CaptureRelay {
             // Privacy signals precede source refusal decisions and ordinary reads.
             const privacy = this.diff.preflight(mimes);
             if (privacy?.kind === 'Sensitive') {
-                const key = mimes.join('\n');
+                const key = boundedMimes.join('\n');
                 if (this.sensitiveRead?.key !== key || this.sensitiveRead.generation !== ownerGeneration)
                     this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0 };
                 const observation = this.sensitiveRead;

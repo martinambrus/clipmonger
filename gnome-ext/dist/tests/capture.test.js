@@ -5708,3 +5708,22 @@ for (const recoverLater of [false, true]) {
         }
     });
 }
+test('round2 native selection and sensitive keys cap names before sorting or joining', async () => {
+    const f = fixture();
+    const capped = [PASSWORD_HINT_MIME, 'UTF8_STRING', ...Array.from({ length: 254 }, (_, i) => `application/x-${i}`)];
+    nativeMimeTypes = [...capped, 'application/x-tail'];
+    mimeRead = () => nativeMimeTypes;
+    try {
+        ownerChanged();
+        assert.equal(f.relay.privacyMemory.copySource.mimes, capped.slice().sort().join('\n'));
+        await f.poll();
+        assert.equal(f.relay.sensitiveRead.key, capped.join('\n'));
+        const frames = f.frames.length;
+        nativeMimeTypes = [...capped, 'application/x-other-tail'];
+        await f.poll();
+        assert.equal(f.frames.length, frames, 'a change outside the cap leaves the sensitive copy key stable');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
