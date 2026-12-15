@@ -353,6 +353,7 @@ export class CaptureRelay {
     lastOtherFocus = { ids: [], appId: null };
     /** Reuse non-text reads while the owner and limits stay the same. */
     binaryOffers = new Map();
+    binaryLimitsKey = '';
     ownerChanged = true;
     observedOwnerChange = false;
     /** The sensitive clipboard already reported (one privacy skip per copy,
@@ -415,6 +416,8 @@ export class CaptureRelay {
                 forgetCopySource(this.privacyMemory);
             this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
                 if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
+                    this.binaryOffers.clear();
+                    this.textOffer = null;
                     this.observedOwnerChange = true;
                     this.initialCapture = false;
                     this.ownerGeneration++;
@@ -447,6 +450,8 @@ export class CaptureRelay {
     stop() {
         this.stopped = true;
         this.reads.cancel();
+        this.binaryOffers.clear();
+        this.textOffer = null;
         if (this.timer !== null) {
             GLib.source_remove(this.timer);
             this.timer = null;
@@ -611,6 +616,12 @@ export class CaptureRelay {
             });
             if (reads.cancelled || this.captureBlockedByDenylist())
                 return;
+            const limitsKey = JSON.stringify([this.diff.maxBytes, this.diff.formatLimits]);
+            if (limitsKey !== this.binaryLimitsKey) {
+                this.binaryLimitsKey = limitsKey;
+                this.binaryOffers.clear();
+                this.textOffer = null;
+            }
             // Privacy signals precede source refusal decisions and ordinary reads.
             const privacy = this.diff.preflight(mimes);
             if (privacy?.kind === 'Sensitive') {
@@ -684,13 +695,20 @@ export class CaptureRelay {
                 this.ipc.relay.recordSuccess();
                 return;
             }
-            const binaryReadOwner = `${ownerGeneration}:${mimes.slice().sort().join('\n')}`;
+            const binaryReadOwner = `${ownerGeneration}:${mimes.slice(0, 256).sort().join('\n')}`;
             if (binaryReadOwner !== this.binaryReadOwner) {
                 this.binaryReadOwner = binaryReadOwner;
+                this.binaryOffers.clear();
                 this.binaryReadFailures = 0;
             }
             // Select UTF-8 MIME variants alike, but request the owner's original name.
             const selected = this.diff.captureMimes(mimes.slice(0, 256).map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
+            // A producer can change its advertised formats without a new owner.
+            // Keep at most the formats this poll can actually report.
+            const selectedNames = new Set(selected);
+            for (const mime of this.binaryOffers.keys())
+                if (!selectedNames.has(mime))
+                    this.binaryOffers.delete(mime);
             const offers = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
             const failedBinaryOffers = [];
             let textRead = false;

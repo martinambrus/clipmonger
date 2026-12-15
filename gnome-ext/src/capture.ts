@@ -308,6 +308,7 @@ export class CaptureRelay {
   private lastOtherFocus: FocusIds = { ids: [], appId: null };
   /** Reuse non-text reads while the owner and limits stay the same. */
   private binaryOffers = new Map<string, CachedBinaryOffer>();
+  private binaryLimitsKey = '';
   private ownerChanged = true;
   private observedOwnerChange = false;
   /** The sensitive clipboard already reported (one privacy skip per copy,
@@ -367,6 +368,7 @@ export class CaptureRelay {
         forgetCopySource(this.privacyMemory);
       this.selectionHandler = selection?.connect('owner-changed', (_s: any, type: number) => {
         if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
+          this.binaryOffers.clear(); this.textOffer = null;
           this.observedOwnerChange = true;
           this.initialCapture = false; this.ownerGeneration++; this.ownerChanged = true; this.sensitiveReported = null;
           const source = { generation: this.ownerGeneration, focus: null as FocusIds | null,
@@ -393,6 +395,7 @@ export class CaptureRelay {
   stop(): void {
     this.stopped = true;
     this.reads.cancel();
+    this.binaryOffers.clear(); this.textOffer = null;
     if (this.timer !== null) { GLib.source_remove(this.timer); this.timer = null; }
     if (this.selectionHandler !== null) {
       try { this.selection?.disconnect(this.selectionHandler); } catch { /* shell gone */ }
@@ -528,6 +531,11 @@ export class CaptureRelay {
         } catch { done(null); }
       });
       if (reads.cancelled || this.captureBlockedByDenylist()) return;
+      const limitsKey = JSON.stringify([this.diff.maxBytes, this.diff.formatLimits]);
+      if (limitsKey !== this.binaryLimitsKey) {
+        this.binaryLimitsKey = limitsKey;
+        this.binaryOffers.clear(); this.textOffer = null;
+      }
       // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(mimes);
       if (privacy?.kind === 'Sensitive') {
@@ -590,13 +598,18 @@ export class CaptureRelay {
       if (this.pendingSensitive) await this.deliverSensitive();
       if (!readyAfterRead()) return;
       if (sourcePrivacy || (this.selectionHandler !== null && this.refusedSource)) { this.ipc.relay.recordSuccess(); return; }
-      const binaryReadOwner = `${ownerGeneration}:${mimes.slice().sort().join('\n')}`;
+      const binaryReadOwner = `${ownerGeneration}:${mimes.slice(0, 256).sort().join('\n')}`;
       if (binaryReadOwner !== this.binaryReadOwner) {
         this.binaryReadOwner = binaryReadOwner;
+        this.binaryOffers.clear();
         this.binaryReadFailures = 0;
       }
       // Select UTF-8 MIME variants alike, but request the owner's original name.
       const selected = this.diff.captureMimes(mimes.slice(0, 256).map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
+      // A producer can change its advertised formats without a new owner.
+      // Keep at most the formats this poll can actually report.
+      const selectedNames = new Set(selected);
+      for (const mime of this.binaryOffers.keys()) if (!selectedNames.has(mime)) this.binaryOffers.delete(mime);
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
       const failedBinaryOffers: CachedBinaryOffer[] = [];
       let textRead = false;
