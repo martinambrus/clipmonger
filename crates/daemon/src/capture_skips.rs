@@ -1,94 +1,88 @@
-//! Digests of explicitly skipped copies survive relay and daemon restarts.
+//! Short-lived identities of copies explicitly skipped by the user.
 use std::collections::VecDeque;
-use std::io::{Read as _, Write as _};
-use std::path::{Path, PathBuf};
-
-use clipmonger_ipc::proto::IpcError;
+use std::time::{Duration, Instant};
 
 const MAX_SKIPS: usize = 128;
+const SKIP_LIFETIME: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
 pub(super) struct CaptureSkips {
-    profile: PathBuf,
-    hashes: VecDeque<String>,
-}
-
-fn unavailable() -> IpcError {
-    IpcError::new("unavailable", "capture skip memory unavailable".into())
+    hashes: VecDeque<(String, Instant)>,
 }
 
 impl CaptureSkips {
-    fn load(&mut self, profile: &Path) -> Result<(), IpcError> {
-        if self.profile == profile {
-            return Ok(());
-        }
-        let path = profile.join("capture-skips");
-        let mut bytes = Vec::new();
-        match std::fs::File::open(path) {
-            Ok(file) => {
-                file.take((MAX_SKIPS * 65 + 1) as u64)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| unavailable())?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(unavailable()),
-        }
-        let text = std::str::from_utf8(&bytes).map_err(|_| unavailable())?;
-        let hashes: VecDeque<String> = text.lines().map(str::to_owned).collect();
-        if hashes.len() > MAX_SKIPS
-            || hashes
-                .iter()
-                .any(|hash| !clipmonger_core::hash::is_canonical_hash(hash))
-        {
-            return Err(unavailable());
-        }
-        self.hashes = hashes;
-        self.profile = profile.to_path_buf();
-        Ok(())
+    pub(super) fn contains(&mut self, hash: &str, now: Instant) -> bool {
+        self.forget_expired(now);
+        self.hashes.iter().any(|(known, _)| known == hash)
     }
 
-    pub(super) fn contains(&mut self, profile: &Path, hash: &str) -> Result<bool, IpcError> {
-        self.load(profile)?;
-        Ok(self.hashes.iter().any(|known| known == hash))
+    pub(super) fn remember(&mut self, hash: String, now: Instant) {
+        self.forget_expired(now);
+        // A newly consumed skip gets its own full lifetime and FIFO position.
+        self.hashes.retain(|(known, _)| known != &hash);
+        if self.hashes.len() == MAX_SKIPS {
+            self.hashes.pop_front();
+        }
+        self.hashes.push_back((hash, now));
     }
 
-    pub(super) fn remember(&mut self, profile: &Path, hash: String) -> Result<(), IpcError> {
-        self.load(profile)?;
-        if self.hashes.contains(&hash) {
-            return Ok(());
+    pub(super) fn forget_expired(&mut self, now: Instant) {
+        self.hashes
+            .retain(|(_, recorded)| now.saturating_duration_since(*recorded) < SKIP_LIFETIME);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round1_skip_memory_never_writes_to_profile() {
+        let profile = std::env::temp_dir().join(format!("cm-skip-memory-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&profile).unwrap();
+        let mut skips = CaptureSkips::default();
+        let now = Instant::now();
+        skips.remember("a".repeat(64), now);
+        assert!(skips.contains(&"a".repeat(64), now));
+        let files = std::fs::read_dir(&profile).unwrap().count();
+        std::fs::remove_dir_all(&profile).unwrap();
+        assert_eq!(files, 0, "skip identities must stay in memory");
+    }
+
+    #[test]
+    fn round1_skip_memory_evicts_the_oldest_at_128() {
+        let mut skips = CaptureSkips::default();
+        let now = Instant::now();
+        for index in 0..MAX_SKIPS {
+            skips.remember(format!("{index:064x}"), now);
         }
-        let mut hashes = self.hashes.clone();
-        if hashes.len() == MAX_SKIPS {
-            hashes.pop_front();
-        }
-        hashes.push_back(hash);
-        // Tests without a serving profile still exercise in-memory reconnects.
-        if !profile.as_os_str().is_empty() {
-            let temp = profile.join(format!(".capture-skips-{}", uuid::Uuid::now_v7()));
-            let result = (|| {
-                let mut options = std::fs::OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt as _;
-                    options.mode(0o600);
-                }
-                let mut file = options.open(&temp)?;
-                for hash in &hashes {
-                    writeln!(file, "{hash}")?;
-                }
-                file.sync_all()?;
-                std::fs::rename(&temp, profile.join("capture-skips"))?;
-                #[cfg(unix)]
-                std::fs::File::open(profile)?.sync_all()?;
-                Ok::<(), std::io::Error>(())
-            })();
-            if result.is_err() {
-                let _ = std::fs::remove_file(temp);
-                return Err(unavailable());
-            }
-        }
-        self.hashes = hashes;
-        Ok(())
+        assert!(skips.contains(&format!("{:064x}", 0), now));
+        skips.remember(format!("{:064x}", MAX_SKIPS), now);
+        assert!(!skips.contains(&format!("{:064x}", 0), now));
+        assert!(skips.contains(&format!("{:064x}", 1), now));
+        assert_eq!(skips.hashes.len(), MAX_SKIPS);
+    }
+
+    #[test]
+    fn round1_skip_memory_expires_each_identity_after_one_hour() {
+        let mut skips = CaptureSkips::default();
+        let now = Instant::now();
+        skips.remember("old".into(), now);
+        skips.remember("new".into(), now + Duration::from_secs(1));
+        assert!(skips.contains("old", now + SKIP_LIFETIME - Duration::from_nanos(1)));
+        assert!(!skips.contains("old", now + SKIP_LIFETIME));
+        assert!(skips.contains("new", now + SKIP_LIFETIME));
+        assert!(!skips.contains("new", now + SKIP_LIFETIME + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn round1_repeated_skip_refreshes_only_that_identity() {
+        let mut skips = CaptureSkips::default();
+        let now = Instant::now();
+        skips.remember("again".into(), now);
+        skips.remember("other".into(), now);
+        skips.remember("again".into(), now + Duration::from_secs(1));
+        assert!(skips.contains("again", now + SKIP_LIFETIME));
+        assert!(!skips.contains("other", now + SKIP_LIFETIME));
     }
 }
