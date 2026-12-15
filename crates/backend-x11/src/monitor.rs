@@ -30,7 +30,7 @@ use crate::session::{self, Atoms, ServerState, TRANSFER_TIMEOUT};
 /// 2-byte probe is dropped, so any `3 <= min_len <= 20` works).
 const PRIMARY_MIN_LEN: u64 = 3;
 /// Password-hint target marking a capture sensitive.
-const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+use clipmonger_platform::types::PASSWORD_HINT;
 
 /// Monitor subscription options (frozen API: exactly these fields).
 #[derive(Debug, Clone)]

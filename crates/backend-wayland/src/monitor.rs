@@ -21,7 +21,7 @@ use clipmonger_platform::types::{
 use crate::primary::PrimaryDebouncer;
 
 /// Password-hint MIME marking a capture sensitive (never stored).
-const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+use clipmonger_platform::types::PASSWORD_HINT;
 /// Preferred MIME probed to measure a primary offer's length.
 const TEXT_MIME: &str = "text/plain";
 

@@ -3,6 +3,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use clipmonger_platform::traits::CaptureSnapshot;
+use clipmonger_platform::types::PASSWORD_HINT;
 use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, Error, FormatOffer, Result};
 
 struct Request {
@@ -63,7 +64,7 @@ pub(crate) fn snapshot(event: &CaptureEvent) -> Result<CaptureSnapshot> {
     };
     let mimes = mimes.recv().map_err(|_| unavailable())??;
     let mut event = event.clone();
-    event.sensitive |= mimes.iter().any(|mime| mime == "x-kde-passwordManagerHint");
+    event.sensitive |= mimes.iter().any(|mime| mime == PASSWORD_HINT);
     event.selection_indicator = None;
     event.offers = mimes
         .into_iter()

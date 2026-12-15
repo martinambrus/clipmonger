@@ -1,5 +1,8 @@
 //! Shared platform types: handles, capture events, caps, errors.
 
+/// Linux clipboard marker used by password managers to request private handling.
+pub const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
 /// Thread-affinity declared per platform trait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Affinity {
