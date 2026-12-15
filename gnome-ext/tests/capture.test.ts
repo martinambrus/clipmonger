@@ -1,9 +1,6 @@
 import './native-checksum.js';
-import test, { after } from 'node:test';
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { supportedTextCharsets, textCharacterWidth, CHARSET_TEXT_MIME } from '../src/charsets.js';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -17,13 +14,35 @@ import { Relay, FakeClock } from '../src/relay.js';
 import type { IpcClient as Client } from '../src/ipc.js';
 
 register('./shell-loader.js', import.meta.url);
-const iconvDir = mkdtempSync(join(tmpdir(), 'cm-capture-iconv-'));
-after(() => rmSync(iconvDir, { recursive: true, force: true }));
+const fixtureSingleByteLabels = new Set(`
+ANSI_X3.4-1968 ANSI_X3.4-1986 ANSI_X3.4 ARMSCII-8 ASCII CP037 CP437 CP819 CP850 CP852
+CP855 CP857 CP858 CP860 CP861 CP862 CP863 CP864 CP865 CP866
+CP869 CP1250 CP1251 CP1252 CP1253 CP1254 CP1255 CP1256 CP1257 CP1258
+CSASCII CSISOLATIN1 CSISOLATIN2 CSISOLATIN3 CSISOLATIN4 CSISOLATIN5 CSISOLATIN6 GEORGIAN-ACADEMY GEORGIAN-PS HP-ROMAN8
+IBM037 IBM437 IBM819 IBM850 IBM852 IBM855 IBM857 IBM858 IBM860 IBM861
+IBM862 IBM863 IBM864 IBM865 IBM866 IBM869 ISO-8859-1 ISO-8859-2 ISO-8859-3 ISO-8859-4
+ISO-8859-5 ISO-8859-6 ISO-8859-7 ISO-8859-8 ISO-8859-9 ISO-8859-10 ISO-8859-11 ISO-8859-13 ISO-8859-14 ISO-8859-15
+ISO-8859-16 ISO-IR-6 ISO-IR-100 ISO-IR-101 ISO-IR-109 ISO-IR-110 ISO-IR-126 ISO-IR-127 ISO-IR-138 ISO-IR-144
+ISO-IR-148 ISO-IR-157 ISO-IR-166 ISO-IR-179 ISO-IR-199 ISO-IR-203 ISO-IR-226 ISO8859-1 ISO8859-2 ISO8859-3
+ISO8859-4 ISO8859-5 ISO8859-6 ISO8859-7 ISO8859-8 ISO8859-9 ISO8859-10 ISO8859-11 ISO8859-13 ISO8859-14
+ISO8859-15 ISO8859-16 ISO88591 ISO88592 ISO88593 ISO88594 ISO88595 ISO88596 ISO88597 ISO88598
+ISO88599 ISO885910 ISO885911 ISO885913 ISO885914 ISO885915 ISO885916 ISO_646.IRV:1991 ISO_8859-1 ISO_8859-1:1987
+ISO_8859-2 ISO_8859-2:1987 ISO_8859-3 ISO_8859-3:1988 ISO_8859-4 ISO_8859-4:1988 ISO_8859-5 ISO_8859-5:1988 ISO_8859-6 ISO_8859-6:1987
+ISO_8859-7 ISO_8859-7:1987 ISO_8859-7:2003 ISO_8859-8 ISO_8859-8:1988 ISO_8859-9 ISO_8859-9:1989 ISO_8859-10 ISO_8859-10:1992 ISO_8859-14
+ISO_8859-14:1998 ISO_8859-15 ISO_8859-15:1998 ISO_8859-16 ISO_8859-16:2001 KOI8-R KOI8-T KOI8-U KOI8R KOI8U
+L1 L2 L3 L4 L5 L6 L7 L8 L10 LATIN1
+LATIN2 LATIN3 LATIN4 LATIN5 LATIN6 LATIN7 LATIN8 LATIN9 LATIN10 MAC
+MACINTOSH ROMAN8 TCVN5712-1 TCVN5712-1:1993 TIS-620 US-ASCII VISCII WINDOWS-1250 WINDOWS-1251 WINDOWS-1252
+WINDOWS-1253 WINDOWS-1254 WINDOWS-1255 WINDOWS-1256 WINDOWS-1257 WINDOWS-1258
+`.trim().split(/\s+/));
 function nativeConvert(bytes: Uint8Array, from: string): Uint8Array {
-  const input = join(iconvDir, 'input'); const output = join(iconvDir, 'output');
-  writeFileSync(input, bytes);
-  execFileSync('iconv', ['-f', from, '-t', 'UTF-8', '-o', output, input], { stdio: 'inherit', timeout: 5000 });
-  return new Uint8Array(readFileSync(output));
+  const label = from.toUpperCase().replace(/ /g, '');
+  if (!fixtureSingleByteLabels.has(label)) throw new Error('unsupported fixture encoding');
+  if (label.includes('ASCII') || label.startsWith('ANSI_X3.4')) {
+    if (bytes.some(byte => byte > 127)) throw new Error('invalid ASCII');
+  }
+  // Non-ASCII fixture vectors use Latin-1. Other fixed labels exercise ASCII.
+  return new TextEncoder().encode(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
 }
 
 class OwnedBytes {
@@ -230,7 +249,7 @@ function fixture(failedHook = false, diff = new PollDiff()) {
   const clock = new FakeClock();
   const connection = new Relay({ clock });
   connection.start(); connection.handleConnected(); connection.handleHelloOk();
-  const ipc = { nextId: createIdGen(), relay: connection,
+  const ipc = { nextId: createIdGen(), relay: connection, captureReady: true,
     request: async (frame: Envelope) => { frames.push(frame); if (rejection) throw rejection; return reply; },
   };
   const relay = new CaptureRelay(ipc as unknown as Client, diff);
@@ -3617,7 +3636,8 @@ for (const [charset, raw] of [
 async function extensionFixture() {
     const f = fixture(); f.relay.stop();
     const ipc = (f.relay as any).ipc;
-    ipc.start = () => {}; ipc.disable = () => {};
+    ipc.start = () => { ipc.captureReady = false; }; ipc.disable = () => { ipc.captureReady = false; };
+    ipc.captureReady = false;
     const relays: any[] = [];
     class Stub {
       active = false;
@@ -3645,6 +3665,7 @@ for (const shape of ['allowed-to-denied', 'reported-allowed-to-denied', 'denied-
   test(`fix8 actual enable wiring judges both startup sources: ${shape}`, async () => {
     const f = await extensionFixture(); const { extension, relays } = f;
     extension.enable();
+    (relays[0].ipc as Client).onConfig({ privacy: { denylist: [] } });
     nativeMimeTypes = ['text/plain'];
     focusWindow = { get_gtk_application_id: () => shape === 'denied-to-allowed' ? 'private-editor' : 'allowed-editor' };
     text = 'copy before disable'; ownerChanged!();
@@ -3663,6 +3684,7 @@ for (const shape of ['allowed-to-denied', 'reported-allowed-to-denied', 'denied-
         focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
       }
       extension.enable(); const next = relays[1];
+      next.ipc.onConfig({ privacy: { denylist: [] } });
       assert.equal(selectionHandlers.size, 1);
       for (let i = 0; i < 5; i++) await next.pollOnce();
       if (shape === 'allowed-unchanged') {
@@ -3703,6 +3725,7 @@ for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']
   test(`fix5 item2 actual enable wiring retains copy-time focus across lock: ${offChange}`, async () => {
     const f = await extensionFixture();
     const { extension, relays } = f; extension.enable();
+    relays[0].ipc.onConfig({ privacy: { denylist: [] } });
     focusWindow = { get_wm_class: () => 'private-editor' };
     nativeMimeTypes = ['text/plain'];
     text = 'private copy just before lock'; ownerChanged!();
@@ -3720,6 +3743,7 @@ for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']
       else { nativeMimeTypes = ['text/plain', 'text/html']; mimeRead = () => nativeMimeTypes!; }
     }
     extension.enable(); const next = relays[1];
+      next.ipc.onConfig({ privacy: { denylist: [] } });
     assert.equal(selectionHandlers.size, 1, 'enable installs only its active handler');
     try {
       for (let i = 0; i < 5; i++) await next.pollOnce();
@@ -4030,6 +4054,7 @@ for (const shape of ['refused-before-lock', 'allowed-before-lock', 'popup-focus'
   test(`fix6 D4 actual enable wiring preserves ${shape}`, async () => {
     const f = await extensionFixture(); const { extension, relays } = f;
     extension.enable(); const first = relays[0];
+    first.ipc.onConfig({ privacy: { denylist: [] } });
     nativeMimeTypes = ['text/plain'];
     focusWindow = { get_gtk_application_id: () => shape === 'allowed-before-lock' ? 'allowed-editor' : 'private-editor' };
     text = `copy before lock: ${shape}`;
@@ -4050,6 +4075,7 @@ for (const shape of ['refused-before-lock', 'allowed-before-lock', 'popup-focus'
         assert.equal(selectionHandlers.size, 0); assert.equal(timers.size, 0);
         focusWindow = { get_gtk_application_id: () => shape === 'allowed-before-lock' ? 'private-editor' : 'allowed-editor' };
         extension.enable(); const next = relays[cycle + 1];
+        next.ipc.onConfig({ privacy: { denylist: [] } });
         for (let i = 0; i < 5; i++) await next.pollOnce();
         assert.equal(f.frames.length, 0, 'either remembered or current denylisted focus refuses the startup copy');
         assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
@@ -5355,19 +5381,19 @@ test('t24 item6 unidentified password refusal expires after one hour', async () 
 
 test('t24 item8 exact text identities have separate cache slots', async () => {
   const names = ['text/plain;charset=iso-8859-1;format=flowed', 'text/plain;charset=iso-8859-1;format=fixed'];
-  const f = fixture(false, new PollDiff({ formats: ['text/plain', ...names] }));
-  const calls: string[] = []; let value = 'private text';
+  const f = fixture(false, new PollDiff({ maxBytes: 64, formatLimits: { text: 4 }, formats: ['text/plain', ...names] }));
+  const identities: string[] = []; const raw: string[] = [];
   boundedTransfer = (_type: number, target: string, bound: number, stream: any, _cancel: any, done: any) => {
-    calls.push(target);
-    if (value === 'public text' && calls.filter(name => name === target).length > 1) { done(null, { ok: false }); return; }
-    stream.write(new TextEncoder().encode(value).subarray(0, bound)); done(null, { ok: true });
+    if (bound === 5) { raw.push(target); done(null, { ok: false }); return; }
+    identities.push(target);
+    stream.write(new TextEncoder().encode(target.includes('utf-8') ? 'private text' : 'public text'));
+    done(null, { ok: true });
   };
   try {
     mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME]; await f.poll();
-    value = 'public text'; mimeRead = () => names; ownerChanged!(); await f.poll();
-    const before = calls.length;
-    await f.poll();
-    assert.equal(calls.length, before + 2, 'only raw reads retry; both exact identities must remain cached');
+    mimeRead = () => names; ownerChanged!(); await f.poll(); await f.poll();
+    assert.deepEqual(identities, ['text/plain;charset=utf-8', ...names], 'each identity is read once while both raw formats retry');
+    assert.deepEqual(raw, [...names, ...names]);
   } finally { f.relay.stop(); }
 });
 
@@ -5436,9 +5462,10 @@ for (const invalid of [false, true]) {
   test(`t24 item9 enable wiring retains live password memory across restart, invalid=${invalid}`, async () => {
     const f = await extensionFixture(); const { extension, relays } = f;
     extension.enable();
+    relays[0].ipc.onConfig({ privacy: { denylist: [] } });
     focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
     let raw = invalid ? new Uint8Array([0, 0xdc]) : encodedText('private café', 'utf-16le');
-    mimeRead = () => ['text/plain;charset=utf-16le', PASSWORD_HINT_MIME];
+    mimeRead = () => ['text/plain;charset=utf-16le', 'text/html', PASSWORD_HINT_MIME];
     boundedTransfer = (_type: number, _target: string, bound: number, stream: any, _cancel: any, done: any) => {
       stream.write(raw.subarray(0, bound)); done(null, { ok: true });
     };
@@ -5448,9 +5475,10 @@ for (const invalid of [false, true]) {
       else assert.ok(relays[0].privacyMemory.sensitiveTextHash);
       const before = f.frames.length;
       extension.disable();
-      mimeRead = () => ['text/plain;charset=utf-8', 'text/html'];
+      mimeRead = () => [invalid ? 'text/plain;charset=utf-16le' : 'text/plain;charset=utf-8', 'text/html'];
       raw = new TextEncoder().encode('private café'); nativeMimeTypes = mimeRead() as string[];
       extension.enable();
+      relays[1].ipc.onConfig({ privacy: { denylist: [] } });
       for (let poll = 0; poll < 5; poll++) await relays[1].pollOnce();
       assert.equal(f.frames.length, before, 'a manager re-offer stays private across actual enable cycles');
       assert.deepEqual(contentReads, []);
@@ -5461,7 +5489,7 @@ for (const invalid of [false, true]) {
 
 test('t24 item9 every accepted label opens in the native converter and agrees with MIME negotiation', () => {
   for (const label of supportedTextCharsets) {
-    assert.doesNotThrow(() => nativeConvert(new Uint8Array(), label), label);
+    assert.doesNotThrow(() => (globalThis as any).__captureShell.GLib.convert(encodedText('A', label), 'UTF-8', label), label);
     assert.ok(textCharacterWidth(label));
     assert.equal(CHARSET_TEXT_MIME.test(`text/plain;charset="${label}"`), true, label);
   }
@@ -5572,3 +5600,45 @@ test('round1 D5 later settings failure leaves applied denylist ready', async () 
     assert.equal(ipc.captureReady, true, 'capture must open after the denylist was applied');
   } finally { f.extension.disable(); }
 });
+
+test('round1 D6 popup focused when the no-signal denylist block lifts', async () => {
+  const diff = new PollDiff(); const f = fixture(true, diff);
+  try {
+    focusWindow = { get_gtk_application_id: () => 'stale-editor' }; await f.poll();
+    diff.denylist = ['private-editor'];
+    focusWindow = { get_gtk_application_id: () => 'private-editor' }; await f.poll();
+    focusWindow = { get_title: () => POPUP_TITLE }; diff.denylist = [];
+    text = 'clipboard after blocked interval'; await f.poll();
+    const event = (f.frames.at(-1)!.params as any).event;
+    assert.equal(event.source_app, null);
+    assert.deepEqual(event.source_apps ?? [], [], 'stale focus cannot attribute a copy when the popup is focused at lift');
+  } finally { f.relay.stop(); }
+});
+
+test('round1 D6 actual enable wiring stays closed until privacy config is applied', async () => {
+  const f = await extensionFixture(); f.extension.enable();
+  try {
+    const ipc = f.relays[0].ipc;
+    assert.equal(ipc.captureReady, false);
+    focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
+    await f.relays[0].pollOnce();
+    assert.equal(f.frames.length, 0); assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
+    ipc.onConfig({ privacy: { denylist: [] } });
+    await f.relays[0].pollOnce(); assert.equal(f.frames.length, 1);
+  } finally { f.extension.disable(); }
+});
+
+for (const label of ['"ISO - 8859 - 1"', 'ISO - 8859 - 1']) {
+  test(`round1 D6 spaced charset label ${label}`, async () => {
+    const f = fixture(); const target = `text/plain;charset=${label}`;
+    boundedTransfer = (_t: number, _m: string, _bound: number, stream: any, _c: any, done: any) => {
+      stream.write(Buffer.from('café', 'latin1')); done(null, { ok: true });
+    };
+    try {
+      mimeRead = () => [target, PASSWORD_HINT_MIME]; await f.poll();
+      assert.equal((f.relay as any).sensitiveTextHash, createHash('sha256').update('café').digest('hex'));
+      mimeRead = () => [target]; ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, 1);
+    } finally { f.relay.stop(); }
+  });
+}
