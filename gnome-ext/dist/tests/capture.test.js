@@ -5947,3 +5947,34 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
         }
     });
 }
+for (const exactFirst of [false, true]) {
+    test(`round4 ordinary text and exact identity caches coexist: exactFirst=${exactFirst}`, async () => {
+        const mime = 'text/plain;charset=utf-8;format=flowed';
+        const f = fixture(false, new PollDiff({ formats: ['text/plain', mime] }));
+        let raw = new TextEncoder().encode('private clipboard text');
+        const calls = [];
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        boundedTransfer = (_type, target, bound, stream, _cancel, done) => {
+            calls.push(target);
+            stream.write(raw.subarray(0, bound));
+            done(null, { ok: true });
+        };
+        try {
+            await f.poll();
+            raw = new TextEncoder().encode('new public clipboard text');
+            mimeRead = () => exactFirst ? [mime, 'text/plain;charset=utf-8'] : ['text/plain;charset=utf-8', mime];
+            ownerChanged();
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+            assert.deepEqual(f.frames[1].params.payloads.map((offer) => offer.mime), exactFirst ? [mime, 'text/plain'] : ['text/plain', mime]);
+            assert.equal(calls.length, 4, 'one hinted read, ordinary text, exact identity and exact bytes');
+            await f.poll();
+            assert.equal(calls.length, 4, 'unchanged polls must reuse both text identities');
+            assert.equal(textReads, 0);
+            assert.equal(f.frames.length, 2);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}

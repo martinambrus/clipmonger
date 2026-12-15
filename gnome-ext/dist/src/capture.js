@@ -343,6 +343,8 @@ export class CaptureRelay {
     loggedFirstRead = false;
     boundedState = { unavailable: false };
     textOffer = null;
+    // Ordinary text and exact-name identities can both be needed in one poll.
+    identityOffer = null;
     initialCapture = true;
     get ownerGeneration() { return this.privacyMemory.ownerGeneration; }
     set ownerGeneration(value) { this.privacyMemory.ownerGeneration = value; }
@@ -430,6 +432,7 @@ export class CaptureRelay {
                 if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
                     this.binaryOffers.clear();
                     this.textOffer = null;
+                    this.identityOffer = null;
                     this.observedOwnerChange = true;
                     this.initialCapture = false;
                     this.ownerGeneration++;
@@ -464,6 +467,7 @@ export class CaptureRelay {
         this.reads.cancel();
         this.binaryOffers.clear();
         this.textOffer = null;
+        this.identityOffer = null;
         if (this.timer !== null) {
             GLib.source_remove(this.timer);
             this.timer = null;
@@ -634,6 +638,7 @@ export class CaptureRelay {
                 this.binaryLimitsKey = limitsKey;
                 this.binaryOffers.clear();
                 this.textOffer = null;
+                this.identityOffer = null;
             }
             // Privacy signals precede source refusal decisions and ordinary reads.
             const privacy = this.diff.preflight(mimes);
@@ -732,6 +737,7 @@ export class CaptureRelay {
             if (changed) {
                 this.binaryOffers.clear();
                 this.textOffer = null;
+                this.identityOffer = null;
             }
             this.ownerChanged = false;
             // Office pictures are useful only after checking whether the text is visible.
@@ -840,9 +846,9 @@ export class CaptureRelay {
                     if (mime.split(';')[0].trim() === 'text/plain' && this.sensitiveTextHash !== null) {
                         const bound = this.sensitiveTextBound;
                         const key = `identity:${ownerGeneration}:${mime}:${limit}:${maxBytes}:${bound}`;
-                        const transfer = this.textOffer?.key === key ? null
+                        const transfer = this.identityOffer?.key === key ? null
                             : readBounded(reads, this.boundedState, mime, mime, bound, bound, true, bound, true);
-                        const identity = this.textOffer?.key === key ? this.textOffer.offer : transfer ? await transfer : null;
+                        const identity = this.identityOffer?.key === key ? this.identityOffer.offer : transfer ? await transfer : null;
                         if (!readyAfterRead() || ownerGeneration !== this.ownerGeneration)
                             return;
                         if (!identity) {
@@ -851,7 +857,7 @@ export class CaptureRelay {
                             failedBinaryOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true });
                             continue;
                         }
-                        this.textOffer = { key, offer: identity };
+                        this.identityOffer = { key, offer: identity };
                         if ((identity?.identityHash ?? identity?.hash) === this.sensitiveTextHash) {
                             this.ipc.relay.recordSuccess();
                             return;
