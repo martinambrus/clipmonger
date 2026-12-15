@@ -277,3 +277,39 @@ fn load_reports_patterns_that_cannot_compile_together() {
     assert_eq!(cfg.load_problems[0].key, "privacy.ignore_patterns");
     assert!(!cfg.load_problems[0].reason.contains("\\w"));
 }
+
+#[test]
+fn oversized_monitor_formats_file_keeps_first_32_and_records_problem() {
+    let names = (0..35).map(|i| format!("application/x-custom-{i}")).collect::<Vec<_>>();
+    let profile = Profile::new(&format!("[monitor]\nmax_bytes=123\nformats={}\n", serde_json::to_string(&names).unwrap()));
+    let cfg = profile.load();
+    assert_eq!(cfg.monitor.formats, names[..32]);
+    assert_eq!(cfg.monitor.max_bytes, 123);
+    assert_eq!(cfg.load_problems[0].key, "monitor.formats");
+    assert_eq!(cfg.load_problems[0].reason, "monitor.formats keeps the first 32 formats");
+}
+
+#[test]
+fn oversized_monitor_formats_environment_keeps_first_32_and_warns() {
+    let names = (0..35).map(|i| format!("application/x-env-{i}")).collect::<Vec<_>>();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "oversized_monitor_formats_environment_child", "--ignored", "--nocapture"])
+        .env("CLIPMONGER_MONITOR_FORMATS", names.join(","))
+        .output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+#[ignore = "owned environment-isolated helper"]
+fn oversized_monitor_formats_environment_child() {
+    use clipmonger_core::runtime_log::{self, Role};
+    let profile = Profile::new("");
+    runtime_log::init_global(&profile.0, Role::Daemon).unwrap();
+    let cfg = profile.load();
+    assert_eq!(cfg.monitor.formats, (0..32).map(|i| format!("application/x-env-{i}")).collect::<Vec<_>>());
+    let log = fs::read_to_string(profile.0.join("logs/daemon.log")).unwrap();
+    assert!(log.lines().any(|line| {
+        let record: serde_json::Value = serde_json::from_str(line).unwrap();
+        record["sev"] == "warn" && record["event"] == "config.monitor_formats_truncated" && record["count"] == "32"
+    }), "{log}");
+}

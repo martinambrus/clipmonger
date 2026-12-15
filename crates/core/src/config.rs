@@ -554,7 +554,7 @@ config_env_overrides! {
         env_str("CLIPMONGER_MONITOR_PRIMARY_DEBOUNCE_MS").and_then(|v| v.parse().ok());
     monitor.capture_primary: bool =
         env_str("CLIPMONGER_MONITOR_CAPTURE_PRIMARY").and_then(|v| v.parse().ok());
-    monitor.formats: Vec<String> = env_list("CLIPMONGER_MONITOR_FORMATS").filter(|formats| formats.len() <= MAX_MONITOR_FORMATS);
+    monitor.formats: Vec<String> = env_monitor_formats();
     monitor.office_picture_split: Vec<String> = env_list("CLIPMONGER_MONITOR_OFFICE_PICTURE_SPLIT");
     monitor.ignores: Vec<String> = env_list("CLIPMONGER_MONITOR_IGNORES");
     history.max_images: u64 = env_str("CLIPMONGER_HISTORY_MAX_IMAGES").and_then(|v| v.parse().ok());
@@ -846,6 +846,17 @@ fn sanitize_table(
         };
         let mut path = path.to_vec();
         path.push(key.to_string());
+        if path == ["monitor", "formats"] {
+            if let Some(formats) = value.as_array_mut() {
+                if formats.len() > MAX_MONITOR_FORMATS {
+                    formats.truncate(MAX_MONITOR_FORMATS);
+                    problems.push(ConfigLoadProblem {
+                        key: "monitor.formats".into(),
+                        reason: "monitor.formats keeps the first 32 formats".into(),
+                    });
+                }
+            }
+        }
         if path == ["popup", "paste_chords"] {
             if let Some(entries) = value.as_array_mut() {
                 sanitize_paste_chords(entries, problems);
@@ -997,6 +1008,22 @@ fn env_str(key: &str) -> Option<String> {
     std::env::var(key).ok().map(|v| v.trim().to_string())
 }
 
+fn env_monitor_formats() -> Option<Vec<String>> {
+    let mut formats = env_list("CLIPMONGER_MONITOR_FORMATS")?;
+    if formats.len() > MAX_MONITOR_FORMATS {
+        formats.truncate(MAX_MONITOR_FORMATS);
+        if crate::runtime_log::global_emit(
+            crate::runtime_log::Role::Daemon,
+            crate::runtime_log::Severity::Warn,
+            "config.monitor_formats_truncated",
+            &[("count", "32"), ("operation", "environment")],
+        ).is_err() {
+            eprintln!("config: warning: monitor.formats keeps the first 32 formats");
+        }
+    }
+    Some(formats)
+}
+
 /// Comma-separated list env value; `None` when unset.
 fn env_list(key: &str) -> Option<Vec<String>> {
     std::env::var(key).ok().map(|v| {
@@ -1024,9 +1051,9 @@ mod tests {
         let mut problems = Vec::new();
         let loaded = Config::load_bytes(config.as_bytes(), &mut problems).unwrap();
         assert_eq!(loaded.monitor.max_bytes, 123);
-        assert_eq!(loaded.monitor.formats, Config::default().monitor.formats);
+        assert_eq!(loaded.monitor.formats, (0..32).map(|i| format!("application/x-{i}")).collect::<Vec<_>>());
         assert_eq!(problems[0].key, "monitor.formats");
-        assert_eq!(problems[0].reason, "at most 32 formats");
+        assert_eq!(problems[0].reason, "monitor.formats keeps the first 32 formats");
     }
 
     #[test]

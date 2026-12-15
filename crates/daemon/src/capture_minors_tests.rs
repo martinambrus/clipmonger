@@ -373,3 +373,15 @@ fn raw_offer_cap_is_applied_before_prioritization() {
     observed.offers.push(FormatOffer { mime: "text/plain".into(), bytes_hint: None });
     assert!(wanted_offers(&observed, &clipmonger_core::Config::default()).is_empty());
 }
+
+#[test]
+fn app_config_set_rejects_more_than_32_monitor_formats() {
+    let (dir, state) = tests::fresh_state("monitor-formats-set-cap");
+    *state.profile_dir.lock().unwrap() = dir.clone();
+    let names = (0..33).map(|i| format!("application/x-{i}")).collect::<Vec<_>>();
+    let before = state.config.lock().unwrap().monitor.formats.clone();
+    let error = state.handle("config.set", &json!({"key":"monitor.formats", "value":names})).unwrap_err();
+    assert!(error.message.contains("monitor.formats accepts at most 32 formats"), "{error}");
+    assert_eq!(state.config.lock().unwrap().monitor.formats, before);
+    assert!(!dir.join("config.toml").exists());
+}
