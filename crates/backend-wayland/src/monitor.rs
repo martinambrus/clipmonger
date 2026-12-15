@@ -367,10 +367,12 @@ fn run_primary_watcher(shared: &Arc<Mutex<MonitorShared>>, stop: &Arc<AtomicBool
                     .find(|mime| mime.as_str() == TEXT_MIME)
                     .or_else(|| mime_types.iter().find(|mime| mime.contains("text/plain")))
                     .or_else(|| mime_types.first());
+                let deadline = Instant::now() + crate::read_deadline::READ_TIMEOUT;
                 let len = probe_mime
                     .and_then(|mime| offer.receive(mime).ok())
-                    .and_then(|reader| read_limited(reader, 64 << 10))
-                    .map_or(0, |bytes| bytes.len() as u64);
+                    .and_then(|reader| {
+                        probe_primary(reader, deadline, stop, |message| eprintln!("{message}"))
+                    })?;
                 Some((mime_types, len))
             }
             wl_clipboard_rs::watch::ClipboardEvent::Cleared { .. } => None,
@@ -419,21 +421,25 @@ fn primary_selection(
     }
 }
 
-/// Read a pipe fully with a byte cap (length probing only, never stored).
-fn read_limited(mut reader: impl std::io::Read, cap: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut buf = [0u8; 8192];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) => return Some(out),
-            Ok(n) => {
-                out.extend_from_slice(&buf[..n]);
-                if out.len() > cap {
-                    return Some(out);
-                }
+fn probe_primary(
+    reader: impl std::io::Read + std::os::fd::AsFd,
+    deadline: Instant,
+    stop: &AtomicBool,
+    mut log: impl FnMut(&str),
+) -> Option<u64> {
+    const CAP: u64 = 64 << 10;
+    match crate::read_deadline::read_pipe_until_stopped(reader, CAP, deadline, stop) {
+        Ok(bytes) => Some(bytes.len() as u64),
+        // The probe only measures length; reaching its cap still proves the
+        // selection is long enough without retaining the rest of the payload.
+        Err(Error::ReadLimit(_)) => Some(CAP + 1),
+        Err(Error::Timeout(_)) => {
+            if !stop.load(Ordering::Relaxed) {
+                log("wayland PRIMARY selection read deadline exceeded");
             }
-            Err(_) => return None,
+            None
         }
+        Err(_) => None,
     }
 }
 
@@ -441,6 +447,102 @@ fn read_limited(mut reader: impl std::io::Read, cap: usize) -> Option<Vec<u8>> {
 mod lifecycle_tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn primary_probe_open_pipe_expires_once_without_emitting_a_selection() {
+        use std::io::Write;
+        for partial in [false, true] {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            if partial {
+                writer.write_all(b"partial selection").unwrap();
+            }
+            let (done, result) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let shared = Arc::new(Mutex::new(MonitorShared::default()));
+                let mut logs = Vec::new();
+                primary_selection(&shared, &mut true, || {
+                    let len = probe_primary(
+                        reader,
+                        Instant::now() + Duration::from_millis(30),
+                        &AtomicBool::new(false),
+                        |message| logs.push(message.to_string()),
+                    )?;
+                    Some((vec![TEXT_MIME.into()], len))
+                });
+                let guard = shared.lock().unwrap();
+                done.send((guard.queue.len(), guard.pending_primary.is_some(), logs))
+                    .unwrap();
+            });
+            let outcome = result.recv_timeout(Duration::from_millis(300));
+            drop(writer);
+            worker.join().unwrap();
+            let (queued, pending, logs) = outcome.expect("PRIMARY probe must respect its deadline");
+            assert_eq!(queued, 0);
+            assert!(!pending);
+            assert_eq!(logs.len(), 1);
+            assert!(logs[0].contains("deadline"));
+        }
+    }
+
+    #[test]
+    fn monitor_drop_interrupts_an_open_primary_probe() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let shared = Arc::new(Mutex::new(MonitorShared::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let (started, ready) = mpsc::channel();
+        let (probe_done, probe_result) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let mut logs = Vec::new();
+            let outcome = probe_primary(
+                reader,
+                Instant::now() + crate::read_deadline::READ_TIMEOUT,
+                &worker_stop,
+                |message| logs.push(message.to_string()),
+            );
+            probe_done.send((outcome, logs)).unwrap();
+        });
+        let monitor = WlMonitor {
+            shared,
+            stop,
+            workers: vec![worker],
+        };
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        let (done, result) = mpsc::channel();
+        let dropping = std::thread::spawn(move || {
+            drop(monitor);
+            done.send(()).unwrap();
+        });
+        let finished = result.recv_timeout(Duration::from_millis(300)).is_ok();
+        drop(writer);
+        dropping.join().unwrap();
+        assert!(finished, "monitor cleanup must interrupt the PRIMARY probe");
+        let (outcome, logs) = probe_result.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(outcome, None);
+        assert_eq!(logs.len(), 0, "shutdown must not log a source timeout");
+    }
+
+    #[test]
+    fn primary_probe_accepts_eof_and_large_selections() {
+        use std::io::Write;
+        for size in [3, 64 << 10, (64 << 10) + 1] {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            let source = std::thread::spawn(move || {
+                writer.write_all(&vec![b'x'; size]).unwrap();
+            });
+            assert_eq!(
+                probe_primary(
+                    reader,
+                    Instant::now() + Duration::from_secs(1),
+                    &AtomicBool::new(false),
+                    |_| panic!("complete selection must not log a timeout"),
+                ),
+                Some(size as u64)
+            );
+            source.join().unwrap();
+        }
+    }
 
     #[test]
     fn startup_selection_is_initial_and_later_changes_are_not() {

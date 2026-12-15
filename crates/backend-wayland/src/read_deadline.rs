@@ -1,6 +1,7 @@
 //! Deadlines shared by Wayland offer setup and clipboard pipe reads.
 use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -45,26 +46,60 @@ pub(crate) fn read_pipe(
     max_bytes: u64,
     deadline: Instant,
 ) -> Result<Vec<u8>> {
-    crate::transfer::read_bounded(DeadlineReader { reader, deadline }, max_bytes)
+    crate::transfer::read_bounded(
+        DeadlineReader {
+            reader,
+            deadline,
+            stop: None,
+        },
+        max_bytes,
+    )
 }
 
-struct DeadlineReader<R> {
+pub(crate) fn read_pipe_until_stopped(
+    reader: impl Read + AsFd,
+    max_bytes: u64,
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> Result<Vec<u8>> {
+    crate::transfer::read_bounded(
+        DeadlineReader {
+            reader,
+            deadline,
+            stop: Some(stop),
+        },
+        max_bytes,
+    )
+}
+
+struct DeadlineReader<'a, R> {
     reader: R,
     deadline: Instant,
+    stop: Option<&'a AtomicBool>,
 }
 
-impl<R: Read + AsFd> Read for DeadlineReader<R> {
+impl<R: Read + AsFd> Read for DeadlineReader<'_, R> {
     #[allow(unsafe_code)]
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         if out.is_empty() {
             return Ok(0);
         }
         loop {
+            if self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
             let remaining = self
                 .deadline
                 .checked_duration_since(Instant::now())
                 .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut))?;
             let millis = i32::try_from(remaining.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+            // PRIMARY probes share the watcher thread, so shutdown must also
+            // interrupt an idle source pipe before the full read deadline.
+            let millis = if self.stop.is_some() {
+                millis.min(20)
+            } else {
+                millis
+            };
             let mut fd = libc::pollfd {
                 fd: self.reader.as_fd().as_raw_fd(),
                 events: libc::POLLIN,
