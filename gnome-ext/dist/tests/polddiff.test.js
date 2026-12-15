@@ -105,7 +105,7 @@ for (const ownerGeneration of [undefined, 1]) {
             const first = decide(ownerGeneration);
             assert.ok(first.kind === 'Report');
             assert.deepEqual(first.truncated, []);
-            assert.deepEqual(first.offers, [{ mime: 'image/png', bytes_hint: sizeUnknown ? null : 4, hash: '' }]);
+            assert.deepEqual(first.offers, [{ mime: 'image/png', bytes_hint: 4, hash: '' }]);
             diff.commitReport(first);
             assert.deepEqual(decide(ownerGeneration), { kind: 'Ignore', reason: 'no-change' });
             const nextOwner = ownerGeneration === undefined ? undefined : ownerGeneration + 1;
@@ -228,11 +228,11 @@ test('t22 item6b skipped offers keep unknown size metadata in the stub', () => {
     assert.ok(decision.kind === 'Report');
     assert.deepEqual(decision.offers, [{ mime: 'image/png', bytes_hint: null, hash: '', bytes: undefined }]);
 });
-test('t22 item6c format-dropped probe bounds are not exact sizes', () => {
+test('t22 item6c format-dropped probe bounds prove the limit was exceeded', () => {
     const diff = new PollDiff({ formatLimits: { image: 3 } });
     const decision = diff.decide({ offers: [{ mime: 'image/png', sizeHint: 4, sizeUnknown: true }], nowMs: 0 });
     assert.ok(decision.kind === 'Report');
-    assert.equal(decision.offers[0].bytes_hint, null);
+    assert.equal(decision.offers[0].bytes_hint, 4);
 });
 for (const ownerGeneration of [undefined, 1]) {
     test(`t22 item6d/f format drops differ by size or new owner ${ownerGeneration}`, () => {

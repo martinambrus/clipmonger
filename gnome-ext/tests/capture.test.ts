@@ -1632,7 +1632,7 @@ test('bounded selection reads stop at a limit plus one and never upload the pref
       assert.ok(report);
       const params = report.params as any;
       assert.deepEqual(params.payloads, {});
-      assert.ok(params.event.offers.some((offer: any) => offer.bytes_hint === null));
+      assert.ok(params.event.offers.some((offer: any) => offer.bytes_hint === (Object.keys(limits).length ? 4 : null)));
       assert.ok(!f.frames.some(frame => frame.method === 'blob.put'));
     } finally { f.relay.stop(); }
   }
@@ -2166,7 +2166,7 @@ test('all format-limited images report once per owner, including after the initi
       const params = frame.params as any;
       assert.deepEqual(params.payloads, {});
       assert.deepEqual(params.event.truncated, []);
-      assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: null }]);
+      assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: 4 }]);
     }
   } finally { f.relay.stop(); }
 });
@@ -4230,3 +4230,22 @@ test('t22 item1 text-first reads preserve advertised report order within the bud
       ['image/png', 'text/html', 'text/plain']);
   } finally { f.relay.stop(); }
 });
+
+for (const [mime, family] of [['image/png', 'image'], ['text/plain;charset=utf-8', 'text']]) {
+  test(`fix1 limited ${family} report satisfies the daemon format-limit rule`, async () => {
+    const diff = new PollDiff({ formatLimits: { [family]: 3 } }); const f = fixture(false, diff);
+    mimeRead = () => [mime];
+    boundedTransfer = (_t: number, _m: string, bound: number, stream: any, _c: any, done: any) => {
+      stream.write(new Uint8Array(bound).fill(65)); done(null, { ok: true });
+    };
+    try {
+      await f.poll();
+      const params = f.frames[0].params as any;
+      // report_format_limited and report_text_limited require a numeric hint above the format limit.
+      assert.ok(params.event.offers.some((o: any) => o.mime === (family === 'text' ? 'text/plain' : mime)
+        && Number.isSafeInteger(o.bytes_hint) && o.bytes_hint > 3));
+      assert.deepEqual(params.payloads, {});
+      assert.deepEqual(params.event.truncated, []);
+    } finally { f.relay.stop(); }
+  });
+}
