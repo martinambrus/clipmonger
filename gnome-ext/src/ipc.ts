@@ -7,6 +7,7 @@ import {
   configGetRequest, eventsSubscribeRequest, DaemonDecisionError, TransportError, RequestTimeoutError, REQUEST_TIMEOUT_MS, type Envelope,
 } from './codec.js';
 import { Relay, type Clock } from './relay.js';
+import { hasPrivacyConfig } from './config.js';
 
 // A queued frame can wait through many healthy writes. Only a queue that
 // stops making progress needs this longer guard, including notifications.
@@ -46,7 +47,9 @@ export class IpcClient {
   captureReady = false;
   private configSerial = 0;
   private configTimer: unknown = null;
-  private loggedConfigWait = false;
+  private loggedConfigWait: string | null = null;
+  private configRetryTimer: unknown = null;
+  private configAttempt = 0;
   onEvent: (env: Envelope) => void = () => {};
   private conn: any = null;
   private out: any = null;
@@ -79,28 +82,52 @@ export class IpcClient {
     const serial = ++this.configSerial;
     this.captureReady = false;
     if (this.configTimer !== null) systemClock.clearTimeout(this.configTimer);
+    if (this.configRetryTimer !== null) systemClock.clearTimeout(this.configRetryTimer);
+    this.configRetryTimer = null;
     // A reachable daemon may have a newer denylist. Keep capture closed
     // until its config arrives; diagnose the wait once until config recovers.
     this.configTimer = systemClock.setTimeout(() => {
       this.configTimer = null;
-      if (epoch === this.socketEpoch && serial === this.configSerial && !this.loggedConfigWait) {
-        this.loggedConfigWait = true;
-        console.warn('clipmonger: config unanswered; capture remains off until config arrives');
-      }
+      if (epoch === this.socketEpoch && serial === this.configSerial) this.warnConfig('unanswered');
     }, 3000);
     try {
       const result = await this.request(configGetRequest(this.nextId()));
       if (epoch !== this.socketEpoch || serial !== this.configSerial) return;
+      if (!hasPrivacyConfig(result)) {
+        this.retryConfig('invalid', epoch, serial);
+        return;
+      }
       this.onConfig(result);
-      this.loggedConfigWait = false;
       this.captureReady = true;
-    } catch { /* capture stays closed; reconnect requests fresh config */ }
+    } catch {
+      if (epoch !== this.socketEpoch || serial !== this.configSerial) return;
+      // The extension marks readiness after applying privacy even if a later
+      // settings or hotkey operation fails. Only an unapplied config retries.
+      if (!this.captureReady) this.retryConfig('error', epoch, serial);
+      else console.warn('clipmonger: config privacy applied; later settings update failed');
+    }
     finally {
-      if (epoch === this.socketEpoch && serial === this.configSerial && this.captureReady && this.configTimer !== null) {
-        systemClock.clearTimeout(this.configTimer);
+      if (epoch === this.socketEpoch && serial === this.configSerial && this.captureReady) {
+        this.loggedConfigWait = null;
+        this.configAttempt = 0;
+        if (this.configTimer !== null) systemClock.clearTimeout(this.configTimer);
         this.configTimer = null;
       }
     }
+  }
+  private warnConfig(reason: string): void {
+    if (this.loggedConfigWait === reason) return;
+    this.loggedConfigWait = reason;
+    console.warn(`clipmonger: config ${reason}; capture remains off until valid config arrives`);
+  }
+  private retryConfig(reason: string, epoch: number, serial: number): void {
+    if (this.configTimer !== null) systemClock.clearTimeout(this.configTimer);
+    this.configTimer = null;
+    this.warnConfig(reason);
+    this.configRetryTimer = systemClock.setTimeout(() => {
+      this.configRetryTimer = null;
+      if (epoch === this.socketEpoch && serial === this.configSerial) void this.refreshConfig();
+    }, this.relay.backoffDelayMs(this.configAttempt++));
   }
   start(): void { this.relay.start(); }
   private async connect(): Promise<void> {
@@ -268,6 +295,9 @@ export class IpcClient {
   }
   private closeSocket(): void {
     this.captureReady = false;
+    if (this.configRetryTimer !== null) systemClock.clearTimeout(this.configRetryTimer);
+    this.configRetryTimer = null;
+    this.configAttempt = 0;
     if (this.configTimer !== null) systemClock.clearTimeout(this.configTimer);
     this.configTimer = null;
     if (this.queueTimer !== null) systemClock.clearTimeout(this.queueTimer);
