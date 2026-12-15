@@ -5680,3 +5680,31 @@ for (const [charset, value] of [
         });
     }
 }
+for (const recoverLater of [false, true]) {
+    test(`round2 failed charset conversion falls back to bare text, recovery=${recoverLater}`, async () => {
+        const f = fixture();
+        mimeRead = () => ['text/plain', 'text/plain;charset=ascii'];
+        boundedTransfer = (_t, _m, _bound, stream, _c, done) => {
+            stream.write(new Uint8Array([255]));
+            done(null, { ok: true });
+        };
+        if (recoverLater)
+            textRead = done => done(null);
+        try {
+            if (recoverLater) {
+                for (let i = 0; i < 5; i++)
+                    await f.poll();
+                assert.equal(textReads, 5);
+                assert.notEqual(f.relay.exhaustedTextOwner, 0);
+                textRead = done => done(text);
+            }
+            await f.poll();
+            assert.equal(textReads, recoverLater ? 6 : 1);
+            assert.equal(f.frames.length, 1);
+            assert.deepEqual(f.frames[0].params.payloads, [{ mime: 'text/plain', inline_b64: Buffer.from(text).toString('base64') }]);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
