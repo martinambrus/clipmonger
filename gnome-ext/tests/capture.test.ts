@@ -2657,7 +2657,7 @@ test('t19 capture pause logs once at warning level with its reason and once on r
 });
 
 for (const fallback of [false, true]) {
-  test(`t19 reconnect holds capture until config is applied or bounded fallback=${fallback}`, async () => {
+  test(`t19 reconnect holds capture until config is applied, unanswered=${fallback}`, async () => {
     const diff = new PollDiff();
     const f = fixture(false, diff);
     const ipc = new IpcClient();
@@ -2677,9 +2677,12 @@ for (const fallback of [false, true]) {
       assert.equal(textReads, 0);
       if (fallback) {
         const deadline = [...timers].find(([, timer]) => timer.ms === 3000);
-        assert.ok(deadline, 'config wait has a bounded fallback');
+        assert.ok(deadline, 'config wait has a diagnostic deadline');
         timers.delete(deadline[0]); deadline[1].fn();
-        await f.poll(); assert.equal(f.frames.length, 1);
+        await f.poll(); assert.equal(f.frames.length, 0);
+        assert.equal(ipc.captureReady, false);
+        answer({}); await Promise.resolve(); await Promise.resolve();
+        assert.equal(ipc.captureReady, true);
       } else {
         answer({}); await Promise.resolve(); await Promise.resolve();
         await f.poll(); await f.poll();
@@ -5230,4 +5233,21 @@ test('round8 St fallback cache ignores unsupported charset target order', async 
     assert.deepEqual((f.frames[0].params as any).payloads,
       [{ mime: 'text/plain', inline_b64: Buffer.from(text).toString('base64') }]);
   } finally { f.relay.stop(); }
+});
+
+
+test('t24 item1 unanswered config stays closed and logs once', async () => {
+  const ipc = new IpcClient();
+  ipc.request = async () => await new Promise(() => {});
+  const warn = console.warn; const warnings: string[] = [];
+  console.warn = message => warnings.push(String(message));
+  try {
+    void (ipc as any).refreshConfig();
+    const deadline = [...timers].find(([, timer]) => timer.ms === 3000)!;
+    timers.delete(deadline[0]); deadline[1].fn();
+    assert.equal(ipc.captureReady, false);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /config.*capture.*off/i);
+    assert.equal([...timers.values()].filter(timer => timer.ms === 3000).length, 0);
+  } finally { ipc.disable(); console.warn = warn; }
 });

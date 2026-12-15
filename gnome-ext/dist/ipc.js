@@ -45,9 +45,10 @@ export class IpcClient {
     relay;
     nextId = createIdGen('e');
     onConfig = () => { };
-    captureReady = true;
+    captureReady = false;
     configSerial = 0;
     configTimer = null;
+    loggedConfigWait = false;
     onEvent = () => { };
     conn = null;
     out = null;
@@ -88,21 +89,24 @@ export class IpcClient {
         this.captureReady = false;
         if (this.configTimer !== null)
             systemClock.clearTimeout(this.configTimer);
-        // Capture can use the last known config after a bounded wait, even if
-        // this daemon answers pings but never answers its config request.
+        // A reachable daemon may have a newer denylist. Keep capture closed
+        // until its config arrives; diagnose the wait once until config recovers.
         this.configTimer = systemClock.setTimeout(() => {
             this.configTimer = null;
-            if (epoch === this.socketEpoch && serial === this.configSerial)
-                this.captureReady = true;
+            if (epoch === this.socketEpoch && serial === this.configSerial && !this.loggedConfigWait) {
+                this.loggedConfigWait = true;
+                console.warn('clipmonger: config unanswered; capture remains off until config arrives');
+            }
         }, 3000);
         try {
             const result = await this.request(configGetRequest(this.nextId()));
             if (epoch !== this.socketEpoch || serial !== this.configSerial)
                 return;
             this.onConfig(result);
+            this.loggedConfigWait = false;
             this.captureReady = true;
         }
-        catch { /* use the last known config when the wait expires */ }
+        catch { /* capture stays closed; reconnect requests fresh config */ }
         finally {
             if (epoch === this.socketEpoch && serial === this.configSerial && this.captureReady && this.configTimer !== null) {
                 systemClock.clearTimeout(this.configTimer);
