@@ -4,7 +4,7 @@ import { isDenylisted, exceedsFormatLimit, withinCap, DEFAULT_MAX_BYTES, DEFAULT
 export const PASSWORD_HINT_MIME = 'x-kde-passwordManagerHint';
 const MAX_CAPTURE_OFFERS = 256;
 const MAX_CAPTURE_FORMATS = 32;
-const priorityMime = (mime) => mime.startsWith('text/') || mime.startsWith('image/');
+const priorityMime = (mime) => mime.split(';')[0].trim() === 'text/plain' ? 0 : mime.startsWith('image/') ? 1 : 2;
 const canonicalMime = (mime) => mime === 'UTF8_STRING' ? 'text/plain' : mime;
 const validCaptureMime = (mime) => mime.length <= 128 && mime.includes('/') && /^[\x20-\x7e]+$/.test(mime);
 export function fingerprintOffer(o) {
@@ -122,9 +122,9 @@ export class PollDiff {
         const wanted = usable.filter((mime) => !officeDocumentOffer(mime) && this.wants(mime));
         const slots = MAX_CAPTURE_FORMATS - (marker ? 1 : 0);
         // Crowded advertisements must not hide the ordinary text or picture.
-        // Stable sorting preserves owner order within both groups.
+        // Stable sorting preserves owner order within the daemon's three groups.
         if (wanted.length > slots)
-            wanted.sort((a, b) => Number(priorityMime(b)) - Number(priorityMime(a)));
+            wanted.sort((a, b) => priorityMime(a) - priorityMime(b));
         wanted.length = Math.min(wanted.length, slots);
         return marker ? [...wanted, marker] : wanted;
     }
