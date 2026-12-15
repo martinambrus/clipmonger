@@ -8,7 +8,7 @@ import GLib from 'gi://GLib?version=2.0';
 import { officeDocumentOffer } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
-import { POPUP_TITLE, copySource, formatLimit, programName } from './config.js';
+import { POPUP_TITLE, copySource, formatClass, formatLimit, programName } from './config.js';
 import { nativeSha256 } from './native.js';
 import { CHARSET_TEXT_MIME, textCharacterWidth, useTextCharsetProbe } from './charsets.js';
 // A fixed native probe discovers platform aliases without reading the clipboard.
@@ -815,15 +815,22 @@ export class CaptureRelay {
                 this.identityReadFailures = 0;
             }
             // Select UTF-8 MIME variants alike, but request the owner's original name.
-            const selected = this.diff.captureMimes(negotiatedMimes);
+            let selected = this.diff.captureMimes(negotiatedMimes);
+            if (this.sensitiveTextHash !== null && passwordReofferMimes(selected) === '') {
+                // Without a text identity, rich text could still carry the password.
+                // Keep pictures and file lists; custom text formats need the same care.
+                selected = selected.filter(mime => {
+                    const kind = formatClass(mime);
+                    return kind !== 'html' && kind !== 'rtf' && kind !== 'text'
+                        && !(kind === undefined && mime.split(';')[0].trim().toLowerCase().startsWith('text/'));
+                });
+                if (selected.length === 0)
+                    return;
+            }
             // A producer can change its advertised formats without a new owner.
             // Keep at most the formats this poll can actually report. Expired
             // password identities must also release their cached refusals.
             const selectedNames = new Set(selected);
-            if (this.sensitiveTextHash !== null
-                && !selected.some(mime => mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING')
-                && boundedMimes.some(mime => ['text/html', 'text/rtf', 'application/rtf'].includes(mime.split(';')[0].trim().toLowerCase())))
-                return;
             for (const [mime, entry] of this.binaryOffers)
                 if (!selectedNames.has(mime) || (entry.identityFailed && this.sensitiveTextHash === null))
                     this.binaryOffers.delete(mime);
