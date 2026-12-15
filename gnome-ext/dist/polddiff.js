@@ -8,7 +8,7 @@ const priorityMime = (mime) => mime.startsWith('text/') || mime.startsWith('imag
 const canonicalMime = (mime) => mime === 'UTF8_STRING' ? 'text/plain' : mime;
 const validCaptureMime = (mime) => mime.length <= 128 && mime.includes('/') && /^[\x20-\x7e]+$/.test(mime);
 export function fingerprintOffer(o) {
-    const size = o.bytes ? o.bytes.length : (o.sizeHint ?? 0);
+    const size = o.bytes ? o.bytes.length : (o.sizeHint ?? '?');
     const hash = o.hash ?? (o.bytes ? sha256Hex(o.bytes) : '');
     return `${o.mime}:${size}:${hash}`;
 }
@@ -17,7 +17,9 @@ export function fingerprintOffers(offers) {
 }
 export class PollDiff {
     lastFingerprint = '';
-    selfWriteFp = '';
+    selfWriteOffers = [];
+    observations = new WeakMap();
+    lastObservation = null;
     selfWriteExpiry = 0;
     reading = false;
     denylist;
@@ -72,11 +74,27 @@ export class PollDiff {
     /** Register a paste-assist self-write so the next poll of the same content is ignored (one-shot, 5 s TTL). */
     markSelfWrite(offers, nowMs) {
         const wanted = this.selectedOffers(offers).filter((offer) => !officeDocumentOffer(offer.mime));
-        const retained = this.retained(wanted, false);
-        // Dropped formats have no observable size after a bounded or skipped read.
-        this.selfWriteFp = fingerprintOffers(wanted.map((offer) => retained.includes(offer)
-            ? offer : { mime: offer.mime, sizeHint: 0 }));
+        // Keep only identities and exact sizes, never another copy of paste bytes.
+        this.selfWriteOffers = wanted.map((offer) => ({ mime: offer.mime,
+            sizeHint: offer.bytes?.length ?? offer.sizeHint,
+            hash: offer.hash ?? (offer.bytes ? sha256Hex(offer.bytes) : undefined) }));
         this.selfWriteExpiry = nowMs + this.selfWriteTtlMs;
+    }
+    sameCopyMetadata(offers, previous) {
+        const name = (mime) => mime === 'text/plain;charset=utf-8' ? 'text/plain' : mime;
+        return offers.length === previous.length && offers.every((offer) => {
+            const old = previous.find(candidate => name(candidate.mime) === name(offer.mime));
+            if (!old)
+                return false;
+            const hash = offer.hash ?? (offer.bytes ? sha256Hex(offer.bytes) : undefined);
+            if (hash && old.hash)
+                return hash === old.hash;
+            const size = offer.bytes?.length ?? offer.sizeHint;
+            const oldSize = old.bytes?.length ?? old.sizeHint;
+            if (size === undefined)
+                return true;
+            return offer.sizeUnknown ? oldSize !== undefined && oldSize >= size : size === oldSize;
+        });
     }
     configuredWants(mime) {
         const canonical = canonicalMime(mime);
@@ -145,7 +163,7 @@ export class PollDiff {
         const retained = this.retained(wanted, officeMarkers.length > 0)
             .filter((offer) => !(picturePolicy.discard && offer.mime.startsWith('image/')));
         const truncatedOffers = retained.filter((offer) => !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes))
-            .map((offer) => ({ mime: offer.mime, bytes_hint: offer.sizeUnknown ? 0 : offer.bytes?.length ?? offer.sizeHint ?? 0 }));
+            .map((offer) => ({ mime: offer.mime, bytes_hint: offer.sizeUnknown ? null : offer.bytes?.length ?? offer.sizeHint ?? null }));
         const truncated = truncatedOffers.map((offer) => offer.mime);
         // This flag permits uploading pictures alongside text; only the daemon splits history.
         const officePictures = includePictures && truncated.every((mime) => mime.startsWith('image/'));
@@ -156,23 +174,36 @@ export class PollDiff {
             ? wanted.map((offer) => `${offer.mime}:${offer.sizeUnknown && input.ownerGeneration !== undefined
                 ? '?' : offer.bytes?.length ?? offer.sizeHint ?? '?'}:oversize`).sort().join('|')
             : fingerprintOffers(wanted.map((offer) => retained.includes(offer) && withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)
-                ? offer : { mime: offer.mime, sizeHint: 0 }));
+                ? offer : { mime: offer.mime, sizeHint: offer.sizeUnknown && input.ownerGeneration !== undefined ? undefined : offer.bytes?.length ?? offer.sizeHint }));
         // A bounded prefix cannot identify two different oversized copies.
         // With an owner signal, omit unknown-size bounds so changing the limit
         // does not report the same still-oversized copy again. Keep exact sizes
         // and no-signal bounds so their existing change detection still applies.
         // Unknown sizes also occur when every offer exceeds its format limit.
         // Keep owners distinct so the daemon can explain each skipped copy.
-        const fp = (truncated.length > 0 || offers.some((offer) => offer.sizeUnknown)) && input.ownerGeneration !== undefined
+        const fp = (truncated.length > 0 || wanted.some((offer) => !retained.includes(offer) || offer.sizeUnknown)) && input.ownerGeneration !== undefined
             ? `${contentFp}|owner:${input.ownerGeneration}` : contentFp;
-        // Self-write markers describe content before its clipboard owner is known.
-        if (contentFp === this.selfWriteFp && this.selfWriteFp !== '') {
-            if (nowMs <= this.selfWriteExpiry) {
-                this.selfWriteFp = '';
+        if (this.selfWriteOffers.length > 0) {
+            const selfWrite = nowMs <= this.selfWriteExpiry && this.sameCopyMetadata(wanted, this.selfWriteOffers);
+            if (selfWrite || nowMs > this.selfWriteExpiry)
+                this.selfWriteOffers = [];
+            if (selfWrite)
                 return { kind: 'Ignore', reason: 'self-write' };
-            }
-            this.selfWriteFp = '';
         }
+        const previous = this.lastObservation;
+        // An owner signal proves the copy is unchanged when a smaller cap turns
+        // stored bytes into a bounded probe. Without signals, compare its metadata
+        // once at the limit change, then resume ordinary size-based polling.
+        if (previous?.stored && wholeTruncated && this.maxBytes < previous.maxBytes &&
+            ((input.ownerGeneration !== undefined && input.ownerGeneration === previous.owner &&
+                wanted.map(offer => offer.mime).sort().join('|') === previous.sizes.map(offer => offer.mime).sort().join('|')) ||
+                (input.ownerGeneration === undefined && this.sameCopyMetadata(wanted, previous.sizes)))) {
+            previous.maxBytes = this.maxBytes;
+            this.lastFingerprint = fp;
+            return { kind: 'Ignore', reason: 'no-change' };
+        }
+        if (previous?.stored && contentFp === previous.fingerprint)
+            return { kind: 'Ignore', reason: 'no-change' };
         if (fp === this.lastFingerprint)
             return { kind: 'Ignore', reason: 'no-change' };
         const reported = [];
@@ -180,12 +211,12 @@ export class PollDiff {
             const size = offer.bytes?.length ?? offer.sizeHint ?? 0;
             if (!retained.includes(offer)) {
                 // Keep only size metadata so the daemon can report an all-dropped copy.
-                reported.push({ mime: offer.mime, bytes_hint: size, hash: '' });
+                reported.push({ mime: offer.mime, bytes_hint: offer.sizeUnknown ? null : offer.bytes?.length ?? offer.sizeHint ?? null, hash: '' });
                 continue;
             }
             if (!withinCap(size, this.maxBytes))
                 continue;
-            reported.push({ mime: offer.mime, bytes_hint: size,
+            reported.push({ mime: offer.mime, bytes_hint: offer.sizeUnknown ? null : offer.bytes?.length ?? offer.sizeHint ?? null,
                 bytes: wholeTruncated ? undefined : offer.bytes,
                 hash: wholeTruncated ? '' : offer.hash ?? (offer.bytes ? sha256Hex(offer.bytes) : '') });
         }
@@ -195,10 +226,17 @@ export class PollDiff {
         }
         if (reported.length === 0 && truncated.length === 0)
             return { kind: 'Ignore', reason: 'empty' };
-        return { kind: 'Report', fingerprint: fp, offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
+        const decision = { kind: 'Report', fingerprint: fp, offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
+        this.observations.set(decision, { owner: input.ownerGeneration, maxBytes: this.maxBytes,
+            stored: !wholeTruncated && reported.some(offer => offer.bytes !== undefined),
+            sizes: wanted.map(offer => ({ mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint })), fingerprint: fp });
+        return decision;
     }
-    commitReport(decision) { this.lastFingerprint = decision.fingerprint; }
-    reset() { this.lastFingerprint = ''; this.selfWriteFp = ''; this.reading = false; }
+    commitReport(decision) {
+        this.lastFingerprint = decision.fingerprint;
+        this.lastObservation = this.observations.get(decision) ?? null;
+    }
+    reset() { this.lastFingerprint = ''; this.selfWriteOffers = []; this.lastObservation = null; this.reading = false; }
 }
 /** Document markers distinguish an Office selection picture from copied content. */
 export function officeDocumentOffer(mime) {

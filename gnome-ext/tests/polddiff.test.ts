@@ -115,18 +115,16 @@ for (const ownerGeneration of [undefined, 1]) {
       const first = decide(ownerGeneration);
       assert.ok(first.kind === 'Report');
       assert.deepEqual(first.truncated, []);
-      assert.deepEqual(first.offers, [{ mime: 'image/png', bytes_hint: 4, hash: '' }]);
+      assert.deepEqual(first.offers, [{ mime: 'image/png', bytes_hint: sizeUnknown ? null : 4, hash: '' }]);
       diff.commitReport(first);
       assert.deepEqual(decide(ownerGeneration), { kind: 'Ignore', reason: 'no-change' });
       const nextOwner = ownerGeneration === undefined ? undefined : ownerGeneration + 1;
       const next = decide(nextOwner, 5);
-      if (sizeUnknown && ownerGeneration !== undefined) {
+      {
         assert.ok(next.kind === 'Report');
         assert.notEqual(next.fingerprint, first.fingerprint);
         diff.commitReport(next);
         assert.deepEqual(decide(nextOwner, 5), { kind: 'Ignore', reason: 'no-change' });
-      } else {
-        assert.deepEqual(next, { kind: 'Ignore', reason: 'no-change' });
       }
     });
   }
@@ -231,4 +229,51 @@ test('t22 item4 strict privacy refuses an image beside an unconfigured overlong 
   const offers = [{ mime: 'image/png', sizeHint: 2 }, { mime: 'text/plain;name=' + 'x'.repeat(128), sizeHint: 2 }];
   assert.deepEqual(diff.preflight(offers.map(offer => offer.mime)), { kind: 'Sensitive', reason: 'strict' });
   assert.deepEqual(diff.decide({ offers, nowMs: 0 }), { kind: 'Sensitive', reason: 'strict' });
+});
+
+test('t22 item6a oversized self writes compare against bounded echoes', () => {
+  const diff = new PollDiff({ maxBytes: 3 });
+  diff.markSelfWrite([...text('pasted text'), { mime: 'text/html', bytes: enc('<b>pasted text</b>') }], 0);
+  assert.deepEqual(diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 4, sizeUnknown: true },
+    { mime: 'text/html', sizeUnknown: true }], ownerGeneration: 1, nowMs: 1 }), { kind: 'Ignore', reason: 'self-write' });
+});
+test('t22 item6b skipped offers keep unknown size metadata in the stub', () => {
+  const diff = new PollDiff({ maxBytes: 3 });
+  const decision = diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 8 }, { mime: 'image/png', sizeUnknown: true }], nowMs: 0 });
+  assert.ok(decision.kind === 'Report');
+  assert.deepEqual(decision.offers, [{ mime: 'image/png', bytes_hint: null, hash: '', bytes: undefined }]);
+});
+test('t22 item6c format-dropped probe bounds are not exact sizes', () => {
+  const diff = new PollDiff({ formatLimits: { image: 3 } });
+  const decision = diff.decide({ offers: [{ mime: 'image/png', sizeHint: 4, sizeUnknown: true }], nowMs: 0 });
+  assert.ok(decision.kind === 'Report');
+  assert.equal(decision.offers[0].bytes_hint, null);
+});
+for (const ownerGeneration of [undefined, 1]) {
+  test(`t22 item6d/f format drops differ by size or new owner ${ownerGeneration}`, () => {
+    const diff = new PollDiff({ formatLimits: { image: 3 } });
+    const decision = diff.decide({ offers: [{ mime: 'image/png', sizeHint: 4 }], ownerGeneration, nowMs: 0 });
+    assert.ok(decision.kind === 'Report'); diff.commitReport(decision);
+    assert.equal(diff.decide({ offers: [{ mime: 'image/png', sizeHint: ownerGeneration ? 4 : 5 }],
+      ownerGeneration: ownerGeneration ? 2 : undefined, nowMs: 1 }).kind, 'Report');
+  });
+  test(`t22 item6e lowering max_bytes does not report a stored copy ${ownerGeneration}`, () => {
+    const diff = new PollDiff({ maxBytes: 100 });
+    const decision = diff.decide({ offers: text('stored text'), ownerGeneration, nowMs: 0 });
+    assert.ok(decision.kind === 'Report'); diff.commitReport(decision);
+    diff.maxBytes = 3;
+    for (let poll = 0; poll < 2; poll++) assert.deepEqual(diff.decide({
+      offers: [{ mime: 'text/plain', sizeHint: 4, sizeUnknown: true }], ownerGeneration, nowMs: 1,
+    }), { kind: 'Ignore', reason: 'no-change' });
+  });
+}
+
+test('t22 item6e a stored payload remains stored when another format was dropped', () => {
+  const diff = new PollDiff({ maxBytes: 100, formatLimits: { text: 2 } });
+  const first = diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 3, sizeUnknown: true },
+    { mime: 'image/png', bytes: new Uint8Array(8) }], ownerGeneration: 1, nowMs: 0 });
+  assert.ok(first.kind === 'Report'); diff.commitReport(first); diff.maxBytes = 3;
+  assert.deepEqual(diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 3, sizeUnknown: true },
+    { mime: 'image/png', sizeHint: 4, sizeUnknown: true }], ownerGeneration: 1, nowMs: 1 }),
+  { kind: 'Ignore', reason: 'no-change' });
 });
