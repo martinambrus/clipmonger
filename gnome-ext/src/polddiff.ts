@@ -209,8 +209,9 @@ export class PollDiff {
     // Keep the stored observation through partial raises too, so restoring the
     // cap cannot resurrect a deleted clip. Without owner signals, require its
     // metadata to match and resume ordinary polling once the limit is stable.
-    const changedLimit = previous && (this.maxBytes !== previous.maxBytes || Object.entries(this.formatLimits)
-      .some(([family, limit]) => limit > 0 && (!(previous.formatLimits[family] > 0) || limit < previous.formatLimits[family])));
+    const changedLimit = previous && (this.maxBytes !== previous.maxBytes ||
+      Object.keys({ ...previous.formatLimits, ...this.formatLimits })
+        .some(family => this.formatLimits[family] !== previous.formatLimits[family]));
     if (previous?.stored && genuineDrop && changedLimit &&
       ((input.ownerGeneration !== undefined && input.ownerGeneration === previous.owner &&
         wanted.map(offer => offer.mime).sort().join('|') === previous.sizes.map(offer => offer.mime).sort().join('|')) ||
