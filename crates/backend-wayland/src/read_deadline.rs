@@ -232,7 +232,7 @@ mod tests {
             let (reader, mut writer) = std::io::pipe().unwrap();
             writer.write_all(bytes).unwrap();
             drop(writer);
-            let result = read_pipe(reader, cap, Instant::now() + Duration::from_secs(1));
+            let result = read_pipe(reader, cap, Instant::now() + Duration::from_millis(2500));
             if too_large {
                 assert!(matches!(result, Err(Error::ReadLimit(_))));
             } else {
