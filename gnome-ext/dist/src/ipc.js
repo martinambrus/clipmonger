@@ -4,6 +4,9 @@ import Gio from 'gi://Gio?version=2.0';
 import GLib from 'gi://GLib?version=2.0';
 import { decodeEnvelope, encodeEnvelope, createIdGen, helloRequest, pingRequest, configGetRequest, eventsSubscribeRequest, DaemonDecisionError, TransportError, RequestTimeoutError, REQUEST_TIMEOUT_MS, } from './codec.js';
 import { Relay } from './relay.js';
+// A queued frame can wait through many healthy writes. Only a queue that
+// stops making progress needs this longer guard, including notifications.
+const WRITE_QUEUE_TIMEOUT_MS = 60000;
 export const systemClock = {
     now: () => GLib.get_monotonic_time() / 1000,
     setTimeout: (fn, ms) => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => { fn(); return GLib.SOURCE_REMOVE; }),
@@ -51,6 +54,8 @@ export class IpcClient {
     input = null;
     writes = Promise.resolve();
     socketEpoch = 0;
+    queuedWrites = 0;
+    queueTimer = null;
     cancellable = new Gio.Cancellable();
     profileDirPref;
     constructor(profileDirPref = '') {
@@ -192,7 +197,6 @@ export class IpcClient {
         };
         const promise = pending.finally(() => { active = false; if (timer !== null)
             systemClock.clearTimeout(timer); timer = null; });
-        progress();
         try {
             void this.writeLine(encodeEnvelope(env).bytes, progress).catch(error => this.relay.rejectResponse(env.id, error));
         }
@@ -213,15 +217,25 @@ export class IpcClient {
         const cancellable = this.cancellable;
         if (!output)
             return Promise.reject(new TransportError('not connected'));
+        if (this.queuedWrites++ === 0)
+            this.queueProgress();
         const write = this.writes.then(async () => {
             if (epoch !== this.socketEpoch || output !== this.out)
                 throw new TransportError('disconnected');
+            // A request owns its inactivity deadline only once its frame can write.
+            // Waiting behind another progressing frame must not close that socket.
+            progress();
             try {
                 // Bound each operation so a large frame lets Shell handle other events.
                 for (let offset = 0; offset < bytes.length; offset += 65536) {
                     if (epoch !== this.socketEpoch || output !== this.out)
                         throw new Error('disconnected');
-                    await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable, progress);
+                    await this.writeBytes(output, bytes.subarray(offset, offset + 65536), cancellable, () => {
+                        if (epoch !== this.socketEpoch || output !== this.out)
+                            return;
+                        this.queueProgress();
+                        progress();
+                    });
                 }
             }
             catch (error) {
@@ -232,10 +246,25 @@ export class IpcClient {
                 }
                 throw new TransportError(error instanceof Error ? error.message : String(error));
             }
+        }).finally(() => {
+            if (epoch === this.socketEpoch && --this.queuedWrites === 0) {
+                if (this.queueTimer !== null)
+                    systemClock.clearTimeout(this.queueTimer);
+                this.queueTimer = null;
+            }
         });
         // Gio permits only one pending operation; notifications share the same queue.
         this.writes = write.catch(() => { });
         return write;
+    }
+    queueProgress() {
+        if (this.queueTimer !== null)
+            systemClock.clearTimeout(this.queueTimer);
+        this.queueTimer = systemClock.setTimeout(() => {
+            this.queueTimer = null;
+            this.closeSocket();
+            this.relay.handleDisconnect();
+        }, WRITE_QUEUE_TIMEOUT_MS);
     }
     async writeBytes(output, bytes, cancellable, progress) {
         // GLib.Bytes owns its copy for the entire asynchronous operation in gjs.
@@ -310,6 +339,10 @@ export class IpcClient {
         if (this.configTimer !== null)
             systemClock.clearTimeout(this.configTimer);
         this.configTimer = null;
+        if (this.queueTimer !== null)
+            systemClock.clearTimeout(this.queueTimer);
+        this.queueTimer = null;
+        this.queuedWrites = 0;
         this.socketEpoch++;
         this.writes = Promise.resolve();
         this.cancellable.cancel();

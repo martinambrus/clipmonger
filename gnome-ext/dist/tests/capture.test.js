@@ -4598,3 +4598,93 @@ for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']
         }
     });
 }
+for (const kind of ['progress', 'stalled']) {
+    test(`fix5 item3 queued config waits behind a ${kind} socket upload`, async () => {
+        fixture().relay.stop();
+        const { systemClock } = await import('../src/ipc.js');
+        const original = { ...systemClock };
+        const clock = new FakeClock();
+        systemClock.now = () => clock.now();
+        systemClock.setTimeout = (fn, ms) => clock.setTimeout(fn, ms);
+        systemClock.clearTimeout = handle => clock.clearTimeout(handle);
+        const ipc = new IpcClient();
+        ipc.relay.state = 'Ready';
+        ipc.relay.onIntent = () => { };
+        let closes = 0;
+        ipc.conn = { close: () => { closes++; } };
+        const socket = { finish: null };
+        let calls = 0;
+        const frames = [];
+        let line = '';
+        const output = {
+            write_bytes_async: (bytes, _p, _c, done) => {
+                calls++;
+                socket.finish = () => {
+                    socket.finish = null;
+                    line += new TextDecoder().decode(bytes.data);
+                    if (line.endsWith('\n')) {
+                        const frame = JSON.parse(line);
+                        line = '';
+                        frames.push(frame);
+                        ipc.relay.resolveResponse(frame.id, { complete: frame.id });
+                    }
+                    done(output, bytes.data.length);
+                };
+            }, write_bytes_finish: (size) => size,
+        };
+        ipc.out = output;
+        // A notification has no per-request timer, so only the queue's guard can
+        // detect a socket that never finishes even its first write.
+        if (kind === 'stalled')
+            ipc.notify({ v: 'ipc/v1', id: 'notice', kind: 'req', method: 'blob.put' });
+        const upload = kind === 'progress'
+            ? ipc.request({ v: 'ipc/v1', id: 'slow-upload', kind: 'req', method: 'blob.put', params: { data: 'x'.repeat(300000) } })
+            : Promise.resolve({ complete: 'no-upload' });
+        const config = ipc.request({ v: 'ipc/v1', id: 'queued-config', kind: 'req', method: 'config.get' });
+        const observed = Promise.allSettled([upload, config]);
+        try {
+            for (let i = 0; i < 10; i++)
+                await Promise.resolve();
+            assert.equal(calls, 1, 'Gio writes are serialized');
+            if (kind === 'progress') {
+                for (let chunk = 0; chunk < 6; chunk++) {
+                    clock.advance(6000);
+                    assert.equal(closes, 0, 'progressing upload must not expire the queued config request');
+                    assert.ok(socket.finish);
+                    socket.finish();
+                    for (let i = 0; i < 12; i++)
+                        await Promise.resolve();
+                }
+                const results = await observed;
+                assert.ok(clock.now() > 15000);
+                assert.deepEqual(frames.map(frame => frame.id), ['slow-upload', 'queued-config']);
+                assert.deepEqual(results.map(result => result.status), ['fulfilled', 'fulfilled']);
+                assert.equal(ipc.relay.pendingCount, 0);
+                assert.equal(closes, 0);
+                assert.equal(clock.pendingTimers, 0, 'completed writes and replies remove both guards');
+            }
+            else {
+                clock.advance(15001);
+                assert.equal(closes, 0, 'a queued request does not start its own 15-second deadline');
+                clock.advance(44999);
+                assert.equal(closes, 1, 'a queue with no progress closes after the longer 60-second guard');
+                const results = await observed;
+                assert.equal(results[1].status, 'rejected');
+                if (results[1].status === 'rejected')
+                    assert.ok(results[1].reason instanceof TransportError);
+                assert.equal(ipc.relay.pendingCount, 0);
+                const remainingTimers = clock.pendingTimers;
+                socket.finish();
+                for (let i = 0; i < 12; i++)
+                    await Promise.resolve();
+                assert.equal(calls, 1, 'expired queued requests never write on the old socket');
+                assert.equal(clock.pendingTimers, remainingTimers, 'late completion cannot arm a guard for a closed socket');
+            }
+        }
+        finally {
+            ipc.disable();
+            await observed;
+            Object.assign(systemClock, original);
+        }
+    });
+}
