@@ -134,6 +134,39 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn run_detaches_a_blocked_operation_after_its_own_deadline() {
+        let (release, blocked) = mpsc::channel::<()>();
+        let (started, ready) = mpsc::channel();
+        let (exited, exit) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        let start = Instant::now();
+        let caller = std::thread::spawn(move || {
+            let outcome = run(move |deadline| {
+                started.send(deadline).unwrap();
+                blocked.recv().unwrap();
+                exited.send(()).unwrap();
+                Ok(b"late bytes".to_vec())
+            });
+            done.send(outcome).unwrap();
+        });
+        let deadline = ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        let outcome = result.recv_timeout(READ_TIMEOUT + Duration::from_secs(1));
+        let returned = Instant::now();
+        let still_blocked = exit.try_recv().is_err();
+        release.send(()).unwrap();
+        caller.join().unwrap();
+        exit.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(
+            still_blocked,
+            "the operation must remain blocked until released"
+        );
+        assert!(matches!(outcome, Ok(Err(Error::Timeout(_)))), "{outcome:?}");
+        assert!(returned >= deadline);
+        assert!(returned.duration_since(start) < READ_TIMEOUT + Duration::from_secs(1));
+        assert_eq!(run(|_| Ok(42)).unwrap(), 42);
+    }
+
+    #[test]
     fn open_pipe_read_deadline_fails_even_after_partial_data() {
         for partial in [false, true] {
             let (reader, mut writer) = std::io::pipe().unwrap();
