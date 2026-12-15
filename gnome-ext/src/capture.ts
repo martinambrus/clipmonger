@@ -305,6 +305,8 @@ function couldCarryPassword(mime: string): boolean {
 }
 
 function forgetCopySource(memory: CapturePrivacyMemory): void {
+  // An off-time replacement can lose the password hint. Source attribution
+  // can be forgotten, but the unidentified-text refusal must keep its hour.
   memory.ownerGeneration++;
   memory.copySource = null;
   memory.refusedSource = null;
@@ -313,15 +315,15 @@ function forgetCopySource(memory: CapturePrivacyMemory): void {
 export interface CapturePrivacyMemory {
   ownerGeneration: number;
   copySource: { generation: number; focus: FocusIds | null; selection: any; mimes: string | null } | null;
-  refusedSource: { generation: number; selection: any; mimes: string | null; expiresAt?: number } | null;
+  refusedSource: { generation: number; selection: any; mimes: string | null } | null;
   sensitiveTexts: Array<{ hash: string; bound: number; expiresAt: number }>;
   uncertainTextExpiresAt: number;
   uncertainText: boolean;
-  uncertainGeneration: number | null;
+  uncertainSource: { generation: number; key: string | null } | null;
   uncertainRefusedKey: string | null;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainText: false, uncertainGeneration: null, uncertainRefusedKey: null };
+  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
 }
 
 export class CaptureRelay {
@@ -451,11 +453,10 @@ export class CaptureRelay {
   }
   stop(): void {
     this.stopped = true;
-    // Cancellation can hide the hint itself. Refuse this owner across restart,
-    // without treating every later clipboard as an unidentified password.
-    if (this.discoveringMimes)
-      this.refusedSource = { generation: this.ownerGeneration, selection: this.selection, mimes: null,
-        expiresAt: GLib.get_monotonic_time() + 3600 * 1000000 };
+    // Cancellation can hide the hint itself. A clipboard manager may re-offer
+    // it with different formats while disabled, so source attribution alone
+    // cannot protect it. The shared refusal still allows pictures and files.
+    if (this.discoveringMimes) this.armUncertainText(this.ownerGeneration);
     this.reads.cancel();
     this.binaryOffers.clear(); this.textOffer = null; this.identityOffers.clear();
     if (this.timer !== null) { GLib.source_remove(this.timer); this.timer = null; }
@@ -535,11 +536,12 @@ export class CaptureRelay {
     }
   }
 
-  private armUncertainText(generation: number): void {
+  private armUncertainText(generation: number, key: string | null = null): void {
     // Several unread copies share one refusal. Recovering just one cannot
     // identify the others, so only a single arming owner can lift it early.
-    this.privacyMemory.uncertainGeneration = !this.privacyMemory.uncertainText ? generation
-      : this.privacyMemory.uncertainGeneration === generation ? generation : null;
+    const source = this.privacyMemory.uncertainSource;
+    this.privacyMemory.uncertainSource = !this.privacyMemory.uncertainText ? { generation, key }
+      : source?.generation === generation && source.key === key ? source : null;
     if (!this.privacyMemory.uncertainText)
       console.warn('clipmonger: unidentified password refusal armed for text and markup copies');
     this.privacyMemory.uncertainText = true;
@@ -549,7 +551,7 @@ export class CaptureRelay {
     if (!this.privacyMemory.uncertainText) return;
     this.privacyMemory.uncertainText = false;
     this.privacyMemory.uncertainTextExpiresAt = 0;
-    this.privacyMemory.uncertainGeneration = null;
+    this.privacyMemory.uncertainSource = null;
     console.warn('clipmonger: unidentified password refusal lifted');
   }
 
@@ -560,8 +562,6 @@ export class CaptureRelay {
     this.privacyMemory.sensitiveTexts = this.privacyMemory.sensitiveTexts.filter(entry => GLib.get_monotonic_time() < entry.expiresAt);
     if (this.privacyMemory.uncertainText && GLib.get_monotonic_time() >= this.privacyMemory.uncertainTextExpiresAt)
       this.liftUncertainText();
-    if (this.refusedSource?.expiresAt !== undefined && GLib.get_monotonic_time() >= this.refusedSource.expiresAt)
-      this.refusedSource = null;
     if (this.captureBlockedByDenylist()) return;
     const reads = this.reads;
     let current: FocusIds = { ids: [], appId: null, popup: true };
@@ -662,8 +662,8 @@ export class CaptureRelay {
           // A closed pipe can look like successful empty text. Arm before a
           // replacement owner can re-offer it, and keep the remaining retries.
           const emptyIdentity = secret != null && (secret.bytes?.length ?? secret.sizeHint ?? 0) === 0;
-          if ((!secret || emptyIdentity || ownerGeneration !== this.ownerGeneration) && !observation.uncertain) {
-            this.armUncertainText(ownerGeneration);
+          if ((!secret || emptyIdentity || reads.cancelled || ownerGeneration !== this.ownerGeneration) && !observation.uncertain) {
+            this.armUncertainText(ownerGeneration, key);
             observation.uncertain = true;
           }
           if (reads.cancelled || ownerGeneration !== this.ownerGeneration) return;
@@ -675,7 +675,8 @@ export class CaptureRelay {
             observation.hashed = true;
             observation.failures = 0;
             observation.uncertain = false;
-            if (this.privacyMemory.uncertainGeneration === ownerGeneration) this.liftUncertainText();
+            const uncertainSource = this.privacyMemory.uncertainSource;
+            if (uncertainSource?.generation === ownerGeneration && uncertainSource.key === key) this.liftUncertainText();
             const hash = secret.identityHash ?? secret.hash;
             if (hash) this.rememberSensitiveText(hash, bound);
           }
@@ -714,13 +715,6 @@ export class CaptureRelay {
       // when it returns to the preceding text formats without an owner signal.
       if (this.selectionHandler === null) this.privacyMemory.uncertainRefusedKey = null;
       const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
-      if (this.selectionHandler === null && this.refusedSource?.expiresAt !== undefined) {
-        // A cancelled MIME discovery also needs a restart refusal without
-        // owner signals. Changed formats release that single pending copy.
-        const key = selectionMimes(this.selection) ?? boundedMimes.slice().sort().join('\n');
-        this.refusedSource.mimes ??= key;
-        if (this.refusedSource.mimes !== key) this.refusedSource = null;
-      }
       if (this.selectionHandler !== null) {
         if (this.refusedSource && this.refusedSource.generation !== ownerGeneration) this.refusedSource = null;
         if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist')
@@ -729,7 +723,7 @@ export class CaptureRelay {
       if (!readyAfterRead()) return;
       if (this.pendingSensitive) await this.deliverSensitive();
       if (!readyAfterRead()) return;
-      if (sourcePrivacy || (this.refusedSource && (this.selectionHandler !== null || this.refusedSource.expiresAt !== undefined))) { this.ipc.relay.recordSuccess(); return; }
+      if (sourcePrivacy || (this.refusedSource && this.selectionHandler !== null)) { this.ipc.relay.recordSuccess(); return; }
       const binaryReadOwner = `${ownerGeneration}:${boundedMimes.slice().sort().join('\n')}`;
       if (binaryReadOwner !== this.binaryReadOwner) {
         this.binaryReadOwner = binaryReadOwner;
