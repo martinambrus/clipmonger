@@ -7368,3 +7368,27 @@ for (const existing of [false, true]) {
         }
     });
 }
+for (const markup of ['text/html', 'text/rtf', 'application/rtf', 'text/markdown;charset=utf-8']) {
+    for (const picture of [false, true]) {
+        test(`round2 item3 live password strips ${markup}, picture ${picture}`, async () => {
+            const diff = new PollDiff({ formats: ['text/plain', 'image/png', markup] });
+            const f = fixture(false, diff);
+            try {
+                mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+                text = 'private text';
+                await f.poll();
+                mimeRead = () => picture ? ['image/png', markup] : [markup];
+                ownerChanged();
+                await f.poll();
+                await f.poll();
+                assert.equal(f.frames.length, picture ? 2 : 1);
+                assert.deepEqual(contentReads, picture ? ['image/png'] : []);
+                if (picture)
+                    assert.deepEqual(Object.keys(payloadMap(f.frames[1].params.payloads)), ['image/png']);
+            }
+            finally {
+                f.relay.stop();
+            }
+        });
+    }
+}
