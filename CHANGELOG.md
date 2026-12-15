@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Windows avoids copying a large bitmap when its picture cannot possibly fit
+  the capture size limit, while still accepting pictures that compress well.
+
 - A copy that offers more than 32 formats is no longer lost; Clipmonger keeps
   plain text and pictures among the 32 it stores. **Monitor formats** accepts
   up to 32 formats, and a longer list saved in `config.toml` keeps its first 32
