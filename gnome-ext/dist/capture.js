@@ -250,8 +250,30 @@ async function readOffer(state, clipboard, mime, target, limit, maxBytes, text =
     const bytes = await readContent(clipboard, target);
     return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
 }
+function selectionMimes(selection) {
+    try {
+        const mimes = selection?.get_mimetypes?.(Meta.SelectionType.SELECTION_CLIPBOARD);
+        return Array.isArray(mimes) ? mimes.slice().sort().join('\n') : null;
+    }
+    catch {
+        return null;
+    }
+}
+function clearOwnerWatch(memory) {
+    const watch = memory.ownerWatch;
+    memory.ownerWatch = null;
+    try {
+        watch?.selection.disconnect(watch.handler);
+    }
+    catch { /* selection gone */ }
+}
+function forgetCopySource(memory) {
+    memory.ownerGeneration++;
+    memory.copySource = null;
+    memory.refusedSource = null;
+}
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0 };
+    return { ownerGeneration: 0, copySource: null, ownerWatch: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0 };
 }
 export class CaptureRelay {
     privacyMemory;
@@ -275,7 +297,10 @@ export class CaptureRelay {
     binaryReadFailures = 0;
     /** The focused window's identities at the previous poll, and of the
      * last focused window that was not the popup. */
-    ownerFocus = null;
+    get ownerFocus() {
+        const source = this.privacyMemory.copySource;
+        return source?.generation === this.ownerGeneration ? source.focus : null;
+    }
     previousFocus = { ids: [], appId: null };
     lastOtherFocus = { ids: [], appId: null };
     /** Reuse non-text reads while the owner and limits stay the same. */
@@ -328,16 +353,27 @@ export class CaptureRelay {
         let selectionError = null;
         try {
             const selection = globalThis.global?.display?.get_selection?.();
+            clearOwnerWatch(this.privacyMemory);
+            const remembered = this.privacyMemory.copySource;
+            const mimes = selectionMimes(selection);
+            // A missed notification with changed formats is still a new copy. Mutter
+            // has no public current-owner getter, so the off-time watcher below also
+            // invalidates replacements that keep exactly the same formats.
+            if (remembered && (remembered.selection !== selection
+                || (remembered.mimes !== null && mimes !== null && remembered.mimes !== mimes)))
+                forgetCopySource(this.privacyMemory);
             this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
                 if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
                     this.initialCapture = false;
                     this.ownerGeneration++;
                     this.ownerChanged = true;
                     this.sensitiveReported = null;
-                    this.ownerFocus = null;
+                    const source = { generation: this.ownerGeneration, focus: null,
+                        selection, mimes: selectionMimes(selection) };
+                    this.privacyMemory.copySource = source;
                     try {
                         const focus = focusedWindowIds();
-                        this.ownerFocus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
+                        source.focus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
                     }
                     catch { /* a disposed window leaves poll-time focus as the fallback */ }
                 }
@@ -367,7 +403,29 @@ export class CaptureRelay {
             }
             catch { /* shell gone */ }
             this.selectionHandler = null;
+            this.watchDisabledOwner();
         }
+    }
+    watchDisabledOwner() {
+        const memory = this.privacyMemory;
+        clearOwnerWatch(memory);
+        if (!memory.copySource && !memory.refusedSource)
+            return;
+        try {
+            const selection = globalThis.global?.display?.get_selection?.();
+            // Only invalidation survives disable: no focus lookup, clipboard read,
+            // report, or reference to the discarded relay is needed. The first new
+            // owner removes this watcher; enable removes it if no copy intervenes.
+            const handler = selection?.connect('owner-changed', (_s, type) => {
+                if (type !== Meta.SelectionType.SELECTION_CLIPBOARD)
+                    return;
+                forgetCopySource(memory);
+                clearOwnerWatch(memory);
+            });
+            if (handler != null)
+                memory.ownerWatch = { selection, handler };
+        }
+        catch { /* retain the privacy decision if observation is unavailable */ }
     }
     captureBlockedByDenylist() {
         // Polling cannot attribute a copy to its owner. Reading an identity would

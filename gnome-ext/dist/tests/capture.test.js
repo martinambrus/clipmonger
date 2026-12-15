@@ -35,6 +35,10 @@ let transferFinish = () => true;
 let nullData = false;
 let stolen = 0;
 let ownerChanged = null;
+let nativeOwner = {};
+let nativeMimeTypes = null;
+let nextSelectionHandler = 1;
+const selectionHandlers = new Map();
 let mimeRead = () => ['text/plain'];
 let lastMimes = [];
 let text = 'synthetic first clipboard';
@@ -141,17 +145,24 @@ function sensitiveTransfer(_type, _target, bound, stream, _cancel, done) {
         finish(null);
     }
 }
-globalThis.global = { display: { get_focus_window: () => focusWindow, get_selection: () => ({
-            ...((boundedTransfer || lastMimes.includes(PASSWORD_HINT_MIME)) ? {
-                transfer_async: boundedTransfer ?? sensitiveTransfer, transfer_finish: (result) => result?.ok ?? transferFinish(),
-            } : {}),
-            connect: (_signal, changed) => {
-                if (hookFails)
-                    throw new Error('no owner signal');
-                ownerChanged = () => changed(null, 1);
-                return 1;
-            }, disconnect: () => { },
-        }) } };
+const nativeSelection = {
+    get transfer_async() { return boundedTransfer || lastMimes.includes(PASSWORD_HINT_MIME) ? boundedTransfer ?? sensitiveTransfer : undefined; },
+    transfer_finish: (result) => result?.ok ?? transferFinish(),
+    get_mimetypes: () => nativeMimeTypes,
+    connect: (_signal, changed) => {
+        if (hookFails)
+            throw new Error('no owner signal');
+        const id = nextSelectionHandler++;
+        selectionHandlers.set(id, changed);
+        ownerChanged = () => {
+            nativeOwner = {};
+            for (const handler of [...selectionHandlers.values()])
+                handler(nativeSelection, 1, nativeOwner);
+        };
+        return id;
+    }, disconnect: (id) => { selectionHandlers.delete(id); },
+};
+globalThis.global = { display: { get_focus_window: () => focusWindow, get_selection: () => nativeSelection } };
 const { CaptureRelay } = await import('../src/capture.js');
 const { IpcClient } = await import('../src/ipc.js');
 async function daemonError(code) {
@@ -185,6 +196,9 @@ function fixture(failedHook = false, diff = new PollDiff()) {
     readOrder = [];
     focusWindow = null;
     ownerChanged = null;
+    selectionHandlers.clear();
+    nativeOwner = {};
+    nativeMimeTypes = null;
     hookFails = failedHook;
     lastMimes = [];
     mimeRead = () => ['text/plain'];
@@ -3631,7 +3645,7 @@ test('fix1 item7 M5 self-write clears refusal in the same raised owner generatio
         focusWindow = { get_wm_class: () => 'allowed-editor' };
         // Use this same owner generation so the normal owner-change release
         // cannot hide a missing self-write clear.
-        f.relay.ownerFocus = { ids: ['allowed-editor'], appId: null };
+        f.relay.privacyMemory.copySource.focus = { ids: ['allowed-editor'], appId: null };
         text = 'history self-write';
         f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
         assert.equal(f.relay.refusedSource, null);
@@ -4500,6 +4514,87 @@ for (const [charset, raw] of [
         }
         finally {
             f.relay.stop();
+        }
+    });
+}
+for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']) {
+    test(`fix5 item2 actual enable wiring retains copy-time focus across lock: ${offChange}`, async () => {
+        const f = fixture();
+        f.relay.stop();
+        const ipc = f.relay.ipc;
+        ipc.start = () => { };
+        ipc.disable = () => { };
+        const relays = [];
+        class Stub {
+            active = false;
+            getSettings() { return { get_string: () => '', get_strv: () => ['private-editor'] }; }
+            enable() { }
+            disable() { }
+            registerPopup() { }
+            unregisterAll() { }
+        }
+        const { createCapturePrivacyMemory } = await import('../src/capture.js');
+        const dependencies = {
+            Extension: Stub, notify: () => { }, IpcClient: class {
+                constructor() { return ipc; }
+            },
+            CaptureRelay: class extends CaptureRelay {
+                constructor(...args) { super(...args); relays.push(this); }
+            }, createCapturePrivacyMemory, PollDiff, Hotkeys: Stub, PasteAssist: Stub,
+            PopupPlacer: Stub, PermanentHotkeys: Stub, DEFAULT_POPUP_HOTKEY: '', mergeConfig,
+            nativeSha256: () => '', GLib: {}, pasteAssistChunkRequest: () => { }, pasteAssistDoneRequest: () => { },
+            permanentListRequest: () => { }, useNativeBase64: () => { }, useNativeSha256: () => { }, parsePermanents: () => [],
+        };
+        const compiled = readFileSync(new URL('../src/extension.js', import.meta.url), 'utf8')
+            .replace(/^import .*;\n/gm, '').replace('export default class', 'class');
+        const ExtensionClass = new Function(...Object.keys(dependencies), compiled + '\nreturn ClipmongerExtension;')(...Object.values(dependencies));
+        const extension = new ExtensionClass();
+        extension.enable();
+        focusWindow = { get_wm_class: () => 'private-editor' };
+        nativeMimeTypes = ['text/plain'];
+        text = 'private copy just before lock';
+        ownerChanged();
+        assert.equal(textReads, 0);
+        assert.equal(f.frames.length, 0);
+        extension.disable();
+        assert.equal(selectionHandlers.size, 1, 'only a one-shot invalidation watcher survives lock');
+        focusWindow = { get_wm_class: () => 'allowed-editor' };
+        if (offChange !== 'none') {
+            text = 'public copy while capture is disabled';
+            if (offChange === 'signal-same-mimes') {
+                ownerChanged();
+                assert.equal(selectionHandlers.size, 0, 'off-time invalidation disconnects itself');
+                assert.equal(textReads, 0);
+                assert.deepEqual(contentReads, []);
+                assert.equal(f.frames.length, 0);
+            }
+            else {
+                nativeMimeTypes = ['text/plain', 'text/html'];
+                mimeRead = () => nativeMimeTypes;
+            }
+        }
+        extension.enable();
+        const next = relays[1];
+        assert.equal(selectionHandlers.size, 1, 'enable replaces the invalidation watcher with the active handler');
+        try {
+            for (let i = 0; i < 5; i++)
+                await next.pollOnce();
+            if (offChange === 'none') {
+                assert.equal(textReads, 0, 'lock must not erase the copy-time source before its first poll');
+                assert.deepEqual(contentReads, []);
+                assert.equal(f.frames.length, 0);
+            }
+            else {
+                assert.equal(f.frames.length, 1, 'a replacement while off must not inherit the private focus');
+                assert.equal(Buffer.from(f.frames[0].params.payloads['text/plain'], 'base64').toString(), text);
+            }
+            text = 'new public copy after unlock';
+            ownerChanged();
+            await next.pollOnce();
+            assert.equal(f.frames.length, offChange === 'none' ? 1 : 2);
+        }
+        finally {
+            extension.disable();
         }
     });
 }
