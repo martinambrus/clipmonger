@@ -674,6 +674,8 @@ export class CaptureRelay {
               return;
             }
             exhaustedText = true;
+            // A declared charset cannot start converting successfully until the owner changes.
+            if (normalizeText) this.exhaustedTextOwner = ownerGeneration;
           } else this.textReadFailures = 0;
           if (!this.loggedFirstRead) {
             this.loggedFirstRead = true;
