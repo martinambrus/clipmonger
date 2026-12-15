@@ -1046,7 +1046,7 @@ fn t15_identityless_same_origin_oversize_reports_reuse_stub() {
 }
 
 #[test]
-fn t15_same_origin_oversize_copy_identifiers_distinguish_recopies() {
+fn t15_same_origin_oversize_copy_identifiers_reuse_the_metadata_stub() {
     use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
     for origin in ["windows", "macos", "x11"] {
         let (_path, mut state) = state(&format!("t15-stub-identity-{origin}"));

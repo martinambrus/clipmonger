@@ -1061,6 +1061,12 @@ fn capture_offer_priority(mime: &str) -> u8 {
     }
 }
 
+struct CaptureReadPlan {
+    previous_read: bool,
+    cfg: clipmonger_core::Config,
+    wanted: Vec<OversizeEntry>,
+}
+
 #[derive(Default)]
 struct FormatDrops {
     any: bool,
@@ -1361,23 +1367,36 @@ fn matches_startup_stub(
         .map_err(|error| IpcError::new(error.code(), error.to_string()))
 }
 
-// A refused payload is never read just to recognize an echo. Its MIME and
-// known size still distinguish unrelated all-limited copies cheaply.
-fn capture_write_payloads(items: &[(String, Vec<u8>)], cfg: &clipmonger_core::Config) -> Vec<(String, Vec<u8>)> {
+#[cfg(any(linux_wayland, linux_x11, macos_backend))]
+fn capture_write_payloads(
+    items: &[(String, Vec<u8>)],
+    cfg: &clipmonger_core::Config,
+) -> Vec<(String, Vec<u8>)> {
     use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
     let event = CaptureEvent {
         origin: CaptureOrigin::Clipboard,
-        sensitive: false, initial: false, native_sequence: None,
-        selection_indicator: None, source_apps: vec![],
-        offers: items.iter().take(MAX_CAPTURE_OFFERS).map(|(mime, _)| FormatOffer {
-            mime: mime.clone(), bytes_hint: None,
-        }).collect(),
+        sensitive: false,
+        initial: false,
+        native_sequence: None,
+        selection_indicator: None,
+        source_apps: vec![],
+        offers: items
+            .iter()
+            .take(MAX_CAPTURE_OFFERS)
+            .map(|(mime, _)| FormatOffer {
+                mime: mime.clone(),
+                bytes_hint: None,
+            })
+            .collect(),
     };
-    wanted_offers(&event, cfg).into_iter().filter_map(|entry| {
-        items.iter().find(|(mime, _)| *mime == entry.mime).cloned()
-    }).collect()
+    wanted_offers(&event, cfg)
+        .into_iter()
+        .filter_map(|entry| items.iter().find(|(mime, _)| *mime == entry.mime).cloned())
+        .collect()
 }
 
+// A refused payload is never read just to recognize an echo. Its MIME and
+// known size still distinguish unrelated all-limited copies cheaply.
 fn limited_payload_identity(payloads: &[(String, Vec<u8>)]) -> String {
     oversize_identity(
         &payloads
@@ -1391,9 +1410,15 @@ fn limited_payload_identity(payloads: &[(String, Vec<u8>)]) -> String {
 }
 
 fn limited_mime_identity(payloads: &[(String, Vec<u8>)]) -> String {
-    oversize_identity(&payloads.iter().map(|(mime, _)| OversizeEntry {
-        mime: mime.clone(), bytes_hint: None,
-    }).collect::<Vec<_>>())
+    oversize_identity(
+        &payloads
+            .iter()
+            .map(|(mime, _)| OversizeEntry {
+                mime: mime.clone(),
+                bytes_hint: None,
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn filtered_write_hash(
@@ -2940,7 +2965,9 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         drop(cfg);
         self.0.self_writes.lock().ok().map(|mut registry| {
             let id = registry.register_pending(hash.clone(), self.0.self_write_now());
-            if all_limited { registry.register_hash_alias(id, hash, mime_identity); }
+            if all_limited {
+                registry.register_hash_alias(id, hash, mime_identity);
+            }
             id
         })
     }
@@ -2986,7 +3013,9 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         drop(cfg);
         self.0.self_writes.lock().ok().map(|mut registry| {
             let id = registry.register_pending(hash.clone(), self.0.self_write_now());
-            if all_limited { registry.register_hash_alias(id, hash, mime_identity); }
+            if all_limited {
+                registry.register_hash_alias(id, hash, mime_identity);
+            }
             id
         })
     }
@@ -3088,10 +3117,16 @@ impl DaemonState {
             self.self_writes.lock().ok().map(|mut registry| {
                 let now = self.self_write_now();
                 let (hash, alias) = hash;
-                let (alternate, alternate_alias) = alternate.map_or((None, None), |(hash, alias)| (Some(hash), alias));
-                let id = registry.register_bridged_for(origin, hash.clone(), alternate.clone(), now);
-                if let Some(alias) = alias { registry.register_hash_alias(id, hash, alias); }
-                if let Some((hash, alias)) = alternate.zip(alternate_alias) { registry.register_hash_alias(id, hash, alias); }
+                let (alternate, alternate_alias) =
+                    alternate.map_or((None, None), |(hash, alias)| (Some(hash), alias));
+                let id =
+                    registry.register_bridged_for(origin, hash.clone(), alternate.clone(), now);
+                if let Some(alias) = alias {
+                    registry.register_hash_alias(id, hash, alias);
+                }
+                if let Some((hash, alias)) = alternate.zip(alternate_alias) {
+                    registry.register_hash_alias(id, hash, alias);
+                }
                 if origin.ends_with("-primary") {
                     registry.extend_tracked(id, now.saturating_add(primary_ttl));
                 }
@@ -4414,16 +4449,25 @@ impl DaemonState {
         transfer: &T,
         log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
-        let snapshot =
-            if !event.sensitive && !self.capture_paused()? && !self.xwayland_mirror(origin) {
-                transfer.capture_snapshot(event)
-            } else {
-                Ok(None)
-            };
-        match snapshot {
-            Ok(Some(snapshot)) => self.capture_event_inner(origin, &snapshot.event, &snapshot, log),
-            Ok(None) => self.capture_event_inner(origin, event, transfer, log),
+        let Some(plan) = self.capture_read_plan(origin, event, transfer, None)? else {
+            return Ok(false);
+        };
+        match transfer.capture_snapshot(event) {
+            Ok(Some(snapshot)) => {
+                let Some(plan) = self.capture_read_plan(
+                    origin,
+                    &snapshot.event,
+                    &snapshot,
+                    Some(plan.previous_read),
+                )?
+                else {
+                    return Ok(false);
+                };
+                self.capture_event_inner(origin, &snapshot.event, &snapshot, plan, log)
+            }
+            Ok(None) => self.capture_event_inner(origin, event, transfer, plan, log),
             Err(error) => {
+                self.note_capture_unread();
                 log_capture_read_skipped(&error);
                 Ok(false)
             }
@@ -4435,14 +4479,14 @@ impl DaemonState {
         origin: &str,
         event: &clipmonger_platform::types::CaptureEvent,
         transfer: &T,
+        plan: CaptureReadPlan,
         mut log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
-        let Some(previous_read) = self.capture_read_allowed(origin, event, transfer)? else {
-            return Ok(false);
-        };
-        let Some((cfg, mut wanted)) = self.capture_offers(event)? else {
-            return Ok(false);
-        };
+        let CaptureReadPlan {
+            previous_read,
+            cfg,
+            mut wanted,
+        } = plan;
         // Defer selection pictures so their size cannot replace the text copy.
         let rendering = take_office_rendering(event, &mut wanted);
         let limited_identity = oversize_identity(&wanted);
@@ -4547,11 +4591,34 @@ impl DaemonState {
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
+    fn capture_read_plan<T: clipmonger_platform::traits::ClipboardTransfer>(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        transfer: &T,
+        previous_read: Option<bool>,
+    ) -> Result<Option<CaptureReadPlan>, IpcError> {
+        let Some(previous_read) =
+            self.capture_read_allowed(origin, event, transfer, previous_read)?
+        else {
+            return Ok(None);
+        };
+        let Some((cfg, wanted)) = self.capture_offers(event)? else {
+            return Ok(None);
+        };
+        Ok(Some(CaptureReadPlan {
+            previous_read,
+            cfg,
+            wanted,
+        }))
+    }
+
     fn capture_read_allowed<T: clipmonger_platform::traits::ClipboardTransfer>(
         &self,
         origin: &str,
         event: &clipmonger_platform::types::CaptureEvent,
         transfer: &T,
+        previous_read: Option<bool>,
     ) -> Result<Option<bool>, IpcError> {
         if self.primary_capture_suppressed(event.origin) {
             return Ok(None);
@@ -4561,6 +4628,10 @@ impl DaemonState {
         }
         if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive, event.initial) {
             return skipped.map(|_| None);
+        }
+        // The retained offer must recheck privacy without marking this copy read twice.
+        if let Some(previous_read) = previous_read {
+            return Ok(Some(previous_read));
         }
         let previous_read = self
             .last_capture_read
@@ -4959,8 +5030,6 @@ impl DaemonState {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Disarm "ignore next copy", returning whether it was armed: the copy
-    /// at hand is the one to ignore.
     fn ignore_capture_once(&self, capture: bool, initial: bool) -> bool {
         if !capture || initial || !self.take_skip_next() {
             return false;
@@ -4969,6 +5038,8 @@ impl DaemonState {
         true
     }
 
+    /// Disarm "ignore next copy", returning whether it was armed: the copy
+    /// at hand is the one to ignore.
     fn take_skip_next(&self) -> bool {
         self.skip_next_copy
             .swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -8013,13 +8084,19 @@ mod tests {
         struct Limited;
         impl ClipboardTransfer for Limited {
             const AFFINITY: Affinity = Affinity::Worker;
-            fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> { unreachable!() }
+            fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+                unreachable!()
+            }
             fn read(&self, _: &str, limit: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
                 assert_eq!(limit, 4, "never read a refused payload to compare it");
                 Err(Error::ReadLimit("over class limit".into()))
             }
-            fn write(&self, _: &PayloadMap) -> clipmonger_platform::types::Result<()> { unreachable!() }
-            fn unchanged_indicator(&self) -> Option<String> { None }
+            fn write(&self, _: &PayloadMap) -> clipmonger_platform::types::Result<()> {
+                unreachable!()
+            }
+            fn unchanged_indicator(&self) -> Option<String> {
+                None
+            }
         }
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         let event = CaptureEvent {

@@ -376,6 +376,8 @@ fn real_x11_guard_discards_a_mid_read_owner_change_then_captures_the_next_event(
     let Some((_server, display)) = private_server() else {
         return;
     };
+    let reader =
+        X11Transfer::connect_with_capture_policy(Some(&display), Arc::new(|| true)).unwrap();
     let owner = X11Transfer::connect(Some(&display)).unwrap();
     owner
         .write(&[
@@ -383,8 +385,6 @@ fn real_x11_guard_discards_a_mid_read_owner_change_then_captures_the_next_event(
             ("text/html".into(), b"<b>copy A</b>".to_vec()),
         ])
         .unwrap();
-    let reader =
-        X11Transfer::connect_with_capture_policy(Some(&display), Arc::new(|| true)).unwrap();
     let transfer = Replaced {
         reader,
         replacement: X11Transfer::connect(Some(&display)).unwrap(),

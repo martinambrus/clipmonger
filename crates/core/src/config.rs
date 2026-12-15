@@ -1017,7 +1017,9 @@ fn env_monitor_formats() -> Option<Vec<String>> {
             crate::runtime_log::Severity::Warn,
             "config.monitor_formats_truncated",
             &[("count", "32"), ("operation", "environment")],
-        ).is_err() {
+        )
+        .is_err()
+        {
             eprintln!("config: warning: monitor.formats keeps the first 32 formats");
         }
     }
@@ -1051,9 +1053,17 @@ mod tests {
         let mut problems = Vec::new();
         let loaded = Config::load_bytes(config.as_bytes(), &mut problems).unwrap();
         assert_eq!(loaded.monitor.max_bytes, 123);
-        assert_eq!(loaded.monitor.formats, (0..32).map(|i| format!("application/x-{i}")).collect::<Vec<_>>());
+        assert_eq!(
+            loaded.monitor.formats,
+            (0..32)
+                .map(|i| format!("application/x-{i}"))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(problems[0].key, "monitor.formats");
-        assert_eq!(problems[0].reason, "monitor.formats keeps the first 32 formats");
+        assert_eq!(
+            problems[0].reason,
+            "monitor.formats keeps the first 32 formats"
+        );
     }
 
     #[test]

@@ -240,13 +240,22 @@ fn retained_wayland_offer_rechecks_privacy_and_never_uses_live_reads() {
             })))
         }
     }
-    for private in [false, true] {
-        let (_dir, state) = tests::fresh_state(&format!("t21-retained-{private}"));
+    for (private, refill) in [(false, false), (true, false), (false, true)] {
+        let (_dir, state) = tests::fresh_state(&format!("t21-retained-{private}-{refill}"));
         let mut observed = event("text/plain", 6);
         observed.offers.push(FormatOffer {
             mime: "text/html".into(),
             bytes_hint: None,
         });
+        if refill {
+            observed.offers.push(FormatOffer {
+                mime: "application/x-kde-onlyReplaceEmpty".into(),
+                bytes_hint: None,
+            });
+            state
+                .last_capture_read
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
         assert_eq!(
             state
                 .capture_event("wayland", &observed, &Offered(private), |_| {})
@@ -269,11 +278,14 @@ fn large_target_lists_keep_prioritized_formats_and_ignore_long_names() {
         let mut names: Vec<_> = (0..count)
             .map(|i| format!("application/x-extra-{i}"))
             .collect();
-        names.splice(35..35, [
-            format!("application/{}", "x".repeat(130)),
-            "image/png".into(),
-            "text/plain".into(),
-        ]);
+        names.splice(
+            35..35,
+            [
+                format!("application/{}", "x".repeat(130)),
+                "image/png".into(),
+                "text/plain".into(),
+            ],
+        );
         state.config.lock().unwrap().monitor.formats = names.clone();
         let transfer = FakeTransfer::new(
             names.clone(),
@@ -308,6 +320,10 @@ fn large_target_lists_keep_prioritized_formats_and_ignore_long_names() {
         assert_eq!(formats.len(), 32);
         assert!(formats.contains(&json!("text/plain")));
         assert!(formats.contains(&json!("image/png")));
+        assert_eq!(formats[0], "text/plain");
+        assert_eq!(formats[1], "image/png");
+        assert_eq!(formats[2], "application/x-extra-0");
+        assert_eq!(formats[31], "application/x-extra-29");
         assert!(!formats
             .iter()
             .any(|mime| mime.as_str().unwrap().len() > 128));
@@ -351,26 +367,55 @@ fn windows_exclusion_during_the_first_read_preserves_ignore_next() {
 fn ordinary_capture_keeps_advertised_order_in_history_and_paste_payloads() {
     let (_dir, state) = tests::fresh_state("ordinary-format-order");
     let names = ["text/html", "text/rtf", "text/plain"];
-    let transfer = FakeTransfer::new(names.iter().map(|mime| (*mime).into()).collect(),
-        [("text/html".into(), b"<b>hello</b>".to_vec()),
-         ("text/rtf".into(), b"{\\rtf1 hello}".to_vec()),
-         ("text/plain".into(), b"hello".to_vec())].into_iter().collect(), None);
+    let transfer = FakeTransfer::new(
+        names.iter().map(|mime| (*mime).into()).collect(),
+        [
+            ("text/html".into(), b"<b>hello</b>".to_vec()),
+            ("text/rtf".into(), b"{\\rtf1 hello}".to_vec()),
+            ("text/plain".into(), b"hello".to_vec()),
+        ]
+        .into_iter()
+        .collect(),
+        None,
+    );
     let mut observed = event("text/plain", 5);
-    observed.offers = names.iter().map(|mime| FormatOffer { mime: (*mime).into(), bytes_hint: None }).collect();
-    assert!(state.capture_event("x11", &observed, &transfer, |_| {}).unwrap());
+    observed.offers = names
+        .iter()
+        .map(|mime| FormatOffer {
+            mime: (*mime).into(),
+            bytes_hint: None,
+        })
+        .collect();
+    assert!(state
+        .capture_event("x11", &observed, &transfer, |_| {})
+        .unwrap());
     let guard = state.store_read().unwrap();
     let store = guard.as_ref().unwrap();
     let clips = store.list_history(1, 0, false).unwrap();
     assert_eq!(clips[0].formats, names);
     let payloads = store.get_clip(clips[0].id).unwrap().unwrap().1;
-    assert_eq!(payloads.iter().map(|(mime, _)| mime.as_str()).collect::<Vec<_>>(), names);
+    assert_eq!(
+        payloads
+            .iter()
+            .map(|(mime, _)| mime.as_str())
+            .collect::<Vec<_>>(),
+        names
+    );
 }
 
 #[test]
 fn raw_offer_cap_is_applied_before_prioritization() {
     let mut observed = event("text/plain", 5);
-    observed.offers = (0..256).map(|i| FormatOffer { mime: format!("application/x-{i}"), bytes_hint: None }).collect();
-    observed.offers.push(FormatOffer { mime: "text/plain".into(), bytes_hint: None });
+    observed.offers = (0..256)
+        .map(|i| FormatOffer {
+            mime: format!("application/x-{i}"),
+            bytes_hint: None,
+        })
+        .collect();
+    observed.offers.push(FormatOffer {
+        mime: "text/plain".into(),
+        bytes_hint: None,
+    });
     assert!(wanted_offers(&observed, &clipmonger_core::Config::default()).is_empty());
 }
 
@@ -378,10 +423,22 @@ fn raw_offer_cap_is_applied_before_prioritization() {
 fn app_config_set_rejects_more_than_32_monitor_formats() {
     let (dir, state) = tests::fresh_state("monitor-formats-set-cap");
     *state.profile_dir.lock().unwrap() = dir.clone();
-    let names = (0..33).map(|i| format!("application/x-{i}")).collect::<Vec<_>>();
+    let names = (0..33)
+        .map(|i| format!("application/x-{i}"))
+        .collect::<Vec<_>>();
     let before = state.config.lock().unwrap().monitor.formats.clone();
-    let error = state.handle("config.set", &json!({"key":"monitor.formats", "value":names})).unwrap_err();
-    assert!(error.message.contains("monitor.formats accepts at most 32 formats"), "{error}");
+    let error = state
+        .handle(
+            "config.set",
+            &json!({"key":"monitor.formats", "value":names}),
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("monitor.formats accepts at most 32 formats"),
+        "{error}"
+    );
     assert_eq!(state.config.lock().unwrap().monitor.formats, before);
     assert!(!dir.join("config.toml").exists());
 }
@@ -390,17 +447,124 @@ fn app_config_set_rejects_more_than_32_monitor_formats() {
 #[test]
 fn own_write_over_32_formats_suppresses_its_capped_capture() {
     let (_dir, state) = tests::fresh_state("many-format-own-write");
-    let mut names = (0..40).map(|i| format!("application/x-own-{i}")).collect::<Vec<_>>();
+    let mut names = (0..40)
+        .map(|i| format!("application/x-own-{i}"))
+        .collect::<Vec<_>>();
     names.push("text/plain".into());
     state.config.lock().unwrap().monitor.formats = names.clone();
-    let payloads = names.iter().map(|mime| (mime.clone(), b"own copy".to_vec())).collect::<Vec<_>>();
+    let payloads = names
+        .iter()
+        .map(|mime| (mime.clone(), b"own copy".to_vec()))
+        .collect::<Vec<_>>();
     let transfer = FakeTransfer::new(names.clone(), payloads.iter().cloned().collect(), None);
     let mut observed = event("text/plain", 8);
-    observed.offers = names.into_iter().map(|mime| FormatOffer { mime, bytes_hint: None }).collect();
-    state.self_write_with(&payloads, None, "x11", || Ok::<_, ()>(())).unwrap();
-    assert!(!state.capture_event("x11", &observed, &transfer, |_| {}).unwrap());
+    observed.offers = names
+        .into_iter()
+        .map(|mime| FormatOffer {
+            mime,
+            bytes_hint: None,
+        })
+        .collect();
+    state
+        .self_write_with(&payloads, None, "x11", || Ok::<_, ()>(()))
+        .unwrap();
+    assert!(!state
+        .capture_event("x11", &observed, &transfer, |_| {})
+        .unwrap());
     assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
-    assert_eq!(state.handle("history.list", &json!({})).unwrap()["clips"], json!([]));
+    assert_eq!(
+        state.handle("history.list", &json!({})).unwrap()["clips"],
+        json!([])
+    );
     // Consuming that write must not hide a later real recopy.
-    assert!(state.capture_event("x11", &observed, &transfer, |_| {}).unwrap());
+    assert!(state
+        .capture_event("x11", &observed, &transfer, |_| {})
+        .unwrap());
+}
+
+#[test]
+fn skipped_events_never_build_a_wayland_snapshot() {
+    use clipmonger_platform::traits::{CaptureSnapshot, ClipboardTransfer};
+    use clipmonger_platform::types::{Affinity, PayloadMap, Result};
+    struct NoSnapshot(bool);
+    impl ClipboardTransfer for NoSnapshot {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
+            assert!(self.0, "skipped event was read");
+            Err(clipmonger_platform::types::Error::Unavailable(
+                "no sensitive text".into(),
+            ))
+        }
+        fn write(&self, _: &PayloadMap) -> Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+        fn capture_snapshot(&self, _: &CaptureEvent) -> Result<Option<CaptureSnapshot>> {
+            panic!("skipped event created a compositor connection");
+        }
+    }
+    for reason in ["primary", "strict", "paused", "sensitive", "refill"] {
+        let (_dir, state) = tests::fresh_state(&format!("early-snapshot-{reason}"));
+        let mut observed = event("text/plain", 5);
+        if reason == "primary" {
+            observed.origin = CaptureOrigin::Primary;
+            state.self_writes.lock().unwrap().begin_primary_window();
+        } else if reason == "strict" {
+            state.config.lock().unwrap().privacy.strict = true;
+            observed.offers[0].mime = "image/png".into();
+        } else if reason == "paused" {
+            *state.monitoring_paused.lock().unwrap() = true;
+        } else if reason == "sensitive" {
+            observed.sensitive = true;
+        } else {
+            observed.offers.push(FormatOffer {
+                mime: "application/x-kde-onlyReplaceEmpty".into(),
+                bytes_hint: None,
+            });
+            state
+                .last_capture_read
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        assert!(
+            !state
+                .capture_event(
+                    "wayland",
+                    &observed,
+                    &NoSnapshot(reason == "sensitive"),
+                    |_| {}
+                )
+                .unwrap(),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn exactly_32_wanted_formats_keep_the_advertised_order() {
+    let mut names = (0..31)
+        .map(|i| format!("application/x-{i}"))
+        .collect::<Vec<_>>();
+    names.push("text/plain".into());
+    let mut cfg = clipmonger_core::Config::default();
+    cfg.monitor.formats = names.clone();
+    let mut observed = event("text/plain", 5);
+    observed.offers = names
+        .iter()
+        .map(|mime| FormatOffer {
+            mime: mime.clone(),
+            bytes_hint: None,
+        })
+        .collect();
+    assert_eq!(
+        wanted_offers(&observed, &cfg)
+            .into_iter()
+            .map(|entry| entry.mime)
+            .collect::<Vec<_>>(),
+        names
+    );
 }

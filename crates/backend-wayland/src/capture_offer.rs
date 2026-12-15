@@ -118,15 +118,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_use_the_retained_offer_even_after_the_selection_changes() {
+    fn retained_offer_requests_preserve_each_format_and_its_limit() {
         let (requests, receiver) = mpsc::channel();
-        let current = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let changed = current.clone();
         let worker = std::thread::spawn(move || {
-            let offer = b"copy A".to_vec();
-            serve_reads(receiver, |_, limit| {
-                changed.store(true, std::sync::atomic::Ordering::SeqCst);
-                crate::transfer::read_bounded(offer.as_slice(), limit)
+            serve_reads(receiver, |mime, limit| {
+                let bytes: &[u8] = match mime {
+                    "text/plain" => b"copy A",
+                    "text/html" => b"<b>copy A</b>",
+                    _ => return Err(unavailable()),
+                };
+                crate::transfer::read_bounded(bytes, limit)
             });
         });
         let reader = OfferReader {
@@ -134,11 +135,14 @@ mod tests {
             worker: Some(worker),
         };
         assert_eq!(reader.read("text/plain", 64).unwrap(), b"copy A");
-        assert!(current.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(reader.read("text/html", 64).unwrap(), b"copy A");
+        assert_eq!(reader.read("text/html", 64).unwrap(), b"<b>copy A</b>");
         assert!(matches!(
-            reader.read("text/plain", 2),
+            reader.read("text/html", 6),
             Err(Error::ReadLimit(_))
+        ));
+        assert!(matches!(
+            reader.read("application/missing", 64),
+            Err(Error::Unavailable(_))
         ));
     }
 }
