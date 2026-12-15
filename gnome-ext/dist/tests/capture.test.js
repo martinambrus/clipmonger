@@ -5225,3 +5225,15 @@ for (const charset of [...singleByteAliases, 'ISO-8859-12', 'unknown charset', '
         }
     });
 }
+test('t22 item1 text-first reads preserve advertised report order within the budget', async () => {
+    const f = fixture();
+    mimeRead = () => ['image/png', 'text/html', 'text/plain'];
+    try {
+        await f.poll();
+        assert.deepEqual(readOrder, ['text/plain', 'image/png', 'text/html']);
+        assert.deepEqual(f.frames[0].params.event.offers.map((offer) => offer.mime), ['image/png', 'text/html', 'text/plain']);
+    }
+    finally {
+        f.relay.stop();
+    }
+});

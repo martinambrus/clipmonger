@@ -197,3 +197,21 @@ test('office split fingerprints text when an oversized picture has the same size
   assert.equal(copy('first', 0).kind, 'Report');
   assert.equal(copy('other', 1).kind, 'Report');
 });
+
+for (const count of [32, 33, 35]) {
+  test(`t22 item1 cap ${count} formats without losing text and pictures`, () => {
+    const names = [...Array.from({ length: count - 2 }, (_, n) => `application/x-${n}`), 'image/png', 'text/plain'];
+    const diff = new PollDiff({ formats: names });
+    const expected = count <= 32 ? names : ['image/png', 'text/plain', ...names.slice(0, 30)];
+    assert.deepEqual(diff.captureMimes(names), expected);
+    assert.equal(diff.preflight(names), null);
+    assert.equal(diff.decide({ offers: names.map(mime => ({ mime, sizeHint: 1 })), nowMs: 0 }).kind, 'Report');
+  });
+}
+test('t22 item1 raw advertisements are capped before selection', () => {
+  const names = [...Array.from({ length: 256 }, (_, n) => `application/x-${n}`), 'text/plain'];
+  const diff = new PollDiff();
+  assert.deepEqual(diff.captureMimes(names), []);
+  assert.equal(diff.preflight(names), null);
+  assert.equal(diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 1 }, ...names.map(mime => ({ mime, sizeHint: 1 }))], nowMs: 0 }).kind, 'Report');
+});

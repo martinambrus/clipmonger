@@ -4,6 +4,7 @@ import { isDenylisted, exceedsFormatLimit, withinCap, DEFAULT_MAX_BYTES, DEFAULT
 export const PASSWORD_HINT_MIME = 'x-kde-passwordManagerHint';
 const MAX_CAPTURE_OFFERS = 256;
 const MAX_CAPTURE_FORMATS = 32;
+const priorityMime = (mime) => mime.startsWith('text/') || mime.startsWith('image/');
 const canonicalMime = (mime) => mime === 'UTF8_STRING' ? 'text/plain' : mime;
 const validCaptureMime = (mime) => mime.length <= 128 && mime.includes('/') && /^[\x20-\x7e]+$/.test(mime);
 export function fingerprintOffer(o) {
@@ -87,19 +88,24 @@ export class PollDiff {
     }
     /** Select only reportable names before reading; privacy uses the full list. */
     captureMimes(mimes) {
-        const usable = [...new Set(mimes.map(canonicalMime).filter(validCaptureMime))];
+        const usable = [...new Set(mimes.slice(0, MAX_CAPTURE_OFFERS).map(canonicalMime).filter(validCaptureMime))];
         // One document marker is enough to identify Office content in the daemon.
         // Reserve its slot so many wanted formats cannot hide that distinction.
         // The daemon matches the stand-in by its object-descriptor prefix.
-        const marker = usable.find(officeDocumentOffer) ?? (mimes.some(officeDocumentOffer)
+        const marker = usable.find(officeDocumentOffer) ?? (mimes.slice(0, MAX_CAPTURE_OFFERS).some(officeDocumentOffer)
             ? 'application/x-openoffice-objectdescriptor-xml' : undefined);
-        const wanted = usable.filter((mime) => !officeDocumentOffer(mime) && this.wants(mime))
-            .slice(0, MAX_CAPTURE_FORMATS - (marker ? 1 : 0));
+        const wanted = usable.filter((mime) => !officeDocumentOffer(mime) && this.wants(mime));
+        const slots = MAX_CAPTURE_FORMATS - (marker ? 1 : 0);
+        // Crowded advertisements must not hide the ordinary text or picture.
+        // Stable sorting preserves owner order within both groups.
+        if (wanted.length > slots)
+            wanted.sort((a, b) => Number(priorityMime(b)) - Number(priorityMime(a)));
+        wanted.length = Math.min(wanted.length, slots);
         return marker ? [...wanted, marker] : wanted;
     }
     selectedOffers(offers) {
         const byMime = new Map();
-        for (const offer of offers) {
+        for (const offer of offers.slice(0, MAX_CAPTURE_OFFERS)) {
             const mime = canonicalMime(offer.mime);
             const previous = byMime.get(mime);
             if (!previous || (offer.bytes?.length ?? offer.sizeHint ?? 0) > (previous.bytes?.length ?? previous.sizeHint ?? 0))
@@ -114,8 +120,6 @@ export class PollDiff {
             return { kind: 'Ignore', reason: 'denylist' };
         if (this.strict && mimes.some((mime) => this.configuredWants(mime)) && !mimes.some((mime) => this.wants(mime)))
             return { kind: 'Sensitive', reason: 'strict' };
-        if (mimes.length > MAX_CAPTURE_OFFERS)
-            return { kind: 'Ignore', reason: 'empty' };
         return null;
     }
     decide(input) {

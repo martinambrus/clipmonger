@@ -594,6 +594,7 @@ export class CaptureRelay {
       this.ownerChanged = false;
       // Office pictures are useful only after checking whether the text is visible.
       // Read text first even when the owner lists its images before its text.
+      const advertisedOrder = new Map(selected.map((mime, index) => [mime, index]));
       selected.sort((a, b) => Number(b.startsWith('text/plain')) - Number(a.startsWith('text/plain')));
       for (const mime of selected) {
         if (officeDocumentOffer(mime)) continue;
@@ -690,6 +691,10 @@ export class CaptureRelay {
         }
         for (const entry of failedBinaryOffers) this.binaryOffers.set(entry.offer.mime, entry);
       } else this.binaryReadFailures = 0;
+      // Text must be read first for policy, while the report keeps the owner's order.
+      const rank = (mime: string) => advertisedOrder.get(mime)
+        ?? (mime === 'text/plain;charset=utf-8' ? advertisedOrder.get('text/plain') : undefined) ?? selected.length;
+      offers.sort((a, b) => rank(a.mime) - rank(b.mime));
       const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now(),
         ownerGeneration: this.selectionHandler === null ? undefined : ownerGeneration });
       // Only an empty fallback needs more text reads; a known copy is already covered.
