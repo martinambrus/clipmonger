@@ -160,6 +160,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- macOS can keep a backup of broken settings when the disk does not support
+  fully syncing directory entries.
+
 - Windows skips copying raw rich text and private clipboard formats when their
   advertised size already exceeds a capture limit.
 
