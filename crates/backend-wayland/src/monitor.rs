@@ -362,23 +362,36 @@ fn run_primary_watcher(shared: &Arc<Mutex<MonitorShared>>, stop: &Arc<AtomicBool
                 {
                     return None;
                 }
-                let probe_mime = mime_types
-                    .iter()
-                    .find(|mime| mime.as_str() == TEXT_MIME)
-                    .or_else(|| mime_types.iter().find(|mime| mime.contains("text/plain")))
-                    .or_else(|| mime_types.first());
-                let deadline = Instant::now() + crate::read_deadline::READ_TIMEOUT;
-                let len = probe_mime
-                    .and_then(|mime| offer.receive(mime).ok())
-                    .and_then(|reader| {
-                        probe_primary(reader, deadline, stop, |message| eprintln!("{message}"))
-                    })?;
-                Some((mime_types, len))
+                primary_offer(
+                    mime_types,
+                    crate::read_deadline::READ_TIMEOUT,
+                    stop,
+                    |mime| offer.receive(mime).ok(),
+                    |message| eprintln!("{message}"),
+                )
             }
             wl_clipboard_rs::watch::ClipboardEvent::Cleared { .. } => None,
         });
         true
     });
+}
+
+fn primary_offer<R: std::io::Read + std::os::fd::AsFd>(
+    mime_types: Vec<String>,
+    timeout: Duration,
+    stop: &AtomicBool,
+    receive: impl FnOnce(&str) -> Option<R>,
+    log: impl FnMut(&str),
+) -> Option<(Vec<String>, u64)> {
+    let probe_mime = mime_types
+        .iter()
+        .find(|mime| mime.as_str() == TEXT_MIME)
+        .or_else(|| mime_types.iter().find(|mime| mime.contains("text/plain")))
+        .or_else(|| mime_types.first())?;
+    let deadline = Instant::now() + timeout;
+    let reader = receive(probe_mime)?;
+    let len = probe_primary(reader, deadline, stop, log)?;
+    Some((mime_types, len))
 }
 
 fn primary_selection(
@@ -485,30 +498,108 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn primary_watcher_open_pipe_times_out_then_accepts_the_next_selection() {
+        use std::io::Write;
+        for partial in [false, true] {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            if partial {
+                writer.write_all(b"partial selection").unwrap();
+            }
+            let (next_reader, mut next_writer) = std::io::pipe().unwrap();
+            next_writer.write_all(b"next selection").unwrap();
+            drop(next_writer);
+            let (done, result) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let shared = Arc::new(Mutex::new(MonitorShared {
+                    min_len: 3,
+                    debouncer: PrimaryDebouncer::new(0, 3),
+                    ..MonitorShared::default()
+                }));
+                let stop = AtomicBool::new(false);
+                let mut sources = [reader, next_reader].into_iter();
+                let mut logs = Vec::new();
+                watch_selection_events(&stop, |initial| {
+                    let Some(reader) = sources.next() else {
+                        return false;
+                    };
+                    let timeout = if sources.len() == 1 {
+                        Duration::from_millis(30)
+                    } else {
+                        crate::read_deadline::READ_TIMEOUT
+                    };
+                    primary_selection(&shared, initial, || {
+                        primary_offer(
+                            vec!["application/unused".into(), TEXT_MIME.into()],
+                            timeout,
+                            &stop,
+                            |mime| {
+                                assert_eq!(mime, TEXT_MIME);
+                                Some(reader)
+                            },
+                            |message| logs.push(message.to_string()),
+                        )
+                    });
+                    let guard = shared.lock().unwrap();
+                    assert!(guard.pending_primary.is_none());
+                    if sources.len() == 1 {
+                        assert!(guard.queue.is_empty(), "timed out offers must be discarded");
+                    }
+                    true
+                });
+                let events = shared.lock().unwrap().queue.clone();
+                done.send((events, logs)).unwrap();
+            });
+            let outcome = result.recv_timeout(Duration::from_millis(2500));
+            drop(writer);
+            worker.join().unwrap();
+            let (events, logs) = outcome.expect("watcher must move past an open-pipe source");
+            assert_eq!(logs.len(), 1);
+            assert!(logs[0].contains("deadline"));
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].origin, CaptureOrigin::Primary);
+            assert!(!events[0].initial, "the timed out offer consumed startup");
+            assert_eq!(events[0].offers[1].mime, TEXT_MIME);
+        }
+    }
+
+    #[test]
     fn monitor_drop_interrupts_an_open_primary_probe() {
         let (reader, writer) = std::io::pipe().unwrap();
         let shared = Arc::new(Mutex::new(MonitorShared::default()));
+        let worker_shared = Arc::clone(&shared);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let (started, ready) = mpsc::channel();
         let (probe_done, probe_result) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            started.send(()).unwrap();
+            let mut reader = Some(reader);
             let mut logs = Vec::new();
-            let outcome = probe_primary(
-                reader,
-                Instant::now() + crate::read_deadline::READ_TIMEOUT,
-                &worker_stop,
-                |message| logs.push(message.to_string()),
-            );
-            probe_done.send((outcome, logs)).unwrap();
+            watch_selection_events(&worker_stop, |initial| {
+                let Some(reader) = reader.take() else {
+                    return false;
+                };
+                primary_selection(&worker_shared, initial, || {
+                    primary_offer(
+                        vec![TEXT_MIME.into()],
+                        crate::read_deadline::READ_TIMEOUT,
+                        &worker_stop,
+                        |_| {
+                            started.send(()).unwrap();
+                            Some(reader)
+                        },
+                        |message| logs.push(message.to_string()),
+                    )
+                });
+                true
+            });
+            probe_done.send(logs).unwrap();
         });
         let monitor = WlMonitor {
-            shared,
+            shared: Arc::clone(&shared),
             stop,
             workers: vec![worker],
         };
-        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        ready.recv_timeout(Duration::from_millis(2500)).unwrap();
         let (done, result) = mpsc::channel();
         let dropping = std::thread::spawn(move || {
             drop(monitor);
@@ -518,9 +609,13 @@ mod lifecycle_tests {
         drop(writer);
         dropping.join().unwrap();
         assert!(finished, "monitor cleanup must interrupt the PRIMARY probe");
-        let (outcome, logs) = probe_result.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert_eq!(outcome, None);
+        let logs = probe_result
+            .recv_timeout(Duration::from_millis(2500))
+            .unwrap();
         assert_eq!(logs.len(), 0, "shutdown must not log a source timeout");
+        let guard = shared.lock().unwrap();
+        assert_eq!(guard.queue.len(), 0);
+        assert!(guard.pending_primary.is_none());
     }
 
     #[test]
