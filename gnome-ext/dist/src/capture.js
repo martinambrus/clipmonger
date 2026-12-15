@@ -789,7 +789,9 @@ export class CaptureRelay {
             // Keep at most the formats this poll can actually report. Expired
             // password identities must also release their cached refusals.
             const selectedNames = new Set(selected);
-            if (this.sensitiveTextHash !== null && !selected.some(mime => mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING'))
+            if (this.sensitiveTextHash !== null
+                && !boundedMimes.some(mime => mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING')
+                && boundedMimes.some(mime => ['text/html', 'text/rtf', 'application/rtf'].includes(mime.split(';')[0].trim().toLowerCase())))
                 return;
             for (const [mime, entry] of this.binaryOffers)
                 if (!selectedNames.has(mime) || (entry.identityFailed && this.sensitiveTextHash === null))
