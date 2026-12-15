@@ -2,7 +2,7 @@
 pub(crate) struct WatchPolicy<W> {
     pub(crate) watch: Option<W>,
     pub(crate) generation: u64,
-    attempted: bool,
+    retry_after: Option<std::time::Instant>,
     failure_logged: bool,
 }
 
@@ -11,7 +11,7 @@ impl<W> Default for WatchPolicy<W> {
         Self {
             watch: None,
             generation: 0,
-            attempted: false,
+            retry_after: None,
             failure_logged: false,
         }
     }
@@ -20,7 +20,7 @@ impl<W> Default for WatchPolicy<W> {
 impl<W> WatchPolicy<W> {
     pub(crate) fn invalidate(&mut self) {
         self.watch = None;
-        self.attempted = false;
+        self.retry_after = None;
     }
 
     pub(crate) fn update<E>(
@@ -31,13 +31,17 @@ impl<W> WatchPolicy<W> {
     ) {
         if !enabled {
             self.watch = None;
-            self.attempted = false;
+            self.retry_after = None;
             return;
         }
-        if self.attempted {
+        if self.watch.is_some()
+            || self
+                .retry_after
+                .is_some_and(|at| std::time::Instant::now() < at)
+        {
             return;
         }
-        self.attempted = true;
+        self.retry_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
         match connect() {
             Ok(watch) => {
                 self.generation = self.generation.wrapping_add(1);
@@ -56,6 +60,15 @@ impl<W> WatchPolicy<W> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn failed_watch_connection_can_retry() {
+        let mut policy = WatchPolicy::<u8>::default();
+        policy.update(true, || Err(()), || {});
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        policy.update(true, || Ok::<_, ()>(1), || {});
+        assert_eq!(policy.watch, Some(1));
+    }
 
     #[test]
     fn office_watch_reconnect_has_a_new_generation() {

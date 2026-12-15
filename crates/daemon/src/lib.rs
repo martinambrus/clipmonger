@@ -4481,7 +4481,13 @@ impl DaemonState {
                 return done;
             }
         }
-        if selection.is_some() && transfer.capture_read_guard(event).ok().flatten() != selection {
+        let changed = selection.is_some()
+            && match transfer.capture_read_guard(event) {
+                Ok(Some(after)) => Some(after) != selection,
+                Err(clipmonger_platform::types::Error::CaptureChanged) => true,
+                _ => false,
+            };
+        if changed {
             // The monitor will deliver the new selection separately; never store a mixture.
             self.note_capture_unread();
             return Ok(false);

@@ -39,6 +39,7 @@ struct CaptureWatch {
     display: Option<String>,
     enabled: Arc<dyn Fn() -> bool + Send + Sync>,
     active: AtomicBool,
+    guard_unavailable_logged: AtomicBool,
     state: Mutex<Option<WatchState>>,
 }
 
@@ -98,6 +99,32 @@ impl CaptureWatch {
     fn snapshot(&self, origin: CaptureOrigin) -> Option<(String, u64, u64)> {
         self.read_watch(|watch, deadline| watch.snapshot(origin, deadline))
             .map(|((token, revision), generation)| (token, revision, generation))
+    }
+
+    fn read_guard(
+        &self,
+        event: &clipmonger_platform::types::CaptureEvent,
+    ) -> Result<Option<String>> {
+        let Some((token, _, _)) = self.snapshot(event.origin) else {
+            if !self.guard_unavailable_logged.swap(true, Ordering::Relaxed) {
+                let _ = clipmonger_core::runtime_log::global_emit(
+                    clipmonger_core::runtime_log::Role::Daemon,
+                    clipmonger_core::runtime_log::Severity::Warn,
+                    "capture.guard_unavailable",
+                    &[],
+                );
+            }
+            return Ok(None);
+        };
+        if event
+            .selection_indicator
+            .as_ref()
+            .is_some_and(|expected| *expected != token)
+        {
+            return Err(Error::CaptureChanged);
+        }
+        // A watch reconnect changes its local generation, not the selection.
+        Ok(Some(token))
     }
 
     fn subscription_snapshot(&self, owner: Window) -> Option<(String, u64)> {
@@ -226,6 +253,7 @@ impl X11Transfer {
                 display: display_name.clone(),
                 enabled: policy,
                 active: AtomicBool::new(true),
+                guard_unavailable_logged: AtomicBool::new(false),
                 state: Mutex::new(Some(crate::watch_policy::WatchPolicy::default())),
             });
             selection_watch.maintain();
@@ -590,12 +618,7 @@ impl ClipboardTransfer for X11Transfer {
         &self,
         event: &clipmonger_platform::types::CaptureEvent,
     ) -> Result<Option<String>> {
-        let token = if event.selection_indicator.is_some() {
-            self.capture_event_indicator(event)
-        } else {
-            self.capture_indicator(event.origin)
-        };
-        token.map(Some).ok_or(Error::CaptureChanged)
+        self.selection_watch.read_guard(event)
     }
 
     fn capture_indicator(&self, selection: CaptureOrigin) -> Option<String> {
@@ -657,5 +680,33 @@ mod serving_health_tests {
             )));
         }
         assert!(!connection_is_dead(&ConnectionError::UnknownError));
+    }
+}
+
+#[cfg(test)]
+mod capture_guard_tests {
+    use super::*;
+
+    #[test]
+    fn real_guard_without_a_watch_allows_unguarded_capture() {
+        for enabled in [false, true] {
+            let watch = CaptureWatch {
+                display: None,
+                enabled: Arc::new(move || enabled),
+                active: AtomicBool::new(true),
+                guard_unavailable_logged: AtomicBool::new(false),
+                state: Mutex::new(Some(WatchState::default())),
+            };
+            let event = clipmonger_platform::types::CaptureEvent {
+                origin: CaptureOrigin::Clipboard,
+                sensitive: false,
+                native_sequence: None,
+                offers: vec![],
+                initial: false,
+                source_apps: vec![],
+                selection_indicator: Some("owner:10-ts:1".into()),
+            };
+            assert!(matches!(watch.read_guard(&event), Ok(None)));
+        }
     }
 }
