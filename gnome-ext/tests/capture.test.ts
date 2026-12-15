@@ -4717,3 +4717,36 @@ test('round4 spaced plain text hinted identity suppresses an unhinted re-offer',
     assert.deepEqual(calls, [mime, mime]);
   } finally { f.relay.stop(); }
 });
+
+for (const droppedText of [false, true]) {
+  for (const failedHook of [false, true]) {
+    test(`round4 relay stepwise max_bytes restoration never resurrects an image: droppedText=${droppedText}, noSignal=${failedHook}`, async () => {
+      const diff = new PollDiff({ maxBytes: 100, formatLimits: droppedText ? { text: 2 } : {} });
+      const f = fixture(failedHook, diff);
+      mimeRead = () => ['text/plain;charset=utf-8', 'image/png'];
+      let image = new Uint8Array(8).fill(1);
+      const companion = new TextEncoder().encode(droppedText ? 'companion exceeds its text limit' : 'hi');
+      boundedTransfer = (_type: number, mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+        stream.write((mime === 'image/png' ? image : companion).subarray(0, bound)); done(null, { ok: true });
+      };
+      try {
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        const payloads = payloadMap((f.frames[0].params as any).payloads);
+        assert.equal(payloads['image/png'], Buffer.from(image).toString('base64'));
+        assert.equal(payloads['text/plain'] !== undefined, !droppedText);
+        for (let cycle = 0; cycle < 2; cycle++) {
+          for (const maxBytes of [3, 5, 100]) {
+            diff.maxBytes = maxBytes;
+            for (let poll = 0; poll < 2; poll++) await f.poll();
+            assert.equal(f.frames.length, 1, `limit ${maxBytes} must not restore a deleted clip`);
+          }
+        }
+        image = image.map(byte => byte + 1);
+        if (!failedHook) ownerChanged!();
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'new image bytes must still be captured');
+      } finally { f.relay.stop(); }
+    });
+  }
+}

@@ -205,12 +205,13 @@ export class PollDiff {
       if (selfWrite) return { kind: 'Ignore', reason: 'self-write' };
     }
     const previous = this.lastObservation;
-    // An owner signal proves the copy is unchanged when a smaller limit turns
-    // stored bytes into a bounded probe. Without signals, compare its metadata
-    // once at the limit change, then resume ordinary size-based polling.
-    const smallerLimit = previous && (this.maxBytes < previous.maxBytes || Object.entries(this.formatLimits)
+    // Moving the cap below stored content changes the probe, not the copy.
+    // Keep the stored observation through partial raises too, so restoring the
+    // cap cannot resurrect a deleted clip. Without owner signals, require its
+    // metadata to match and resume ordinary polling once the limit is stable.
+    const changedLimit = previous && (this.maxBytes !== previous.maxBytes || Object.entries(this.formatLimits)
       .some(([family, limit]) => limit > 0 && (!(previous.formatLimits[family] > 0) || limit < previous.formatLimits[family])));
-    if (previous?.stored && genuineDrop && smallerLimit &&
+    if (previous?.stored && genuineDrop && changedLimit &&
       ((input.ownerGeneration !== undefined && input.ownerGeneration === previous.owner &&
         wanted.map(offer => offer.mime).sort().join('|') === previous.sizes.map(offer => offer.mime).sort().join('|')) ||
        (input.ownerGeneration === undefined && this.sameCopyMetadata(wanted, previous.sizes)))) {
