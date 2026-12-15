@@ -2802,7 +2802,7 @@ test('t19 sensitive observation never falls back to unbounded St reads', async (
     assert.equal(f.frames.length, 1, 'capture stays closed when the hinted identity is unavailable');
     assert.equal((f.frames[0].params as any).event.sensitive, true);
     f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
-    await f.poll(); mimeRead = () => ['text/plain', 'text/html'];
+    await f.poll(); mimeRead = () => ['text/plain;charset=utf-8', 'text/html'];
     text = 'new allowed copy after known self-write'; ownerChanged!(); await f.poll();
     assert.equal(f.frames.length, 2);
   } finally { display.get_selection = selection; f.relay.stop(); }
@@ -2849,7 +2849,7 @@ for (const failures of [1, 5]) {
     textRead = done => done(null);
     try {
       for (let i = 0; i < failures; i++) await f.poll();
-      mimeRead = () => ['text/plain', 'text/html']; textRead = done => done(text);
+      mimeRead = () => ['text/plain;charset=utf-8', 'text/html']; textRead = done => done(text);
       for (const value of ['ordinary A', 'ordinary B', 'ordinary C']) {
         text = value; ownerChanged!(); await f.poll();
       }
@@ -5732,3 +5732,24 @@ test('round1 D1 cancelled discovery without owner signals refuses only the pendi
     assert.equal(f.frames.length, 2, 'a different ordinary copy must still be captured');
   } finally { glib.get_monotonic_time = monotonic; next.stop(); }
 });
+
+
+for (const kind of ['html-added', 'html-dropped', 'x11-added', 'text-subset', 'different-text'] as const) {
+  test(`round2 item1 uncertain re-offer ${kind}`, async () => {
+    const f = fixture();
+    try {
+      const original = kind === 'html-dropped' ? ['text/plain;charset=utf-8', 'text/html']
+        : kind === 'text-subset' ? ['text/plain;charset=utf-8', 'UTF8_STRING', 'STRING', 'TEXT']
+        : ['text/plain;charset=utf-8'];
+      mimeRead = () => [...original, PASSWORD_HINT_MIME];
+      textRead = done => done(null); await f.poll();
+      const offered = kind === 'html-added' ? [...original, 'text/html']
+        : kind === 'x11-added' ? [...original, 'TIMESTAMP']
+        : kind === 'different-text' ? ['text/plain'] : ['text/plain;charset=utf-8'];
+      mimeRead = () => offered; textRead = done => done('public copy');
+      ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, kind === 'different-text' ? 2 : 1);
+      assert.deepEqual(contentReads, []);
+    } finally { f.relay.stop(); }
+  });
+}
