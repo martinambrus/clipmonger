@@ -4556,6 +4556,14 @@ mod tests {
     use std::sync::Barrier;
     use uuid::Uuid;
 
+    #[test]
+    fn directory_sync_succeeds_on_a_real_temporary_directory() {
+        let dir = unique_dir("directory-sync");
+        let result = super::fsync_dir(&dir);
+        std::fs::remove_dir(&dir).unwrap();
+        result.unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn directory_sync_accepts_enotty_only_for_macos() {
