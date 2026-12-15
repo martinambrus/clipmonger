@@ -122,7 +122,7 @@ test('raw sanity cap permits 256 targets and privacy still sees names beyond it'
   const mimes = ['text/plain', ...Array.from({ length: 255 }, (_, i) => `application/x-${i}`)];
   const diff = new PollDiff();
   assert.equal(diff.preflight(mimes), null);
-  assert.deepEqual(diff.preflight([...mimes, 'application/x-over']), { kind: 'Ignore', reason: 'empty' });
+  assert.equal(diff.preflight([...mimes, 'application/x-over']), null);
   assert.deepEqual(diff.preflight([...mimes, PASSWORD_HINT_MIME]), { kind: 'Sensitive', reason: 'password-hint' });
   const strict = new PollDiff({ strict: true });
   assert.deepEqual(strict.preflight([...mimes.slice(1), 'image/png', 'image/jpeg']), { kind: 'Sensitive', reason: 'strict' });

@@ -189,6 +189,7 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - A copy whose formats are all over their size limits is no longer ignored
   when it comes right after a paste from Clipmonger.
+- GNOME keeps text and pictures when a program offers many clipboard formats and still captures copies advertising more than 256 formats.
 
 - Creating a backup no longer fails while the settings file has a setting
   that is not valid. Restoring such a backup works too: settings that are not
