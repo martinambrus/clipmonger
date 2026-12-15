@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chordToAccel, accelToChord, isDenylisted, withinCap, mergeConfig, copySource, DEFAULT_MAX_BYTES } from '../src/config.js';
+import { chordToAccel, accelToChord, isDenylisted, withinCap, mergeConfig, copySource, DEFAULT_MAX_BYTES, formatLimit } from '../src/config.js';
 
 test('chord -> accel conversion', () => {
   assert.equal(chordToAccel('ctrl+alt+v'), '<Control><Alt>v');
@@ -75,4 +75,17 @@ test('office matching uses the same identities as exclusions', () => {
   assert.equal(isDenylisted('powerpnt', ['powerpnt.exe']), false);
   assert.equal(isDenylisted(['other', 'POWERPNT.desktop'], ['powerpnt']), true);
   assert.deepEqual(mergeConfig({ monitor: { office_picture_split: ['soffice'] } }).monitor.office_picture_split, ['soffice']);
+});
+
+test('round2 format classes match the daemon including X11 aliases and trimming', () => {
+  const limits = { text: 1, html: 2, rtf: 3, image: 4, files: 5 };
+  for (const [mime, expected] of [
+    ['text/plain', 1], ['UTF8_STRING', 1], ['STRING', 1], ['TEXT', 1],
+    ['text/html', 2], ['text/rtf', 3], ['application/rtf', 3], ['image/png', 4], ['text/uri-list', 5],
+    ['image/jpeg', 0], ['text/unknown', 0], ['Text/Plain', 0],
+  ] as const) {
+    for (const name of [mime, ` \t${mime} \t`, `${mime} ;charset=utf-8`, ` ${mime} ;charset=utf-8`])
+      assert.equal(formatLimit(name, limits), expected, name);
+  }
+  for (const limit of [0, -1]) assert.equal(formatLimit('STRING', { text: limit }), 0);
 });
