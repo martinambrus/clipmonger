@@ -176,7 +176,8 @@ reserved for the release that passes all seg-11 §5 gates.
   input, it retries once instead of failing.
 
 - **Ignore next copy** is no longer used up by a copy that would not have been
-  stored anyway: a private copy, an empty one, or one over the size limits.
+  stored anyway: a private copy, an empty one, or one whose formats are all
+  over their own size limits.
 
 - A copy whose formats are all over their size limits is no longer ignored
   when it comes right after a paste from Clipmonger.

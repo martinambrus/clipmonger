@@ -74,4 +74,5 @@ pub fn wait_compositor_closed() -> clipmonger_platform::types::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 mod capture_offer;

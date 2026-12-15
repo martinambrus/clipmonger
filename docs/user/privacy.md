@@ -127,7 +127,8 @@ To keep just one copy out of the history, for example a password you are
 about to copy, choose **Ignore next copy** in the tray menu (or run
 `clipmonger-cli --profile-dir <profile> ignore-next`). The next copy is not
 stored, and monitoring then carries on as before. A copy that would not be
-stored anyway (a private copy, an empty one, or one over the size limits)
+stored anyway (a private copy, an empty one, or one whose formats are all
+over their own size limits)
 does not use it up. Until that copy happens,
 the popup's status line says **the next copy will not be stored**. You can
 bind the command to a desktop keyboard shortcut.
