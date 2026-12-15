@@ -18,7 +18,7 @@ export async function emitCaptureReport(nextId, request, offers, truncated, sour
         await request(captureReportRequest(nextId(), event, {}, reportKey));
         return;
     }
-    const payloads = {};
+    const payloads = [];
     const eventOffers = offers.map(offer => ({
         mime: offer.mime, bytes_hint: offer.bytes?.length ?? offer.bytes_hint,
         ...(offer.bytes && offer.bytes.length > CHUNK_RAW_BYTES ? { blob: true } : {}),
@@ -36,7 +36,7 @@ export async function emitCaptureReport(nextId, request, offers, truncated, sour
                 await request(frame);
         }
         else
-            payloads[offer.mime] = base64Encode(offer.bytes);
+            payloads.push({ mime: offer.mime, inline_b64: base64Encode(offer.bytes) });
     }
     await request(report);
 }
@@ -47,8 +47,8 @@ function routeInlinePayloads(report, offers, eventOffers) {
     const candidates = offers.flatMap((offer, index) => {
         if (!offer.bytes || eventOffers[index].blob)
             return [];
-        // JSON's base64 string adds quotes and a colon after the escaped MIME key.
-        const cost = encoder.encode(JSON.stringify(offer.mime)).length + 3 + 4 * Math.ceil(offer.bytes.length / 3);
+        // Include the array entry wrapper so routing respects the actual wire size.
+        const cost = encoder.encode(JSON.stringify({ mime: offer.mime, inline_b64: '' })).length + 4 * Math.ceil(offer.bytes.length / 3);
         return [{ index, cost, size: offer.bytes.length }];
     });
     let count = candidates.length;

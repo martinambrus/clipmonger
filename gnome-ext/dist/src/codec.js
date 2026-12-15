@@ -113,7 +113,7 @@ export const hotkeyFiredRequest = (id, hotkeyId, focusedPopupPid = null) => req(
 export const hotkeyConflictRequest = (id, chord, reason) => req(id, 'hotkey.conflict', { chord, reason });
 /** `chord` registered after an earlier conflict: the daemon drops its note. */
 export const hotkeyConflictClearedRequest = (id, chord) => req(id, 'hotkey.conflict', { chord, reason: '', cleared: true });
-/** G-F3: capture.report params = {event, payloads:{mime:base64}}; large payloads go via blobPutRequests first. */
+/** Inline payload arrays preserve owner order; large payloads go via blobPutRequests first. */
 export function captureReportRequest(id, event, payloads = {}, reportKey) {
     return req(id, 'capture.report', { event, payloads, ...(reportKey === undefined ? {} : { report_key: reportKey }) });
 }

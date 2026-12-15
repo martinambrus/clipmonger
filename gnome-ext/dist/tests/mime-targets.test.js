@@ -42,8 +42,8 @@ test('Calc without embed-source retains one valid stand-in for its invalid Offic
     await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
     const params = frames.at(-1).params;
     assert.ok(params.event.offers.every((offer) => validMime(offer.mime)));
-    assert.equal(params.payloads['text/plain'], 'Q2FsYyBjZWxs');
-    assert.equal(params.payloads['image/png'], undefined);
+    assert.equal(params.payloads.find((o) => o.mime === 'text/plain')?.inline_b64, 'Q2FsYyBjZWxs');
+    assert.equal(params.payloads.find((o) => o.mime === 'image/png')?.inline_b64, undefined);
 });
 test('40 raw targets still report their wanted text', () => {
     const diff = new PollDiff();
@@ -79,7 +79,7 @@ test('unusable wanted names are skipped and UTF8_STRING reports as text/plain', 
     await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
     const params = frames.at(-1).params;
     assert.ok(params.event.offers.every((offer) => validMime(offer.mime)));
-    assert.ok(Object.keys(params.payloads).every(validMime));
+    assert.ok(params.payloads.every((o) => validMime(o.mime)));
 });
 test('report budget includes wanted formats, Office markers and truncated metadata', async () => {
     for (const maxBytes of [1, 100]) {
@@ -131,8 +131,8 @@ test('real Calc targets request Office pictures with the GNOME identity used by 
         const params = frames.at(-1).params;
         assert.equal(params.event.source_app, 'org.libreoffice');
         assert.deepEqual(params.event.source_apps, ids);
-        assert.equal(params.payloads['text/plain'], 'Q2FsYyBjZWxs');
-        assert.equal(params.payloads['image/png'], expected ? 'AQI=' : undefined);
+        assert.equal(params.payloads.find((o) => o.mime === 'text/plain')?.inline_b64, 'Q2FsYyBjZWxs');
+        assert.equal(params.payloads.find((o) => o.mime === 'image/png')?.inline_b64, expected ? 'AQI=' : undefined);
         assert.ok(params.event.offers.some((offer) => officeDocumentOffer(offer.mime)));
     }
 });
