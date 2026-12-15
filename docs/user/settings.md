@@ -50,7 +50,7 @@ What is captured and how much history is kept.
 
 | Label | What it does | Default | Valid values | Platform notes |
 |---|---|---|---|---|
-| **Monitor formats** | Clipboard formats Clipmonger stores. Remove one to stop capturing it. | `text/plain;charset=utf-8, text/plain, text/html, text/rtf, image/png, text/uri-list` | Comma-separated list of these format names | `text/uri-list` is a file copy/cut list, `image/png` an image. |
+| **Monitor formats** | Clipboard formats Clipmonger stores. Remove one to stop capturing it. | `text/plain;charset=utf-8, text/plain, text/html, text/rtf, image/png, text/uri-list` | Comma-separated list of these format names, at most 32 | `text/uri-list` is a file copy/cut list, `image/png` an image. |
 | **Monitor maximum bytes** | Largest single clipboard item that is stored in full. A bigger item is kept as a visible stub that says it was too large (see [Data, backup and restore](backup-and-data.md#oversized-items)). | `16777216` (16 MiB) | 1 or more, in bytes | |
 | **Monitor minimum length** | Text copies shorter than this many bytes are not stored. `0` stores everything. | `0` | 0 or more | As of 0.5.0, this is applied to clipboard copies on Windows only. |
 | **Toggle monitoring with Scroll Lock** | The Scroll Lock key pauses and resumes monitoring. | Off | On or off | Windows only. Hidden on macOS; shown on Linux but has no effect there. |
