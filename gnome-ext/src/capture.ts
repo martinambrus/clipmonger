@@ -287,9 +287,11 @@ function selectionMimes(selection: any): string | null {
     return Array.isArray(mimes) ? mimes.slice(0, 256).sort().join('\n') : null;
   } catch { return null; }
 }
+function textBearingMime(mime: string): boolean {
+  return /^(text\/plain|utf8_string|string|text)$/i.test(mime.split(';')[0].trim());
+}
 function passwordReofferMimes(mimes: string[]): string {
-  const normalized = mimes.filter(mime => /^(text\/plain|utf8_string|string|text)$/i.test(mime.split(';')[0].trim()))
-    .map(mime => mime.trim().toLowerCase()
+  const normalized = mimes.filter(textBearingMime).map(mime => mime.trim().toLowerCase()
     .replace(/\s*([;=])\s*/g, '$1')
     .replace(/(;charset=)(?:"([^"]+)"|([^;]+))/g,
       (_match, prefix, quoted, bare) => prefix + (quoted ?? bare).replace(/ /g, '')));
@@ -432,7 +434,6 @@ export class CaptureRelay {
           } catch { /* a disposed window leaves poll-time focus as the fallback */ }
         }
       }) ?? null;
-      this.selection = selection ?? null;
     } catch (error) {
       this.selectionHandler = null;
       selectionError = error instanceof Error ? error.message : String(error);
@@ -640,7 +641,7 @@ export class CaptureRelay {
             && textCharacterWidth(textCharset(m)) !== null) ?? null;
         // Unsupported text still counts as a failed identity observation,
         // without requesting bytes that cannot be converted safely.
-        const hasText = target !== null || passwordReofferMimes(boundedMimes) !== '';
+        const hasText = target !== null || boundedMimes.some(textBearingMime);
         if (privacy.reason !== 'strict' && hasText && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
           // St cannot cap a transfer. If Mutter's bounded API is missing,
           // keep the last known hash rather than pulling a whole secret.
@@ -726,7 +727,7 @@ export class CaptureRelay {
       }
       // Select UTF-8 MIME variants alike, but request the owner's original name.
       let selected = this.diff.captureMimes(negotiatedMimes);
-      if (this.sensitiveTextHash !== null && passwordReofferMimes(selected) === '') {
+      if (this.sensitiveTextHash !== null && !selected.some(textBearingMime)) {
         // Without a text identity, rich text could still carry the password.
         // Keep pictures and file lists; custom text formats need the same care.
         selected = selected.filter(mime => {
