@@ -576,7 +576,7 @@ impl Worker {
         if owner == 0 || owner == self.win {
             return Ok(());
         }
-        if indicator.is_none() && (self.source_policy)() {
+        if indicator.is_none() {
             indicator = (self.snapshot_policy)(owner);
         }
         let Some(names) = self.selection_offers(self.atoms.clipboard)? else {

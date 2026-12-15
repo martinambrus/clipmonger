@@ -1711,6 +1711,47 @@ fn report_format_limited(
     })
 }
 
+fn limited_report_identity(
+    meta: &CaptureReportMetadata<'_>,
+    cfg: &clipmonger_core::Config,
+) -> String {
+    let mut mimes = meta.mimes.clone();
+    mimes.sort_unstable();
+    mimes.dedup();
+    let entries = mimes
+        .into_iter()
+        .filter(|mime| wanted_capture_mime(mime, cfg))
+        .map(|mime| {
+            let inline = match meta.payloads {
+                Value::Object(map) => map.get(mime).and_then(Value::as_str),
+                Value::Array(items) => items
+                    .iter()
+                    .find(|item| item["mime"].as_str() == Some(mime))
+                    .and_then(|item| {
+                        item.get("inline_b64")
+                            .or_else(|| item.get("data_b64"))
+                            .or_else(|| item.get("b64"))
+                    })
+                    .and_then(Value::as_str),
+                _ => None,
+            };
+            let bytes_hint = meta
+                .offers
+                .iter()
+                .filter(|offer| offer["mime"].as_str() == Some(mime))
+                .filter_map(|offer| offer["bytes_hint"].as_u64())
+                .filter(|size| *size > 0)
+                .max()
+                .or_else(|| inline.map(decoded_report_len));
+            OversizeEntry {
+                mime: mime.into(),
+                bytes_hint,
+            }
+        })
+        .collect::<Vec<_>>();
+    oversize_identity(&entries)
+}
+
 fn report_oversize_entries(
     meta: &CaptureReportMetadata<'_>,
     cfg: &clipmonger_core::Config,
@@ -4326,6 +4367,29 @@ impl DaemonState {
         origin: &str,
         event: &clipmonger_platform::types::CaptureEvent,
         transfer: &T,
+        log: impl FnMut(&str),
+    ) -> Result<bool, IpcError> {
+        let snapshot =
+            if !event.sensitive && !self.capture_paused()? && !self.xwayland_mirror(origin) {
+                transfer.capture_snapshot(event)
+            } else {
+                Ok(None)
+            };
+        match snapshot {
+            Ok(Some(snapshot)) => self.capture_event_inner(origin, &snapshot.event, &snapshot, log),
+            Ok(None) => self.capture_event_inner(origin, event, transfer, log),
+            Err(error) => {
+                log_capture_read_skipped(&error);
+                Ok(false)
+            }
+        }
+    }
+
+    fn capture_event_inner<T: clipmonger_platform::traits::ClipboardTransfer>(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        transfer: &T,
         mut log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
         if self.primary_capture_suppressed(event.origin) {
@@ -4358,6 +4422,13 @@ impl DaemonState {
                 OversizeObservation::from_event(event),
             );
         }
+        let selection = match transfer.capture_read_guard(event) {
+            Ok(selection) => selection,
+            Err(error) => {
+                log_capture_read_skipped(&error);
+                return Ok(false);
+            }
+        };
         let mut payloads = Vec::new();
         let mut read_failed = false;
         if let Some(done) = self.read_capture_entries(
@@ -4394,6 +4465,11 @@ impl DaemonState {
             ) {
                 return done;
             }
+        }
+        if selection.is_some() && transfer.capture_read_guard(event).ok().flatten() != selection {
+            // The monitor will deliver the new selection separately; never store a mixture.
+            self.note_capture_unread();
+            return Ok(false);
         }
         payloads.retain(|(mime, _)| !format_dropped.companion(mime));
         if payloads.is_empty() && format_dropped.any {
@@ -5463,7 +5539,7 @@ impl DaemonState {
         let mut payloads =
             decode_report_payloads(&meta, &cfg, &mut format_dropped, office_text, &mut oversize)?;
         payloads.extend(self.claim_report_blobs(clip, &meta, &cfg)?);
-        if self.report_is_paste_echo(&payloads) {
+        if self.report_is_paste_echo(&payloads, &limited_report_identity(&meta, &cfg)) {
             return Ok(serde_json::json!({"accepted": false}));
         }
         if !initial
@@ -5551,14 +5627,18 @@ impl DaemonState {
     /// Whether an extension report is the extension reading back its own
     /// paste (GNOME Wayland); other builds have no extension paste.
     #[allow(clippy::unused_self)]
-    fn report_is_paste_echo(&self, payloads: &[(String, Vec<u8>)]) -> bool {
+    fn report_is_paste_echo(&self, payloads: &[(String, Vec<u8>)], limited_identity: &str) -> bool {
         #[cfg(linux_wayland)]
         {
-            self.assist_echo(payloads)
+            if payloads.is_empty() {
+                self.assist_echo_hash(limited_identity)
+            } else {
+                self.assist_echo(payloads)
+            }
         }
         #[cfg(not(linux_wayland))]
         {
-            let _ = payloads;
+            let _ = (payloads, limited_identity);
             false
         }
     }
@@ -12527,7 +12607,7 @@ mod oversize_source_controls {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            2
         );
     }
 

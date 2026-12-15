@@ -523,8 +523,7 @@ fn setup_x11_backend(
         let state = Arc::clone(state);
         Arc::new(move || state.office_source_identity_needed())
     };
-    let transfer = match X11Transfer::connect_with_capture_policy(None, Arc::clone(&source_policy))
-    {
+    let transfer = match X11Transfer::connect_with_capture_policy(None, Arc::new(|| true)) {
         Ok(transfer) => Some(Arc::new(transfer)),
         Err(e) => {
             let _ = clipmonger_core::runtime_log::global_emit(
@@ -594,11 +593,9 @@ fn setup_x11_backend(
                 || {
                     let missing_transfer = transfer.borrow().is_none();
                     if missing_transfer {
-                        *transfer.borrow_mut() =
-                            Some(Arc::new(X11Transfer::connect_with_capture_policy(
-                                None,
-                                Arc::clone(&source_policy),
-                            )?));
+                        *transfer.borrow_mut() = Some(Arc::new(
+                            X11Transfer::connect_with_capture_policy(None, Arc::new(|| true))?,
+                        ));
                     }
                     clipmonger_daemon::capture::resubscribed(
                         || {

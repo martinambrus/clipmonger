@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use clipmonger_platform::traits::ClipboardTransfer;
 use clipmonger_platform::types::{Affinity, Error, PayloadMap, Result};
 
-fn read_bounded(reader: impl std::io::Read, max_bytes: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_bounded(reader: impl std::io::Read, max_bytes: u64) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     reader
         .take(max_bytes.saturating_add(1))
@@ -183,6 +183,13 @@ impl ClipboardTransfer for WlTransfer {
 
     fn write(&self, payload: &PayloadMap) -> Result<()> {
         self.write(payload)
+    }
+
+    fn capture_snapshot(
+        &self,
+        event: &clipmonger_platform::types::CaptureEvent,
+    ) -> Result<Option<clipmonger_platform::traits::CaptureSnapshot>> {
+        crate::capture_offer::snapshot(event).map(Some)
     }
 
     fn capture_indicator(&self, _: clipmonger_platform::types::CaptureOrigin) -> Option<String> {

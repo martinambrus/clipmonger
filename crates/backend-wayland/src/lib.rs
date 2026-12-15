@@ -73,3 +73,5 @@ pub fn wait_compositor_closed() -> clipmonger_platform::types::Result<()> {
     while matches!(socket.read(&mut buf), Ok(n) if n > 0) {}
     Ok(())
 }
+
+mod capture_offer;
