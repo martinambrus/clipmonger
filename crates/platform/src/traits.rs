@@ -62,6 +62,22 @@ pub trait ClipboardTransfer: Send {
         self.read(mime, max_bytes)
     }
 
+    /// Bind native capture reads to one immutable offer when supported.
+    ///
+    /// # Errors
+    /// Returns an error when the selection snapshot is unavailable.
+    fn capture_snapshot(&self, _event: &CaptureEvent) -> Result<Option<CaptureSnapshot>> {
+        Ok(None)
+    }
+
+    /// Fence multi-format reads against selection changes.
+    ///
+    /// # Errors
+    /// Returns `CaptureChanged` when an event no longer names the selection.
+    fn capture_read_guard(&self, _event: &CaptureEvent) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// Multi-format atomic write.
     ///
     /// # Errors
@@ -215,4 +231,54 @@ pub trait ForegroundApp: Send {
 
     /// Currently active application, if known.
     fn active(&self) -> Option<AppId>;
+}
+
+/// One immutable native offer and its bounded reader, retained for a whole capture.
+pub struct CaptureSnapshot {
+    pub event: CaptureEvent,
+    reader: std::sync::Mutex<Box<CaptureReader>>,
+}
+
+type CaptureReader = dyn FnMut(&str, u64) -> Result<Vec<u8>> + Send;
+
+impl CaptureSnapshot {
+    pub fn new(
+        event: CaptureEvent,
+        reader: impl FnMut(&str, u64) -> Result<Vec<u8>> + Send + 'static,
+    ) -> Self {
+        Self {
+            event,
+            reader: std::sync::Mutex::new(Box::new(reader)),
+        }
+    }
+}
+
+impl ClipboardTransfer for CaptureSnapshot {
+    const AFFINITY: Affinity = Affinity::Worker;
+    fn formats(&self) -> Result<Vec<String>> {
+        Ok(self
+            .event
+            .offers
+            .iter()
+            .map(|offer| offer.mime.clone())
+            .collect())
+    }
+    fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
+        self.reader
+            .lock()
+            .map_err(|_| crate::types::Error::Unavailable("capture offer poisoned".into()))?(
+            mime, max_bytes,
+        )
+    }
+    fn write(&self, _: &PayloadMap) -> Result<()> {
+        Err(crate::types::Error::Unsupported(
+            "capture offer is read-only".into(),
+        ))
+    }
+    fn unchanged_indicator(&self) -> Option<String> {
+        None
+    }
+    fn capture_event_indicator(&self, _: &CaptureEvent) -> Option<String> {
+        Some("retained-offer".into())
+    }
 }

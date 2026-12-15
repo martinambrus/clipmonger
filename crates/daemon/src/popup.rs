@@ -279,7 +279,15 @@ impl DaemonState {
                 .as_ref()
                 .is_some_and(|cfg| cfg.monitor.exceeds_format_limit(mime, bytes.len() as u64))
             {
-                clipmonger_core::hash::content_hash(&[])
+                let mime = if super::capture::plain_text(mime) {
+                    "text/plain"
+                } else {
+                    mime
+                };
+                super::oversize_identity(&[super::OversizeEntry {
+                    mime: mime.into(),
+                    bytes_hint: Some(bytes.len() as u64),
+                }])
             } else {
                 assist_report_hash(mime, bytes)
             }
@@ -321,12 +329,16 @@ impl DaemonState {
     /// back the clip it just pasted (one-shot, [`ASSIST_ECHO_WINDOW`]).
     #[cfg(linux_wayland)]
     pub(crate) fn assist_echo(&self, payloads: &[(String, Vec<u8>)]) -> bool {
+        self.assist_echo_hash(&clipmonger_core::hash::content_hash(payloads))
+    }
+
+    #[cfg(linux_wayland)]
+    pub(crate) fn assist_echo_hash(&self, hash: &str) -> bool {
         let Ok(mut trigger) = self.popup.lock() else {
             return false;
         };
         let echo = trigger.last_assist.as_ref().is_some_and(|(hashes, at)| {
-            at.elapsed() < ASSIST_ECHO_WINDOW
-                && hashes.contains(&clipmonger_core::hash::content_hash(payloads))
+            at.elapsed() < ASSIST_ECHO_WINDOW && hashes.iter().any(|expected| expected == hash)
         });
         if echo {
             trigger.last_assist = None;
@@ -2867,5 +2879,49 @@ mod hotkey_recovery_tests {
         );
         assert_eq!(attempts, 1);
         assert_eq!(slices, [Duration::from_millis(20)]);
+    }
+}
+
+#[cfg(all(test, linux_wayland))]
+mod limited_echo_tests {
+    use super::*;
+
+    #[test]
+    fn all_limited_assist_distinguishes_reports_without_socket() {
+        for (bytes, expired, echo) in [
+            (b"stored value".as_slice(), false, true),
+            (b"different sized value".as_slice(), false, false),
+            (b"stored value".as_slice(), true, false),
+        ] {
+            let (_dir, state) =
+                crate::tests::fresh_state(&format!("assist-limited-{expired}-{}", bytes.len()));
+            state
+                .config
+                .lock()
+                .unwrap()
+                .monitor
+                .format_limits
+                .insert("text".into(), 4);
+            let hashes = state.assist_capture_hashes("text/plain", b"stored value", None);
+            state.popup.lock().unwrap().last_assist = Some((
+                hashes,
+                Instant::now()
+                    - if expired {
+                        Duration::from_secs(11)
+                    } else {
+                        Duration::ZERO
+                    },
+            ));
+            state.note_skip("private");
+            let report = serde_json::json!({"event":{"offers":[{"mime":"text/plain","bytes_hint":bytes.len()}]}, "payloads":{"text/plain":crate::encode_thumbnail_png(bytes)}});
+            assert_eq!(
+                state.handle("capture.report", &report).unwrap()["accepted"],
+                false
+            );
+            assert_eq!(
+                state.status_reply()["last_skip"]["reason"],
+                if echo { "private" } else { "format_limit" }
+            );
+        }
     }
 }

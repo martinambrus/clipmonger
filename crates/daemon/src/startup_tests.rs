@@ -1007,7 +1007,7 @@ fn t15_session_routes_agree_for_display_environment_matrix() {
 }
 
 #[test]
-fn t15_identityless_same_origin_oversize_reports_write_two_stubs() {
+fn t15_identityless_same_origin_oversize_reports_reuse_stub() {
     for origin in ["x11", "wayland", "windows", "macos", "gnome"] {
         for mode in 0..3 {
             let (_path, mut state) = state(&format!("t15-repeat-stub-{origin}-{mode}"));
@@ -1035,8 +1035,12 @@ fn t15_identityless_same_origin_oversize_reports_write_two_stubs() {
             let before = rows(&state);
             assert!(observe(), "origin={origin}/{mode}");
             let after = rows(&state);
-            assert_ne!(after, before, "origin={origin}/{mode}");
-            assert_eq!(after["clips"].as_array().unwrap().len(), 2);
+            assert_eq!(after["clips"][0]["id"], before["clips"][0]["id"]);
+            assert!(
+                after["clips"][0]["last_used_ms"].as_i64()
+                    >= before["clips"][0]["last_used_ms"].as_i64()
+            );
+            assert_eq!(after["clips"].as_array().unwrap().len(), 1);
         }
     }
 }
@@ -1070,7 +1074,7 @@ fn t15_same_origin_oversize_copy_identifiers_distinguish_recopies() {
                 .unwrap();
             assert_eq!(actual, accepted, "{origin}/{copy}");
         }
-        assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 2);
+        assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 1);
     }
 }
 
@@ -1102,7 +1106,7 @@ fn t15_same_origin_oversize_changed_metadata_or_mimes_writes_two_stubs() {
 }
 
 #[test]
-fn t15_same_origin_oversize_mixed_identity_presence_writes_two_stubs() {
+fn t15_same_origin_oversize_mixed_identity_presence_reuses_stub() {
     for (case, first, second) in [("first", Some(1), None), ("second", None, Some(1))] {
         for origin in ["windows", "macos", "x11"] {
             let (_path, mut state) = state(&format!("t15-stub-mixed-{case}-{origin}"));
@@ -1121,7 +1125,7 @@ fn t15_same_origin_oversize_mixed_identity_presence_writes_two_stubs() {
             );
             assert_eq!(
                 rows(&state)["clips"].as_array().unwrap().len(),
-                2,
+                1,
                 "{case}/{origin}"
             );
         }
@@ -1174,7 +1178,7 @@ fn t15_same_origin_oversize_after_normal_copy_is_new() {
         &[("text/plain".into(), b"normal".to_vec())]
     ));
     assert!(oversize_observation(&state, "windows", false, 0));
-    assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 3);
+    assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 2);
 }
 
 fn assert_read_exclusion_state(

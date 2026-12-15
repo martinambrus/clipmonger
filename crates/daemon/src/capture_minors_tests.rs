@@ -142,3 +142,122 @@ fn oversize_report_retry_after_retention_failure_never_adds_a_second_stub() {
         .unwrap();
     assert_eq!(count, 1);
 }
+
+#[test]
+fn changing_x11_owner_or_timestamp_discards_multiformat_capture() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use clipmonger_platform::types::{Affinity, PayloadMap, Result};
+    use std::cell::Cell;
+    struct Changing {
+        read: Cell<bool>,
+        after: &'static str,
+    }
+    impl ClipboardTransfer for Changing {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            Ok(vec![])
+        }
+        fn read(&self, mime: &str, _: u64) -> Result<Vec<u8>> {
+            self.read.set(true);
+            Ok(if mime == "text/plain" {
+                b"copy A".to_vec()
+            } else {
+                b"<b>copy B</b>".to_vec()
+            })
+        }
+        fn write(&self, _: &PayloadMap) -> Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+        fn capture_read_guard(&self, event: &CaptureEvent) -> Result<Option<String>> {
+            self.capture_event_indicator(event)
+                .map(Some)
+                .ok_or(clipmonger_platform::types::Error::CaptureChanged)
+        }
+        fn capture_indicator(&self, _: CaptureOrigin) -> Option<String> {
+            Some(
+                if self.read.get() {
+                    self.after
+                } else {
+                    "owner:10-ts:1"
+                }
+                .into(),
+            )
+        }
+    }
+    for after in ["owner:11-ts:1", "owner:10-ts:2"] {
+        let (_dir, state) = tests::fresh_state(&format!("t21-sequence-{after}"));
+        let transfer = Changing {
+            read: Cell::new(false),
+            after,
+        };
+        let mut observed = event("text/plain", 6);
+        observed.selection_indicator = Some("owner:10-ts:1".into());
+        observed.offers.push(FormatOffer {
+            mime: "text/html".into(),
+            bytes_hint: None,
+        });
+        assert!(!state
+            .capture_event("x11", &observed, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(
+            state.handle("history.list", &json!({})).unwrap()["clips"],
+            json!([])
+        );
+    }
+}
+
+#[test]
+fn retained_wayland_offer_rechecks_privacy_and_never_uses_live_reads() {
+    use clipmonger_platform::traits::{CaptureSnapshot, ClipboardTransfer};
+    use clipmonger_platform::types::{Affinity, PayloadMap, Result};
+    struct Offered(bool);
+    impl ClipboardTransfer for Offered {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
+            panic!("live selection read")
+        }
+        fn write(&self, _: &PayloadMap) -> Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+        fn capture_snapshot(&self, observed: &CaptureEvent) -> Result<Option<CaptureSnapshot>> {
+            let mut observed = observed.clone();
+            observed.sensitive = self.0;
+            Ok(Some(CaptureSnapshot::new(observed, |mime, _| {
+                Ok(if mime == "text/plain" {
+                    b"copy A".to_vec()
+                } else {
+                    b"<b>copy A</b>".to_vec()
+                })
+            })))
+        }
+    }
+    for private in [false, true] {
+        let (_dir, state) = tests::fresh_state(&format!("t21-retained-{private}"));
+        let mut observed = event("text/plain", 6);
+        observed.offers.push(FormatOffer {
+            mime: "text/html".into(),
+            bytes_hint: None,
+        });
+        assert_eq!(
+            state
+                .capture_event("wayland", &observed, &Offered(private), |_| {})
+                .unwrap(),
+            !private
+        );
+        let rows = state.handle("history.list", &json!({})).unwrap();
+        if private {
+            assert_eq!(rows["clips"], json!([]));
+        } else {
+            assert_eq!(rows["clips"][0]["formats"].as_array().unwrap().len(), 2);
+        }
+    }
+}

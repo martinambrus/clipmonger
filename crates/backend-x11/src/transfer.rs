@@ -586,6 +586,18 @@ impl ClipboardTransfer for X11Transfer {
         self.write(payload.as_slice())
     }
 
+    fn capture_read_guard(
+        &self,
+        event: &clipmonger_platform::types::CaptureEvent,
+    ) -> Result<Option<String>> {
+        let token = if event.selection_indicator.is_some() {
+            self.capture_event_indicator(event)
+        } else {
+            self.capture_indicator(event.origin)
+        };
+        token.map(Some).ok_or(Error::CaptureChanged)
+    }
+
     fn capture_indicator(&self, selection: CaptureOrigin) -> Option<String> {
         self.selection_snapshot(selection)
             .map(|(token, _, _)| token)
