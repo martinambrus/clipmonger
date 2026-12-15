@@ -317,9 +317,10 @@ export interface CapturePrivacyMemory {
   sensitiveTextExpiresAt: number;
   uncertainTextExpiresAt: number;
   uncertainTextMimes: string | null;
+  uncertainRefusedGeneration: number | null;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0, uncertainTextMimes: null };
+  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0, uncertainTextMimes: null, uncertainRefusedGeneration: null };
 }
 
 export class CaptureRelay {
@@ -692,7 +693,13 @@ export class CaptureRelay {
       // Clipboard managers can change companion formats or drop text aliases.
       // A new text name still distinguishes an unrelated copy.
       if (this.privacyMemory.uncertainTextMimes !== null
-        && couldReofferPassword(passwordReofferMimes(boundedMimes), this.privacyMemory.uncertainTextMimes)) return;
+        && couldReofferPassword(passwordReofferMimes(boundedMimes), this.privacyMemory.uncertainTextMimes)) {
+        if (this.privacyMemory.uncertainRefusedGeneration !== ownerGeneration) {
+          this.privacyMemory.uncertainRefusedGeneration = ownerGeneration;
+          console.warn('clipmonger: copy kept out because it may be a re-offered password');
+        }
+        return;
+      }
       const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
       if (this.selectionHandler === null && this.refusedSource?.expiresAt !== undefined) {
         // A cancelled MIME discovery also needs a restart refusal without
