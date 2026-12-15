@@ -351,28 +351,59 @@ fn run_primary_watcher(shared: &Arc<Mutex<MonitorShared>>, stop: &Arc<AtomicBool
         let Ok(Some(event)) = watcher.next_event() else {
             return false;
         };
-        primary_selection(shared, initial, || match event {
+        let offer = match event {
             wl_clipboard_rs::watch::ClipboardEvent::Changed {
                 clipboard,
                 mime_types,
                 mut offer,
-            } => {
-                if clipboard != wl_clipboard_rs::paste::ClipboardType::Primary
-                    || !wants(shared, SubscribeKind::Primary)
-                {
-                    return None;
-                }
-                primary_offer(
-                    mime_types,
-                    crate::read_deadline::READ_TIMEOUT,
-                    stop,
-                    |mime| offer.receive(mime).ok(),
-                    |message| eprintln!("{message}"),
-                )
-            }
+            } => Some(PrimaryOffer {
+                clipboard,
+                mime_types,
+                receive: move |mime: &str| offer.receive(mime).ok(),
+            }),
             wl_clipboard_rs::watch::ClipboardEvent::Cleared { .. } => None,
-        });
+        };
+        primary_watcher_offer(
+            shared,
+            initial,
+            offer,
+            stop,
+            crate::read_deadline::READ_TIMEOUT,
+            |message| eprintln!("{message}"),
+        );
         true
+    });
+}
+
+struct PrimaryOffer<F> {
+    clipboard: wl_clipboard_rs::paste::ClipboardType,
+    mime_types: Vec<String>,
+    receive: F,
+}
+
+fn primary_watcher_offer<R: std::io::Read + std::os::fd::AsFd>(
+    shared: &Arc<Mutex<MonitorShared>>,
+    initial: &mut bool,
+    offer: Option<PrimaryOffer<impl FnMut(&str) -> Option<R>>>,
+    stop: &AtomicBool,
+    deadline_after: Duration,
+    log: impl FnMut(&str),
+) {
+    primary_selection(shared, initial, || {
+        let mut offer = offer?;
+        if offer.clipboard != wl_clipboard_rs::paste::ClipboardType::Primary
+            || !wants(shared, SubscribeKind::Primary)
+        {
+            return None;
+        }
+        // Keep the retained offer alive until its pipe has been probed.
+        primary_offer(
+            offer.mime_types,
+            deadline_after,
+            stop,
+            |mime| (offer.receive)(mime),
+            log,
+        )
     });
 }
 
@@ -498,7 +529,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn primary_watcher_open_pipe_times_out_then_accepts_the_next_selection() {
+    fn primary_watcher_offer_uses_read_timeout_then_accepts_the_next_selection() {
         use std::io::Write;
         for partial in [false, true] {
             let (reader, mut writer) = std::io::pipe().unwrap();
@@ -522,23 +553,29 @@ mod lifecycle_tests {
                     let Some(reader) = sources.next() else {
                         return false;
                     };
-                    let timeout = if sources.len() == 1 {
-                        Duration::from_millis(30)
-                    } else {
-                        crate::read_deadline::READ_TIMEOUT
-                    };
-                    primary_selection(&shared, initial, || {
-                        primary_offer(
-                            vec!["application/unused".into(), TEXT_MIME.into()],
-                            timeout,
-                            &stop,
-                            |mime| {
+                    let started = Instant::now();
+                    let mut reader = Some(reader);
+                    primary_watcher_offer(
+                        &shared,
+                        initial,
+                        Some(PrimaryOffer {
+                            clipboard: wl_clipboard_rs::paste::ClipboardType::Primary,
+                            mime_types: vec!["application/unused".into(), TEXT_MIME.into()],
+                            receive: |mime: &str| {
                                 assert_eq!(mime, TEXT_MIME);
-                                Some(reader)
+                                reader.take()
                             },
-                            |message| logs.push(message.to_string()),
-                        )
-                    });
+                        }),
+                        &stop,
+                        crate::read_deadline::READ_TIMEOUT,
+                        |message| logs.push(message.to_string()),
+                    );
+                    if sources.len() == 1 {
+                        assert!(
+                            started.elapsed() >= crate::read_deadline::READ_TIMEOUT,
+                            "the watcher must use the production read deadline"
+                        );
+                    }
                     let guard = shared.lock().unwrap();
                     assert!(guard.pending_primary.is_none());
                     if sources.len() == 1 {
@@ -549,7 +586,8 @@ mod lifecycle_tests {
                 let events = shared.lock().unwrap().queue.clone();
                 done.send((events, logs)).unwrap();
             });
-            let outcome = result.recv_timeout(Duration::from_millis(2500));
+            let outcome = result
+                .recv_timeout(crate::read_deadline::READ_TIMEOUT + Duration::from_millis(2500));
             drop(writer);
             worker.join().unwrap();
             let (events, logs) = outcome.expect("watcher must move past an open-pipe source");
@@ -578,18 +616,22 @@ mod lifecycle_tests {
                 let Some(reader) = reader.take() else {
                     return false;
                 };
-                primary_selection(&worker_shared, initial, || {
-                    primary_offer(
-                        vec![TEXT_MIME.into()],
-                        crate::read_deadline::READ_TIMEOUT,
-                        &worker_stop,
-                        |_| {
+                let mut probe_reader = Some(reader);
+                primary_watcher_offer(
+                    &worker_shared,
+                    initial,
+                    Some(PrimaryOffer {
+                        clipboard: wl_clipboard_rs::paste::ClipboardType::Primary,
+                        mime_types: vec![TEXT_MIME.into()],
+                        receive: |_: &str| {
                             started.send(()).unwrap();
-                            Some(reader)
+                            probe_reader.take()
                         },
-                        |message| logs.push(message.to_string()),
-                    )
-                });
+                    }),
+                    &worker_stop,
+                    crate::read_deadline::READ_TIMEOUT,
+                    |message| logs.push(message.to_string()),
+                );
                 true
             });
             probe_done.send(logs).unwrap();
