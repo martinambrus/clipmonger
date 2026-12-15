@@ -7011,3 +7011,22 @@ test('round1 D1 normalized MIME lists and one expiry warning', async () => {
         f.relay.stop();
     }
 });
+for (const mime of ['image/png', 'text/uri-list', 'text/html', 'application/rtf']) {
+    test(`round1 D2 live password hash with ${mime} only`, async () => {
+        const f = fixture(false, new PollDiff({ formats: ['text/plain', mime] }));
+        try {
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            text = 'private text';
+            await f.poll();
+            mimeRead = () => [mime];
+            ownerChanged();
+            await f.poll();
+            const markup = mime === 'text/html' || mime === 'application/rtf';
+            assert.equal(f.frames.length, markup ? 1 : 2);
+            assert.deepEqual(contentReads, markup ? [] : [mime]);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
