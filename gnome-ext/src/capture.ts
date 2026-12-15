@@ -107,6 +107,8 @@ function textCharset(target: string): string {
   return match?.[1] ?? match?.[2] ?? 'UTF-8';
 }
 function normalizedSecret(bytes: Uint8Array, charset: string, truncated: boolean, bound: number): Uint8Array {
+  // GLib rejects an empty input buffer; empty text needs no conversion.
+  if (bytes.length === 0) return bytes;
   const [utf8, consumed] = GLib.convert(bytes, 'UTF-8', charset);
   if (consumed !== bytes.length && !truncated) throw new Error('incomplete clipboard text');
   // A bounded UTF-8 transfer can split its final character. Its raw prefix

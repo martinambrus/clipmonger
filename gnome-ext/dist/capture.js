@@ -131,6 +131,9 @@ function textCharset(target) {
     return match?.[1] ?? match?.[2] ?? 'UTF-8';
 }
 function normalizedSecret(bytes, charset, truncated, bound) {
+    // GLib rejects an empty input buffer; empty text needs no conversion.
+    if (bytes.length === 0)
+        return bytes;
     const [utf8, consumed] = GLib.convert(bytes, 'UTF-8', charset);
     if (consumed !== bytes.length && !truncated)
         throw new Error('incomplete clipboard text');
