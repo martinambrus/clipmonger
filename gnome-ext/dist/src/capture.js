@@ -265,8 +265,7 @@ export class CaptureRelay {
      * text again without the password hint; that copy is sensitive too. */
     get sensitiveTextHash() { return this.privacyMemory.sensitiveTextHash; }
     set sensitiveTextHash(value) {
-        if (value !== this.privacyMemory.sensitiveTextHash)
-            this.privacyMemory.sensitiveTextExpiresAt = value === null ? 0 : GLib.get_monotonic_time() + 3600 * 1000000;
+        this.privacyMemory.sensitiveTextExpiresAt = value === null ? 0 : GLib.get_monotonic_time() + 3600 * 1000000;
         this.privacyMemory.sensitiveTextHash = value;
     }
     get sensitiveTextBound() { return this.privacyMemory.sensitiveTextBound; }
