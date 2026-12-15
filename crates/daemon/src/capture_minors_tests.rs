@@ -385,3 +385,22 @@ fn app_config_set_rejects_more_than_32_monitor_formats() {
     assert_eq!(state.config.lock().unwrap().monitor.formats, before);
     assert!(!dir.join("config.toml").exists());
 }
+
+#[cfg(any(linux_wayland, linux_x11, macos_backend))]
+#[test]
+fn own_write_over_32_formats_suppresses_its_capped_capture() {
+    let (_dir, state) = tests::fresh_state("many-format-own-write");
+    let mut names = (0..40).map(|i| format!("application/x-own-{i}")).collect::<Vec<_>>();
+    names.push("text/plain".into());
+    state.config.lock().unwrap().monitor.formats = names.clone();
+    let payloads = names.iter().map(|mime| (mime.clone(), b"own copy".to_vec())).collect::<Vec<_>>();
+    let transfer = FakeTransfer::new(names.clone(), payloads.iter().cloned().collect(), None);
+    let mut observed = event("text/plain", 8);
+    observed.offers = names.into_iter().map(|mime| FormatOffer { mime, bytes_hint: None }).collect();
+    state.self_write_with(&payloads, None, "x11", || Ok::<_, ()>(())).unwrap();
+    assert!(!state.capture_event("x11", &observed, &transfer, |_| {}).unwrap());
+    assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
+    assert_eq!(state.handle("history.list", &json!({})).unwrap()["clips"], json!([]));
+    // Consuming that write must not hide a later real recopy.
+    assert!(state.capture_event("x11", &observed, &transfer, |_| {}).unwrap());
+}
