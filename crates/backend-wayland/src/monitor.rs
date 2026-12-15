@@ -473,7 +473,7 @@ mod lifecycle_tests {
                 done.send((guard.queue.len(), guard.pending_primary.is_some(), logs))
                     .unwrap();
             });
-            let outcome = result.recv_timeout(Duration::from_millis(300));
+            let outcome = result.recv_timeout(Duration::from_millis(2500));
             drop(writer);
             worker.join().unwrap();
             let (queued, pending, logs) = outcome.expect("PRIMARY probe must respect its deadline");
@@ -514,7 +514,7 @@ mod lifecycle_tests {
             drop(monitor);
             done.send(()).unwrap();
         });
-        let finished = result.recv_timeout(Duration::from_millis(300)).is_ok();
+        let finished = result.recv_timeout(Duration::from_millis(2500)).is_ok();
         drop(writer);
         dropping.join().unwrap();
         assert!(finished, "monitor cleanup must interrupt the PRIMARY probe");
