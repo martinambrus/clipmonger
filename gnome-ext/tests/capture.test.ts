@@ -1,6 +1,10 @@
 import './native-checksum.js';
-import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import test, { after } from 'node:test';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { supportedTextCharsets, textCharacterWidth, CHARSET_TEXT_MIME } from '../src/charsets.js';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
@@ -13,6 +17,15 @@ import { Relay, FakeClock } from '../src/relay.js';
 import type { IpcClient as Client } from '../src/ipc.js';
 
 register('./shell-loader.js', import.meta.url);
+const iconvDir = mkdtempSync(join(tmpdir(), 'cm-capture-iconv-'));
+after(() => rmSync(iconvDir, { recursive: true, force: true }));
+function nativeConvert(bytes: Uint8Array, from: string): Uint8Array {
+  const input = join(iconvDir, 'input'); const output = join(iconvDir, 'output');
+  writeFileSync(input, bytes);
+  execFileSync('iconv', ['-f', from, '-t', 'UTF-8', '-o', output, input], { stdio: 'inherit', timeout: 5000 });
+  return new Uint8Array(readFileSync(output));
+}
+
 class OwnedBytes {
   readonly data: Uint8Array;
   constructor(bytes: Uint8Array) { this.data = bytes.slice(); }
@@ -85,24 +98,25 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
       assert.equal(to, 'UTF-8');
       conversions.push(from);
       if (bytes.length === 0) throw new Error('g_convert requires nonempty input');
-      const label = from.toLowerCase().replace(/[_ -]/g, '');
-      if (/^(iso88591|latin1|l1|(?:cp|ibm)819)$/.test(label))
-        return [new TextEncoder().encode(Buffer.from(bytes).toString('latin1')), bytes.length];
-      if (/^(usascii|ascii|ansix3\.41968)$/.test(label)) {
-        if (bytes.some(byte => byte > 127)) throw new Error('invalid ASCII');
-        return [bytes.slice(), bytes.length];
-      }
       if (/^utf-?16(?:le|be)?$/i.test(from)) {
         const generic = /^utf-?16$/i.test(from);
         const bigBom = bytes[0] === 0xfe && bytes[1] === 0xff;
         const encoding = /be$/i.test(from) || (generic && bigBom) ? 'utf-16be' : 'utf-16le';
-        for (let missing = 0; missing <= Math.min(3, bytes.length); missing++) {
-          try {
-            const value = new TextDecoder(encoding, { fatal: true, ignoreBOM: !generic }).decode(bytes.subarray(0, bytes.length - missing));
-            return [new TextEncoder().encode(value), bytes.length - missing];
-          } catch { /* iconv returns a complete prefix for an incomplete tail */ }
+        const little = encoding === 'utf-16le';
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        let consumed = 0;
+        while (consumed + 2 <= bytes.length) {
+          const unit = view.getUint16(consumed, little);
+          if (unit >= 0xdc00 && unit <= 0xdfff) throw new Error('invalid UTF-16 low surrogate');
+          if (unit >= 0xd800 && unit <= 0xdbff) {
+            if (consumed + 4 > bytes.length) break;
+            const low = view.getUint16(consumed + 2, little);
+            if (low < 0xdc00 || low > 0xdfff) throw new Error('invalid UTF-16 pair');
+            consumed += 4;
+          } else consumed += 2;
         }
-        throw new Error('invalid UTF-16');
+        const value = new TextDecoder(encoding, { fatal: true, ignoreBOM: !generic }).decode(bytes.subarray(0, consumed));
+        return [new TextEncoder().encode(value), consumed];
       }
       if (/^utf-?32(?:le|be)?$/i.test(from)) {
         const generic = /^utf-?32$/i.test(from);
@@ -119,15 +133,8 @@ let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_m
         }
         return [new TextEncoder().encode(String.fromCodePoint(...points)), consumed];
       }
-      if (/^(windows1252|cp1252)$/.test(label))
-        return [new TextEncoder().encode(new TextDecoder('windows-1252').decode(bytes)), bytes.length];
-      // These table cases use ASCII, whose bytes are shared by these encodings.
-      // Reject other bytes rather than pretending to implement their mappings.
-      if (/^(?:iso8859(?:[2-9]|1[013456])|(?:latin|l)(?:[2-9]|10)|(?:windows|cp)125[01345678]|koi8[ru])$/.test(label)) {
-        if (bytes.some(byte => byte > 127)) throw new Error('mock needs a charset-specific fixture');
-        return [bytes.slice(), bytes.length];
-      }
-      if (!/^utf-?8$/i.test(from)) throw new Error('unknown charset');
+      if (!/^utf-?8$/i.test(from))
+        return [nativeConvert(bytes, from), bytes.length];
       for (let missing = 0; missing <= Math.min(3, bytes.length); missing++) {
         try {
           new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytes.length - missing));
@@ -4117,7 +4124,9 @@ const singleByteAliases = [
 ];
 for (const charset of [...singleByteAliases, 'ISO-8859-12', 'unknown charset', 'shift_jis']) {
   test(`fix7 D-B single-byte alias ${charset}`, async () => {
-    const supported = singleByteAliases.includes(charset);
+    let supported = singleByteAliases.includes(charset);
+    try { nativeConvert(new Uint8Array(), charset); }
+    catch { supported = false; }
     const bound = 7; const f = fixture(false, new PollDiff({ maxBytes: bound }));
     const raw = new TextEncoder().encode('a'.repeat(100)); const sizes: number[] = [];
     boundedTransfer = (_t: number, _m: string, max: number, stream: any, _c: any, done: any) => {
@@ -5391,5 +5400,77 @@ test('t24 item8 identity retries do not prolong exhausted raw transfers', async 
     for (let poll = 0; poll < 8; poll++) await f.poll();
     assert.equal(secondReads, 4, 'one identity read plus exactly three raw attempts, even if another identity starts failing later');
     assert.equal(f.frames.length, 2, 'known public identities may finish with metadata after raw exhaustion');
+  } finally { f.relay.stop(); }
+});
+
+for (const [charset, supported] of [
+  ['WINDOWS1252', false], ['WINDOWS_1252', false], ['ISO_8859_1', false], ['IBM-819', false], ['L9', false],
+  ['ARMSCII-8', true], ['GEORGIAN-ACADEMY', true], ['HP-ROMAN8', true], ['ISO-IR-203', true],
+] as const) {
+  test(`t24 item9 exact converter label: ${charset}`, async () => {
+    const f = fixture(); let reads = 0;
+    boundedTransfer = (_type: number, _target: string, _bound: number, stream: any, _cancel: any, done: any) => {
+      reads++; stream.write(new Uint8Array([0x41])); done(null, { ok: true });
+    };
+    mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
+    try {
+      await f.poll();
+      assert.equal(reads, supported ? 1 : 0, 'only a converter-supported label may transfer bytes');
+      assert.equal((f.relay as any).sensitiveTextHash !== null, supported);
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('t24 item9 GLib conversion mock rejects a lone low surrogate', () => {
+  assert.throws(() => (globalThis as any).__captureShell.GLib.convert(new Uint8Array([0, 0xdc]), 'UTF-8', 'UTF-16LE'));
+});
+
+for (const invalid of [false, true]) {
+  test(`t24 item9 enable wiring retains live password memory across restart, invalid=${invalid}`, async () => {
+    const f = await extensionFixture(); const { extension, relays } = f;
+    extension.enable();
+    focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
+    let raw = invalid ? new Uint8Array([0, 0xdc]) : encodedText('private café', 'utf-16le');
+    mimeRead = () => ['text/plain;charset=utf-16le', PASSWORD_HINT_MIME];
+    boundedTransfer = (_type: number, _target: string, bound: number, stream: any, _cancel: any, done: any) => {
+      stream.write(raw.subarray(0, bound)); done(null, { ok: true });
+    };
+    try {
+      await relays[0].pollOnce();
+      if (invalid) assert.equal(relays[0].privacyMemory.sensitiveTextHash, null);
+      else assert.ok(relays[0].privacyMemory.sensitiveTextHash);
+      const before = f.frames.length;
+      extension.disable();
+      mimeRead = () => ['text/plain;charset=utf-8', 'text/html'];
+      raw = new TextEncoder().encode('private café'); nativeMimeTypes = mimeRead() as string[];
+      extension.enable();
+      for (let poll = 0; poll < 5; poll++) await relays[1].pollOnce();
+      assert.equal(f.frames.length, before, 'a manager re-offer stays private across actual enable cycles');
+      assert.deepEqual(contentReads, []);
+    } finally { extension.disable(); }
+  });
+}
+
+
+test('t24 item9 every accepted label opens in the native converter and agrees with MIME negotiation', () => {
+  for (const label of supportedTextCharsets) {
+    assert.doesNotThrow(() => nativeConvert(new Uint8Array(), label), label);
+    assert.ok(textCharacterWidth(label));
+    assert.equal(CHARSET_TEXT_MIME.test(`text/plain;charset="${label}"`), true, label);
+  }
+});
+
+
+test('t24 item6 an unread second hinted copy cannot reuse the first password identity', async () => {
+  const f = fixture(true);
+  try {
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    text = 'first private text'; await f.poll();
+    textRead = done => done(null); await f.poll();
+    mimeRead = () => ['text/plain', 'text/html'];
+    text = 'second private text'; textRead = done => done(text);
+    for (let poll = 0; poll < 5; poll++) await f.poll();
+    assert.equal(f.frames.length, 1);
+    assert.deepEqual(contentReads, []);
   } finally { f.relay.stop(); }
 });
