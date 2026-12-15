@@ -9,6 +9,7 @@ use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, Error, FormatOffer
 struct Request {
     mime: String,
     limit: u64,
+    deadline: std::time::Instant,
     reply: Sender<Result<Vec<u8>>>,
 }
 
@@ -19,6 +20,7 @@ struct OfferReader {
 
 impl OfferReader {
     fn read(&self, mime: &str, limit: u64) -> Result<Vec<u8>> {
+        let deadline = std::time::Instant::now() + crate::read_deadline::READ_TIMEOUT;
         let (reply, result) = mpsc::channel();
         self.requests
             .as_ref()
@@ -26,17 +28,20 @@ impl OfferReader {
             .send(Request {
                 mime: mime.into(),
                 limit,
+                deadline,
                 reply,
             })
             .map_err(|_| unavailable())?;
-        result.recv().map_err(|_| unavailable())?
+        crate::read_deadline::receive(&result, deadline)
     }
 }
 
 impl Drop for OfferReader {
     fn drop(&mut self) {
         self.requests.take();
-        if let Some(worker) = self.worker.take() {
+        // The protocol library can still be waiting for its initial offer.
+        // Joining only a finished worker keeps snapshot cleanup nonblocking.
+        if let Some(worker) = self.worker.take().filter(JoinHandle::is_finished) {
             let _ = worker.join();
         }
     }
@@ -47,6 +52,7 @@ fn unavailable() -> Error {
 }
 
 pub(crate) fn snapshot(event: &CaptureEvent) -> Result<CaptureSnapshot> {
+    let deadline = std::time::Instant::now() + crate::read_deadline::READ_TIMEOUT;
     let (ready, mimes) = mpsc::channel();
     let (requests, receiver) = mpsc::channel();
     let primary = event.origin == CaptureOrigin::Primary;
@@ -62,7 +68,7 @@ pub(crate) fn snapshot(event: &CaptureEvent) -> Result<CaptureSnapshot> {
         requests: Some(requests),
         worker: Some(worker),
     };
-    let mimes = mimes.recv().map_err(|_| unavailable())??;
+    let mimes = crate::read_deadline::receive(&mimes, deadline)?;
     let mut event = event.clone();
     event.sensitive |= mimes.iter().any(|mime| mime == PASSWORD_HINT);
     event.selection_indicator = None;
@@ -100,16 +106,21 @@ fn serve(
         return Err(Error::CaptureChanged);
     };
     ready.send(Ok(mime_types)).map_err(|_| unavailable())?;
-    serve_reads(requests, |mime, limit| {
+    serve_reads(requests, |mime, limit, deadline| {
         let input = offer.receive(mime).map_err(|_| unavailable())?;
-        crate::transfer::read_bounded(input, limit)
+        crate::read_deadline::read_pipe(input, limit, deadline)
     });
     Ok(())
 }
 
-fn serve_reads(requests: Receiver<Request>, mut read: impl FnMut(&str, u64) -> Result<Vec<u8>>) {
+fn serve_reads(
+    requests: Receiver<Request>,
+    mut read: impl FnMut(&str, u64, std::time::Instant) -> Result<Vec<u8>>,
+) {
     for request in requests {
-        let _ = request.reply.send(read(&request.mime, request.limit));
+        let _ = request
+            .reply
+            .send(read(&request.mime, request.limit, request.deadline));
     }
 }
 
@@ -118,10 +129,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dropping_a_stuck_offer_worker_does_not_wait_for_it() {
+        let (release, blocked) = mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let _ = blocked.recv();
+        });
+        let reader = OfferReader {
+            requests: None,
+            worker: Some(worker),
+        };
+        let (done, result) = mpsc::channel();
+        let dropping = std::thread::spawn(move || {
+            drop(reader);
+            done.send(()).unwrap();
+        });
+        let finished = result
+            .recv_timeout(std::time::Duration::from_millis(300))
+            .is_ok();
+        drop(release);
+        dropping.join().unwrap();
+        assert!(
+            finished,
+            "dropping a snapshot must not join an unresponsive worker"
+        );
+    }
+
+    #[test]
     fn retained_offer_requests_preserve_each_format_and_its_limit() {
         let (requests, receiver) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            serve_reads(receiver, |mime, limit| {
+            serve_reads(receiver, |mime, limit, _| {
                 let bytes: &[u8] = match mime {
                     "text/plain" => b"copy A",
                     "text/html" => b"<b>copy A</b>",

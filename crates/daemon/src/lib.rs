@@ -4109,6 +4109,10 @@ impl DaemonState {
                         self.record_privacy_skip("private", true, extras.initial)?;
                         return Ok(IngestOutcome::Skipped("private"));
                     }
+                    Err(clipmonger_platform::types::Error::Timeout(_)) if origin == "wayland" => {
+                        self.note_capture_unread();
+                        return Ok(IngestOutcome::Skipped("read_failed"));
+                    }
                     Err(_) => return Ok(IngestOutcome::Skipped("changed")),
                 }
             }
@@ -4784,6 +4788,14 @@ impl DaemonState {
                     }
                     *read_failed = true;
                     log(&format!("payload read skipped ({}): {error}", entry.mime));
+                    if origin == "wayland"
+                        && matches!(error, clipmonger_platform::types::Error::Timeout(_))
+                    {
+                        // A stalled source cannot leave a partial copy in history,
+                        // and retrying its other formats would repeat the deadline.
+                        self.note_capture_unread();
+                        return Some(Ok(false));
+                    }
                 }
             }
         }

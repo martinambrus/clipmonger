@@ -735,3 +735,64 @@ fn exact_native_hints_skip_global_oversize_reads_and_dedupe_same_copy() {
     let rows = state.handle("history.list", &json!({})).unwrap();
     assert_eq!(rows["clips"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn wayland_read_deadline_discards_the_whole_copy_and_logs_once() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use clipmonger_platform::types::{Affinity, Error, PayloadMap};
+    struct StuckSource {
+        good_text: bool,
+        reads: std::cell::Cell<usize>,
+    }
+    impl ClipboardTransfer for StuckSource {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+            unreachable!()
+        }
+        fn read(&self, mime: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+            self.reads.set(self.reads.get() + 1);
+            if self.good_text && mime == "text/plain" {
+                Ok(b"complete text".to_vec())
+            } else {
+                Err(Error::Timeout(
+                    "wayland clipboard read deadline exceeded".into(),
+                ))
+            }
+        }
+        fn write(&self, _: &PayloadMap) -> clipmonger_platform::types::Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+    }
+    for good_text in [false, true] {
+        let (_dir, state) = tests::fresh_state(&format!("wayland-deadline-{good_text}"));
+        let transfer = StuckSource {
+            good_text,
+            reads: std::cell::Cell::new(0),
+        };
+        let mut observed = event("text/plain", 0);
+        observed.offers = ["text/plain", "text/html", "text/rtf"]
+            .into_iter()
+            .map(|mime| FormatOffer {
+                mime: mime.into(),
+                bytes_hint: None,
+            })
+            .collect();
+        let mut messages = Vec::new();
+        assert!(!state
+            .capture_event("wayland", &observed, &transfer, |message| messages
+                .push(message.to_string()))
+            .unwrap());
+        assert_eq!(messages.len(), 1, "one failure message per copy");
+        assert_eq!(transfer.reads.get(), if good_text { 2 } else { 1 });
+        assert_eq!(
+            state.handle("history.list", &json!({})).unwrap()["clips"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+}

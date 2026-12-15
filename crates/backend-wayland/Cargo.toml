@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+libc = "0.2"
 wl-clipboard-rs.workspace = true
 wayland-client.workspace = true
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
