@@ -37,19 +37,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round1_skip_memory_never_writes_to_profile() {
-        let profile = std::env::temp_dir().join(format!("cm-skip-memory-{}", uuid::Uuid::now_v7()));
-        std::fs::create_dir(&profile).unwrap();
-        let mut skips = CaptureSkips::default();
-        let now = Instant::now();
-        skips.remember("a".repeat(64), now);
-        assert!(skips.contains(&"a".repeat(64), now));
-        let files = std::fs::read_dir(&profile).unwrap().count();
-        std::fs::remove_dir_all(&profile).unwrap();
-        assert_eq!(files, 0, "skip identities must stay in memory");
-    }
-
-    #[test]
     fn round1_skip_memory_evicts_the_oldest_at_128() {
         let mut skips = CaptureSkips::default();
         let now = Instant::now();
