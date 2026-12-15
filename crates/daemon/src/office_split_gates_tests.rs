@@ -277,6 +277,9 @@ fn office_split_gates_windows_read_policy_errors_discard_whole_capture() {
     for error in [Error::CaptureChanged, Error::CaptureExcluded] {
         let (_dir, state) = tests::fresh_state("office-split-win-read-policy");
         configure(&state, &["soffice"]);
+        state
+            .skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let transfer = ProbeTransfer::new("", Some(error));
         let mut event = probe_event();
         event.native_sequence = Some(42);
@@ -284,6 +287,7 @@ fn office_split_gates_windows_read_policy_errors_discard_whole_capture() {
             .capture_event("windows", &event, &transfer, |_| {})
             .unwrap());
         assert_eq!(rows(&state), Vec::new());
+        assert!(state.skip_next_armed());
     }
 }
 

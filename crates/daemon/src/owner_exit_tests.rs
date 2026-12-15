@@ -251,7 +251,7 @@ fn owner_exit_pattern_subset_records_skip_and_refuses_plain_paste() {
 }
 
 #[test]
-fn owner_exit_pattern_subset_spends_ignore_next_once_before_pattern_skip() {
+fn owner_exit_pattern_subset_preserves_ignore_next() {
     let (dir, state) = tests::fresh_state("owner-exit-pattern-ignore-next");
     assert!(state.ingest_capture("gnome", false, &rich()));
     let before = rows(&state);
@@ -260,28 +260,18 @@ fn owner_exit_pattern_subset_spends_ignore_next_once_before_pattern_skip() {
         .skip_next_copy
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let incoming = [text("text/plain;charset=utf-8", "office selection")];
-    let outcome = state
-        .ingest_capture_id("gnome", false, &incoming, true)
-        .unwrap();
-    assert!(matches!(outcome, IngestOutcome::Skipped("skip_next")));
-    assert!(!state
-        .skip_next_copy
-        .load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "skip_next");
-    assert_eq!(
-        state.plain_paste_payloads().unwrap_err().code,
-        "unavailable"
-    );
-    assert_eq!(privacy_skips(&dir), 0);
-    let outcome = state
-        .ingest_capture_id("gnome", false, &incoming, true)
-        .unwrap();
-    assert!(matches!(outcome, IngestOutcome::Skipped("pattern")));
-    assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "pattern");
-    assert_eq!(privacy_skips(&dir), 1);
-    assert!(state.ingest_capture("gnome", false, &[text("text/plain", "next real copy")]));
-    assert_eq!(rows(&state).len(), before.len() + 1);
-    assert!(state.last_skip.lock().unwrap().is_none());
+    for _ in 0..2 {
+        let outcome = state
+            .ingest_capture_id("gnome", false, &incoming, true)
+            .unwrap();
+        assert!(matches!(outcome, IngestOutcome::Skipped("pattern")));
+        assert!(state.skip_next_armed());
+        assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "pattern");
+    }
+    assert_eq!(privacy_skips(&dir), 2);
+    assert!(!state.ingest_capture("gnome", false, &[text("text/plain", "next real copy")]));
+    assert!(!state.skip_next_armed());
+    assert_eq!(rows(&state).len(), before.len());
 }
 
 #[test]

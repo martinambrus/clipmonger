@@ -647,7 +647,7 @@ fn t15_initial_sensitive_preserves_ignore_next_and_privacy_status() {
                     &[("text/plain".into(), b"synthetic private".to_vec())]
                 ));
             }
-            assert_eq!(state.skip_next_armed(), initial, "origin={origin}");
+            assert!(state.skip_next_armed(), "origin={origin}");
             assert_eq!(privacy_count(&path), u64::from(!initial), "origin={origin}");
             if initial {
                 assert_eq!(state.status_reply()["last_skip"], before, "origin={origin}");
