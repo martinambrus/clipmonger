@@ -3429,3 +3429,19 @@ test('fix4 item1 no-signal empty denylist ignores earlier signal-mode refusal me
     assert.equal(Buffer.from((f.frames[1].params as any).payloads['text/plain'], 'base64').toString(), text);
   } finally { f.relay.stop(); }
 });
+
+test('fix4 item1 disabled no-signal capture still expires password memory without clipboard reads', async () => {
+  const diff = new PollDiff(); const f = fixture(true, diff);
+  const glib = (globalThis as any).__captureShell.GLib;
+  const monotonic = glib.get_monotonic_time; let now = 1000000;
+  glib.get_monotonic_time = () => now;
+  try {
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME]; text = 'password before capture is off'; await f.poll();
+    const memory = (f.relay as any).privacyMemory;
+    assert.ok(memory.sensitiveTextHash);
+    diff.denylist = ['private-editor']; const reads = textReads; const frames = f.frames.length;
+    now = memory.sensitiveTextExpiresAt; await f.poll();
+    assert.equal(memory.sensitiveTextHash, null); assert.equal(memory.sensitiveTextBound, 0);
+    assert.equal(textReads, reads); assert.equal(f.frames.length, frames);
+  } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
+});

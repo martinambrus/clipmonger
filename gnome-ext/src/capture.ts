@@ -346,7 +346,6 @@ export class CaptureRelay {
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.captureBlockedByDenylist()) return;
     this.ipc.relay.resumeCaptureIfDue();
     // Screen locks retain privacy memory, but an old password must not shadow
     // unrelated copies for the remainder of the Shell process.
@@ -354,6 +353,7 @@ export class CaptureRelay {
       this.sensitiveTextHash = null;
       this.sensitiveTextBound = 0;
     }
+    if (this.captureBlockedByDenylist()) return;
     let current: FocusIds = { ids: [], appId: null, popup: true };
     try { current = focusedWindowIds(); } catch { /* unknown focus uses the last poll's fallback */ }
     // A real copy-time window identifies the source even if the user switches
