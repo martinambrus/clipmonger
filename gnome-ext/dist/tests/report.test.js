@@ -5,6 +5,11 @@ import { emitCaptureReport } from '../src/report.js';
 import { CHUNK_RAW_BYTES, MAX_LINE_BYTES, encodeEnvelope as encodeEnvelopeBytes, createIdGen } from '../src/codec.js';
 const encodeEnvelope = (env) => encodeEnvelopeBytes(env).line;
 import { PollDiff } from '../src/polddiff.js';
+// Metadata-only reports may use an empty object; ordinary inline reports use ordered entries.
+function payloadMap(payloads) {
+    return Array.isArray(payloads)
+        ? Object.fromEntries(payloads.map((o) => [o.mime, o.inline_b64])) : payloads;
+}
 test('actual relay preflights mixed truncation before any blob upload', async () => {
     const decision = new PollDiff({ maxBytes: CHUNK_RAW_BYTES + 1 }).decide({
         offers: [
@@ -18,7 +23,7 @@ test('actual relay preflights mixed truncation before any blob upload', async ()
     await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
     assert.deepEqual(frames.map((frame) => frame.method), ['capture.report']);
     const params = frames[0].params;
-    assert.deepEqual(params.payloads, {});
+    assert.deepEqual(payloadMap(params.payloads), {});
     assert.deepEqual(params.event.truncated, ['image/png']);
     assert.deepEqual(params.event.offers, [
         { mime: 'text/plain', bytes_hint: CHUNK_RAW_BYTES + 1 },
@@ -66,7 +71,7 @@ test('format limit retains text bytes before whole-copy truncation', async () =>
     const frames = [];
     await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
     const params = frames[0].params;
-    assert.deepEqual(params.payloads, { 'text/plain': 'b2s=' });
+    assert.deepEqual(payloadMap(params.payloads), { 'text/plain': 'b2s=' });
     assert.ok(params.event.offers.some((o) => o.mime === 'text/html'));
 });
 test('all format-limited offers still reach daemon as bounded size metadata', async () => {
@@ -77,7 +82,7 @@ test('all format-limited offers still reach daemon as bounded size metadata', as
     const frames = [];
     await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers);
     const params = frames[0].params;
-    assert.deepEqual(params.payloads, {});
+    assert.deepEqual(payloadMap(params.payloads), {});
     assert.deepEqual(params.event.offers, [{ mime: 'text/html', bytes_hint: 8 }]);
 });
 test('format-limited self writes retain one-shot suppression', () => {
@@ -131,7 +136,7 @@ test('office split relays identities, marker and text beside oversized picture m
     await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers, ['org.libreoffice', 'soffice.desktop'], decision.officePictures);
     assert.deepEqual(frames.map((frame) => frame.method), ['capture.report']);
     const params = frames[0].params;
-    assert.equal(params.payloads['text/plain'], 'c2xpZGU=');
+    assert.equal(payloadMap(params.payloads)['text/plain'], 'c2xpZGU=');
     assert.deepEqual(params.event.source_apps, ['org.libreoffice', 'soffice.desktop']);
     assert.ok(params.event.offers.some((offer) => offer.mime.includes('embed-source')));
     assert.ok(params.event.offers.some((offer) => offer.mime === 'image/png' && offer.bytes_hint === 100));
@@ -149,8 +154,8 @@ test('default Office text relays its marker and text without uploading the selec
         await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, decision.offers, decision.truncated, null, decision.truncatedOffers, ['soffice.bin'], decision.officePictures);
         assert.deepEqual(frames.map((frame) => frame.method), ['capture.report']);
         const params = frames[0].params;
-        assert.equal(params.payloads['text/plain'], 'c2xpZGU=');
-        assert.equal(params.payloads['image/png'], undefined);
+        assert.equal(payloadMap(params.payloads)['text/plain'], 'c2xpZGU=');
+        assert.equal(payloadMap(params.payloads)['image/png'], undefined);
         assert.ok(params.event.offers.some((offer) => offer.mime === 'x-os/Embed Source'));
         assert.deepEqual(params.event.truncated, []);
     }
@@ -171,7 +176,7 @@ test('200 KiB text plus 200 KiB HTML reports each payload once within the codec 
     await emitCaptureReport(createIdGen(), async (frame) => { encodeEnvelope(frame); frames.push(frame); }, offers, [], null);
     assert.deepEqual(frames.map(frame => frame.method), ['capture.report']);
     const params = frames[0].params;
-    assert.equal(Object.keys(params.payloads).length, 2);
+    assert.equal(Object.keys(payloadMap(params.payloads)).length, 2);
     for (const offer of params.event.offers)
         assert.equal(offer.inline_b64, undefined);
     assert.ok(new TextEncoder().encode(encodeEnvelope(frames[0])).length <= MAX_LINE_BYTES);
@@ -185,8 +190,8 @@ test('cumulative inline overflow routes the largest payload as a blob before rep
     assert.equal(frames[0].params.mime, 'text/plain');
     const params = frames[1].params;
     assert.equal(params.event.clip, frames[0].params.clip);
-    assert.equal(params.payloads['text/plain'], undefined);
-    assert.equal(Object.keys(params.payloads).length, 3);
+    assert.equal(payloadMap(params.payloads)['text/plain'], undefined);
+    assert.equal(Object.keys(payloadMap(params.payloads)).length, 3);
     assert.deepEqual(params.event.offers.filter((offer) => offer.blob).map((offer) => offer.mime), ['text/plain']);
     assert.ok(params.event.offers.every((offer) => offer.inline_b64 === undefined));
     assert.ok(frames.every(frame => new TextEncoder().encode(encodeEnvelope(frame)).length <= MAX_LINE_BYTES));
@@ -205,7 +210,7 @@ for (const mime of ['text/plain', 'text/x-Ľ"\\\t']) {
                 const params = expected.params;
                 if (routed) {
                     params.event.offers[0].blob = true;
-                    delete params.payloads[mime];
+                    params.payloads = params.payloads.filter((o) => o.mime !== mime);
                 }
                 const padding = MAX_LINE_BYTES - new TextEncoder().encode(JSON.stringify(expected)).length;
                 const frames = [];
@@ -218,7 +223,7 @@ for (const mime of ['text/plain', 'text/x-Ľ"\\\t']) {
                 if (!overflow)
                     assert.equal(new TextEncoder().encode(encodeEnvelope(report)).length, MAX_LINE_BYTES);
                 const result = report.params;
-                assert.equal(Object.keys(result.payloads).length, offers.length - blobs.length);
+                assert.equal(Object.keys(payloadMap(result.payloads)).length, offers.length - blobs.length);
                 assert.deepEqual(result.event.offers.filter((offer) => offer.blob).map((offer) => offer.mime), blobs.map(frame => frame.params.mime));
                 assert.ok(blobs.every(frame => frame.params.clip === result.event.clip));
                 assert.equal(new Set(frames.map(frame => frame.id)).size, frames.length);
@@ -241,7 +246,7 @@ for (const count of [1, 2]) {
             params.event.source_app = '';
             if (count === 2) {
                 params.event.offers[0].blob = true;
-                delete params.payloads[offers[0].mime];
+                params.payloads = params.payloads.filter((o) => o.mime !== offers[0].mime);
             }
             const padding = MAX_LINE_BYTES - new TextEncoder().encode(JSON.stringify(expected)).length;
             const frames = [];
@@ -251,9 +256,9 @@ for (const count of [1, 2]) {
             const report = frames.at(-1);
             assert.equal(report.method, 'capture.report');
             const result = report.params;
-            assert.equal(Object.keys(result.payloads).length, 1 - overflow);
+            assert.equal(Object.keys(payloadMap(result.payloads)).length, 1 - overflow);
             if (overflow)
-                assert.deepEqual(result.payloads, {});
+                assert.deepEqual(payloadMap(result.payloads), {});
             else
                 assert.equal(new TextEncoder().encode(encodeEnvelope(report)).length, MAX_LINE_BYTES);
             assert.deepEqual(result.event.offers.filter((offer) => offer.blob).map((offer) => offer.mime), blobs.map(frame => frame.params.mime));
@@ -287,4 +292,15 @@ test('blob upload reuses the offer hash and encodes one chunk per awaited reques
     finally {
         useNativeSha256(bytes => createHash('sha256').update(bytes).digest('hex'));
     }
+});
+test('fix5 inline report array reaches the daemon decoder in owner order', async () => {
+    const frames = [];
+    const offers = ['text/plain', 'image/png', 'text/html'].map(mime => ({
+        mime, bytes_hint: 2, bytes: new Uint8Array([1, 2]), hash: '',
+    }));
+    await emitCaptureReport(createIdGen(), async (frame) => { frames.push(frame); }, offers, [], null);
+    const params = frames[0].params;
+    assert.deepEqual(params.payloads, offers.map(({ mime }) => ({ mime, inline_b64: 'AQI=' })));
+    // decode_report_payloads iterates this array directly; JSON object key order cannot reorder it.
+    assert.deepEqual(JSON.parse(JSON.stringify(params)).payloads.map((o) => o.mime), offers.map(o => o.mime));
 });

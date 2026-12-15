@@ -46,8 +46,8 @@ test('Calc without embed-source retains one valid stand-in for its invalid Offic
     decision.offers, decision.truncated, null, decision.truncatedOffers);
   const params = frames.at(-1)!.params as any;
   assert.ok(params.event.offers.every((offer: any) => validMime(offer.mime)));
-  assert.equal(params.payloads['text/plain'], 'Q2FsYyBjZWxs');
-  assert.equal(params.payloads['image/png'], undefined);
+  assert.equal(params.payloads.find((o: any) => o.mime === 'text/plain')?.inline_b64, 'Q2FsYyBjZWxs');
+  assert.equal(params.payloads.find((o: any) => o.mime === 'image/png')?.inline_b64, undefined);
 });
 
 test('40 raw targets still report their wanted text', () => {
@@ -88,7 +88,7 @@ test('unusable wanted names are skipped and UTF8_STRING reports as text/plain', 
     decision.offers, decision.truncated, null, decision.truncatedOffers);
   const params = frames.at(-1)!.params as any;
   assert.ok(params.event.offers.every((offer: any) => validMime(offer.mime)));
-  assert.ok(Object.keys(params.payloads).every(validMime));
+  assert.ok(params.payloads.every((o: any) => validMime(o.mime)));
 });
 
 test('report budget includes wanted formats, Office markers and truncated metadata', async () => {
@@ -147,8 +147,8 @@ test('real Calc targets request Office pictures with the GNOME identity used by 
     const params = frames.at(-1)!.params as any;
     assert.equal(params.event.source_app, 'org.libreoffice');
     assert.deepEqual(params.event.source_apps, ids);
-    assert.equal(params.payloads['text/plain'], 'Q2FsYyBjZWxs');
-    assert.equal(params.payloads['image/png'], expected ? 'AQI=' : undefined);
+    assert.equal(params.payloads.find((o: any) => o.mime === 'text/plain')?.inline_b64, 'Q2FsYyBjZWxs');
+    assert.equal(params.payloads.find((o: any) => o.mime === 'image/png')?.inline_b64, expected ? 'AQI=' : undefined);
     assert.ok(params.event.offers.some((offer: any) => officeDocumentOffer(offer.mime)));
   }
 });

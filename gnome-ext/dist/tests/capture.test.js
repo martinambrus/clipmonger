@@ -273,6 +273,11 @@ function fixture(failedHook = false, diff = new PollDiff()) {
 function flags(frames) {
     return frames.filter(f => f.method === 'capture.report').map(f => f.params.event.initial);
 }
+// Metadata-only reports may use an empty object; ordinary inline reports use ordered entries.
+function payloadMap(payloads) {
+    return Array.isArray(payloads)
+        ? Object.fromEntries(payloads.map((o) => [o.mime, o.inline_b64])) : payloads;
+}
 test('relay marks only its first startup poll initial', async () => {
     const f = fixture();
     await f.poll();
@@ -334,7 +339,7 @@ test('relay captures exact Calc targets without reading or reporting the long de
     const report = f.frames.find((frame) => frame.method === 'capture.report');
     assert.ok(report);
     const params = report.params;
-    assert.equal(params.payloads['text/plain'], 'c3ludGhldGljIGZpcnN0IGNsaXBib2FyZA==');
+    assert.equal(payloadMap(params.payloads)['text/plain'], 'c3ludGhldGljIGZpcnN0IGNsaXBib2FyZA==');
     assert.ok(params.event.offers.some((offer) => offer.mime.includes('embed-source')));
     assert.ok(params.event.offers.every((offer) => offer.mime.length <= 128 && offer.mime.includes('/')));
     f.relay.stop();
@@ -387,7 +392,7 @@ test('relay reads Calc text before pictures and only fetches pictures when the r
             const params = report.params;
             assert.equal(params.event.source_app, 'org.libreoffice');
             assert.deepEqual(params.event.source_apps, ['org.libreoffice', 'libreoffice-calc', 'soffice.bin']);
-            assert.equal(params.payloads['image/png'], expected ? 'AQI=' : undefined);
+            assert.equal(payloadMap(params.payloads)['image/png'], expected ? 'AQI=' : undefined);
             f.relay.stop();
         }
     }
@@ -401,7 +406,7 @@ test('relay keeps the picture of a blank-text Office copy with splitting disable
     assert.equal(readOrder[0], 'text/plain');
     const report = f.frames.find((frame) => frame.method === 'capture.report');
     assert.ok(report);
-    assert.equal(report.params.payloads['image/png'], 'AQI=');
+    assert.equal(payloadMap(report.params.payloads)['image/png'], 'AQI=');
     f.relay.stop();
 });
 test('relay does not read a discarded Office picture when visible text exceeds its format limit', async () => {
@@ -432,7 +437,7 @@ test('relay sees the KDE password hint after 32 raw targets including invalid na
     const params = reports[0].params;
     assert.equal(params.event.sensitive, true);
     assert.deepEqual(params.event.offers, []);
-    assert.deepEqual(params.payloads, {});
+    assert.deepEqual(payloadMap(params.payloads), {});
     f.relay.stop();
 });
 test('relay never reuses a previous copy picture when an unchanged Office owner starts splitting', async () => {
@@ -459,7 +464,7 @@ test('relay never reuses a previous copy picture when an unchanged Office owner 
             diff.officePictureSplit = ['libreoffice-writer'];
         await f.poll();
         const reports = f.frames.filter((frame) => frame.method === 'capture.report');
-        assert.equal(reports.at(-1).params.payloads['image/png'], 'AwQ=');
+        assert.equal(payloadMap(reports.at(-1).params.payloads)['image/png'], 'AwQ=');
         assert.deepEqual(contentReads, ['image/png', 'image/png']);
         await f.poll();
         assert.deepEqual(contentReads, ['image/png', 'image/png']);
@@ -497,7 +502,7 @@ test('relay invalidates cached pictures when strict mode skips a new copy', asyn
     try {
         await f.poll();
         assert.deepEqual(contentReads, ['image/png']);
-        assert.equal(f.frames.at(-1).params.payloads['image/png'], 'AQI=');
+        assert.equal(payloadMap(f.frames.at(-1).params.payloads)['image/png'], 'AQI=');
         diff.strict = true;
         ownerChanged();
         text = 'copy B while strict';
@@ -507,8 +512,8 @@ test('relay invalidates cached pictures when strict mode skips a new copy', asyn
         diff.strict = false;
         await f.poll();
         const report = f.frames.filter((frame) => frame.method === 'capture.report').at(-1);
-        assert.equal(report.params.payloads['text/plain'], Buffer.from(text).toString('base64'));
-        assert.equal(report.params.payloads['image/png'], 'AwQ=');
+        assert.equal(payloadMap(report.params.payloads)['text/plain'], Buffer.from(text).toString('base64'));
+        assert.equal(payloadMap(report.params.payloads)['image/png'], 'AwQ=');
         assert.deepEqual(contentReads, ['image/png', 'image/png']);
         await f.poll();
         assert.deepEqual(contentReads, ['image/png', 'image/png']);
@@ -530,7 +535,7 @@ test('relay rereads pictures after stop and start without an owner signal', asyn
         f.relay.start();
         await f.poll();
         const report = f.frames.filter((frame) => frame.method === 'capture.report').at(-1);
-        assert.equal(report.params.payloads['image/png'], 'AwQ=');
+        assert.equal(payloadMap(report.params.payloads)['image/png'], 'AwQ=');
         assert.deepEqual(contentReads, ['image/png', 'image/png']);
         await f.poll();
         assert.deepEqual(contentReads, ['image/png', 'image/png']);
@@ -549,7 +554,7 @@ for (const message of ['not connected', 'timeout', 'disconnected', 'socket close
             await f.poll();
             await f.poll();
             assert.equal(f.frames.length, 2);
-            assert.deepEqual(f.frames[0].params.payloads, f.frames[1].params.payloads);
+            assert.deepEqual(payloadMap(f.frames[0].params.payloads), payloadMap(f.frames[1].params.payloads));
             assert.equal(f.connection.consecutiveFailures, 0);
         }
         finally {
@@ -659,9 +664,9 @@ test('a text timeout skips the partial Office report and retries text plus rich 
         await f.poll();
         assert.equal(f.frames.length, 1);
         const params = f.frames[0].params;
-        assert.equal(params.payloads['text/plain'], Buffer.from(text).toString('base64'));
-        assert.equal(params.payloads['text/html'], 'AQI=');
-        assert.equal(params.payloads['text/rtf'], 'AQI=');
+        assert.equal(payloadMap(params.payloads)['text/plain'], Buffer.from(text).toString('base64'));
+        assert.equal(payloadMap(params.payloads)['text/html'], 'AQI=');
+        assert.equal(payloadMap(params.payloads)['text/rtf'], 'AQI=');
     }
     finally {
         f.relay.stop();
@@ -689,9 +694,9 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
                 assert.equal(contentReads.length, attempt < 3 ? 0 : 2);
             }
             const params = f.frames[0].params;
-            assert.equal(params.payloads['text/plain'], undefined);
-            assert.equal(params.payloads['text/html'], 'AQI=');
-            assert.equal(params.payloads['image/png'], 'AQI=');
+            assert.equal(payloadMap(params.payloads)['text/plain'], undefined);
+            assert.equal(payloadMap(params.payloads)['text/html'], 'AQI=');
+            assert.equal(payloadMap(params.payloads)['image/png'], 'AQI=');
             assert.equal(f.connection.capturePaused, false);
         }
         finally {
@@ -707,7 +712,7 @@ test('an answered empty text retains the available rich copy immediately', async
         await f.poll();
         await f.poll();
         assert.equal(f.frames.length, 1);
-        assert.equal(f.frames[0].params.payloads['text/html'], 'AQI=');
+        assert.equal(payloadMap(f.frames[0].params.payloads)['text/html'], 'AQI=');
     }
     finally {
         f.relay.stop();
@@ -724,8 +729,8 @@ test('exhausted text reads stay unavailable until the clipboard owner changes', 
         assert.equal(f.frames.length, 1);
         assert.equal(textReads, 3);
         const first = f.frames[0].params;
-        assert.equal(first.payloads['text/plain'], undefined);
-        assert.equal(first.payloads['text/html'], 'AQI=');
+        assert.equal(payloadMap(first.payloads)['text/plain'], undefined);
+        assert.equal(payloadMap(first.payloads)['text/html'], 'AQI=');
         textRead = done => done('recovered text');
         await f.poll();
         await f.poll();
@@ -739,7 +744,7 @@ test('exhausted text reads stay unavailable until the clipboard owner changes', 
         await f.poll();
         assert.equal(textReads, 4);
         const latest = f.frames.at(-1).params;
-        assert.equal(latest.payloads['text/plain'], Buffer.from('recovered text').toString('base64'));
+        assert.equal(payloadMap(latest.payloads)['text/plain'], Buffer.from('recovered text').toString('base64'));
     }
     finally {
         f.relay.stop();
@@ -770,7 +775,7 @@ test('duplicate rich fallback stops failed text reads until the owner changes', 
         await f.poll();
         assert.equal(textReads, 7);
         assert.equal(f.frames.length, 2);
-        assert.equal(f.frames[1].params.payloads['text/plain'], Buffer.from('new owner text').toString('base64'));
+        assert.equal(payloadMap(f.frames[1].params.payloads)['text/plain'], Buffer.from('new owner text').toString('base64'));
     }
     finally {
         f.relay.stop();
@@ -792,13 +797,13 @@ for (const rich of [false, true]) {
             assert.equal(f.frames.length, 1);
             assert.equal(textReads, rich ? 3 : 6);
             const params = f.frames[0].params;
-            assert.equal(params.payloads['text/plain'], rich ? undefined : Buffer.from('text-only recovery').toString('base64'));
-            assert.equal(params.payloads['text/html'], rich ? 'AQI=' : undefined);
+            assert.equal(payloadMap(params.payloads)['text/plain'], rich ? undefined : Buffer.from('text-only recovery').toString('base64'));
+            assert.equal(payloadMap(params.payloads)['text/html'], rich ? 'AQI=' : undefined);
             ownerChanged();
             textRead = done => done('new owner text');
             await f.poll();
             assert.equal(f.frames.length, 2);
-            assert.equal(f.frames[1].params.payloads['text/plain'], Buffer.from('new owner text').toString('base64'));
+            assert.equal(payloadMap(f.frames[1].params.payloads)['text/plain'], Buffer.from('new owner text').toString('base64'));
         }
         finally {
             f.relay.stop();
@@ -829,7 +834,7 @@ test('an owner change during a delayed MIME reply does not reuse exhausted text 
         await f.poll();
         assert.equal(textReads, 5);
         assert.equal(f.frames.length, 2);
-        assert.equal(f.frames[1].params.payloads['text/plain'], Buffer.from('new Office owner text').toString('base64'));
+        assert.equal(payloadMap(f.frames[1].params.payloads)['text/plain'], Buffer.from('new Office owner text').toString('base64'));
         await f.poll();
         await f.poll();
         assert.equal(f.frames.length, 2);
@@ -852,7 +857,7 @@ test('without an owner signal exhausted text reads keep polling for recovery', a
         assert.equal(textReads, 4);
         assert.equal(f.frames.length, 2);
         const params = f.frames[1].params;
-        assert.equal(params.payloads['text/plain'], Buffer.from('recovered without owner signal').toString('base64'));
+        assert.equal(payloadMap(params.payloads)['text/plain'], Buffer.from('recovered without owner signal').toString('base64'));
     }
     finally {
         f.relay.stop();
@@ -895,8 +900,8 @@ for (const answer of ['', 'synthetic promise text']) {
             await f.poll();
             assert.equal(f.frames.length, 1);
             const params = f.frames[0].params;
-            assert.equal(params.payloads['text/plain'], answer ? Buffer.from(answer).toString('base64') : undefined);
-            assert.equal(params.payloads['text/html'], 'AQI=');
+            assert.equal(payloadMap(params.payloads)['text/plain'], answer ? Buffer.from(answer).toString('base64') : undefined);
+            assert.equal(payloadMap(params.payloads)['text/html'], 'AQI=');
             assert.ok([...timers.values()].every(timer => timer.ms !== 1500));
         }
         finally {
@@ -962,7 +967,7 @@ test('a copy made while capture is paused is sent once after reconnect without i
         await f.poll();
         await f.poll();
         assert.deepEqual(flags(f.frames), [true, false, false, false, false]);
-        assert.equal(f.frames.at(-1).params.payloads['text/plain'], Buffer.from(text).toString('base64'));
+        assert.equal(payloadMap(f.frames.at(-1).params.payloads)['text/plain'], Buffer.from(text).toString('base64'));
     }
     finally {
         f.relay.stop();
@@ -1190,7 +1195,7 @@ test('an owner change while a sensitive marker is in flight does not suppress th
         assert.deepEqual(flags(f.frames), [true, false]);
         assert.ok(f.frames.every(frame => frame.params.event.sensitive));
         assert.ok(f.frames.every(frame => frame.params.event.offers.length === 0));
-        assert.ok(f.frames.every(frame => Object.keys(frame.params.payloads).length === 0));
+        assert.ok(f.frames.every(frame => Object.keys(payloadMap(frame.params.payloads)).length === 0));
         assert.equal(f.relay.sensitiveTextHash, createHash('sha256').update(text).digest('hex'));
     }
     finally {
@@ -1228,7 +1233,7 @@ test('an image-only read timeout is retried and captured on the next poll', asyn
         await f.poll();
         await f.poll();
         assert.equal(f.frames.length, 1);
-        assert.equal(f.frames[0].params.payloads['image/png'], 'AQI=');
+        assert.equal(payloadMap(f.frames[0].params.payloads)['image/png'], 'AQI=');
         assert.deepEqual(flags(f.frames), [true]);
         assert.equal(contentReads.length, 2);
         assert.equal(f.connection.capturePaused, false);
@@ -1258,7 +1263,7 @@ for (const failure of ['timeout', 'null', 'reject', 'throw']) {
                 assert.equal(f.frames.length, attempt < 3 ? 0 : 1);
             }
             assert.deepEqual(f.frames[0].params.event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
-            assert.deepEqual(f.frames[0].params.payloads, {});
+            assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
             contentRead = (_mime, done) => done({ get_data: () => contentBytes });
             await f.poll();
             await f.poll();
@@ -1401,7 +1406,7 @@ test('a good format after a failing format is cached on the first poll and inclu
             assert.equal(contentReads.filter(mime => mime === 'text/html').length, 1);
             assert.equal(f.frames.length, poll === 3 ? 1 : 0);
         }
-        assert.equal(f.frames[0].params.payloads['text/html'], 'AQI=');
+        assert.equal(payloadMap(f.frames[0].params.payloads)['text/html'], 'AQI=');
         assert.deepEqual(flags(f.frames), [true]);
     }
     finally {
@@ -1531,7 +1536,7 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded']) {
                 const params = reports[0].params;
                 assert.equal(params.event.sensitive, true);
                 assert.deepEqual(params.event.offers, []);
-                assert.deepEqual(params.payloads, {});
+                assert.deepEqual(payloadMap(params.payloads), {});
                 assert.deepEqual(contentReads, []);
                 assert.equal(f.relay.sensitiveTextHash, createHash('sha256').update(text).digest('hex'));
             }
@@ -1971,7 +1976,7 @@ test('bounded selection reads stop at a limit plus one and never upload the pref
             const report = f.frames.find(frame => frame.method === 'capture.report');
             assert.ok(report);
             const params = report.params;
-            assert.deepEqual(params.payloads, {});
+            assert.deepEqual(payloadMap(params.payloads), {});
             assert.ok(params.event.offers.some((offer) => offer.bytes_hint === (Object.keys(limits).length ? 4 : null)));
             assert.ok(!f.frames.some(frame => frame.method === 'blob.put'));
         }
@@ -1992,7 +1997,7 @@ test('bounded selection preserves complete data below and at the limit', async (
         try {
             await f.poll();
             const params = f.frames[0].params;
-            assert.equal(params.payloads['image/png'], Buffer.alloc(size, 65).toString('base64'));
+            assert.equal(payloadMap(params.payloads)['image/png'], Buffer.alloc(size, 65).toString('base64'));
             assert.deepEqual(params.event.truncated, []);
         }
         finally {
@@ -2010,7 +2015,7 @@ test('bounded UTF8_STRING reads use the original offered target', async () => {
     };
     try {
         await f.poll();
-        assert.equal(f.frames[0].params.payloads['text/plain'], 'aGVsbG8=');
+        assert.equal(payloadMap(f.frames[0].params.payloads)['text/plain'], 'aGVsbG8=');
     }
     finally {
         f.relay.stop();
@@ -2167,7 +2172,7 @@ test('format-limited text skips rich companions while retaining an independent p
             await f.poll();
             assert.deepEqual(bounded ? reads : readOrder, [bounded ? 'text/plain;charset=utf-8' : 'text/plain', 'image/png']);
             const params = f.frames[0].params;
-            assert.deepEqual(params.payloads, { 'image/png': 'AQI=' });
+            assert.deepEqual(payloadMap(params.payloads), { 'image/png': 'AQI=' });
             assert.deepEqual(params.event.truncated, []);
             assert.ok(params.event.offers.some((offer) => offer.mime === 'text/html' && offer.bytes_hint === null));
         }
@@ -2187,7 +2192,7 @@ test('text over max_bytes skips every later payload and reports their unknown si
         await f.poll();
         assert.deepEqual(contentReads, []);
         const params = f.frames[0].params;
-        assert.deepEqual(params.payloads, {});
+        assert.deepEqual(payloadMap(params.payloads), {});
         assert.deepEqual(params.event.truncated, ['text/plain']);
         for (const mime of ['image/png', 'text/html', 'text/rtf', 'text/uri-list'])
             assert.ok(params.event.offers.some((offer) => offer.mime === mime && offer.bytes_hint === null), mime);
@@ -2283,12 +2288,12 @@ test('a format limit above max_bytes still takes precedence before dropping the 
             const params = f.frames[0].params;
             if (size > 10) {
                 assert.deepEqual(reads.map(([mime]) => mime), ['text/plain;charset=utf-8', 'image/png']);
-                assert.deepEqual(params.payloads, { 'image/png': 'AQI=' });
+                assert.deepEqual(payloadMap(params.payloads), { 'image/png': 'AQI=' });
                 assert.deepEqual(params.event.truncated, []);
             }
             else {
                 assert.deepEqual(reads.map(([mime]) => mime), ['text/plain;charset=utf-8']);
-                assert.deepEqual(params.payloads, {});
+                assert.deepEqual(payloadMap(params.payloads), {});
                 assert.deepEqual(params.event.truncated, ['text/plain']);
             }
         }
@@ -2309,7 +2314,7 @@ test('empty rich formats stay metadata-only with either clipboard API', async ()
         try {
             await f.poll();
             const params = f.frames[0].params;
-            assert.deepEqual(params.payloads, {});
+            assert.deepEqual(payloadMap(params.payloads), {});
             assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: 0 }]);
         }
         finally {
@@ -2568,7 +2573,7 @@ test('all format-limited images report once per owner, including after the initi
         for (const frame of f.frames) {
             assert.equal(frame.method, 'capture.report');
             const params = frame.params;
-            assert.deepEqual(params.payloads, {});
+            assert.deepEqual(payloadMap(params.payloads), {});
             assert.deepEqual(params.event.truncated, []);
             assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: 4 }]);
         }
@@ -2617,7 +2622,7 @@ test('bounded text prefers UTF-8 targets independent of offer order', async () =
             await f.poll();
             assert.deepEqual(reads, [expected]);
             assert.equal(textReads, 0);
-            assert.equal(f.frames[0].params.payloads['text/plain'], Buffer.from('café').toString('base64'));
+            assert.equal(payloadMap(f.frames[0].params.payloads)['text/plain'], Buffer.from('café').toString('base64'));
         }
         finally {
             f.relay.stop();
@@ -2645,7 +2650,7 @@ test('declared Latin-1 uses bounded conversion while bare text uses St', async (
             await f.poll();
             const params = f.frames[0].params;
             const mime = mimes[0].includes('charset') ? 'text/plain;charset=utf-8' : 'text/plain';
-            assert.equal(params.payloads[mime], Buffer.from('café').toString('base64'));
+            assert.equal(payloadMap(params.payloads)[mime], Buffer.from('café').toString('base64'));
             assert.deepEqual(params.event.offers, [{ mime, bytes_hint: 5 }]);
             assert.equal(textReads, mimes[0].includes('charset') ? 0 : 1);
             assert.deepEqual(reads, mimes[0].includes('charset') ? [mimes[0]] : []);
@@ -2671,7 +2676,7 @@ test('bounded charset conversion applies limits to the UTF-8 byte length', async
         try {
             await f.poll();
             const params = f.frames[0].params;
-            assert.deepEqual(params.payloads, {});
+            assert.deepEqual(payloadMap(params.payloads), {});
             assert.equal(textReads, 0);
             assert.deepEqual(reads, ['text/plain;charset=iso-8859-1']);
             assert.deepEqual(params.event.truncated, formatLimit ? [] : ['text/plain;charset=utf-8']);
@@ -2734,7 +2739,7 @@ for (const mode of ['throws', 'false']) {
             await f.poll();
             assert.equal(f.frames.length, 0);
             await f.poll();
-            assert.deepEqual(f.frames[0].params.payloads, {});
+            assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
             assert.equal(f.connection.consecutiveFailures, 0);
             assert.equal(stolen, 0);
         }
@@ -2764,7 +2769,7 @@ for (const mime of ['text/plain;charset=utf-8', 'image/png']) {
                 queueMicrotask(() => done(null, {}));
             };
             await f.poll();
-            assert.equal(f.frames[0].params.payloads[mime.startsWith('text/plain') ? 'text/plain' : mime], 'Qg==');
+            assert.equal(payloadMap(f.frames[0].params.payloads)[mime.startsWith('text/plain') ? 'text/plain' : mime], 'Qg==');
         }
         finally {
             f.relay.stop();
@@ -2826,13 +2831,13 @@ test('unknown-size image reports once through limit changes, again for a new own
             assert.equal(f.frames.length, 1, `same owner still oversize at limit ${limit}`);
         }
         assert.deepEqual(bounds, [11, 21, 11]);
-        assert.deepEqual(f.frames[0].params.payloads, {});
+        assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
         assert.deepEqual(f.frames[0].params.event.offers, [{ mime: 'image/png', bytes_hint: null }]);
         ownerChanged();
         await f.poll();
         await f.poll();
         assert.equal(f.frames.length, 2);
-        assert.deepEqual(f.frames[1].params.payloads, {});
+        assert.deepEqual(payloadMap(f.frames[1].params.payloads), {});
         assert.deepEqual(f.frames[1].params.event.offers, [{ mime: 'image/png', bytes_hint: null }]);
         diff.maxBytes = 100;
         await f.poll();
@@ -2840,7 +2845,7 @@ test('unknown-size image reports once through limit changes, again for a new own
         assert.equal(f.frames.length, 3);
         assert.deepEqual(bounds, [11, 21, 11, 11, 101]);
         const report = f.frames[2].params;
-        assert.deepEqual(report.payloads, { 'image/png': Buffer.from(bytes).toString('base64') });
+        assert.deepEqual(payloadMap(report.payloads), { 'image/png': Buffer.from(bytes).toString('base64') });
         assert.deepEqual(report.event.offers, [{ mime: 'image/png', bytes_hint: bytes.length }]);
     }
     finally {
@@ -2863,7 +2868,7 @@ for (const setting of ['maxBytes', 'formatLimits']) {
             await f.poll();
             await f.poll();
             assert.equal(bounds.length, 1);
-            assert.deepEqual(f.frames[0].params.payloads, {});
+            assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
             if (setting === 'maxBytes')
                 diff.maxBytes = 100;
             else {
@@ -2875,7 +2880,7 @@ for (const setting of ['maxBytes', 'formatLimits']) {
             await f.poll();
             assert.deepEqual(bounds, setting === 'maxBytes' ? [11, 101] : [11, 11, 101]);
             const report = f.frames.at(-1).params;
-            assert.equal(report.payloads['image/png'], Buffer.from(bytes).toString('base64'));
+            assert.equal(payloadMap(report.payloads)['image/png'], Buffer.from(bytes).toString('base64'));
             assert.deepEqual(report.event.offers, [{ mime: 'image/png', bytes_hint: bytes.length }]);
         }
         finally {
@@ -2947,7 +2952,7 @@ test('t19 self-write clears source refusal', async () => {
         ownerChanged();
         await f.poll();
         assert.equal(f.frames.length, 1);
-        assert.equal(Buffer.from(f.frames[0].params.payloads['text/plain'], 'base64').toString(), text);
+        assert.equal(Buffer.from(payloadMap(f.frames[0].params.payloads)['text/plain'], 'base64').toString(), text);
     }
     finally {
         f.relay.stop();
@@ -3027,7 +3032,7 @@ test('fix2 a timed out processed copy retries with its original initial flag', a
         f.recover();
         await f.poll();
         assert.deepEqual(flags(f.frames), [true, false, false]);
-        assert.equal(f.frames[1].params.payloads['text/plain'], f.frames[2].params.payloads['text/plain']);
+        assert.equal(payloadMap(f.frames[1].params.payloads)['text/plain'], payloadMap(f.frames[2].params.payloads)['text/plain']);
         await f.poll();
         assert.equal(f.frames.length, 3);
     }
@@ -3094,7 +3099,7 @@ test('t19 oversized secrets are bounded, hashed natively and recognised on re-of
         await f.poll();
         await f.poll();
         assert.equal(f.frames.length, 1);
-        assert.deepEqual(f.frames[0].params.payloads, {});
+        assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
     }
     finally {
         f.relay.stop();
@@ -3385,7 +3390,7 @@ test('t19 raising max_bytes cannot expose an oversized secret on re-offer', asyn
         await f.poll();
         await f.poll();
         assert.equal(f.frames.length, 1, 'compare using the original secret prefix bound');
-        assert.deepEqual(f.frames[0].params.payloads, {});
+        assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
     }
     finally {
         f.relay.stop();
@@ -3592,7 +3597,7 @@ test('fix4 item1 paused signal-less denylist stays off after capture resumes', a
         f.relay.diff.denylist = [];
         await f.poll();
         assert.equal(f.frames.length, 1);
-        assert.equal(Buffer.from(f.frames[0].params.payloads['text/plain'], 'base64').toString(), text);
+        assert.equal(Buffer.from(payloadMap(f.frames[0].params.payloads)['text/plain'], 'base64').toString(), text);
     }
     finally {
         f.relay.stop();
@@ -3760,7 +3765,7 @@ test('fix1 item8 text exceeding its format limit still sends metadata with a sec
         await f.poll();
         assert.equal(f.frames.length, 2);
         const params = f.frames[1].params;
-        assert.deepEqual(params.payloads, {});
+        assert.deepEqual(payloadMap(params.payloads), {});
         assert.equal(params.event.sensitive, false);
         assert.ok(params.event.offers.some((offer) => offer.mime === 'text/plain' && offer.bytes_hint > 4));
     }
@@ -4232,7 +4237,7 @@ test('fix4 item1 config denylist changes switch no-signal capture and warn once 
         text = 'ordinary no-signal copy after config';
         await f.poll();
         assert.equal(f.frames.length, 2);
-        assert.equal(Buffer.from(f.frames[1].params.payloads['text/plain'], 'base64').toString(), text);
+        assert.equal(Buffer.from(payloadMap(f.frames[1].params.payloads)['text/plain'], 'base64').toString(), text);
         for (let i = 0; i < 5; i++)
             await f.poll();
         assert.equal(warnings.length, 2);
@@ -4460,7 +4465,7 @@ test('fix4 item1 no-signal empty denylist ignores earlier signal-mode refusal me
         text = 'ordinary copy with earlier refusal memory';
         await f.poll();
         assert.equal(f.frames.length, 2);
-        assert.equal(Buffer.from(f.frames[1].params.payloads['text/plain'], 'base64').toString(), text);
+        assert.equal(Buffer.from(payloadMap(f.frames[1].params.payloads)['text/plain'], 'base64').toString(), text);
     }
     finally {
         f.relay.stop();
@@ -4633,7 +4638,7 @@ for (const shape of ['allowed-to-denied', 'reported-allowed-to-denied', 'denied-
                 assert.equal(textReads, 1);
                 const params = f.frames[0].params;
                 assert.equal(params.event.initial, true);
-                assert.equal(Buffer.from(params.payloads['text/plain'], 'base64').toString(), text);
+                assert.equal(Buffer.from(payloadMap(params.payloads)['text/plain'], 'base64').toString(), text);
             }
             else {
                 assert.equal(f.frames.length, reportsBefore, 'either denylisted source refuses the startup clipboard');
@@ -4656,7 +4661,7 @@ for (const shape of ['allowed-to-denied', 'reported-allowed-to-denied', 'denied-
             const params = f.frames.at(-1).params;
             assert.equal(params.event.initial, false);
             assert.equal(params.event.source_app, 'allowed-editor');
-            assert.equal(Buffer.from(params.payloads['text/plain'], 'base64').toString(), text);
+            assert.equal(Buffer.from(payloadMap(params.payloads)['text/plain'], 'base64').toString(), text);
             assert.equal(next.privacyMemory.refusedSource, null);
         }
         finally {
@@ -4709,7 +4714,7 @@ for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes']
             }
             else {
                 assert.equal(f.frames.length, 1, 'a replacement while off must not inherit the private focus');
-                assert.equal(Buffer.from(f.frames[0].params.payloads['text/plain'], 'base64').toString(), text);
+                assert.equal(Buffer.from(payloadMap(f.frames[0].params.payloads)['text/plain'], 'base64').toString(), text);
             }
             text = 'new public copy after unlock';
             ownerChanged();
@@ -5036,7 +5041,7 @@ for (const [charset, value, bound] of [
             assert.deepEqual(sizes, [width * (bound + (width === 2 ? 3 : width === 4 ? 2 : 1))]);
             assert.equal(f.relay.sensitiveRead.failures, 0);
             assert.deepEqual(f.frames[0].params.event.offers, []);
-            assert.deepEqual(f.frames[0].params.payloads, {});
+            assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
             boundedTransfer = (_t, _m, max, stream, _c, done) => {
                 stream.write(utf8.subarray(0, max));
                 done(null, { ok: true });
@@ -5168,7 +5173,7 @@ for (const [charset, value, bound] of [
             const width = /16/.test(charset) ? 2 : 4;
             assert.deepEqual(sizes, [width * (bound + (width === 2 ? 3 : 2))]);
             assert.deepEqual(f.frames[0].params.event.offers, []);
-            assert.deepEqual(f.frames[0].params.payloads, {});
+            assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
             boundedTransfer = (_t, _m, max, stream, _c, done) => {
                 stream.write(utf8.subarray(0, max));
                 done(null, { ok: true });
@@ -5213,7 +5218,7 @@ for (const charset of [...singleByteAliases, 'ISO-8859-12', 'unknown charset', '
             assert.equal(textReads, 0, 'unrecognised labels never fall back to St');
             assert.equal(f.frames.length, 1);
             assert.deepEqual(f.frames[0].params.event.offers, []);
-            assert.deepEqual(f.frames[0].params.payloads, {});
+            assert.deepEqual(payloadMap(f.frames[0].params.payloads), {});
             if (supported) {
                 mimeRead = () => ['UTF8_STRING'];
                 ownerChanged();
@@ -5249,7 +5254,7 @@ for (const charset of ['iso-8859-1', 'windows-1252', 'utf-16le', 'utf-32be', 'un
             else {
                 assert.deepEqual(calls, [`text/plain;charset=${charset}`]);
                 assert.equal(f.frames.length, 1);
-                assert.deepEqual(f.frames[0].params.payloads, { 'text/plain;charset=utf-8': Buffer.from(value).toString('base64') });
+                assert.deepEqual(payloadMap(f.frames[0].params.payloads), { 'text/plain;charset=utf-8': Buffer.from(value).toString('base64') });
             }
         }
         finally {
@@ -5361,7 +5366,7 @@ test('t22 item4 strict refusal reaches the daemon strict metadata branch', async
         const params = f.frames[0].params;
         assert.equal(params.event.sensitive, false, 'sensitive=true is recorded as private, before the daemon strict check');
         assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: null }]);
-        assert.deepEqual(params.payloads, {});
+        assert.deepEqual(payloadMap(params.payloads), {});
         assert.equal(textReads, 0);
         assert.deepEqual(contentReads, []);
     }
@@ -5396,7 +5401,7 @@ for (const [mime, family] of [['image/png', 'image'], ['text/plain;charset=utf-8
             // report_format_limited and report_text_limited require a numeric hint above the format limit.
             assert.ok(params.event.offers.some((o) => o.mime === (family === 'text' ? 'text/plain' : mime)
                 && Number.isSafeInteger(o.bytes_hint) && o.bytes_hint > 3));
-            assert.deepEqual(params.payloads, {});
+            assert.deepEqual(payloadMap(params.payloads), {});
             assert.deepEqual(params.event.truncated, []);
         }
         finally {
@@ -5415,7 +5420,7 @@ for (const mode of ['unsupported', 'unavailable', 'throws']) {
             await f.poll();
             assert.equal(textReads, 1);
             assert.equal(f.frames.length, 1);
-            assert.deepEqual(f.frames[0].params.payloads, { 'text/plain': Buffer.from(text).toString('base64') });
+            assert.deepEqual(payloadMap(f.frames[0].params.payloads), { 'text/plain': Buffer.from(text).toString('base64') });
         }
         finally {
             f.relay.stop();
