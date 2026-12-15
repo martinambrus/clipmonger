@@ -1877,6 +1877,16 @@ fn report_oversize_entries(
     Ok(entries)
 }
 
+fn order_report_payloads(payloads: &mut [(String, Vec<u8>)], offers: &[Value]) {
+    // Blob transport must not move large formats behind inline formats.
+    payloads.sort_by_key(|(mime, _)| {
+        offers
+            .iter()
+            .position(|offer| offer.get("mime").and_then(Value::as_str) == Some(mime.as_str()))
+            .unwrap_or(offers.len())
+    });
+}
+
 fn decode_report_payloads(
     meta: &CaptureReportMetadata<'_>,
     cfg: &clipmonger_core::Config,
@@ -5700,6 +5710,7 @@ impl DaemonState {
         let mut payloads =
             decode_report_payloads(&meta, &cfg, &mut format_dropped, office_text, &mut oversize)?;
         payloads.extend(self.claim_report_blobs(clip, &meta, &cfg)?);
+        order_report_payloads(&mut payloads, meta.offers);
         if self.report_is_paste_echo(&payloads, &limited_report_identity(&meta, &cfg)) {
             return Ok(serde_json::json!({"accepted": false}));
         }
@@ -10376,8 +10387,7 @@ mod tests {
             .clone();
         let clips = clips.as_array().unwrap();
         assert_eq!(clips.len(), 1, "one row for the copy: {clips:?}");
-        let mut formats: Vec<String> = serde_json::from_value(clips[0]["formats"].clone()).unwrap();
-        formats.sort();
+        let formats: Vec<String> = serde_json::from_value(clips[0]["formats"].clone()).unwrap();
         assert_eq!(formats, ["image/png", "text/html"]);
     }
 

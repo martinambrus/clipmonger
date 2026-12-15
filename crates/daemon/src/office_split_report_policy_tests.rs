@@ -12,7 +12,7 @@ fn office_split_default_report_holds_back_office_picture() {
             .unwrap();
         let clips = rows(&state);
         assert_eq!(clips.len(), 1);
-        assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+        assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
         let payloads = state
             .store
             .read()
@@ -26,8 +26,8 @@ fn office_split_default_report_holds_back_office_picture() {
         assert_eq!(
             payloads,
             [
-                ("text/html".into(), b"<b>slide</b>".to_vec()),
-                ("text/plain".into(), b"slide".to_vec())
+                ("text/plain".into(), b"slide".to_vec()),
+                ("text/html".into(), b"<b>slide</b>".to_vec())
             ]
         );
     }
@@ -47,7 +47,7 @@ fn office_split_report_config_skew_keeps_text_with_oversize_image() {
     assert_eq!(state.handle_capture(&copy).unwrap()["accepted"], true);
     let clips = rows(&state);
     assert_eq!(clips.len(), 1);
-    assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+    assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
     assert_eq!(clips[0].search_text, "slide");
 }
 
@@ -96,7 +96,7 @@ fn office_split_initial_gnome_report_skips_known_text_and_stores_new_pair() {
         } else {
             let clips = rows(&state);
             assert_eq!(clips.len(), 2);
-            assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+            assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
             assert_eq!(clips[0].search_text, "slide");
             assert_eq!(clips[1].formats, ["image/png"]);
             assert!(clips[0].last_used_ms > clips[1].last_used_ms);

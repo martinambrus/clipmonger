@@ -46,7 +46,7 @@ fn office_split_report_stores_picture_first_text_last_and_source() {
     );
     let clips = rows(&state);
     assert_eq!(clips.len(), 2);
-    assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+    assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
     assert_eq!(clips[0].search_text, "slide");
     assert_eq!(clips[1].formats, ["image/png"]);
     assert!(clips[0].last_used_ms > clips[1].last_used_ms);
@@ -101,7 +101,7 @@ fn office_split_report_nonmatching_or_unknown_program_keeps_existing_capture() {
         state.handle_capture(&report(app, b"slide")).unwrap();
         let clips = rows(&state);
         assert_eq!(clips.len(), 1);
-        assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+        assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
     }
 }
 
@@ -113,7 +113,7 @@ fn office_split_report_default_is_off() {
         .unwrap();
     let clips = rows(&state);
     assert_eq!(clips.len(), 1);
-    assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+    assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn office_split_report_image_class_limit_does_not_block_text() {
         .unwrap();
     let clips = rows(&state);
     assert_eq!(clips.len(), 1);
-    assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+    assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn office_split_report_oversize_picture_drops_without_losing_text() {
         state.handle_capture(&copy).unwrap();
         let clips = rows(&state);
         assert_eq!(clips.len(), 1);
-        assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+        assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
         assert_eq!(clips[0].search_text, "slide");
     }
 }
@@ -486,7 +486,7 @@ fn office_split_ingest_rechecks_inline_picture_size_without_offer_hint() {
     let clips = rows(&state);
     assert_eq!(clips.len(), 1);
     assert_eq!(clips[0].search_text, "slide");
-    assert_eq!(clips[0].formats, ["text/html", "text/plain"]);
+    assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
 }
 
 #[test]
