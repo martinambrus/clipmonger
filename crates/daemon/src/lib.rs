@@ -4110,7 +4110,7 @@ impl DaemonState {
         }
         // Later copies retain the native text-only skip path, which avoids
         // asking an application for an Office picture we will discard.
-        if !extras.initial && origin != "windows" && self.ignore_capture_once(capture, payloads)? {
+        if !extras.initial && origin != "windows" && self.ignore_capture_once(capture, payloads) {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if has_visible_text(payloads, cfg.monitor.drop_blank) && !cfg.privacy.strict {
@@ -4133,7 +4133,7 @@ impl DaemonState {
         }
         // Companion reads can discover a privacy exclusion after text. Only
         // a fully checked, storable copy may consume Ignore next.
-        if self.ignore_capture_once(capture, payloads)? {
+        if self.ignore_capture_once(capture, payloads) {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if self.capture_merged(origin, sensitive, payloads, capture) {
@@ -5093,15 +5093,11 @@ impl DaemonState {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn ignore_capture_once(
-        &self,
-        capture: bool,
-        payloads: &[(String, Vec<u8>)],
-    ) -> Result<bool, IpcError> {
+    fn ignore_capture_once(&self, capture: bool, payloads: &[(String, Vec<u8>)]) -> bool {
         if !capture || !self.skip_next_armed() {
-            return Ok(false);
+            return false;
         }
-        Ok(self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads)))
+        self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads))
     }
 
     /// Disarm "ignore next copy", returning whether it was armed: the copy

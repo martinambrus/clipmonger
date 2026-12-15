@@ -288,9 +288,13 @@ function selectionMimes(selection: any): string | null {
   } catch { return null; }
 }
 function passwordReofferMimes(mimes: string[]): string {
-  return [...new Set(mimes.filter(mime => mime !== PASSWORD_HINT_MIME)
-    .map(mime => mime.trim().toLowerCase().replace(/\s*([;=])\s*/g, '$1')))].sort().join('\n');
+  const normalized = mimes.filter(mime => mime !== PASSWORD_HINT_MIME).map(mime => mime.trim().toLowerCase()
+    .replace(/\s*([;=])\s*/g, '$1')
+    .replace(/(;charset=)(?:"([^"]+)"|([^;]+))/g,
+      (_match, prefix, quoted, bare) => prefix + (quoted ?? bare).replace(/ /g, '')));
+  return [...new Set(normalized)].sort().join('\n');
 }
+
 function forgetCopySource(memory: CapturePrivacyMemory): void {
   memory.ownerGeneration++;
   memory.copySource = null;
@@ -300,7 +304,7 @@ function forgetCopySource(memory: CapturePrivacyMemory): void {
 export interface CapturePrivacyMemory {
   ownerGeneration: number;
   copySource: { generation: number; focus: FocusIds | null; selection: any; mimes: string | null } | null;
-  refusedSource: { generation: number; selection: any; mimes: string | null } | null;
+  refusedSource: { generation: number; selection: any; mimes: string | null; expiresAt?: number } | null;
   sensitiveTextHash: string | null;
   sensitiveTextBound: number;
   sensitiveTextExpiresAt: number;
@@ -396,6 +400,7 @@ export class CaptureRelay {
     let selectionError: string | null = null;
     try {
       const selection = (globalThis as any).global?.display?.get_selection?.();
+      this.selection = selection ?? null;
       const remembered = this.privacyMemory.copySource ?? this.privacyMemory.refusedSource;
       const mimes = selectionMimes(selection);
       // Changed native formats identify an off-time replacement. No signal may
@@ -419,7 +424,7 @@ export class CaptureRelay {
           } catch { /* a disposed window leaves poll-time focus as the fallback */ }
         }
       }) ?? null;
-      this.selection = this.selectionHandler === null ? null : selection;
+      this.selection = selection ?? null;
     } catch (error) {
       this.selectionHandler = null;
       selectionError = error instanceof Error ? error.message : String(error);
@@ -436,7 +441,8 @@ export class CaptureRelay {
     // Cancellation can hide the hint itself. Refuse this owner across restart,
     // without treating every later clipboard as an unidentified password.
     if (this.discoveringMimes)
-      this.refusedSource = { generation: this.ownerGeneration, selection: this.selection, mimes: null };
+      this.refusedSource = { generation: this.ownerGeneration, selection: this.selection, mimes: null,
+        expiresAt: GLib.get_monotonic_time() + 3600 * 1000000 };
     this.reads.cancel();
     this.binaryOffers.clear(); this.textOffer = null; this.identityOffers.clear();
     if (this.timer !== null) { GLib.source_remove(this.timer); this.timer = null; }
@@ -539,6 +545,8 @@ export class CaptureRelay {
     }
     if (this.privacyMemory.uncertainTextMimes !== null && GLib.get_monotonic_time() >= this.privacyMemory.uncertainTextExpiresAt)
       this.liftUncertainText();
+    if (this.refusedSource?.expiresAt !== undefined && GLib.get_monotonic_time() >= this.refusedSource.expiresAt)
+      this.refusedSource = null;
     if (this.captureBlockedByDenylist()) return;
     const reads = this.reads;
     let current: FocusIds = { ids: [], appId: null, popup: true };
@@ -646,6 +654,7 @@ export class CaptureRelay {
           else {
             observation.hashed = true;
             observation.failures = 0;
+            observation.uncertain = false;
             this.liftUncertainText();
             if ((secret.bytes?.length ?? secret.sizeHint ?? 0) > 0) {
               this.sensitiveTextHash = secret.identityHash ?? secret.hash ?? null;
@@ -674,6 +683,13 @@ export class CaptureRelay {
       // re-offer. Different copies must still be captured during its lifetime.
       if (this.privacyMemory.uncertainTextMimes === passwordReofferMimes(mimes)) return;
       const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
+      if (this.selectionHandler === null && this.refusedSource?.expiresAt !== undefined) {
+        // A cancelled MIME discovery also needs a restart refusal without
+        // owner signals. Changed formats release that single pending copy.
+        const key = selectionMimes(this.selection) ?? boundedMimes.slice().sort().join('\n');
+        this.refusedSource.mimes ??= key;
+        if (this.refusedSource.mimes !== key) this.refusedSource = null;
+      }
       if (this.selectionHandler !== null) {
         if (this.refusedSource && this.refusedSource.generation !== ownerGeneration) this.refusedSource = null;
         if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist')
@@ -682,7 +698,7 @@ export class CaptureRelay {
       if (!readyAfterRead()) return;
       if (this.pendingSensitive) await this.deliverSensitive();
       if (!readyAfterRead()) return;
-      if (sourcePrivacy || (this.selectionHandler !== null && this.refusedSource)) { this.ipc.relay.recordSuccess(); return; }
+      if (sourcePrivacy || (this.refusedSource && (this.selectionHandler !== null || this.refusedSource.expiresAt !== undefined))) { this.ipc.relay.recordSuccess(); return; }
       const binaryReadOwner = `${ownerGeneration}:${boundedMimes.slice().sort().join('\n')}`;
       if (binaryReadOwner !== this.binaryReadOwner) {
         this.binaryReadOwner = binaryReadOwner;

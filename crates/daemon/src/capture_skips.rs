@@ -57,7 +57,7 @@ mod tests {
             skips.remember(format!("{index:064x}"), now);
         }
         assert!(skips.contains(&format!("{:064x}", 0), now));
-        skips.remember(format!("{:064x}", MAX_SKIPS), now);
+        skips.remember(format!("{MAX_SKIPS:064x}"), now);
         assert!(!skips.contains(&format!("{:064x}", 0), now));
         assert!(skips.contains(&format!("{:064x}", 1), now));
         assert_eq!(skips.hashes.len(), MAX_SKIPS);
@@ -69,7 +69,7 @@ mod tests {
         let now = Instant::now();
         skips.remember("old".into(), now);
         skips.remember("new".into(), now + Duration::from_secs(1));
-        assert!(skips.contains("old", now + SKIP_LIFETIME - Duration::from_nanos(1)));
+        assert!(skips.contains("old", now + Duration::from_secs(3599)));
         assert!(!skips.contains("old", now + SKIP_LIFETIME));
         assert!(skips.contains("new", now + SKIP_LIFETIME));
         assert!(!skips.contains("new", now + SKIP_LIFETIME + Duration::from_secs(1)));
