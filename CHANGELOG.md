@@ -160,6 +160,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Copies rejected by format size limits no longer hide unrelated copies after a paste.
+
 - Creating a backup no longer fails while the settings file has a setting
   that is not valid. Restoring such a backup works too: settings that are not
   valid fall back to safe values, as they do at startup. If a backup's

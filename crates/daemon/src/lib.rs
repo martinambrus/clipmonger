@@ -1346,6 +1346,33 @@ fn matches_startup_stub(
         .map_err(|error| IpcError::new(error.code(), error.to_string()))
 }
 
+// A refused payload is never read just to recognize an echo. Its MIME and
+// known size still distinguish unrelated all-limited copies cheaply.
+fn limited_payload_identity(payloads: &[(String, Vec<u8>)]) -> String {
+    oversize_identity(
+        &payloads
+            .iter()
+            .map(|(mime, bytes)| OversizeEntry {
+                mime: mime.clone(),
+                bytes_hint: Some(bytes.len() as u64),
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn filtered_write_hash(
+    payloads: &mut Vec<(String, Vec<u8>)>,
+    monitor: &clipmonger_core::config::MonitorConfig,
+) -> String {
+    let before = limited_payload_identity(payloads);
+    monitor.filter_format_limits(payloads);
+    if payloads.is_empty() {
+        before
+    } else {
+        clipmonger_core::hash::content_hash(payloads)
+    }
+}
+
 fn oversize_identity(entries: &[OversizeEntry]) -> String {
     let mut metadata: Vec<_> = entries
         .iter()
@@ -2824,8 +2851,7 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
             cfg.monitor.max_bytes,
             |mime| wanted_capture_mime(mime, &cfg),
         )?;
-        cfg.monitor.filter_format_limits(&mut projected);
-        let hash = clipmonger_core::hash::content_hash(&projected);
+        let hash = filtered_write_hash(&mut projected, &cfg.monitor);
         drop(cfg);
         self.0
             .self_writes
@@ -2869,8 +2895,7 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
             |mime| wanted_capture_mime(mime, &cfg),
             saved_file_list,
         )?;
-        cfg.monitor.filter_format_limits(&mut projected);
-        let hash = clipmonger_core::hash::content_hash(&projected);
+        let hash = filtered_write_hash(&mut projected, &cfg.monitor);
         drop(cfg);
         self.0
             .self_writes
@@ -2946,7 +2971,10 @@ impl DaemonState {
                 if limited.is_empty() {
                     return None;
                 }
-                cfg.monitor.filter_format_limits(&mut limited);
+                let limited_hash = filtered_write_hash(&mut limited, &cfg.monitor);
+                if limited.is_empty() {
+                    return Some(limited_hash);
+                }
                 for (mime, bytes) in &limited {
                     if !valid_capture_mime(mime)
                         || !wanted_capture_mime(mime, &cfg)
@@ -2963,7 +2991,6 @@ impl DaemonState {
                     }
                     wanted.push((mime.clone(), bytes.clone()));
                 }
-                // An all-limited echo is observed as an empty payload too.
                 Some(clipmonger_core::hash::content_hash(&wanted))
             };
             Some((hash(payloads)?, alternate.and_then(hash)))
@@ -4310,6 +4337,7 @@ impl DaemonState {
         };
         // Defer selection pictures so their size cannot replace the text copy.
         let rendering = take_office_rendering(event, &mut wanted);
+        let limited_identity = oversize_identity(&wanted);
         let mut format_dropped = limit_capture_offers(&mut wanted, &cfg.monitor);
         let known_oversize = known_capture_oversize(&wanted, &cfg.monitor);
         if !known_oversize.is_empty() {
@@ -4358,7 +4386,13 @@ impl DaemonState {
         }
         payloads.retain(|(mime, _)| !format_dropped.companion(mime));
         if payloads.is_empty() && format_dropped.any {
-            self.finish_limited_capture(origin, event, read_failed, previous_read);
+            self.finish_limited_capture(
+                origin,
+                event,
+                read_failed,
+                previous_read,
+                &limited_identity,
+            );
             return Ok(false);
         }
         if nothing_plausible(origin, &mut payloads) {
@@ -4534,8 +4568,9 @@ impl DaemonState {
         event: &clipmonger_platform::types::CaptureEvent,
         read_failed: bool,
         previous_read: bool,
+        identity: &str,
     ) {
-        if !read_failed && self.suppress_capture(origin, event, &[]) {
+        if !read_failed && self.suppress_capture_hash(origin, event, identity) {
             self.last_capture_read
                 .store(previous_read, std::sync::atomic::Ordering::SeqCst);
         } else {
@@ -4558,17 +4593,29 @@ impl DaemonState {
         {
             return false;
         }
+        self.suppress_capture_hash(
+            origin,
+            event,
+            &clipmonger_core::hash::content_hash(payloads),
+        )
+    }
+
+    fn suppress_capture_hash(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        hash: &str,
+    ) -> bool {
         let primary_origin = format!("{origin}-primary");
         let origin = if event.origin == clipmonger_platform::types::CaptureOrigin::Primary {
             primary_origin.as_str()
         } else {
             origin
         };
-        let hash = clipmonger_core::hash::content_hash(payloads);
         let sequence = event.native_sequence.map(|value| value.to_string());
         self.self_writes.lock().is_ok_and(|mut registry| {
             registry.should_suppress_from(
-                &hash,
+                hash,
                 sequence.as_deref(),
                 self.self_write_now(),
                 Some(origin),
@@ -7874,6 +7921,69 @@ mod tests {
             // A subsequent real copy still reports the limit and preserves Ignore-next.
             assert_all_limited_real_copy(&state);
         }
+    }
+
+    #[cfg(any(linux_wayland, linux_x11, macos_backend))]
+    #[test]
+    fn all_limited_different_copy_is_not_an_echo() {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        let (_dir, state) = fresh_state("limited-different-copy");
+        state
+            .config
+            .lock()
+            .unwrap()
+            .monitor
+            .format_limits
+            .insert("text".into(), 4);
+        let own = [("text/plain".into(), b"stored value".to_vec())];
+        state
+            .self_write_with(&own, None, "x11", || Ok::<_, ()>(()))
+            .unwrap();
+        let transfer = FakeTransfer::new(
+            vec!["text/plain".into()],
+            [("text/plain".into(), b"a different value".to_vec())]
+                .into_iter()
+                .collect(),
+            None,
+        );
+        let event = CaptureEvent {
+            source_apps: vec![],
+            native_sequence: None,
+            initial: false,
+            selection_indicator: None,
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+            offers: vec![FormatOffer {
+                mime: "text/plain".into(),
+                bytes_hint: Some(17),
+            }],
+        };
+        assert!(!state
+            .capture_event("x11", &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(state.status_reply()["last_skip"]["reason"], "format_limit");
+        assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 0);
+        state
+            .skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        state.config.lock().unwrap().monitor.format_limits.clear();
+        // Seed history through script input, which leaves Ignore next armed.
+        state.ingest_capture_id("test", false, &own, false).unwrap();
+        state
+            .config
+            .lock()
+            .unwrap()
+            .monitor
+            .format_limits
+            .insert("text".into(), 4);
+        // Expire the original expectation without sleeping or consuming its echo.
+        state.self_writes.lock().unwrap().should_suppress(
+            "unmatched",
+            None,
+            state.self_write_now() + 10_001,
+        );
+        assert_all_limited_real_copy(&state);
     }
 
     #[cfg(any(linux_wayland, linux_x11, macos_backend))]
