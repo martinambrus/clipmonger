@@ -10,6 +10,7 @@ import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, formatLimit, programName, type FocusIds } from './config.js';
 import { nativeSha256 } from './native.js';
+import { CHARSET_TEXT_MIME, textCharacterWidth } from './charsets.js';
 import type { IpcClient } from './ipc.js';
 
 // Module memory survives Shell disabling and enabling the extension.
@@ -18,7 +19,6 @@ let reportCounter = 0;
 
 // Text negotiation produces a canonical UTF-8 offer; arbitrary parameters
 // still require an exact configured name in PollDiff.
-const CHARSET_TEXT_MIME = /^text\/plain\s*;\s*charset\s*=\s*(?:"[^"]+"|[^;"\s]+)\s*$/i;
 const UTF8_TEXT_MIME = /^\s*text\/plain\s*;\s*charset\s*=\s*utf-8\s*$/i;
 
 /** Every identity of `win` the denylist may name: GTK app id, WM_CLASS
@@ -128,16 +128,6 @@ function contentOffer(mime: string, bytes: Uint8Array, limit: number): OfferInpu
 function textCharset(target: string): string {
   const match = /;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(target);
   return match?.[1] ?? match?.[2] ?? 'UTF-8';
-}
-function textCharacterWidth(charset: string): number | null {
-  if (/^utf-?8$/i.test(charset)) return 1;
-  if (/^utf-?16(?:le|be)?$/i.test(charset)) return 2;
-  if (/^utf-?32(?:le|be)?$/i.test(charset)) return 4;
-  // Only known single-byte families have a safe one-byte minimum. Unknown
-  // encodings stay unreadable rather than multiplying a Shell-thread read.
-  const label = charset.toLowerCase().replace(/[_ -]/g, '');
-  if (/^(?:iso8859(?:[1-9]|1[013456])|latin(?:[1-9]|10)|l(?:[1-8]|10)|(?:cp|ibm)819|(?:us)?ascii|ansix3\.41968|(?:windows|cp)125[0-8]|koi8[ru])$/.test(label)) return 1;
-  return null;
 }
 function negotiableText(mime: string): boolean {
   return mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) ||
@@ -595,13 +585,12 @@ export class CaptureRelay {
       // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(preflightMimes);
       if (privacy?.kind === 'Sensitive') {
-        if (privacy.reason !== 'strict')
-          this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
         const key = boundedMimes.join('\n');
         if (this.sensitiveRead?.key !== key || this.sensitiveRead.generation !== ownerGeneration)
           this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0 };
         const observation = this.sensitiveRead;
-        if (observation.hashed) this.privacyMemory.uncertainTextExpiresAt = 0;
+        if (privacy.reason !== 'strict' && !observation.hashed)
+          this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
         const previousHash = this.sensitiveTextHash;
         // Delivery and text observation have separate lifetimes: a delivered
         // marker must not discard the remaining failed-read allowance.
@@ -615,6 +604,7 @@ export class CaptureRelay {
           // St cannot cap a transfer. If Mutter's bounded API is missing,
           // keep the last known hash rather than pulling a whole secret.
           const bound = this.diff.maxBytes;
+          this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
           const transfer = target === null ? null : readBounded(reads, this.boundedState, 'text/plain', target,
             bound, bound, true, bound, true);
           const secret = transfer ? await transfer : null;
@@ -627,9 +617,9 @@ export class CaptureRelay {
           }
           else {
             observation.hashed = true;
-            this.privacyMemory.uncertainTextExpiresAt = 0;
             observation.failures = 0;
             if ((secret.bytes?.length ?? secret.sizeHint ?? 0) > 0) {
+              this.privacyMemory.uncertainTextExpiresAt = 0;
               this.sensitiveTextHash = secret.identityHash ?? secret.hash ?? null;
               this.sensitiveTextBound = bound;
             }
