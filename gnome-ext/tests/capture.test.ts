@@ -5337,3 +5337,59 @@ test('t24 item6 unidentified password refusal expires after one hour', async () 
   } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
 });
 
+test('t24 item8 exact text identities have separate cache slots', async () => {
+  const names = ['text/plain;charset=iso-8859-1;format=flowed', 'text/plain;charset=iso-8859-1;format=fixed'];
+  const f = fixture(false, new PollDiff({ formats: ['text/plain', ...names] }));
+  const calls: string[] = []; let value = 'private text';
+  boundedTransfer = (_type: number, target: string, bound: number, stream: any, _cancel: any, done: any) => {
+    calls.push(target);
+    if (value === 'public text' && calls.filter(name => name === target).length > 1) { done(null, { ok: false }); return; }
+    stream.write(new TextEncoder().encode(value).subarray(0, bound)); done(null, { ok: true });
+  };
+  try {
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME]; await f.poll();
+    value = 'public text'; mimeRead = () => names; ownerChanged!(); await f.poll();
+    const before = calls.length;
+    await f.poll();
+    assert.equal(calls.length, before + 2, 'only raw reads retry; both exact identities must remain cached');
+  } finally { f.relay.stop(); }
+});
+
+test('t24 item8 deterministic identity refusal stays cached without owner signals', async () => {
+  const mime = 'text/plain;charset=US-ASCII;format=flowed';
+  const f = fixture(true, new PollDiff({ formats: ['text/plain', mime, 'text/html'] }));
+  let raw = new TextEncoder().encode('private'); let calls = 0;
+  boundedTransfer = (_type: number, _target: string, bound: number, stream: any, _cancel: any, done: any) => {
+    calls++; stream.write(raw.subarray(0, bound)); done(null, { ok: true });
+  };
+  try {
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME]; await f.poll();
+    mimeRead = () => [mime, 'text/html']; raw = new Uint8Array([0xff]); calls = 0;
+    for (let poll = 0; poll < 10; poll++) await f.poll();
+    assert.equal(calls, 3, 'a refused identity gets three bounded attempts for the same MIME list');
+    assert.equal(conversions.length, 3);
+    assert.equal(f.frames.length, 1);
+    mimeRead = () => [mime, 'text/html', 'application/new-owner'];
+    await f.poll(); assert.equal(calls, 4, 'changed MIME names invalidate the refusal');
+  } finally { f.relay.stop(); }
+});
+
+test('t24 item8 identity retries do not prolong exhausted raw transfers', async () => {
+  const first = 'text/plain;charset=utf-8;format=flowed';
+  const second = 'text/plain;charset=utf-8;format=fixed';
+  const f = fixture(false, new PollDiff({ formats: ['text/plain', first, second] }));
+  let phase = 'hint'; let firstReads = 0; let secondReads = 0;
+  boundedTransfer = (_type: number, target: string, _bound: number, stream: any, _cancel: any, done: any) => {
+    if (phase === 'hint') { stream.write(new TextEncoder().encode('private')); done(null, { ok: true }); return; }
+    const count = target === first ? ++firstReads : ++secondReads;
+    if (count === 1) { stream.write(new TextEncoder().encode('public')); done(null, { ok: true }); }
+    else done(null, { ok: false });
+  };
+  try {
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME]; await f.poll();
+    phase = 'ordinary'; mimeRead = () => [first, second]; ownerChanged!();
+    for (let poll = 0; poll < 8; poll++) await f.poll();
+    assert.equal(secondReads, 4, 'one identity read plus exactly three raw attempts, even if another identity starts failing later');
+    assert.equal(f.frames.length, 2, 'known public identities may finish with metadata after raw exhaustion');
+  } finally { f.relay.stop(); }
+});
