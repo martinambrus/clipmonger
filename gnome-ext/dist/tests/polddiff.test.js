@@ -275,3 +275,14 @@ for (const crowded of [false, true]) {
                 ...names.filter(n => !n.startsWith('image/') && !n.startsWith('text/plain')).slice(0, 28)] : names);
     });
 }
+test('fix4 ordinary Office pictures do not make a recopy differ by owner', () => {
+    const diff = new PollDiff();
+    const offers = [...text('Office text'), { mime: 'text/html', bytes: enc('<b>Office text</b>') },
+        { mime: 'image/png', bytes: new Uint8Array([1, 2]) },
+        { mime: 'application/x-openoffice-objectdescriptor-xml', sizeHint: 0 }];
+    const first = diff.decide({ offers, ownerGeneration: 1, nowMs: 0 });
+    assert.ok(first.kind === 'Report');
+    diff.commitReport(first);
+    assert.ok(!first.fingerprint.includes('|owner:'));
+    assert.deepEqual(diff.decide({ offers, ownerGeneration: 2, nowMs: 1 }), { kind: 'Ignore', reason: 'no-change' });
+});

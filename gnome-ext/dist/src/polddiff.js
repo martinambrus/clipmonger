@@ -181,7 +181,10 @@ export class PollDiff {
         // and no-signal bounds so their existing change detection still applies.
         // Unknown sizes also occur when every offer exceeds its format limit.
         // Keep owners distinct so the daemon can explain each skipped copy.
-        const fp = (truncated.length > 0 || wanted.some((offer) => !retained.includes(offer) || offer.sizeUnknown)) && input.ownerGeneration !== undefined
+        const genuineDrop = wanted.some((offer) => !(picturePolicy.discard && offer.mime.startsWith('image/')) &&
+            (offer.sizeUnknown || exceedsFormatLimit(offer.mime, offer.bytes?.length ?? offer.sizeHint ?? 0, this.formatLimits) ||
+                !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)));
+        const fp = genuineDrop && input.ownerGeneration !== undefined
             ? `${contentFp}|owner:${input.ownerGeneration}` : contentFp;
         if (this.selfWriteOffers.length > 0) {
             const selfWrite = nowMs <= this.selfWriteExpiry && this.sameCopyMetadata(wanted, this.selfWriteOffers);
