@@ -2963,6 +2963,7 @@ test('t19 unanswered requests time out as transport failures and release capture
         write_bytes_finish: (size) => size };
     ipc.out = output;
     ipc.relay.state = 'Ready';
+    ipc.captureReady = true;
     f.relay.ipc = ipc;
     try {
         const poll = f.poll();
@@ -3357,14 +3358,14 @@ test('t19 sensitive observation never falls back to unbounded St reads', async (
         mimeRead = () => ['text/plain'];
         for (let i = 0; i < 3; i++)
             await f.poll();
-        assert.equal(f.frames.length, 2, 'ordinary capture resumes when no secret identity is available');
+        assert.equal(f.frames.length, 1, 'capture stays closed when the hinted identity is unavailable');
         assert.equal(f.frames[0].params.event.sensitive, true);
         f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
         await f.poll();
         text = 'new allowed copy after known self-write';
         ownerChanged();
         await f.poll();
-        assert.equal(f.frames.length, 3);
+        assert.equal(f.frames.length, 1);
     }
     finally {
         display.get_selection = selection;
@@ -3417,7 +3418,7 @@ test('t19 config change during a sensitive transfer retains the original prefix 
     }
 });
 for (const failures of [1, 5]) {
-    test(`fix1 item1 ordinary copies resume after ${failures} failed hinted reads`, async () => {
+    test(`fix1 item1 unidentified copies stay private after ${failures} failed hinted reads`, async () => {
         const f = fixture();
         mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
         textRead = done => done(null);
@@ -3431,7 +3432,7 @@ for (const failures of [1, 5]) {
                 ownerChanged();
                 await f.poll();
             }
-            assert.equal(f.frames.length, 4);
+            assert.equal(f.frames.length, 1);
         }
         finally {
             f.relay.stop();
@@ -3829,8 +3830,7 @@ test('fix1 item10 owner replacement during hinted read cannot poison the secret 
         assert.equal(f.frames.length, 1, 'stale sensitive observation must not be delivered');
         boundedTransfer = null;
         await f.poll();
-        assert.equal(f.frames.length, 2);
-        assert.equal(f.frames[1].params.event.sensitive, false);
+        assert.equal(f.frames.length, 1, 'the interrupted hinted identity stays private');
     }
     finally {
         f.relay.stop();
@@ -3846,6 +3846,7 @@ test('fix1 item6 written blob failure cannot mark an unsent capture report initi
         write_bytes_finish: (n) => n };
     ipc.out = output;
     ipc.relay.state = 'Ready';
+    ipc.captureReady = true;
     f.relay.ipc = ipc;
     const request = ipc.request.bind(ipc);
     ipc.request = env => { frames.push(env); return request(env); };
@@ -4031,7 +4032,7 @@ test('fix3 item3 extension wiring shares privacy memory across enable cycles and
     class Stub {
         active = false;
         nextId = createIdGen();
-        getSettings() { return { get_string: () => '', get_strv: () => [] }; }
+        getSettings() { return { get_string: () => '', get_strv: () => [], connect: () => 1, disconnect: () => { } }; }
         enable() { }
         disable() { }
         start() { }
@@ -4593,7 +4594,7 @@ async function extensionFixture() {
     const relays = [];
     class Stub {
         active = false;
-        getSettings() { return { get_string: () => '', get_strv: () => ['private-editor'] }; }
+        getSettings() { return { get_string: () => '', get_strv: () => ['private-editor'], connect: () => 1, disconnect: () => { } }; }
         enable() { }
         disable() { }
         registerPopup() { }
@@ -6689,16 +6690,65 @@ test('t24 item5 stopping during MIME discovery remembers the password copy', asy
     f.relay.stop();
     release(['text/plain;charset=utf-8', PASSWORD_HINT_MIME]);
     await pending;
-    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    mimeRead = () => ['text/plain;charset=utf-8'];
     nativeMimeTypes = mimeRead();
     const ipc = f.relay.ipc;
     const restarted = new CaptureRelay(ipc, new PollDiff(), 500, memory);
     try {
         restarted.start();
         await restarted.pollOnce();
-        assert.equal(f.frames.length, 0, 'a hinted observation cancelled at MIME discovery stays unreported after restart');
+        assert.equal(f.frames.length, 0, 'a cancelled MIME observation stays unreported after an unhinted restart');
     }
     finally {
         restarted.stop();
+    }
+});
+for (const mode of ['unsupported-hint', 'unsupported-reoffer', 'failed-text', 'failed-exact', 'html-only']) {
+    test(`t24 item6 uncertain password identity blocks every companion: ${mode}`, async () => {
+        const exact = 'text/plain;charset=unknown-charset;format=flowed';
+        const f = fixture(false, new PollDiff({ formats: ['text/plain', exact, 'text/html', 'text/rtf'] }));
+        try {
+            mimeRead = () => [mode === 'unsupported-hint' ? 'text/plain;charset=unknown-charset' : 'text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            text = 'private text';
+            await f.poll();
+            const before = f.frames.length;
+            mimeRead = () => [...(mode === 'html-only' ? [] : [mode === 'failed-exact' ? exact
+                        : mode.startsWith('unsupported') ? 'text/plain;charset=unknown-charset' : 'text/plain;charset=utf-8']), 'text/html', 'text/rtf'];
+            ownerChanged();
+            boundedTransfer = (_type, _target, _bound, _stream, _cancel, done) => done(null, { ok: false });
+            textRead = done => done(null);
+            for (let poll = 0; poll < 6; poll++)
+                await f.poll();
+            assert.equal(f.frames.length, before, 'unidentified text cannot expose rich text or metadata');
+            assert.deepEqual(contentReads, [], 'companions must not even be read');
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('t24 item6 unidentified password refusal expires after one hour', async () => {
+    const f = fixture();
+    const glib = globalThis.__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time;
+    let now = 1000000;
+    glib.get_monotonic_time = () => now;
+    try {
+        mimeRead = () => ['text/plain;charset=unsupported', PASSWORD_HINT_MIME];
+        await f.poll();
+        mimeRead = () => ['text/html'];
+        ownerChanged();
+        now += 3600 * 1000000 - 1;
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(contentReads, []);
+        now++;
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+        assert.deepEqual(contentReads, ['text/html']);
+    }
+    finally {
+        glib.get_monotonic_time = monotonic;
+        f.relay.stop();
     }
 });

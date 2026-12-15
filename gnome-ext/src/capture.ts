@@ -523,7 +523,6 @@ export class CaptureRelay {
       this.sensitiveTextBound = 0;
     }
     if (this.captureBlockedByDenylist()) return;
-    if (GLib.get_monotonic_time() < this.privacyMemory.uncertainTextExpiresAt) return;
     const reads = this.reads;
     let current: FocusIds = { ids: [], appId: null, popup: true };
     try { current = focusedWindowIds(); } catch { /* unknown focus uses the last poll's fallback */ }
@@ -596,10 +595,13 @@ export class CaptureRelay {
       // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(preflightMimes);
       if (privacy?.kind === 'Sensitive') {
+        if (privacy.reason !== 'strict')
+          this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
         const key = boundedMimes.join('\n');
         if (this.sensitiveRead?.key !== key || this.sensitiveRead.generation !== ownerGeneration)
           this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0 };
         const observation = this.sensitiveRead;
+        if (observation.hashed) this.privacyMemory.uncertainTextExpiresAt = 0;
         const previousHash = this.sensitiveTextHash;
         // Delivery and text observation have separate lifetimes: a delivered
         // marker must not discard the remaining failed-read allowance.
@@ -625,6 +627,7 @@ export class CaptureRelay {
           }
           else {
             observation.hashed = true;
+            this.privacyMemory.uncertainTextExpiresAt = 0;
             observation.failures = 0;
             if ((secret.bytes?.length ?? secret.sizeHint ?? 0) > 0) {
               this.sensitiveTextHash = secret.identityHash ?? secret.hash ?? null;
@@ -649,6 +652,9 @@ export class CaptureRelay {
         this.ipc.relay.recordSuccess();
         return;
       }
+      // A hinted copy with no usable identity remains indistinguishable from
+      // its clipboard-manager re-offer. Refuse every companion for one hour.
+      if (GLib.get_monotonic_time() < this.privacyMemory.uncertainTextExpiresAt) return;
       const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
       if (this.selectionHandler !== null) {
         if (this.refusedSource && this.refusedSource.generation !== ownerGeneration) this.refusedSource = null;
@@ -672,6 +678,7 @@ export class CaptureRelay {
       // Keep at most the formats this poll can actually report. Expired
       // password identities must also release their cached refusals.
       const selectedNames = new Set(selected);
+      if (this.sensitiveTextHash !== null && !selected.some(mime => mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING')) return;
       for (const [mime, entry] of this.binaryOffers)
         if (!selectedNames.has(mime) || (entry.identityFailed && this.sensitiveTextHash === null)) this.binaryOffers.delete(mime);
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
@@ -701,7 +708,10 @@ export class CaptureRelay {
           textRead = true;
           // Keep the fallback stable so a late answer cannot create a second
           // history entry. Without owner signals, polling must still recover.
-          if (this.selectionHandler !== null && this.exhaustedTextOwner === this.ownerGeneration) continue;
+          if (this.selectionHandler !== null && this.exhaustedTextOwner === this.ownerGeneration) {
+            if (this.sensitiveTextHash !== null) return;
+            continue;
+          }
           // get_text may answer via callback or via a returned promise,
           // depending on Shell version; a callback that never fires must
           // not wedge isReading.
@@ -738,6 +748,7 @@ export class CaptureRelay {
             // Failed conversion exhausts this owner; a transient St failure may still recover.
             if (this.boundedState.conversionFailed) this.exhaustedTextOwner = ownerGeneration;
           } else this.textReadFailures = 0;
+          if (textOffer === null && this.sensitiveTextHash !== null) return;
           if (!this.loggedFirstRead) {
             this.loggedFirstRead = true;
             const text = textOffer?.bytes ? new TextDecoder().decode(textOffer.bytes) : null;
@@ -752,6 +763,7 @@ export class CaptureRelay {
             offers.push(textOffer);
           }
         } else {
+          if (failedIdentityOffers.length > 0 && mime.split(';')[0].trim() !== 'text/plain') continue;
           if (mime.startsWith('image/')) {
             // All plain text, including cached exact targets, is available now.
             // Decide once so discarded pictures cannot delay the text report.
@@ -765,6 +777,7 @@ export class CaptureRelay {
           const cached = changed ? undefined : this.binaryOffers.get(mime);
           // A larger limit needs fresh bytes instead of the old bounded prefix.
           if (cached?.limit === limit && cached.maxBytes === maxBytes) {
+            if (cached.identityFailed && this.sensitiveTextHash !== null) return;
             if (!cached.identityFailed) offers.push(cached.offer);
             continue;
           }
@@ -817,6 +830,7 @@ export class CaptureRelay {
       }
       for (const entry of [...failedBinaryOffers, ...failedIdentityOffers])
         if (!entry.retryable) this.binaryOffers.set(entry.offer.mime, entry);
+      if (failedIdentityOffers.length > 0) return;
       // Text must be read first for policy, while the report keeps the owner's order.
       const rank = (mime: string) => advertisedOrder.get(mime)
         ?? (mime === 'text/plain;charset=utf-8' ? advertisedOrder.get('text/plain') : undefined) ?? selected.length;
