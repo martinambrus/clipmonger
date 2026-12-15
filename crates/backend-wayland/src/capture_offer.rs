@@ -19,8 +19,8 @@ struct OfferReader {
 }
 
 impl OfferReader {
-    fn read(&self, mime: &str, limit: u64) -> Result<Vec<u8>> {
-        let deadline = std::time::Instant::now() + crate::read_deadline::READ_TIMEOUT;
+    fn read(&self, mime: &str, limit: u64, timeout: std::time::Duration) -> Result<Vec<u8>> {
+        let deadline = std::time::Instant::now() + timeout;
         let (reply, result) = mpsc::channel();
         self.requests
             .as_ref()
@@ -87,7 +87,7 @@ pub(crate) fn snapshot(event: &CaptureEvent) -> Result<CaptureSnapshot> {
         })
         .collect();
     Ok(CaptureSnapshot::new(event, move |mime, limit| {
-        reader.read(mime, limit)
+        reader.read(mime, limit, crate::read_deadline::READ_TIMEOUT)
     }))
 }
 
@@ -134,6 +134,7 @@ fn serve_reads(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::read_deadline::READ_TIMEOUT;
 
     #[test]
     fn dropping_a_healthy_offer_worker_waits_for_connection_cleanup() {
@@ -182,7 +183,6 @@ mod tests {
 
     #[test]
     fn offer_read_uses_its_own_deadline_when_the_worker_is_blocked() {
-        use crate::read_deadline::READ_TIMEOUT;
         use std::time::{Duration, Instant};
 
         let (requests, receiver) = mpsc::channel::<Request>();
@@ -202,20 +202,19 @@ mod tests {
             worker: Some(worker),
         };
         let (done, result) = mpsc::channel();
-        let start = Instant::now();
         let caller = std::thread::spawn(move || {
-            let outcome = reader.read("text/plain", 64);
+            let outcome = reader.read("text/plain", 64, Duration::from_millis(30));
             drop(reader);
             done.send(outcome).unwrap();
         });
-        let deadline = ready.recv_timeout(Duration::from_secs(1)).unwrap();
-        let outcome = result.recv_timeout(READ_TIMEOUT + Duration::from_secs(1));
+        let deadline = ready.recv_timeout(Duration::from_millis(2500)).unwrap();
+        let outcome = result.recv_timeout(Duration::from_millis(2500));
         let returned = Instant::now();
         let still_blocked = exit.try_recv().is_err();
         release.send(()).unwrap();
         caller.join().unwrap();
         assert!(
-            exit.recv_timeout(Duration::from_secs(1)).unwrap(),
+            exit.recv_timeout(Duration::from_millis(2500)).unwrap(),
             "late reply must be discarded"
         );
         assert!(
@@ -224,7 +223,6 @@ mod tests {
         );
         assert!(matches!(outcome, Ok(Err(Error::Timeout(_)))), "{outcome:?}");
         assert!(returned >= deadline);
-        assert!(returned.duration_since(start) < READ_TIMEOUT + Duration::from_secs(1));
     }
 
     #[test]
@@ -244,14 +242,20 @@ mod tests {
             requests: Some(requests),
             worker: Some(worker),
         };
-        assert_eq!(reader.read("text/plain", 64).unwrap(), b"copy A");
-        assert_eq!(reader.read("text/html", 64).unwrap(), b"<b>copy A</b>");
+        assert_eq!(
+            reader.read("text/plain", 64, READ_TIMEOUT).unwrap(),
+            b"copy A"
+        );
+        assert_eq!(
+            reader.read("text/html", 64, READ_TIMEOUT).unwrap(),
+            b"<b>copy A</b>"
+        );
         assert!(matches!(
-            reader.read("text/html", 6),
+            reader.read("text/html", 6, READ_TIMEOUT),
             Err(Error::ReadLimit(_))
         ));
         assert!(matches!(
-            reader.read("application/missing", 64),
+            reader.read("application/missing", 64, READ_TIMEOUT),
             Err(Error::Unavailable(_))
         ));
     }

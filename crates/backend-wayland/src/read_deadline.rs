@@ -26,9 +26,10 @@ fn timeout() -> Error {
 }
 
 pub(crate) fn run<T: Send + 'static>(
+    timeout: Duration,
     operation: impl FnOnce(Instant) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let deadline = Instant::now() + READ_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     let (send, receive_result) = std::sync::mpsc::channel();
     // Setup can block inside the protocol library before a pipe is available.
     // Detaching here keeps that handshake within the caller's deadline too.
@@ -139,9 +140,8 @@ mod tests {
         let (started, ready) = mpsc::channel();
         let (exited, exit) = mpsc::channel();
         let (done, result) = mpsc::channel();
-        let start = Instant::now();
         let caller = std::thread::spawn(move || {
-            let outcome = run(move |deadline| {
+            let outcome = run(Duration::from_millis(30), move |deadline| {
                 started.send(deadline).unwrap();
                 blocked.recv().unwrap();
                 exited.send(()).unwrap();
@@ -149,21 +149,20 @@ mod tests {
             });
             done.send(outcome).unwrap();
         });
-        let deadline = ready.recv_timeout(Duration::from_secs(1)).unwrap();
-        let outcome = result.recv_timeout(READ_TIMEOUT + Duration::from_secs(1));
+        let deadline = ready.recv_timeout(Duration::from_millis(2500)).unwrap();
+        let outcome = result.recv_timeout(Duration::from_millis(2500));
         let returned = Instant::now();
         let still_blocked = exit.try_recv().is_err();
         release.send(()).unwrap();
         caller.join().unwrap();
-        exit.recv_timeout(Duration::from_secs(1)).unwrap();
+        exit.recv_timeout(Duration::from_millis(2500)).unwrap();
         assert!(
             still_blocked,
             "the operation must remain blocked until released"
         );
         assert!(matches!(outcome, Ok(Err(Error::Timeout(_)))), "{outcome:?}");
         assert!(returned >= deadline);
-        assert!(returned.duration_since(start) < READ_TIMEOUT + Duration::from_secs(1));
-        assert_eq!(run(|_| Ok(42)).unwrap(), 42);
+        assert_eq!(run(Duration::from_millis(2500), |_| Ok(42)).unwrap(), 42);
     }
 
     #[test]

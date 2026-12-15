@@ -35,7 +35,7 @@ pub(crate) fn read_bounded(reader: impl std::io::Read, max_bytes: u64) -> Result
 
 fn read_selection(mime: &str, max_bytes: u64, primary: bool) -> Result<Vec<u8>> {
     let mime = mime.to_string();
-    crate::read_deadline::run(move |deadline| {
+    crate::read_deadline::run(crate::read_deadline::READ_TIMEOUT, move |deadline| {
         let selection = if primary {
             wl_clipboard_rs::paste::ClipboardType::Primary
         } else {
