@@ -160,12 +160,17 @@ function normalizedSecret(bytes: Uint8Array, charset: string, truncated: boolean
 }
 
 interface BoundedState { unavailable: boolean; conversionFailed?: boolean; permanentFailure?: boolean }
-type ReadOffer = OfferInput & { identityHash?: string };
+type ReadOffer = OfferInput & { identityHash?: string; identityHashes?: Record<number, string> };
+
+function textIdentities(bytes: Uint8Array, offer: OfferInput, bounds: number[]): Record<number, string> {
+  return Object.fromEntries(bounds.map(bound => [bound, (bytes.length <= bound ? offer.hash : undefined)
+    ?? nativeSha256(bytes.subarray(0, bound + 1)) + (bytes.length >= bound + 1 ? ':oversize' : '')]));
+}
 interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number; identityFailed?: boolean; retryable?: boolean }
 
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
-function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, target: string, limit: number, maxBytes: number, identity = false, identityBound = limit, normalizeText = false): Promise<ReadOffer | null | undefined> | null {
+function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, target: string, limit: number, maxBytes: number, identity = false, identityBound = limit, normalizeText = false, identityBounds = [identityBound]): Promise<ReadOffer | null | undefined> | null {
   state.permanentFailure = state.unavailable;
   if (reads.cancelled || state.unavailable) return null;
   // Ordinary transfers stop as soon as either limit proves the payload unusable.
@@ -220,9 +225,8 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
                 ? { mime, sizeHint: bytes.length, sizeUnknown: size >= readSize }
                 : contentOffer(mime, bytes, Math.min(limit, maxBytes));
               // A complete content digest already identifies this bounded text.
-              const identityHash = (bytes.length <= identityBound ? offer.hash : undefined)
-                ?? nativeSha256(bytes.subarray(0, identityBound + 1)) + (bytes.length >= identityBound + 1 ? ':oversize' : '');
-              finish({ ...offer, identityHash });
+              const identityHashes = textIdentities(bytes, offer, identityBounds);
+              finish({ ...offer, identityHash: identityHashes[identityBound], identityHashes });
               return;
             }
             if (normalizeText) {
@@ -256,9 +260,9 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
   });
 }
 
-async function readOffer(reads: ClipboardReads, state: BoundedState, clipboard: any, mime: string, target: string | null, limit: number, maxBytes: number, text = false, identity = false, identityBound = limit, normalizeText = false, bareTextFallback = false): Promise<ReadOffer | null> {
+async function readOffer(reads: ClipboardReads, state: BoundedState, clipboard: any, mime: string, target: string | null, limit: number, maxBytes: number, text = false, identity = false, identityBound = limit, normalizeText = false, bareTextFallback = false, identityBounds = [identityBound]): Promise<ReadOffer | null> {
   state.conversionFailed = false;
-  const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound, normalizeText);
+  const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound, normalizeText, identityBounds);
   if (bounded) {
     const offer = await bounded;
     if (offer !== undefined && !(offer === null && state.conversionFailed && bareTextFallback)) return offer;
@@ -273,8 +277,10 @@ async function readOffer(reads: ClipboardReads, state: BoundedState, clipboard: 
     if (value === null) return null;
     const bytes = new TextEncoder().encode(value);
     const offer: ReadOffer = contentOffer(normalizeText ? 'text/plain' : mime, bytes, Math.min(limit, maxBytes));
-    if (identity) offer.identityHash = (bytes.length <= identityBound ? offer.hash : undefined)
-      ?? nativeSha256(bytes.subarray(0, identityBound + 1)) + (bytes.length >= identityBound + 1 ? ':oversize' : '');
+    if (identity) {
+      offer.identityHashes = textIdentities(bytes, offer, identityBounds);
+      offer.identityHash = offer.identityHashes[identityBound];
+    }
     return offer;
   }
   const bytes = await readContent(reads, clipboard, target!);
@@ -308,15 +314,14 @@ export interface CapturePrivacyMemory {
   ownerGeneration: number;
   copySource: { generation: number; focus: FocusIds | null; selection: any; mimes: string | null } | null;
   refusedSource: { generation: number; selection: any; mimes: string | null; expiresAt?: number } | null;
-  sensitiveTextHash: string | null;
-  sensitiveTextBound: number;
-  sensitiveTextExpiresAt: number;
+  sensitiveTexts: Array<{ hash: string; bound: number; expiresAt: number }>;
   uncertainTextExpiresAt: number;
   uncertainText: boolean;
+  uncertainGeneration: number | null;
   uncertainRefusedKey: string | null;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0, uncertainText: false, uncertainRefusedKey: null };
+  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainText: false, uncertainGeneration: null, uncertainRefusedKey: null };
 }
 
 export class CaptureRelay {
@@ -361,16 +366,21 @@ export class CaptureRelay {
    * when the owner-changed signal is missing. */
   private sensitiveReported: string | null = null;
   private pendingSensitive: { key: string; initial: boolean; ownerGeneration: number; hashed: boolean; strictMimes: string[] } | null = null;
-  /** SHA-256 of the text of the last sensitive copy, kept only in memory.
-   * When the copying app quits, GNOME's clipboard manager offers the same
-   * text again without the password hint; that copy is sensitive too. */
-  private get sensitiveTextHash(): string | null { return this.privacyMemory.sensitiveTextHash; }
-  private set sensitiveTextHash(value: string | null) {
-    this.privacyMemory.sensitiveTextExpiresAt = value === null ? 0 : GLib.get_monotonic_time() + 3600 * 1000000;
-    this.privacyMemory.sensitiveTextHash = value;
+  /** Native digests survive clipboard-manager re-offers, without retaining
+   * secret bytes. Each copy keeps its original prefix bound and lifetime. */
+  private get sensitiveTextHash(): string | null { return this.privacyMemory.sensitiveTexts.at(-1)?.hash ?? null; }
+  private get sensitiveTextBound(): number { return Math.max(0, ...this.sensitiveTextBounds); }
+  private get sensitiveTextBounds(): number[] { return [...new Set(this.privacyMemory.sensitiveTexts.map(entry => entry.bound))]; }
+  private rememberSensitiveText(hash: string, bound: number): void {
+    const entries = this.privacyMemory.sensitiveTexts;
+    const previous = entries.findIndex(entry => entry.hash === hash && entry.bound === bound);
+    if (previous !== -1) entries.splice(previous, 1);
+    entries.push({ hash, bound, expiresAt: GLib.get_monotonic_time() + 3600 * 1000000 });
+    if (entries.length > 8) entries.shift();
   }
-  private get sensitiveTextBound(): number { return this.privacyMemory.sensitiveTextBound; }
-  private set sensitiveTextBound(value: number) { this.privacyMemory.sensitiveTextBound = value; }
+  private matchesSensitiveText(offer: ReadOffer): boolean {
+    return this.privacyMemory.sensitiveTexts.some(entry => offer.identityHashes?.[entry.bound] === entry.hash);
+  }
   private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number; uncertain: boolean } | null = null;
   private selectionHandler: number | null = null;
   private denylistBlocked = false;
@@ -525,7 +535,11 @@ export class CaptureRelay {
     }
   }
 
-  private armUncertainText(): void {
+  private armUncertainText(generation: number): void {
+    // Several unread copies share one refusal. Recovering just one cannot
+    // identify the others, so only a single arming owner can lift it early.
+    this.privacyMemory.uncertainGeneration = !this.privacyMemory.uncertainText ? generation
+      : this.privacyMemory.uncertainGeneration === generation ? generation : null;
     if (!this.privacyMemory.uncertainText)
       console.warn('clipmonger: unidentified password refusal armed for text and markup copies');
     this.privacyMemory.uncertainText = true;
@@ -535,6 +549,7 @@ export class CaptureRelay {
     if (!this.privacyMemory.uncertainText) return;
     this.privacyMemory.uncertainText = false;
     this.privacyMemory.uncertainTextExpiresAt = 0;
+    this.privacyMemory.uncertainGeneration = null;
     console.warn('clipmonger: unidentified password refusal lifted');
   }
 
@@ -542,10 +557,7 @@ export class CaptureRelay {
     this.ipc.relay.resumeCaptureIfDue();
     // Screen locks retain privacy memory, but an old password must not shadow
     // unrelated copies for the remainder of the Shell process.
-    if (this.sensitiveTextHash !== null && GLib.get_monotonic_time() >= this.privacyMemory.sensitiveTextExpiresAt) {
-      this.sensitiveTextHash = null;
-      this.sensitiveTextBound = 0;
-    }
+    this.privacyMemory.sensitiveTexts = this.privacyMemory.sensitiveTexts.filter(entry => GLib.get_monotonic_time() < entry.expiresAt);
     if (this.privacyMemory.uncertainText && GLib.get_monotonic_time() >= this.privacyMemory.uncertainTextExpiresAt)
       this.liftUncertainText();
     if (this.refusedSource?.expiresAt !== undefined && GLib.get_monotonic_time() >= this.refusedSource.expiresAt)
@@ -651,7 +663,7 @@ export class CaptureRelay {
           // replacement owner can re-offer it, and keep the remaining retries.
           const emptyIdentity = secret != null && (secret.bytes?.length ?? secret.sizeHint ?? 0) === 0;
           if ((!secret || emptyIdentity || ownerGeneration !== this.ownerGeneration) && !observation.uncertain) {
-            this.armUncertainText();
+            this.armUncertainText(ownerGeneration);
             observation.uncertain = true;
           }
           if (reads.cancelled || ownerGeneration !== this.ownerGeneration) return;
@@ -663,11 +675,9 @@ export class CaptureRelay {
             observation.hashed = true;
             observation.failures = 0;
             observation.uncertain = false;
-            this.liftUncertainText();
-            if ((secret.bytes?.length ?? secret.sizeHint ?? 0) > 0) {
-              this.sensitiveTextHash = secret.identityHash ?? secret.hash ?? null;
-              this.sensitiveTextBound = bound;
-            }
+            if (this.privacyMemory.uncertainGeneration === ownerGeneration) this.liftUncertainText();
+            const hash = secret.identityHash ?? secret.hash;
+            if (hash) this.rememberSensitiveText(hash, bound);
           }
         }
         // Without signals, the native identity distinguishes hinted copies
@@ -790,9 +800,10 @@ export class CaptureRelay {
           const textMime = normalizeText ? 'text/plain;charset=utf-8' : 'text/plain';
           const identity = this.sensitiveTextHash !== null;
           const bound = this.sensitiveTextBound;
-          const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}:${identity}:${bound}`;
+          const bounds = this.sensitiveTextBounds;
+          const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}:${identity}:${bounds}`;
           const textOffer = this.textOffer?.key === key ? this.textOffer.offer
-            : await readOffer(reads, this.boundedState, clipboard, textMime, target, limit, this.diff.maxBytes, true, identity, bound, normalizeText, boundedMimes.includes('text/plain'));
+            : await readOffer(reads, this.boundedState, clipboard, textMime, target, limit, this.diff.maxBytes, true, identity, bound, normalizeText, boundedMimes.includes('text/plain'), bounds);
           if (!readyAfterRead()) return;
           // A new owner needs its own allowance, including when it changes
           // while an old owner's text read is waiting on the watchdog.
@@ -823,11 +834,9 @@ export class CaptureRelay {
             console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${text?.length ?? 'unavailable'} chars)`);
           }
           if (textOffer && (textOffer.sizeHint || textOffer.bytes?.length)) {
-            // The read caches an identity at the original secret's bound,
-            // so unchanged clipboard polls do no native byte work.
-            const hash = textOffer.identityHash ?? textOffer.hash;
-            // The re-offered text of a sensitive copy: skip the whole copy.
-            if (this.sensitiveTextHash !== null && hash === this.sensitiveTextHash) { this.ipc.relay.recordSuccess(); return; }
+            // Cached identities use each secret's original bound, so unchanged
+            // clipboard polls do no native byte work.
+            if (this.matchesSensitiveText(textOffer)) { this.ipc.relay.recordSuccess(); return; }
             offers.push(textOffer);
           }
         } else {
@@ -853,10 +862,11 @@ export class CaptureRelay {
           // still needs the converted identity used by ordinary text.
           if (mime.split(';')[0].trim() === 'text/plain' && this.sensitiveTextHash !== null) {
             const bound = this.sensitiveTextBound;
-            const key = `identity:${ownerGeneration}:${mime}:${limit}:${maxBytes}:${bound}`;
+            const bounds = this.sensitiveTextBounds;
+            const key = `identity:${ownerGeneration}:${mime}:${limit}:${maxBytes}:${bounds}`;
             const cachedIdentity = this.identityOffers.get(mime);
             const transfer = cachedIdentity?.key === key ? null
-              : readBounded(reads, this.boundedState, mime, mime, bound, bound, true, bound, true);
+              : readBounded(reads, this.boundedState, mime, mime, bound, bound, true, bound, true, bounds);
             const identity = cachedIdentity?.key === key ? cachedIdentity.offer : transfer ? await transfer : null;
             if (!readyAfterRead() || ownerGeneration !== this.ownerGeneration) return;
             if (!identity) {
@@ -868,7 +878,7 @@ export class CaptureRelay {
               continue;
             }
             this.identityOffers.set(mime, { key, offer: identity });
-            if ((identity?.identityHash ?? identity?.hash) === this.sensitiveTextHash) { this.ipc.relay.recordSuccess(); return; }
+            if (this.matchesSensitiveText(identity)) { this.ipc.relay.recordSuccess(); return; }
           }
           const read = await readOffer(reads, this.boundedState, clipboard, mime, mime, limit, maxBytes);
           if (!readyAfterRead()) return;

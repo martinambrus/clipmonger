@@ -3585,11 +3585,10 @@ test('fix1 item4 changing the privacy identity bound invalidates the text cache'
     try {
         await f.poll();
         const reads = textReads;
-        f.relay.sensitiveTextHash = 'unrelated-secret';
-        f.relay.sensitiveTextBound = 4;
+        f.relay.privacyMemory.sensitiveTexts = [{ hash: 'unrelated-secret', bound: 4, expiresAt: 3600 * 1000000 }];
         await f.poll();
         assert.equal(textReads, reads + 1);
-        f.relay.sensitiveTextBound = 8;
+        f.relay.privacyMemory.sensitiveTexts[0].bound = 8;
         await f.poll();
         assert.equal(textReads, reads + 2);
     }
@@ -3835,7 +3834,7 @@ for (const sensitive of [false, true]) {
                 await next.pollOnce();
             assert.equal(f.frames.length, sensitive ? 1 : 0, 'unlock must not report the private clipboard initial');
             if (sensitive)
-                assert.ok(memory.sensitiveTextHash);
+                assert.ok((memory.sensitiveTexts.at(-1)?.hash ?? null));
             else
                 assert.equal(memory.refusedSource?.generation, memory.ownerGeneration);
             text = 'new allowed copy after unlock';
@@ -4176,11 +4175,11 @@ test('fix3 item7 secret identity expires after one monotonic hour across relay r
         now += 3600 * 1000000 - 1;
         await replacement.pollOnce();
         assert.equal(f.frames.length, 1);
-        assert.ok(memory.sensitiveTextHash);
+        assert.ok((memory.sensitiveTexts.at(-1)?.hash ?? null));
         now++;
         await replacement.pollOnce();
-        assert.equal(memory.sensitiveTextHash, null);
-        assert.equal(memory.sensitiveTextBound, 0);
+        assert.equal((memory.sensitiveTexts.at(-1)?.hash ?? null), null);
+        assert.equal(Math.max(0, ...memory.sensitiveTexts.map((entry) => entry.bound)), 0);
         assert.equal(f.frames.length, 2);
     }
     finally {
@@ -4441,25 +4440,25 @@ test('fix4 item4 M-N re-copying the same password extends expiry by a full hour'
         text = 'same password copied twice';
         await f.poll();
         const memory = f.relay.privacyMemory;
-        const originalExpiry = memory.sensitiveTextExpiresAt;
+        const originalExpiry = (memory.sensitiveTexts.at(-1)?.expiresAt ?? 0);
         now += 50 * 60 * 1000000;
         ownerChanged();
         await f.poll();
         assert.equal(f.frames.length, 2);
-        assert.equal(memory.sensitiveTextExpiresAt, now + 3600 * 1000000);
-        assert.ok(memory.sensitiveTextExpiresAt > originalExpiry);
+        assert.equal((memory.sensitiveTexts.at(-1)?.expiresAt ?? 0), now + 3600 * 1000000);
+        assert.ok((memory.sensitiveTexts.at(-1)?.expiresAt ?? 0) > originalExpiry);
         mimeRead = () => ['text/plain'];
         ownerChanged();
         now = originalExpiry + 100 * 1000000;
         await f.poll();
         assert.equal(f.frames.length, 2, 'a re-offer after the original expiry is still private');
-        now = memory.sensitiveTextExpiresAt - 1;
+        now = (memory.sensitiveTexts.at(-1)?.expiresAt ?? 0) - 1;
         await f.poll();
         assert.equal(f.frames.length, 2);
         now++;
         await f.poll();
         assert.equal(f.frames.length, 3);
-        assert.equal(memory.sensitiveTextHash, null);
+        assert.equal((memory.sensitiveTexts.at(-1)?.hash ?? null), null);
     }
     finally {
         glib.get_monotonic_time = monotonic;
@@ -4539,14 +4538,14 @@ test('fix4 item1 disabled no-signal capture still expires password memory withou
         text = 'password before capture is off';
         await f.poll();
         const memory = f.relay.privacyMemory;
-        assert.ok(memory.sensitiveTextHash);
+        assert.ok((memory.sensitiveTexts.at(-1)?.hash ?? null));
         diff.denylist = ['private-editor'];
         const reads = textReads;
         const frames = f.frames.length;
-        now = memory.sensitiveTextExpiresAt;
+        now = (memory.sensitiveTexts.at(-1)?.expiresAt ?? 0);
         await f.poll();
-        assert.equal(memory.sensitiveTextHash, null);
-        assert.equal(memory.sensitiveTextBound, 0);
+        assert.equal((memory.sensitiveTexts.at(-1)?.hash ?? null), null);
+        assert.equal(Math.max(0, ...memory.sensitiveTexts.map((entry) => entry.bound)), 0);
         assert.equal(textReads, reads);
         assert.equal(f.frames.length, frames);
     }
@@ -6197,7 +6196,7 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
         try {
             await f.poll();
             const memory = f.relay.privacyMemory;
-            assert.ok(memory.sensitiveTextHash);
+            assert.ok((memory.sensitiveTexts.at(-1)?.hash ?? null));
             mimeRead = () => [mime];
             ownerChanged();
             contentBytes = raw;
@@ -6215,7 +6214,7 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
             }
             assert.equal(f.frames.length, 1);
             assert.deepEqual(contentReads, []);
-            now = memory.sensitiveTextExpiresAt - 1;
+            now = (memory.sensitiveTexts.at(-1)?.expiresAt ?? 0) - 1;
             const beforeExpiry = f.poll();
             if (failure === 'watchdog' && !f.relay.binaryOffers.has(mime))
                 await expireClipboardRead();
@@ -6228,7 +6227,7 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
                     done(null, { ok: true });
                 };
             await f.poll();
-            assert.equal(memory.sensitiveTextHash, null);
+            assert.equal((memory.sensitiveTexts.at(-1)?.hash ?? null), null);
             assert.equal(f.frames.length, 2, 'the same owner must be treated normally once the hash expires');
             assert.deepEqual(f.frames[1].params.payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
             assert.equal(f.relay.binaryOffers.get(mime)?.identityFailed, undefined);
@@ -6335,7 +6334,7 @@ for (const noSignal of [false, true]) {
                     assert.equal(calls.length, 4);
                 }
                 if (recovery === 'expiry')
-                    now = f.relay.privacyMemory.sensitiveTextExpiresAt;
+                    now = (f.relay.privacyMemory.sensitiveTexts.at(-1)?.expiresAt ?? 0);
                 let identityNext = recovery === 'identity';
                 let failRaw = true;
                 boundedTransfer = (_type, _target, bound, stream, _cancel, done) => {
@@ -6553,7 +6552,7 @@ for (const charset of ['US-ASCII', 'UTF-16LE']) {
                     await f.poll();
                 assert.equal(calls, 3);
                 assert.equal(conversions.length, 3);
-                now = f.relay.privacyMemory.sensitiveTextExpiresAt - 1;
+                now = (f.relay.privacyMemory.sensitiveTexts.at(-1)?.expiresAt ?? 0) - 1;
                 for (let poll = 0; poll < 4; poll++)
                     await f.poll();
                 assert.equal(calls, 3, 'a deterministic conversion failure must not transfer again for this owner');
@@ -6948,9 +6947,9 @@ for (const invalid of [false, true]) {
         try {
             await relays[0].pollOnce();
             if (invalid)
-                assert.equal(relays[0].privacyMemory.sensitiveTextHash, null);
+                assert.equal((relays[0].privacyMemory.sensitiveTexts.at(-1)?.hash ?? null), null);
             else
-                assert.ok(relays[0].privacyMemory.sensitiveTextHash);
+                assert.ok((relays[0].privacyMemory.sensitiveTexts.at(-1)?.hash ?? null));
             const before = f.frames.length;
             extension.disable();
             mimeRead = () => [invalid ? 'text/plain;charset=utf-16le' : 'text/plain;charset=utf-8', 'text/html'];
@@ -7737,3 +7736,156 @@ for (const armed of [false, true]) {
         }
     });
 }
+for (const unreadFirst of [true, false]) {
+    test(`round4 item1 two passwords retain protection, first unread ${unreadFirst}`, async () => {
+        const f = fixture();
+        try {
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            text = 'private password A';
+            if (unreadFirst)
+                textRead = done => done(null);
+            await f.poll();
+            text = 'private password B';
+            textRead = done => done(text);
+            ownerChanged();
+            await f.poll();
+            const before = f.frames.length;
+            mimeRead = () => ['text/plain;charset=utf-8'];
+            for (const secret of ['private password A', 'private password B']) {
+                text = secret;
+                ownerChanged();
+                await f.poll();
+                assert.equal(f.frames.length, before, `${secret.slice(-1)} must remain private after reading another password`);
+            }
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('round4 item1 same owner retry lifts its own uncertain refusal', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        await f.poll();
+        textRead = done => done('recovered private password');
+        await f.poll();
+        assert.equal(f.relay.privacyMemory.uncertainText, false);
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        text = 'ordinary public text';
+        textRead = done => done(text);
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'successful recovery allows unrelated text again');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('round4 item1 recovering the newest failed copy cannot lift an older refusal', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        await f.poll();
+        ownerChanged();
+        await f.poll();
+        textRead = done => done('recovered B');
+        await f.poll();
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        textRead = done => done('unread A');
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'merged refusal still protects the older unread copy');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+for (const exact of [false, true]) {
+    test(`round4 item1 password bounds stay independent, exact ${exact}`, async () => {
+        const diff = new PollDiff({ maxBytes: 4, formats: ['text/plain', 'text/plain;version=1'] });
+        const f = fixture(false, diff);
+        boundedTransfer = sensitiveTransfer;
+        try {
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            text = 'first oversize password';
+            await f.poll();
+            diff.maxBytes = 32;
+            text = 'second password';
+            ownerChanged();
+            await f.poll();
+            mimeRead = () => [exact ? 'text/plain;version=1' : 'text/plain;charset=utf-8'];
+            for (const secret of ['first oversize password', 'second password']) {
+                text = secret;
+                ownerChanged();
+                await f.poll();
+                assert.equal(f.frames.length, 2, 'each stored identity uses its original bound');
+            }
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('round4 item1 password entries expire independently', async () => {
+    const f = fixture();
+    const glib = globalThis.__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time;
+    let now = 1000000;
+    glib.get_monotonic_time = () => now;
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        text = 'password A';
+        await f.poll();
+        now += 1800 * 1000000;
+        text = 'password B';
+        ownerChanged();
+        await f.poll();
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        text = 'password A';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'A is live while B is live');
+        now += 1800 * 1000000;
+        await f.poll();
+        assert.equal(f.frames.length, 3, 'A expires one hour after A was read');
+        text = 'password B';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 3);
+        now += 1800 * 1000000;
+        await f.poll();
+        assert.equal(f.frames.length, 4, 'B has its own expiry');
+    }
+    finally {
+        glib.get_monotonic_time = monotonic;
+        f.relay.stop();
+    }
+});
+test('round4 item1 password memory keeps eight newest identities', async () => {
+    const f = fixture();
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        for (let index = 0; index < 9; index++) {
+            text = `password ${index}`;
+            ownerChanged();
+            await f.poll();
+        }
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        for (let index = 1; index < 9; index++) {
+            text = `password ${index}`;
+            ownerChanged();
+            await f.poll();
+            assert.equal(f.frames.length, 9, 'the eight newest identities stay private');
+        }
+        text = 'password 0';
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 10, 'the oldest identity is evicted');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
