@@ -153,7 +153,7 @@ function normalizedSecret(bytes: Uint8Array, charset: string, truncated: boolean
 
 interface BoundedState { unavailable: boolean; conversionFailed?: boolean }
 type ReadOffer = OfferInput & { identityHash?: string };
-interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number }
+interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number; identityFailed?: boolean }
 
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
@@ -708,7 +708,10 @@ export class CaptureRelay {
           // Without the owner-changed signal every poll reads (fallback).
           const cached = changed ? undefined : this.binaryOffers.get(mime);
           // A larger limit needs fresh bytes instead of the old bounded prefix.
-          if (cached?.limit === limit && cached.maxBytes === maxBytes) { offers.push(cached.offer); continue; }
+          if (cached?.limit === limit && cached.maxBytes === maxBytes) {
+            if (!cached.identityFailed) offers.push(cached.offer);
+            continue;
+          }
           // Parameterized text keeps its native bytes, but a former secret
           // still needs the converted identity used by ordinary text.
           if (mime.split(';')[0].trim() === 'text/plain' && this.sensitiveTextHash !== null) {
@@ -718,7 +721,13 @@ export class CaptureRelay {
               : readBounded(reads, this.boundedState, mime, mime, bound, bound, true, bound, true);
             const identity = this.textOffer?.key === key ? this.textOffer.offer : transfer ? await transfer : null;
             if (!readyAfterRead() || ownerGeneration !== this.ownerGeneration) return;
-            if (identity) this.textOffer = { key, offer: identity };
+            if (!identity) {
+              // Without an identity, raw bytes could expose a former secret.
+              // Spend the normal retry allowance and cache only the refusal.
+              failedBinaryOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true });
+              continue;
+            }
+            this.textOffer = { key, offer: identity };
             if ((identity?.identityHash ?? identity?.hash) === this.sensitiveTextHash) { this.ipc.relay.recordSuccess(); return; }
           }
           const read = await readOffer(reads, this.boundedState, clipboard, mime, mime, limit, maxBytes);
