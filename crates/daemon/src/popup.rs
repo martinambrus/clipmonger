@@ -2906,11 +2906,12 @@ mod limited_echo_tests {
             state.popup.lock().unwrap().last_assist = Some((
                 hashes,
                 Instant::now()
-                    - if expired {
+                    .checked_sub(if expired {
                         Duration::from_secs(11)
                     } else {
                         Duration::ZERO
-                    },
+                    })
+                    .unwrap(),
             ));
             state.note_skip("private");
             let report = serde_json::json!({"event":{"offers":[{"mime":"text/plain","bytes_hint":bytes.len()}]}, "payloads":{"text/plain":crate::encode_thumbnail_png(bytes)}});

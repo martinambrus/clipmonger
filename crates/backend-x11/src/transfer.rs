@@ -186,7 +186,7 @@ impl X11Transfer {
         Self::connect_selection(display, true, Arc::new(|| false))
     }
 
-    /// Connect with a live policy controlling the companion-picture watch.
+    /// Connect with a live policy controlling the capture selection watch.
     ///
     /// # Errors
     /// Returns [`Error::Unavailable`] without an X session.

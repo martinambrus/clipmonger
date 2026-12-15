@@ -261,10 +261,11 @@ fn stored_metadata_capture_can_be_pinned_and_unpinned() {
 
 #[test]
 fn unknown_typed_guard_whole_mixed_capture_has_one_stub_and_stops_reads() {
-    let fixture = Fixture::new(config(4));
+    let fixture = Fixture::new(config(16));
     let transfer = Transfer::new([
         ("text/plain", Read::Bytes(b"ok".to_vec())),
         ("text/html", Read::TooLarge),
+        ("image/png", Read::Bytes(b"\x89PNG\r\n\x1a\n".to_vec())),
     ]);
     assert!(capture(
         &fixture,
@@ -280,11 +281,15 @@ fn unknown_typed_guard_whole_mixed_capture_has_one_stub_and_stops_reads() {
     ));
     assert_eq!(
         *transfer.reads.borrow(),
-        [("text/plain".to_string(), 4), ("text/html".to_string(), 4)]
+        [
+            ("text/plain".to_string(), 16),
+            ("image/png".to_string(), 16),
+            ("text/html".to_string(), 16)
+        ]
     );
     let clip = fixture.assert_stub("text/html");
     assert!(clip["preview"].as_str().unwrap().contains("size unknown"));
-    assert!(!clip["preview"].as_str().unwrap().contains(">4"));
+    assert!(!clip["preview"].as_str().unwrap().contains(">16"));
 }
 
 #[test]
@@ -355,10 +360,10 @@ fn duplicate_mime_is_read_once_and_produces_one_stub() {
 #[test]
 fn distinct_stubs_are_retained_without_sleep_or_proc_dependency() {
     let fixture = Fixture::new(config(4));
-    for _ in 0..2 {
+    for size in [5, 6] {
         assert!(capture(
             &fixture,
-            &event(&[("image/png", Some(5))], false),
+            &event(&[("image/png", Some(size))], false),
             &Transfer::new([])
         ));
     }

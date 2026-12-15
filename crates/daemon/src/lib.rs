@@ -1006,7 +1006,7 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 // Bound metadata before cloning any producer-controlled names or vectors.
-const MAX_CAPTURE_FORMATS: usize = 32;
+const MAX_CAPTURE_FORMATS: usize = clipmonger_core::config::MAX_MONITOR_FORMATS;
 /// Sanity cap on the formats an owner advertises, before filtering.
 const MAX_CAPTURE_OFFERS: usize = 256;
 const MAX_CAPTURE_MIME_BYTES: usize = 128;
@@ -1027,7 +1027,15 @@ fn wanted_offers(
     cfg: &clipmonger_core::Config,
 ) -> Vec<OversizeEntry> {
     let mut wanted: Vec<OversizeEntry> = Vec::new();
-    for offer in &event.offers {
+    // Keep plain text, then pictures, then other wanted names in advertised
+    // order. Unwanted raw names cannot crowd a useful format out of the cap.
+    let offers = (0..4).flat_map(|priority| {
+        event
+            .offers
+            .iter()
+            .filter(move |offer| capture_offer_priority(&offer.mime, cfg) == priority)
+    });
+    for offer in offers.take(MAX_CAPTURE_OFFERS) {
         if !valid_capture_mime(&offer.mime)
             || !capture::wanted_format(&offer.mime, &cfg.monitor.formats)
             || (cfg.privacy.strict && !capture::plain_text(&offer.mime))
@@ -1043,7 +1051,20 @@ fn wanted_offers(
             });
         }
     }
+    wanted.truncate(MAX_CAPTURE_FORMATS);
     wanted
+}
+
+fn capture_offer_priority(mime: &str, cfg: &clipmonger_core::Config) -> u8 {
+    if !valid_capture_mime(mime) || !capture::wanted_format(mime, &cfg.monitor.formats) {
+        3
+    } else if capture::plain_text(mime) {
+        0
+    } else if mime.starts_with("image/") {
+        1
+    } else {
+        2
+    }
 }
 
 #[derive(Default)]
@@ -3986,17 +4007,8 @@ impl DaemonState {
         if self.blank_capture(payloads, capture && !extras.initial)? {
             return Ok(IngestOutcome::Skipped("blank"));
         }
-        if extras.initial && !payloads.is_empty() {
-            let store = self.store_read()?;
-            let store = store
-                .as_ref()
-                .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
-            if store
-                .contains_payloads(payloads)
-                .map_err(|_| IpcError::new("unavailable", "startup history query failed".into()))?
-            {
-                return Ok(IngestOutcome::Skipped("initial observation"));
-            }
+        if self.known_initial_payloads(extras.initial, payloads)? {
+            return Ok(IngestOutcome::Skipped("initial observation"));
         }
         // Privacy refusals leave Ignore next armed for a storable copy.
         let ignored_by_pattern = self.ignored_by_pattern(payloads);
@@ -4016,8 +4028,7 @@ impl DaemonState {
                 .record_privacy_skip("pattern", capture, extras.initial)
                 .map(|_| IngestOutcome::Skipped("pattern"));
         }
-        if origin != "windows" && capture && !extras.initial && self.take_skip_next() {
-            self.note_skip("skip_next");
+        if origin != "windows" && self.ignore_capture_once(capture, extras.initial) {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if origin != "windows" && self.capture_merged(origin, sensitive, payloads, capture) {
@@ -4038,8 +4049,7 @@ impl DaemonState {
             extras.picture = OfficePicture::default();
         }
         // A Windows companion read can discover a privacy exclusion after text.
-        if origin == "windows" && capture && !extras.initial && self.take_skip_next() {
-            self.note_skip("skip_next");
+        if origin == "windows" && self.ignore_capture_once(capture, extras.initial) {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if origin == "windows" && self.capture_merged(origin, sensitive, payloads, capture) {
@@ -4062,6 +4072,23 @@ impl DaemonState {
             extras.picture = OfficePicture::default();
         }
         self.store_capture_pair(origin, sensitive, payloads, capture, extras, &cfg)
+    }
+
+    fn known_initial_payloads(
+        &self,
+        initial: bool,
+        payloads: &[(String, Vec<u8>)],
+    ) -> Result<bool, IpcError> {
+        if !initial || payloads.is_empty() {
+            return Ok(false);
+        }
+        let store = self.store_read()?;
+        let store = store
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
+        store
+            .contains_payloads(payloads)
+            .map_err(|_| IpcError::new("unavailable", "startup history query failed".into()))
     }
 
     fn lock_capture_ingest(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -4392,21 +4419,9 @@ impl DaemonState {
         transfer: &T,
         mut log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
-        if self.primary_capture_suppressed(event.origin) {
+        let Some(previous_read) = self.capture_read_allowed(origin, event, transfer)? else {
             return Ok(false);
-        }
-        if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
-            self.remember_sensitive_selection(transfer, event.origin);
-        }
-        if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive, event.initial) {
-            return skipped;
-        }
-        let previous_read = self
-            .last_capture_read
-            .load(std::sync::atomic::Ordering::SeqCst);
-        if self.refill_of_read_copy(event) {
-            return Ok(false);
-        }
+        };
         let Some((cfg, mut wanted)) = self.capture_offers(event)? else {
             return Ok(false);
         };
@@ -4486,15 +4501,9 @@ impl DaemonState {
             self.note_capture_unread();
             return Ok(false);
         }
-        if short_windows_capture(origin, cfg.monitor.min_len, &payloads) {
-            if !self.blank_capture(&trim_text_terminators(&payloads), !event.initial)?
-                && !event.initial
-            {
-                self.note_skip("short");
-            }
-            return Ok(false);
-        }
-        if !read_failed && self.suppress_capture(origin, event, &payloads) {
+        if self.capture_is_short(origin, event, &cfg.monitor, &payloads)?
+            || (!read_failed && self.suppress_capture(origin, event, &payloads))
+        {
             return Ok(false);
         }
         let mut extras = if split {
@@ -4514,6 +4523,47 @@ impl DaemonState {
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
+    fn capture_read_allowed<T: clipmonger_platform::traits::ClipboardTransfer>(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        transfer: &T,
+    ) -> Result<Option<bool>, IpcError> {
+        if self.primary_capture_suppressed(event.origin) {
+            return Ok(None);
+        }
+        if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
+            self.remember_sensitive_selection(transfer, event.origin);
+        }
+        if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive, event.initial) {
+            return skipped.map(|_| None);
+        }
+        let previous_read = self
+            .last_capture_read
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if self.refill_of_read_copy(event) {
+            return Ok(None);
+        }
+        Ok(Some(previous_read))
+    }
+
+    fn capture_is_short(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        monitor: &clipmonger_core::config::MonitorConfig,
+        payloads: &[(String, Vec<u8>)],
+    ) -> Result<bool, IpcError> {
+        if !short_windows_capture(origin, monitor.min_len, payloads) {
+            return Ok(false);
+        }
+        if !self.blank_capture(&trim_text_terminators(payloads), !event.initial)? && !event.initial
+        {
+            self.note_skip("short");
+        }
+        Ok(true)
+    }
+
     fn capture_offers(
         &self,
         event: &clipmonger_platform::types::CaptureEvent,
@@ -4531,21 +4581,7 @@ impl DaemonState {
                 .record_privacy_skip("strict", true, event.initial)
                 .map(|_| None);
         }
-        // Qt offers an image in some 35 formats; only the wanted ones count
-        // against MAX_CAPTURE_FORMATS, the raw list only against a sanity cap.
-        if event.offers.len() > MAX_CAPTURE_OFFERS {
-            return Err(IpcError::new(
-                "backend",
-                "too many capture formats".to_string(),
-            ));
-        }
         let wanted = wanted_offers(event, &cfg);
-        if wanted.len() > MAX_CAPTURE_FORMATS {
-            return Err(IpcError::new(
-                "backend",
-                "too many capture formats".to_string(),
-            ));
-        }
         Ok(Some((cfg, wanted)))
     }
 
@@ -4901,6 +4937,14 @@ impl DaemonState {
 
     /// Disarm "ignore next copy", returning whether it was armed: the copy
     /// at hand is the one to ignore.
+    fn ignore_capture_once(&self, capture: bool, initial: bool) -> bool {
+        if !capture || initial || !self.take_skip_next() {
+            return false;
+        }
+        self.note_skip("skip_next");
+        true
+    }
+
     fn take_skip_next(&self) -> bool {
         self.skip_next_copy
             .swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -8272,7 +8316,7 @@ mod tests {
             ],
         )
         .expect("the text copy is stored");
-        assert_eq!(formats, ["text/html", "text/plain", "text/rtf"]);
+        assert_eq!(formats, ["text/plain", "text/html", "text/rtf"]);
     }
 
     #[test]
@@ -8373,7 +8417,7 @@ mod tests {
             ],
         )
         .expect("the copy is stored");
-        assert_eq!(formats, ["image/png", "text/html", "text/plain"]);
+        assert_eq!(formats, ["text/plain", "image/png", "text/html"]);
     }
 
     #[test]

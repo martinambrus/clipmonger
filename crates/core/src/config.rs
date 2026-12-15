@@ -70,6 +70,21 @@ pub fn parse_format_limits(text: &str) -> Result<BTreeMap<String, u64>, String> 
     Ok(limits)
 }
 
+/// Maximum number of configured capture formats.
+pub const MAX_MONITOR_FORMATS: usize = 32;
+
+fn deserialize_monitor_formats<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let formats = Vec::<String>::deserialize(deserializer)?;
+    if formats.len() > MAX_MONITOR_FORMATS {
+        return Err(serde::de::Error::custom(
+            "monitor.formats accepts at most 32 formats",
+        ));
+    }
+    Ok(formats)
+}
+
 fn default_formats() -> Vec<String> {
     CANONICAL_FORMATS.iter().map(ToString::to_string).collect()
 }
@@ -213,7 +228,10 @@ pub struct PasteChord {
 /// `[monitor]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonitorConfig {
-    #[serde(default = "default_formats")]
+    #[serde(
+        default = "default_formats",
+        deserialize_with = "deserialize_monitor_formats"
+    )]
     pub formats: Vec<String>,
     /// Per-class byte caps; absent or zero means no own limit.
     /// See [`format_class`] for the canonical MIME mapping.
@@ -536,7 +554,7 @@ config_env_overrides! {
         env_str("CLIPMONGER_MONITOR_PRIMARY_DEBOUNCE_MS").and_then(|v| v.parse().ok());
     monitor.capture_primary: bool =
         env_str("CLIPMONGER_MONITOR_CAPTURE_PRIMARY").and_then(|v| v.parse().ok());
-    monitor.formats: Vec<String> = env_list("CLIPMONGER_MONITOR_FORMATS");
+    monitor.formats: Vec<String> = env_list("CLIPMONGER_MONITOR_FORMATS").filter(|formats| formats.len() <= MAX_MONITOR_FORMATS);
     monitor.office_picture_split: Vec<String> = env_list("CLIPMONGER_MONITOR_OFFICE_PICTURE_SPLIT");
     monitor.ignores: Vec<String> = env_list("CLIPMONGER_MONITOR_IGNORES");
     history.max_images: u64 = env_str("CLIPMONGER_HISTORY_MAX_IMAGES").and_then(|v| v.parse().ok());
@@ -894,7 +912,15 @@ fn keep_setting(
     }
     problems.push(ConfigLoadProblem {
         key: path.join("."),
-        reason: "invalid type or value".into(),
+        reason: if path == ["monitor", "formats"]
+            && value
+                .as_array()
+                .is_some_and(|formats| formats.len() > MAX_MONITOR_FORMATS)
+        {
+            "at most 32 formats".into()
+        } else {
+            "invalid type or value".into()
+        },
     });
     false
 }
@@ -985,6 +1011,33 @@ fn env_list(key: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_monitor_format_file_reports_the_count_and_keeps_other_settings() {
+        let config = format!(
+            "[monitor]\nmax_bytes=123\nformats=[{}]\n",
+            (0..33)
+                .map(|i| format!("'application/x-{i}'"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let mut problems = Vec::new();
+        let loaded = Config::load_bytes(config.as_bytes(), &mut problems).unwrap();
+        assert_eq!(loaded.monitor.max_bytes, 123);
+        assert_eq!(loaded.monitor.formats, Config::default().monitor.formats);
+        assert_eq!(problems[0].key, "monitor.formats");
+        assert_eq!(problems[0].reason, "at most 32 formats");
+    }
+
+    #[test]
+    fn monitor_formats_rejects_more_than_32_names() {
+        let mut config = serde_json::to_value(Config::default()).unwrap();
+        config["monitor"]["formats"] = serde_json::json!((0..33)
+            .map(|i| format!("application/x-{i}"))
+            .collect::<Vec<_>>());
+        let error = serde_json::from_value::<Config>(config).unwrap_err();
+        assert!(error.to_string().contains("at most 32"), "{error}");
+    }
 
     #[test]
     fn popup_search_defaults_and_modes_round_trip() {

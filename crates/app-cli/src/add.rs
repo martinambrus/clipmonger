@@ -172,6 +172,29 @@ mod tests {
     }
 
     #[test]
+    fn add_does_not_repeat_a_second_upload_request() {
+        let mut adds = 0;
+        let error = add_with(
+            &mut |method, _| {
+                if method == "config.get" {
+                    return Ok(json!({"config":{"max_bytes":4}}));
+                }
+                assert_eq!(method, "history.add");
+                adds += 1;
+                let mut error = IpcError::new("upload_required", "limits changed again".into());
+                error.retryable = true;
+                Err(error)
+            },
+            "text/plain",
+            b'1',
+            &b"23456"[..],
+        )
+        .unwrap_err();
+        assert_eq!(adds, 2);
+        assert_eq!(error.code, "upload_required");
+    }
+
+    #[test]
     fn add_limit_metadata_and_config_errors_without_sockets() {
         for config in [
             json!({"config":{"max_bytes":4,"format_limits":{"text":100}}}),

@@ -235,6 +235,7 @@ pub trait ForegroundApp: Send {
 
 /// One immutable native offer and its bounded reader, retained for a whole capture.
 pub struct CaptureSnapshot {
+    /// Privacy and format metadata belonging to this offer.
     pub event: CaptureEvent,
     reader: std::sync::Mutex<Box<CaptureReader>>,
 }
@@ -242,6 +243,8 @@ pub struct CaptureSnapshot {
 type CaptureReader = dyn FnMut(&str, u64) -> Result<Vec<u8>> + Send;
 
 impl CaptureSnapshot {
+    /// Retain the reader and its native offer for the lifetime of a capture.
+    #[must_use]
     pub fn new(
         event: CaptureEvent,
         reader: impl FnMut(&str, u64) -> Result<Vec<u8>> + Send + 'static,

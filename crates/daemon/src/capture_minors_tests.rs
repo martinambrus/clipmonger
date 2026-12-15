@@ -261,3 +261,88 @@ fn retained_wayland_offer_rechecks_privacy_and_never_uses_live_reads() {
         }
     }
 }
+
+#[test]
+fn large_target_lists_keep_prioritized_formats_and_ignore_long_names() {
+    for count in [40, 300] {
+        let (_dir, state) = tests::fresh_state(&format!("t21-many-targets-{count}"));
+        let mut names: Vec<_> = (0..count)
+            .map(|i| format!("application/x-extra-{i}"))
+            .collect();
+        names.extend([
+            format!("application/{}", "x".repeat(130)),
+            "image/png".into(),
+            "text/plain".into(),
+        ]);
+        state.config.lock().unwrap().monitor.formats = names.clone();
+        let transfer = FakeTransfer::new(
+            names.clone(),
+            names
+                .iter()
+                .map(|mime| {
+                    (
+                        mime.clone(),
+                        if mime == "image/png" {
+                            b"\x89PNG\r\n\x1a\nimage".to_vec()
+                        } else {
+                            b"kept".to_vec()
+                        },
+                    )
+                })
+                .collect(),
+            None,
+        );
+        let mut observed = event("text/plain", 4);
+        observed.offers = names
+            .into_iter()
+            .map(|mime| FormatOffer {
+                mime,
+                bytes_hint: None,
+            })
+            .collect();
+        assert!(state
+            .capture_event("x11", &observed, &transfer, |_| {})
+            .unwrap());
+        let rows = state.handle("history.list", &json!({})).unwrap();
+        let formats = rows["clips"][0]["formats"].as_array().unwrap();
+        assert_eq!(formats.len(), 32);
+        assert!(formats.contains(&json!("text/plain")));
+        assert!(formats.contains(&json!("image/png")));
+        assert!(!formats
+            .iter()
+            .any(|mime| mime.as_str().unwrap().len() > 128));
+    }
+}
+
+#[test]
+fn windows_exclusion_during_the_first_read_preserves_ignore_next() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use clipmonger_platform::types::{Affinity, Error, PayloadMap, Result};
+    struct Excluded;
+    impl ClipboardTransfer for Excluded {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            Ok(vec![])
+        }
+        fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
+            Err(Error::CaptureExcluded)
+        }
+        fn write(&self, _: &PayloadMap) -> Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+    }
+    let (_dir, state) = tests::fresh_state("t21-windows-first-read-exclusion");
+    state
+        .skip_next_copy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut observed = event("text/plain", 6);
+    observed.native_sequence = Some(42);
+    assert!(!state
+        .capture_event("windows", &observed, &Excluded, |_| {})
+        .unwrap());
+    assert!(state.skip_next_armed());
+    assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+}
