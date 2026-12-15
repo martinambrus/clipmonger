@@ -23,6 +23,7 @@ export default class ClipmongerExtension extends Extension {
     placer = null;
     permanents = null;
     paste = null;
+    disconnectSettings = null;
     enable() {
         useNativeSha256(nativeSha256);
         useNativeBase64((bytes) => GLib.base64_encode(bytes), (text) => GLib.base64_decode(text));
@@ -69,9 +70,15 @@ export default class ClipmongerExtension extends Extension {
         };
         const placer = new PopupPlacer();
         this.placer = placer;
+        let cfg = mergeConfig(null);
+        const updateDenylist = () => {
+            diff.denylist = [...cfg.privacy.denylist, ...(settings.get_strv('denylist') ?? []), ...cfg.monitor.ignores];
+        };
+        const settingsHandler = settings.connect('changed::denylist', updateDenylist);
+        this.disconnectSettings = () => settings.disconnect(settingsHandler);
         this.ipc.onConfig = (result) => {
-            const cfg = mergeConfig(result);
-            diff.denylist = [...cfg.privacy.denylist, ...prefDenylist, ...cfg.monitor.ignores];
+            cfg = mergeConfig(result);
+            updateDenylist();
             diff.maxBytes = cfg.monitor.max_bytes;
             diff.formatLimits = cfg.monitor.format_limits;
             diff.officePictureSplit = cfg.monitor.office_picture_split;
@@ -89,6 +96,8 @@ export default class ClipmongerExtension extends Extension {
         placer.enable();
     }
     disable() {
+        this.disconnectSettings?.();
+        this.disconnectSettings = null;
         this.placer?.disable();
         this.permanents?.disable();
         this.paste?.disable();
