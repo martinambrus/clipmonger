@@ -3617,6 +3617,64 @@ async function extensionFixture() {
     return { ...f, extension, relays };
 }
 
+for (const shape of ['allowed-to-denied', 'reported-allowed-to-denied', 'denied-to-allowed', 'allowed-unchanged'] as const) {
+  test(`fix8 actual enable wiring judges both startup sources: ${shape}`, async () => {
+    const f = await extensionFixture(); const { extension, relays } = f;
+    extension.enable();
+    nativeMimeTypes = ['text/plain'];
+    focusWindow = { get_gtk_application_id: () => shape === 'denied-to-allowed' ? 'private-editor' : 'allowed-editor' };
+    text = 'copy before disable'; ownerChanged!();
+    try {
+      if (shape === 'reported-allowed-to-denied') await relays[0].pollOnce();
+      const reportsBefore = f.frames.length;
+      const readsBefore = textReads;
+      extension.disable();
+      assert.equal(selectionHandlers.size, 0); assert.equal(timers.size, 0);
+      if (shape.includes('to-denied')) {
+        focusWindow = { get_gtk_application_id: () => 'private-editor' };
+        text = 'different private copy while disabled'; ownerChanged!();
+        assert.deepEqual(nativeMimeTypes, ['text/plain']);
+        assert.equal(selectionHandlers.size, 0, 'the disabled extension cannot see the replacement owner');
+      } else {
+        focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
+      }
+      extension.enable(); const next = relays[1];
+      assert.equal(selectionHandlers.size, 1);
+      for (let i = 0; i < 5; i++) await next.pollOnce();
+      if (shape === 'allowed-unchanged') {
+        assert.equal(f.frames.length, 1, 'an unchanged allowed clipboard is reported once by the startup relay');
+        assert.equal(textReads, 1);
+        const params = f.frames[0].params as any;
+        assert.equal(params.event.initial, true);
+        assert.equal(Buffer.from(params.payloads['text/plain'], 'base64').toString(), text);
+      } else {
+        assert.equal(f.frames.length, reportsBefore, 'either denylisted source refuses the startup clipboard');
+        assert.equal(textReads, readsBefore, 'startup refusal must precede every content read');
+        assert.deepEqual(contentReads, []);
+        assert.ok(next.privacyMemory.refusedSource, 'the startup refusal stays remembered');
+        focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
+        await next.pollOnce();
+        assert.equal(f.frames.length, reportsBefore, 'moving focus cannot release the refused clipboard');
+        assert.equal(textReads, readsBefore);
+      }
+      const reportsAfterStartup = f.frames.length;
+      focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
+      text = 'new public copy after enable'; ownerChanged!();
+      focusWindow = { get_gtk_application_id: () => 'private-editor' };
+      await next.pollOnce(); await next.pollOnce();
+      assert.equal(f.frames.length, reportsAfterStartup + 1, 'an observed owner change uses only its own allowed copy-time source');
+      const params = f.frames.at(-1)!.params as any;
+      assert.equal(params.event.initial, false); assert.equal(params.event.source_app, 'allowed-editor');
+      assert.equal(Buffer.from(params.payloads['text/plain'], 'base64').toString(), text);
+      assert.equal(next.privacyMemory.refusedSource, null);
+    } finally {
+      extension.disable();
+      assert.equal(selectionHandlers.size, 0); assert.equal(timers.size, 0);
+      assert.deepEqual(missingRemovals, []);
+    }
+  });
+}
+
 for (const offChange of ['none', 'signal-same-mimes', 'missed-signal-new-mimes'] as const) {
   test(`fix5 item2 actual enable wiring retains copy-time focus across lock: ${offChange}`, async () => {
     const f = await extensionFixture();
@@ -3969,19 +4027,13 @@ for (const shape of ['refused-before-lock', 'allowed-before-lock', 'popup-focus'
         focusWindow = { get_gtk_application_id: () => shape === 'allowed-before-lock' ? 'private-editor' : 'allowed-editor' };
         extension.enable(); const next = relays[cycle + 1];
         for (let i = 0; i < 5; i++) await next.pollOnce();
-        if (shape === 'allowed-before-lock') {
-          assert.equal(f.frames.length, 1, 'the allowed pre-lock copy is reported once at startup');
-          const params = f.frames[0].params as any;
-          assert.equal(params.event.initial, true); assert.equal(params.event.source_app, 'allowed-editor');
-          assert.equal(Buffer.from(params.payloads['text/plain'], 'base64').toString(), text);
-        } else {
-          assert.equal(f.frames.length, 0); assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
-        }
+        assert.equal(f.frames.length, 0, 'either remembered or current denylisted focus refuses the startup copy');
+        assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
       }
       focusWindow = { get_gtk_application_id: () => 'allowed-editor' };
       text = 'new public copy after lock cycles'; ownerChanged!();
       await relays.at(-1).pollOnce();
-      assert.equal(f.frames.length, shape === 'allowed-before-lock' ? 2 : 1);
+      assert.equal(f.frames.length, 1);
       assert.equal((f.frames.at(-1)!.params as any).event.initial, false);
     } finally {
       extension.disable(); assert.equal(selectionHandlers.size, 0); assert.equal(timers.size, 0);
