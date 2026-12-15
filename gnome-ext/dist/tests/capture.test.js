@@ -6335,6 +6335,70 @@ for (const row of [8, 9, 10]) {
         });
     }
 }
+for (const companion of ['image/png', 'text/html']) {
+    test(`round7 item1 strict Latin-1 text survives a ${companion} companion`, async () => {
+        const f = fixture(false, new PollDiff({ strict: true }));
+        const target = 'text/plain;charset=iso-8859-1';
+        const reads = [];
+        mimeRead = () => [companion, target];
+        boundedTransfer = (_type, mime, _bound, stream, _cancel, done) => {
+            reads.push(mime);
+            stream.write(Buffer.from('café', 'latin1'));
+            done(null, { ok: true });
+        };
+        try {
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            const params = f.frames[0].params;
+            assert.deepEqual(params.payloads, [{ mime: 'text/plain;charset=utf-8', inline_b64: Buffer.from('café').toString('base64') }]);
+            assert.deepEqual(params.event.offers, [{ mime: 'text/plain;charset=utf-8', bytes_hint: 5 }]);
+            assert.deepEqual(reads, [target]);
+            assert.deepEqual(contentReads, []);
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            assert.deepEqual(reads, [target]);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+for (const target of ['text/x-unknown', 'text/plain;charset=unknown-charset', 'text/plain;format=flowed']) {
+    test(`round7 item1 strict unknown text stays refused: ${target}`, async () => {
+        const f = fixture(false, new PollDiff({ strict: true }));
+        mimeRead = () => [target, 'image/png'];
+        try {
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            const params = f.frames[0].params;
+            assert.equal(params.event.sensitive, false);
+            assert.deepEqual(params.event.offers, [{ mime: 'image/png', bytes_hint: null }]);
+            assert.deepEqual(payloadMap(params.payloads), {});
+            assert.equal(textReads, 0);
+            assert.deepEqual(contentReads, []);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('round7 item1 strict normalized text still honors a password hint beyond the capture cap', async () => {
+    const f = fixture(false, new PollDiff({ strict: true }));
+    mimeRead = () => ['image/png', 'text/plain;charset=iso-8859-1',
+        ...Array.from({ length: 255 }, (_, index) => `application/x-${index}`), PASSWORD_HINT_MIME];
+    try {
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        const params = f.frames[0].params;
+        assert.equal(params.event.sensitive, true);
+        assert.deepEqual(params.event.offers, []);
+        assert.deepEqual(payloadMap(params.payloads), {});
+        assert.deepEqual(contentReads, []);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
 for (const charset of ['US-ASCII', 'UTF-16LE']) {
     for (const release of ['expiry', 'owner']) {
         test(`round6 item3 deterministic identity conversion refusal is cached: charset=${charset}, release=${release}`, async () => {

@@ -556,13 +556,18 @@ export class CaptureRelay {
       });
       if (reads.cancelled || this.captureBlockedByDenylist()) return;
       const boundedMimes = mimes.slice(0, 256);
+      const negotiatedMimes = boundedMimes.map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) ||
+        (CHARSET_TEXT_MIME.test(mime) && textCharacterWidth(textCharset(mime)) !== null)) ? 'text/plain' : mime);
+      // Strict classification must see the text that negotiation can produce.
+      // Keep every original name too, so no password hint is hidden by the cap.
+      const preflightMimes = [...mimes, ...negotiatedMimes];
       const limitsKey = JSON.stringify([this.diff.maxBytes, this.diff.formatLimits]);
       if (limitsKey !== this.binaryLimitsKey) {
         this.binaryLimitsKey = limitsKey;
         this.binaryOffers.clear(); this.textOffer = null; this.identityOffer = null;
       }
       // Privacy signals precede source refusal decisions and ordinary reads.
-      const privacy = this.diff.preflight(mimes);
+      const privacy = this.diff.preflight(preflightMimes);
       if (privacy?.kind === 'Sensitive') {
         const key = boundedMimes.join('\n');
         if (this.sensitiveRead?.key !== key || this.sensitiveRead.generation !== ownerGeneration)
@@ -613,7 +618,7 @@ export class CaptureRelay {
         this.ipc.relay.recordSuccess();
         return;
       }
-      const sourcePrivacy = this.diff.preflight(mimes, focusedAppIds);
+      const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
       if (this.selectionHandler !== null) {
         if (this.refusedSource && this.refusedSource.generation !== ownerGeneration) this.refusedSource = null;
         if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist')
@@ -631,7 +636,7 @@ export class CaptureRelay {
         this.identityReadFailures = 0;
       }
       // Select UTF-8 MIME variants alike, but request the owner's original name.
-      const selected = this.diff.captureMimes(boundedMimes.map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
+      const selected = this.diff.captureMimes(negotiatedMimes);
       // A producer can change its advertised formats without a new owner.
       // Keep at most the formats this poll can actually report. Expired
       // password identities must also release their cached refusals.
