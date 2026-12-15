@@ -1363,6 +1363,21 @@ fn matches_startup_stub(
 
 // A refused payload is never read just to recognize an echo. Its MIME and
 // known size still distinguish unrelated all-limited copies cheaply.
+fn capture_write_payloads(items: &[(String, Vec<u8>)], cfg: &clipmonger_core::Config) -> Vec<(String, Vec<u8>)> {
+    use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+    let event = CaptureEvent {
+        origin: CaptureOrigin::Clipboard,
+        sensitive: false, initial: false, native_sequence: None,
+        selection_indicator: None, source_apps: vec![],
+        offers: items.iter().take(MAX_CAPTURE_OFFERS).map(|(mime, _)| FormatOffer {
+            mime: mime.clone(), bytes_hint: None,
+        }).collect(),
+    };
+    wanted_offers(&event, cfg).into_iter().filter_map(|entry| {
+        items.iter().find(|(mime, _)| *mime == entry.mime).cloned()
+    }).collect()
+}
+
 fn limited_payload_identity(payloads: &[(String, Vec<u8>)]) -> String {
     oversize_identity(
         &payloads
@@ -3032,14 +3047,8 @@ impl DaemonState {
     ) -> Result<T, E> {
         let expected = self.config.lock().ok().and_then(|cfg| {
             let hash = |items: &[(String, Vec<u8>)]| {
-                if items.len() > MAX_CAPTURE_FORMATS {
-                    return None;
-                }
                 let mut wanted = Vec::new();
-                let mut limited = items.to_vec();
-                limited.retain(|(mime, _)| {
-                    valid_capture_mime(mime) && wanted_capture_mime(mime, &cfg)
-                });
+                let mut limited = capture_write_payloads(items, &cfg);
                 if limited.is_empty() {
                     return None;
                 }
