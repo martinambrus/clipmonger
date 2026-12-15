@@ -85,6 +85,26 @@ globalThis.__captureShell = {
     Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
     GLib: { uuid_string_random: () => '11111111-2222-4333-8444-555555555555', get_monotonic_time: () => 0, ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes) => new OwnedBytes(bytes) },
         compute_checksum_for_bytes: (_type, bytes) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
+        convert: (bytes, to, from) => {
+            assert.equal(to, 'UTF-8');
+            if (/^(iso-8859-1|latin1)$/i.test(from))
+                return [new TextEncoder().encode(Buffer.from(bytes).toString('latin1')), bytes.length];
+            if (/^(us-ascii|ascii)$/i.test(from)) {
+                if (bytes.some(byte => byte > 127))
+                    throw new Error('invalid ASCII');
+                return [bytes.slice(), bytes.length];
+            }
+            if (!/^utf-?8$/i.test(from))
+                throw new Error('unknown charset');
+            for (let missing = 0; missing <= Math.min(3, bytes.length); missing++) {
+                try {
+                    new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytes.length - missing));
+                    return [bytes.slice(0, bytes.length - missing), bytes.length - missing];
+                }
+                catch { /* a bounded transfer may end inside the last character */ }
+            }
+            throw new Error('invalid UTF-8');
+        },
         PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
         timeout_add: (_priority, ms, fn) => {
             const id = nextTimer++;
@@ -4414,3 +4434,72 @@ test('fix4 item1 disabled no-signal capture still expires password memory withou
         f.relay.stop();
     }
 });
+for (const [charset, value, bound] of [
+    ['iso-8859-1', 'sëcret', 1024], ['utf-8', 'sëcret', 1024],
+    ['iso-8859-1', 'ë'.repeat(10000), 31], ['utf-8', 'ë'.repeat(10000), 32],
+]) {
+    test(`fix5 item1 marked ${charset} normalizes a ${value.length}-character secret at bound ${bound}`, async () => {
+        const f = fixture(false, new PollDiff({ maxBytes: bound }));
+        const raw = charset === 'iso-8859-1' ? Buffer.from(value, 'latin1') : new TextEncoder().encode(value);
+        const bounds = [];
+        boundedTransfer = (_type, _target, max, stream, _cancel, done) => {
+            bounds.push(max);
+            stream.write(raw.subarray(0, max));
+            done(null, { ok: true });
+        };
+        text = value;
+        mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
+        try {
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            assert.equal(f.frames[0].params.event.sensitive, true);
+            const utf8 = new TextEncoder().encode(value);
+            const expected = createHash('sha256').update(utf8.subarray(0, bound + 1)).digest('hex')
+                + (utf8.length >= bound + 1 ? ':oversize' : '');
+            assert.equal(f.relay.sensitiveTextHash, expected, 'identity is a UTF-8 byte prefix');
+            assert.ok(bounds.every(max => max <= 4 * (bound + 1)), 'native transfers stay bounded');
+            boundedTransfer = sensitiveTransfer;
+            mimeRead = () => ['text/plain;charset=utf-8'];
+            ownerChanged();
+            await f.poll();
+            assert.equal(f.frames.length, 1, 'UTF-8 re-offer stays private');
+            text = 'new public copy';
+            ownerChanged();
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+for (const [charset, raw] of [
+    ['us-ascii', new Uint8Array([0xff])], ['utf-8', new Uint8Array([0xc3])],
+    ['unknown-charset', new Uint8Array([0x61])],
+]) {
+    test(`fix5 item1 invalid or unsupported ${charset} is a failed read without a raw hash`, async () => {
+        const f = fixture();
+        mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        text = 'previous valid secret';
+        try {
+            await f.poll();
+            const previous = f.relay.sensitiveTextHash;
+            boundedTransfer = (_t, _m, _b, stream, _c, done) => {
+                stream.write(raw);
+                done(null, { ok: true });
+            };
+            mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
+            ownerChanged();
+            for (let i = 0; i < 4; i++)
+                await f.poll();
+            assert.equal(f.relay.sensitiveTextHash, previous);
+            assert.equal(f.relay.sensitiveRead.failures, 3);
+            assert.equal(f.relay.sensitiveRead.hashed, false);
+            assert.equal(textReads, 1, 'no unbounded St fallback for invalid or unknown encodings');
+            assert.equal(f.frames.length, 2, 'the marker is still reported once');
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}

@@ -123,9 +123,28 @@ function contentOffer(mime, bytes, limit) {
         return { mime, sizeHint: 0 };
     return bytes.length > limit ? { mime, sizeHint: bytes.length } : { mime, bytes, hash: nativeSha256(bytes) };
 }
+/** St treats the standard text targets as UTF-8 unless a charset is declared.
+ * Native conversion rejects invalid and unknown encodings instead of remembering
+ * their raw bytes as an identity that ordinary text could never match. */
+function textCharset(target) {
+    const match = /;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(target);
+    return match?.[1] ?? match?.[2] ?? 'UTF-8';
+}
+function normalizedSecret(bytes, charset, truncated, bound) {
+    const [utf8, consumed] = GLib.convert(bytes, 'UTF-8', charset);
+    if (consumed !== bytes.length && !truncated)
+        throw new Error('incomplete clipboard text');
+    // A bounded UTF-8 transfer can split its final character. Its raw prefix
+    // already uses the comparison's byte units, including that partial character.
+    if (/^utf-?8$/i.test(charset))
+        return bytes;
+    if (truncated && utf8.length < bound + 1)
+        throw new Error('incomplete clipboard identity');
+    return utf8;
+}
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
-function readBounded(state, mime, target, limit, maxBytes, identity = false, identityBound = limit) {
+function readBounded(state, mime, target, limit, maxBytes, identity = false, identityBound = limit, normalizeText = false) {
     if (state.unavailable)
         return null;
     let selection;
@@ -156,7 +175,13 @@ function readBounded(state, mime, target, limit, maxBytes, identity = false, ide
             resolve(offer);
         }
         try {
-            const transferBound = identity ? Math.max(limit, identityBound) : limit;
+            const charset = normalizeText ? textCharset(target) : 'UTF-8';
+            // Four source bytes cover a UTF-8 identity byte even for UTF-32. If an
+            // unusual encoding yields less, conversion fails closed rather than
+            // confusing an incomplete identity with a complete short secret.
+            const transferBound = normalizeText && !/^utf-?8$/i.test(charset)
+                ? 4 * (Math.max(limit, identityBound) + 1) - 1
+                : identity ? Math.max(limit, identityBound) : limit;
             selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, transferBound + 1, output, cancellable, (_selection, result) => {
                 try {
                     const ok = selection.transfer_finish(result);
@@ -171,13 +196,14 @@ function readBounded(state, mime, target, limit, maxBytes, identity = false, ide
                     // Password identities keep only a native digest, including a bounded
                     // prefix for oversize data. A matching prefix stays private.
                     if (identity) {
-                        const bytes = output.steal_as_bytes().get_data() ?? new Uint8Array();
-                        const offer = size > Math.min(limit, maxBytes)
-                            ? { mime, sizeHint: size, sizeUnknown: size >= transferBound + 1 }
+                        const raw = output.steal_as_bytes().get_data() ?? new Uint8Array();
+                        const bytes = normalizeText ? normalizedSecret(raw, charset, size >= transferBound + 1, identityBound) : raw;
+                        const offer = bytes.length > Math.min(limit, maxBytes)
+                            ? { mime, sizeHint: bytes.length, sizeUnknown: size >= transferBound + 1 }
                             : contentOffer(mime, bytes, Math.min(limit, maxBytes));
                         // A complete content digest already identifies this bounded text.
                         const identityHash = (bytes.length <= identityBound ? offer.hash : undefined)
-                            ?? nativeSha256(bytes.subarray(0, identityBound + 1)) + (size >= identityBound + 1 ? ':oversize' : '');
+                            ?? nativeSha256(bytes.subarray(0, identityBound + 1)) + (bytes.length >= identityBound + 1 ? ':oversize' : '');
                         finish({ ...offer, identityHash });
                         return;
                     }
@@ -505,7 +531,7 @@ export class CaptureRelay {
                     // St cannot cap a transfer. If Mutter's bounded API is missing,
                     // keep the last known hash rather than pulling a whole secret.
                     const bound = this.diff.maxBytes;
-                    const transfer = readBounded(this.boundedState, 'text/plain', target, bound, bound, true);
+                    const transfer = readBounded(this.boundedState, 'text/plain', target, bound, bound, true, bound, true);
                     const secret = transfer ? await transfer : null;
                     // Mutter may serve the replacement selection while this read waits.
                     // Its text belongs to the new owner, never to the hinted copy.
