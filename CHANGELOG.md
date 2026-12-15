@@ -160,18 +160,13 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- Wayland capture gives up after five seconds when a clipboard source stops
-  responding, so later copies can still reach history. An incomplete copy is
-  not saved.
+- On Wayland, a program that stops sending its clipboard data no longer
+  blocks Clipmonger: it gives up on that copy after five seconds, saves none
+  of it, and keeps saving later copies. This includes the selection copied
+  by highlighting text.
 
-- macOS can keep a backup of broken settings when the disk does not support
-  fully syncing directory entries.
-
-- Windows skips copying raw rich text and private clipboard formats when their
-  advertised size already exceeds a capture limit.
-
-- Windows avoids copying a large bitmap when its picture cannot possibly fit
-  the capture size limit, while still accepting pictures that compress well.
+- On macOS, a damaged settings file is still backed up on drives that cannot
+  flush folder changes to disk.
 
 - A copy that offers more than 32 formats is no longer lost; Clipmonger keeps
   plain text and pictures among the 32 it stores. **Monitor formats** accepts
