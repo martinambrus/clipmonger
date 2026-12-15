@@ -645,10 +645,10 @@ export class CaptureRelay {
           const secret = transfer ? await transfer : null;
           // Mutter may serve the replacement selection while this read waits.
           // Its text belongs to the new owner, never to the hinted copy.
-          // A closed pipe can look like successful empty text. Retry it without
-          // releasing an earlier refusal, and arm when its allowance runs out.
+          // A closed pipe can look like successful empty text. Arm before a
+          // replacement owner can re-offer it, and keep the remaining retries.
           const emptyIdentity = secret != null && (secret.bytes?.length ?? secret.sizeHint ?? 0) === 0;
-          if ((!secret || ownerGeneration !== this.ownerGeneration || (emptyIdentity && observation.failures === 2)) && !observation.uncertain) {
+          if ((!secret || emptyIdentity || ownerGeneration !== this.ownerGeneration) && !observation.uncertain) {
             this.armUncertainText();
             observation.uncertain = true;
           }

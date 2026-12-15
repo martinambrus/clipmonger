@@ -7004,12 +7004,12 @@ for (const kind of ['empty', 'no-text', 'unrelated', 'same-shape']) {
                 textRead = done => done(null);
             await f.poll();
             await f.poll();
-            assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length, kind === 'unrelated' || kind === 'same-shape' ? 1 : 0);
+            assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length, kind === 'no-text' ? 0 : 1);
             textRead = done => done('public copy');
             mimeRead = () => kind === 'unrelated' ? ['text/plain'] : ['text/html', 'text/plain;charset=utf-8'];
             ownerChanged();
             await f.poll();
-            assert.equal(f.frames.length, kind === 'same-shape' || kind === 'unrelated' ? 1 : 2);
+            assert.equal(f.frames.length, kind === 'no-text' ? 2 : 1);
         }
         finally {
             console.warn = warn;
@@ -7368,10 +7368,7 @@ for (const existing of [false, true]) {
             for (let attempt = 1; attempt <= 5; attempt++) {
                 await f.poll();
                 assert.equal(reads, Math.min(attempt, 3), 'empty native answers spend the failed-read allowance');
-                if (existing || attempt >= 3)
-                    assert.equal(f.relay.privacyMemory.uncertainText, true);
-                else
-                    assert.equal(f.relay.privacyMemory.uncertainText, false);
+                assert.equal(f.relay.privacyMemory.uncertainText, true, 'the first empty answer arms at once');
             }
             mimeRead = () => ['text/plain;charset=utf-8'];
             ownerChanged();
@@ -7593,3 +7590,55 @@ test('round3 item1 re-arming extends the global refusal for every text shape', a
         f.relay.stop();
     }
 });
+for (const emptyTries of [1, 2]) {
+    test(`round3 item2 owner changes after ${emptyTries} empty identity answers`, async () => {
+        const f = fixture();
+        try {
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            textRead = done => done('');
+            for (let attempt = 0; attempt < emptyTries; attempt++)
+                await f.poll();
+            assert.equal(textReads, emptyTries);
+            assert.equal(f.relay.sensitiveTextHash, null);
+            mimeRead = () => ['text/plain;charset=utf-8', 'text/html'];
+            textRead = done => done('secret from the replacement owner');
+            ownerChanged();
+            for (let poll = 0; poll < 4; poll++)
+                await f.poll();
+            assert.equal(f.frames.length, 1, 'a replacement must stay private before the retry allowance ends');
+            assert.equal(textReads, emptyTries);
+            assert.deepEqual(contentReads, []);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+for (const replacement of [false, true]) {
+    test(`round3 item2 nonempty retry only lifts for the observed owner, replacement ${replacement}`, async () => {
+        const f = fixture();
+        try {
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            textRead = done => done('');
+            await f.poll();
+            assert.equal(f.relay.privacyMemory.uncertainText, true);
+            let finish = () => { };
+            textRead = done => { finish = done; };
+            const pending = f.poll();
+            await Promise.resolve();
+            if (replacement) {
+                mimeRead = () => ['text/plain'];
+                ownerChanged();
+            }
+            finish('recovered secret');
+            await pending;
+            assert.equal(f.relay.privacyMemory.uncertainText, replacement);
+            assert.equal(f.relay.sensitiveTextHash, replacement ? null : createHash('sha256').update('recovered secret').digest('hex'));
+            assert.equal(f.relay.sensitiveRead.failures, replacement ? 1 : 0);
+            assert.equal(f.relay.sensitiveRead.hashed, !replacement);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
