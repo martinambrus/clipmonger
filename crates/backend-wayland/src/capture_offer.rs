@@ -39,10 +39,17 @@ impl OfferReader {
 impl Drop for OfferReader {
     fn drop(&mut self) {
         self.requests.take();
-        // The protocol library can still be waiting for its initial offer.
-        // Joining only a finished worker keeps snapshot cleanup nonblocking.
-        if let Some(worker) = self.worker.take().filter(JoinHandle::is_finished) {
-            let _ = worker.join();
+        if let Some(worker) = self.worker.take() {
+            // Healthy workers need a moment to notice the closed request channel
+            // and release their connection. A stalled protocol call must not
+            // hold capture cleanup beyond this short grace period.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            while !worker.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -127,6 +134,25 @@ fn serve_reads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_a_healthy_offer_worker_waits_for_connection_cleanup() {
+        let (requests, receiver) = mpsc::channel::<Request>();
+        let cleaned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cleaned = std::sync::Arc::clone(&cleaned);
+        let worker = std::thread::spawn(move || {
+            assert!(receiver.recv().is_err());
+            // Model a watcher releasing its connection after the request loop exits.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            worker_cleaned.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let reader = OfferReader {
+            requests: Some(requests),
+            worker: Some(worker),
+        };
+        drop(reader);
+        assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
+    }
 
     #[test]
     fn dropping_a_stuck_offer_worker_does_not_wait_for_it() {
