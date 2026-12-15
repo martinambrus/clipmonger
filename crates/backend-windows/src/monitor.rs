@@ -300,26 +300,15 @@ fn capture_event_from_offers(
     }
 }
 
-#[cfg(any(windows, test))]
-fn exact_size_hint(mime: &str, size: impl FnOnce() -> Option<u64>) -> Option<u64> {
-    // These reads preserve the entire handle, including any allocation padding.
-    // PNG can fall back to a DIB, and all other canonical reads convert bytes.
-    if mime == "text/rtf" || mime.starts_with("x-os/") {
-        size()
-    } else {
-        None
-    }
-}
-
 #[cfg(windows)]
 fn enumerate_with_source(marker_source: &dyn MarkerSource) -> Offers {
     let mut offers = Vec::new();
     for id in clipboard_win::raw::EnumFormats::new() {
         if let Some(mime) = crate::transfer::imp::mime_for_id(id) {
-            let bytes_hint = exact_size_hint(&mime, || {
-                clipboard_win::raw::size(id).map(|size| size.get() as u64)
+            offers.push(FormatOffer {
+                mime,
+                bytes_hint: None,
             });
-            offers.push(FormatOffer { mime, bytes_hint });
         }
     }
     let mut probe = Vec::new();
@@ -632,28 +621,6 @@ mod tests {
         FormatOffer {
             mime: mime.to_string(),
             bytes_hint: None,
-        }
-    }
-
-    #[test]
-    fn size_hints_only_describe_formats_copied_without_conversion() {
-        for mime in ["text/rtf", "x-os/Private Format"] {
-            assert_eq!(super::exact_size_hint(mime, || Some(64)), Some(64));
-            assert_eq!(super::exact_size_hint(mime, || None), None);
-        }
-        for mime in [
-            "text/plain",
-            "text/plain;charset=utf-8",
-            "text/html",
-            "image/png",
-            "text/uri-list",
-        ] {
-            assert_eq!(
-                super::exact_size_hint(mime, || panic!(
-                    "converted format size must not be queried"
-                )),
-                None
-            );
         }
     }
 
