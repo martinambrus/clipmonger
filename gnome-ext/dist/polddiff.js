@@ -87,6 +87,12 @@ export class PollDiff {
     wants(mime) {
         return this.configuredWants(mime) && (!this.strict || mime.split(';')[0] === 'text/plain' || mime === 'UTF8_STRING');
     }
+    /** A valid nontext name lets the daemon record its strict refusal itself. */
+    strictRefusalMimes(mimes) {
+        const mime = mimes.find(mime => validCaptureMime(mime) && this.configuredWants(mime) &&
+            mime.split(';')[0].trim() !== 'text/plain');
+        return mime ? [mime] : [];
+    }
     /** Select only reportable names before reading; privacy uses the full list. */
     captureMimes(mimes) {
         const usable = [...new Set(mimes.slice(0, MAX_CAPTURE_OFFERS).map(canonicalMime).filter(validCaptureMime))];
