@@ -176,8 +176,8 @@ All on the History tab of Settings:
 - **Monitor formats**: which kinds of content are recorded.
 - **Monitor maximum bytes**: larger copies are not stored. They appear in the
   popup as a **Too large — not saved** row that names the formats, without
-  their content. Copying the same large item again moves that row to the top
-  instead of adding another one.
+  their content. Copying a large item again moves a matching row (same
+  formats and, where known, sizes) to the top instead of adding another one.
 - **Capture primary selection** (Linux only): also record text you select
   with the mouse, not only what you copy.
 - **History retention days**, **History maximum items** and **History maximum
