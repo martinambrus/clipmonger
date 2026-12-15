@@ -7028,10 +7028,11 @@ test('round1 D1 normalized MIME lists and one expiry warning', async () => {
         await f.poll();
         now += 100;
         await f.poll();
-        mimeRead = () => [' TEXT/HTML ', 'text/plain; charset=unsupported'];
+        mimeRead = () => ['text/html', ' TEXT/PLAIN ; charset = "unsupported" '];
         ownerChanged();
         await f.poll();
         assert.equal(f.frames.length, 1);
+        assert.deepEqual(contentReads, []);
         now = 3600 * 1000000 + 1000000;
         await f.poll();
         await f.poll();
@@ -7216,4 +7217,99 @@ test('round1 D7 probe cache is bounded and labels cannot request converter optio
     for (const label of ['UTF-8//IGNORE', 'A;B', 'A\nB', 'a'.repeat(129)])
         assert.equal(textCharacterWidth(label), null);
     assert.equal(charsetProbes.length, before, 'invalid syntax must never reach the native converter');
+});
+for (const state of ['daemon-down', 'paused', 'config-pending']) {
+    test(`round1 F2 ordinary copies do no reads or hashing while ${state}`, async () => {
+        const f = fixture();
+        const ipc = f.relay.ipc;
+        const glib = globalThis.__captureShell.GLib;
+        const checksum = glib.compute_checksum_for_bytes;
+        let hashes = 0;
+        let transfers = 0;
+        glib.compute_checksum_for_bytes = (...args) => { hashes++; return checksum(...args); };
+        boundedTransfer = (_t, _m, _bound, stream, _c, done) => {
+            transfers++;
+            stream.write(new Uint8Array([0x41]));
+            done(null, { ok: true });
+        };
+        mimeRead = () => ['text/plain', 'image/png'];
+        if (state === 'daemon-down')
+            f.connection.state = 'Degraded';
+        if (state === 'paused')
+            f.connection.capturePaused = true;
+        if (state === 'config-pending')
+            ipc.captureReady = false;
+        try {
+            for (let poll = 0; poll < 6; poll++)
+                await f.poll();
+            assert.equal(textReads, 0);
+            assert.deepEqual(contentReads, []);
+            assert.equal(transfers, 0);
+            assert.equal(hashes, 0);
+            assert.equal(f.frames.length, 0);
+            f.connection.state = 'Ready';
+            f.connection.recordSuccess();
+            ipc.captureReady = true;
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            assert.deepEqual(flags(f.frames), [true], 'the pending initial observation must survive the closed gate');
+        }
+        finally {
+            glib.compute_checksum_for_bytes = checksum;
+            f.relay.stop();
+        }
+    });
+}
+test('round1 D1 unidentified memory re-arms after identity recovery without signals', async () => {
+    const f = fixture(true);
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        await f.poll();
+        textRead = done => done('first recovered secret');
+        await f.poll();
+        textRead = done => done(null);
+        await f.poll();
+        const before = f.frames.length;
+        textRead = done => done('second unread secret');
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        await f.poll();
+        assert.equal(f.frames.length, before, 'a later unread hinted copy needs its own refusal after recovery');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('round1 D1 cancelled discovery without owner signals refuses only the pending shape', async () => {
+    const f = fixture(true);
+    const glib = globalThis.__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time;
+    let now = 1000000;
+    glib.get_monotonic_time = () => now;
+    const memory = f.relay.privacyMemory;
+    let release = () => { };
+    mimeRead = () => new Promise(resolve => { release = resolve; });
+    const pending = f.poll();
+    f.relay.stop();
+    release(['text/plain;charset=utf-8', PASSWORD_HINT_MIME]);
+    await pending;
+    mimeRead = () => ['text/plain;charset=utf-8'];
+    nativeMimeTypes = mimeRead();
+    const next = new CaptureRelay(f.relay.ipc, new PollDiff(), 500, memory);
+    try {
+        next.start();
+        await next.pollOnce();
+        assert.equal(f.frames.length, 0, 'cancelling discovery must not expose the pending clipboard after restart');
+        now += 3600 * 1000000;
+        await next.pollOnce();
+        assert.equal(f.frames.length, 1, 'a cancelled observation must expire after one hour');
+        mimeRead = () => ['image/png'];
+        nativeMimeTypes = mimeRead();
+        await next.pollOnce();
+        assert.equal(f.frames.length, 2, 'a different ordinary copy must still be captured');
+    }
+    finally {
+        glib.get_monotonic_time = monotonic;
+        next.stop();
+    }
 });
