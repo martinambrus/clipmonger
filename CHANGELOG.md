@@ -160,6 +160,22 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- On GNOME, capture waits until the denylist has been loaded from
+  Clipmonger, so a copy made right after login or a restart is checked against
+  the full list. Changes to the denylist in the extension's settings apply at
+  once, and an entry with no program name no longer turns capture off.
+
+- On GNOME, a copy marked as a password is kept out more reliably: its
+  formatted (HTML or RTF) form is not stored either, and a marked copy whose
+  text cannot be read keeps out a later copy with the same formats for an
+  hour. Pictures and files copied meanwhile are stored as usual.
+
+- **Ignore next copy** is no longer used up, or bypassed, when the GNOME
+  extension reconnects and reports a clipboard that is already in the history
+  or was just skipped.
+
+- On GNOME, text in more single-byte encodings (such as Thai CP874) is saved.
+
 - On Wayland, a program that stops sending its clipboard data no longer
   blocks Clipmonger: it gives up on that copy after five seconds, saves none
   of it, and keeps saving later copies. This includes the selection copied
