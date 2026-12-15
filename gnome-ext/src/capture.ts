@@ -164,7 +164,8 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
   if (width === null) return Promise.resolve(null);
   // Wide encodings need room for a BOM or a surrogate pair at the prefix edge.
   // Beyond the identity prefix, UTF-16 may spend one unit on a byte-order
-  // mark and two on a surrogate pair cut at the end; UTF-32 only the mark.
+  // mark and one on a high surrogate cut at the end, plus the unit that shows
+  // the text goes past the bound; UTF-32 only the mark and that unit.
   const extraUnits = width === 2 ? 3 : width === 4 ? 2 : 1;
   const readSize = width * ((identity ? Math.max(limit, identityBound) : limit) + extraUnits);
   return new Promise((resolve) => {
