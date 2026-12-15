@@ -193,6 +193,9 @@ impl DaemonState {
                 Err(error) => {
                     log_capture_read_skipped(&error);
                     log(&format!("payload read skipped ({}): {error}", entry.mime));
+                    if origin == "wayland" && matches!(error, Error::Timeout(_)) {
+                        return Err(error);
+                    }
                 }
             }
         }

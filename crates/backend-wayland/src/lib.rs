@@ -76,3 +76,6 @@ pub fn wait_compositor_closed() -> clipmonger_platform::types::Result<()> {
 
 #[cfg(unix)]
 mod capture_offer;
+
+#[cfg(unix)]
+mod read_deadline;

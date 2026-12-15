@@ -618,6 +618,7 @@ version = "0.5.0"
 dependencies = [
  "clipmonger-core",
  "clipmonger-platform",
+ "libc",
  "serde",
  "serde_json",
  "wayland-client",

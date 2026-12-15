@@ -529,3 +529,24 @@ fn office_split_live_program_check_uses_all_source_identities() {
         .unwrap();
     assert_eq!(rows(&state).len(), 2);
 }
+
+#[test]
+fn wayland_office_picture_deadline_discards_the_whole_copy() {
+    let (_dir, state) = tests::fresh_state("wayland-office-deadline");
+    state.config.lock().unwrap().monitor.office_picture_split = vec!["soffice.bin".into()];
+    let transfer = ProbeTransfer::new("", Some(Error::Timeout("stalled source".into())));
+    let mut messages = Vec::new();
+    assert!(!state
+        .capture_event("wayland", &probe_event(), &transfer, |message| messages
+            .push(message.to_string()))
+        .unwrap());
+    assert_eq!(messages.len(), 1);
+    assert_eq!(transfer.image_reads.get(), 1);
+    assert_eq!(
+        state.handle("history.list", &json!({})).unwrap()["clips"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+}

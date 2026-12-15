@@ -160,6 +160,10 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Wayland capture gives up after five seconds when a clipboard source stops
+  responding, so later copies can still reach history. An incomplete copy is
+  not saved.
+
 - macOS can keep a backup of broken settings when the disk does not support
   fully syncing directory entries.
 

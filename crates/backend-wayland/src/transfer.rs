@@ -20,11 +20,35 @@ pub(crate) fn read_bounded(reader: impl std::io::Read, max_bytes: u64) -> Result
     reader
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut out)
-        .map_err(|error| Error::Unavailable(format!("wayland read body: {error}")))?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                Error::Timeout("wayland clipboard read deadline exceeded".into())
+            } else {
+                Error::Unavailable(format!("wayland read body: {error}"))
+            }
+        })?;
     if out.len() as u64 > max_bytes {
         return Err(Error::ReadLimit("wayland payload over cap".to_string()));
     }
     Ok(out)
+}
+
+fn read_selection(mime: &str, max_bytes: u64, primary: bool) -> Result<Vec<u8>> {
+    let mime = mime.to_string();
+    crate::read_deadline::run(move |deadline| {
+        let selection = if primary {
+            wl_clipboard_rs::paste::ClipboardType::Primary
+        } else {
+            wl_clipboard_rs::paste::ClipboardType::Regular
+        };
+        let (reader, _) = wl_clipboard_rs::paste::get_contents(
+            selection,
+            wl_clipboard_rs::paste::Seat::Unspecified,
+            wl_clipboard_rs::paste::MimeType::Specific(&mime),
+        )
+        .map_err(|error| Error::Unavailable(format!("wayland read: {error}")))?;
+        crate::read_deadline::read_pipe(reader, max_bytes, deadline)
+    })
 }
 
 /// Wayland clipboard transfer.
@@ -105,13 +129,7 @@ impl WlTransfer {
     /// # Errors
     /// Returns an error when PRIMARY cannot be read within the cap.
     pub fn read_primary(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
-        let (reader, _) = wl_clipboard_rs::paste::get_contents(
-            wl_clipboard_rs::paste::ClipboardType::Primary,
-            wl_clipboard_rs::paste::Seat::Unspecified,
-            wl_clipboard_rs::paste::MimeType::Specific(mime),
-        )
-        .map_err(|e| Error::Unavailable(format!("wayland primary read: {e}")))?;
-        read_bounded(reader, max_bytes)
+        read_selection(mime, max_bytes, true)
     }
 
     /// Release PRIMARY when no readable selection preceded the paste.
@@ -159,13 +177,7 @@ impl ClipboardTransfer for WlTransfer {
     }
 
     fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
-        let (reader, _actual) = wl_clipboard_rs::paste::get_contents(
-            wl_clipboard_rs::paste::ClipboardType::Regular,
-            wl_clipboard_rs::paste::Seat::Unspecified,
-            wl_clipboard_rs::paste::MimeType::Specific(mime),
-        )
-        .map_err(|e| Error::Unavailable(format!("wayland read({mime}): {e}")))?;
-        read_bounded(reader, max_bytes)
+        read_selection(mime, max_bytes, false)
     }
 
     fn read_capture(

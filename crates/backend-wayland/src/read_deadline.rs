@@ -1,0 +1,176 @@
+//! Deadlines shared by Wayland offer setup and clipboard pipe reads.
+use std::io::Read;
+use std::os::fd::{AsFd, AsRawFd};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use clipmonger_platform::types::{Error, Result};
+
+// Match X11's transfer deadline so an unresponsive source cannot stall capture.
+pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn receive<T>(receiver: &Receiver<Result<T>>, deadline: Instant) -> Result<T> {
+    receiver
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|error| match error {
+            std::sync::mpsc::RecvTimeoutError::Timeout => timeout(),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                Error::Unavailable("wayland read worker unavailable".into())
+            }
+        })?
+}
+
+fn timeout() -> Error {
+    Error::Timeout("wayland clipboard read deadline exceeded".into())
+}
+
+pub(crate) fn run<T: Send + 'static>(
+    operation: impl FnOnce(Instant) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let deadline = Instant::now() + READ_TIMEOUT;
+    let (send, receive_result) = std::sync::mpsc::channel();
+    // Setup can block inside the protocol library before a pipe is available.
+    // Detaching here keeps that handshake within the caller's deadline too.
+    std::thread::Builder::new()
+        .name("wayland-read".into())
+        .spawn(move || {
+            let _ = send.send(operation(deadline));
+        })
+        .map_err(|error| Error::Unavailable(format!("wayland read worker: {error}")))?;
+    receive(&receive_result, deadline)
+}
+
+pub(crate) fn read_pipe(
+    reader: impl Read + AsFd,
+    max_bytes: u64,
+    deadline: Instant,
+) -> Result<Vec<u8>> {
+    crate::transfer::read_bounded(DeadlineReader { reader, deadline }, max_bytes)
+}
+
+struct DeadlineReader<R> {
+    reader: R,
+    deadline: Instant,
+}
+
+impl<R: Read + AsFd> Read for DeadlineReader<R> {
+    #[allow(unsafe_code)]
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let remaining = self
+                .deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::TimedOut))?;
+            let millis = i32::try_from(remaining.as_millis().saturating_add(1)).unwrap_or(i32::MAX);
+            let mut fd = libc::pollfd {
+                fd: self.reader.as_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // Safety: poll borrows one valid descriptor for this call. Only this
+            // reader consumes the private receive pipe, so readiness cannot be
+            // stolen by another reader before the subsequent read.
+            let ready = unsafe { libc::poll(&raw mut fd, 1, millis) };
+            if ready == 0 {
+                continue;
+            }
+            if ready < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            match self.reader.read(out) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::mpsc;
+
+    #[test]
+    fn open_pipe_read_deadline_fails_even_after_partial_data() {
+        for partial in [false, true] {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            if partial {
+                writer.write_all(b"partial").unwrap();
+            }
+            let (done, result) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                done.send(read_pipe(
+                    reader,
+                    64,
+                    Instant::now() + Duration::from_millis(30),
+                ))
+                .unwrap();
+            });
+            let outcome = result.recv_timeout(Duration::from_millis(300));
+            drop(writer);
+            worker.join().unwrap();
+            assert!(matches!(outcome, Ok(Err(Error::Timeout(_)))), "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn slow_drip_cannot_extend_the_pipe_deadline() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(40);
+        let source = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if writer.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let result = read_pipe(reader, 1000, deadline);
+        assert!(matches!(result, Err(Error::Timeout(_))));
+        assert!(deadline.elapsed() < Duration::from_millis(300));
+        source.join().unwrap();
+    }
+
+    #[test]
+    fn handshake_deadline_does_not_wait_for_a_missing_reply() {
+        let (ready, receiver) = mpsc::channel::<Result<()>>();
+        let (done, result) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            done.send(receive(
+                &receiver,
+                Instant::now() + Duration::from_millis(30),
+            ))
+            .unwrap();
+        });
+        let outcome = result.recv_timeout(Duration::from_millis(300));
+        drop(ready);
+        worker.join().unwrap();
+        assert!(matches!(outcome, Ok(Err(Error::Timeout(_)))), "{outcome:?}");
+    }
+
+    #[test]
+    fn pipe_deadline_keeps_eof_and_size_limit_results() {
+        for (bytes, cap, too_large) in [
+            (b"abcd".as_slice(), 4, false),
+            (b"abcde".as_slice(), 4, true),
+        ] {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            writer.write_all(bytes).unwrap();
+            drop(writer);
+            let result = read_pipe(reader, cap, Instant::now() + Duration::from_secs(1));
+            if too_large {
+                assert!(matches!(result, Err(Error::ReadLimit(_))));
+            } else {
+                assert_eq!(result.unwrap(), bytes);
+            }
+        }
+    }
+}
