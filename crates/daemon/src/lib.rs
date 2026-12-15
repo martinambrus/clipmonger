@@ -5295,13 +5295,9 @@ impl DaemonState {
             cached.reply.clone()
         } else {
             let reply = self.handle_capture_uncached(params);
-            // Retry service failures instead of preserving an outage under this
-            // key. Only successful decisions and invalid parameters are final.
-            if reply.is_ok()
-                || reply
-                    .as_ref()
-                    .is_err_and(|error| error.code == "bad_params")
-            {
+            // Retry errors instead of preserving a failure under this key.
+            // Invalid report keys return before this cache is reached.
+            if reply.is_ok() {
                 if reports.len() == 128 {
                     reports.pop_front();
                 }
@@ -9786,7 +9782,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_report_key_only_caches_deterministic_bad_params() {
+    fn capture_report_key_does_not_cache_invalid_metadata_errors() {
         let (_dir, state) = fresh_state("report-key-errors");
         let mut report = keyed_report(Some("shell:backend-error"), b"invalid metadata");
         report["event"]["initial"] = "invalid".into();
