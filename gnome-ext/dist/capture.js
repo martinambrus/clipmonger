@@ -618,6 +618,7 @@ export class CaptureRelay {
             });
             if (reads.cancelled || this.captureBlockedByDenylist())
                 return;
+            const boundedMimes = mimes.slice(0, 256);
             const limitsKey = JSON.stringify([this.diff.maxBytes, this.diff.formatLimits]);
             if (limitsKey !== this.binaryLimitsKey) {
                 this.binaryLimitsKey = limitsKey;
@@ -634,8 +635,8 @@ export class CaptureRelay {
                 const previousHash = this.sensitiveTextHash;
                 // Delivery and text observation have separate lifetimes: a delivered
                 // marker must not discard the remaining failed-read allowance.
-                const target = privacy.reason === 'strict' ? null : mimes.find(m => UTF8_TEXT_MIME.test(m)) ?? mimes.find(m => m === 'UTF8_STRING')
-                    ?? mimes.find(m => m.split(';')[0] === 'text/plain') ?? null;
+                const target = privacy.reason === 'strict' ? null : boundedMimes.find(m => UTF8_TEXT_MIME.test(m)) ?? boundedMimes.find(m => m === 'UTF8_STRING')
+                    ?? boundedMimes.find(m => m.split(';')[0] === 'text/plain') ?? null;
                 if (target !== null && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
                     // St cannot cap a transfer. If Mutter's bounded API is missing,
                     // keep the last known hash rather than pulling a whole secret.
@@ -697,14 +698,14 @@ export class CaptureRelay {
                 this.ipc.relay.recordSuccess();
                 return;
             }
-            const binaryReadOwner = `${ownerGeneration}:${mimes.slice(0, 256).sort().join('\n')}`;
+            const binaryReadOwner = `${ownerGeneration}:${boundedMimes.slice().sort().join('\n')}`;
             if (binaryReadOwner !== this.binaryReadOwner) {
                 this.binaryReadOwner = binaryReadOwner;
                 this.binaryOffers.clear();
                 this.binaryReadFailures = 0;
             }
             // Select UTF-8 MIME variants alike, but request the owner's original name.
-            const selected = this.diff.captureMimes(mimes.slice(0, 256).map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
+            const selected = this.diff.captureMimes(boundedMimes.map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
             // A producer can change its advertised formats without a new owner.
             // Keep at most the formats this poll can actually report.
             const selectedNames = new Set(selected);
@@ -749,16 +750,16 @@ export class CaptureRelay {
                     // not wedge isReading.
                     // Bare text/plain still needs St negotiation. Declared charsets
                     // use the same bounded conversion as sensitive text.
-                    const target = mimesKnown ? (mimes.find(m => UTF8_TEXT_MIME.test(m))
-                        ?? mimes.find(m => m === 'UTF8_STRING')
-                        ?? mimes.find(m => m.length <= 128 && CHARSET_TEXT_MIME.test(m)) ?? null) : null;
+                    const target = mimesKnown ? (boundedMimes.find(m => UTF8_TEXT_MIME.test(m))
+                        ?? boundedMimes.find(m => m === 'UTF8_STRING')
+                        ?? boundedMimes.find(m => m.length <= 128 && CHARSET_TEXT_MIME.test(m)) ?? null) : null;
                     const normalizeText = target !== null && CHARSET_TEXT_MIME.test(target) && !UTF8_TEXT_MIME.test(target);
                     const textMime = normalizeText ? 'text/plain;charset=utf-8' : 'text/plain';
                     const identity = this.sensitiveTextHash !== null;
                     const bound = this.sensitiveTextBound;
                     const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}:${identity}:${bound}`;
                     const textOffer = this.textOffer?.key === key ? this.textOffer.offer
-                        : await readOffer(reads, this.boundedState, clipboard, textMime, target, limit, this.diff.maxBytes, true, identity, bound, normalizeText, mimes.includes('text/plain'));
+                        : await readOffer(reads, this.boundedState, clipboard, textMime, target, limit, this.diff.maxBytes, true, identity, bound, normalizeText, boundedMimes.includes('text/plain'));
                     if (!readyAfterRead())
                         return;
                     // A new owner needs its own allowance, including when it changes
@@ -767,7 +768,7 @@ export class CaptureRelay {
                         return;
                     if (textOffer)
                         this.textOffer = { key, offer: textOffer };
-                    const textReadOwner = `${this.ownerGeneration}:${mimes.slice().sort().join('\n')}`;
+                    const textReadOwner = binaryReadOwner;
                     if (textReadOwner !== this.textReadOwner) {
                         this.textReadOwner = textReadOwner;
                         this.textReadFailures = 0;
