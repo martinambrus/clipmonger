@@ -269,7 +269,7 @@ fn large_target_lists_keep_prioritized_formats_and_ignore_long_names() {
         let mut names: Vec<_> = (0..count)
             .map(|i| format!("application/x-extra-{i}"))
             .collect();
-        names.extend([
+        names.splice(35..35, [
             format!("application/{}", "x".repeat(130)),
             "image/png".into(),
             "text/plain".into(),
@@ -345,4 +345,31 @@ fn windows_exclusion_during_the_first_read_preserves_ignore_next() {
         .unwrap());
     assert!(state.skip_next_armed());
     assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+}
+
+#[test]
+fn ordinary_capture_keeps_advertised_order_in_history_and_paste_payloads() {
+    let (_dir, state) = tests::fresh_state("ordinary-format-order");
+    let names = ["text/html", "text/rtf", "text/plain"];
+    let transfer = FakeTransfer::new(names.iter().map(|mime| (*mime).into()).collect(),
+        [("text/html".into(), b"<b>hello</b>".to_vec()),
+         ("text/rtf".into(), b"{\\rtf1 hello}".to_vec()),
+         ("text/plain".into(), b"hello".to_vec())].into_iter().collect(), None);
+    let mut observed = event("text/plain", 5);
+    observed.offers = names.iter().map(|mime| FormatOffer { mime: (*mime).into(), bytes_hint: None }).collect();
+    assert!(state.capture_event("x11", &observed, &transfer, |_| {}).unwrap());
+    let guard = state.store_read().unwrap();
+    let store = guard.as_ref().unwrap();
+    let clips = store.list_history(1, 0, false).unwrap();
+    assert_eq!(clips[0].formats, names);
+    let payloads = store.get_clip(clips[0].id).unwrap().unwrap().1;
+    assert_eq!(payloads.iter().map(|(mime, _)| mime.as_str()).collect::<Vec<_>>(), names);
+}
+
+#[test]
+fn raw_offer_cap_is_applied_before_prioritization() {
+    let mut observed = event("text/plain", 5);
+    observed.offers = (0..256).map(|i| FormatOffer { mime: format!("application/x-{i}"), bytes_hint: None }).collect();
+    observed.offers.push(FormatOffer { mime: "text/plain".into(), bytes_hint: None });
+    assert!(wanted_offers(&observed, &clipmonger_core::Config::default()).is_empty());
 }
