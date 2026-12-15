@@ -3367,3 +3367,23 @@ for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
     } finally { extension.disable(); }
   });
 }
+
+test('fix4 item4 M-N re-copying the same password extends expiry by a full hour', async () => {
+  const f = fixture(); const glib = (globalThis as any).__captureShell.GLib;
+  const monotonic = glib.get_monotonic_time; let now = 1000000;
+  glib.get_monotonic_time = () => now;
+  try {
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME]; text = 'same password copied twice'; await f.poll();
+    const memory = (f.relay as any).privacyMemory;
+    const originalExpiry = memory.sensitiveTextExpiresAt;
+    now += 50 * 60 * 1000000; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 2);
+    assert.equal(memory.sensitiveTextExpiresAt, now + 3600 * 1000000);
+    assert.ok(memory.sensitiveTextExpiresAt > originalExpiry);
+    mimeRead = () => ['text/plain']; ownerChanged!();
+    now = originalExpiry + 100 * 1000000; await f.poll();
+    assert.equal(f.frames.length, 2, 'a re-offer after the original expiry is still private');
+    now = memory.sensitiveTextExpiresAt - 1; await f.poll(); assert.equal(f.frames.length, 2);
+    now++; await f.poll(); assert.equal(f.frames.length, 3); assert.equal(memory.sensitiveTextHash, null);
+  } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
+});
