@@ -7338,3 +7338,33 @@ for (const kind of ['html-added', 'html-dropped', 'x11-added', 'text-subset', 'd
         }
     });
 }
+for (const existing of [false, true]) {
+    test(`round2 item2 zero-byte hinted identity retries and preserves arming ${existing}`, async () => {
+        const f = fixture();
+        try {
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            if (existing) {
+                textRead = done => done(null);
+                await f.poll();
+                ownerChanged();
+            }
+            let reads = 0;
+            textRead = done => { reads++; done(''); };
+            for (let attempt = 1; attempt <= 5; attempt++) {
+                await f.poll();
+                assert.equal(reads, Math.min(attempt, 3), 'empty native answers spend the failed-read allowance');
+                if (existing || attempt >= 3)
+                    assert.notEqual(f.relay.privacyMemory.uncertainTextMimes, null);
+            }
+            mimeRead = () => ['text/plain;charset=utf-8'];
+            ownerChanged();
+            textRead = done => done('unidentified secret');
+            const before = f.frames.length;
+            await f.poll();
+            assert.equal(f.frames.length, before, 'a zero-byte answer cannot release a possible password');
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
