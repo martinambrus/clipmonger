@@ -319,7 +319,7 @@ export class CaptureRelay {
   private boundedState: BoundedState = { unavailable: false };
   private textOffer: { key: string; offer: ReadOffer } | null = null;
   // Ordinary text and exact-name identities can both be needed in one poll.
-  private identityOffer: { key: string; offer: ReadOffer } | null = null;
+  private identityOffers = new Map<string, { key: string; offer: ReadOffer }>();
   private initialCapture = true;
   private get ownerGeneration(): number { return this.privacyMemory.ownerGeneration; }
   private set ownerGeneration(value: number) { this.privacyMemory.ownerGeneration = value; }
@@ -405,7 +405,7 @@ export class CaptureRelay {
         forgetCopySource(this.privacyMemory);
       this.selectionHandler = selection?.connect('owner-changed', (_s: any, type: number) => {
         if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
-          this.binaryOffers.clear(); this.textOffer = null; this.identityOffer = null;
+          this.binaryOffers.clear(); this.textOffer = null; this.identityOffers.clear();
           this.observedOwnerChange = true;
           this.initialCapture = false; this.ownerGeneration++; this.ownerChanged = true; this.sensitiveReported = null;
           const source = { generation: this.ownerGeneration, focus: null as FocusIds | null,
@@ -436,7 +436,7 @@ export class CaptureRelay {
     if (this.discoveringMimes)
       this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
     this.reads.cancel();
-    this.binaryOffers.clear(); this.textOffer = null; this.identityOffer = null;
+    this.binaryOffers.clear(); this.textOffer = null; this.identityOffers.clear();
     if (this.timer !== null) { GLib.source_remove(this.timer); this.timer = null; }
     if (this.selectionHandler !== null) {
       try { this.selection?.disconnect(this.selectionHandler); } catch { /* shell gone */ }
@@ -590,7 +590,7 @@ export class CaptureRelay {
       const limitsKey = JSON.stringify([this.diff.maxBytes, this.diff.formatLimits]);
       if (limitsKey !== this.binaryLimitsKey) {
         this.binaryLimitsKey = limitsKey;
-        this.binaryOffers.clear(); this.textOffer = null; this.identityOffer = null;
+        this.binaryOffers.clear(); this.textOffer = null; this.identityOffers.clear();
       }
       // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(preflightMimes);
@@ -668,7 +668,7 @@ export class CaptureRelay {
       const binaryReadOwner = `${ownerGeneration}:${boundedMimes.slice().sort().join('\n')}`;
       if (binaryReadOwner !== this.binaryReadOwner) {
         this.binaryReadOwner = binaryReadOwner;
-        this.binaryOffers.clear();
+        this.binaryOffers.clear(); this.identityOffers.clear();
         this.binaryReadFailures = 0;
         this.identityReadFailures = 0;
       }
@@ -681,6 +681,8 @@ export class CaptureRelay {
       if (this.sensitiveTextHash !== null && !selected.some(mime => mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING')) return;
       for (const [mime, entry] of this.binaryOffers)
         if (!selectedNames.has(mime) || (entry.identityFailed && this.sensitiveTextHash === null)) this.binaryOffers.delete(mime);
+      for (const mime of this.identityOffers.keys())
+        if (!selectedNames.has(mime)) this.identityOffers.delete(mime);
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
       const failedBinaryOffers: CachedBinaryOffer[] = [];
       const failedIdentityOffers: CachedBinaryOffer[] = [];
@@ -689,7 +691,13 @@ export class CaptureRelay {
       let discardOfficePictures: boolean | null = null;
       // A change during this read sets the flag again for the next poll.
       const changed = this.ownerChanged || this.selectionHandler === null;
-      if (changed) { this.binaryOffers.clear(); this.textOffer = null; this.identityOffer = null; }
+      if (changed) {
+        // Polling must reread changing content, but a deterministic refusal
+        // remains private until its MIME list changes or the password expires.
+        for (const [mime, entry] of this.binaryOffers)
+          if (this.ownerChanged || !entry.identityFailed || entry.retryable) this.binaryOffers.delete(mime);
+        this.textOffer = null; this.identityOffers.clear();
+      }
       this.ownerChanged = false;
       // Office pictures are useful only after checking whether the text is visible.
       // Read text first even when the owner lists its images before its text.
@@ -774,7 +782,7 @@ export class CaptureRelay {
           // Images, file lists and rich text: read the bytes, so the extension
           // (the only capture path on GNOME Wayland) stores the whole clip.
           // Without the owner-changed signal every poll reads (fallback).
-          const cached = changed ? undefined : this.binaryOffers.get(mime);
+          const cached = this.binaryOffers.get(mime);
           // A larger limit needs fresh bytes instead of the old bounded prefix.
           if (cached?.limit === limit && cached.maxBytes === maxBytes) {
             if (cached.identityFailed && this.sensitiveTextHash !== null) return;
@@ -786,9 +794,10 @@ export class CaptureRelay {
           if (mime.split(';')[0].trim() === 'text/plain' && this.sensitiveTextHash !== null) {
             const bound = this.sensitiveTextBound;
             const key = `identity:${ownerGeneration}:${mime}:${limit}:${maxBytes}:${bound}`;
-            const transfer = this.identityOffer?.key === key ? null
+            const cachedIdentity = this.identityOffers.get(mime);
+            const transfer = cachedIdentity?.key === key ? null
               : readBounded(reads, this.boundedState, mime, mime, bound, bound, true, bound, true);
-            const identity = this.identityOffer?.key === key ? this.identityOffer.offer : transfer ? await transfer : null;
+            const identity = cachedIdentity?.key === key ? cachedIdentity.offer : transfer ? await transfer : null;
             if (!readyAfterRead() || ownerGeneration !== this.ownerGeneration) return;
             if (!identity) {
               // Without an identity, raw bytes could expose a former secret.
@@ -798,7 +807,7 @@ export class CaptureRelay {
                 retryable: !this.boundedState.permanentFailure });
               continue;
             }
-            this.identityOffer = { key, offer: identity };
+            this.identityOffers.set(mime, { key, offer: identity });
             if ((identity?.identityHash ?? identity?.hash) === this.sensitiveTextHash) { this.ipc.relay.recordSuccess(); return; }
           }
           const read = await readOffer(reads, this.boundedState, clipboard, mime, mime, limit, maxBytes);
@@ -822,14 +831,17 @@ export class CaptureRelay {
       // identity or an expired password hash can still meet a transient read error.
       this.binaryReadFailures = failedBinaryOffers.length > 0 ? this.binaryReadFailures + 1 : 0;
       this.identityReadFailures = failedIdentityOffers.length > 0 ? this.identityReadFailures + 1 : 0;
+      if (this.binaryReadFailures >= 3)
+        for (const entry of failedBinaryOffers) this.binaryOffers.set(entry.offer.mime, entry);
+      if (this.identityReadFailures >= 3)
+        for (const entry of failedIdentityOffers)
+          if (!entry.retryable) this.binaryOffers.set(entry.offer.mime, entry);
       if ((failedBinaryOffers.length > 0 && this.binaryReadFailures < 3) ||
           (failedIdentityOffers.length > 0 && this.identityReadFailures < 3)) {
         this.initialCapture = initial;
         this.ipc.relay.recordSuccess();
         return;
       }
-      for (const entry of [...failedBinaryOffers, ...failedIdentityOffers])
-        if (!entry.retryable) this.binaryOffers.set(entry.offer.mime, entry);
       if (failedIdentityOffers.length > 0) return;
       // Text must be read first for policy, while the report keeps the owner's order.
       const rank = (mime: string) => advertisedOrder.get(mime)
