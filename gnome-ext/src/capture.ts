@@ -653,7 +653,7 @@ export class CaptureRelay {
           // releasing an earlier refusal, and arm when its allowance runs out.
           const emptyIdentity = secret != null && (secret.bytes?.length ?? secret.sizeHint ?? 0) === 0;
           if ((!secret || ownerGeneration !== this.ownerGeneration || (emptyIdentity && observation.failures === 2)) && !observation.uncertain) {
-            this.armUncertainText(mimes);
+            this.armUncertainText(boundedMimes);
             observation.uncertain = true;
           }
           if (reads.cancelled || ownerGeneration !== this.ownerGeneration) return;
@@ -691,7 +691,8 @@ export class CaptureRelay {
       }
       // Clipboard managers can change companion formats or drop text aliases.
       // A new text name still distinguishes an unrelated copy.
-      if (couldReofferPassword(passwordReofferMimes(mimes), this.privacyMemory.uncertainTextMimes)) return;
+      if (this.privacyMemory.uncertainTextMimes !== null
+        && couldReofferPassword(passwordReofferMimes(boundedMimes), this.privacyMemory.uncertainTextMimes)) return;
       const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
       if (this.selectionHandler === null && this.refusedSource?.expiresAt !== undefined) {
         // A cancelled MIME discovery also needs a restart refusal without

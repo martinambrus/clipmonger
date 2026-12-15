@@ -5795,3 +5795,23 @@ for (const markup of ['text/html', 'text/rtf', 'application/rtf', 'text/markdown
     });
   }
 }
+
+
+for (const armed of [false, true]) {
+  test(`round2 item4 re-offer normalization is lazy and bounded, armed ${armed}`, async () => {
+    const f = fixture(); let normalized = 0;
+    class ObservedName extends String {
+      override trim(): string { normalized++; return super.trim(); }
+    }
+    try {
+      if (armed) {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null); await f.poll();
+      }
+      const observed = new ObservedName('text/plain;charset=unsupported') as unknown as string;
+      mimeRead = () => armed ? ['text/plain;charset=utf-8', ...Array(255).fill('TIMESTAMP'), observed] : [observed];
+      ownerChanged!(); await f.poll();
+      assert.equal(normalized, 0, 'normalize no names while unarmed, and no names beyond the offer cap');
+    } finally { f.relay.stop(); }
+  });
+}
