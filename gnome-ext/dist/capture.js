@@ -5,7 +5,7 @@ import St from 'gi://St';
 import Gio from 'gi://Gio?version=2.0';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
-import { officeDocumentOffer } from './polddiff.js';
+import { PASSWORD_HINT_MIME, officeDocumentOffer } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, formatLimit, programName } from './config.js';
@@ -331,13 +331,17 @@ function selectionMimes(selection) {
         return null;
     }
 }
+function passwordReofferMimes(mimes) {
+    return [...new Set(mimes.filter(mime => mime !== PASSWORD_HINT_MIME)
+            .map(mime => mime.trim().toLowerCase().replace(/\s*([;=])\s*/g, '$1')))].sort().join('\n');
+}
 function forgetCopySource(memory) {
     memory.ownerGeneration++;
     memory.copySource = null;
     memory.refusedSource = null;
 }
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0 };
+    return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0, uncertainTextMimes: null };
 }
 export class CaptureRelay {
     privacyMemory;
@@ -473,10 +477,10 @@ export class CaptureRelay {
     }
     stop() {
         this.stopped = true;
-        // Cancellation can hide the password hint itself. Keep that unidentified
-        // copy private across disable/enable for the password memory lifetime.
+        // Cancellation can hide the hint itself. Refuse this owner across restart,
+        // without treating every later clipboard as an unidentified password.
         if (this.discoveringMimes)
-            this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
+            this.refusedSource = { generation: this.ownerGeneration, selection: this.selection, mimes: null };
         this.reads.cancel();
         this.binaryOffers.clear();
         this.textOffer = null;
@@ -567,6 +571,19 @@ export class CaptureRelay {
             this.pendingReport = null;
         }
     }
+    armUncertainText(mimes) {
+        if (this.privacyMemory.uncertainTextMimes === null)
+            console.warn('clipmonger: unidentified password refusal armed for matching clipboard formats');
+        this.privacyMemory.uncertainTextMimes = passwordReofferMimes(mimes);
+        this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
+    }
+    liftUncertainText() {
+        if (this.privacyMemory.uncertainTextMimes === null)
+            return;
+        this.privacyMemory.uncertainTextMimes = null;
+        this.privacyMemory.uncertainTextExpiresAt = 0;
+        console.warn('clipmonger: unidentified password refusal lifted');
+    }
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
         // Screen locks retain privacy memory, but an old password must not shadow
@@ -575,6 +592,8 @@ export class CaptureRelay {
             this.sensitiveTextHash = null;
             this.sensitiveTextBound = 0;
         }
+        if (this.privacyMemory.uncertainTextMimes !== null && GLib.get_monotonic_time() >= this.privacyMemory.uncertainTextExpiresAt)
+            this.liftUncertainText();
         if (this.captureBlockedByDenylist())
             return;
         const reads = this.reads;
@@ -675,10 +694,8 @@ export class CaptureRelay {
             if (privacy?.kind === 'Sensitive') {
                 const key = boundedMimes.join('\n');
                 if (this.sensitiveRead?.key !== key || this.sensitiveRead.generation !== ownerGeneration)
-                    this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0 };
+                    this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0, uncertain: false };
                 const observation = this.sensitiveRead;
-                if (privacy.reason !== 'strict' && !observation.hashed)
-                    this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
                 const previousHash = this.sensitiveTextHash;
                 // Delivery and text observation have separate lifetimes: a delivered
                 // marker must not discard the remaining failed-read allowance.
@@ -692,11 +709,14 @@ export class CaptureRelay {
                     // St cannot cap a transfer. If Mutter's bounded API is missing,
                     // keep the last known hash rather than pulling a whole secret.
                     const bound = this.diff.maxBytes;
-                    this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
                     const transfer = target === null ? null : readBounded(reads, this.boundedState, 'text/plain', target, bound, bound, true, bound, true);
                     const secret = transfer ? await transfer : null;
                     // Mutter may serve the replacement selection while this read waits.
                     // Its text belongs to the new owner, never to the hinted copy.
+                    if (!secret && !observation.uncertain) {
+                        this.armUncertainText(mimes);
+                        observation.uncertain = true;
+                    }
                     if (reads.cancelled || ownerGeneration !== this.ownerGeneration)
                         return;
                     if (!secret) {
@@ -707,8 +727,8 @@ export class CaptureRelay {
                     else {
                         observation.hashed = true;
                         observation.failures = 0;
+                        this.liftUncertainText();
                         if ((secret.bytes?.length ?? secret.sizeHint ?? 0) > 0) {
-                            this.privacyMemory.uncertainTextExpiresAt = 0;
                             this.sensitiveTextHash = secret.identityHash ?? secret.hash ?? null;
                             this.sensitiveTextBound = bound;
                         }
@@ -734,9 +754,9 @@ export class CaptureRelay {
                 this.ipc.relay.recordSuccess();
                 return;
             }
-            // A hinted copy with no usable identity remains indistinguishable from
-            // its clipboard-manager re-offer. Refuse every companion for one hour.
-            if (GLib.get_monotonic_time() < this.privacyMemory.uncertainTextExpiresAt)
+            // Only the same advertised formats could be the unidentified password's
+            // re-offer. Different copies must still be captured during its lifetime.
+            if (this.privacyMemory.uncertainTextMimes === passwordReofferMimes(mimes))
                 return;
             const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
             if (this.selectionHandler !== null) {
