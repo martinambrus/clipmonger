@@ -3777,8 +3777,6 @@ impl DaemonState {
             if initial {
                 return Ok(false);
             }
-            // A new private copy still counts as the next copy.
-            self.take_skip_next();
             self.record_capture_privacy_skip("private")
         })
     }
@@ -3953,8 +3951,7 @@ impl DaemonState {
                 return Ok(IngestOutcome::Skipped("initial observation"));
             }
         }
-        // A privacy rule can be added after this content was stored. Keep its
-        // ordinary skip path, including Ignore next taking precedence.
+        // Privacy refusals leave Ignore next armed for a storable copy.
         let ignored_by_pattern = self.ignored_by_pattern(payloads);
         // A deferred Office picture is still part of the copy. Let its existing
         // read and storage path run rather than discard it based on text alone.
@@ -3967,16 +3964,16 @@ impl DaemonState {
             self.clear_capture_skip();
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
-        if capture && !extras.initial && self.take_skip_next() {
-            self.note_skip("skip_next");
-            return Ok(IngestOutcome::Skipped("skip_next"));
-        }
         if ignored_by_pattern {
             return self
                 .record_privacy_skip("pattern", capture, extras.initial)
                 .map(|_| IngestOutcome::Skipped("pattern"));
         }
-        if self.capture_merged(origin, sensitive, payloads, capture) {
+        if origin != "windows" && capture && !extras.initial && self.take_skip_next() {
+            self.note_skip("skip_next");
+            return Ok(IngestOutcome::Skipped("skip_next"));
+        }
+        if origin != "windows" && self.capture_merged(origin, sensitive, payloads, capture) {
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
         if has_visible_text(payloads, cfg.monitor.drop_blank) && !cfg.privacy.strict {
@@ -3992,6 +3989,14 @@ impl DaemonState {
             }
         } else {
             extras.picture = OfficePicture::default();
+        }
+        // A Windows companion read can discover a privacy exclusion after text.
+        if origin == "windows" && capture && !extras.initial && self.take_skip_next() {
+            self.note_skip("skip_next");
+            return Ok(IngestOutcome::Skipped("skip_next"));
+        }
+        if origin == "windows" && self.capture_merged(origin, sensitive, payloads, capture) {
+            return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
         // Keep comparison and storage serialized, but never hold this lock
         // while a deferred picture read talks to the clipboard owner.
@@ -4725,10 +4730,6 @@ impl DaemonState {
             }
             return Ok(IngestOutcome::Skipped("format_limit"));
         }
-        if capture && !initial && self.take_skip_next() {
-            self.note_skip("skip_next");
-            return Ok(IngestOutcome::Skipped("skip_next"));
-        }
         if strict_oversize_requires_skip(entries, &cfg) {
             return self
                 .record_privacy_skip("strict", capture, initial)
@@ -4742,6 +4743,10 @@ impl DaemonState {
         }
         if bounded.is_empty() {
             return Ok(IngestOutcome::Skipped("format disabled"));
+        }
+        if capture && !initial && self.take_skip_next() {
+            self.note_skip("skip_next");
+            return Ok(IngestOutcome::Skipped("skip_next"));
         }
         let store_opt = self.store_read()?;
         let store = store_opt
@@ -5380,7 +5385,6 @@ impl DaemonState {
         match event.get("sensitive") {
             Some(Value::Bool(true)) => {
                 if !initial {
-                    self.take_skip_next();
                     self.record_capture_privacy_skip("private")?;
                 }
                 return Ok(serde_json::json!({"accepted": false}));
@@ -10457,14 +10461,15 @@ mod tests {
             .unwrap());
         assert_eq!(history_texts(&state), vec!["kept".to_string()]);
 
-        // A copy dropped as sensitive is the ignored copy too.
+        // A private copy leaves Ignore next armed for an ordinary copy.
         state
             .handle("monitor.set", &serde_json::json!({"skip_next": true}))
             .unwrap();
         assert!(!state
             .ingest_capture_checked("x11", true, &text(b"pw"))
             .unwrap());
-        assert!(state
+        assert!(state.skip_next_armed());
+        assert!(!state
             .ingest_capture_checked("x11", false, &text(b"after"))
             .unwrap());
 
@@ -12704,3 +12709,6 @@ mod owner_exit_tests;
 mod primary_paste_tests;
 #[cfg(test)]
 mod startup_tests;
+
+#[cfg(test)]
+mod capture_minors_tests;

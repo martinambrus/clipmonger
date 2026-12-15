@@ -160,6 +160,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Ignore next copy stays armed when a copy is already refused for privacy, blank content or format size limits.
+
 - Copies rejected by format size limits no longer hide unrelated copies after a paste.
 
 - Creating a backup no longer fails while the settings file has a setting
