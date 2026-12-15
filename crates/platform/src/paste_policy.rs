@@ -51,6 +51,8 @@ pub struct SuppressionRegistry {
     next_id: u64,
     companions: Vec<(u64, String, String, u64)>,
     primary_windows: Vec<(u64, Option<u64>)>,
+    // Aliases share the write's lifetime and single consumption, including its bridge echo.
+    hash_aliases: Vec<(u64, String, String)>,
 }
 
 impl SuppressionRegistry {
@@ -122,6 +124,13 @@ impl SuppressionRegistry {
         id
     }
 
+    /// Recognize a metadata-only representation without adding another expectation.
+    pub fn register_hash_alias(&mut self, id: u64, hash: String, alias: String) {
+        if self.expectations.iter().any(|entry| entry.id == id) {
+            self.hash_aliases.push((id, hash, alias));
+        }
+    }
+
     /// Keep a tracked selection write alive through its capture debounce.
     pub fn extend_tracked(&mut self, id: u64, expires_ms: u64) {
         if let Some(entry) = self.expectations.iter_mut().find(|entry| entry.id == id) {
@@ -132,6 +141,7 @@ impl SuppressionRegistry {
     /// Cancel only the expectation belonging to one failed write.
     pub fn cancel_tracked(&mut self, id: u64) {
         self.expectations.retain(|entry| entry.id != id);
+        self.hash_aliases.retain(|(entry_id, _, _)| *entry_id != id);
         self.companions
             .retain(|(entry_id, _, _, _)| *entry_id != id);
     }
@@ -216,22 +226,27 @@ impl SuppressionRegistry {
         origin: Option<&str>,
     ) -> bool {
         self.prune(now_ms);
+        let matches_hash = |id, hash: &str| {
+            hash == content_hash || self.hash_aliases.iter().any(|(entry_id, canonical, alias)| {
+                *entry_id == id && canonical == hash && alias == content_hash
+            })
+        };
         if let Some(pos) = self.expectations.iter().position(|e| {
             e.ready
                 && (if e.bridge {
                     match (origin, e.primary_origin.as_deref()) {
                         // The origin that wrote it (any backend, e.g. macos).
                         (Some(actual), Some(primary)) if actual == primary => {
-                            e.hash == content_hash
+                            matches_hash(e.id, &e.hash)
                         }
                         (Some(actual), Some(primary)) if bridge_peer(primary) == Some(actual) => {
-                            e.alternate_hash.as_deref() == Some(content_hash)
+                            e.alternate_hash.as_deref().is_some_and(|hash| matches_hash(e.id, hash))
                         }
                         _ => false,
                     }
                 } else {
                     !origin.is_some_and(|origin| origin.ends_with("-primary"))
-                        && e.hash == content_hash
+                        && matches_hash(e.id, &e.hash)
                 })
                 && (e.pre_state.is_none() || e.pre_state.as_deref() == pre_state)
         }) {
@@ -264,8 +279,8 @@ impl SuppressionRegistry {
             if let Some(pos) = self
                 .companions
                 .iter()
-                .position(|(_, hash, expected_origin, _)| {
-                    hash == content_hash && expected_origin == origin
+                .position(|(id, hash, expected_origin, _)| {
+                    matches_hash(*id, hash) && expected_origin == origin
                 })
             {
                 self.companions.remove(pos);
@@ -311,6 +326,10 @@ impl SuppressionRegistry {
         self.expectations.retain(|e| e.expires_ms > now_ms);
         self.companions
             .retain(|(_, _, _, expires)| *expires > now_ms);
+        self.hash_aliases.retain(|(id, _, _)| {
+            self.expectations.iter().any(|entry| entry.id == *id)
+                || self.companions.iter().any(|(entry_id, _, _, _)| entry_id == id)
+        });
     }
 }
 
@@ -615,5 +634,41 @@ mod primary_suppression_tests {
         let id = registry.register_bridged_for("x11-primary", "value".into(), None, 0);
         registry.extend_tracked(id, 7000);
         assert!(!registry.should_suppress_from("value", None, 7001, Some("x11-primary")));
+    }
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_alias_consumes_the_same_write_and_bridge_once() {
+        let mut registry = SuppressionRegistry::new();
+        let id = registry.register_bridged_for("x11", "sized".into(), Some("peer-sized".into()), 0);
+        registry.register_hash_alias(id, "sized".into(), "mimes".into());
+        registry.register_hash_alias(id, "peer-sized".into(), "peer-mimes".into());
+        assert!(!registry.should_suppress_from("different-sized", None, 1, Some("x11")));
+        assert!(registry.should_suppress_from("mimes", None, 1, Some("x11")));
+        assert!(registry.should_suppress_from("peer-mimes", None, 2, Some("wayland")));
+        assert!(!registry.should_suppress_from("sized", None, 3, Some("x11")));
+        assert!(!registry.should_suppress_from("peer-sized", None, 3, Some("wayland")));
+    }
+
+    #[test]
+    fn metadata_alias_respects_cancellation_expiry_and_pending_sequence() {
+        let mut registry = SuppressionRegistry::new();
+        let id = registry.register_pending("sized".into(), 0);
+        registry.register_hash_alias(id, "sized".into(), "mimes".into());
+        assert!(!registry.should_suppress("mimes", Some("42"), 1));
+        registry.finalize_pending(id, "42".into());
+        assert!(!registry.should_suppress("mimes", Some("43"), 1));
+        assert!(registry.should_suppress("mimes", Some("42"), 1));
+        let id = registry.register_tracked("sized".into(), None, 2);
+        registry.register_hash_alias(id, "sized".into(), "mimes".into());
+        registry.cancel_tracked(id);
+        assert!(!registry.should_suppress("mimes", None, 3));
+        let id = registry.register_tracked("sized".into(), None, 4);
+        registry.register_hash_alias(id, "sized".into(), "mimes".into());
+        assert!(!registry.should_suppress("mimes", None, 2005));
     }
 }

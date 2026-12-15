@@ -1381,6 +1381,12 @@ fn limited_payload_identity(payloads: &[(String, Vec<u8>)]) -> String {
     )
 }
 
+fn limited_mime_identity(payloads: &[(String, Vec<u8>)]) -> String {
+    oversize_identity(&payloads.iter().map(|(mime, _)| OversizeEntry {
+        mime: mime.clone(), bytes_hint: None,
+    }).collect::<Vec<_>>())
+}
+
 fn filtered_write_hash(
     payloads: &mut Vec<(String, Vec<u8>)>,
     monitor: &clipmonger_core::config::MonitorConfig,
@@ -2919,13 +2925,15 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
             cfg.monitor.max_bytes,
             |mime| wanted_capture_mime(mime, &cfg),
         )?;
+        let mime_identity = limited_mime_identity(&projected);
         let hash = filtered_write_hash(&mut projected, &cfg.monitor);
+        let all_limited = projected.is_empty();
         drop(cfg);
-        self.0
-            .self_writes
-            .lock()
-            .ok()
-            .map(|mut registry| registry.register_pending(hash, self.0.self_write_now()))
+        self.0.self_writes.lock().ok().map(|mut registry| {
+            let id = registry.register_pending(hash.clone(), self.0.self_write_now());
+            if all_limited { registry.register_hash_alias(id, hash, mime_identity); }
+            id
+        })
     }
 
     fn written(&self, id: u64, sequence: Option<u32>) {
@@ -2963,13 +2971,15 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
             |mime| wanted_capture_mime(mime, &cfg),
             saved_file_list,
         )?;
+        let mime_identity = limited_mime_identity(&projected);
         let hash = filtered_write_hash(&mut projected, &cfg.monitor);
+        let all_limited = projected.is_empty();
         drop(cfg);
-        self.0
-            .self_writes
-            .lock()
-            .ok()
-            .map(|mut registry| registry.register_pending(hash, self.0.self_write_now()))
+        self.0.self_writes.lock().ok().map(|mut registry| {
+            let id = registry.register_pending(hash.clone(), self.0.self_write_now());
+            if all_limited { registry.register_hash_alias(id, hash, mime_identity); }
+            id
+        })
     }
 }
 
@@ -3039,9 +3049,10 @@ impl DaemonState {
                 if limited.is_empty() {
                     return None;
                 }
+                let mime_identity = limited_mime_identity(&limited);
                 let limited_hash = filtered_write_hash(&mut limited, &cfg.monitor);
                 if limited.is_empty() {
-                    return Some(limited_hash);
+                    return Some((limited_hash, Some(mime_identity)));
                 }
                 for (mime, bytes) in &limited {
                     if !valid_capture_mime(mime)
@@ -3059,7 +3070,7 @@ impl DaemonState {
                     }
                     wanted.push((mime.clone(), bytes.clone()));
                 }
-                Some(clipmonger_core::hash::content_hash(&wanted))
+                Some((clipmonger_core::hash::content_hash(&wanted), None))
             };
             Some((hash(payloads)?, alternate.and_then(hash)))
         });
@@ -3073,7 +3084,11 @@ impl DaemonState {
         let id = expected.and_then(|(hash, alternate)| {
             self.self_writes.lock().ok().map(|mut registry| {
                 let now = self.self_write_now();
-                let id = registry.register_bridged_for(origin, hash, alternate, now);
+                let (hash, alias) = hash;
+                let (alternate, alternate_alias) = alternate.map_or((None, None), |(hash, alias)| (Some(hash), alias));
+                let id = registry.register_bridged_for(origin, hash.clone(), alternate.clone(), now);
+                if let Some(alias) = alias { registry.register_hash_alias(id, hash, alias); }
+                if let Some((hash, alias)) = alternate.zip(alternate_alias) { registry.register_hash_alias(id, hash, alias); }
                 if origin.ends_with("-primary") {
                     registry.extend_tracked(id, now.saturating_add(primary_ttl));
                 }
@@ -7990,7 +8005,19 @@ mod tests {
         all(windows, feature = "backend-windows")
     ))]
     fn assert_all_limited_echo(state: &DaemonState, origin: &str, sequence: Option<u32>) {
-        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::traits::ClipboardTransfer;
+        use clipmonger_platform::types::{Affinity, Error, PayloadMap};
+        struct Limited;
+        impl ClipboardTransfer for Limited {
+            const AFFINITY: Affinity = Affinity::Worker;
+            fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> { unreachable!() }
+            fn read(&self, _: &str, limit: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+                assert_eq!(limit, 4, "never read a refused payload to compare it");
+                Err(Error::ReadLimit("over class limit".into()))
+            }
+            fn write(&self, _: &PayloadMap) -> clipmonger_platform::types::Result<()> { unreachable!() }
+            fn unchanged_indicator(&self) -> Option<String> { None }
+        }
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         let event = CaptureEvent {
             source_apps: Vec::new(),
@@ -7999,18 +8026,12 @@ mod tests {
             selection_indicator: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
-                bytes_hint: Some(12),
+                bytes_hint: None,
             }],
             origin: CaptureOrigin::Clipboard,
             sensitive: false,
         };
-        let transfer = FakeTransfer::new(
-            vec!["text/plain".into()],
-            [("text/plain".into(), b"stored value".to_vec())]
-                .into_iter()
-                .collect(),
-            None,
-        );
+        let transfer = Limited;
         let before = state.status_reply()["last_skip"].clone();
         let read_before = state
             .last_capture_read
