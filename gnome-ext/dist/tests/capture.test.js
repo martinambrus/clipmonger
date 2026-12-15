@@ -4334,7 +4334,7 @@ test('a poll finishing after stop neither reports nor warns about owner notifica
         release();
         await pending;
         assert.equal(f.frames.length, 0);
-        assert.deepEqual(warnings, []);
+        assert.deepEqual(warnings, ['clipmonger: unidentified password refusal armed for text and markup copies']);
     }
     finally {
         console.warn = warn;
@@ -7286,7 +7286,7 @@ test('round1 D1 unidentified memory re-arms after identity recovery without sign
         f.relay.stop();
     }
 });
-test('round1 D1 cancelled discovery without owner signals refuses only the pending shape', async () => {
+test('round1 D1 cancelled discovery without owner signals refuses text until expiry', async () => {
     const f = fixture(true);
     const glib = globalThis.__captureShell.GLib;
     const monotonic = glib.get_monotonic_time;
@@ -7884,6 +7884,88 @@ test('round4 item1 password memory keeps eight newest identities', async () => {
         ownerChanged();
         await f.poll();
         assert.equal(f.frames.length, 10, 'the oldest identity is evicted');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+for (const stage of ['discovery', 'identity', 'answered-identity']) {
+    for (const replaceRelay of [false, true]) {
+        test(`round4 item2 cancelled ${stage} survives changed formats on restart, replace ${replaceRelay}`, async () => {
+            const diff = new PollDiff({ formats: ['text/plain', 'image/png'] });
+            const f = fixture(false, diff);
+            const glib = globalThis.__captureShell.GLib;
+            const monotonic = glib.get_monotonic_time;
+            let now = 1000000;
+            glib.get_monotonic_time = () => now;
+            let next = f.relay;
+            let releaseMimes = () => { };
+            let releaseText = () => { };
+            try {
+                const hinted = ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+                nativeMimeTypes = hinted;
+                mimeRead = stage === 'discovery' ? () => new Promise(resolve => { releaseMimes = resolve; }) : () => hinted;
+                text = 'password whose read is cancelled';
+                textRead = done => { releaseText = done; };
+                ownerChanged();
+                const memory = f.relay.privacyMemory;
+                assert.equal(memory.copySource.mimes, hinted.slice().sort().join('\n'));
+                const pending = f.poll();
+                if (stage !== 'discovery') {
+                    await Promise.resolve();
+                    assert.equal(textReads, 1, 'stop must interrupt an identity read');
+                }
+                if (stage === 'answered-identity')
+                    releaseText(text);
+                f.relay.stop();
+                releaseMimes(hinted);
+                await pending;
+                releaseText(text);
+                await Promise.resolve();
+                nativeMimeTypes = ['text/plain;charset=utf-8'];
+                mimeRead = () => nativeMimeTypes;
+                textRead = done => done(text);
+                if (replaceRelay)
+                    next = new CaptureRelay(f.relay.ipc, new PollDiff({ formats: ['text/plain', 'image/png'] }), 500, memory);
+                next.start();
+                assert.equal(memory.copySource, null, 'changed native formats forget the old source');
+                await next.pollOnce();
+                assert.equal(f.frames.length, 0, 'the first unhinted poll after restart must refuse the cancelled password');
+                nativeMimeTypes = ['image/png'];
+                ownerChanged();
+                await next.pollOnce();
+                assert.equal(f.frames.length, 1, 'an image without text is still captured during the refusal');
+                assert.deepEqual(f.frames[0].params.event.offers.map((offer) => offer.mime), ['image/png']);
+                nativeMimeTypes = ['text/plain;charset=utf-8'];
+                ownerChanged();
+                now += 3600 * 1000000 - 1;
+                await next.pollOnce();
+                assert.equal(f.frames.length, 1);
+                now++;
+                await next.pollOnce();
+                assert.equal(f.frames.length, 2, 'the uncertain refusal expires after one hour');
+            }
+            finally {
+                glib.get_monotonic_time = monotonic;
+                next.stop();
+                f.relay.stop();
+            }
+        });
+    }
+}
+test('round4 item1 different hinted formats without owner signals cannot lift an unread copy', async () => {
+    const f = fixture(true);
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        await f.poll();
+        mimeRead = () => ['UTF8_STRING', PASSWORD_HINT_MIME];
+        textRead = done => done('password B');
+        await f.poll();
+        mimeRead = () => ['text/plain;charset=utf-8'];
+        textRead = done => done('password A');
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'changed hinted formats identify another observation even without owner signals');
     }
     finally {
         f.relay.stop();
