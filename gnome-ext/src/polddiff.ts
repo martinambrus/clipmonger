@@ -6,7 +6,7 @@ export interface OfferInput {
   mime: string;
   bytes?: Uint8Array;
   sizeHint?: number;
-  // Keep the lower bound for format policy, but never show it as an exact size.
+  // A probe bound proves a format limit was exceeded; its exact size is unknown.
   sizeUnknown?: boolean;
   hash?: string;
 }
@@ -221,7 +221,9 @@ export class PollDiff {
       const size = offer.bytes?.length ?? offer.sizeHint ?? 0;
       if (!retained.includes(offer)) {
         // Keep only size metadata so the daemon can report an all-dropped copy.
-        reported.push({ mime: offer.mime, bytes_hint: offer.sizeUnknown ? null : offer.bytes?.length ?? offer.sizeHint ?? null, hash: '' });
+        // The daemon needs this lower bound to classify a format-limit skip.
+        const formatLimited = exceedsFormatLimit(offer.mime, size, this.formatLimits);
+        reported.push({ mime: offer.mime, bytes_hint: offer.sizeUnknown && !formatLimited ? null : offer.bytes?.length ?? offer.sizeHint ?? null, hash: '' });
         continue;
       }
       if (!withinCap(size, this.maxBytes)) continue;

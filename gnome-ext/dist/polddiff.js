@@ -211,7 +211,9 @@ export class PollDiff {
             const size = offer.bytes?.length ?? offer.sizeHint ?? 0;
             if (!retained.includes(offer)) {
                 // Keep only size metadata so the daemon can report an all-dropped copy.
-                reported.push({ mime: offer.mime, bytes_hint: offer.sizeUnknown ? null : offer.bytes?.length ?? offer.sizeHint ?? null, hash: '' });
+                // The daemon needs this lower bound to classify a format-limit skip.
+                const formatLimited = exceedsFormatLimit(offer.mime, size, this.formatLimits);
+                reported.push({ mime: offer.mime, bytes_hint: offer.sizeUnknown && !formatLimited ? null : offer.bytes?.length ?? offer.sizeHint ?? null, hash: '' });
                 continue;
             }
             if (!withinCap(size, this.maxBytes))
