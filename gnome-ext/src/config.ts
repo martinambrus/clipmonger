@@ -25,6 +25,15 @@ function strArr(v: unknown, fallback: string[]): string[] {
 function posNum(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
 }
+/** Capture needs the daemon's actual privacy list, rather than merge defaults. */
+export function hasPrivacyConfig(reply: unknown): boolean {
+  if (!isObj(reply)) return false;
+  const cfg = isObj(reply.config) ? reply.config : reply;
+  const privacy = cfg.privacy;
+  return isObj(privacy) && Array.isArray(privacy.denylist)
+    && privacy.denylist.every(entry => typeof entry === 'string')
+    && (privacy.strict === undefined || typeof privacy.strict === 'boolean');
+}
 /** Merge a (possibly partial / flat) daemon config.get payload over defaults. */
 export function mergeConfig(partial: unknown): ExtConfig {
   const out = defaultConfig();
@@ -52,7 +61,7 @@ export function mergeConfig(partial: unknown): ExtConfig {
   return out;
 }
 
-const programName = (s: string) => s.trim().toLowerCase().replace(/\.desktop$/, '');
+export const programName = (s: string) => s.trim().toLowerCase().replace(/\.desktop$/, '');
 /** Whether the focused app is denylisted. A window has several identities
  * (GTK app id `org.gnome.TextEditor`, WM_CLASS / executable
  * `gnome-text-editor`): any of them matching an entry counts. */
@@ -124,12 +133,16 @@ export function accelToChord(accel: string): string | null {
 }
 
 /** Canonical format classes shared with the daemon's monitor.format_limits. */
-export function formatLimit(mime: string, limits: Record<string, number>): number {
+export function formatClass(mime: string): string | undefined {
   const classes: Record<string, string> = {
     'text/plain': 'text', 'UTF8_STRING': 'text', 'STRING': 'text', 'TEXT': 'text', 'text/html': 'html',
     'text/rtf': 'rtf', 'application/rtf': 'rtf', 'image/png': 'image', 'text/uri-list': 'files',
   };
-  const limit = limits[classes[mime.split(';')[0].trim()]];
+  return classes[mime.split(';')[0].trim()];
+}
+export function formatLimit(mime: string, limits: Record<string, number>): number {
+  const kind = formatClass(mime);
+  const limit = kind === undefined ? 0 : limits[kind];
   return limit > 0 ? limit : 0;
 }
 export function exceedsFormatLimit(mime: string, size: number, limits: Record<string, number>): boolean {

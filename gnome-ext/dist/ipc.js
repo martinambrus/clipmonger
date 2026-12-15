@@ -4,6 +4,7 @@ import Gio from 'gi://Gio?version=2.0';
 import GLib from 'gi://GLib?version=2.0';
 import { decodeEnvelope, encodeEnvelope, createIdGen, helloRequest, pingRequest, configGetRequest, eventsSubscribeRequest, DaemonDecisionError, TransportError, RequestTimeoutError, REQUEST_TIMEOUT_MS, } from './codec.js';
 import { Relay } from './relay.js';
+import { hasPrivacyConfig } from './config.js';
 // A queued frame can wait through many healthy writes. Only a queue that
 // stops making progress needs this longer guard, including notifications.
 const WRITE_QUEUE_TIMEOUT_MS = 60000;
@@ -45,9 +46,12 @@ export class IpcClient {
     relay;
     nextId = createIdGen('e');
     onConfig = () => { };
-    captureReady = true;
+    captureReady = false;
     configSerial = 0;
     configTimer = null;
+    loggedConfigWait = null;
+    configRetryTimer = null;
+    configAttempt = 0;
     onEvent = () => { };
     conn = null;
     out = null;
@@ -88,27 +92,63 @@ export class IpcClient {
         this.captureReady = false;
         if (this.configTimer !== null)
             systemClock.clearTimeout(this.configTimer);
-        // Capture can use the last known config after a bounded wait, even if
-        // this daemon answers pings but never answers its config request.
+        if (this.configRetryTimer !== null)
+            systemClock.clearTimeout(this.configRetryTimer);
+        this.configRetryTimer = null;
+        // A reachable daemon may have a newer denylist. Keep capture closed
+        // until its config arrives; diagnose the wait once until config recovers.
         this.configTimer = systemClock.setTimeout(() => {
             this.configTimer = null;
             if (epoch === this.socketEpoch && serial === this.configSerial)
-                this.captureReady = true;
+                this.warnConfig('unanswered');
         }, 3000);
         try {
             const result = await this.request(configGetRequest(this.nextId()));
             if (epoch !== this.socketEpoch || serial !== this.configSerial)
                 return;
+            if (!hasPrivacyConfig(result)) {
+                this.retryConfig('invalid', epoch, serial);
+                return;
+            }
             this.onConfig(result);
             this.captureReady = true;
         }
-        catch { /* use the last known config when the wait expires */ }
+        catch {
+            if (epoch !== this.socketEpoch || serial !== this.configSerial)
+                return;
+            // The extension marks readiness after applying privacy even if a later
+            // settings or hotkey operation fails. Only an unapplied config retries.
+            if (!this.captureReady)
+                this.retryConfig('error', epoch, serial);
+            else
+                console.warn('clipmonger: config privacy applied; later settings update failed');
+        }
         finally {
-            if (epoch === this.socketEpoch && serial === this.configSerial && this.captureReady && this.configTimer !== null) {
-                systemClock.clearTimeout(this.configTimer);
+            if (epoch === this.socketEpoch && serial === this.configSerial && this.captureReady) {
+                this.loggedConfigWait = null;
+                this.configAttempt = 0;
+                if (this.configTimer !== null)
+                    systemClock.clearTimeout(this.configTimer);
                 this.configTimer = null;
             }
         }
+    }
+    warnConfig(reason) {
+        if (this.loggedConfigWait === reason)
+            return;
+        this.loggedConfigWait = reason;
+        console.warn(`clipmonger: config ${reason}; capture remains off until valid config arrives`);
+    }
+    retryConfig(reason, epoch, serial) {
+        if (this.configTimer !== null)
+            systemClock.clearTimeout(this.configTimer);
+        this.configTimer = null;
+        this.warnConfig(reason);
+        this.configRetryTimer = systemClock.setTimeout(() => {
+            this.configRetryTimer = null;
+            if (epoch === this.socketEpoch && serial === this.configSerial)
+                void this.refreshConfig();
+        }, this.relay.backoffDelayMs(this.configAttempt++));
     }
     start() { this.relay.start(); }
     async connect() {
@@ -336,6 +376,10 @@ export class IpcClient {
     }
     closeSocket() {
         this.captureReady = false;
+        if (this.configRetryTimer !== null)
+            systemClock.clearTimeout(this.configRetryTimer);
+        this.configRetryTimer = null;
+        this.configAttempt = 0;
         if (this.configTimer !== null)
             systemClock.clearTimeout(this.configTimer);
         this.configTimer = null;

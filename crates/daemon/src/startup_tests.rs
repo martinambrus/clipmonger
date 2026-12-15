@@ -390,9 +390,18 @@ fn t11_initial_native_routes_preserve_old_history_and_ignore_next() {
         assert_eq!(rows(&state), before);
         assert!(state.skip_next_armed(), "a startup no-op is not a new copy");
         let new_payloads = [("text/plain".into(), b"new synthetic clipboard".to_vec())];
-        assert!(observe_payloads(&state, origin, true, false, &new_payloads));
-        assert!(state.skip_next_armed());
-        assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 106);
+        assert!(!observe_payloads(
+            &state,
+            origin,
+            true,
+            false,
+            &new_payloads
+        ));
+        assert!(!state.skip_next_armed());
+        assert_eq!(rows(&state)["clips"].as_array().unwrap().len(), 105);
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
         assert!(!observe_payloads(&state, origin, false, false, &payloads));
         assert!(!state.skip_next_armed());
         assert!(observe_payloads(&state, origin, false, false, &payloads));
@@ -780,7 +789,7 @@ fn t15_initial_policy_short() {
 }
 
 #[test]
-fn t15_initial_new_content_preserves_ignore_next() {
+fn t24_initial_new_content_consumes_ignore_next() {
     for origin in ["x11", "wayland", "windows", "macos", "gnome"] {
         let (_path, mut state) = state(&format!("t15-new-ignore-{origin}"));
         state.caps = CapsAggregator::for_desktop(false);
@@ -795,11 +804,22 @@ fn t15_initial_new_content_preserves_ignore_next() {
         } else {
             observe_payloads(&state, origin, true, false, &payloads)
         };
-        assert!(accepted, "{origin}");
-        assert!(state.skip_next_armed(), "{origin}");
+        assert!(!accepted, "{origin}");
+        assert!(!state.skip_next_armed(), "{origin}");
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
         state.config.lock().unwrap().monitor.max_bytes = 8;
-        assert!(oversize_observation(&state, origin, true, 0), "{origin}");
-        assert!(state.skip_next_armed(), "{origin}");
+        assert!(!oversize_observation(&state, origin, true, 0), "{origin}");
+        assert!(!state.skip_next_armed(), "{origin}");
+        state
+            .handle("monitor.set", &json!({"skip_next": true}))
+            .unwrap();
+        assert!(!oversize_observation(&state, origin, true, 0), "{origin}");
+        assert!(
+            state.skip_next_armed(),
+            "a skipped oversize startup copy is a no-op: {origin}"
+        );
     }
 }
 
@@ -1315,4 +1335,39 @@ fn t15_read_time_excluded_windows_preserves_initial_state_and_discards_prior_rea
             assert_read_exclusion_state(&path, &state, initial, &before);
         }
     }
+}
+
+#[test]
+fn round1_oversize_skip_identity_expires_without_consuming_ignore_next() {
+    let (_path, state) = state("round1-oversize-expiry");
+    state.config.lock().unwrap().monitor.max_bytes = 8;
+    state
+        .handle("monitor.set", &json!({"skip_next": true}))
+        .unwrap();
+    assert!(!oversize_observation(&state, "gnome", true, 0));
+    assert!(!state.skip_next_armed());
+    state
+        .handle("monitor.set", &json!({"skip_next": true}))
+        .unwrap();
+    assert!(!oversize_observation(&state, "gnome", true, 0));
+    assert!(
+        state.skip_next_armed(),
+        "a live skipped identity consumes no copy"
+    );
+    state
+        .capture_skips
+        .lock()
+        .unwrap()
+        .forget_expired(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    assert!(!oversize_observation(&state, "gnome", true, 0));
+    assert!(
+        !state.skip_next_armed(),
+        "expired identity must consume the new skip"
+    );
+    state
+        .capture_skips
+        .lock()
+        .unwrap()
+        .forget_expired(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    assert!(oversize_observation(&state, "gnome", true, 0));
 }

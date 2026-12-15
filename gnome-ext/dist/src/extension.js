@@ -23,6 +23,7 @@ export default class ClipmongerExtension extends Extension {
     placer = null;
     permanents = null;
     paste = null;
+    disconnectSettings = null;
     enable() {
         useNativeSha256(nativeSha256);
         useNativeBase64((bytes) => GLib.base64_encode(bytes), (text) => GLib.base64_decode(text));
@@ -69,18 +70,31 @@ export default class ClipmongerExtension extends Extension {
         };
         const placer = new PopupPlacer();
         this.placer = placer;
+        let cfg = mergeConfig(null);
+        const updateDenylist = () => {
+            diff.denylist = [...cfg.privacy.denylist, ...(settings.get_strv('denylist') ?? []), ...cfg.monitor.ignores];
+        };
+        const settingsHandler = settings.connect('changed::denylist', updateDenylist);
+        this.disconnectSettings = () => settings.disconnect(settingsHandler);
         this.ipc.onConfig = (result) => {
-            const cfg = mergeConfig(result);
-            diff.denylist = [...cfg.privacy.denylist, ...prefDenylist, ...cfg.monitor.ignores];
-            diff.maxBytes = cfg.monitor.max_bytes;
-            diff.formatLimits = cfg.monitor.format_limits;
-            diff.officePictureSplit = cfg.monitor.office_picture_split;
-            diff.formats = cfg.monitor.formats;
-            diff.strict = cfg.privacy.strict;
-            this.capture?.setPollMs(cfg.monitor.poll_ms);
-            hotkeys.registerPopup(cfg.popup.hotkey);
-            placer.placement = cfg.popup.placement;
-            loadPermanents();
+            cfg = mergeConfig(result);
+            updateDenylist();
+            try {
+                diff.maxBytes = cfg.monitor.max_bytes;
+                diff.formatLimits = cfg.monitor.format_limits;
+                diff.officePictureSplit = cfg.monitor.office_picture_split;
+                diff.formats = cfg.monitor.formats;
+                diff.strict = cfg.privacy.strict;
+                this.capture?.setPollMs(cfg.monitor.poll_ms);
+                hotkeys.registerPopup(cfg.popup.hotkey);
+                placer.placement = cfg.popup.placement;
+                loadPermanents();
+            }
+            finally {
+                // Privacy is already applied; unrelated settings failures must not
+                // leave clipboard capture closed until the next daemon reconnect.
+                ipc.captureReady = true;
+            }
         };
         // Pre-config fallback so the popup chord exists before the first resync.
         this.hotkeys.registerPopup(DEFAULT_POPUP_HOTKEY);
@@ -89,6 +103,8 @@ export default class ClipmongerExtension extends Extension {
         placer.enable();
     }
     disable() {
+        this.disconnectSettings?.();
+        this.disconnectSettings = null;
         this.placer?.disable();
         this.permanents?.disable();
         this.paste?.disable();

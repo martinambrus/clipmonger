@@ -18,6 +18,7 @@ use serde_json::Value;
 
 pub mod autostart;
 pub mod capture;
+mod capture_skips;
 mod config_safety;
 mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
@@ -2929,6 +2930,7 @@ pub struct DaemonState {
     capture_ingest: Mutex<()>,
     /// Replies survive reconnects so a lost response cannot repeat a copy.
     capture_reports: Mutex<VecDeque<CaptureReportReply>>,
+    capture_skips: Mutex<capture_skips::CaptureSkips>,
     #[cfg(test)]
     restore_hook: Mutex<Option<RestoreHook>>,
     #[cfg(test)]
@@ -3267,6 +3269,7 @@ impl DaemonState {
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
             capture_reports: Mutex::new(VecDeque::new()),
+            capture_skips: Mutex::new(capture_skips::CaptureSkips::default()),
             #[cfg(test)]
             restore_hook: Mutex::new(None),
             #[cfg(test)]
@@ -4084,9 +4087,6 @@ impl DaemonState {
         if self.blank_capture(payloads, capture && !extras.initial)? {
             return Ok(IngestOutcome::Skipped("blank"));
         }
-        if self.known_initial_payloads(extras.initial, payloads)? {
-            return Ok(IngestOutcome::Skipped("initial observation"));
-        }
         // Privacy refusals leave Ignore next armed for a storable copy.
         let ignored_by_pattern = self.ignored_by_pattern(payloads);
         // A deferred Office picture is still part of the copy. Let its existing
@@ -4096,6 +4096,9 @@ impl DaemonState {
             && extras.picture.payloads.is_empty()
             && extras.deferred.is_none();
         let capture_guard = compare.then(|| self.lock_capture_ingest());
+        if self.known_initial_payloads(extras.initial, payloads)? {
+            return Ok(IngestOutcome::Skipped("initial observation"));
+        }
         if compare && !ignored_by_pattern && self.owner_exit_capture(payloads) {
             self.clear_capture_skip();
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
@@ -4105,11 +4108,10 @@ impl DaemonState {
                 .record_privacy_skip("pattern", capture, extras.initial)
                 .map(|_| IngestOutcome::Skipped("pattern"));
         }
-        if origin != "windows" && self.ignore_capture_once(capture, extras.initial) {
+        // Later copies retain the native text-only skip path, which avoids
+        // asking an application for an Office picture we will discard.
+        if !extras.initial && origin != "windows" && self.ignore_capture_once(capture, payloads) {
             return Ok(IngestOutcome::Skipped("skip_next"));
-        }
-        if origin != "windows" && self.capture_merged(origin, sensitive, payloads, capture) {
-            return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
         if has_visible_text(payloads, cfg.monitor.drop_blank) && !cfg.privacy.strict {
             if let Some(read) = extras.deferred.take() {
@@ -4129,11 +4131,12 @@ impl DaemonState {
         } else {
             extras.picture = OfficePicture::default();
         }
-        // A Windows companion read can discover a privacy exclusion after text.
-        if origin == "windows" && self.ignore_capture_once(capture, extras.initial) {
+        // Companion reads can discover a privacy exclusion after text. Only
+        // a fully checked, storable copy may consume Ignore next.
+        if self.ignore_capture_once(capture, payloads) {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
-        if origin == "windows" && self.capture_merged(origin, sensitive, payloads, capture) {
+        if self.capture_merged(origin, sensitive, payloads, capture) {
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
         // Keep comparison and storage serialized, but never hold this lock
@@ -4167,9 +4170,31 @@ impl DaemonState {
         let store = store
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
-        store
+        let known = store
             .contains_payloads(payloads)
-            .map_err(|_| IpcError::new("unavailable", "startup history query failed".into()))
+            .map_err(|_| IpcError::new("unavailable", "startup history query failed".into()))?;
+        Ok(known || self.known_capture_skip(&clipmonger_core::hash::content_hash(payloads)))
+    }
+
+    fn known_capture_skip(&self, hash: &str) -> bool {
+        self.capture_skips
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(hash, std::time::Instant::now())
+    }
+
+    fn skip_capture_identity(&self, hash: String) -> bool {
+        if !self.take_skip_next() {
+            return false;
+        }
+        // Skipped secrets must leave no digest on disk. A daemon restart
+        // deliberately forgets these short-lived reconnect identities.
+        self.capture_skips
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remember(hash, std::time::Instant::now());
+        self.note_skip("skip_next");
+        true
     }
 
     fn lock_capture_ingest(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -4989,16 +5014,22 @@ impl DaemonState {
         if bounded.is_empty() {
             return Ok(IngestOutcome::Skipped("format disabled"));
         }
-        if capture && !initial && self.take_skip_next() {
-            self.note_skip("skip_next");
-            return Ok(IngestOutcome::Skipped("skip_next"));
-        }
         let store_opt = self.store_read()?;
         let store = store_opt
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
-        if initial && matches_startup_stub(store, &bounded, cfg.monitor.max_bytes)? {
+        let identity = clipmonger_core::hash::content_hash(&[(
+            "application/x-clipmonger-oversize".into(),
+            oversize_identity(&bounded).into_bytes(),
+        )]);
+        if initial
+            && (matches_startup_stub(store, &bounded, cfg.monitor.max_bytes)?
+                || self.known_capture_skip(&identity))
+        {
             return Ok(IngestOutcome::Skipped("initial observation"));
+        }
+        if capture && self.skip_capture_identity(identity) {
+            return Ok(IngestOutcome::Skipped("skip_next"));
         }
         drop(gate);
         let seen = StubSeen::new(origin, &bounded, copy, now);
@@ -5062,12 +5093,11 @@ impl DaemonState {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn ignore_capture_once(&self, capture: bool, initial: bool) -> bool {
-        if !capture || initial || !self.take_skip_next() {
+    fn ignore_capture_once(&self, capture: bool, payloads: &[(String, Vec<u8>)]) -> bool {
+        if !capture || !self.skip_next_armed() {
             return false;
         }
-        self.note_skip("skip_next");
-        true
+        self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads))
     }
 
     /// Disarm "ignore next copy", returning whether it was armed: the copy
@@ -9897,6 +9927,113 @@ mod tests {
     }
 
     #[test]
+    fn t24_initial_report_honours_ignore_next_and_reconnect_is_a_noop() {
+        let (_dir, state) = fresh_state("t24-initial-skip");
+        let known = keyed_report(None, b"already stored");
+        assert_eq!(
+            state.handle("capture.report", &known).unwrap()["accepted"],
+            true
+        );
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        let mut initial = known.clone();
+        initial["event"]["initial"] = true.into();
+        assert_eq!(
+            state.handle("capture.report", &initial).unwrap()["accepted"],
+            false
+        );
+        assert!(state.skip_next_armed());
+        let mut new = keyed_report(None, b"new skipped clipboard");
+        new["event"]["initial"] = true.into();
+        assert_eq!(
+            state.handle("capture.report", &new).unwrap()["accepted"],
+            false
+        );
+        assert!(!state.skip_next_armed());
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        assert_eq!(
+            state.handle("capture.report", &new).unwrap()["accepted"],
+            false
+        );
+        assert!(state.skip_next_armed());
+        assert_eq!(history_texts(&state), ["already stored"]);
+    }
+
+    #[test]
+    fn round2_capture_report_skip_memory_never_writes_to_profile() {
+        fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+            let mut found = std::collections::BTreeMap::new();
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    found.extend(files(&path));
+                } else {
+                    found.insert(path.clone(), std::fs::read(path).unwrap());
+                }
+            }
+            found
+        }
+        let (dir, state) = fresh_state("round2-skip-memory");
+        state.set_profile_dir(&dir);
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        let before = files(&dir);
+        assert!(
+            !before.is_empty(),
+            "the real store must be under this profile"
+        );
+        let mut report = keyed_report(None, b"skipped only in memory");
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            false
+        );
+        assert!(!state.skip_next_armed());
+        assert!(
+            files(&dir) == before,
+            "skip identities must write no profile files"
+        );
+        report["event"]["initial"] = true.into();
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            false
+        );
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+        assert!(
+            files(&dir) == before,
+            "reconnect must write no skip identities"
+        );
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn round1_initial_skipped_report_is_forgotten_after_daemon_restart() {
+        let (dir, state) = fresh_state("t24-skip-restart");
+        state.set_profile_dir(&dir);
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+        let mut report = keyed_report(None, b"skipped before restart");
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            false
+        );
+        drop(state);
+        let state = DaemonState::new(clipmonger_core::Store::open(&dir).unwrap());
+        state.set_profile_dir(&dir);
+        report["event"]["initial"] = true.into();
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            true
+        );
+        assert_eq!(history_texts(&state), ["skipped before restart"]);
+    }
+
+    #[test]
     fn capture_report_key_skip_next_is_idempotent() {
         let (_dir, state) = fresh_state("report-key-skip");
         let report = keyed_report(Some("shell:1"), b"skipped copy");
@@ -10037,7 +10174,7 @@ mod tests {
         valid["event"]["initial"] = true.into();
         assert_eq!(
             state.handle("capture.report", &valid).unwrap()["accepted"],
-            true
+            false
         );
     }
 

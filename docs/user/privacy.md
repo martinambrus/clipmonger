@@ -58,7 +58,16 @@ On GNOME, Clipmonger also remembers a marked copy without storing it. When the
 password manager closes and another program (such as a clipboard manager)
 offers the same text again, that copy is skipped too. This memory lasts for
 up to an hour and survives a screen lock; it is kept in memory only, never on
-disk.
+disk. If Clipmonger cannot read the text of a marked copy (for example because
+it uses an unusual text encoding), it keeps out every copy that contains
+text or formatted text for the same hour, because any of them could be the
+password offered again; pictures and files that come without any text are
+still stored. The GNOME Shell log has a line when this starts and ends.
+The same happens when the extension is turned off or restarted while it is
+still checking a copy. Clipmonger remembers up to eight marked copies, each
+for an hour. While a marked copy whose text was read is remembered, a copy
+that offers only formatted text (HTML or RTF) is not stored either, and a
+picture copied together with formatted text is stored without that text.
 
 ## Denylist of applications
 
@@ -89,6 +98,11 @@ the supported GNOME versions), Clipmonger cannot tell which program made a
 copy, so capture stays off while the denylist is not empty; the GNOME Shell
 log then has a line starting with `clipmonger: clipboard-owner notifications
 unavailable`.
+
+The GNOME extension does not capture anything until it has loaded the
+denylist from Clipmonger, so a copy made right after you log in or after
+Clipmonger restarts is checked against the full list. A change to the
+denylist in the extension's own settings applies at once.
 
 On Wayland desktops other than GNOME, the system does not tell applications
 which program copied something, so the denylist cannot be applied there. Rely
@@ -129,7 +143,10 @@ about to copy, choose **Ignore next copy** in the tray menu (or run
 stored, and monitoring then carries on as before. A copy that would not be
 stored anyway (a private copy, an empty one, or one whose formats are all
 over their own size limits)
-does not use it up. Until that copy happens,
+does not use it up, and neither does a copy that is already in the history
+when the GNOME extension reports it again after reconnecting. A copy skipped
+this way is remembered in memory for an hour, so it is not stored when it is
+reported again while still on the clipboard. Until that copy happens,
 the popup's status line says **the next copy will not be stored**. You can
 bind the command to a desktop keyboard shortcut.
 
