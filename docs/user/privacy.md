@@ -54,6 +54,12 @@ only counts that a copy was skipped.
 Not every password manager sets these marks. For those that don't, add them
 to the denylist.
 
+On GNOME, Clipmonger also remembers a marked copy without storing it. When the
+password manager closes and another program (such as a clipboard manager)
+offers the same text again, that copy is skipped too. This memory lasts for
+up to an hour and survives a screen lock; it is kept in memory only, never on
+disk.
+
 ## Denylist of applications
 
 Copies made in an application on the denylist are never stored.
@@ -73,6 +79,11 @@ How an entry is matched depends on the platform:
 | macOS | The frontmost app's bundle id or name | Case-insensitive, entry may be part of it (`1password` matches `com.1password.1password`) |
 | X11 desktops | The window class or application id of the window that owns the clipboard. For a helper window without one (LibreOffice uses one), its main window's, else the process name when the program runs on this computer | Case-insensitive, entry may be part of it |
 | GNOME (extension) | The focused app's id, window class or executable | Whole id, case-insensitive; a `.desktop` suffix is ignored (`org.keepassxc.KeePassXC`) |
+
+On GNOME, the program is the one that was focused when the copy was made.
+A copy from a program on the denylist stays out of the history after you
+switch to another window, lock the screen or quickly switch back and forth;
+the next copy from an allowed program is stored as usual.
 
 On Wayland desktops other than GNOME, the system does not tell applications
 which program copied something, so the denylist cannot be applied there. Rely

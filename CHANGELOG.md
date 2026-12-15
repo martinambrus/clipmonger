@@ -202,6 +202,21 @@ reserved for the release that passes all seg-11 §5 gates.
   a bounded native read remembers an excluded copy without keeping its bytes;
   it stays private until its content or formats change. If that read fails,
   the same formats stay refused until they change or Clipmonger writes a copy.
+- On GNOME, a copy made in a program on the denylist is no longer stored
+  after you switch to another window. It also stays out after a quick switch
+  or a screen lock.
+
+- On GNOME, capture no longer stops when the background service leaves a
+  request unanswered. It recovers on its own without adding the same copy
+  twice, and a copy you skipped with **Ignore next copy** stays skipped.
+
+- On GNOME, a password from a password manager is still kept out of the
+  history when another program offers it again after the password manager
+  closes, also when the first read failed or the password is very long.
+
+- On GNOME, password marks and the denylist still apply while capture is
+  paused after an error, and changed privacy settings are applied before the
+  first copy after a reconnect.
 
 - On GNOME, copying a large picture or a long text no longer freezes the
   desktop for seconds. Clipmonger stops reading a copy once it passes the
