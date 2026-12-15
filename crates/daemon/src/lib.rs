@@ -1027,15 +1027,7 @@ fn wanted_offers(
     cfg: &clipmonger_core::Config,
 ) -> Vec<OversizeEntry> {
     let mut wanted: Vec<OversizeEntry> = Vec::new();
-    // Keep plain text, then pictures, then other wanted names in advertised
-    // order. Unwanted raw names cannot crowd a useful format out of the cap.
-    let offers = (0..4).flat_map(|priority| {
-        event
-            .offers
-            .iter()
-            .filter(move |offer| capture_offer_priority(&offer.mime, cfg) == priority)
-    });
-    for offer in offers.take(MAX_CAPTURE_OFFERS) {
+    for offer in event.offers.iter().take(MAX_CAPTURE_OFFERS) {
         if !valid_capture_mime(&offer.mime)
             || !capture::wanted_format(&offer.mime, &cfg.monitor.formats)
             || (cfg.privacy.strict && !capture::plain_text(&offer.mime))
@@ -1051,14 +1043,16 @@ fn wanted_offers(
             });
         }
     }
-    wanted.truncate(MAX_CAPTURE_FORMATS);
+    if wanted.len() > MAX_CAPTURE_FORMATS {
+        // Ordinary copies keep the owner's format preference when pasted again.
+        wanted.sort_by_key(|entry| capture_offer_priority(&entry.mime));
+        wanted.truncate(MAX_CAPTURE_FORMATS);
+    }
     wanted
 }
 
-fn capture_offer_priority(mime: &str, cfg: &clipmonger_core::Config) -> u8 {
-    if !valid_capture_mime(mime) || !capture::wanted_format(mime, &cfg.monitor.formats) {
-        3
-    } else if capture::plain_text(mime) {
+fn capture_offer_priority(mime: &str) -> u8 {
+    if capture::plain_text(mime) {
         0
     } else if mime.starts_with("image/") {
         1
@@ -8343,7 +8337,7 @@ mod tests {
             ],
         )
         .expect("the text copy is stored");
-        assert_eq!(formats, ["text/plain", "text/html", "text/rtf"]);
+        assert_eq!(formats, ["text/html", "text/plain", "text/rtf"]);
     }
 
     #[test]
@@ -8444,7 +8438,7 @@ mod tests {
             ],
         )
         .expect("the copy is stored");
-        assert_eq!(formats, ["text/plain", "image/png", "text/html"]);
+        assert_eq!(formats, ["image/png", "text/html", "text/plain"]);
     }
 
     #[test]
