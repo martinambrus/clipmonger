@@ -171,9 +171,9 @@ function normalizedSecret(bytes, charset, truncated, bound) {
     if (bytes.length === 0 || /^utf-?8$/i.test(charset))
         return bytes;
     const [utf8, consumed] = GLib.convert(bytes, 'UTF-8', charset);
-    if (consumed !== bytes.length && !truncated)
-        throw new Error('incomplete clipboard text');
-    if (truncated && utf8.length < bound + 1)
+    // An incomplete tail is harmless once the ordinary UTF-8 identity prefix is
+    // present; a shorter result must include the complete clipboard text.
+    if (utf8.length < bound + 1 && (consumed !== bytes.length || truncated))
         throw new Error('incomplete clipboard identity');
     return utf8;
 }
@@ -195,7 +195,8 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
     const width = normalizeText ? textCharacterWidth(charset) : 1;
     if (width === null)
         return Promise.resolve(null);
-    const readSize = width * ((identity ? Math.max(limit, identityBound) : limit) + 1);
+    // Wide encodings need room for a BOM or a surrogate pair at the prefix edge.
+    const readSize = width * ((identity ? Math.max(limit, identityBound) : limit) + (width > 1 ? 2 : 1));
     return new Promise((resolve) => {
         const output = Gio.MemoryOutputStream.new_resizable();
         const cancellable = new Gio.Cancellable();
