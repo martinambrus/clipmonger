@@ -198,7 +198,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
     const charset = normalizeText ? textCharset(target) : 'UTF-8';
     const width = normalizeText ? textCharacterWidth(charset) : 1;
     if (width === null)
-        return Promise.resolve(null);
+        return null;
     // Wide encodings need room for a BOM or a surrogate pair at the prefix edge.
     // Beyond the identity prefix, UTF-16 may spend one unit on a byte-order
     // mark and one on a high surrogate cut at the end, plus the unit that shows
@@ -279,14 +279,14 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
         }
     });
 }
-async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes, text = false, identity = false, identityBound = limit, normalizeText = false) {
+async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes, text = false, identity = false, identityBound = limit, normalizeText = false, bareTextFallback = false) {
     const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound, normalizeText);
     if (bounded) {
         const offer = await bounded;
         if (offer !== undefined)
             return offer;
     }
-    if (normalizeText)
+    if (normalizeText && !bareTextFallback)
         return null;
     if (text) {
         // This rare fallback lets St convert the owner's charset to UTF-8. St has
@@ -295,7 +295,7 @@ async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes,
         if (value === null)
             return null;
         const bytes = new TextEncoder().encode(value);
-        const offer = contentOffer(mime, bytes, Math.min(limit, maxBytes));
+        const offer = contentOffer(normalizeText ? 'text/plain' : mime, bytes, Math.min(limit, maxBytes));
         if (identity)
             offer.identityHash = (bytes.length <= identityBound ? offer.hash : undefined)
                 ?? nativeSha256(bytes.subarray(0, identityBound + 1)) + (bytes.length >= identityBound + 1 ? ':oversize' : '');
@@ -756,7 +756,7 @@ export class CaptureRelay {
                     const bound = this.sensitiveTextBound;
                     const key = `${ownerGeneration}:${target}:${limit}:${this.diff.maxBytes}:${identity}:${bound}`;
                     const textOffer = this.textOffer?.key === key ? this.textOffer.offer
-                        : await readOffer(reads, this.boundedState, clipboard, textMime, target, limit, this.diff.maxBytes, true, identity, bound, normalizeText);
+                        : await readOffer(reads, this.boundedState, clipboard, textMime, target, limit, this.diff.maxBytes, true, identity, bound, normalizeText, mimes.includes('text/plain'));
                     if (!readyAfterRead())
                         return;
                     // A new owner needs its own allowance, including when it changes
