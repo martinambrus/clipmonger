@@ -5442,3 +5442,38 @@ for (const [mime, charset, width] of [['image/png', '', 1], ['text/plain;charset
         }
     });
 }
+for (const noSignal of [false, true]) {
+    for (const family of ['text', 'image']) {
+        test(`fix7 lowering ${family} limit does not re-report stored copy, no signals=${noSignal}`, async () => {
+            const diff = new PollDiff({ maxBytes: 100 });
+            const f = fixture(noSignal, diff);
+            mimeRead = () => ['UTF8_STRING', 'image/png'];
+            text = 'stored text';
+            boundedTransfer = (_t, mime, bound, stream, _c, done) => {
+                const bytes = mime === 'UTF8_STRING' ? new TextEncoder().encode(text) : contentBytes;
+                stream.write(bytes.subarray(0, bound));
+                done(null, { ok: true });
+            };
+            contentBytes = new Uint8Array(8).fill(65);
+            try {
+                await f.poll();
+                assert.equal(f.frames.length, 1);
+                for (const limit of [3, 2, 100, 3, 100]) {
+                    diff.formatLimits = { [family]: limit };
+                    await f.poll();
+                    await f.poll();
+                    assert.equal(f.frames.length, 1, `limit ${limit} alone cannot report again`);
+                }
+                text = 'new clipboard text';
+                contentBytes = new Uint8Array(9).fill(66);
+                if (!noSignal)
+                    ownerChanged();
+                await f.poll();
+                assert.equal(f.frames.length, 2);
+            }
+            finally {
+                f.relay.stop();
+            }
+        });
+    }
+}

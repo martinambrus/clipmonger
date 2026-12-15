@@ -32,7 +32,7 @@ export function fingerprintOffers(offers: OfferInput[]): string {
   return offers.map(fingerprintOffer).sort().join('|');
 }
 
-interface CopyObservation { owner?: number; maxBytes: number; stored: boolean; sizes: OfferInput[]; fingerprint: string }
+interface CopyObservation { owner?: number; maxBytes: number; formatLimits: Record<string, number>; stored: boolean; sizes: OfferInput[]; fingerprint: string }
 
 export interface PollDiffOptions { denylist?: string[]; maxBytes?: number; formatLimits?: Record<string, number>; selfWriteTtlMs?: number; formats?: string[]; strict?: boolean }
 export class PollDiff {
@@ -205,19 +205,25 @@ export class PollDiff {
       if (selfWrite) return { kind: 'Ignore', reason: 'self-write' };
     }
     const previous = this.lastObservation;
-    // An owner signal proves the copy is unchanged when a smaller cap turns
+    // An owner signal proves the copy is unchanged when a smaller limit turns
     // stored bytes into a bounded probe. Without signals, compare its metadata
     // once at the limit change, then resume ordinary size-based polling.
-    if (previous?.stored && wholeTruncated && this.maxBytes < previous.maxBytes &&
+    const smallerLimit = previous && (this.maxBytes < previous.maxBytes || Object.entries(this.formatLimits)
+      .some(([family, limit]) => limit > 0 && (!(previous.formatLimits[family] > 0) || limit < previous.formatLimits[family])));
+    if (previous?.stored && genuineDrop && smallerLimit &&
       ((input.ownerGeneration !== undefined && input.ownerGeneration === previous.owner &&
         wanted.map(offer => offer.mime).sort().join('|') === previous.sizes.map(offer => offer.mime).sort().join('|')) ||
        (input.ownerGeneration === undefined && this.sameCopyMetadata(wanted, previous.sizes)))) {
       previous.maxBytes = this.maxBytes;
+      previous.formatLimits = { ...this.formatLimits };
       this.lastFingerprint = fp;
       return { kind: 'Ignore', reason: 'no-change' };
     }
-    if (previous?.stored && contentFp === previous.fingerprint) return { kind: 'Ignore', reason: 'no-change' };
-    if (fp === this.lastFingerprint) return { kind: 'Ignore', reason: 'no-change' };
+    if ((previous?.stored && contentFp === previous.fingerprint) || fp === this.lastFingerprint) {
+      if (previous) { previous.maxBytes = this.maxBytes; previous.formatLimits = { ...this.formatLimits }; }
+      this.lastFingerprint = fp;
+      return { kind: 'Ignore', reason: 'no-change' };
+    }
 
     const reported: ReportedOffer[] = [];
     for (const offer of wanted) {
@@ -239,7 +245,7 @@ export class PollDiff {
     }
     if (reported.length === 0 && truncated.length === 0) return { kind: 'Ignore', reason: 'empty' };
     const decision: Extract<CaptureDecision, { kind: 'Report' }> = { kind: 'Report', fingerprint: fp, offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
-    this.observations.set(decision, { owner: input.ownerGeneration, maxBytes: this.maxBytes,
+    this.observations.set(decision, { owner: input.ownerGeneration, maxBytes: this.maxBytes, formatLimits: { ...this.formatLimits },
       stored: !wholeTruncated && reported.some(offer => offer.bytes !== undefined),
       sizes: wanted.map(offer => ({ mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint })), fingerprint: fp });
     return decision;
