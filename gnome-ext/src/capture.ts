@@ -171,10 +171,10 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
   const charset = normalizeText ? textCharset(target) : 'UTF-8';
   const width = normalizeText ? textCharacterWidth(charset) : 1;
   if (width === null) { state.permanentFailure = true; return null; }
-  // Wide encodings need room for a BOM or a surrogate pair at the prefix edge.
-  // Beyond the identity prefix, UTF-16 may spend one unit on a byte-order
-  // mark and one on a high surrogate cut at the end, plus the unit that shows
-  // the text goes past the bound; UTF-32 only the mark and that unit.
+  // Both ordinary reads and password identities need enough source units to
+  // produce the UTF-8 byte limit and evidence that the copy exceeds it.
+  // UTF-16 allows a BOM and a complete surrogate pair at the boundary;
+  // UTF-32 allows a BOM and one extra character.
   const extraUnits = width === 2 ? 3 : width === 4 ? 2 : 1;
   const readSize = width * ((identity ? Math.max(limit, identityBound) : limit) + extraUnits);
   return new Promise((resolve) => {

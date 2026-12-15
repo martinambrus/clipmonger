@@ -5269,6 +5269,11 @@ test('t24 item1 unanswered config stays closed and logs once', async () => {
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /config.*capture.*off/i);
     assert.equal([...timers.values()].filter(timer => timer.ms === 3000).length, 0);
+    (ipc as any).closeSocket();
+    void (ipc as any).refreshConfig();
+    const retry = [...timers].find(([, timer]) => timer.ms === 3000)!;
+    timers.delete(retry[0]); retry[1].fn();
+    assert.equal(warnings.length, 1, 'reconnects must not repeat the same unanswered-config warning');
   } finally { ipc.disable(); console.warn = warn; }
 });
 
