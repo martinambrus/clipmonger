@@ -4963,3 +4963,35 @@ for (const noSignal of [false, true]) {
     });
   }
 }
+
+
+for (const row of [8, 9, 10]) {
+  for (const noSignal of [false, true]) {
+    test(`round6 item2 relay captures new same-length text at a limit change: row=${row}, noSignal=${noSignal}`, async () => {
+      const diff = new PollDiff({ maxBytes: 100 });
+      const f = fixture(noSignal, diff);
+      let companion = 'hi';
+      mimeRead = () => ['text/plain;charset=utf-8', 'image/png'];
+      boundedTransfer = (_type: number, mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+        stream.write((mime === 'image/png' ? new Uint8Array(8).fill(1) : new TextEncoder().encode(companion)).subarray(0, bound));
+        done(null, { ok: true });
+      };
+      try {
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        for (const limit of row === 8 ? [4] : [4, 6]) {
+          if ((row !== 10 || limit === 6) && companion === 'hi') {
+            companion = 'yo';
+            if (!noSignal) ownerChanged!();
+          }
+          diff.formatLimits = { image: limit };
+          for (let poll = 0; poll < 2; poll++) await f.poll();
+          assert.equal(f.frames.length, companion === 'yo' ? 2 : 1);
+        }
+        assert.deepEqual(payloadMap((f.frames[1].params as any).payloads), { 'text/plain': Buffer.from('yo').toString('base64') });
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+      } finally { f.relay.stop(); }
+    });
+  }
+}

@@ -110,7 +110,9 @@ export class PollDiff {
       const size = offer.bytes?.length ?? offer.sizeHint;
       const oldSize = old.bytes?.length ?? old.sizeHint;
       if (size === undefined) return true;
-      return offer.sizeUnknown ? oldSize !== undefined && oldSize >= size : size === oldSize;
+      // Two bounded probes cannot identify unseen content. A larger probe after
+      // a limit raise must not duplicate a copy whose retained hashes still match.
+      return offer.sizeUnknown ? old.sizeUnknown || (oldSize !== undefined && oldSize >= size) : size === oldSize;
     });
   }
   private configuredWants(mime: string): boolean {
@@ -251,7 +253,11 @@ export class PollDiff {
     const decision: Extract<CaptureDecision, { kind: 'Report' }> = { kind: 'Report', fingerprint: fp, offers: reported, truncated, truncatedOffers, ...(officePictures ? { officePictures: true } : {}) };
     this.observations.set(decision, { owner: input.ownerGeneration, maxBytes: this.maxBytes, formatLimits: { ...this.formatLimits },
       stored: !wholeTruncated && reported.some(offer => offer.bytes !== undefined),
-      sizes: wanted.map(offer => ({ mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint })), fingerprint: fp });
+      // Retained content can distinguish equal-length copies during a limit change.
+      // Dropped probes still carry only size metadata, never a prefix digest.
+      sizes: wanted.map(offer => ({ mime: offer.mime, sizeHint: offer.bytes?.length ?? offer.sizeHint, sizeUnknown: offer.sizeUnknown,
+        hash: !wholeTruncated && retained.includes(offer) && withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)
+          ? offer.hash ?? (offer.bytes ? sha256Hex(offer.bytes) : undefined) : undefined })), fingerprint: fp });
     return decision;
   }
   commitReport(decision: Extract<CaptureDecision, { kind: 'Report' }>): void {
