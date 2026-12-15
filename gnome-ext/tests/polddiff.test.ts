@@ -465,3 +465,37 @@ for (const row of [8, 9, 10]) {
     });
   }
 }
+
+
+for (const family of ['text', 'html', 'rtf', 'image', 'files']) {
+  for (const removeZero of [false, true]) {
+    for (const ownerGeneration of [undefined, 1]) {
+      test(`round6 item4 zero and missing limits have the same effect: family=${family}, remove=${removeZero}, owner=${ownerGeneration}`, () => {
+        const droppedMime = family === 'image' ? 'text/plain' : 'image/png';
+        const retainedOffer = family === 'image' ? { mime: 'image/png', bytes: new Uint8Array(8).fill(1) } : text('hi')[0];
+        const stableLimits: Record<string, number> = family === 'image' ? { text: 4 } : { image: 4 };
+        const beforeLimits = removeZero ? { ...stableLimits, [family]: 0 } : stableLimits;
+        const afterLimits = removeZero ? stableLimits : { ...stableLimits, [family]: 0 };
+        const observe = (changeZero: boolean) => {
+          const diff = new PollDiff({ maxBytes: 100, formatLimits: beforeLimits });
+          const first = diff.decide({ offers: [retainedOffer, { mime: droppedMime, sizeHint: 8 }], ownerGeneration, nowMs: 0 });
+          assert.ok(first.kind === 'Report');
+          diff.commitReport(first);
+          if (changeZero) diff.formatLimits = afterLimits;
+          // A bounded observation can replace an exact size even at a stable
+          // limit; toggling another unlimited class must preserve that behavior.
+          const input = { offers: [retainedOffer, { mime: droppedMime, sizeHint: 5, sizeUnknown: true }], ownerGeneration, nowMs: 1 };
+          const decision = diff.decide(input);
+          if (decision.kind === 'Report') {
+            diff.commitReport(decision);
+            assert.deepEqual(diff.decide(input), { kind: 'Ignore', reason: 'no-change' });
+          }
+          return decision;
+        };
+        const control = observe(false);
+        assert.equal(control.kind, 'Report');
+        assert.deepEqual(observe(true), control, 'zero/missing must behave exactly like an unchanged effective limit');
+      });
+    }
+  }
+}

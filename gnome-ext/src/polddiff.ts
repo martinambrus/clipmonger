@@ -21,6 +21,7 @@ const MAX_CAPTURE_OFFERS = 256;
 const MAX_CAPTURE_FORMATS = 32;
 const priorityMime = (mime: string) => mime.split(';')[0].trim() === 'text/plain' ? 0 : mime.startsWith('image/') ? 1 : 2;
 const canonicalMime = (mime: string) => mime === 'UTF8_STRING' ? 'text/plain' : mime;
+const effectiveFormatLimit = (limit: number | undefined) => limit !== undefined && limit > 0 ? limit : 0;
 const validCaptureMime = (mime: string) => mime.length <= 128 && mime.includes('/') && /^[\x20-\x7e]+$/.test(mime);
 
 export function fingerprintOffer(o: OfferInput): string {
@@ -213,7 +214,7 @@ export class PollDiff {
     // metadata to match and resume ordinary polling once the limit is stable.
     const changedLimit = previous && (this.maxBytes !== previous.maxBytes ||
       Object.keys({ ...previous.formatLimits, ...this.formatLimits })
-        .some(family => this.formatLimits[family] !== previous.formatLimits[family]));
+        .some(family => effectiveFormatLimit(this.formatLimits[family]) !== effectiveFormatLimit(previous.formatLimits[family])));
     if (previous?.stored && genuineDrop && changedLimit &&
       ((input.ownerGeneration !== undefined && input.ownerGeneration === previous.owner &&
         wanted.map(offer => offer.mime).sort().join('|') === previous.sizes.map(offer => offer.mime).sort().join('|')) ||
