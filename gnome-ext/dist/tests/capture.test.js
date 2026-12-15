@@ -5897,3 +5897,53 @@ test('round2 native selection and sensitive keys cap names before sorting or joi
         f.relay.stop();
     }
 });
+for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws']) {
+    test(`round4 identity failure never exposes exact parameterized text: ${failure}`, async () => {
+        const mime = `text/plain;charset=${failure === 'charset' ? 'unknown-charset' : 'utf-8'};format=flowed`;
+        const f = fixture(false, new PollDiff({ formats: ['text/plain', mime] }));
+        const raw = new TextEncoder().encode('private clipboard text');
+        let attempts = 0;
+        let pollReads = 0;
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        boundedTransfer = (_type, _mime, bound, stream, _cancel, done) => {
+            stream.write(raw.subarray(0, bound));
+            done(null, { ok: true });
+        };
+        try {
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            assert.equal(f.frames[0].params.event.sensitive, true);
+            assert.ok(f.relay.sensitiveTextHash);
+            mimeRead = () => [mime];
+            ownerChanged();
+            contentBytes = raw;
+            boundedTransfer = failure === 'unavailable' ? null : (_type, _mime, _bound, _stream, _cancel, done) => {
+                attempts++;
+                pollReads++;
+                if (pollReads > 1) {
+                    _stream.write(raw);
+                    done(null, { ok: true });
+                    return;
+                }
+                if (failure === 'throws')
+                    throw new Error('transfer unavailable');
+                if (failure !== 'watchdog')
+                    done(null, { ok: false });
+            };
+            for (let poll = 0; poll < 6; poll++) {
+                pollReads = 0;
+                const pending = f.poll();
+                if (failure === 'watchdog' && poll < 3)
+                    await expireClipboardRead();
+                await pending;
+                assert.equal(f.frames.length, 1, 'an unavailable identity must never expose the former secret');
+            }
+            assert.deepEqual(contentReads, [], 'identity failures must never fall back to raw bytes');
+            assert.equal(attempts, failure === 'transfer' || failure === 'watchdog' ? 3 : failure === 'throws' ? 1 : 0);
+            assert.equal(f.relay.binaryOffers.get(mime)?.identityFailed, true, 'exhaustion stays cached for this owner');
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
