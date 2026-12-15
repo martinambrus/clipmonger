@@ -4249,3 +4249,18 @@ for (const [mime, family] of [['image/png', 'image'], ['text/plain;charset=utf-8
     } finally { f.relay.stop(); }
   });
 }
+
+for (const mode of ['unsupported', 'unavailable', 'throws']) {
+  test(`fix2 bare text/plain retains St fallback when bounded charset is ${mode}`, async () => {
+    const f = fixture();
+    const charset = mode === 'unsupported' ? 'gb2312' : 'iso-8859-1';
+    mimeRead = () => ['text/plain', `text/plain;charset=${charset}`];
+    if (mode === 'throws') boundedTransfer = () => { throw new Error('binding unavailable'); };
+    try {
+      await f.poll();
+      assert.equal(textReads, 1);
+      assert.equal(f.frames.length, 1);
+      assert.deepEqual((f.frames[0].params as any).payloads, { 'text/plain': Buffer.from(text).toString('base64') });
+    } finally { f.relay.stop(); }
+  });
+}
