@@ -4163,6 +4163,34 @@ test('t22 item6a relay suppresses an oversized paste including skipped companion
   finally { f.relay.stop(); }
 });
 
+test('t22 item7 owner changes release cached payloads immediately', async () => {
+  const f = fixture(); mimeRead = () => ['image/png'];
+  try {
+    await f.poll(); assert.equal((f.relay as any).binaryOffers.size, 1);
+    ownerChanged!(); assert.equal((f.relay as any).binaryOffers.size, 0);
+  } finally { f.relay.stop(); }
+});
+test('t22 item7 limit changes discard unused cached formats', async () => {
+  const diff = new PollDiff(); const f = fixture(false, diff); mimeRead = () => ['image/png', 'text/html'];
+  try {
+    await f.poll(); assert.equal((f.relay as any).binaryOffers.size, 2);
+    diff.maxBytes = 1; diff.strict = true; await f.poll();
+    assert.equal((f.relay as any).binaryOffers.size, 0);
+  } finally { f.relay.stop(); }
+});
+test('t22 item7 changing advertisements cannot grow the binary cache beyond the report budget', async () => {
+  const diff = new PollDiff(); const f = fixture(false, diff);
+  try {
+    for (let poll = 0; poll < 12; poll++) {
+      const formats = Array.from({ length: 40 }, (_, n) => `image/x-${poll}-${n}`);
+      diff.formats = formats; mimeRead = () => formats;
+      await f.poll();
+      assert.ok((f.relay as any).binaryOffers.size <= 32);
+      assert.deepEqual([...((f.relay as any).binaryOffers as Map<string, unknown>).keys()], formats.slice(0, 32));
+    }
+  } finally { f.relay.stop(); }
+});
+
 for (const noSignal of [false, true]) {
   test(`t22 item6e changing a stored copy's cap does not duplicate it, no signals=${noSignal}`, async () => {
     const diff = new PollDiff({ maxBytes: 100 }); const f = fixture(noSignal, diff);
