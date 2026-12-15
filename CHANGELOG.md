@@ -212,11 +212,12 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - On GNOME, a password from a password manager is still kept out of the
   history when another program offers it again after the password manager
-  closes, also when the first read failed or the password is very long.
+  closes, also when the password is very long or could only be read on a
+  second try.
 
 - On GNOME, password marks and the denylist still apply while capture is
-  paused after an error, and changed privacy settings are applied before the
-  first copy after a reconnect.
+  paused after an error. After a reconnect, Clipmonger waits briefly for your
+  current privacy settings before storing the next copy.
 
 - On GNOME, copying a large picture or a long text no longer freezes the
   desktop for seconds. Clipmonger stops reading a copy once it passes the
