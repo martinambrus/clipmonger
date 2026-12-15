@@ -5815,3 +5815,26 @@ for (const armed of [false, true]) {
     } finally { f.relay.stop(); }
   });
 }
+
+
+test('round2 item5 uncertain refusal logs once per owner generation across relay restart', async () => {
+  const f = fixture(); const warn = console.warn; const warnings: string[] = [];
+  console.warn = message => warnings.push(String(message));
+  let next: InstanceType<typeof CaptureRelay> | undefined;
+  try {
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    textRead = done => done(null); await f.poll();
+    mimeRead = () => ['text/plain;charset=utf-8']; textRead = done => done('never log this secret');
+    for (let copy = 0; copy < 2; copy++) {
+      ownerChanged!();
+      for (let poll = 0; poll < 3; poll++) await f.poll();
+      assert.equal(warnings.filter(m => m.includes('may be a re-offered password')).length, copy + 1);
+    }
+    f.relay.stop();
+    next = new CaptureRelay((f.relay as any).ipc, new PollDiff(), 500, (f.relay as any).privacyMemory);
+    next.start(); await (next as any).pollOnce();
+    assert.equal(warnings.filter(m => m.includes('may be a re-offered password')).length, 2);
+    assert.equal(warnings.some(m => m.includes('never log this secret')), false);
+    assert.equal(f.frames.length, 1);
+  } finally { console.warn = warn; next?.stop(); f.relay.stop(); }
+});
