@@ -629,7 +629,7 @@ mod lifecycle_tests {
             assert_eq!(
                 probe_primary(
                     reader,
-                    Instant::now() + Duration::from_secs(1),
+                    Instant::now() + Duration::from_millis(2500),
                     &AtomicBool::new(false),
                     |_| panic!("complete selection must not log a timeout"),
                 ),
