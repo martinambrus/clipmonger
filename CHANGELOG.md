@@ -160,15 +160,17 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
-- A copy that offers a very long list of formats is no longer lost; Clipmonger
-  keeps plain text and pictures first. **Monitor formats** accepts up to 32
-  formats.
+- A copy that offers more than 32 formats is no longer lost; Clipmonger keeps
+  plain text and pictures among the 32 it stores. **Monitor formats** accepts
+  up to 32 formats, and a longer list saved in `config.toml` keeps its first 32
+  instead of falling back to the default list.
 
-- On Linux, a copy is no longer stored mixed with parts of the next copy when
-  the clipboard changes while Clipmonger is reading it.
+- On X11, and on Wayland desktops other than GNOME, a copy is no longer stored
+  mixed with parts of the next copy when the clipboard changes while
+  Clipmonger is reading it.
 
-- Copying the same oversized item again moves its **Too large** row to the top
-  instead of adding another row.
+- Copying an oversized item again no longer adds another **Too large** row
+  that looks the same as an existing one; that row moves to the top instead.
 
 - If the format size limits change while `clipmonger-cli add` reads its
   input, it retries once instead of failing.
