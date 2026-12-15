@@ -4850,3 +4850,34 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
     } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
   });
 }
+
+for (const noSignal of [false, true]) {
+  test(`round5 relay stepwise format-limit restoration never resurrects an image: noSignal=${noSignal}`, async () => {
+    const diff = new PollDiff({ maxBytes: 100 });
+    const f = fixture(noSignal, diff);
+    mimeRead = () => ['text/plain;charset=utf-8', 'image/png'];
+    let image = new Uint8Array(8).fill(1);
+    const companion = new TextEncoder().encode('hi');
+    boundedTransfer = (_type: number, mime: string, bound: number, stream: any, _cancel: any, done: any) => {
+      stream.write((mime === 'image/png' ? image : companion).subarray(0, bound)); done(null, { ok: true });
+    };
+    try {
+      await f.poll();
+      assert.equal(f.frames.length, 1);
+      assert.deepEqual(payloadMap((f.frames[0].params as any).payloads), {
+        'text/plain': Buffer.from(companion).toString('base64'), 'image/png': Buffer.from(image).toString('base64'),
+      });
+      for (let cycle = 0; cycle < 2; cycle++) {
+        for (const limit of [4, 6, undefined]) {
+          diff.formatLimits = limit === undefined ? {} : { image: limit };
+          for (let poll = 0; poll < 2; poll++) await f.poll();
+          assert.equal(f.frames.length, 1, `image limit ${limit} must not restore a deleted clip`);
+        }
+      }
+      image = image.map(byte => byte + 1);
+      if (!noSignal) ownerChanged!();
+      await f.poll();
+      assert.equal(f.frames.length, 2, 'new image bytes must still be captured');
+    } finally { f.relay.stop(); }
+  });
+}

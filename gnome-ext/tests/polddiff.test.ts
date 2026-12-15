@@ -393,3 +393,31 @@ for (const droppedText of [false, true]) {
     });
   }
 }
+
+for (const ownerGeneration of [undefined, 1]) {
+  test(`round5 stepwise format-limit restoration preserves stored copies: owner=${ownerGeneration}`, () => {
+    const diff = new PollDiff({ maxBytes: 100 });
+    const image = new Uint8Array(8).fill(1);
+    const offers = [...text('hi'), { mime: 'image/png', bytes: image }];
+    const first = diff.decide({ offers, ownerGeneration, nowMs: 0 });
+    assert.ok(first.kind === 'Report');
+    assert.ok(first.offers.find(offer => offer.mime === 'image/png')?.bytes);
+    diff.commitReport(first);
+    for (let cycle = 0; cycle < 2; cycle++) {
+      for (const limit of [4, 6, undefined]) {
+        diff.formatLimits = limit === undefined ? {} : { image: limit };
+        for (let poll = 0; poll < 2; poll++) assert.deepEqual(diff.decide({
+          offers: limit === undefined ? offers : [...text('hi'), { mime: 'image/png', sizeHint: limit + 1, sizeUnknown: true }],
+          ownerGeneration, nowMs: 1,
+        }), { kind: 'Ignore', reason: 'no-change' }, `unchanged copy at image limit ${limit}`);
+      }
+    }
+    assert.equal(diff.decide({ offers: [...text('hi'), { mime: 'image/png', bytes: image.map(byte => byte + 1) }],
+      ownerGeneration, nowMs: 2 }).kind, 'Report', 'new image bytes must still be captured');
+    if (ownerGeneration !== undefined) {
+      diff.formatLimits = { image: 6 };
+      assert.equal(diff.decide({ offers: [...text('hi'), { mime: 'image/png', sizeHint: 7, sizeUnknown: true }],
+        ownerGeneration: 2, nowMs: 3 }).kind, 'Report', 'a new owner must still distinguish a limited copy');
+    }
+  });
+}
