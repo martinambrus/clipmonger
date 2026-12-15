@@ -283,7 +283,6 @@ fn unknown_typed_guard_whole_mixed_capture_has_one_stub_and_stops_reads() {
         *transfer.reads.borrow(),
         [
             ("text/plain".to_string(), 16),
-            ("image/png".to_string(), 16),
             ("text/html".to_string(), 16)
         ]
     );

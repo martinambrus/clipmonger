@@ -1061,6 +1061,20 @@ fn capture_offer_priority(mime: &str) -> u8 {
     }
 }
 
+fn capture_selection_changed<T: clipmonger_platform::traits::ClipboardTransfer>(
+    transfer: &T,
+    event: &clipmonger_platform::types::CaptureEvent,
+    before: Option<&str>,
+) -> bool {
+    before.is_some_and(
+        |before| match transfer.capture_read_guard_after(event, before) {
+            Ok(Some(after)) => after != before,
+            Err(clipmonger_platform::types::Error::CaptureChanged) => true,
+            _ => false,
+        },
+    )
+}
+
 struct CaptureReadPlan {
     previous_read: bool,
     cfg: clipmonger_core::Config,
@@ -4543,13 +4557,7 @@ impl DaemonState {
                 return done;
             }
         }
-        let changed = selection.is_some()
-            && match transfer.capture_read_guard(event) {
-                Ok(Some(after)) => Some(after) != selection,
-                Err(clipmonger_platform::types::Error::CaptureChanged) => true,
-                _ => false,
-            };
-        if changed {
+        if capture_selection_changed(transfer, event, selection.as_deref()) {
             // The monitor will deliver the new selection separately; never store a mixture.
             self.note_capture_unread();
             return Ok(false);

@@ -334,45 +334,53 @@ fn transformed_paste_none_child() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+use clipmonger_platform::traits::ClipboardTransfer;
+use clipmonger_platform::types::{Affinity, CaptureEvent, FormatOffer, PayloadMap, Result};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+struct Replaced {
+    reader: X11Transfer,
+    replacement: X11Transfer,
+    changed: AtomicBool,
+}
+impl ClipboardTransfer for Replaced {
+    const AFFINITY: Affinity = Affinity::Worker;
+    fn formats(&self) -> Result<Vec<String>> {
+        self.reader.formats()
+    }
+    fn read(&self, mime: &str, limit: u64) -> Result<Vec<u8>> {
+        let bytes = self.reader.read(mime, limit)?;
+        if !self.changed.swap(true, Ordering::SeqCst) {
+            self.replacement.write(&[
+                ("text/plain".into(), b"copy B".to_vec()),
+                ("text/html".into(), b"<b>copy B</b>".to_vec()),
+            ])?;
+        }
+        Ok(bytes)
+    }
+    fn write(&self, _: &PayloadMap) -> Result<()> {
+        unreachable!()
+    }
+    fn unchanged_indicator(&self) -> Option<String> {
+        None
+    }
+    fn capture_read_guard(&self, event: &CaptureEvent) -> Result<Option<String>> {
+        self.reader.capture_read_guard(event)
+    }
+    fn capture_read_guard_after(
+        &self,
+        event: &CaptureEvent,
+        before: &str,
+    ) -> Result<Option<String>> {
+        self.reader.capture_read_guard_after(event, before)
+    }
+}
+
 #[test]
 fn real_x11_guard_discards_a_mid_read_owner_change_then_captures_the_next_event() {
-    use clipmonger_platform::traits::ClipboardTransfer;
-    use clipmonger_platform::types::{Affinity, CaptureEvent, FormatOffer, PayloadMap, Result};
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
-
-    struct Replaced {
-        reader: X11Transfer,
-        replacement: X11Transfer,
-        replaced: AtomicBool,
-    }
-    impl ClipboardTransfer for Replaced {
-        const AFFINITY: Affinity = Affinity::Worker;
-        fn formats(&self) -> Result<Vec<String>> {
-            self.reader.formats()
-        }
-        fn read(&self, mime: &str, limit: u64) -> Result<Vec<u8>> {
-            let bytes = self.reader.read(mime, limit)?;
-            if !self.replaced.swap(true, Ordering::SeqCst) {
-                self.replacement.write(&[
-                    ("text/plain".into(), b"copy B".to_vec()),
-                    ("text/html".into(), b"<b>copy B</b>".to_vec()),
-                ])?;
-            }
-            Ok(bytes)
-        }
-        fn write(&self, _: &PayloadMap) -> Result<()> {
-            unreachable!()
-        }
-        fn unchanged_indicator(&self) -> Option<String> {
-            None
-        }
-        fn capture_read_guard(&self, event: &CaptureEvent) -> Result<Option<String>> {
-            self.reader.capture_read_guard(event)
-        }
-    }
     let Some((_server, display)) = private_server() else {
         return;
     };
@@ -388,7 +396,7 @@ fn real_x11_guard_discards_a_mid_read_owner_change_then_captures_the_next_event(
     let transfer = Replaced {
         reader,
         replacement: X11Transfer::connect(Some(&display)).unwrap(),
-        replaced: AtomicBool::new(false),
+        changed: AtomicBool::new(false),
     };
     let event = CaptureEvent {
         origin: CaptureOrigin::Clipboard,

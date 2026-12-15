@@ -45,6 +45,14 @@ impl SelectionState {
             )
         })
     }
+    fn guard_snapshot(&self, slot: usize, owner: xproto::Window) -> Option<(String, u64)> {
+        // An empty selection proves a change to the read guard, but cannot authorize a picture.
+        if owner == 0 {
+            Some((selection_token(0, 0), self.revision[slot]))
+        } else {
+            self.snapshot(slot, owner)
+        }
+    }
 }
 
 struct Stamp {
@@ -93,6 +101,23 @@ impl SelectionWatch {
         origin: CaptureOrigin,
         deadline: std::time::Instant,
     ) -> Option<(String, u64)> {
+        self.read_snapshot(origin, deadline, false)
+    }
+
+    pub(crate) fn guard_snapshot(
+        &mut self,
+        origin: CaptureOrigin,
+        deadline: std::time::Instant,
+    ) -> Option<(String, u64)> {
+        self.read_snapshot(origin, deadline, true)
+    }
+
+    fn read_snapshot(
+        &mut self,
+        origin: CaptureOrigin,
+        deadline: std::time::Instant,
+        allow_empty: bool,
+    ) -> Option<(String, u64)> {
         let (index, selection) = match origin {
             CaptureOrigin::Clipboard => (0, self.clipboard),
             CaptureOrigin::Primary => (1, self.primary),
@@ -108,6 +133,9 @@ impl SelectionWatch {
         };
         let owner = reply.owner;
         self.drain_pending()?;
+        if allow_empty && owner == 0 {
+            return self.state.guard_snapshot(index, owner);
+        }
         self.snapshot_owner(index, owner)
     }
 
@@ -164,6 +192,14 @@ fn session_error(error: impl std::fmt::Display) -> clipmonger_platform::types::E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_observed_empty_selection_is_distinct_from_an_unavailable_watch() {
+        let mut state = SelectionState::default();
+        state.observe(0, 10, 123);
+        assert_eq!(state.guard_snapshot(0, 0), Some((selection_token(0, 0), 1)));
+        assert_eq!(state.snapshot(0, 0), None);
+    }
 
     #[test]
     fn office_split_owner_without_timestamp_uses_server_notification() {

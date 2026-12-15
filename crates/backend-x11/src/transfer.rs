@@ -101,34 +101,52 @@ impl CaptureWatch {
             .map(|((token, revision), generation)| (token, revision, generation))
     }
 
+    fn read_guard_snapshot(&self, origin: CaptureOrigin) -> Option<(String, u64, u64)> {
+        self.read_watch(|watch, deadline| watch.guard_snapshot(origin, deadline))
+            .map(|((token, revision), generation)| (token, revision, generation))
+    }
+
     fn read_guard(
         &self,
         event: &clipmonger_platform::types::CaptureEvent,
     ) -> Result<Option<String>> {
-        self.guard_snapshot(event, self.snapshot(event.origin))
+        self.guard_snapshot(
+            event.selection_indicator.as_deref(),
+            self.read_guard_snapshot(event.origin),
+        )
     }
 
     fn guard_snapshot(
         &self,
-        event: &clipmonger_platform::types::CaptureEvent,
+        expected: Option<&str>,
         snapshot: Option<(String, u64, u64)>,
     ) -> Result<Option<String>> {
-        if let Some((token, _, _)) = snapshot {
-            let changed = event.selection_indicator.as_ref().is_some_and(|expected| {
-                match (expected.rsplit_once("-ts:"), token.rsplit_once("-ts:")) {
-                    (Some((expected_owner, expected_time)), Some((owner, time))) => {
-                        expected_owner != owner
-                            || (expected_time != "0" && time != "0" && expected_time != time)
+        if let Some((token, revision, generation)) = snapshot {
+            let changed = expected.is_some_and(|expected| {
+                let (expected, seen) = expected
+                    .split_once("-seen:")
+                    .map_or((expected, None), |(token, seen)| {
+                        (token, seen.split_once(':'))
+                    });
+                let observed_change = seen.is_some_and(|(old_generation, old_revision)| {
+                    old_generation.parse::<u64>().ok() == Some(generation)
+                        && old_revision.parse::<u64>().is_ok_and(|old| old != revision)
+                });
+                observed_change
+                    || match (expected.rsplit_once("-ts:"), token.rsplit_once("-ts:")) {
+                        (Some((expected_owner, expected_time)), Some((owner, time))) => {
+                            expected_owner != owner
+                                || (expected_time != "0" && time != "0" && expected_time != time)
+                        }
+                        _ => expected != token,
                     }
-                    _ => *expected != token,
-                }
             });
             if changed {
                 return Err(Error::CaptureChanged);
             }
             // A reconnected watch seeds the owner with timestamp zero until a notification arrives.
             if !token.ends_with("-ts:0") {
-                return Ok(Some(token));
+                return Ok(Some(format!("{token}-seen:{generation}:{revision}")));
             }
         }
         if !self.guard_unavailable_logged.swap(true, Ordering::Relaxed) {
@@ -140,6 +158,16 @@ impl CaptureWatch {
             );
         }
         Ok(None)
+    }
+
+    fn guard_after_snapshot(
+        &self,
+        before: &str,
+        snapshot: Option<(String, u64, u64)>,
+    ) -> Result<Option<String>> {
+        // A reconnect restarts local counters without changing the clipboard.
+        self.guard_snapshot(Some(before), snapshot)
+            .map(|guard| guard.map(|_| before.to_string()))
     }
 
     fn subscription_snapshot(&self, owner: Window) -> Option<(String, u64)> {
@@ -636,6 +664,17 @@ impl ClipboardTransfer for X11Transfer {
         self.selection_watch.read_guard(event)
     }
 
+    fn capture_read_guard_after(
+        &self,
+        event: &clipmonger_platform::types::CaptureEvent,
+        before: &str,
+    ) -> Result<Option<String>> {
+        self.selection_watch.guard_after_snapshot(
+            before,
+            self.selection_watch.read_guard_snapshot(event.origin),
+        )
+    }
+
     fn capture_indicator(&self, selection: CaptureOrigin) -> Option<String> {
         self.selection_snapshot(selection)
             .map(|(token, _, _)| token)
@@ -703,6 +742,29 @@ mod capture_guard_tests {
     use super::*;
 
     #[test]
+    fn owner_changes_observed_between_matching_snapshots_discard_the_read() {
+        let watch = CaptureWatch {
+            display: None,
+            enabled: Arc::new(|| true),
+            active: AtomicBool::new(true),
+            guard_unavailable_logged: AtomicBool::new(false),
+            state: Mutex::new(Some(WatchState::default())),
+        };
+        let before = watch
+            .guard_snapshot(None, Some(("owner:10-ts:8".into(), 1, 1)))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            watch.guard_after_snapshot(&before, Some(("owner:0-ts:0".into(), 2, 1))),
+            Err(Error::CaptureChanged)
+        ));
+        assert!(matches!(
+            watch.guard_snapshot(Some(&before), Some(("owner:10-ts:8".into(), 3, 1))),
+            Err(Error::CaptureChanged)
+        ));
+    }
+
+    #[test]
     fn reconnect_with_an_unknown_timestamp_does_not_discard_the_read() {
         let watch = CaptureWatch {
             display: None,
@@ -720,24 +782,38 @@ mod capture_guard_tests {
             source_apps: vec![],
             selection_indicator: Some("owner:10-ts:8".into()),
         };
+        let before = watch
+            .guard_snapshot(
+                event.selection_indicator.as_deref(),
+                Some(("owner:10-ts:8".into(), 1, 1)),
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(
+            Some(before.clone()),
             watch
-                .guard_snapshot(&event, Some(("owner:10-ts:8".into(), 1, 1)))
-                .unwrap(),
-            watch
-                .guard_snapshot(&event, Some(("owner:10-ts:8".into(), 0, 2)))
+                .guard_after_snapshot(&before, Some(("owner:10-ts:8".into(), 0, 2)))
                 .unwrap()
         );
         assert!(matches!(
-            watch.guard_snapshot(&event, Some(("owner:10-ts:0".into(), 0, 2))),
+            watch.guard_snapshot(
+                event.selection_indicator.as_deref(),
+                Some(("owner:10-ts:0".into(), 0, 2))
+            ),
             Ok(None)
         ));
         assert!(matches!(
-            watch.guard_snapshot(&event, Some(("owner:11-ts:0".into(), 0, 2))),
+            watch.guard_snapshot(
+                event.selection_indicator.as_deref(),
+                Some(("owner:11-ts:0".into(), 0, 2))
+            ),
             Err(Error::CaptureChanged)
         ));
         assert!(matches!(
-            watch.guard_snapshot(&event, Some(("owner:10-ts:9".into(), 1, 1))),
+            watch.guard_snapshot(
+                event.selection_indicator.as_deref(),
+                Some(("owner:10-ts:9".into(), 1, 1))
+            ),
             Err(Error::CaptureChanged)
         ));
     }

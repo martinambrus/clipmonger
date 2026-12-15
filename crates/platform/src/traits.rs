@@ -78,6 +78,19 @@ pub trait ClipboardTransfer: Send {
         Ok(None)
     }
 
+    /// Recheck a capture against the guard measured before its payload reads.
+    /// Backends can use `before` when a reconnect leaves part of their token unknown.
+    ///
+    /// # Errors
+    /// Returns `CaptureChanged` when the guard observed a different selection.
+    fn capture_read_guard_after(
+        &self,
+        event: &CaptureEvent,
+        _before: &str,
+    ) -> Result<Option<String>> {
+        self.capture_read_guard(event)
+    }
+
     /// Multi-format atomic write.
     ///
     /// # Errors
