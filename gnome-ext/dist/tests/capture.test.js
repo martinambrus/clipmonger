@@ -6335,3 +6335,60 @@ for (const row of [8, 9, 10]) {
         });
     }
 }
+for (const charset of ['US-ASCII', 'UTF-16LE']) {
+    for (const release of ['expiry', 'owner']) {
+        test(`round6 item3 deterministic identity conversion refusal is cached: charset=${charset}, release=${release}`, async () => {
+            const mime = `text/plain;charset=${charset};format=flowed`;
+            const f = fixture(false, new PollDiff({ formats: ['text/plain', mime] }));
+            const glib = globalThis.__captureShell.GLib;
+            const monotonic = glib.get_monotonic_time;
+            let now = 1000000;
+            glib.get_monotonic_time = () => now;
+            let raw = new TextEncoder().encode('private clipboard text');
+            let calls = 0;
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            boundedTransfer = (_type, _target, bound, stream, _cancel, done) => {
+                calls++;
+                stream.write(raw.subarray(0, bound));
+                done(null, { ok: true });
+            };
+            try {
+                await f.poll();
+                mimeRead = () => [mime];
+                ownerChanged();
+                raw = new Uint8Array([0xff]);
+                calls = 0;
+                for (let poll = 0; poll < 3; poll++)
+                    await f.poll();
+                assert.equal(calls, 3);
+                assert.equal(conversions.length, 3);
+                now = f.relay.privacyMemory.sensitiveTextExpiresAt - 1;
+                for (let poll = 0; poll < 4; poll++)
+                    await f.poll();
+                assert.equal(calls, 3, 'a deterministic conversion failure must not transfer again for this owner');
+                assert.equal(f.relay.binaryOffers.get(mime)?.identityFailed, true);
+                assert.equal(f.relay.binaryOffers.get(mime)?.retryable, false);
+                assert.equal(f.frames.length, 1);
+                assert.deepEqual(contentReads, []);
+                if (release === 'expiry')
+                    now++;
+                else {
+                    raw = charset === 'US-ASCII' ? new TextEncoder().encode('public text') : new Uint8Array(Buffer.from('public text', 'utf16le'));
+                    ownerChanged();
+                }
+                await f.poll();
+                assert.equal(f.frames.length, 2);
+                assert.deepEqual(f.frames[1].params.payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
+                assert.equal(f.relay.binaryOffers.get(mime)?.identityFailed, undefined);
+                assert.equal(calls, release === 'expiry' ? 4 : 5);
+                assert.equal(conversions.length, release === 'expiry' ? 3 : 4);
+                await f.poll();
+                assert.equal(f.frames.length, 2);
+            }
+            finally {
+                glib.get_monotonic_time = monotonic;
+                f.relay.stop();
+            }
+        });
+    }
+}
