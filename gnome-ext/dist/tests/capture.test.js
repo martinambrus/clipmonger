@@ -6657,3 +6657,26 @@ test('t24 item1 unanswered config stays closed and logs once', async () => {
         console.warn = warn;
     }
 });
+test('t24 item3 lifting the no-signal block refreshes focus history', async () => {
+    const diff = new PollDiff();
+    const f = fixture(true, diff);
+    try {
+        focusWindow = { get_gtk_application_id: () => 'old-allowed' };
+        await f.poll();
+        diff.denylist = ['secret-app'];
+        focusWindow = { get_gtk_application_id: () => 'secret-app' };
+        await f.poll();
+        diff.denylist = [];
+        text = 'copy after settings changed';
+        await f.poll();
+        const event = f.frames.at(-1).params.event;
+        assert.deepEqual(event.source_apps, ['secret-app']);
+        focusWindow = { get_title: () => POPUP_TITLE };
+        text = 'copy while popup focused';
+        await f.poll();
+        assert.equal(f.frames.at(-1).params.event.source_app, 'secret-app');
+    }
+    finally {
+        f.relay.stop();
+    }
+});

@@ -449,6 +449,14 @@ export class CaptureRelay {
     const blocked = this.selectionHandler === null && this.diff.denylist.some((entry) => entry.trim() !== '');
     if (blocked !== this.denylistBlocked) {
       this.denylistBlocked = blocked;
+      if (!blocked) {
+        // Focus may have changed throughout the blocked interval. None of the
+        // earlier samples can identify the first copy after capture resumes.
+        let current: FocusIds = { ids: [], appId: null, popup: true };
+        try { current = focusedWindowIds(); } catch { /* focus is unavailable */ }
+        this.previousFocus = current;
+        this.lastOtherFocus = current.popup ? { ids: [], appId: null } : current;
+      }
       console.warn(blocked
         ? 'clipmonger: clipboard-owner notifications unavailable; capture is off while the denylist is not empty'
         : 'clipmonger: clipboard-owner notifications unavailable; capture is back on because the denylist is empty');
