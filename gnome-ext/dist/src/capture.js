@@ -168,8 +168,8 @@ function readBounded(state, mime, target, limit, maxBytes, identity = false, ide
                         return;
                     }
                     const size = output.get_data_size();
-                    // Privacy identities keep only a native digest, including a bounded
-                    // prefix for oversize data. A matching prefix stays refused.
+                    // Password identities keep only a native digest, including a bounded
+                    // prefix for oversize data. A matching prefix stays private.
                     if (identity) {
                         const bytes = output.steal_as_bytes().get_data() ?? new Uint8Array();
                         const offer = size > Math.min(limit, maxBytes)
@@ -273,6 +273,7 @@ export class CaptureRelay {
     set sensitiveTextBound(value) { this.privacyMemory.sensitiveTextBound = value; }
     sensitiveRead = null;
     selectionHandler = null;
+    denylistBlocked = false;
     pollMs;
     constructor(ipc, diff, pollMs = 500, privacyMemory = createCapturePrivacyMemory()) {
         this.privacyMemory = privacyMemory;
@@ -339,12 +340,17 @@ export class CaptureRelay {
             this.selectionHandler = null;
         }
     }
-    async refusalHash(target, bound) {
-        if (target === null)
-            return null;
-        const transfer = readBounded(this.boundedState, target, target, 0, 0, true, bound);
-        const offer = transfer ? await transfer : null;
-        return offer?.identityHash ?? null;
+    captureBlockedByDenylist() {
+        // Polling cannot attribute a copy to its owner. Reading an identity would
+        // still guess after a quick focus change, so require owner notifications.
+        const blocked = this.selectionHandler === null && this.diff.denylist.length > 0;
+        if (blocked !== this.denylistBlocked) {
+            this.denylistBlocked = blocked;
+            console.warn(blocked
+                ? 'clipmonger: clipboard-owner notifications unavailable; capture is off while the denylist is not empty'
+                : 'clipmonger: clipboard-owner notifications unavailable; capture is back on because the denylist is empty');
+        }
+        return blocked;
     }
     beginReport(fingerprint, initial, ownerGeneration) {
         if (this.pendingReport?.fingerprint !== fingerprint || this.pendingReport.ownerGeneration !== ownerGeneration)
@@ -391,6 +397,8 @@ export class CaptureRelay {
         }
     }
     async pollOnce() {
+        if (this.captureBlockedByDenylist())
+            return;
         this.ipc.relay.resumeCaptureIfDue();
         // Screen locks retain privacy memory, but an old password must not shadow
         // unrelated copies for the remainder of the Shell process.
@@ -420,6 +428,8 @@ export class CaptureRelay {
         const ownerGeneration = this.ownerGeneration;
         const ownerChanged = this.ownerChanged;
         const readyAfterRead = () => {
+            if (this.captureBlockedByDenylist())
+                return false;
             if (this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused && this.ipc.captureReady !== false)
                 return true;
             // Keep the pending copy and its cache invalidation until delivery resumes.
@@ -469,6 +479,8 @@ export class CaptureRelay {
                     done(null);
                 }
             });
+            if (this.captureBlockedByDenylist())
+                return;
             // Privacy signals precede source refusal decisions and ordinary reads.
             const privacy = this.diff.preflight(mimes);
             if (privacy?.kind === 'Sensitive') {
@@ -525,35 +537,11 @@ export class CaptureRelay {
                 return;
             }
             const sourcePrivacy = this.diff.preflight(mimes, focusedAppIds);
-            if (this.refusedSource && this.selectionHandler !== null && this.refusedSource.generation !== ownerGeneration)
-                this.refusedSource = null;
-            const mimeIdentity = mimes.slice().sort().join('\n');
-            if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist') {
-                if (!this.refusedSource || (this.selectionHandler === null && this.refusedSource.identity?.mimes !== mimeIdentity)) {
-                    // Polling has no owner identity. Remember a bounded native digest at
-                    // refusal time, never clipboard bytes or an identity adopted later.
-                    const target = mimes.find(m => UTF8_TEXT_MIME.test(m)) ?? mimes.find(m => m === 'UTF8_STRING')
-                        ?? mimes.find(m => m.split(';')[0] === 'text/plain')
-                        ?? this.diff.captureMimes(mimes).find(m => !officeDocumentOffer(m)) ?? null;
-                    const bound = Math.min(this.diff.maxBytes, 65536);
-                    const identity = this.selectionHandler === null
-                        ? { mimes: mimeIdentity, target, bound, hash: await this.refusalHash(target, bound) } : null;
-                    if (ownerGeneration !== this.ownerGeneration)
-                        return;
-                    this.refusedSource = { generation: ownerGeneration, identity };
-                }
-            }
-            else if (this.refusedSource && this.selectionHandler === null) {
-                const identity = this.refusedSource.identity;
-                // Failed bounded reads stay private. St's unbounded fallback cannot
-                // safely identify an excluded copy, including after a screen lock.
-                if (identity && identity.mimes !== mimeIdentity)
+            if (this.selectionHandler !== null) {
+                if (this.refusedSource && this.refusedSource.generation !== ownerGeneration)
                     this.refusedSource = null;
-                else if (identity?.hash) {
-                    const hash = await this.refusalHash(identity.target, identity.bound);
-                    if (hash !== null && hash !== identity.hash)
-                        this.refusedSource = null;
-                }
+                if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist')
+                    this.refusedSource = { generation: ownerGeneration };
             }
             if (!readyAfterRead())
                 return;
@@ -561,7 +549,7 @@ export class CaptureRelay {
                 await this.deliverSensitive();
             if (!readyAfterRead())
                 return;
-            if (sourcePrivacy || this.refusedSource) {
+            if (sourcePrivacy || (this.selectionHandler !== null && this.refusedSource)) {
                 this.ipc.relay.recordSuccess();
                 return;
             }

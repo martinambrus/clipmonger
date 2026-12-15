@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { readCalcTargets } from './calc-targets.js';
 import { PollDiff, PASSWORD_HINT_MIME } from '../src/polddiff.js';
+import { mergeConfig } from '../src/config.js';
 import { createIdGen, encodeEnvelope as encodeEnvelopeBytes, TransportError, RequestTimeoutError, type Envelope } from '../src/codec.js';
 const encodeEnvelope = (env: Envelope): string => encodeEnvelopeBytes(env).line;
 import { Relay, FakeClock } from '../src/relay.js';
@@ -2377,6 +2378,7 @@ for (const noSignal of [false, true]) {
       for (let i = 0; i < 8; i++) await f.poll();
       assert.equal(f.frames.length, 0, 'the refused clipboard stays private after focus leaves');
       if (!noSignal) ownerChanged!();
+      else (f.relay as any).diff.denylist = [];
       text = 'new allowed copy';
       await f.poll();
       assert.equal(f.frames.length, 1);
@@ -2558,12 +2560,13 @@ for (const noSignal of [false, true]) {
       await f.poll();
       focusWindow = { get_wm_class: () => 'allowed-editor' };
       for (let i = 0; i < 4; i++) await f.poll();
-      assert.equal(textReads, noSignal ? 4 : 0); assert.deepEqual(contentReads, []);
+      assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
       assert.equal(f.connection.capturePaused, true);
       f.clock.advance(30000);
       for (let i = 0; i < 4; i++) await f.poll();
       assert.equal(f.frames.length, 0);
       if (!noSignal) ownerChanged!();
+      else (f.relay as any).diff.denylist = [];
       text = 'next allowed copy'; await f.poll();
       assert.equal(f.frames.length, 1);
     } finally { f.relay.stop(); }
@@ -2838,20 +2841,20 @@ test('fix1 item4 changing the privacy identity bound invalidates the text cache'
   } finally { f.relay.stop(); }
 });
 
-test('fix3 item1 signal-less refusal reads one bounded identity without retaining bytes', async () => {
+test('fix4 item1 signal-less denylist does not read or retain clipboard bytes', async () => {
   const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
   focusWindow = { get_wm_class: () => 'private-editor' };
   boundedTransfer = sensitiveTransfer;
   mimeRead = () => ['text/plain', 'image/png'];
   try {
     for (let i = 0; i < 4; i++) await f.poll();
-    assert.equal(textReads, 1); assert.deepEqual(contentReads, []);
+    assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
     assert.equal(f.frames.length, 0);
     assert.equal((f.relay as any).textOffer, null);
-    assert.ok((f.relay as any).refusedSource.identity.hash);
+    assert.equal((f.relay as any).refusedSource, null);
   } finally { f.relay.stop(); }
 });
-test('fix1 item5 paused signal-less refusal never adopts a later allowed identity', async () => {
+test('fix4 item1 paused signal-less denylist stays off after capture resumes', async () => {
   const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
   boundedTransfer = sensitiveTransfer;
   for (let i = 0; i < 3; i++) f.connection.recordFailure(new Error('local'));
@@ -2862,6 +2865,8 @@ test('fix1 item5 paused signal-less refusal never adopts a later allowed identit
     text = 'allowed while paused';
     await f.poll(); await f.poll(); f.clock.advance(30000);
     await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 0); assert.equal(textReads, 0);
+    (f.relay as any).diff.denylist = []; await f.poll();
     assert.equal(f.frames.length, 1);
     assert.equal(Buffer.from((f.frames[0].params as any).payloads['text/plain'], 'base64').toString(), text);
   } finally { f.relay.stop(); }
@@ -3150,34 +3155,20 @@ test('fix3 item2 revP5c allowed copy before switching into excluded window is re
   } finally { f.relay.stop(); }
 });
 
-test('fix3 item3 no-signal sensitive polls update focus history before returning (Mf2b)', async () => {
-  const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
-  boundedTransfer = sensitiveTransfer;
-  try {
-    focusWindow = { get_wm_class: () => 'private-editor' }; await f.poll();
-    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME]; await f.poll();
-    focusWindow = { get_wm_class: () => 'allowed-editor' };
-    for (let i = 0; i < 4; i++) await f.poll();
-    mimeRead = () => ['text/plain']; text = 'ordinary after sensitive focus moved';
-    await f.poll();
-    assert.equal(f.frames.length, 2, 'stale private focus must not refuse this allowed copy');
-  } finally { f.relay.stop(); }
-});
-
 for (const direction of ['into-private', 'out-of-private']) {
-  test(`fix3 item3 no-signal quick switch ${direction} conservatively refuses until content changes`, async () => {
+  test(`fix4 item1 no-signal quick switch ${direction} stays off with a denylist`, async () => {
     const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
     boundedTransfer = sensitiveTransfer;
     try {
       focusWindow = { get_wm_class: () => direction === 'into-private' ? 'allowed-editor' : 'private-editor' };
-      await f.poll(); const before = f.frames.length;
-      if (direction === 'into-private') text = 'between polls copy';
+      await f.poll();
+      text = 'private copy between polls';
       focusWindow = { get_wm_class: () => direction === 'into-private' ? 'private-editor' : 'allowed-editor' };
       await f.poll(); focusWindow = { get_wm_class: () => 'allowed-editor' };
       for (let i = 0; i < 5; i++) await f.poll();
-      assert.equal(f.frames.length, before);
-      text = 'different allowed copy'; await f.poll();
-      assert.equal(f.frames.length, before + 1);
+      assert.equal(f.frames.length, 0); assert.equal(textReads, 0);
+      text = 'different allowed copy'; await f.poll(); assert.equal(f.frames.length, 0);
+      (f.relay as any).diff.denylist = []; await f.poll(); assert.equal(f.frames.length, 1);
     } finally { f.relay.stop(); }
   });
 }
@@ -3258,7 +3249,7 @@ test('fix3 item7 secret identity expires after one monotonic hour across relay r
 });
 
 for (const unavailable of [false, true]) {
-  test(`fix3 item1 no-signal refusal survives relay replacement, failed identity=${unavailable}`, async () => {
+  test(`fix4 item1 no-signal denylist stays off across relay replacement, bounded API unavailable=${unavailable}`, async () => {
     const f = fixture(true, new PollDiff({ denylist: ['private-editor'] }));
     boundedTransfer = unavailable ? () => { throw new Error('no bounded API'); } : sensitiveTransfer;
     let next: any;
@@ -3266,10 +3257,113 @@ for (const unavailable of [false, true]) {
       focusWindow = { get_wm_class: () => 'private-editor' }; await f.poll();
       const memory = (f.relay as any).privacyMemory; const ipc = (f.relay as any).ipc; f.relay.stop();
       focusWindow = { get_wm_class: () => 'allowed-editor' };
-      next = new CaptureRelay(ipc, new PollDiff(), 500, memory); next.start();
+      next = new CaptureRelay(ipc, new PollDiff({ denylist: ['private-editor'] }), 500, memory); next.start();
       for (let i = 0; i < 5; i++) await next.pollOnce();
       assert.equal(f.frames.length, 0);
-      if (!unavailable) { text = 'replacement after unlock'; await next.pollOnce(); assert.equal(f.frames.length, 1); }
+      assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
+      next.diff.denylist = []; text = 'replacement after unlock'; await next.pollOnce(); assert.equal(f.frames.length, 1);
     } finally { next?.stop(); f.relay.stop(); }
+  });
+}
+
+
+for (const shape of ['N1', 'N1b', 'N3', 'N5', 'N6']) {
+  test(`fix4 item1 no-signal denylist captures nothing across ${shape}`, async () => {
+    const diff = new PollDiff({ denylist: ['private-editor'] });
+    const f = fixture(true, diff);
+    let mimeReads = 0;
+    boundedTransfer = sensitiveTransfer;
+    mimeRead = () => { mimeReads++; return ['text/plain', 'image/png']; };
+    if (shape === 'N5') textRead = () => { throw new Error('owner read failed'); };
+    try {
+      focusWindow = { get_wm_class: () => 'allowed-editor' }; await f.poll();
+      focusWindow = { get_wm_class: () => 'private-editor' }; await f.poll();
+      text = `secret copied after focus in ${shape}`;
+      if (shape === 'N1b') mimeRead = () => { mimeReads++; return ['text/plain', PASSWORD_HINT_MIME]; };
+      if (shape !== 'N3') for (let i = 0; i < 5; i++) await f.poll();
+      focusWindow = { get_wm_class: () => 'allowed-editor' };
+      if (shape === 'N6') mimeRead = () => { mimeReads++; return Promise.reject(new Error('mime timeout')); };
+      for (let i = 0; i < 20; i++) { text = `later copy ${i}`; await f.poll(); }
+      assert.equal(textReads, 0); assert.deepEqual(contentReads, []);
+      assert.equal(stolen, 0); assert.equal(mimeReads, 0);
+      assert.equal(f.frames.length, 0);
+      assert.equal((f.relay as any).diff.isReading, false);
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('fix4 item1 config denylist changes switch no-signal capture and warn once per transition', async () => {
+  const diff = new PollDiff({ denylist: ['private-editor'] });
+  const f = fixture(true, diff);
+  const warn = console.warn; const warnings: string[] = [];
+  console.warn = message => warnings.push(String(message));
+  try {
+    for (let i = 0; i < 10; i++) await f.poll();
+    assert.equal(textReads, 0); assert.equal(f.frames.length, 0);
+    assert.deepEqual(warnings, ['clipmonger: clipboard-owner notifications unavailable; capture is off while the denylist is not empty']);
+    diff.denylist = [];
+    await f.poll();
+    text = 'ordinary no-signal copy after config'; await f.poll();
+    assert.equal(f.frames.length, 2);
+    assert.equal(Buffer.from((f.frames[1].params as any).payloads['text/plain'], 'base64').toString(), text);
+    for (let i = 0; i < 5; i++) await f.poll();
+    assert.equal(warnings.length, 2); assert.match(warnings[1], /capture.*(on|resum).*denylist.*empty/);
+    diff.denylist = ['another-app']; const reads = textReads;
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME]; text = 'hinted copy while capture is off';
+    for (let i = 0; i < 10; i++) await f.poll();
+    assert.equal(textReads, reads); assert.equal(f.frames.length, 2);
+    assert.equal(warnings.length, 3); assert.equal(warnings[2], warnings[0]);
+    diff.denylist = []; mimeRead = () => ['text/plain']; text = 'copy after second resume'; await f.poll();
+    assert.equal(f.frames.length, 3); assert.equal(warnings.length, 4); assert.equal(warnings[3], warnings[1]);
+  } finally { console.warn = warn; f.relay.stop(); }
+});
+
+test('fix4 item1 no-signal config filled during MIME lookup stops before reading content', async () => {
+  const diff = new PollDiff(); const f = fixture(true, diff);
+  mimeRead = async () => { diff.denylist = ['private-editor']; return ['text/plain', PASSWORD_HINT_MIME]; };
+  try {
+    await f.poll(); assert.equal(textReads, 0); assert.deepEqual(contentReads, []); assert.equal(f.frames.length, 0);
+  } finally { f.relay.stop(); }
+});
+
+for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
+  test(`fix4 item1 extension effective denylist includes ${source} before no-signal capture`, async () => {
+    const f = fixture(true); f.relay.stop();
+    const ipc = (f.relay as any).ipc;
+    ipc.start = () => {}; ipc.disable = () => {};
+    const prefDenylist = source === 'gsettings' ? ['settings-private'] : [];
+    const relays: any[] = [];
+    class Stub {
+      active = false;
+      getSettings() { return { get_string: () => '', get_strv: () => prefDenylist }; }
+      enable() {} disable() {} registerPopup() {} unregisterAll() {}
+    }
+    const dependencies: Record<string, any> = {
+      Extension: Stub, notify: () => {}, IpcClient: class { constructor() { return ipc; } },
+      CaptureRelay: class extends CaptureRelay {
+        constructor(...args: ConstructorParameters<typeof CaptureRelay>) { super(...args); relays.push(this); }
+      }, createCapturePrivacyMemory: () => undefined, PollDiff,
+      Hotkeys: Stub, PasteAssist: Stub, PopupPlacer: Stub, PermanentHotkeys: Stub,
+      DEFAULT_POPUP_HOTKEY: '', mergeConfig, nativeSha256: () => '', GLib: {},
+      pasteAssistChunkRequest: () => {}, pasteAssistDoneRequest: () => {}, permanentListRequest: () => {},
+      useNativeBase64: () => {}, useNativeSha256: () => {}, parsePermanents: () => [],
+    };
+    const compiled = readFileSync(new URL('../src/extension.js', import.meta.url), 'utf8')
+      .replace(/^import .*;\n/gm, '').replace('export default class', 'class');
+    const ExtensionClass = new Function(...Object.keys(dependencies), compiled + '\nreturn ClipmongerExtension;')(...Object.values(dependencies));
+    const extension = new ExtensionClass(); extension.enable();
+    const relay = relays[0];
+    try {
+      assert.deepEqual(relay.diff.denylist, prefDenylist, 'gsettings applies before config.get');
+      const config = source === 'privacy.denylist' ? { privacy: { denylist: ['daemon-private'] } }
+        : source === 'monitor.ignores' ? { monitor: { ignores: ['ignored-private'] } } : {};
+      ipc.onConfig({ config });
+      assert.deepEqual(relay.diff.denylist, source === 'gsettings' ? prefDenylist
+        : [source === 'privacy.denylist' ? 'daemon-private' : 'ignored-private']);
+      for (let i = 0; i < 10; i++) await relay.pollOnce();
+      assert.equal(textReads, 0); assert.deepEqual(contentReads, []); assert.equal(f.frames.length, 0);
+      ipc.onConfig({ config: {} }); await relay.pollOnce();
+      assert.equal(f.frames.length, source === 'gsettings' ? 0 : 1);
+    } finally { extension.disable(); }
   });
 }
