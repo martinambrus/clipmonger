@@ -7522,3 +7522,22 @@ for (const applied of [false, true]) {
         }
     });
 }
+test('round2 item7 start initializes the selection once', () => {
+    const f = fixture();
+    f.relay.stop();
+    let assignments = 0;
+    let selection = f.relay.selection;
+    Object.defineProperty(f.relay, 'selection', {
+        configurable: true, get: () => selection,
+        set: value => { assignments++; selection = value; },
+    });
+    try {
+        f.relay.start();
+        assert.equal(selection, nativeSelection);
+        assert.equal(assignments, 1);
+        assert.equal(selectionHandlers.size, 1);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
