@@ -7642,3 +7642,48 @@ for (const replacement of [false, true]) {
         }
     });
 }
+test('round3 item3 no-signal refusal logs once per observed MIME fingerprint', async () => {
+    const f = fixture(true);
+    const warn = console.warn;
+    const warnings = [];
+    console.warn = message => warnings.push(String(message));
+    let next;
+    const refusalCount = () => warnings.filter(m => m.includes('may be a re-offered password')).length;
+    const pollCopy = async (names, expected) => {
+        mimeRead = () => names;
+        for (let poll = 0; poll < 3; poll++)
+            await f.poll();
+        assert.equal(refusalCount(), expected);
+    };
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        await f.poll();
+        textRead = done => done('never log this secret');
+        const generation = f.relay.privacyMemory.ownerGeneration;
+        await pollCopy(['text/plain;charset=utf-8', 'text/html'], 1);
+        await pollCopy(['text/html', 'text/plain;charset=utf-8'], 1);
+        await pollCopy(['text/plain'], 2);
+        await pollCopy(['text/plain', 'TIMESTAMP'], 3);
+        await pollCopy(['image/png'], 3);
+        await pollCopy(['text/plain', 'TIMESTAMP'], 4);
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        await f.poll();
+        await pollCopy(['text/plain', 'TIMESTAMP'], 5);
+        assert.equal(f.relay.privacyMemory.ownerGeneration, generation, 'MIME changes must distinguish copies without native owner changes');
+        f.relay.stop();
+        next = new CaptureRelay(f.relay.ipc, new PollDiff(), 500, f.relay.privacyMemory);
+        next.start();
+        await next.pollOnce();
+        assert.equal(refusalCount(), 5, 'restarting the relay does not log the same refused copy again');
+        assert.equal(warnings.some(m => m.includes('never log this secret') || m.includes('TIMESTAMP')), false);
+        assert.equal(f.frames.length, 2, 'only the hinted marker and the picture are reported');
+        assert.deepEqual(contentReads, Array(3).fill('image/png'), 'without owner signals, ordinary pictures are read on every poll');
+    }
+    finally {
+        console.warn = warn;
+        next?.stop();
+        f.relay.stop();
+    }
+});

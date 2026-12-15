@@ -313,10 +313,10 @@ export interface CapturePrivacyMemory {
   sensitiveTextExpiresAt: number;
   uncertainTextExpiresAt: number;
   uncertainText: boolean;
-  uncertainRefusedGeneration: number | null;
+  uncertainRefusedKey: string | null;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0, uncertainText: false, uncertainRefusedGeneration: null };
+  return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTextHash: null, sensitiveTextBound: 0, sensitiveTextExpiresAt: 0, uncertainTextExpiresAt: 0, uncertainText: false, uncertainRefusedKey: null };
 }
 
 export class CaptureRelay {
@@ -623,6 +623,8 @@ export class CaptureRelay {
       // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(preflightMimes);
       if (privacy?.kind === 'Sensitive') {
+        // A hinted copy separates unhinted re-offers even without owner signals.
+        if (this.selectionHandler === null) this.privacyMemory.uncertainRefusedKey = null;
         const key = boundedMimes.join('\n');
         if (this.sensitiveRead?.key !== key || this.sensitiveRead.generation !== ownerGeneration)
           this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0, uncertain: false };
@@ -688,12 +690,19 @@ export class CaptureRelay {
       // Without an identity, changed text names or markup cannot distinguish
       // an ordinary copy from a manager's re-offer of the password.
       if (this.privacyMemory.uncertainText && boundedMimes.some(couldCarryPassword)) {
-        if (this.privacyMemory.uncertainRefusedGeneration !== ownerGeneration) {
-          this.privacyMemory.uncertainRefusedGeneration = ownerGeneration;
+        // Polling has no owner generation changes; format changes are the
+        // available evidence of a distinct copy without reading its contents.
+        const key = this.selectionHandler === null
+          ? `mimes:${boundedMimes.slice().sort().join('\n')}` : `owner:${ownerGeneration}`;
+        if (this.privacyMemory.uncertainRefusedKey !== key) {
+          this.privacyMemory.uncertainRefusedKey = key;
           console.warn('clipmonger: copy kept out because it may be a re-offered password');
         }
         return;
       }
+      // An intervening picture or file copy also distinguishes the next copy
+      // when it returns to the preceding text formats without an owner signal.
+      if (this.selectionHandler === null) this.privacyMemory.uncertainRefusedKey = null;
       const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
       if (this.selectionHandler === null && this.refusedSource?.expiresAt !== undefined) {
         // A cancelled MIME discovery also needs a restart refusal without
