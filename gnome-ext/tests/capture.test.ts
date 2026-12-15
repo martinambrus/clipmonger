@@ -4408,3 +4408,15 @@ test('fix10 relay hash mismatch preserves an equal-size real copy during self-wr
     assert.equal(f.frames.length, 1, 'the real echo still consumes the one-shot self-write marker');
   } finally { f.relay.stop(); }
 });
+
+test('fix9 bare St fallback keeps recovering when no charset conversion ran', async () => {
+  const f = fixture(); mimeRead = () => ['text/plain', 'text/plain;charset=iso-8859-1'];
+  textRead = done => done(null);
+  try {
+    for (let poll = 0; poll < 5; poll++) await f.poll();
+    assert.equal(textReads, 5); assert.equal(conversions.length, 0);
+    textRead = done => done('recovered bare text'); await f.poll();
+    assert.equal(textReads, 6); assert.equal(f.frames.length, 1);
+    assert.deepEqual((f.frames[0].params as any).payloads, [{ mime: 'text/plain', inline_b64: Buffer.from('recovered bare text').toString('base64') }]);
+  } finally { f.relay.stop(); }
+});

@@ -151,7 +151,7 @@ function normalizedSecret(bytes: Uint8Array, charset: string, truncated: boolean
   return utf8;
 }
 
-interface BoundedState { unavailable: boolean }
+interface BoundedState { unavailable: boolean; conversionFailed?: boolean }
 type ReadOffer = OfferInput & { identityHash?: string };
 interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number }
 
@@ -191,6 +191,7 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
     try {
       selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, readSize, output, cancellable,
         (_selection: any, result: any) => {
+          let converting = false;
           try {
             const ok = selection.transfer_finish(result);
             output.close(null);
@@ -201,7 +202,9 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
             // prefix for oversize data. A matching prefix stays private.
             if (identity) {
               const raw = output.steal_as_bytes().get_data() ?? new Uint8Array();
+              converting = normalizeText;
               const bytes = normalizeText ? normalizedSecret(raw, charset, size >= readSize, identityBound) : raw;
+              converting = false;
               const offer: OfferInput = bytes.length > Math.min(limit, maxBytes)
                 ? { mime, sizeHint: bytes.length, sizeUnknown: size >= readSize }
                 : contentOffer(mime, bytes, Math.min(limit, maxBytes));
@@ -213,7 +216,9 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
             }
             if (normalizeText) {
               const raw = output.steal_as_bytes().get_data() ?? new Uint8Array();
+              converting = true;
               const bytes = normalizedSecret(raw, charset, size >= readSize, limit);
+              converting = false;
               finish(bytes.length > Math.min(limit, maxBytes)
                 ? { mime, sizeHint: bytes.length, sizeUnknown: size >= readSize }
                 : contentOffer(mime, bytes, Math.min(limit, maxBytes)));
@@ -223,7 +228,7 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
             if (size >= limit + 1) finish({ mime, sizeHint: limit + 1, sizeUnknown: true });
             else if (size > Math.min(limit, maxBytes)) finish({ mime, sizeHint: size });
             else finish(contentOffer(mime, output.steal_as_bytes().get_data() ?? new Uint8Array(), Math.min(limit, maxBytes)));
-          } catch { finish(null); }
+          } catch { state.conversionFailed ||= converting; finish(null); }
         });
     } catch {
       state.unavailable = true;
@@ -234,6 +239,7 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
 }
 
 async function readOffer(reads: ClipboardReads, state: BoundedState, clipboard: any, mime: string, target: string | null, limit: number, maxBytes: number, text = false, identity = false, identityBound = limit, normalizeText = false, bareTextFallback = false): Promise<ReadOffer | null> {
+  state.conversionFailed = false;
   const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound, normalizeText);
   if (bounded) {
     const offer = await bounded;
@@ -674,8 +680,8 @@ export class CaptureRelay {
               return;
             }
             exhaustedText = true;
-            // A declared charset cannot start converting successfully until the owner changes.
-            if (normalizeText) this.exhaustedTextOwner = ownerGeneration;
+            // Failed conversion exhausts this owner; a transient St failure may still recover.
+            if (this.boundedState.conversionFailed) this.exhaustedTextOwner = ownerGeneration;
           } else this.textReadFailures = 0;
           if (!this.loggedFirstRead) {
             this.loggedFirstRead = true;
