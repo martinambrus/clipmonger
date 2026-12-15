@@ -732,13 +732,16 @@ export class CaptureRelay {
                     const secret = transfer ? await transfer : null;
                     // Mutter may serve the replacement selection while this read waits.
                     // Its text belongs to the new owner, never to the hinted copy.
-                    if ((!secret || ownerGeneration !== this.ownerGeneration) && !observation.uncertain) {
+                    // A closed pipe can look like successful empty text. Retry it without
+                    // releasing an earlier refusal, and arm when its allowance runs out.
+                    const emptyIdentity = secret != null && (secret.bytes?.length ?? secret.sizeHint ?? 0) === 0;
+                    if ((!secret || ownerGeneration !== this.ownerGeneration || (emptyIdentity && observation.failures === 2)) && !observation.uncertain) {
                         this.armUncertainText(mimes);
                         observation.uncertain = true;
                     }
                     if (reads.cancelled || ownerGeneration !== this.ownerGeneration)
                         return;
-                    if (!secret) {
+                    if (!secret || emptyIdentity) {
                         observation.failures++;
                         if (observation.failures === 3)
                             console.warn('clipmonger: sensitive clipboard identity unavailable after three attempts');
