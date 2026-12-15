@@ -292,12 +292,15 @@ async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes,
     const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound, normalizeText);
     if (bounded) {
         const offer = await bounded;
-        if (offer !== undefined)
+        if (offer !== undefined && !(offer === null && state.conversionFailed && bareTextFallback))
             return offer;
     }
     if (normalizeText && !bareTextFallback)
         return null;
     if (text) {
+        // A bare target can still recover on a later poll if St fails this time.
+        if (bareTextFallback)
+            state.conversionFailed = false;
         // This rare fallback lets St convert the owner's charset to UTF-8. St has
         // no read bound, so check the encoded size before retaining the bytes.
         const value = await readText(reads, clipboard);
