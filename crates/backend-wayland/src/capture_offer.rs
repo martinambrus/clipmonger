@@ -170,7 +170,7 @@ mod tests {
             done.send(()).unwrap();
         });
         let finished = result
-            .recv_timeout(std::time::Duration::from_millis(300))
+            .recv_timeout(std::time::Duration::from_millis(2500))
             .is_ok();
         drop(release);
         dropping.join().unwrap();

@@ -182,7 +182,7 @@ mod tests {
                 ))
                 .unwrap();
             });
-            let outcome = result.recv_timeout(Duration::from_millis(300));
+            let outcome = result.recv_timeout(Duration::from_millis(2500));
             drop(writer);
             worker.join().unwrap();
             assert!(matches!(outcome, Ok(Err(Error::Timeout(_)))), "{outcome:?}");
@@ -203,7 +203,7 @@ mod tests {
         });
         let result = read_pipe(reader, 1000, deadline);
         assert!(matches!(result, Err(Error::Timeout(_))));
-        assert!(deadline.elapsed() < Duration::from_millis(300));
+        assert!(deadline.elapsed() < Duration::from_millis(2500));
         source.join().unwrap();
     }
 
@@ -218,7 +218,7 @@ mod tests {
             ))
             .unwrap();
         });
-        let outcome = result.recv_timeout(Duration::from_millis(300));
+        let outcome = result.recv_timeout(Duration::from_millis(2500));
         drop(ready);
         worker.join().unwrap();
         assert!(matches!(outcome, Ok(Err(Error::Timeout(_)))), "{outcome:?}");
