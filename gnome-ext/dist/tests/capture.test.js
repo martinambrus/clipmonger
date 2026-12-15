@@ -102,6 +102,34 @@ globalThis.__captureShell = {
                     throw new Error('invalid ASCII');
                 return [bytes.slice(), bytes.length];
             }
+            if (/^utf-?16(?:le|be)?$/i.test(from)) {
+                const encoding = /be$/i.test(from) ? 'utf-16be' : 'utf-16le';
+                for (let missing = 0; missing <= Math.min(3, bytes.length); missing++) {
+                    try {
+                        const value = new TextDecoder(encoding, { fatal: true }).decode(bytes.subarray(0, bytes.length - missing));
+                        return [new TextEncoder().encode(value), bytes.length - missing];
+                    }
+                    catch { /* iconv returns a complete prefix for an incomplete tail */ }
+                }
+                throw new Error('invalid UTF-16');
+            }
+            if (/^utf-?32(?:le|be)?$/i.test(from)) {
+                const little = !/be$/i.test(from);
+                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                const points = [];
+                let consumed = 0;
+                while (consumed + 4 <= bytes.length) {
+                    const point = view.getUint32(consumed, little);
+                    if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff))
+                        throw new Error('invalid UTF-32');
+                    if (consumed !== 0 || point !== 0xfeff)
+                        points.push(point);
+                    consumed += 4;
+                }
+                return [new TextEncoder().encode(String.fromCodePoint(...points)), consumed];
+            }
+            if (/^(windows-1252|cp1252)$/i.test(from))
+                return [new TextEncoder().encode(new TextDecoder('windows-1252').decode(bytes)), bytes.length];
             if (!/^utf-?8$/i.test(from))
                 throw new Error('unknown charset');
             for (let missing = 0; missing <= Math.min(3, bytes.length); missing++) {
@@ -4735,6 +4763,62 @@ for (const target of ['UTF8_STRING', 'text/plain;charset=utf-8', 'text/plain;cha
             await f.poll();
             assert.equal(f.frames.length, 1, 'an identical raw re-offer stays private');
             assert.deepEqual(contentReads, []);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+function encodedText(value, charset) {
+    if (/^utf-?32/i.test(charset)) {
+        const points = Array.from(value, char => char.codePointAt(0));
+        const buffer = Buffer.alloc(points.length * 4);
+        points.forEach((point, index) => {
+            if (/be$/i.test(charset))
+                buffer.writeUInt32BE(point, index * 4);
+            else
+                buffer.writeUInt32LE(point, index * 4);
+        });
+        return buffer;
+    }
+    if (/^utf-?16/i.test(charset)) {
+        const buffer = Buffer.from(value, 'utf16le');
+        return /be$/i.test(charset) ? buffer.swap16() : buffer;
+    }
+    return Buffer.from(value, /^utf-?8$/i.test(charset) ? 'utf8' : 'latin1');
+}
+for (const [charset, width] of [
+    ['utf-8', 1], ['iso-8859-1', 1], ['latin1', 1], ['us-ascii', 1], ['windows-1252', 1],
+    ['utf-16', 2], ['utf-16le', 2], ['UTF16BE', 2],
+    ['utf-32', 4], ['utf-32le', 4], ['UTF32BE', 4], ['unknown-charset', 0],
+]) {
+    test(`fix6 D3 ${charset} requests only its character-width bound`, async () => {
+        const bound = 7;
+        const f = fixture(false, new PollDiff({ maxBytes: bound }));
+        const raw = encodedText('a'.repeat(100), charset);
+        const sizes = [];
+        boundedTransfer = (_t, _m, max, stream, _c, done) => {
+            sizes.push(max);
+            stream.write(raw.subarray(0, max));
+            done(null, { ok: true });
+        };
+        mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
+        try {
+            await f.poll();
+            assert.deepEqual(sizes, width ? [width * (bound + 1)] : [], 'unknown charsets must fail before reading');
+            if (width) {
+                const expected = createHash('sha256').update('a'.repeat(bound + 1)).digest('hex') + ':oversize';
+                assert.equal(f.relay.sensitiveTextHash, expected);
+                assert.equal(f.relay.sensitiveRead.failures, 0);
+            }
+            else {
+                assert.equal(f.relay.sensitiveTextHash, null);
+                assert.equal(f.relay.sensitiveRead.failures, 1);
+                assert.deepEqual(conversions, []);
+            }
+            assert.equal(textReads, 0, 'bounded reads never fall back to St');
+            assert.equal(f.frames.length, 1);
+            assert.deepEqual(f.frames[0].params.event.offers, []);
         }
         finally {
             f.relay.stop();

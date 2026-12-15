@@ -129,6 +129,19 @@ function textCharset(target) {
     const match = /;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(target);
     return match?.[1] ?? match?.[2] ?? 'UTF-8';
 }
+function textCharacterWidth(charset) {
+    if (/^utf-?8$/i.test(charset))
+        return 1;
+    if (/^utf-?16(?:le|be)?$/i.test(charset))
+        return 2;
+    if (/^utf-?32(?:le|be)?$/i.test(charset))
+        return 4;
+    // Only known single-byte families have a safe one-byte minimum. Unknown
+    // encodings stay unreadable rather than multiplying a Shell-thread read.
+    if (/^(?:iso-?8859-?(?:[1-9]|1[013456])|latin(?:[1-9]|10)|(?:us-)?ascii|(?:windows-?|cp)125[0-8]|koi8-[ru])$/i.test(charset))
+        return 1;
+    return null;
+}
 function normalizedSecret(bytes, charset, truncated, bound) {
     // Empty buffers are invalid GLib input. UTF-8 identities use raw bytes,
     // including invalid or partial characters, just like ordinary capture.
@@ -155,6 +168,11 @@ function readBounded(state, mime, target, limit, maxBytes, identity = false, ide
     }
     if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function')
         return null;
+    const charset = normalizeText ? textCharset(target) : 'UTF-8';
+    const width = normalizeText ? textCharacterWidth(charset) : 1;
+    if (width === null)
+        return Promise.resolve(null);
+    const readSize = width * ((identity ? Math.max(limit, identityBound) : limit) + 1);
     return new Promise((resolve) => {
         const output = Gio.MemoryOutputStream.new_resizable();
         const cancellable = new Gio.Cancellable();
@@ -174,14 +192,7 @@ function readBounded(state, mime, target, limit, maxBytes, identity = false, ide
             resolve(offer);
         }
         try {
-            const charset = normalizeText ? textCharset(target) : 'UTF-8';
-            // Four source bytes cover a UTF-8 identity byte even for UTF-32. If an
-            // unusual encoding yields less, conversion fails closed rather than
-            // confusing an incomplete identity with a complete short secret.
-            const transferBound = normalizeText && !/^utf-?8$/i.test(charset)
-                ? 4 * (Math.max(limit, identityBound) + 1) - 1
-                : identity ? Math.max(limit, identityBound) : limit;
-            selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, transferBound + 1, output, cancellable, (_selection, result) => {
+            selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, readSize, output, cancellable, (_selection, result) => {
                 try {
                     const ok = selection.transfer_finish(result);
                     output.close(null);
@@ -196,9 +207,9 @@ function readBounded(state, mime, target, limit, maxBytes, identity = false, ide
                     // prefix for oversize data. A matching prefix stays private.
                     if (identity) {
                         const raw = output.steal_as_bytes().get_data() ?? new Uint8Array();
-                        const bytes = normalizeText ? normalizedSecret(raw, charset, size >= transferBound + 1, identityBound) : raw;
+                        const bytes = normalizeText ? normalizedSecret(raw, charset, size >= readSize, identityBound) : raw;
                         const offer = bytes.length > Math.min(limit, maxBytes)
-                            ? { mime, sizeHint: bytes.length, sizeUnknown: size >= transferBound + 1 }
+                            ? { mime, sizeHint: bytes.length, sizeUnknown: size >= readSize }
                             : contentOffer(mime, bytes, Math.min(limit, maxBytes));
                         // A complete content digest already identifies this bounded text.
                         const identityHash = (bytes.length <= identityBound ? offer.hash : undefined)
