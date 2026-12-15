@@ -297,6 +297,7 @@ export class CaptureRelay {
   /** Reuse non-text reads while the owner and limits stay the same. */
   private binaryOffers = new Map<string, CachedBinaryOffer>();
   private ownerChanged = true;
+  private observedOwnerChange = false;
   /** The sensitive clipboard already reported (one privacy skip per copy,
    * not per poll): set until the owner changes; the offered formats key it
    * when the owner-changed signal is missing. */
@@ -336,6 +337,7 @@ export class CaptureRelay {
     this.reads = new ClipboardReads();
     this.denylistBlocked = false;
     this.ownerChanged = true;
+    this.observedOwnerChange = false;
     this.textReadFailures = 0;
     this.exhaustedTextOwner = null;
     this.binaryReadFailures = 0;
@@ -345,13 +347,15 @@ export class CaptureRelay {
       const remembered = this.privacyMemory.copySource ?? this.privacyMemory.refusedSource;
       const mimes = selectionMimes(selection);
       // Changed native formats identify an off-time replacement. No signal may
-      // survive disable(), so an off-time copy with identical formats uses the
-      // remembered focus and fails closed: at most one copy per period the extension was off is not stored.
+      // survive disable(), so identical formats require both the remembered
+      // source and current focus to allow capture. At most one copy per period
+      // the extension was off is not stored.
       if (remembered && (remembered.selection !== selection
         || (remembered.mimes !== null && mimes !== null && remembered.mimes !== mimes)))
         forgetCopySource(this.privacyMemory);
       this.selectionHandler = selection?.connect('owner-changed', (_s: any, type: number) => {
         if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
+          this.observedOwnerChange = true;
           this.initialCapture = false; this.ownerGeneration++; this.ownerChanged = true; this.sensitiveReported = null;
           const source = { generation: this.ownerGeneration, focus: null as FocusIds | null,
             selection, mimes: selectionMimes(selection) };
@@ -457,11 +461,12 @@ export class CaptureRelay {
     const reads = this.reads;
     let current: FocusIds = { ids: [], appId: null, popup: true };
     try { current = focusedWindowIds(); } catch { /* unknown focus uses the last poll's fallback */ }
-    // A real copy-time window identifies the source even if the user switches
-    // before polling. Popup-derived or missing samples still need the union.
+    // Only a copy witnessed by this relay can override the current focus. A
+    // remembered source may predate an unseen copy while disabled, so it can
+    // only add a refusal. Popup-derived or missing samples still need the union.
     const source = this.selectionHandler === null
       ? copySource(current, this.previousFocus, this.lastOtherFocus)
-      : this.ownerFocus && !this.ownerFocus.popup ? this.ownerFocus
+      : this.observedOwnerChange && this.ownerFocus && !this.ownerFocus.popup ? this.ownerFocus
       : copySource(current.popup ? this.lastOtherFocus : current, this.ownerFocus ?? current, this.lastOtherFocus);
     const { ids: focusedAppIds, appId: focusedAppId } = source;
     this.previousFocus = current;
