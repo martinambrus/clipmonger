@@ -3318,6 +3318,31 @@ test('fix4 item1 config denylist changes switch no-signal capture and warn once 
   } finally { console.warn = warn; f.relay.stop(); }
 });
 
+test('no-signal denylist of blank entries keeps capture on', async () => {
+  const diff = new PollDiff({ denylist: ['', '  '] });
+  const f = fixture(true, diff);
+  const warn = console.warn; const warnings: string[] = [];
+  console.warn = message => warnings.push(String(message));
+  try {
+    text = 'copy with a blank denylist'; await f.poll();
+    assert.equal(f.frames.length, 1); assert.deepEqual(warnings, []);
+  } finally { console.warn = warn; f.relay.stop(); }
+});
+
+test('a poll finishing after stop neither reports nor warns about owner notifications', async () => {
+  const diff = new PollDiff({ denylist: ['private-editor'] });
+  const f = fixture(false, diff);
+  const warn = console.warn; const warnings: string[] = [];
+  console.warn = message => warnings.push(String(message));
+  let release: (() => void) | null = null;
+  mimeRead = () => new Promise<string[]>(resolve => { release = () => resolve(['text/plain']); });
+  try {
+    text = 'copy racing disable'; const pending = f.poll();
+    f.relay.stop(); release!(); await pending;
+    assert.equal(f.frames.length, 0); assert.deepEqual(warnings, []);
+  } finally { console.warn = warn; f.relay.stop(); }
+});
+
 test('fix4 item1 no-signal config filled during MIME lookup stops before reading content', async () => {
   const diff = new PollDiff(); const f = fixture(true, diff);
   mimeRead = async () => { diff.denylist = ['private-editor']; return ['text/plain', PASSWORD_HINT_MIME]; };
