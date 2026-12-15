@@ -143,7 +143,7 @@ mod tests {
         let worker = std::thread::spawn(move || {
             assert!(receiver.recv().is_err());
             // Model a watcher releasing its connection after the request loop exits.
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
             worker_cleaned.store(true, std::sync::atomic::Ordering::SeqCst);
         });
         let reader = OfferReader {
