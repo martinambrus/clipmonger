@@ -160,6 +160,8 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- Copies advertising many formats still reach history, with plain text and pictures kept first. Settings now explain the limit of 32 monitored formats.
+
 - Linux captures no longer combine formats from different copies when the clipboard changes during a read.
 
 - Copying the same oversized item again moves its Too large row to the top instead of adding another row. Retrying a failed report also reuses that row.
