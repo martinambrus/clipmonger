@@ -3798,7 +3798,7 @@ for (const [charset, width] of [
     mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
     try {
       await f.poll();
-      assert.deepEqual(sizes, width ? [width * (bound + (width > 1 ? 2 : 1))] : [], 'unknown charsets must fail before reading');
+      assert.deepEqual(sizes, width ? [width * (bound + (width === 2 ? 3 : width === 4 ? 2 : 1))] : [], 'unknown charsets must fail before reading');
       if (width) {
         const expected = createHash('sha256').update('a'.repeat(bound + 1)).digest('hex') + ':oversize';
         assert.equal((f.relay as any).sensitiveTextHash, expected);
@@ -3909,7 +3909,7 @@ for (const [charset, value, bound] of [
         + (utf8.length >= bound + 1 ? ':oversize' : '');
       assert.equal((f.relay as any).sensitiveTextHash, expected, 'identity includes the same partial UTF-8 byte as ordinary capture');
       const width = /16/.test(charset) ? 2 : /32/.test(charset) ? 4 : 1;
-      assert.deepEqual(sizes, [width * (bound + (width > 1 ? 2 : 1))]);
+      assert.deepEqual(sizes, [width * (bound + (width === 2 ? 3 : width === 4 ? 2 : 1))]);
       assert.equal((f.relay as any).sensitiveRead.failures, 0);
       assert.deepEqual((f.frames[0].params as any).event.offers, []);
       assert.deepEqual((f.frames[0].params as any).payloads, {});
@@ -4007,6 +4007,7 @@ for (const [charset, value, bound] of [
   ['utf-16be', 'a'.repeat(31) + '😀 suffix', 31],
   ['utf-16le', 'a'.repeat(32) + '😀 suffix', 31],
   ['utf-16le', 'ë\ud800', 1],
+  ['utf-16', 'a'.repeat(31) + '😀 suffix', 31],
 ] as const) {
   test(`fix7 D-A ${charset} keeps a matching identity for ${value.length} units at bound ${bound}`, async () => {
     const f = fixture(false, new PollDiff({ maxBytes: bound }));
@@ -4024,7 +4025,7 @@ for (const [charset, value, bound] of [
       assert.equal((f.relay as any).sensitiveTextHash, expected, 'converted identity uses the ordinary UTF-8 prefix');
       assert.equal((f.relay as any).sensitiveRead.failures, 0);
       const width = /16/.test(charset) ? 2 : 4;
-      assert.deepEqual(sizes, [width * (bound + 2)]);
+      assert.deepEqual(sizes, [width * (bound + (width === 2 ? 3 : 2))]);
       assert.deepEqual((f.frames[0].params as any).event.offers, []);
       assert.deepEqual((f.frames[0].params as any).payloads, {});
       boundedTransfer = (_t: number, _m: string, max: number, stream: any, _c: any, done: any) => {
