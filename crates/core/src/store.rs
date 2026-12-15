@@ -609,12 +609,20 @@ pub fn fsync_dir(dir: &Path) -> std::io::Result<()> {
 
 #[cfg(unix)]
 fn finish_directory_sync(result: std::io::Result<()>) -> std::io::Result<()> {
+    finish_directory_sync_for(result, cfg!(target_os = "macos"))
+}
+
+#[cfg(unix)]
+fn finish_directory_sync_for(result: std::io::Result<()>, macos: bool) -> std::io::Result<()> {
     match result {
         // The file is synced separately; some filesystems cannot sync directories.
         Err(error)
             if error.kind() == std::io::ErrorKind::Unsupported
                 || error.raw_os_error().is_some_and(|code| {
                     [libc::EINVAL, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code)
+                        // macOS sync_all uses F_FULLFSYNC, which may reject directories
+                        // with ENOTTY even though their file data was synced separately.
+                        || (macos && code == libc::ENOTTY)
                 }) =>
         {
             Ok(())
@@ -4547,6 +4555,23 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Barrier;
     use uuid::Uuid;
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_sync_accepts_enotty_only_for_macos() {
+        let error = || Err(std::io::Error::from_raw_os_error(libc::ENOTTY));
+        assert!(super::finish_directory_sync_for(error(), true).is_ok());
+        assert_eq!(
+            super::finish_directory_sync_for(error(), false)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ENOTTY)
+        );
+        assert_eq!(
+            super::finish_directory_sync(error()).is_ok(),
+            cfg!(target_os = "macos")
+        );
+    }
 
     #[cfg(unix)]
     #[test]
