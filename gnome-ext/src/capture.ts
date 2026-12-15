@@ -151,22 +151,25 @@ function normalizedSecret(bytes: Uint8Array, charset: string, truncated: boolean
   return utf8;
 }
 
-interface BoundedState { unavailable: boolean; conversionFailed?: boolean }
+interface BoundedState { unavailable: boolean; conversionFailed?: boolean; permanentFailure?: boolean }
 type ReadOffer = OfferInput & { identityHash?: string };
-interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number; identityFailed?: boolean }
+interface CachedBinaryOffer { offer: OfferInput; limit: number; maxBytes: number; identityFailed?: boolean; retryable?: boolean }
 
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
 function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, target: string, limit: number, maxBytes: number, identity = false, identityBound = limit, normalizeText = false): Promise<ReadOffer | null | undefined> | null {
+  state.permanentFailure = state.unavailable;
   if (reads.cancelled || state.unavailable) return null;
   // Ordinary transfers stop as soon as either limit proves the payload unusable.
   limit = Math.min(limit, maxBytes);
   let selection: any;
   try { selection = (globalThis as any).global?.display?.get_selection?.(); } catch { return null; }
-  if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function') return null;
+  if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function') {
+    state.permanentFailure = true; return null;
+  }
   const charset = normalizeText ? textCharset(target) : 'UTF-8';
   const width = normalizeText ? textCharacterWidth(charset) : 1;
-  if (width === null) return null;
+  if (width === null) { state.permanentFailure = true; return null; }
   // Wide encodings need room for a BOM or a surrogate pair at the prefix edge.
   // Beyond the identity prefix, UTF-16 may spend one unit on a byte-order
   // mark and one on a high surrogate cut at the end, plus the unit that shows
@@ -232,6 +235,7 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
         });
     } catch {
       state.unavailable = true;
+      state.permanentFailure = true;
       console.log('clipmonger: bounded clipboard transfer unavailable, using St');
       finish(undefined);
     }
@@ -620,9 +624,11 @@ export class CaptureRelay {
       // Select UTF-8 MIME variants alike, but request the owner's original name.
       const selected = this.diff.captureMimes(boundedMimes.map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
       // A producer can change its advertised formats without a new owner.
-      // Keep at most the formats this poll can actually report.
+      // Keep at most the formats this poll can actually report. Expired
+      // password identities must also release their cached refusals.
       const selectedNames = new Set(selected);
-      for (const mime of this.binaryOffers.keys()) if (!selectedNames.has(mime)) this.binaryOffers.delete(mime);
+      for (const [mime, entry] of this.binaryOffers)
+        if (!selectedNames.has(mime) || (entry.identityFailed && this.sensitiveTextHash === null)) this.binaryOffers.delete(mime);
       const offers: OfferInput[] = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
       const failedBinaryOffers: CachedBinaryOffer[] = [];
       let textRead = false;
@@ -725,8 +731,10 @@ export class CaptureRelay {
             if (!readyAfterRead() || ownerGeneration !== this.ownerGeneration) return;
             if (!identity) {
               // Without an identity, raw bytes could expose a former secret.
-              // Spend the normal retry allowance and cache only the refusal.
-              failedBinaryOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true });
+              // Transient failures need another identity attempt on a later poll.
+              // Only an unsupported charset or unavailable API can stay refused.
+              failedBinaryOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true,
+                retryable: !this.boundedState.permanentFailure });
               continue;
             }
             this.identityOffer = { key, offer: identity };
@@ -756,7 +764,7 @@ export class CaptureRelay {
           this.ipc.relay.recordSuccess();
           return;
         }
-        for (const entry of failedBinaryOffers) this.binaryOffers.set(entry.offer.mime, entry);
+        for (const entry of failedBinaryOffers) if (!entry.retryable) this.binaryOffers.set(entry.offer.mime, entry);
       } else this.binaryReadFailures = 0;
       // Text must be read first for policy, while the report keeps the owner's order.
       const rank = (mime: string) => advertisedOrder.get(mime)

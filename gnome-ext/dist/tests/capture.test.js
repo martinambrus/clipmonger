@@ -5933,14 +5933,15 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
             for (let poll = 0; poll < 6; poll++) {
                 pollReads = 0;
                 const pending = f.poll();
-                if (failure === 'watchdog' && poll < 3)
+                if (failure === 'watchdog')
                     await expireClipboardRead();
                 await pending;
                 assert.equal(f.frames.length, 1, 'an unavailable identity must never expose the former secret');
             }
             assert.deepEqual(contentReads, [], 'identity failures must never fall back to raw bytes');
-            assert.equal(attempts, failure === 'transfer' || failure === 'watchdog' ? 3 : failure === 'throws' ? 1 : 0);
-            assert.equal(f.relay.binaryOffers.get(mime)?.identityFailed, true, 'exhaustion stays cached for this owner');
+            const transient = failure === 'transfer' || failure === 'watchdog';
+            assert.equal(attempts, transient ? 6 : failure === 'throws' ? 1 : 0);
+            assert.equal(f.relay.binaryOffers.get(mime)?.identityFailed, transient ? undefined : true, 'only failures that cannot recover for this owner stay cached');
         }
         finally {
             f.relay.stop();
@@ -6042,4 +6043,124 @@ for (const droppedText of [false, true]) {
             }
         });
     }
+}
+for (const failure of ['transfer', 'watchdog']) {
+    for (const publicText of [false, true]) {
+        for (const noSignal of [false, true]) {
+            test(`round5 identity retries transient failures: ${failure}, public=${publicText}, noSignal=${noSignal}`, async () => {
+                const mime = 'text/plain;charset=utf-8;format=flowed';
+                const f = fixture(noSignal, new PollDiff({ formats: ['text/plain', mime] }));
+                let raw = new TextEncoder().encode('private clipboard text');
+                let failing = false;
+                let attempts = 0;
+                const calls = [];
+                mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+                boundedTransfer = (_type, target, bound, stream, _cancel, done) => {
+                    calls.push(target);
+                    if (failing) {
+                        attempts++;
+                        if (failure === 'transfer')
+                            done(null, { ok: false });
+                    }
+                    else {
+                        stream.write(raw.subarray(0, bound));
+                        done(null, { ok: true });
+                    }
+                };
+                try {
+                    await f.poll();
+                    assert.equal(f.frames.length, 1);
+                    mimeRead = () => [mime];
+                    if (!noSignal)
+                        ownerChanged();
+                    failing = true;
+                    for (let poll = 0; poll < 3; poll++) {
+                        const pending = f.poll();
+                        if (failure === 'watchdog')
+                            await expireClipboardRead();
+                        await pending;
+                        assert.equal(f.frames.length, 1);
+                    }
+                    assert.equal(attempts, 3);
+                    assert.deepEqual(contentReads, []);
+                    failing = false;
+                    if (publicText)
+                        raw = new TextEncoder().encode('new public clipboard text');
+                    const beforeRecovery = calls.length;
+                    await f.poll();
+                    assert.equal(calls.length, beforeRecovery + (publicText ? 2 : 1), 'the next poll must retry the identity');
+                    assert.equal(f.frames.length, publicText ? 2 : 1, 'a recovered identity must still protect the former secret');
+                    if (publicText)
+                        assert.deepEqual(f.frames[1].params.payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
+                    await f.poll();
+                    assert.equal(f.frames.length, publicText ? 2 : 1);
+                    assert.deepEqual(contentReads, []);
+                }
+                finally {
+                    f.relay.stop();
+                }
+            });
+        }
+    }
+}
+for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws']) {
+    test(`round5 identity refusal expires with the password hash: ${failure}`, async () => {
+        const mime = `text/plain;charset=${failure === 'charset' ? 'unknown-charset' : 'utf-8'};format=flowed`;
+        const f = fixture(false, new PollDiff({ formats: ['text/plain', mime] }));
+        const glib = globalThis.__captureShell.GLib;
+        const monotonic = glib.get_monotonic_time;
+        let now = 1000000;
+        glib.get_monotonic_time = () => now;
+        const raw = new TextEncoder().encode('private clipboard text');
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        boundedTransfer = (_type, _mime, bound, stream, _cancel, done) => {
+            stream.write(raw.subarray(0, bound));
+            done(null, { ok: true });
+        };
+        try {
+            await f.poll();
+            const memory = f.relay.privacyMemory;
+            assert.ok(memory.sensitiveTextHash);
+            mimeRead = () => [mime];
+            ownerChanged();
+            contentBytes = raw;
+            boundedTransfer = failure === 'unavailable' ? null : (_type, _mime, _bound, _stream, _cancel, done) => {
+                if (failure === 'throws')
+                    throw new Error('transfer unavailable');
+                if (failure !== 'watchdog')
+                    done(null, { ok: false });
+            };
+            for (let poll = 0; poll < 3; poll++) {
+                const pending = f.poll();
+                if (failure === 'watchdog')
+                    await expireClipboardRead();
+                await pending;
+            }
+            assert.equal(f.frames.length, 1);
+            assert.deepEqual(contentReads, []);
+            now = memory.sensitiveTextExpiresAt - 1;
+            const beforeExpiry = f.poll();
+            if (failure === 'watchdog' && !f.relay.binaryOffers.has(mime))
+                await expireClipboardRead();
+            await beforeExpiry;
+            assert.equal(f.frames.length, 1);
+            now++;
+            boundedTransfer = failure === 'unavailable' || failure === 'throws' ? null
+                : (_type, _mime, bound, stream, _cancel, done) => {
+                    stream.write(raw.subarray(0, bound));
+                    done(null, { ok: true });
+                };
+            await f.poll();
+            assert.equal(memory.sensitiveTextHash, null);
+            assert.equal(f.frames.length, 2, 'the same owner must be treated normally once the hash expires');
+            assert.deepEqual(f.frames[1].params.payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
+            assert.equal(f.relay.binaryOffers.get(mime)?.identityFailed, undefined);
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+        }
+        finally {
+            glib.get_monotonic_time = monotonic;
+            f.relay.stop();
+        }
+    });
 }

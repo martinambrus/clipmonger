@@ -184,6 +184,7 @@ function normalizedSecret(bytes, charset, truncated, bound) {
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
 function readBounded(reads, state, mime, target, limit, maxBytes, identity = false, identityBound = limit, normalizeText = false) {
+    state.permanentFailure = state.unavailable;
     if (reads.cancelled || state.unavailable)
         return null;
     // Ordinary transfers stop as soon as either limit proves the payload unusable.
@@ -195,12 +196,16 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
     catch {
         return null;
     }
-    if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function')
+    if (typeof selection?.transfer_async !== 'function' || typeof selection?.transfer_finish !== 'function') {
+        state.permanentFailure = true;
         return null;
+    }
     const charset = normalizeText ? textCharset(target) : 'UTF-8';
     const width = normalizeText ? textCharacterWidth(charset) : 1;
-    if (width === null)
+    if (width === null) {
+        state.permanentFailure = true;
         return null;
+    }
     // Wide encodings need room for a BOM or a surrogate pair at the prefix edge.
     // Beyond the identity prefix, UTF-16 may spend one unit on a byte-order
     // mark and one on a high surrogate cut at the end, plus the unit that shows
@@ -282,6 +287,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
         }
         catch {
             state.unavailable = true;
+            state.permanentFailure = true;
             console.log('clipmonger: bounded clipboard transfer unavailable, using St');
             finish(undefined);
         }
@@ -722,10 +728,11 @@ export class CaptureRelay {
             // Select UTF-8 MIME variants alike, but request the owner's original name.
             const selected = this.diff.captureMimes(boundedMimes.map(mime => mime.length <= 128 && (UTF8_TEXT_MIME.test(mime) || CHARSET_TEXT_MIME.test(mime)) ? 'text/plain' : mime));
             // A producer can change its advertised formats without a new owner.
-            // Keep at most the formats this poll can actually report.
+            // Keep at most the formats this poll can actually report. Expired
+            // password identities must also release their cached refusals.
             const selectedNames = new Set(selected);
-            for (const mime of this.binaryOffers.keys())
-                if (!selectedNames.has(mime))
+            for (const [mime, entry] of this.binaryOffers)
+                if (!selectedNames.has(mime) || (entry.identityFailed && this.sensitiveTextHash === null))
                     this.binaryOffers.delete(mime);
             const offers = selected.filter(officeDocumentOffer).map((mime) => ({ mime, sizeHint: 0 }));
             const failedBinaryOffers = [];
@@ -853,8 +860,10 @@ export class CaptureRelay {
                             return;
                         if (!identity) {
                             // Without an identity, raw bytes could expose a former secret.
-                            // Spend the normal retry allowance and cache only the refusal.
-                            failedBinaryOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true });
+                            // Transient failures need another identity attempt on a later poll.
+                            // Only an unsupported charset or unavailable API can stay refused.
+                            failedBinaryOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true,
+                                retryable: !this.boundedState.permanentFailure });
                             continue;
                         }
                         this.identityOffer = { key, offer: identity };
@@ -893,7 +902,8 @@ export class CaptureRelay {
                     return;
                 }
                 for (const entry of failedBinaryOffers)
-                    this.binaryOffers.set(entry.offer.mime, entry);
+                    if (!entry.retryable)
+                        this.binaryOffers.set(entry.offer.mime, entry);
             }
             else
                 this.binaryReadFailures = 0;
