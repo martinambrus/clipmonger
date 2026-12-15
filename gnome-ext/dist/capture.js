@@ -186,6 +186,8 @@ function normalizedSecret(bytes, charset, truncated, bound) {
 function readBounded(reads, state, mime, target, limit, maxBytes, identity = false, identityBound = limit, normalizeText = false) {
     if (reads.cancelled || state.unavailable)
         return null;
+    // Ordinary transfers stop as soon as either limit proves the payload unusable.
+    limit = Math.min(limit, maxBytes);
     let selection;
     try {
         selection = globalThis.global?.display?.get_selection?.();
@@ -203,7 +205,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
     // Beyond the identity prefix, UTF-16 may spend one unit on a byte-order
     // mark and one on a high surrogate cut at the end, plus the unit that shows
     // the text goes past the bound; UTF-32 only the mark and that unit.
-    const extraUnits = width === 2 ? 3 : width === 4 ? 2 : 1;
+    const extraUnits = identity ? (width === 2 ? 3 : width === 4 ? 2 : 1) : 1;
     const readSize = width * ((identity ? Math.max(limit, identityBound) : limit) + extraUnits);
     return new Promise((resolve) => {
         const output = Gio.MemoryOutputStream.new_resizable();
