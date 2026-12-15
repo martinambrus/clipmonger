@@ -350,3 +350,32 @@ test('round4 spaced plain text participates in Office picture policy', () => {
     assert.equal(diff.hasOfficeText(offers), true);
     assert.deepEqual(diff.officePicturePolicy(offers, null), { include: false, discard: true });
 });
+for (const droppedText of [false, true]) {
+    for (const ownerGeneration of [undefined, 1]) {
+        test(`round4 stepwise max_bytes restoration preserves stored copies: droppedText=${droppedText}, owner=${ownerGeneration}`, () => {
+            const diff = new PollDiff({ maxBytes: 100, formatLimits: droppedText ? { text: 2 } : {} });
+            const textOffer = droppedText ? { mime: 'text/plain', sizeHint: 3, sizeUnknown: true }
+                : { mime: 'text/plain', bytes: enc('hi') };
+            const image = new Uint8Array(8).fill(1);
+            const offers = [textOffer, { mime: 'image/png', bytes: image }];
+            const first = diff.decide({ offers, ownerGeneration, nowMs: 0 });
+            assert.ok(first.kind === 'Report');
+            assert.ok(first.offers.find(offer => offer.mime === 'image/png')?.bytes);
+            diff.commitReport(first);
+            for (let cycle = 0; cycle < 2; cycle++) {
+                for (const maxBytes of [3, 5, 100]) {
+                    diff.maxBytes = maxBytes;
+                    for (let poll = 0; poll < 2; poll++)
+                        assert.deepEqual(diff.decide({
+                            offers: maxBytes < image.length ? [textOffer, { mime: 'image/png', sizeHint: maxBytes + 1, sizeUnknown: true }] : offers,
+                            ownerGeneration, nowMs: 1,
+                        }), { kind: 'Ignore', reason: 'no-change' }, `unchanged copy at max_bytes=${maxBytes}`);
+                }
+            }
+            assert.equal(diff.decide({ offers: [textOffer, { mime: 'image/png', bytes: image.map(byte => byte + 1) }],
+                ownerGeneration, nowMs: 2 }).kind, 'Report', 'different bytes must still be captured');
+            if (ownerGeneration !== undefined)
+                assert.equal(diff.decide({ offers, ownerGeneration: 2, nowMs: 3 }).kind, droppedText ? 'Report' : 'Ignore', 'new owners still distinguish genuinely dropped formats');
+        });
+    }
+}
