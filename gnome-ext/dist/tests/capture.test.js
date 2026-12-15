@@ -31,7 +31,7 @@ ISO_8859-14:1998 ISO_8859-15 ISO_8859-15:1998 ISO_8859-16 ISO_8859-16:2001 KOI8-
 L1 L2 L3 L4 L5 L6 L7 L8 L10 LATIN1
 LATIN2 LATIN3 LATIN4 LATIN5 LATIN6 LATIN7 LATIN8 LATIN9 LATIN10 MAC
 MACINTOSH ROMAN8 TCVN5712-1 TCVN5712-1:1993 TIS-620 US-ASCII VISCII WINDOWS-1250 WINDOWS-1251 WINDOWS-1252
-WINDOWS-1253 WINDOWS-1254 WINDOWS-1255 WINDOWS-1256 WINDOWS-1257 WINDOWS-1258
+WINDOWS-1253 WINDOWS-1254 WINDOWS-1255 WINDOWS-1256 WINDOWS-1257 WINDOWS-1258 CP874
 `.trim().split(/\s+/));
 function nativeConvert(bytes, from) {
     const label = from.toUpperCase().replace(/ /g, '');
@@ -65,6 +65,7 @@ class IOErrorEnum extends Error {
 }
 let boundedTransfer = null;
 let conversions = [];
+let charsetProbes = [];
 let transferFinish = () => true;
 let nullData = false;
 let stolen = 0;
@@ -125,7 +126,10 @@ globalThis.__captureShell = {
         compute_checksum_for_bytes: (_type, bytes) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
         convert: (bytes, to, from) => {
             assert.equal(to, 'UTF-8');
-            conversions.push(from);
+            if (bytes.length === 1 && bytes[0] === 0x20)
+                charsetProbes.push(from);
+            else
+                conversions.push(from);
             if (bytes.length === 0)
                 throw new Error('g_convert requires nonempty input');
             if (/^utf-?16(?:le|be)?$/i.test(from)) {
@@ -3297,14 +3301,14 @@ test('t19 stale config replies cannot apply to a replacement connection', async 
         ipc.relay.handleHelloOk();
         ipc.closeSocket();
         ipc.relay.handleHelloOk();
-        answers[0]('stale');
+        answers[0]({ privacy: { denylist: ['stale'] } });
         await Promise.resolve();
         await Promise.resolve();
         assert.deepEqual(applied, []);
-        answers[1]('current');
+        answers[1]({ privacy: { denylist: ['current'] } });
         await Promise.resolve();
         await Promise.resolve();
-        assert.deepEqual(applied, ['current']);
+        assert.deepEqual(applied, [{ privacy: { denylist: ['current'] } }]);
     }
     finally {
         ipc.disable();
@@ -7178,3 +7182,38 @@ for (const label of ['"ISO - 8859 - 1"', 'ISO - 8859 - 1']) {
         }
     });
 }
+for (const label of ['CP874', 'invalid-round1-charset']) {
+    test(`round1 D7 probe ${label} once for bounded text`, async () => {
+        const f = fixture();
+        charsetProbes = [];
+        const target = `text/plain;charset=${label}`;
+        let reads = 0;
+        boundedTransfer = (_t, _m, _bound, stream, _c, done) => {
+            reads++;
+            stream.write(new Uint8Array([0x41]));
+            done(null, { ok: true });
+        };
+        try {
+            mimeRead = () => [target, PASSWORD_HINT_MIME];
+            await f.poll();
+            await f.poll();
+            assert.equal(reads, label === 'CP874' ? 1 : 0);
+            assert.equal(textCharacterWidth(label), label === 'CP874' ? 1 : null);
+            assert.deepEqual(charsetProbes, [label.toUpperCase()]);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('round1 D7 probe cache is bounded and labels cannot request converter options', () => {
+    charsetProbes = [];
+    for (let index = 0; index < 65; index++)
+        assert.equal(textCharacterWidth(`round1-invalid-${index}`), null);
+    assert.equal(textCharacterWidth('round1-invalid-0'), null);
+    assert.equal(charsetProbes.length, 66, 'the oldest answer must be evicted at 64');
+    const before = charsetProbes.length;
+    for (const label of ['UTF-8//IGNORE', 'A;B', 'A\nB', 'a'.repeat(129)])
+        assert.equal(textCharacterWidth(label), null);
+    assert.equal(charsetProbes.length, before, 'invalid syntax must never reach the native converter');
+});

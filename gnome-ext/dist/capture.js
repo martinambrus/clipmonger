@@ -10,7 +10,13 @@ import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, formatLimit, programName } from './config.js';
 import { nativeSha256 } from './native.js';
-import { CHARSET_TEXT_MIME, textCharacterWidth } from './charsets.js';
+import { CHARSET_TEXT_MIME, textCharacterWidth, useTextCharsetProbe } from './charsets.js';
+// A fixed native probe discovers platform aliases without reading the clipboard.
+const charsetProbeByte = new Uint8Array([0x20]);
+useTextCharsetProbe(label => {
+    const [converted, consumed] = GLib.convert(charsetProbeByte, 'UTF-8', label);
+    return consumed === 1 && converted.length > 0;
+});
 // Module memory survives Shell disabling and enabling the extension.
 const reportNonce = GLib.uuid_string_random();
 let reportCounter = 0;
@@ -713,7 +719,7 @@ export class CaptureRelay {
                     const secret = transfer ? await transfer : null;
                     // Mutter may serve the replacement selection while this read waits.
                     // Its text belongs to the new owner, never to the hinted copy.
-                    if (!secret && !observation.uncertain) {
+                    if ((!secret || ownerGeneration !== this.ownerGeneration) && !observation.uncertain) {
                         this.armUncertainText(mimes);
                         observation.uncertain = true;
                     }
@@ -790,7 +796,7 @@ export class CaptureRelay {
             // password identities must also release their cached refusals.
             const selectedNames = new Set(selected);
             if (this.sensitiveTextHash !== null
-                && !boundedMimes.some(mime => mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING')
+                && !selected.some(mime => mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING')
                 && boundedMimes.some(mime => ['text/html', 'text/rtf', 'application/rtf'].includes(mime.split(';')[0].trim().toLowerCase())))
                 return;
             for (const [mime, entry] of this.binaryOffers)

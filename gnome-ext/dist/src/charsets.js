@@ -1,5 +1,5 @@
-// Only these iconv labels have a known minimum input width. Keep selection
-// and bounded conversion on the same table, rather than inventing aliases.
+// Known source widths avoid native probes for common clipboard encodings.
+// Other labels are checked by the same converter used for bounded text.
 const singleByteLabels = `
 ANSI_X3.4-1968 ANSI_X3.4-1986 ANSI_X3.4 ARMSCII-8 ASCII CP037 CP437 CP819 CP850 CP852 CP855 CP857
 CP858 CP860 CP861 CP862 CP863 CP864 CP865 CP866 CP869 CP1250 CP1251 CP1252 CP1253 CP1254 CP1255
@@ -30,10 +30,35 @@ for (const [width, labels] of [
     for (const label of labels.split(' '))
         widths.set(label, width);
 export const supportedTextCharsets = [...widths.keys()];
-// iconv ignores ASCII spaces within a label, including quoted MIME labels.
-const charsetPattern = supportedTextCharsets.map(label => [...label]
-    .map(char => char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(' *')).join('|');
-export const CHARSET_TEXT_MIME = new RegExp(`^text/plain\\s*;\\s*charset\\s*=\\s*(?:"(?:${charsetPattern})"|(?:${charsetPattern}))\\s*$`, 'i');
+// GLib ignores ASCII spaces within a label, including quoted MIME labels.
+const labelPattern = '[A-Za-z0-9][A-Za-z0-9._: -]*';
+export const CHARSET_TEXT_MIME = new RegExp(`^text/plain\\s*;\\s*charset\\s*=\\s*(?:"${labelPattern}"|${labelPattern})\\s*$`, 'i');
+const probedWidths = new Map();
+let probeCharset = () => false;
+/** Shell supplies its native converter; pure helpers and tests need no GI imports. */
+export function useTextCharsetProbe(probe) {
+    probeCharset = probe;
+    probedWidths.clear();
+}
 export function textCharacterWidth(charset) {
-    return widths.get(charset.toUpperCase().replace(/ /g, '')) ?? null;
+    if (charset.length > 128)
+        return null;
+    const label = charset.toUpperCase().replace(/ /g, '');
+    if (!/^[A-Z0-9][A-Z0-9._:-]*$/.test(label))
+        return null;
+    const known = widths.get(label);
+    if (known !== undefined)
+        return known;
+    if (probedWidths.has(label))
+        return probedWidths.get(label);
+    let width = null;
+    try {
+        if (probeCharset(label))
+            width = 1;
+    }
+    catch { /* an unsupported label is a cached refusal */ }
+    if (probedWidths.size === 64)
+        probedWidths.delete(probedWidths.keys().next().value);
+    probedWidths.set(label, width);
+    return width;
 }
