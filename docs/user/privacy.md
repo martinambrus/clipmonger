@@ -60,9 +60,10 @@ offers the same text again, that copy is skipped too. This memory lasts for
 up to an hour and survives a screen lock; it is kept in memory only, never on
 disk. If Clipmonger cannot read the text of a marked copy (for example because
 it uses an unusual text encoding), it keeps out a later copy that offers the
-same formats, for the same hour. While a marked copy is remembered, a copy
-that offers only formatted text (HTML or RTF) is not stored either; pictures
-and files are stored as usual.
+same kind of text, for the same hour. While a marked copy is remembered, a
+copy that offers only formatted text (HTML or RTF) is not stored either, and
+a picture copied together with formatted text is stored without that text.
+Other pictures and files are stored as usual.
 
 ## Denylist of applications
 
