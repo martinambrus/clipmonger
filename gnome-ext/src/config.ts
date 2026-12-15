@@ -126,10 +126,10 @@ export function accelToChord(accel: string): string | null {
 /** Canonical format classes shared with the daemon's monitor.format_limits. */
 export function formatLimit(mime: string, limits: Record<string, number>): number {
   const classes: Record<string, string> = {
-    'text/plain': 'text', 'UTF8_STRING': 'text', 'text/html': 'html',
+    'text/plain': 'text', 'UTF8_STRING': 'text', 'STRING': 'text', 'TEXT': 'text', 'text/html': 'html',
     'text/rtf': 'rtf', 'application/rtf': 'rtf', 'image/png': 'image', 'text/uri-list': 'files',
   };
-  const limit = limits[classes[mime.split(';')[0]]];
+  const limit = limits[classes[mime.split(';')[0].trim()]];
   return limit > 0 ? limit : 0;
 }
 export function exceedsFormatLimit(mime: string, size: number, limits: Record<string, number>): boolean {
