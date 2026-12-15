@@ -186,7 +186,7 @@ for (const count of [32, 33, 35]) {
     test(`t22 item1 cap ${count} formats without losing text and pictures`, () => {
         const names = [...Array.from({ length: count - 2 }, (_, n) => `application/x-${n}`), 'image/png', 'text/plain'];
         const diff = new PollDiff({ formats: names });
-        const expected = count <= 32 ? names : ['image/png', 'text/plain', ...names.slice(0, 30)];
+        const expected = count <= 32 ? names : ['text/plain', 'image/png', ...names.slice(0, 30)];
         assert.deepEqual(diff.captureMimes(names), expected);
         assert.equal(diff.preflight(names), null);
         assert.equal(diff.decide({ offers: names.map(mime => ({ mime, sizeHint: 1 })), nowMs: 0 }).kind, 'Report');
@@ -265,3 +265,13 @@ test('t22 item6e a stored payload remains stored when another format was dropped
     assert.deepEqual(diff.decide({ offers: [{ mime: 'text/plain', sizeHint: 3, sizeUnknown: true },
             { mime: 'image/png', sizeHint: 4, sizeUnknown: true }], ownerGeneration: 1, nowMs: 1 }), { kind: 'Ignore', reason: 'no-change' });
 });
+for (const crowded of [false, true]) {
+    test(`fix3 daemon grouping preserves group order, crowded=${crowded}`, () => {
+        const names = ['text/html', 'image/jpeg', 'application/x-first', 'text/plain;format=flowed',
+            'image/png', 'text/plain', ...Array.from({ length: crowded ? 30 : 0 }, (_, i) => `application/x-${i}`), 'text/rtf'];
+        const diff = new PollDiff({ formats: names });
+        assert.deepEqual(diff.captureMimes(names), crowded
+            ? ['text/plain;format=flowed', 'text/plain', 'image/jpeg', 'image/png',
+                ...names.filter(n => !n.startsWith('image/') && !n.startsWith('text/plain')).slice(0, 28)] : names);
+    });
+}
