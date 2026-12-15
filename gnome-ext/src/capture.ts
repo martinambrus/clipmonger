@@ -231,7 +231,13 @@ function readBounded(reads: ClipboardReads, state: BoundedState, mime: string, t
             if (size >= limit + 1) finish({ mime, sizeHint: limit + 1, sizeUnknown: true });
             else if (size > Math.min(limit, maxBytes)) finish({ mime, sizeHint: size });
             else finish(contentOffer(mime, output.steal_as_bytes().get_data() ?? new Uint8Array(), Math.min(limit, maxBytes)));
-          } catch { state.conversionFailed ||= converting; finish(null); }
+          } catch {
+            // Conversion sees the same bytes and bound for this owner, so a
+            // failed normalization cannot recover through another transfer.
+            state.conversionFailed ||= converting;
+            state.permanentFailure ||= converting;
+            finish(null);
+          }
         });
     } catch {
       state.unavailable = true;
@@ -736,7 +742,7 @@ export class CaptureRelay {
             if (!identity) {
               // Without an identity, raw bytes could expose a former secret.
               // Transient failures need another identity attempt on a later poll.
-              // Only an unsupported charset or unavailable API can stay refused.
+              // Unsupported or unconvertible text and an unavailable API stay refused.
               failedIdentityOffers.push({ offer: { mime }, limit, maxBytes, identityFailed: true,
                 retryable: !this.boundedState.permanentFailure });
               continue;
