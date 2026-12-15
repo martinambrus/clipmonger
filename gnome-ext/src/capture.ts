@@ -288,11 +288,18 @@ function selectionMimes(selection: any): string | null {
   } catch { return null; }
 }
 function passwordReofferMimes(mimes: string[]): string {
-  const normalized = mimes.filter(mime => mime !== PASSWORD_HINT_MIME).map(mime => mime.trim().toLowerCase()
+  const normalized = mimes.filter(mime => /^(text\/plain|utf8_string|string|text)$/i.test(mime.split(';')[0].trim()))
+    .map(mime => mime.trim().toLowerCase()
     .replace(/\s*([;=])\s*/g, '$1')
     .replace(/(;charset=)(?:"([^"]+)"|([^;]+))/g,
       (_match, prefix, quoted, bare) => prefix + (quoted ?? bare).replace(/ /g, '')));
   return [...new Set(normalized)].sort().join('\n');
+}
+
+function couldReofferPassword(names: string, armed: string | null): boolean {
+  if (!names || armed === null) return false;
+  const original = new Set(armed.split('\n'));
+  return names.split('\n').every(name => original.has(name));
 }
 
 function forgetCopySource(memory: CapturePrivacyMemory): void {
@@ -632,7 +639,7 @@ export class CaptureRelay {
             && textCharacterWidth(textCharset(m)) !== null) ?? null;
         // Unsupported text still counts as a failed identity observation,
         // without requesting bytes that cannot be converted safely.
-        const hasText = target !== null || boundedMimes.some(m => m.split(';')[0].trim() === 'text/plain');
+        const hasText = target !== null || passwordReofferMimes(boundedMimes) !== '';
         if (privacy.reason !== 'strict' && hasText && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
           // St cannot cap a transfer. If Mutter's bounded API is missing,
           // keep the last known hash rather than pulling a whole secret.
@@ -679,9 +686,9 @@ export class CaptureRelay {
         this.ipc.relay.recordSuccess();
         return;
       }
-      // Only the same advertised formats could be the unidentified password's
-      // re-offer. Different copies must still be captured during its lifetime.
-      if (this.privacyMemory.uncertainTextMimes === passwordReofferMimes(mimes)) return;
+      // Clipboard managers can change companion formats or drop text aliases.
+      // A new text name still distinguishes an unrelated copy.
+      if (couldReofferPassword(passwordReofferMimes(mimes), this.privacyMemory.uncertainTextMimes)) return;
       const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
       if (this.selectionHandler === null && this.refusedSource?.expiresAt !== undefined) {
         // A cancelled MIME discovery also needs a restart refusal without
