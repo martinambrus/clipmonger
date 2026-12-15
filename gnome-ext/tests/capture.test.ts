@@ -4306,3 +4306,24 @@ for (const noSignal of [false, true]) {
     });
   }
 }
+
+for (const sensitive of [false, true]) {
+  test(`fix8 text target scans and read key stop at 256 names, sensitive=${sensitive}`, async () => {
+    const f = fixture(); const calls: string[] = [];
+    const capped = [sensitive ? 'application/x-first' : 'text/plain',
+      ...Array.from({ length: 255 }, (_, i) => `application/x-${i}`)];
+    mimeRead = () => [...capped, 'text/plain;charset=utf-8', ...(sensitive ? [PASSWORD_HINT_MIME] : [])];
+    boundedTransfer = (_t: number, mime: string, _bound: number, stream: any, _c: any, done: any) => {
+      calls.push(mime); stream.write(new Uint8Array([65])); done(null, { ok: true });
+    };
+    try {
+      await f.poll(); assert.deepEqual(calls, []);
+      assert.equal(f.frames.length, 1);
+      assert.equal((f.frames[0].params as any).event.sensitive, sensitive, 'privacy still checks the full list');
+      if (!sensitive) {
+        assert.equal(textReads, 1);
+        assert.equal((f.relay as any).textReadOwner, `0:${capped.slice().sort().join('\n')}`);
+      }
+    } finally { f.relay.stop(); }
+  });
+}
