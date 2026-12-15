@@ -5224,6 +5224,143 @@ for (const charset of [...singleByteAliases, 'ISO-8859-12', 'unknown charset', '
         }
     });
 }
+for (const mime of [
+    'text/plain;charset=utf-8;format=flowed',
+    'text/plain;format=flowed;charset=utf-8',
+    'text/plain;charset=iso-8859-1;format=flowed',
+    'text/plain;format=flowed',
+    'text/plain ; format=flowed',
+]) {
+    for (const configured of [false, true]) {
+        for (const bounded of [false, true]) {
+            test(`round3 parameterized text keeps its exact configured name: ${mime}, configured=${configured}, bounded=${bounded}`, async () => {
+                const diff = new PollDiff(configured ? { formats: [mime] } : {});
+                const f = fixture(false, diff);
+                const raw = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
+                const calls = [];
+                mimeRead = () => [mime];
+                contentBytes = raw;
+                if (bounded)
+                    boundedTransfer = (_type, target, bound, stream, _cancel, done) => {
+                        calls.push(target);
+                        stream.write(raw.subarray(0, bound));
+                        done(null, { ok: true });
+                    };
+                try {
+                    await f.poll();
+                    assert.equal(textReads, 0, 'exact parameterized formats use their own bytes, like native capture');
+                    assert.deepEqual(conversions, []);
+                    assert.deepEqual(calls, configured && bounded ? [mime] : []);
+                    assert.deepEqual(contentReads, configured && !bounded ? [mime] : []);
+                    assert.equal(f.frames.length, configured ? 1 : 0);
+                    if (configured) {
+                        const params = f.frames[0].params;
+                        assert.deepEqual(params.event.offers, [{ mime, bytes_hint: raw.length }]);
+                        assert.deepEqual(params.payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
+                    }
+                }
+                finally {
+                    f.relay.stop();
+                }
+            });
+        }
+    }
+}
+test('round3 bare charset normalization does not read an unconfigured parameterized target', async () => {
+    const f = fixture();
+    const target = 'text/plain;charset=iso-8859-1';
+    const calls = [];
+    mimeRead = () => ['text/plain;charset=utf-8;format=flowed', target];
+    const raw = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
+    boundedTransfer = (_type, mime, bound, stream, _cancel, done) => {
+        calls.push(mime);
+        stream.write(raw.subarray(0, bound));
+        done(null, { ok: true });
+    };
+    try {
+        await f.poll();
+        assert.deepEqual(calls, [target]);
+        assert.equal(textReads, 0);
+        assert.deepEqual(conversions, ['iso-8859-1']);
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(f.frames[0].params.payloads, [{ mime: 'text/plain;charset=utf-8', inline_b64: Buffer.from('café').toString('base64') }]);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('round3 configured parameterized text and ordinary text retain both native names', async () => {
+    const mime = 'text/plain;charset=utf-8;format=flowed';
+    const f = fixture(false, new PollDiff({ formats: [mime, 'text/plain'] }));
+    mimeRead = () => [mime, 'text/plain'];
+    text = 'ordinary text';
+    const raw = new TextEncoder().encode('parameterized text');
+    contentBytes = raw;
+    try {
+        await f.poll();
+        assert.deepEqual(contentReads, [mime]);
+        assert.equal(textReads, 1);
+        assert.equal(f.frames.length, 1);
+        assert.deepEqual(f.frames[0].params.payloads, [
+            { mime, inline_b64: Buffer.from(raw).toString('base64') },
+            { mime: 'text/plain', inline_b64: Buffer.from(text).toString('base64') },
+        ]);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+test('round3 strict privacy accepts an exact plain text name with whitespace before its parameters', async () => {
+    const mime = 'text/plain ; format=flowed';
+    const f = fixture(false, new PollDiff({ formats: [mime], strict: true }));
+    mimeRead = () => [mime];
+    try {
+        await f.poll();
+        assert.deepEqual(contentReads, [mime]);
+        assert.equal(f.frames.length, 1);
+        const params = f.frames[0].params;
+        assert.equal(params.event.sensitive, false);
+        assert.deepEqual(params.payloads, [{ mime, inline_b64: Buffer.from(contentBytes).toString('base64') }]);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
+for (const charset of ['utf-8', 'iso-8859-1']) {
+    test(`round3 exact parameterized ${charset} text retains sensitive re-offer suppression`, async () => {
+        const mime = `text/plain;charset=${charset};format=flowed`;
+        const diff = new PollDiff();
+        diff.formats.push(mime);
+        const f = fixture(false, diff);
+        let raw = encodedText('café', charset);
+        let reads = 0;
+        mimeRead = () => [mime, PASSWORD_HINT_MIME];
+        boundedTransfer = (_type, _mime, bound, stream, _cancel, done) => {
+            reads++;
+            stream.write(raw.subarray(0, bound));
+            done(null, { ok: true });
+        };
+        try {
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            assert.equal(f.frames[0].params.event.sensitive, true);
+            mimeRead = () => [mime];
+            ownerChanged();
+            await f.poll();
+            await f.poll();
+            assert.equal(f.frames.length, 1, 'removing the password hint must not expose the same text under its exact name');
+            assert.equal(reads, 2, 'the converted identity stays cached for the unchanged owner');
+            raw = encodedText('autre café', charset);
+            ownerChanged();
+            await f.poll();
+            assert.equal(f.frames.length, 2);
+            assert.deepEqual(f.frames[1].params.payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
 for (const charset of ['iso-8859-1', 'windows-1252', 'utf-16le', 'utf-32be', 'unknown-charset']) {
     test(`t22 item3 ordinary ${charset} text is bounded and normalized`, async () => {
         const f = fixture();

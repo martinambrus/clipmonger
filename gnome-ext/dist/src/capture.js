@@ -15,7 +15,7 @@ const reportNonce = GLib.uuid_string_random();
 let reportCounter = 0;
 // Text negotiation produces a canonical UTF-8 offer; arbitrary parameters
 // still require an exact configured name in PollDiff.
-const CHARSET_TEXT_MIME = /^text\/plain\s*;\s*charset\s*=/i;
+const CHARSET_TEXT_MIME = /^text\/plain\s*;\s*charset\s*=\s*(?:"[^"]+"|[^;"\s]+)\s*$/i;
 const UTF8_TEXT_MIME = /^\s*text\/plain\s*;\s*charset\s*=\s*utf-8\s*$/i;
 /** Every identity of `win` the denylist may name: GTK app id, WM_CLASS
  * class and instance, and the executable name of its process. */
@@ -746,7 +746,8 @@ export class CaptureRelay {
                 // Format limits decide whether to drop one format before applying the whole-copy cap.
                 const maxBytes = this.diff.maxBytes;
                 const limit = formatLimit(mime, this.diff.formatLimits) || maxBytes;
-                if (mime.startsWith('text/plain') || mime === 'UTF8_STRING') {
+                // Other parameters name distinct native formats, so preserve their bytes and names.
+                if (mime === 'text/plain' || mime === 'text/plain;charset=utf-8' || mime === 'UTF8_STRING') {
                     // Every text target carries the same text: read it once.
                     if (textRead)
                         continue;
@@ -832,6 +833,23 @@ export class CaptureRelay {
                     if (cached?.limit === limit && cached.maxBytes === maxBytes) {
                         offers.push(cached.offer);
                         continue;
+                    }
+                    // Parameterized text keeps its native bytes, but a former secret
+                    // still needs the converted identity used by ordinary text.
+                    if (mime.split(';')[0].trim() === 'text/plain' && this.sensitiveTextHash !== null) {
+                        const bound = this.sensitiveTextBound;
+                        const key = `identity:${ownerGeneration}:${mime}:${limit}:${maxBytes}:${bound}`;
+                        const transfer = this.textOffer?.key === key ? null
+                            : readBounded(reads, this.boundedState, mime, mime, bound, bound, true, bound, true);
+                        const identity = this.textOffer?.key === key ? this.textOffer.offer : transfer ? await transfer : null;
+                        if (!readyAfterRead() || ownerGeneration !== this.ownerGeneration)
+                            return;
+                        if (identity)
+                            this.textOffer = { key, offer: identity };
+                        if ((identity?.identityHash ?? identity?.hash) === this.sensitiveTextHash) {
+                            this.ipc.relay.recordSuccess();
+                            return;
+                        }
                     }
                     const read = await readOffer(reads, this.boundedState, clipboard, mime, mime, limit, maxBytes);
                     if (!readyAfterRead())

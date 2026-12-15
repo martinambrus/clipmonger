@@ -103,7 +103,7 @@ export class PollDiff {
             (format === 'text/plain;charset=utf-8' && canonical === 'text/plain'));
     }
     wants(mime) {
-        return this.configuredWants(mime) && (!this.strict || mime.split(';')[0] === 'text/plain' || mime === 'UTF8_STRING');
+        return this.configuredWants(mime) && (!this.strict || mime.split(';')[0].trim() === 'text/plain' || mime === 'UTF8_STRING');
     }
     /** A valid nontext name lets the daemon record its strict refusal itself. */
     strictRefusalMimes(mimes) {
