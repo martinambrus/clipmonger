@@ -848,6 +848,12 @@ export class CaptureRelay {
         // Unsupported text still counts as a failed identity observation,
         // without requesting bytes that cannot be converted safely.
         const hasText = target !== null || boundedMimes.some(textBearingMime);
+        // Markup alone can carry the password, with no text identity to read.
+        if (privacy.reason === 'password-hint' && !hasText && !observation.uncertain
+          && boundedMimes.some(mime => this.mayCarryPassword(mime))) {
+          this.armUncertainText(ownerGeneration, key);
+          observation.uncertain = true;
+        }
         if (privacy.reason !== 'strict' && hasText && ((!observation.hashed && observation.failures < 3) || (this.selectionHandler === null && observation.failures < 3))) {
           // St cannot cap a transfer. If Mutter's bounded API is missing,
           // keep the last known hash rather than pulling a whole secret.
