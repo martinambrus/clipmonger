@@ -5,7 +5,7 @@ import St from 'gi://St';
 import Gio from 'gi://Gio?version=2.0';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
-import { PollDiff, officeDocumentOffer, type OfferInput } from './polddiff.js';
+import { PollDiff, officeDocumentOffer, type OfferInput, PASSWORD_HINT_MIME } from './polddiff.js';
 import { captureReportRequest, newClipId, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, formatClass, formatLimit, programName, type FocusIds } from './config.js';
@@ -290,7 +290,11 @@ async function readOffer(reads: ClipboardReads, state: BoundedState, clipboard: 
 function selectionMimes(selection: any): string | null {
   try {
     const mimes = selection?.get_mimetypes?.(Meta.SelectionType.SELECTION_CLIPBOARD);
-    return Array.isArray(mimes) ? mimes.slice(0, 256).sort().join('\n') : null;
+    if (!Array.isArray(mimes)) return null;
+    const names = mimes.slice(0, 256);
+    // The cap must not hide that the owner marked a password.
+    if (!names.includes(PASSWORD_HINT_MIME) && mimes.includes(PASSWORD_HINT_MIME)) names.push(PASSWORD_HINT_MIME);
+    return names.sort().join('\n');
   } catch { return null; }
 }
 function textBearingMime(mime: string): boolean {
@@ -388,6 +392,9 @@ export class CaptureRelay {
   private denylistBlocked = false;
   private stopped = false;
   private discoveringMimes = false;
+  /** The owner generation whose formats, last time discovery answered,
+   * carried the password hint. */
+  private hintedOwner: number | null = null;
   private pollMs: number;
   constructor(ipc: IpcClient, diff: PollDiff, pollMs = 500, private privacyMemory = createCapturePrivacyMemory()) {
     this.ipc = ipc; this.diff = diff; this.pollMs = pollMs;
@@ -413,6 +420,7 @@ export class CaptureRelay {
     this.exhaustedTextOwner = null;
     this.binaryReadFailures = 0;
     this.identityReadFailures = 0;
+    this.hintedOwner = null;
     let selectionError: string | null = null;
     try {
       const selection = (globalThis as any).global?.display?.get_selection?.();
@@ -456,7 +464,12 @@ export class CaptureRelay {
     // Cancellation can hide the hint itself. A clipboard manager may re-offer
     // it with different formats while disabled, so source attribution alone
     // cannot protect it. The shared refusal still allows pictures and files.
-    if (this.discoveringMimes) this.armUncertainText(this.ownerGeneration);
+    // Only a copy already known to be marked arms it: arming on any pending
+    // lookup would keep ordinary text out for an hour.
+    const source = this.privacyMemory.copySource;
+    if (this.discoveringMimes && (this.hintedOwner === this.ownerGeneration
+      || (source?.generation === this.ownerGeneration && source.mimes?.split('\n').includes(PASSWORD_HINT_MIME))))
+      this.armUncertainText(this.ownerGeneration);
     // A stopped relay gets no notifications, so later nothing proves that the
     // clipboard still holds the copy that armed the refusal.
     this.privacyMemory.uncertainSource = null;
@@ -637,6 +650,8 @@ export class CaptureRelay {
       }
       // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(preflightMimes);
+      if (mimesKnown) this.hintedOwner = privacy?.kind === 'Sensitive' && privacy.reason === 'password-hint'
+        ? ownerGeneration : null;
       if (privacy?.kind === 'Sensitive') {
         // A hinted copy separates unhinted re-offers even without owner signals.
         if (this.selectionHandler === null) this.privacyMemory.uncertainRefusedKey = null;
