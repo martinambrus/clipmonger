@@ -1605,18 +1605,56 @@ fn migrate_on_raw(conn: &mut Connection, budget: &OpenBudget) -> rusqlite::Resul
     Ok(())
 }
 
-/// Copy DB plus WAL/SHM sidecars aside; returns the main aside path.
+/// Copy DB plus WAL/SHM sidecars aside; returns the main aside path. An
+/// earlier kept database is never overwritten.
 fn preserve_aside(profile: &Path, db: &Path) -> Result<PathBuf, CoreError> {
-    let aside = profile.join(format!("clipstore.corrupt-{}.sqlite3", now_ms()));
-    fs::copy(db, &aside).map_err(CoreError::Io)?;
-    for suffix in ["-wal", "-shm"] {
-        let src = PathBuf::from(format!("{}{suffix}", db.display()));
-        if src.is_file() {
-            let dst = PathBuf::from(format!("{}{suffix}", aside.display()));
-            fs::copy(&src, &dst).map_err(CoreError::Io)?;
+    let now = now_ms();
+    let mut attempt = 0_u32;
+    loop {
+        let name = if attempt == 0 {
+            format!("clipstore.corrupt-{now}.sqlite3")
+        } else {
+            format!("clipstore.corrupt-{now}-{attempt}.sqlite3")
+        };
+        let aside = profile.join(name);
+        // A stray sidecar of that name would be replayed into the copy.
+        let taken = ["", "-wal", "-shm"]
+            .iter()
+            .any(|suffix| fs::symlink_metadata(format!("{}{suffix}", aside.display())).is_ok());
+        if !taken {
+            match copy_new(db, &aside) {
+                Ok(()) => {
+                    for suffix in ["-wal", "-shm"] {
+                        let src = PathBuf::from(format!("{}{suffix}", db.display()));
+                        if src.is_file() {
+                            let dst = PathBuf::from(format!("{}{suffix}", aside.display()));
+                            copy_new(&src, &dst).map_err(CoreError::Io)?;
+                        }
+                    }
+                    return Ok(aside);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(CoreError::Io(e)),
+            }
         }
+        attempt = attempt.checked_add(1).ok_or_else(|| {
+            CoreError::Io(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+        })?;
     }
-    Ok(aside)
+}
+
+/// Like [`fs::copy`], but fails instead of replacing an existing file.
+fn copy_new(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let mut source = fs::File::open(src)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut copy = options.open(dst)?;
+    std::io::copy(&mut source, &mut copy)?;
+    #[cfg(not(unix))]
+    copy.set_permissions(source.metadata()?.permissions())?;
+    Ok(())
 }
 
 /// Removes a scratch directory on drop.
@@ -7041,6 +7079,38 @@ mod tests {
         let reopened = Store::open(&profile).unwrap();
         assert!(history_ids(&reopened).contains(&sentinel.id));
         assert!(user_version(&path) > 0);
+    }
+
+    #[test]
+    fn corrupt_aside_never_overwrites_an_earlier_one() {
+        let profile = unique_dir("aside-collision");
+        let db = db_path(&profile);
+        std::fs::write(&db, b"damaged").unwrap();
+        std::fs::write(profile.join("clipstore.sqlite3-wal"), b"damaged wal").unwrap();
+        // Every name the next call could pick first is already taken.
+        let start = super::now_ms();
+        let taken: Vec<PathBuf> = (start..start + 200)
+            .map(|ms| profile.join(format!("clipstore.corrupt-{ms}.sqlite3")))
+            .collect();
+        for path in &taken {
+            std::fs::write(path, b"earlier").unwrap();
+        }
+        let aside = super::preserve_aside(&profile, &db).unwrap();
+        for path in &taken {
+            assert_eq!(std::fs::read(path).unwrap(), b"earlier", "{path:?}");
+        }
+        assert!(!taken.contains(&aside));
+        assert!(aside.to_string_lossy().contains(".corrupt-"));
+        assert_eq!(std::fs::read(&aside).unwrap(), b"damaged");
+        let wal = PathBuf::from(format!("{}-wal", aside.display()));
+        assert_eq!(std::fs::read(wal).unwrap(), b"damaged wal");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&aside).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&profile).unwrap();
     }
 
     /// True corruption is preserved aside and reported.
