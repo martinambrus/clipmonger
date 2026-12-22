@@ -16,14 +16,21 @@ function isObj(v) { return typeof v === 'object' && v !== null && !Array.isArray
 function strArr(v, fallback) {
     return Array.isArray(v) && v.every((x) => typeof x === 'string') ? [...v] : [...fallback];
 }
-function posNum(v, fallback) {
-    return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
+function posInt(v, fallback) {
+    return typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fallback;
 }
-/** Capture needs the daemon's actual privacy list, rather than merge defaults. */
+/** Capture needs the daemon's actual privacy list and excluded programs,
+ * rather than merge defaults. */
 export function hasPrivacyConfig(reply) {
     if (!isObj(reply))
         return false;
     const cfg = isObj(reply.config) ? reply.config : reply;
+    const monitor = cfg.monitor === undefined ? {} : cfg.monitor;
+    if (!isObj(monitor))
+        return false;
+    const ignores = monitor.ignores ?? cfg.ignores;
+    if (ignores !== undefined && !(Array.isArray(ignores) && ignores.every(entry => typeof entry === 'string')))
+        return false;
     const privacy = cfg.privacy;
     return isObj(privacy) && Array.isArray(privacy.denylist)
         && privacy.denylist.every(entry => typeof entry === 'string')
@@ -45,8 +52,8 @@ export function mergeConfig(partial) {
                 out.monitor.format_limits[key] = value;
         }
     }
-    out.monitor.max_bytes = posNum(mon.max_bytes ?? cfg.max_bytes, out.monitor.max_bytes);
-    out.monitor.poll_ms = posNum(mon.poll_ms ?? cfg.poll_ms, out.monitor.poll_ms);
+    out.monitor.max_bytes = posInt(mon.max_bytes ?? cfg.max_bytes, out.monitor.max_bytes);
+    out.monitor.poll_ms = posInt(mon.poll_ms ?? cfg.poll_ms, out.monitor.poll_ms);
     out.monitor.office_picture_split = strArr(mon.office_picture_split, out.monitor.office_picture_split);
     out.monitor.ignores = strArr(mon.ignores ?? cfg.ignores, out.monitor.ignores);
     if (typeof pop.hotkey === 'string' && pop.hotkey)
