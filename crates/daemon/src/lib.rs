@@ -2524,39 +2524,92 @@ fn store_payloads_from(
     }
 }
 
-/// Only strict format subsets can be an owner-exit echo. Check metadata first
-/// so equal or unrelated format sets do not read the newest clip's blobs.
+/// The clip the latest monitor capture stored or bumped, with the formats that
+/// copy had.
+type LastCapture = (uuid::Uuid, Vec<String>);
+
 fn newest_capture_contains(
     store: &Store,
     payloads: &[(String, Vec<u8>)],
 ) -> Result<bool, IpcError> {
-    if payloads.is_empty() {
-        return Ok(false);
-    }
-    let query_error =
-        |_: CoreError| IpcError::new("unavailable", "capture history query failed".into());
-    let newest = store.list_history(1, 0, false).map_err(query_error)?;
+    let newest = store.list_history(1, 0, false).map_err(compare_error)?;
     let Some(clip) = newest.first() else {
         return Ok(false);
     };
+    clip_contains(store, clip.id, &clip.formats, payloads)
+}
+
+fn compare_error(_: CoreError) -> IpcError {
+    IpcError::new("unavailable", "capture history query failed".into())
+}
+
+/// Only strict format subsets can be an owner-exit echo. Check the formats
+/// first, then read only the compared payloads: this holds the database lock.
+fn clip_contains(
+    store: &Store,
+    id: uuid::Uuid,
+    formats: &[String],
+    payloads: &[(String, Vec<u8>)],
+) -> Result<bool, IpcError> {
     let plain = |mime: &str| clipmonger_core::config::format_class(mime) == Some("text");
-    if payloads.len() >= clip.formats.len()
+    if payloads.is_empty()
+        || payloads.len() >= formats.len()
         || !payloads.iter().all(|(mime, _)| {
-            clip.formats
+            formats
                 .iter()
                 .any(|old_mime| mime == old_mime || (plain(mime) && plain(old_mime)))
         })
     {
         return Ok(false);
     }
-    let Some((_, stored)) = store.get_clip(clip.id).map_err(query_error)? else {
+    'incoming: for (mime, bytes) in payloads {
+        let textual = mime.starts_with("text/")
+            || matches!(
+                clipmonger_core::config::format_class(mime),
+                Some("text" | "rtf")
+            );
+        // Room for a CR before every line feed and a byte order mark.
+        let cap = if textual {
+            bytes.len().saturating_mul(2).saturating_add(8)
+        } else {
+            bytes.len()
+        };
+        // Dedupe can bump a clip that spells plain text differently.
+        let aliases: &[&str] = if plain(mime) {
+            &["text/plain", "text/plain;charset=utf-8", "UTF8_STRING"]
+        } else {
+            &[]
+        };
+        let stored = formats
+            .iter()
+            .map(String::as_str)
+            .filter(|old| *old == mime || (plain(mime) && plain(old)));
+        for old_mime in stored.chain(aliases.iter().copied()) {
+            let old = match store.get_payload(id, old_mime, cap) {
+                Ok(Some(old)) => old.data,
+                // Absent, removed, or too long to be the same content.
+                Ok(None) | Err(CoreError::TooLarge { .. }) => continue,
+                Err(error) => return Err(compare_error(error)),
+            };
+            if old == *bytes || (textual && comparable_text(&old).eq(comparable_text(bytes))) {
+                continue 'incoming;
+            }
+        }
         return Ok(false);
-    };
-    Ok(payloads.iter().all(|(mime, bytes)| {
-        stored.iter().any(|(old_mime, old_bytes)| {
-            bytes == old_bytes && (mime == old_mime || (plain(mime) && plain(old_mime)))
-        })
-    }))
+    }
+    Ok(true)
+}
+
+/// Text without a UTF-8 byte order mark and with CR or CRLF read as LF:
+/// clipboard owners change both when they hand a copy over on exit.
+fn comparable_text(bytes: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let mut after_cr = false;
+    bytes.iter().filter_map(move |&byte| {
+        let skip = after_cr && byte == b'\n';
+        after_cr = byte == b'\r';
+        (!skip).then_some(if byte == b'\r' { b'\n' } else { byte })
+    })
 }
 
 fn capture_store_error(origin: &str, reason: Option<StoreFailure>) -> IpcError {
@@ -2994,6 +3047,9 @@ pub struct DaemonState {
     merger: Mutex<clipmonger_backend_wayland::merge::Merger>,
     /// Origin, formats and time of the last stored stub ([`repeat_stub`]).
     last_stub: Mutex<Option<StubSeen>>,
+    /// Owner-exit copies are matched against this too: a paste or type-out
+    /// moves another clip to the top while the clipboard still holds this one.
+    last_captured: Mutex<Option<LastCapture>>,
     /// SHA-256 of the text of the last sensitive copy (never stored).
     sensitive_text: Mutex<Option<String>>,
     /// `privacy.ignore_patterns`, compiled when the list changes.
@@ -3020,6 +3076,7 @@ struct WindowsWriteObserver<'a>(&'a DaemonState);
 #[cfg(all(windows, feature = "backend-windows"))]
 impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteObserver<'_> {
     fn begin(&self, payloads: &[(String, Vec<u8>)]) -> Option<u64> {
+        self.0.forget_last_capture();
         let cfg = self.0.config.lock().ok()?;
         let mut projected = clipmonger_backend_windows::transfer::project_write_payloads_filtered(
             payloads,
@@ -3066,6 +3123,7 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         name_for_id: &dyn Fn(u32) -> Option<String>,
         saved_file_list: Option<&[u8]>,
     ) -> Option<u64> {
+        self.0.forget_last_capture();
         let cfg = self.0.config.lock().ok()?;
         let mut projected = clipmonger_backend_windows::transfer::project_saved_snapshot_with_file(
             saved,
@@ -3165,6 +3223,7 @@ impl DaemonState {
         origin: &str,
         write: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
+        self.forget_last_capture();
         let expected = self.config.lock().ok().and_then(|cfg| {
             let hash = |items: &[(String, Vec<u8>)]| {
                 let mut wanted = Vec::new();
@@ -3349,6 +3408,7 @@ impl DaemonState {
             permanent_x11_engine: Mutex::new(PermanentX11Cache { engine: None }),
             #[cfg(linux_wayland)]
             merger: Mutex::new(clipmonger_backend_wayland::merge::Merger::new(2000)),
+            last_captured: Mutex::new(None),
             last_stub: Mutex::new(None),
             sensitive_text: Mutex::new(None),
             ignore_patterns: Mutex::new(clipmonger_core::ignore_patterns::IgnorePatterns::default()),
@@ -4278,7 +4338,18 @@ impl DaemonState {
             let store = guard
                 .as_ref()
                 .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
-            newest_capture_contains(store, payloads)
+            if newest_capture_contains(store, payloads)? {
+                return Ok(true);
+            }
+            let last = self
+                .last_captured
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            match last {
+                Some((id, formats)) => clip_contains(store, id, &formats, payloads),
+                None => Ok::<_, IpcError>(false),
+            }
         })();
         if let Ok(contains) = contains {
             contains
@@ -4294,6 +4365,19 @@ impl DaemonState {
             }
             false
         }
+    }
+
+    fn set_last_capture(&self, last: Option<LastCapture>) {
+        *self
+            .last_captured
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = last;
+    }
+
+    /// Call before writing the clipboard: it no longer holds the last copy, so
+    /// a later recopy of that must move it to the top again.
+    pub(crate) fn forget_last_capture(&self) {
+        self.set_last_capture(None);
     }
 
     fn clear_capture_skip(&self) {
@@ -4445,6 +4529,10 @@ impl DaemonState {
         if stored {
             if capture {
                 self.clear_capture_skip();
+                if let StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) = decision {
+                    let formats = payloads.iter().map(|(mime, _)| mime.clone()).collect();
+                    self.set_last_capture(Some((id, formats)));
+                }
             }
             match store.enforce_retention(&limits) {
                 Ok(0) => {}
@@ -5202,6 +5290,8 @@ impl DaemonState {
         // suppress a later real copy with the same format metadata.
         if capture {
             self.remember_stub(seen);
+            // A stub keeps no formats, so no later copy matches it.
+            self.set_last_capture(Some((id, Vec::new())));
         }
         store
             .enforce_retention(&retention_limits(&cfg))
