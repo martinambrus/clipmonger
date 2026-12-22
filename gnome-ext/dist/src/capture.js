@@ -360,6 +360,17 @@ function selectionMimes(selection) {
         return null;
     }
 }
+const HOUR_US = 3600 * 1000000;
+/** A refusal lasts an hour. The monotonic clock stops during a suspend, so the
+ * wall clock also ends it once it has run well ahead of that clock. A small time
+ * correction does not, and a clock set back leaves the monotonic hour in charge. */
+function hourOver(expiresAt, startedAt) {
+    const now = GLib.get_monotonic_time();
+    if (now >= expiresAt)
+        return true;
+    const wall = GLib.get_real_time() - startedAt;
+    return wall >= HOUR_US && wall - (now - (expiresAt - HOUR_US)) > 5 * 60 * 1000000;
+}
 function textBearingMime(mime) {
     return /^(text\/plain|utf8_string|string|text|compound_text)$/i.test(mime.split(';')[0].trim());
 }
@@ -404,7 +415,7 @@ function forgetCopySource(memory) {
     memory.refusedSource = null;
 }
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
+    return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
 }
 export class CaptureRelay {
     privacyMemory;
@@ -463,7 +474,7 @@ export class CaptureRelay {
         const previous = entries.findIndex(entry => entry.hash === hash && entry.bound === bound);
         if (previous !== -1)
             entries.splice(previous, 1);
-        entries.push({ hash, bound, expiresAt: GLib.get_monotonic_time() + 3600 * 1000000 });
+        entries.push({ hash, bound, expiresAt: GLib.get_monotonic_time() + HOUR_US, startedAt: GLib.get_real_time() });
         if (entries.length > 8)
             entries.shift();
     }
@@ -768,13 +779,15 @@ export class CaptureRelay {
         if (!this.privacyMemory.uncertainText)
             console.warn('clipmonger: unidentified password refusal armed for text and markup copies');
         this.privacyMemory.uncertainText = true;
-        this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + 3600 * 1000000;
+        this.privacyMemory.uncertainTextExpiresAt = GLib.get_monotonic_time() + HOUR_US;
+        this.privacyMemory.uncertainTextStartedAt = GLib.get_real_time();
     }
     liftUncertainText() {
         if (!this.privacyMemory.uncertainText)
             return;
         this.privacyMemory.uncertainText = false;
         this.privacyMemory.uncertainTextExpiresAt = 0;
+        this.privacyMemory.uncertainTextStartedAt = 0;
         this.privacyMemory.uncertainSource = null;
         console.warn('clipmonger: unidentified password refusal lifted');
     }
@@ -782,8 +795,9 @@ export class CaptureRelay {
         this.ipc.relay.resumeCaptureIfDue();
         // Screen locks retain privacy memory, but an old password must not shadow
         // unrelated copies for the remainder of the Shell process.
-        this.privacyMemory.sensitiveTexts = this.privacyMemory.sensitiveTexts.filter(entry => GLib.get_monotonic_time() < entry.expiresAt);
-        if (this.privacyMemory.uncertainText && GLib.get_monotonic_time() >= this.privacyMemory.uncertainTextExpiresAt)
+        this.privacyMemory.sensitiveTexts = this.privacyMemory.sensitiveTexts.filter(entry => !hourOver(entry.expiresAt, entry.startedAt));
+        if (this.privacyMemory.uncertainText
+            && hourOver(this.privacyMemory.uncertainTextExpiresAt, this.privacyMemory.uncertainTextStartedAt))
             this.liftUncertainText();
         if (this.captureBlockedByDenylist())
             return;
