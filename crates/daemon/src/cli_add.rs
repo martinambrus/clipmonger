@@ -106,5 +106,10 @@ impl DaemonState {
 }
 
 fn refused(reason: &str) -> IpcError {
+    // Script users read this; the other reasons are already words.
+    let reason = match reason {
+        "format_limit" => "over the size limit for this format",
+        reason => reason,
+    };
     IpcError::new("refused", format!("history.add: {reason}"))
 }
