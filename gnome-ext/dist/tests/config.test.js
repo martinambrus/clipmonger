@@ -108,3 +108,7 @@ test('max_bytes and poll_ms must be positive safe integers', () => {
         assert.deepEqual([monitor.max_bytes, monitor.poll_ms], [DEFAULT_MAX_BYTES, 500], String(bad));
     }
 });
+test('every trailing .desktop is ignored, as the daemon ignores it', () => {
+    assert.equal(isDenylisted('foo.desktop.desktop', ['foo']), true);
+    assert.equal(isDenylisted('foo', ['Foo.desktop.desktop']), true);
+});
