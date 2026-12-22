@@ -3047,6 +3047,23 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
     }
 }
 
+/// A failing erasure rewrites a lot of data, so it is not retried every tick.
+const ERASE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn warn_erase_failed(error: &CoreError) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        daemon_runtime_emit(
+            clipmonger_core::runtime_log::Severity::Warn,
+            "erase.scrub_failed",
+            &[
+                ("class", clipmonger_core::runtime_log::core_class(error)),
+                ("code", &clipmonger_core::runtime_log::core_code(error)),
+            ],
+        );
+    }
+}
+
 /// Owned background maintenance; dropping it cancels and joins its worker.
 pub struct CompactMaintenance {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -3058,6 +3075,7 @@ impl CompactMaintenance {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = std::sync::Arc::clone(&cancel);
         let worker = std::thread::spawn(move || {
+            let mut erase_retry_at: Option<std::time::Instant> = None;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let Some(state) = weak.upgrade() else { break };
                 if let Ok(guard) = state.store.read() {
@@ -3068,6 +3086,12 @@ impl CompactMaintenance {
                             std::sync::Arc::clone(&stop),
                         );
                         let _ = store.maintain_uri_search();
+                        if erase_retry_at.is_none_or(|at| std::time::Instant::now() >= at) {
+                            erase_retry_at = store.maintain_erasure().err().map(|e| {
+                                warn_erase_failed(&e);
+                                std::time::Instant::now() + ERASE_RETRY_DELAY
+                            });
+                        }
                     }
                 }
                 drop(state);
@@ -5271,6 +5295,8 @@ impl DaemonState {
             store
                 .cancel_compact_scan(request.owner, token)
                 .map_err(Self::compact_error)?;
+            // The cursor may have been what kept deleted content on disk.
+            let _ = store.maintain_erasure();
             serde_json::to_value(HistoryCompactCancelResult {
                 owner: request.owner,
                 generation: request.generation,
@@ -5319,6 +5345,7 @@ impl DaemonState {
         let Some((mut clip, payloads)) = store
             .get_clip(found)
             .map_err(|e| IpcError::new("backend", e.to_string()))?
+            .filter(|(clip, _)| !clip.removed)
         else {
             return Ok(serde_json::json!({"clip": null}));
         };
@@ -5397,31 +5424,18 @@ impl DaemonState {
                     .get("pinned")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                match self.requested_clip(params)? {
-                    Some(found) => match self
+                let changed = match self.requested_clip(params)? {
+                    Some(found) => self
                         .store_read()?
                         .as_ref()
                         .ok_or_else(|| {
                             IpcError::new("unavailable", "store unavailable".to_string())
                         })?
-                        .get_clip(found)
-                    {
-                        Ok(Some((mut clip, payloads))) => {
-                            clip.pinned = pinned;
-                            self.store_read()?
-                                .as_ref()
-                                .ok_or_else(|| {
-                                    IpcError::new("unavailable", "store unavailable".to_string())
-                                })?
-                                .insert_clip(&clip, &payloads)
-                                .map_err(|e| IpcError::new("backend", e.to_string()))
-                                .map(|_| serde_json::json!({"pinned": pinned}))
-                        }
-                        Ok(None) => Ok(serde_json::json!({"pinned": false})),
-                        Err(e) => Err(IpcError::new("backend", e.to_string())),
-                    },
-                    None => Ok(serde_json::json!({"pinned": false})),
-                }
+                        .set_pinned(found, pinned)
+                        .map_err(|e| IpcError::new("backend", e.to_string()))?,
+                    None => false,
+                };
+                Ok(serde_json::json!({"pinned": changed && pinned}))
             }
             "history.purge_removed" => self.handle_purge_removed(),
             "history.thumbnail" => self.handle_history_thumbnail(params),
@@ -6551,9 +6565,13 @@ impl DaemonState {
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
         let core_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
-        let (_, payloads) = store.get_clip(clip).map_err(core_err)?.ok_or_else(|| {
-            IpcError::new("not_found", "permanent.from_clip: no such clip".into())
-        })?;
+        let (_, payloads) = store
+            .get_clip(clip)
+            .map_err(core_err)?
+            .filter(|(clip, _)| !clip.removed)
+            .ok_or_else(|| {
+                IpcError::new("not_found", "permanent.from_clip: no such clip".into())
+            })?;
         let body = clipmonger_core::plain_text::plain_text(&payloads).ok_or_else(|| {
             IpcError::new(
                 "unsupported",
@@ -7005,17 +7023,16 @@ impl DaemonState {
             &[(String, Vec<u8>)],
         ) -> Result<Value, IpcError>,
     ) -> Result<Value, IpcError> {
-        let found = self
-            .requested_clip(params)?
-            .ok_or_else(|| IpcError::new("backend", "paste.execute: unknown clip".to_string()))?;
-        let payloads = self
+        let unknown = || IpcError::new("backend", "paste.execute: unknown clip".to_string());
+        let found = self.requested_clip(params)?.ok_or_else(unknown)?;
+        let (_, payloads) = self
             .store_read()?
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
             .get_clip(found)
             .map_err(|e| IpcError::new("backend", e.to_string()))?
-            .map(|(_, payloads)| payloads)
-            .unwrap_or_default();
+            .filter(|(clip, _)| !clip.removed)
+            .ok_or_else(unknown)?;
         with_pasteable_payloads(&payloads, || {
             let payloads = paste_transforms::transform_payloads(&payloads, params)?;
             deliver(clipmonger_platform::types::ClipRef(found), &payloads)

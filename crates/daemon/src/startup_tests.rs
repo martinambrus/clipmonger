@@ -1371,3 +1371,226 @@ fn round1_oversize_skip_identity_expires_without_consuming_ignore_next() {
         .forget_expired(std::time::Instant::now() + std::time::Duration::from_secs(3600));
     assert!(oversize_observation(&state, "gnome", true, 0));
 }
+
+/// Text, preview, search data and an external blob all carry a marker.
+const T25_MARKERS: [&str; 2] = ["QzvDaemonHeadMk", "HmfDaemonTailMk"];
+
+fn t25_store(state: &DaemonState, text: String, at: i64) -> String {
+    let store = state.store_read().unwrap();
+    let payloads = [("text/plain".into(), text.into_bytes())];
+    let StoreDecision::Stored(id) =
+        store_payloads(store.as_ref().unwrap(), "gnome", false, &payloads, at).0
+    else {
+        panic!("clip not stored")
+    };
+    id.to_string()
+}
+
+fn t25_victim(state: &DaemonState) -> String {
+    let filler = ".".repeat(300 * 1024);
+    let [head, tail] = T25_MARKERS;
+    t25_store(state, format!("{head} {filler}{tail}"), 1_000)
+}
+
+fn t25_deleted(name: &str) -> (PathBuf, DaemonState, String) {
+    let (path, state) = state(name);
+    let id = t25_victim(&state);
+    assert_eq!(
+        state
+            .handle("history.delete", &json!({"clip": id}))
+            .unwrap(),
+        json!({"deleted": true})
+    );
+    (path, state, id)
+}
+
+fn t25_sql(path: &std::path::Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap()
+}
+
+fn t25_leftovers(path: &std::path::Path) -> Vec<String> {
+    let mut files = vec![
+        path.join("clipstore.sqlite3"),
+        path.join("clipstore.sqlite3-wal"),
+    ];
+    let mut dirs = vec![path.join("blobs")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                dirs.push(entry.path());
+            } else {
+                files.push(entry.path());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for file in files {
+        let Ok(data) = std::fs::read(&file) else {
+            assert!(!file.exists(), "unreadable {}", file.display());
+            continue;
+        };
+        for marker in T25_MARKERS {
+            let lower = marker.to_ascii_lowercase();
+            if [marker, lower.as_str()]
+                .iter()
+                .any(|form| data.windows(form.len()).any(|w| w == form.as_bytes()))
+            {
+                let name = file.file_name().unwrap().to_string_lossy();
+                found.push(format!("{marker} in {name}"));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn t25_get_of_a_deleted_clip_is_null() {
+    let (path, state, id) = t25_deleted("t25-get");
+    assert_eq!(
+        state.handle("history.get", &json!({"clip": id})).unwrap(),
+        json!({"clip": null})
+    );
+    drop(state);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn t25_paste_of_a_deleted_clip_is_unknown_and_delivers_nothing() {
+    let (path, state, id) = t25_deleted("t25-paste");
+    let mut delivered = false;
+    let result = state.paste_execute_with(&json!({"clip": id}), |_, _| {
+        delivered = true;
+        Ok(json!({}))
+    });
+    assert!(!delivered, "a deleted clip reached delivery");
+    let error = result.expect_err("paste of a deleted clip");
+    assert!(error.message.contains("unknown clip"), "{}", error.message);
+    drop(state);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn t25_permanent_from_a_deleted_clip_is_not_found() {
+    let (path, state, id) = t25_deleted("t25-permanent");
+    let error = state
+        .handle(
+            "permanent.from_clip",
+            &json!({"clip": id, "group": "t25", "name": "gone"}),
+        )
+        .expect_err("permanent from a deleted clip");
+    assert_eq!(error.code, "not_found", "{}", error.message);
+    drop(state);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn t25_pin_of_a_deleted_clip_leaves_the_tombstone() {
+    let (path, state, id) = t25_deleted("t25-pin");
+    assert_eq!(
+        state.handle("history.pin", &json!({"clip": id})).unwrap(),
+        json!({"pinned": false})
+    );
+    let row: (i64, i64, i64, i64) = t25_sql(&path)
+        .query_row(
+            "SELECT removed, pinned, (SELECT count(*) FROM clips_fts WHERE clip_id=?1), \
+             (SELECT count(*) FROM tombstones WHERE clip_id=?1) FROM clips WHERE id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (1, 0, 0, 1),
+        "removed, pinned, search rows, tombstones"
+    );
+    assert_eq!(t25_leftovers(&path), Vec::<String>::new());
+    drop(state);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn t25_second_delete_keeps_the_first_deletion_time() {
+    let (path, state, id) = t25_deleted("t25-again");
+    let conn = t25_sql(&path);
+    assert_eq!(
+        conn.execute(
+            "UPDATE tombstones SET deleted_ms=12345 WHERE clip_id=?1",
+            [&id]
+        )
+        .expect("tombstones table"),
+        1
+    );
+    assert_eq!(
+        state
+            .handle("history.delete", &json!({"clip": id}))
+            .unwrap(),
+        json!({"deleted": true})
+    );
+    let stamp: i64 = conn
+        .query_row(
+            "SELECT deleted_ms FROM tombstones WHERE clip_id=?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stamp, 12345);
+    drop(conn);
+    drop(state);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn t25_delete_under_a_live_search_cursor_erases_after_cancel() {
+    let (path, state) = state("t25-cursor");
+    let id = t25_victim(&state);
+    for i in 0..4 {
+        t25_store(&state, format!("other clip {i}"), 2_000 + i);
+    }
+    t25_sql(&path)
+        .execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_clips_compact_history \
+             ON clips(removed, last_used_ms DESC, id DESC); \
+             CREATE INDEX IF NOT EXISTS idx_compact_payload_clip ON clip_payloads(clip_id)",
+        )
+        .unwrap();
+    let found = t25_leftovers(&path);
+    for marker in T25_MARKERS {
+        assert!(
+            found.iter().any(|f| f.starts_with(marker)),
+            "control: {marker} is on disk before the delete"
+        );
+    }
+    let mut params = json!({
+        "owner": 7, "generation": 9, "query": "",
+        "byte_budget": 1, "candidate_budget": 1, "row_budget": 1
+    });
+    let first = state.handle("history.compact", &params).unwrap();
+    assert_eq!(first["done"], false);
+    let cursor = first["cursor"].clone();
+
+    assert_eq!(
+        state
+            .handle("history.delete", &json!({"clip": id}))
+            .unwrap(),
+        json!({"deleted": true})
+    );
+    params["cursor"] = cursor.clone();
+    params["byte_budget"] = json!(65536);
+    let next = state
+        .handle("history.compact", &params)
+        .expect("the cursor survives a delete");
+    assert_eq!(next["done"], false);
+    assert_eq!(
+        state
+            .handle(
+                "history.compact.cancel",
+                &json!({"owner": 7, "generation": 10, "query": "", "cursor": cursor}),
+            )
+            .unwrap()["cancelled"],
+        true
+    );
+    assert_eq!(t25_leftovers(&path), Vec::<String>::new());
+    drop(state);
+    std::fs::remove_dir_all(path).unwrap();
+}
