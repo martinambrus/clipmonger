@@ -457,6 +457,9 @@ export class CaptureRelay {
     // it with different formats while disabled, so source attribution alone
     // cannot protect it. The shared refusal still allows pictures and files.
     if (this.discoveringMimes) this.armUncertainText(this.ownerGeneration);
+    // A stopped relay gets no notifications, so later nothing proves that the
+    // clipboard still holds the copy that armed the refusal.
+    this.privacyMemory.uncertainSource = null;
     this.reads.cancel();
     this.binaryOffers.clear(); this.textOffer = null; this.identityOffers.clear();
     if (this.timer !== null) { GLib.source_remove(this.timer); this.timer = null; }
@@ -663,7 +666,8 @@ export class CaptureRelay {
           // replacement owner can re-offer it, and keep the remaining retries.
           const emptyIdentity = secret != null && (secret.bytes?.length ?? secret.sizeHint ?? 0) === 0;
           if ((!secret || emptyIdentity || reads.cancelled || ownerGeneration !== this.ownerGeneration) && !observation.uncertain) {
-            this.armUncertainText(ownerGeneration, key);
+            // A cancelled read finishes after stop(), too late to name an owner.
+            this.armUncertainText(ownerGeneration, reads.cancelled ? null : key);
             observation.uncertain = true;
           }
           if (reads.cancelled || ownerGeneration !== this.ownerGeneration) return;
@@ -676,7 +680,10 @@ export class CaptureRelay {
             observation.failures = 0;
             observation.uncertain = false;
             const uncertainSource = this.privacyMemory.uncertainSource;
-            if (uncertainSource?.generation === ownerGeneration && uncertainSource.key === key) this.liftUncertainText();
+            // Without owner signals the generation never changes, so it cannot
+            // tell this password from another with the same formats.
+            if (this.selectionHandler !== null && uncertainSource?.generation === ownerGeneration
+              && uncertainSource.key === key) this.liftUncertainText();
             const hash = secret.identityHash ?? secret.hash;
             if (hash) this.rememberSensitiveText(hash, bound);
           }
