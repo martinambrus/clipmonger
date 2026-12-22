@@ -6997,3 +6997,27 @@ test('t28 F a marked picture arms nothing', async () => {
     assert.deepEqual(Object.keys(payloadMap((f.frames[1].params as any).payloads)), ['text/plain']);
   } finally { f.relay.stop(); }
 });
+
+for (const signals of [false, true]) {
+  test(`t28 H ${signals ? 'with owner signals an unreadable password keeps its first hour'
+    : 'without owner signals the hour runs from when an unreadable password was last seen'}`, async () => {
+    const f = fixture(!signals); const glib = (globalThis as any).__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time; let now = 1_000_000;
+    glib.get_monotonic_time = () => now;
+    const warn = console.warn; const warnings: string[] = [];
+    console.warn = message => warnings.push(String(message));
+    try {
+      textRead = done => done(null);
+      mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+      for (let poll = 0; poll < 3; poll++) await f.poll();
+      // A second password with the same formats looks no different here.
+      now += 59 * 60_000_000; await f.poll();
+      assert.equal(warnings.filter(m => m.includes('refusal armed')).length, 1);
+      now += 2 * 60_000_000;
+      textRead = done => done(text); mimeRead = () => ['text/plain'];
+      if (signals) ownerChanged!();
+      await f.poll();
+      assert.equal(f.frames.length, signals ? 2 : 1);
+    } finally { console.warn = warn; glib.get_monotonic_time = monotonic; f.relay.stop(); }
+  });
+}
