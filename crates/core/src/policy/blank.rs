@@ -47,6 +47,9 @@ fn html(mut text: &str) -> bool {
             let Some((name, closing, rest)) = tag(text) else {
                 return false;
             };
+            if !closing && has_background_picture(&text[..text.len() - rest.len()]) {
+                return false;
+            }
             if matches!(
                 name.as_str(),
                 "img"
@@ -77,6 +80,8 @@ fn html(mut text: &str) -> bool {
                     | "input"
                     | "hr"
                     | "math"
+                    // A list item draws its marker even when empty.
+                    | "li"
             ) {
                 return false;
             }
@@ -144,6 +149,12 @@ fn after_doctype(body: &str) -> Option<&str> {
         false
     })?;
     Some(&body[end + 1..])
+}
+
+/// A CSS or HTML background can paint a picture on an element without text.
+fn has_background_picture(tag: &str) -> bool {
+    let tag = tag.to_ascii_lowercase();
+    tag.contains("background") && tag.contains("url(")
 }
 
 fn after_office_marker(text: &str) -> Option<&str> {
@@ -473,6 +484,26 @@ mod html_tests {
             "<!DOCTYPEhtml>",
         ] {
             assert!(!drops(html), "{html}");
+        }
+    }
+
+    #[test]
+    fn html_keeps_list_markers_and_background_pictures() {
+        for html in [
+            "<ul><li> </li></ul>",
+            "<OL><LI></OL>",
+            r#"<div style="background-image: url(a.png)"> </div>"#,
+            r#"<td STYLE="BACKGROUND: URL('a.png') no-repeat"> </td>"#,
+            r#"<body background="x" style="list-style: url(a)"> </body>"#,
+        ] {
+            assert!(!drops(html), "{html}");
+        }
+        for html in [
+            r#"<div style="background-color: red"> </div>"#,
+            r#"<div style="cursor: url(a.cur)"> </div>"#,
+            "<ul> </ul><link rel=x>",
+        ] {
+            assert!(drops(html), "{html}");
         }
     }
 
