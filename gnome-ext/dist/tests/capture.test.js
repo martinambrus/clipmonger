@@ -2752,17 +2752,23 @@ test('bounded charset conversion applies limits to the UTF-8 byte length', async
         }
     }
 });
-test('MIME timeout with a bare Mutter text target uses St text negotiation', async () => {
+test('MIME timeout with a bare Mutter text target reads it through the bounded transfer', async () => {
     const f = fixture();
     mimeRead = () => new Promise(() => { });
     nativeMimeTypes = ['text/plain'];
-    boundedTransfer = () => { assert.fail('a bare text target must use St'); };
+    const reads = [];
+    boundedTransfer = (_type, target, _bound, stream, _cancel, done) => {
+        reads.push(target);
+        stream.write(new TextEncoder().encode(text));
+        done(null, { ok: true });
+    };
     try {
         const poll = f.poll();
         await expireClipboardRead();
         await poll;
-        assert.equal(textReads, 1);
-        assert.ok(f.frames.length);
+        assert.deepEqual(reads, ['text/plain']);
+        assert.equal(textReads, 0);
+        assert.equal(f.frames.length, 1);
     }
     finally {
         f.relay.stop();
