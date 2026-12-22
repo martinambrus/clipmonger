@@ -3397,15 +3397,14 @@ impl Store {
     }
 
     /// Hard-delete every removed clip; returns the purge count.
-    #[must_use]
-    pub fn purge_removed(&self) -> u64 {
-        self.purge_removed_inner().unwrap_or(0)
-    }
-
-    /// Purging work behind [`Store::purge_removed`].
-    fn purge_removed_inner(&self) -> Result<u64, CoreError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Unsupported`] on a recovery handle, or a backend
+    /// error when the write fails (nothing is deleted then).
+    pub fn purge_removed(&self) -> Result<u64, CoreError> {
         if self.read_only {
-            return Ok(0);
+            return Err(readonly_err());
         }
         let n = {
             let mut conn = self.lock();
@@ -5381,7 +5380,7 @@ mod tests {
                     [survivor.id.to_string()],
                 )
                 .unwrap();
-            assert_eq!(store.purge_removed(), 1);
+            assert_eq!(store.purge_removed().unwrap(), 1);
             assert_eq!(version(clip.id), None);
             assert_eq!(version(survivor.id), Some(original));
             store.soft_delete(survivor.id).unwrap();
@@ -5423,7 +5422,7 @@ mod tests {
             original
         );
         restored.soft_delete(survivor.id).unwrap();
-        assert_eq!(restored.purge_removed(), 1);
+        assert_eq!(restored.purge_removed().unwrap(), 1);
         assert_eq!(
             restored
                 .lock()
@@ -5452,7 +5451,7 @@ mod tests {
         let initial: (i64, i64) = store.lock().query_row("SELECT c.rowid,v.version FROM clips c JOIN uri_payload_versions v ON c.id=v.clip_id WHERE c.id=?1", [id.to_string()], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         let result = store.backfill_uri_step_with_hook(None, || {
             store.soft_delete(id).unwrap();
-            assert_eq!(store.purge_removed(), 1);
+            assert_eq!(store.purge_removed().unwrap(), 1);
             store.insert_clip(&clip, &[("text/uri-list".into(), b"file:///new.txt".to_vec())]).unwrap();
             let replaced: (i64, i64) = store.lock().query_row("SELECT c.rowid,v.version FROM clips c JOIN uri_payload_versions v ON c.id=v.clip_id WHERE c.id=?1", [id.to_string()], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
             assert_eq!(replaced, initial);
@@ -5656,7 +5655,7 @@ mod tests {
             )
             .unwrap();
         store.soft_delete(id).unwrap();
-        assert_eq!(store.purge_removed(), 1);
+        assert_eq!(store.purge_removed().unwrap(), 1);
         store
             .lock()
             .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
@@ -6325,7 +6324,7 @@ mod tests {
         for id in &ids[1..] {
             store.soft_delete(*id).unwrap();
         }
-        assert_eq!(store.purge_removed(), 20);
+        assert_eq!(store.purge_removed().unwrap(), 20);
         let (before, after) = store.compact().unwrap();
         assert!(after < before, "compact shrank {before} -> {after}");
         let info = store.diagnostics().unwrap();
@@ -6940,7 +6939,7 @@ mod tests {
         // Retention tested on a fresh profile below; purge here.
         let _ = store.soft_delete(other.id);
         assert!(!history_ids(&store).contains(&other.id));
-        assert_eq!(store.purge_removed(), 1);
+        assert_eq!(store.purge_removed().unwrap(), 1);
         // Privacy skips create no rows and bump the counter.
         let conn = rusqlite::Connection::open(&path).unwrap();
         let before: i64 = conn

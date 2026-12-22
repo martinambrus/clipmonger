@@ -649,7 +649,7 @@ fn t305_store_soft_delete_and_purge() {
         .collect();
     assert!(with_removed.contains(&a.id), "include_removed shows it");
 
-    let n: u64 = store.purge_removed();
+    let n: u64 = store.purge_removed().unwrap();
     assert_eq!(n, 1);
     let after: Vec<Uuid> = store
         .list_history(10_000, 0, true)

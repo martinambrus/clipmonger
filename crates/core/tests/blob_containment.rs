@@ -761,7 +761,7 @@ fn check_tampered_preserves_sentinel(use_absolute: bool, use_retention: bool) {
             CoreError::Corrupt { .. }
         ));
     } else {
-        assert_eq!(store.purge_removed(), 0);
+        assert!(store.purge_removed().is_err());
     }
     assert_eq!(db_rows(&profile), before);
     assert!(
@@ -785,8 +785,7 @@ fn check_tampered_zero_removal_preserves_sentinel() {
         drop(conn);
     }
     let before = db_rows(&profile);
-    let n = store.purge_removed();
-    assert_eq!(n, 0);
+    assert!(store.purge_removed().is_err());
     assert_eq!(db_rows(&profile), before);
     assert!(
         sentinel.exists(),
@@ -863,9 +862,8 @@ fn multi_blob_purge_preserves_all_on_linked_refusal() {
     drop(before_conn);
 
     let before = db_rows(&profile);
-    assert_eq!(store.purge_removed(), 0);
+    assert!(store.purge_removed().is_err());
     assert_eq!(db_rows(&profile), before);
-    // The public purge API returns zero on refusal.
 
     let after_conn = rusqlite::Connection::open(profile.join("clipstore.sqlite3")).unwrap();
     let after_blobs: Vec<String> = after_conn
@@ -952,7 +950,7 @@ fn multi_blob_purge_both_orderings_preserved() {
             std::os::unix::fs::symlink(&tgt, &p2).unwrap();
         }
         let before = db_rows(&profile);
-        assert_eq!(store.purge_removed(), 0);
+        assert!(store.purge_removed().is_err());
         assert_eq!(db_rows(&profile), before);
         // After attempt, both blob rows must remain and first file unchanged, second target unchanged
         let conn2 = rusqlite::Connection::open(profile.join("clipstore.sqlite3")).unwrap();
@@ -1368,7 +1366,7 @@ fn purge_validates_metadata_before_cascade_and_zero_removal_sweep() {
                 conn.execute("UPDATE clips SET removed=1", []).unwrap();
             }
             let before = db_rows(&profile);
-            assert_eq!(store.purge_removed(), 0, "must refuse {mutation}");
+            assert!(store.purge_removed().is_err(), "must refuse {mutation}");
             assert_eq!(db_rows(&profile), before, "must not cascade {mutation}");
             assert_eq!(
                 std::fs::read(profile.join("blobs").join(key)).unwrap(),

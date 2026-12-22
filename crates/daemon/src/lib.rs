@@ -5312,7 +5312,8 @@ impl DaemonState {
             .store_read()?
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-            .purge_removed();
+            .purge_removed()
+            .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
         Ok(serde_json::json!({"purged": purged}))
     }
 

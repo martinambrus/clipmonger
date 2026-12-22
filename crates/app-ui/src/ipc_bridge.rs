@@ -634,3 +634,19 @@ fn log_reply(source: String, body: &Value) -> UiEvent {
         sink_error,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_purge_is_shown_like_a_failed_clear() {
+        for cmd in [UiCmd::PurgeRemoved, UiCmd::ClearHistory] {
+            let error = IpcError::new("backend", "refused".to_string());
+            assert!(matches!(
+                handle(cmd, Err(error)),
+                UiEvent::Error(message) if message == "refused"
+            ));
+        }
+    }
+}
