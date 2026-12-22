@@ -1,5 +1,5 @@
 import './native-checksum.js';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
@@ -97,4 +97,59 @@ test('PRIMARY connection and write failures use the target clipboard shortcut', 
       assert.deepEqual(keys, [plan.pasteKeys(ids[0] === 'kitty' ? 'ctrl+shift+v' : 'ctrl+v')]);
     }
   }
+});
+
+// A window the user works in (sequence 7) and the popup, on a clock the test moves.
+function popupHarness(ids: string[]) {
+  const windows = {
+    app: { get_stable_sequence: () => 7, get_title: () => 'work' },
+    popup: { get_stable_sequence: () => 8, get_title: () => 'Clipmonger' },
+  };
+  const h = harness('previous selection', ids);
+  let focused = windows.app;
+  let focusChanged = () => {};
+  Object.assign((globalThis as any).global.display, {
+    get_focus_window: () => focused,
+    connect: (_: string, callback: () => void) => { focusChanged = callback; return 2; },
+  });
+  h.assist.enable();
+  const focus = (name: keyof typeof windows) => { focused = windows[name]; focusChanged(); };
+  return { ...h, focus };
+}
+
+const minutes = (n: number) => n * 60 * 1000;
+
+test('a popup opened after long work in one window still pastes into it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const { assist, keys, focus } = popupHarness(['editor']);
+  t.mock.timers.tick(minutes(11));
+  focus('popup');
+  focus('app');
+  const result = await assist.assist({ id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true });
+  assert.equal(result.injected, true);
+  assert.deepEqual(keys, [plan.pasteKeys('ctrl+v')]);
+});
+
+function closedLongAgo(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const h = popupHarness(['nautilus']);
+  h.focus('popup');
+  h.focus('app');
+  t.mock.timers.tick(minutes(11));
+  return h;
+}
+
+test('the target of a popup closed long ago does not choose the copied files', async (t) => {
+  const { assist, writes } = closedLongAgo(t);
+  const result = await assist.assist({ id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true,
+    files_b64: Buffer.from('file:///tmp/a\r\n').toString('base64') });
+  assert.deepEqual(writes, [{ selection: 0, text: 'hi' }]);
+  assert.equal(result.injected, false);
+});
+
+test('the target of a popup closed long ago does not choose the paste method', async (t) => {
+  const { assist } = closedLongAgo(t);
+  const result = await assist.assist({ id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true,
+    methods: [{ app: 'nautilus', chord: 'none' }] });
+  assert.equal(result.clipboard_only, undefined);
 });
