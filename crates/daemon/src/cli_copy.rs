@@ -33,7 +33,7 @@ impl DaemonState {
         let _ = self.store_read().ok().and_then(|store| {
             store
                 .as_ref()
-                .and_then(|store| store.bump_clip(clip.0, super::now_ms()).ok())
+                .and_then(|store| store.bump_clip(clip.0, super::recency_ms()).ok())
         });
         Ok(result)
     }

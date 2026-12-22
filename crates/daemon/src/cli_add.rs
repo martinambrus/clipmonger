@@ -1,7 +1,8 @@
 //! Script input shares the capture storage and policy helpers without GNOME routing.
 use super::{
-    capture, now_ms, report_source_ignored, short_windows_capture, trim_text_terminators,
-    valid_capture_mime, DaemonState, IngestOutcome, IpcError, OversizeEntry, Value,
+    capture, now_ms, recency_ms, report_source_ignored, short_windows_capture,
+    trim_text_terminators, valid_capture_mime, DaemonState, IngestOutcome, IpcError, OversizeEntry,
+    Value,
 };
 
 impl DaemonState {
@@ -76,7 +77,7 @@ impl DaemonState {
                     mime: mime.into(),
                     bytes_hint: Some(size),
                 }],
-                now_ms(),
+                recency_ms(),
                 clipmonger_core::entropy::random_u64,
                 false,
             )?
