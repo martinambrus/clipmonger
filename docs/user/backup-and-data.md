@@ -78,13 +78,26 @@ Settings:
 
 ### Deleted entries
 
-Deleting an entry in the popup hides it at once. Its data stays in the
-database until you purge it:
+Deleting an entry in the popup erases its content at once: its text,
+pictures, file names, preview and search words. A deleted entry cannot be
+brought back.
+
+Clipmonger keeps only a fingerprint of the entry (a hash, not its content)
+for up to 7 days, so that the same content is not saved again when Clipmonger
+starts. To forget the fingerprints earlier, use one of these:
 
 - Settings, **Databases**, **Purge removed clips**, or
 - `clipmonger-cli --profile-dir <profile> purge-removed`.
 
-Entries removed by the history limits are deleted for good right away.
+Traces that the database keeps internally are removed by rewriting the
+database file. Up to 4 MiB this is part of the deletion; a larger database is
+rewritten about half a minute after the last deletion, or later while a popup
+search is still running. Entries removed by the history limits are deleted
+right away, and their traces within a day.
+
+Entries that you deleted with an earlier version are erased the first time a
+newer version opens the database. Backups that you made before deleting an
+entry still contain it.
 
 ## Oversized items
 
@@ -231,4 +244,4 @@ while you delete it.
   `~/.config/autostart/com.martinambrus.clipmonger.desktop` afterwards.
 
 To clear only some history and keep the program, delete entries in the
-popup and use **Purge removed clips**. See also [Privacy](privacy.md).
+popup. See also [Privacy](privacy.md).

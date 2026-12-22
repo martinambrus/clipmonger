@@ -192,13 +192,13 @@ Profile, database and backup actions. These act at once; **Apply** is not used.
 | Control | What it does |
 |---|---|
 | **Profile path** | Shows the folder that holds your history and settings. |
-| **Database** | The database file size (with its write log and the folder of large items), the free space inside it, the schema version, and how many clips it holds (and how many removed clips wait for a purge). |
+| **Database** | The database file size (with its write log and the folder of large items), the free space inside it, the schema version, and how many clips it holds (and of how many deleted clips a fingerprint is still kept). |
 | **Health** | "not checked yet" until you press **Check integrity**, then "OK" or "damaged" with the reason. A damaged database: restore a backup. |
 | **Refresh** | Reads the numbers again. |
 | **Check integrity** | Runs SQLite's full integrity and foreign-key checks. Can take a few seconds on a large history. |
 | **Compact** | Rewrites the database without its free space and shows the size before and after. If the popup is busy reading the history it may report that the database is busy; try again. |
 | **Open profile folder** | Opens the profile folder in your file manager. |
-| **Purge removed clips** | Permanently deletes the entries you deleted in the popup and frees their space. |
+| **Purge removed clips** | Forgets the fingerprints of the entries you deleted in the popup. Their content was already erased when you deleted them. |
 | **Clear history…** | Asks for confirmation, then deletes every clip in the history. Pinned clips and permanent clips are kept. Shows how many clips were cleared. This cannot be undone. |
 | **Backup file path** | Path of the backup file to create or restore. Default: `backup.zip` in the profile folder. |
 | **Create backup** | Writes a backup of history, permanent clips and settings to **Backup file path**. On success: "Backup saved:" and the path. |

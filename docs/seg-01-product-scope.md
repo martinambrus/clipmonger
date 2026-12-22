@@ -20,9 +20,10 @@ segment carries a completion task — implementers MUST NOT invent it.
   the OS exposes them. Cross-ref: seg-04/05/06/08.
 - F-105 Monitoring toggle (ArsClip: Scroll Lock toggles; tray icon shows
   state). Milestone: v1 (hotkey + tray; Scroll Lock where the OS permits).
-- F-106 Removed Clips: soft-delete STORAGE from v1 (stable deletion
-  records benefit sync/retention), recovery UI in v2, explicit purge
-  always (review finding 37).
+- F-106 Removed Clips: a delete erases the content at once and keeps a
+  tombstone (id, content hash, deletion time) for 7 days; explicit purge
+  drops tombstones at once. No recovery UI (owner decision 2026-12-22,
+  replaces soft-delete storage and review finding 37).
 
 ## 2. Popup (paste window)
 

@@ -231,12 +231,12 @@ made permanent. Esc or **Cancel** closes the form.
 ## Deleting clips
 
 Deleting a clip with **Delete** or **Delete entry** removes it from the
-popup at once. There is no confirmation. The clip is marked as removed in the
-database; **Purge removed clips** (Settings) or `clipmonger-cli purge-removed`
-removes such clips for good. See [Backup and data](backup-and-data.md).
-Until then (or until history is cleared), a deleted clip whose content is
-still on the clipboard is not saved again when Clipmonger starts; copying it
-again saves it as usual.
+popup at once and erases its content. There is no confirmation, and a deleted
+clip cannot be brought back. For 7 days, a deleted clip whose content is still
+on the clipboard is not saved again when Clipmonger starts; copying it again
+saves it as usual. **Purge removed clips** (Settings), `clipmonger-cli
+purge-removed` or clearing the history ends this earlier. See
+[Backup and data](backup-and-data.md).
 
 ## Closing the popup
 

@@ -84,7 +84,7 @@ pastes it); a shortened preview shows its full text in a tooltip; image rows
 show only the thumbnail, and hovering one shows the image enlarged (up to
 256 px) in a tooltip; right-click item menu
 (edit/duplicate/pin/delete); Enter pastes selected; Esc dismisses;
-Delete key = soft-delete (v1 storage; recovery UI v2 — finding 37);
+Delete key = erase at once, no recovery (F-106);
 dismiss-on-focus-loss (configurable); placement per F-207
 (cursor/caret/center/program-center; v1 = cursor + center).
 Empty/error/offline states MUST all be designed (store unreachable =

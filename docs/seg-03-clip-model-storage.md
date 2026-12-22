@@ -33,8 +33,8 @@ pub struct PermanentClip {
 
 `System` kind = `_System` group semantics (hotkey-only, never in popup).
 All structs are serde roundtrippable; IPC reuses these types (no second
-model). `removed=true` = soft-delete (storage v1, recovery UI v2, F-106);
-purge is explicit + audited. NO `sensitive` stored flag (review finding
+model). `removed=true` = tombstone of a deleted clip: no content, only its
+hash, dropped after 7 days or by an explicit purge (F-106). NO `sensitive` stored flag (review finding
 12): OS-privacy skips create no row at all (see §5).
 
 ## 2. Canonical formats + OS mappings
@@ -149,9 +149,11 @@ MUST NOT be promised in v1.
   retention 90 days. Aggregate counters (`privacy_skips`) live in `meta`.
   v2 adds plugin lifecycle entries (install/enable/disable/permission
   grant/denial per ADR-001, metadata only).
-- O-03 decisions: NO secure-delete in v1 (SSD overwrite is theater —
-  documented, not promised); lock-screen = keep running (documented);
-  clear-on-exit = manual `purge-removed` CLI (M-09); SQLCipher evaluated
+- O-03 decisions: deleted content is erased from the database, its write
+  log and the blobs folder (`secure_delete`, WAL truncate, rewrite; since
+  2026-12-22), but freed disk blocks are not overwritten (SSD overwrite is
+  theater — documented, not promised); lock-screen = keep running
+  (documented); clear-on-exit = manual `clear-history` CLI (M-09); SQLCipher evaluated
   only if encrypted-store demand arises (revisit gate, never v1).
 
 ## 6. Config + paths
