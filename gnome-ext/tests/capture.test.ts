@@ -232,7 +232,7 @@ let nextFocusHandler = 1;
   },
   disconnect: (id: number) => { focusHandlers.delete(id); },
 } };
-const { CaptureRelay, createCapturePrivacyMemory } = await import('../src/capture.js');
+const { CaptureRelay, createCapturePrivacyMemory, windowAppIds } = await import('../src/capture.js');
 const { IpcClient } = await import('../src/ipc.js');
 
 async function daemonError(code: string): Promise<Error> {
@@ -7138,4 +7138,41 @@ test('t28 C3 an unchanged Office copy has its text decoded once', async () => {
     for (let poll = 0; poll < 3; poll++) await f.poll();
     assert.equal(decodes, 1);
   } finally { TextDecoder.prototype.decode = decode; f.relay.stop(); }
+});
+
+test('pin: window ids come from the GTK app id, WM_CLASS class and instance and the executable', () => {
+  const window = { get_gtk_application_id: () => 'gtk-id', get_wm_class: () => 'class',
+    get_wm_class_instance: () => 'instance', get_pid: () => 42 };
+  assert.deepEqual(windowAppIds(window), ['gtk-id', 'class', 'instance', 'soffice.bin']);
+  assert.deepEqual(windowAppIds(null), []);
+});
+
+test('pin: a window identity that cannot be read leaves the others', () => {
+  const gone = () => { throw new Error('gone'); };
+  const window = { get_gtk_application_id: () => 'gtk-id', get_wm_class: () => 'class',
+    get_wm_class_instance: () => 'instance', get_pid: () => 42 };
+  assert.deepEqual(windowAppIds({ ...window, get_gtk_application_id: gone }), ['class', 'instance', 'soffice.bin']);
+  assert.deepEqual(windowAppIds({ ...window, get_wm_class: gone }), ['gtk-id', 'soffice.bin']);
+  assert.deepEqual(windowAppIds({ ...window, get_pid: gone }), ['gtk-id', 'class', 'instance']);
+  for (const get_pid of [undefined, () => 0, () => -1])
+    assert.deepEqual(windowAppIds({ ...window, get_pid }), ['gtk-id', 'class', 'instance']);
+});
+
+test('pin: with owner signals a denylisted window sends nothing and another window is sent', async () => {
+  const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+  const focus = (name: string) => {
+    focusWindow = { get_title: () => name, get_wm_class: () => name };
+    for (const changed of [...focusHandlers.values()]) changed();
+  };
+  try {
+    focus('private-editor');
+    text = 'synthetic private copy'; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 0);
+    focus('other-editor'); await f.poll();
+    assert.equal(f.frames.length, 0, 'the refused copy stays refused after the focus moves');
+    text = 'synthetic allowed copy'; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 1);
+    const payloads = payloadMap((f.frames[0].params as any).payloads);
+    assert.equal(Buffer.from(payloads['text/plain'], 'base64').toString(), text);
+  } finally { f.relay.stop(); }
 });
