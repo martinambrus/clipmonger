@@ -1138,9 +1138,11 @@ export class CaptureRelay {
                     // get_text may answer via callback or via a returned promise,
                     // depending on Shell version; a callback that never fires must
                     // not wedge isReading.
-                    // Bare text/plain still needs St negotiation. Declared charsets
-                    // use the same bounded conversion as sensitive text.
-                    const target = textTransferTarget(boundedMimes);
+                    // St takes bare text/plain as UTF-8 but cannot cap the read, so
+                    // request those bytes directly when nothing better is offered.
+                    // Declared charsets use the same bounded conversion as sensitive text.
+                    const target = textTransferTarget(boundedMimes)
+                        ?? (boundedMimes.includes('text/plain') ? 'text/plain' : null);
                     const normalizeText = target !== null && CHARSET_TEXT_MIME.test(target) && !UTF8_TEXT_MIME.test(target);
                     const textMime = normalizeText ? 'text/plain;charset=utf-8' : 'text/plain';
                     const identity = this.sensitiveTextHash !== null;
