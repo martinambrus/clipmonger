@@ -206,32 +206,35 @@ fn ui_launcher(profile: PathBuf) -> clipmonger_daemon::popup::UiLauncher {
 }
 
 /// Generate a single-line token for `<profile>/token`.
-fn generate_token() -> String {
+fn generate_token() -> Result<String, String> {
+    token_from(clipmonger_core::entropy::random_u64, || {
+        fs::read_to_string("/proc/sys/kernel/random/uuid")
+    })
+}
+
+fn token_from<E>(
+    mut random: impl FnMut() -> Result<u64, E>,
+    uuid: impl FnOnce() -> std::io::Result<String>,
+) -> Result<String, String> {
     // 128 bits from the operating system (getrandom: every supported OS).
-    if let (Ok(high), Ok(low)) = (
-        clipmonger_core::entropy::random_u64(),
-        clipmonger_core::entropy::random_u64(),
-    ) {
-        return format!("{high:016x}{low:016x}");
+    if let (Ok(high), Ok(low)) = (random(), random()) {
+        return Ok(format!("{high:016x}{low:016x}"));
     }
-    if let Ok(raw) = fs::read_to_string("/proc/sys/kernel/random/uuid") {
+    if let Ok(raw) = uuid() {
         let compact: String = raw.trim().chars().filter(|c| *c != '-').collect();
         if !compact.is_empty() {
-            return compact;
+            return Ok(compact);
         }
     }
-    format!(
-        "skeleton-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
+    Err(
+        "cannot get random bytes from the operating system, so no safe login token can be made"
+            .into(),
     )
 }
 
 /// Write `<profile>/token` with owner-only permissions; returns the token.
 fn write_token(profile: &Path) -> Result<String, String> {
-    let token = generate_token();
+    let token = generate_token()?;
     let path = profile.join("token");
     fs::write(&path, format!("{token}\n")).map_err(|e| format!("token write failed: {e}"))?;
     #[cfg(unix)]
@@ -1526,4 +1529,47 @@ async fn shutdown_thumbnails(state: &Arc<DaemonState>) -> bool {
         return false;
     }
     true
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::token_from;
+    use std::io;
+
+    fn no_uuid() -> io::Result<String> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    #[test]
+    fn token_uses_two_random_words() {
+        let mut next = 0;
+        let token = token_from(
+            || {
+                next += 1;
+                Ok::<_, ()>(next)
+            },
+            no_uuid,
+        );
+        assert_eq!(token.unwrap(), "00000000000000010000000000000002");
+    }
+
+    #[test]
+    fn token_falls_back_to_the_kernel_uuid() {
+        let token = token_from(
+            || Err::<u64, _>(()),
+            || Ok("0123abcd-0000-4000-8000-000000000001\n".into()),
+        );
+        assert_eq!(token.unwrap(), "0123abcd000040008000000000000001");
+    }
+
+    #[test]
+    fn token_is_refused_without_random_bytes() {
+        for uuid in [no_uuid as fn() -> io::Result<String>, || Ok("\n".into())] {
+            let error = token_from(|| Err::<u64, _>(()), uuid).unwrap_err();
+            assert_eq!(
+                error,
+                "cannot get random bytes from the operating system, so no safe login token can be made"
+            );
+        }
+    }
 }
