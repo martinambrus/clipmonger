@@ -275,6 +275,7 @@ fn office_split_gates_pasted_text_and_picture_are_suppressed() {
 #[test]
 fn office_split_gates_windows_read_policy_errors_discard_whole_capture() {
     for error in [Error::CaptureChanged, Error::CaptureExcluded] {
+        let excluded = matches!(error, Error::CaptureExcluded);
         let (_dir, state) = tests::fresh_state("office-split-win-read-policy");
         configure(&state, &["soffice"]);
         state
@@ -287,7 +288,7 @@ fn office_split_gates_windows_read_policy_errors_discard_whole_capture() {
             .capture_event("windows", &event, &transfer, |_| {})
             .unwrap());
         assert_eq!(rows(&state), Vec::new());
-        assert!(state.skip_next_armed());
+        assert_eq!(state.skip_next_armed(), !excluded);
     }
 }
 
