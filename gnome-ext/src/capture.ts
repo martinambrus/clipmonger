@@ -289,10 +289,18 @@ async function readOffer(reads: ClipboardReads, state: BoundedState, clipboard: 
   return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
 }
 
-function selectionMimes(selection: any): string | null {
+/** Mutter's own list of the offered formats, or null when it cannot say. */
+function nativeMimes(selection: any): string[] | null {
   try {
     const mimes = selection?.get_mimetypes?.(Meta.SelectionType.SELECTION_CLIPBOARD);
-    if (!Array.isArray(mimes)) return null;
+    return Array.isArray(mimes) ? mimes : null;
+  } catch { return null; }
+}
+
+function selectionMimes(selection: any): string | null {
+  try {
+    const mimes = nativeMimes(selection);
+    if (mimes === null) return null;
     const names = mimes.slice(0, 256);
     // The cap must not hide that the owner marked a password.
     if (!names.includes(PASSWORD_HINT_MIME) && mimes.includes(PASSWORD_HINT_MIME)) names.push(PASSWORD_HINT_MIME);
@@ -433,6 +441,8 @@ export class CaptureRelay {
   private denylistBlocked = false;
   private stopped = false;
   private discoveringMimes = false;
+  /** One log line per stretch of polls without a format list. */
+  private unlistedLogged = false;
   /** The owner generation whose formats, last time discovery answered,
    * carried the password hint. */
   private hintedOwner: number | null = null;
@@ -462,6 +472,7 @@ export class CaptureRelay {
     this.binaryReadFailures = 0;
     this.identityReadFailures = 0;
     this.hintedOwner = null;
+    this.unlistedLogged = false;
     this.focusChangedAt = null;
     this.lastOwnerChangeAt = null;
     this.recopyFrom = null;
@@ -737,34 +748,44 @@ export class CaptureRelay {
       const clipboard = St.Clipboard.get_default();
       // get_mimetypes has no watchdog of its own: if the clipboard owner never
       // answers, this await hangs, isReading wedges true, and every later tick
-      // exits silently at the guard. On timeout let St negotiate a text target
-      // rather than requesting a MIME name the owner may not offer.
-      let mimesKnown = true;
+      // exits silently at the guard.
       this.discoveringMimes = true;
-      const mimes: string[] = await new Promise<string[]>((resolve) => {
+      const listed = await new Promise<string[] | null>((resolve) => {
         let settled = false;
         let timer: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
           timer = null; done(null); return GLib.SOURCE_REMOVE;
         });
-        const done = (m: string[] | null) => {
+        const done = (m: unknown) => {
           if (settled) return;
           settled = true;
           unwatch();
           if (timer !== null) GLib.source_remove(timer);
-          mimesKnown = m !== null;
-          resolve(m ?? ['text/plain']);
+          resolve(Array.isArray(m) ? m : null);
         };
         const unwatch = reads.watch(() => done(null));
         try {
           if (typeof clipboard.get_mimetypes !== 'function') { done(null); return; }
           const returned: unknown = clipboard.get_mimetypes(St.ClipboardType.CLIPBOARD);
-          if (Array.isArray(returned)) done(returned);
-          else if (returned && typeof (returned as Promise<string[]>).then === 'function') (returned as Promise<string[]>).then(done, () => done(null));
-          else done(null);
+          if (returned && typeof (returned as Promise<unknown>).then === 'function') (returned as Promise<unknown>).then(done, () => done(null));
+          else done(returned);
         } catch { done(null); }
       });
       this.discoveringMimes = false;
       if (reads.cancelled || this.captureBlockedByDenylist()) return;
+      let mimes = listed;
+      if (mimes === null) {
+        try { mimes = nativeMimes((globalThis as any).global?.display?.get_selection?.()); } catch { /* no selection */ }
+      }
+      // An unlisted copy can be a marked password, so nothing is read without a
+      // list, however long that lasts: a Shell that never lists captures nothing.
+      if (mimes === null) {
+        if (!this.unlistedLogged) console.log('clipmonger: clipboard formats unavailable, nothing is read');
+        this.unlistedLogged = true;
+        // Leave the copy as it was found for the next poll.
+        if (ownerGeneration === this.ownerGeneration) this.initialCapture = initial;
+        return;
+      }
+      this.unlistedLogged = false;
       const boundedMimes = mimes.slice(0, 256);
       const negotiatedMimes = boundedMimes.map(mime => negotiableText(mime) ? 'text/plain' : mime);
       // Strict classification must see the text that negotiation can produce.
@@ -777,7 +798,7 @@ export class CaptureRelay {
       }
       // Privacy signals precede source refusal decisions and ordinary reads.
       const privacy = this.diff.preflight(preflightMimes);
-      if (mimesKnown) this.hintedOwner = privacy?.kind === 'Sensitive' && privacy.reason === 'password-hint'
+      this.hintedOwner = privacy?.kind === 'Sensitive' && privacy.reason === 'password-hint'
         ? ownerGeneration : null;
       const markHandled = (seen: SeenContent, handledMimes = mimes): void => {
         this.privacyMemory.handled = { generation: ownerGeneration, mimes: handledMimes, seen };
@@ -949,7 +970,7 @@ export class CaptureRelay {
           // not wedge isReading.
           // Bare text/plain still needs St negotiation. Declared charsets
           // use the same bounded conversion as sensitive text.
-          const target = mimesKnown ? textTransferTarget(boundedMimes) : null;
+          const target = textTransferTarget(boundedMimes);
           const normalizeText = target !== null && CHARSET_TEXT_MIME.test(target) && !UTF8_TEXT_MIME.test(target);
           const textMime = normalizeText ? 'text/plain;charset=utf-8' : 'text/plain';
           const identity = this.sensitiveTextHash !== null;
