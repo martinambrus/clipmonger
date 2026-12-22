@@ -7971,3 +7971,91 @@ test('round4 item1 different hinted formats without owner signals cannot lift an
         f.relay.stop();
     }
 });
+const round5Hinted = ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+const round5Plain = ['text/plain;charset=utf-8'];
+function round5Offer(names, value) {
+    nativeMimeTypes = names;
+    mimeRead = () => names;
+    textRead = done => done(value);
+    if (value !== null)
+        text = value;
+}
+function round5Restart(f, diff = new PollDiff()) {
+    const next = new CaptureRelay(f.relay.ipc, diff, 500, f.relay.privacyMemory);
+    next.start();
+    return { relay: next, poll: () => next.pollOnce() };
+}
+test('round5 item1 without owner signals reading another password keeps the unread one private', async () => {
+    const f = fixture(true);
+    const glib = globalThis.__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time;
+    let now = 1000000;
+    glib.get_monotonic_time = () => now;
+    try {
+        round5Offer(round5Hinted, null);
+        await f.poll();
+        round5Offer(round5Hinted, 'password B');
+        await f.poll();
+        const before = f.frames.length;
+        round5Offer(round5Plain, 'password A');
+        await f.poll();
+        assert.equal(f.frames.length, before, 'A must not be reported after B was read');
+        now += 3600 * 1000000;
+        await f.poll();
+        assert.equal(f.frames.length, before + 1, 'text is reported again after the hour');
+    }
+    finally {
+        glib.get_monotonic_time = monotonic;
+        f.relay.stop();
+    }
+});
+for (const [armedWithout, restartedWithout] of [[false, false], [false, true], [true, false]]) {
+    test(`round5 item1 a restart cannot lift the refusal, signals ${!armedWithout} then ${!restartedWithout}`, async () => {
+        const f = fixture(armedWithout);
+        let next;
+        try {
+            round5Offer(round5Hinted, null);
+            await f.poll();
+            f.relay.stop();
+            hookFails = restartedWithout;
+            next = round5Restart(f);
+            round5Offer(round5Hinted, 'password B');
+            await next.poll();
+            const before = f.frames.length;
+            round5Offer(round5Plain, 'password A');
+            if (!restartedWithout)
+                ownerChanged();
+            await next.poll();
+            assert.equal(f.frames.length, before, 'A must not be reported after B was read by a new relay');
+        }
+        finally {
+            next?.relay.stop();
+            f.relay.stop();
+        }
+    });
+}
+test('round5 item1 an identity read cancelled by stop cannot be lifted by another password', async () => {
+    const f = fixture();
+    let next;
+    try {
+        round5Offer(round5Hinted, null);
+        textRead = () => { };
+        const pending = f.poll();
+        await Promise.resolve();
+        assert.equal(textReads, 1, 'stop must interrupt an identity read');
+        f.relay.stop();
+        await pending;
+        next = round5Restart(f);
+        round5Offer(round5Hinted, 'password B');
+        await next.poll();
+        const before = f.frames.length;
+        round5Offer(round5Plain, 'password A');
+        ownerChanged();
+        await next.poll();
+        assert.equal(f.frames.length, before, 'A must not be reported after B was read');
+    }
+    finally {
+        next?.relay.stop();
+        f.relay.stop();
+    }
+});
