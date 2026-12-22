@@ -16,7 +16,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::error::{BackendKind, CoreError};
-use crate::hash::content_hash;
+use crate::hash::spelling_hashes;
 use crate::model::{Clip, PermanentClip, PermanentKind, Rev};
 use crate::policy::Limits;
 
@@ -2297,17 +2297,19 @@ impl Store {
     /// # Errors
     /// Returns an error when the history query fails.
     pub fn contains_payloads(&self, payloads: &[(String, Vec<u8>)]) -> Result<bool, CoreError> {
-        let incoming = content_hash(payloads);
+        let incoming = spelling_hashes(payloads, true);
         let conn = self.lock();
-        if conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM clips WHERE content_hash=?1)",
-                [incoming],
-                |row| row.get(0),
-            )
-            .map_err(|error| db_err(&error))?
-        {
-            return Ok(true);
+        for hash in &incoming {
+            if conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM clips WHERE content_hash=?1)",
+                    [hash],
+                    |row| row.get(0),
+                )
+                .map_err(|error| db_err(&error))?
+            {
+                return Ok(true);
+            }
         }
         drop(conn);
         let started = Instant::now();
@@ -2351,9 +2353,8 @@ impl Store {
             if expired() {
                 break;
             }
-            let legacy =
-                legacy_incoming.get_or_insert_with(|| crate::hash::legacy_content_hash(payloads));
-            if crate::hash::legacy_content_hash(&old) == *legacy {
+            let legacy = legacy_incoming.get_or_insert_with(|| spelling_hashes(payloads, false));
+            if legacy.contains(&crate::hash::legacy_content_hash(&old)) {
                 return Ok(true);
             }
         }
@@ -2362,13 +2363,13 @@ impl Store {
 
     /// Find a dedupe hit among the last live clips (D-F10).
     /// The live clip among the last [`DEDUPE_WINDOW`] whose content equals
-    /// `payloads` (hash `incoming`). A clip stored with a canonical hash is
+    /// `payloads` (hashes `incoming`, one per text spelling). A clip stored with a canonical hash is
     /// compared by that hash alone; one from before it (a 16-digit
     /// identity, or an import's own) is reloaded and compared by the v1
     /// hash, which never decodes images.
     fn dedupe_hit(
         &self,
-        incoming: &str,
+        incoming: &[String],
         payloads: &[(String, Vec<u8>)],
         exclude: Option<&Uuid>,
     ) -> Result<Option<Uuid>, CoreError> {
@@ -2387,7 +2388,7 @@ impl Store {
             .map_err(|e| db_err(&e))?;
         drop(stmt);
         let skip = exclude.map(ToString::to_string);
-        let mut legacy_incoming: Option<String> = None;
+        let mut legacy_incoming: Option<Vec<String>> = None;
         for (id, stored) in &rows {
             if skip.as_ref() == Some(id) {
                 continue;
@@ -2396,14 +2397,14 @@ impl Store {
                 continue;
             };
             let equal = if crate::hash::is_canonical_hash(stored) {
-                stored == incoming
+                incoming.contains(stored)
             } else {
                 let Some(old) = Self::try_load_payloads(&conn, &self.blobs, id) else {
                     continue;
                 };
-                let legacy = legacy_incoming
-                    .get_or_insert_with(|| crate::hash::legacy_content_hash(payloads));
-                crate::hash::legacy_content_hash(&old) == *legacy
+                let legacy =
+                    legacy_incoming.get_or_insert_with(|| spelling_hashes(payloads, false));
+                legacy.contains(&crate::hash::legacy_content_hash(&old))
             };
             if equal {
                 return Ok(Some(uuid));
@@ -2420,7 +2421,7 @@ impl Store {
         &self,
         payloads: &[(String, Vec<u8>)],
     ) -> Result<Option<Clip>, CoreError> {
-        let Some(id) = self.dedupe_hit(&content_hash(payloads), payloads, None)? else {
+        let Some(id) = self.dedupe_hit(&spelling_hashes(payloads, true), payloads, None)? else {
             return Ok(None);
         };
         Ok(self.get_clip(id)?.map(|(clip, _)| clip))
@@ -2500,13 +2501,15 @@ impl Store {
         if self.read_only {
             return Err(readonly_err());
         }
-        let incoming = content_hash(payloads);
+        let spellings = spelling_hashes(payloads, true);
+        // The first is the hash of the payloads as given.
+        let incoming = &spellings[0];
         let uri_names = payloads
             .iter()
             .find(|(mime, _)| mime == "text/uri-list")
             .and_then(|(_, bytes)| crate::uri_search::basenames(bytes).ok());
         if !payloads.is_empty() {
-            if let Some(hit) = self.dedupe_hit(&incoming, payloads, Some(&clip.id))? {
+            if let Some(hit) = self.dedupe_hit(&spellings, payloads, Some(&clip.id))? {
                 let moved = self.lock()
                     .execute(
                         "UPDATE clips SET last_used_ms=?1, source_app=COALESCE(?2,source_app) WHERE id=?3 AND removed=0",
@@ -7347,6 +7350,103 @@ mod tests {
         store.insert_clip(&clip, &payloads).unwrap();
         assert!(store.contains_clip_id(clip.id).unwrap());
         drop(store);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    const PLAIN: &str = "text/plain";
+    const UTF8: &str = "text/plain;charset=utf-8";
+
+    fn spelled(mimes: &[&str], bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        mimes
+            .iter()
+            .map(|mime| ((*mime).to_string(), bytes.to_vec()))
+            .collect()
+    }
+
+    fn capture(store: &Store, payloads: &[(String, Vec<u8>)]) -> InsertOutcome {
+        let mut clip = sample_clip(Uuid::now_v7(), "text", "text", 17);
+        clip.content_hash = String::new();
+        store.insert_clip(&clip, payloads).unwrap()
+    }
+
+    #[test]
+    fn spellings_of_the_same_utf8_text_are_one_clip() {
+        let spellings: [&[&str]; 3] = [&[PLAIN], &[UTF8], &[PLAIN, UTF8]];
+        for (first, stored) in spellings.iter().enumerate() {
+            for (second, copied) in spellings.iter().enumerate() {
+                let profile = unique_dir("text-spelling");
+                let store = Store::open(&profile).unwrap();
+                let mut old = spelled(stored, "h\u{e9}llo".as_bytes());
+                old.push(("text/html".into(), b"<p>same</p>".to_vec()));
+                let mut new = spelled(copied, "h\u{e9}llo".as_bytes());
+                new.push(("text/html".into(), b"<p>same</p>".to_vec()));
+                let InsertOutcome::Inserted(id) = capture(&store, &old) else {
+                    panic!("first capture");
+                };
+                assert!(store.contains_payloads(&new).unwrap(), "{first} {second}");
+                assert_eq!(
+                    store.capture_checkpoint(&new).unwrap().map(|c| c.id),
+                    Some(id),
+                    "{first} {second}"
+                );
+                assert_eq!(
+                    capture(&store, &new),
+                    InsertOutcome::MovedToTop(id),
+                    "{first} {second}"
+                );
+                // The stored bytes and identity stay as first captured.
+                let (clip, payloads) = store.get_clip(id).unwrap().unwrap();
+                assert_eq!(payloads, old);
+                assert_eq!(clip.content_hash, crate::hash::content_hash(&old));
+                std::fs::remove_dir_all(&profile).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn other_text_and_non_utf8_bytes_get_no_alias() {
+        let profile = unique_dir("text-no-alias");
+        let store = Store::open(&profile).unwrap();
+        capture(&store, &spelled(&[PLAIN], b"one"));
+        let other = spelled(&[UTF8], b"two");
+        assert!(!store.contains_payloads(&other).unwrap());
+        assert!(matches!(
+            capture(&store, &other),
+            InsertOutcome::Inserted(_)
+        ));
+        // Latin-1 bytes are not known to mean the same under both names.
+        capture(&store, &spelled(&[PLAIN], b"caf\xe9"));
+        let latin = spelled(&[UTF8], b"caf\xe9");
+        assert!(!store.contains_payloads(&latin).unwrap());
+        assert!(matches!(
+            capture(&store, &latin),
+            InsertOutcome::Inserted(_)
+        ));
+        // Entries that disagree are not one text.
+        let mixed = vec![
+            (PLAIN.to_string(), b"one".to_vec()),
+            (UTF8.to_string(), b"three".to_vec()),
+        ];
+        assert!(!store.contains_payloads(&mixed).unwrap());
+        assert!(matches!(
+            capture(&store, &mixed),
+            InsertOutcome::Inserted(_)
+        ));
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn a_legacy_row_matches_the_other_spelling_of_its_text() {
+        let profile = unique_dir("text-spelling-legacy");
+        let store = Store::open(&profile).unwrap();
+        let mut clip = sample_clip(Uuid::now_v7(), "text", "text", 17);
+        clip.content_hash = "0123456789abcdef".into();
+        store
+            .insert_clip(&clip, &spelled(&[PLAIN], b"old"))
+            .unwrap();
+        let new = spelled(&[UTF8], b"old");
+        assert!(store.contains_payloads(&new).unwrap());
+        assert_eq!(capture(&store, &new), InsertOutcome::MovedToTop(clip.id));
         std::fs::remove_dir_all(&profile).unwrap();
     }
 
