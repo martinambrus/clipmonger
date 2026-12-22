@@ -4180,6 +4180,7 @@ impl DaemonState {
             extras.picture = OfficePicture::default();
         }
         self.store_capture_pair(origin, sensitive, payloads, capture, extras, &cfg)
+            .inspect_err(|_| self.forget_merged(payloads))
     }
 
     fn known_initial_payloads(
@@ -4299,6 +4300,17 @@ impl DaemonState {
             }
         }
         outcome
+    }
+
+    /// Let the other bridge retry a copy that could not be stored.
+    #[allow(clippy::unused_self, unused_variables)]
+    fn forget_merged(&self, payloads: &[(String, Vec<u8>)]) {
+        #[cfg(linux_wayland)]
+        {
+            if let Ok(mut merger) = self.merger.lock() {
+                merger.forget(&clipmonger_backend_wayland::merge::MergeKey::of(payloads));
+            }
+        }
     }
 
     #[allow(clippy::unused_self, unused_variables)]
@@ -4659,8 +4671,19 @@ impl DaemonState {
             CaptureExtras::default()
         };
         extras.initial = event.initial;
-        self.ingest_capture_with(origin, false, &payloads, true, extras)
+        self.store_read_capture(origin, &payloads, extras)
+    }
+
+    fn store_read_capture(
+        &self,
+        origin: &str,
+        payloads: &[(String, Vec<u8>)],
+        extras: CaptureExtras<'_>,
+    ) -> Result<bool, IpcError> {
+        self.ingest_capture_with(origin, false, payloads, true, extras)
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+            // The copy is lost, so a Klipper refill of it must be read.
+            .inspect_err(|_| self.note_capture_unread())
     }
 
     fn capture_read_plan<T: clipmonger_platform::traits::ClipboardTransfer>(
@@ -4959,6 +4982,8 @@ impl DaemonState {
             observation,
         )
         .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+        // The copy is lost, so a Klipper refill of it must be read.
+        .inspect_err(|_| self.note_capture_unread())
     }
 
     fn ingest_oversize_with(

@@ -826,3 +826,58 @@ fn klipper_refill_of_an_unreadable_private_copy_is_not_stored() {
         json!([])
     );
 }
+
+fn refuse_clip_inserts(dir: &std::path::Path) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(dir.join("clipstore.sqlite3")).unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_clip BEFORE INSERT ON clips BEGIN SELECT RAISE(FAIL, 'test store failure'); END;").unwrap();
+    db
+}
+
+#[test]
+fn klipper_refill_of_a_copy_that_failed_to_store_is_stored() {
+    for oversize in [false, true] {
+        let (dir, state) = tests::fresh_state(&format!("klipper-failed-store-{oversize}"));
+        if oversize {
+            state.config.lock().unwrap().monitor.max_bytes = 8;
+        }
+        let transfer = FakeTransfer::new(
+            vec!["text/plain".into()],
+            [("text/plain".into(), b"kept".to_vec())]
+                .into_iter()
+                .collect(),
+            None,
+        );
+        let db = refuse_clip_inserts(&dir);
+        let lost = event("text/plain", if oversize { 100 } else { 4 });
+        assert!(state
+            .capture_event("wayland", &lost, &transfer, |_| {})
+            .is_err());
+        db.execute_batch("DROP TRIGGER refuse_clip").unwrap();
+
+        let mut refill = event("text/plain", 4);
+        refill.offers.push(FormatOffer {
+            mime: "application/x-kde-onlyReplaceEmpty".into(),
+            bytes_hint: None,
+        });
+        assert!(
+            state
+                .capture_event("wayland", &refill, &transfer, |_| {})
+                .unwrap(),
+            "oversize={oversize}"
+        );
+    }
+}
+
+#[test]
+fn the_other_bridge_stores_a_copy_that_failed_to_store() {
+    let (dir, state) = tests::fresh_state("bridge-after-failed-store");
+    let payloads = [("text/plain".to_string(), b"retried".to_vec())];
+    let db = refuse_clip_inserts(&dir);
+    assert!(state
+        .ingest_capture_checked("wayland", false, &payloads)
+        .is_err());
+    db.execute_batch("DROP TRIGGER refuse_clip").unwrap();
+    assert!(state
+        .ingest_capture_checked("x11", false, &payloads)
+        .unwrap());
+}
