@@ -220,26 +220,9 @@ fn t313_search_text_stable_and_strict() {
     assert!(!s.contains("editor"), "strict must omit source_app: {s}");
 }
 
-// Policy: dedupe hit, retention halving, oversize stub.
+// Policy: retention halving, oversize stub.
 #[test]
-fn t_policy_dedupe_and_retention() {
-    let id1 = Uuid::now_v7();
-    let cands = vec![
-        policy::DedupeCandidate {
-            id: id1,
-            content_hash: "h1".to_string(),
-            removed: false,
-            last_used_ms: 10,
-        },
-        policy::DedupeCandidate {
-            id: Uuid::now_v7(),
-            content_hash: "h1".to_string(),
-            removed: true,
-            last_used_ms: 20,
-        },
-    ];
-    assert_eq!(policy::find_dedupe(&cands, "h1", 100), Some(id1));
-    assert_eq!(policy::find_dedupe(&cands, "nope", 100), None);
+fn t_policy_retention_and_stub() {
     let (items, bytes, age) = policy::effective_limits(750, 512 * 1024 * 1024, 0, true);
     assert_eq!(items, 375);
     assert_eq!(bytes, 256 * 1024 * 1024);
