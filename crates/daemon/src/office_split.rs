@@ -1,7 +1,7 @@
 //! Optional companion pictures share the text capture's whole-copy gates.
 use super::{
     capture_store_error, daemon_runtime_emit, has_visible_text, limit_capture_offers,
-    log_capture_read_skipped, nothing_plausible, now_ms, store_payloads_from, DaemonState,
+    log_capture_read_skipped, nothing_plausible, recency_ms, store_payloads_from, DaemonState,
     FormatDrops, IpcError, OversizeEntry, StoreDecision,
 };
 use clipmonger_platform::traits::ClipboardTransfer;
@@ -250,14 +250,8 @@ impl DaemonState {
         let previous = store
             .capture_checkpoint(payloads)
             .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
-        let (decision, reason) = store_payloads_from(
-            store,
-            origin,
-            false,
-            payloads,
-            now_ms().saturating_sub(1),
-            source,
-        );
+        let (decision, reason) =
+            store_payloads_from(store, origin, false, payloads, recency_ms(), source);
         match decision {
             StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) => Ok(StoredPicture {
                 id,

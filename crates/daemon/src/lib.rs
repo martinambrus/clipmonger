@@ -974,6 +974,37 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
 }
 
+/// Time for `last_used_ms`. History sorts on it and breaks ties by ID, so two
+/// uses within one millisecond would let the newer clip ID win over the clip
+/// used last.
+fn recency_ms() -> i64 {
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let now = now_ms();
+    let mut last = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    loop {
+        let next = next_recency(last, now);
+        match LAST.compare_exchange_weak(
+            last,
+            next,
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        ) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
+/// A `last` a second or more ahead means the clock was set back: follow the
+/// clock instead of counting on from it.
+fn next_recency(last: i64, now: i64) -> i64 {
+    if last >= now && last - now < 1000 {
+        last + 1
+    } else {
+        now
+    }
+}
+
 /// Fresh capture ID, ordered within this process even in the same millisecond.
 fn new_id() -> uuid::Uuid {
     uuid::Uuid::now_v7()
@@ -2734,7 +2765,7 @@ fn process_capture(store: &Store, line: &str, index: u64) -> String {
         })
         .to_string();
     }
-    let now = now_ms();
+    let now = recency_ms();
     let origin = event
         .get("origin")
         .and_then(Value::as_str)
@@ -4403,7 +4434,7 @@ impl DaemonState {
             .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))
             .map(|cfg| retention_limits(&cfg))?;
         let (decision, reason) =
-            store_payloads_from(store, origin, sensitive, payloads, now_ms(), None);
+            store_payloads_from(store, origin, sensitive, payloads, recency_ms(), None);
         let stored = matches!(
             decision,
             StoreDecision::Stored(_) | StoreDecision::MovedToTop(_)
@@ -5021,7 +5052,7 @@ impl DaemonState {
         self.ingest_oversize_with(
             origin,
             entries,
-            now_ms(),
+            recency_ms(),
             clipmonger_core::entropy::random_u64,
         )
     }
@@ -5035,7 +5066,7 @@ impl DaemonState {
         self.ingest_oversize_observed_id(
             origin,
             entries,
-            now_ms(),
+            recency_ms(),
             clipmonger_core::entropy::random_u64,
             true,
             observation,
@@ -7318,7 +7349,7 @@ impl DaemonState {
                         let _ = self
                             .store_read()?
                             .as_ref()
-                            .and_then(|st| st.bump_clip(clip.0, now_ms()).ok());
+                            .and_then(|st| st.bump_clip(clip.0, recency_ms()).ok());
                     }
                     return res;
                 }
@@ -7345,7 +7376,7 @@ impl DaemonState {
             let _ = self
                 .store_read()?
                 .as_ref()
-                .and_then(|st| st.bump_clip(clip.0, now_ms()).ok());
+                .and_then(|st| st.bump_clip(clip.0, recency_ms()).ok());
             Ok(serde_json::json!({"pasted": true}))
         }
         // Only a daemon running the live X11 backend pastes through it: a
@@ -7361,7 +7392,7 @@ impl DaemonState {
                     let _ = self
                         .store_read()?
                         .as_ref()
-                        .and_then(|store| store.bump_clip(clip.0, now_ms()).ok());
+                        .and_then(|store| store.bump_clip(clip.0, recency_ms()).ok());
                 }
                 return result;
             }
@@ -7371,7 +7402,7 @@ impl DaemonState {
                 let _ = self
                     .store_read()?
                     .as_ref()
-                    .and_then(|store| store.bump_clip(clip.0, now_ms()).ok());
+                    .and_then(|store| store.bump_clip(clip.0, recency_ms()).ok());
             }
             result
         }
@@ -7477,7 +7508,7 @@ impl DaemonState {
         let _ = self
             .store_read()?
             .as_ref()
-            .and_then(|store| store.bump_clip(clip.0, now_ms()).ok());
+            .and_then(|store| store.bump_clip(clip.0, recency_ms()).ok());
         Ok(serde_json::json!({"pasted": true}))
     }
 
@@ -7553,7 +7584,7 @@ impl DaemonState {
         let _ = self
             .store_read()?
             .as_ref()
-            .and_then(|store| store.bump_clip(clip.0, now_ms()).ok());
+            .and_then(|store| store.bump_clip(clip.0, recency_ms()).ok());
         Ok(serde_json::json!({"pasted": true}))
     }
 
@@ -10223,6 +10254,57 @@ mod tests {
             before
         );
         assert_eq!(history_texts(&state), ["third", "first", "second"]);
+    }
+
+    #[test]
+    fn next_recency_is_strictly_increasing_unless_the_clock_went_back() {
+        use super::next_recency;
+        assert_eq!(next_recency(0, 5_000), 5_000);
+        assert_eq!(next_recency(5_000, 5_000), 5_001, "tie");
+        assert_eq!(next_recency(5_999, 5_000), 6_000, "slightly ahead");
+        assert_eq!(next_recency(6_000, 5_000), 5_000, "clock set back");
+        assert_eq!(next_recency(i64::MAX, 5_000), 5_000, "far future");
+    }
+
+    #[test]
+    fn alternating_captures_keep_the_latest_first() {
+        let (_dir, state) = fresh_state("alternating-recency");
+        for round in 0..200 {
+            let text = if round % 2 == 0 { "first" } else { "second" };
+            // The merge window would swallow a recopy this soon.
+            #[cfg(linux_wayland)]
+            {
+                *state.merger.lock().unwrap() =
+                    clipmonger_backend_wayland::merge::Merger::new(2000);
+            }
+            assert!(state.ingest_capture("gnome", false, &[("text/plain".into(), text.into())]));
+            assert_eq!(history_texts(&state)[0], text, "round {round}");
+        }
+    }
+
+    #[test]
+    fn back_to_back_bumps_keep_the_latest_first() {
+        let (_dir, state) = fresh_state("back-to-back-bumps");
+        for text in ["older", "newer"] {
+            assert!(state.ingest_capture("gnome", false, &[("text/plain".into(), text.into())]));
+        }
+        let rows = state
+            .store_read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .list_history(2, 0, false)
+            .unwrap();
+        let bump = |id| {
+            state
+                .copy_clip_with(clipmonger_platform::types::ClipRef(id), || Ok(Value::Null))
+                .unwrap();
+        };
+        for round in 0..200 {
+            bump(rows[0].id);
+            bump(rows[1].id);
+            assert_eq!(history_texts(&state)[0], "older", "round {round}");
+        }
     }
 
     #[test]
