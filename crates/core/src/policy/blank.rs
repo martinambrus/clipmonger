@@ -144,7 +144,14 @@ fn after_doctype(body: &str) -> Option<&str> {
 /// A CSS or HTML background can paint a picture on an element without text.
 fn has_background_picture(tag: &str) -> bool {
     let tag = tag.to_ascii_lowercase();
-    tag.contains("background") && tag.contains("url(")
+    if tag.contains("background") && tag.contains("url(") {
+        return true;
+    }
+    // The old HTML attribute names the picture without `url()`.
+    tag.match_indices("background").any(|(at, word)| {
+        tag[..at].ends_with(|c: char| c.is_ascii_whitespace() || matches!(c, '/' | '"' | '\''))
+            && tag[at + word.len()..].trim_start().starts_with('=')
+    })
 }
 
 fn after_office_marker(text: &str) -> Option<&str> {
@@ -488,12 +495,15 @@ mod html_tests {
             r#"<div style="background-image: url(a.png)"> </div>"#,
             r#"<td STYLE="BACKGROUND: URL('a.png') no-repeat"> </td>"#,
             r#"<body background="x" style="list-style: url(a)"> </body>"#,
+            r#"<body background="picture.png"> </body>"#,
+            "<table><tr><td class=a\nBACKGROUND = picture.png> </td></tr></table>",
         ] {
             assert!(!drops(html), "{html}");
         }
         for html in [
             r#"<div style="background-color: red"> </div>"#,
             r#"<div style="cursor: url(a.cur)"> </div>"#,
+            r#"<div data-background="x"> </div>"#,
             "<ul> </ul><link rel=x>",
         ] {
             assert!(drops(html), "{html}");
