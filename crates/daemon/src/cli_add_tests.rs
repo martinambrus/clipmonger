@@ -216,7 +216,10 @@ fn add_format_limit_refusals_preserve_ignore_next_and_capture_status() {
             add(&state, "text/plain", b"too long").unwrap_err()
         };
         assert_eq!(error.code, "refused");
-        assert_eq!(error.message, "history.add: format_limit");
+        assert_eq!(
+            error.message,
+            "history.add: over the size limit for this format"
+        );
         assert!(state.skip_next_armed());
         assert_eq!(state.status_reply()["last_skip"], before);
         assert!(state.blob_buf.lock().unwrap().is_empty());

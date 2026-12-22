@@ -148,16 +148,15 @@ fn add_class_limit_bounds_stdin_and_sends_only_refusal_metadata() {
                     "history.add",
                     Err(clipmonger_ipc::proto::IpcError::new(
                         "refused",
-                        "history.add: format_limit".into(),
+                        "history.add: over the size limit for this format".into(),
                     )),
                 ),
             ],
         );
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(output.stdout, Vec::<u8>::new());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("refused: history.add: format_limit")
-        );
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("refused: history.add: over the size limit for this format"));
         assert_eq!(requests[1]["params"]["key"], "monitor");
         assert_eq!(requests[2]["params"]["bytes"], 5);
         assert!(requests[2]["params"].get("upload").is_none());
