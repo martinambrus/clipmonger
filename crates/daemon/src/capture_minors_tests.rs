@@ -794,3 +794,35 @@ fn wayland_read_deadline_discards_the_whole_copy_and_logs_once() {
         );
     }
 }
+
+#[test]
+fn klipper_refill_of_an_unreadable_private_copy_is_not_stored() {
+    let (_dir, state) = tests::fresh_state("klipper-private-unread");
+    state.note_capture_unread();
+    let mut private = event("text/plain", 8);
+    private.sensitive = true;
+    let unreadable = FakeTransfer::new(vec![], std::collections::HashMap::default(), None);
+    assert!(!state
+        .capture_event("wayland", &private, &unreadable, |_| {})
+        .unwrap());
+
+    let mut refill = event("text/plain", 8);
+    refill.offers.push(FormatOffer {
+        mime: "application/x-kde-onlyReplaceEmpty".into(),
+        bytes_hint: None,
+    });
+    let klipper = FakeTransfer::new(
+        vec!["text/plain".into()],
+        [("text/plain".into(), b"password".to_vec())]
+            .into_iter()
+            .collect(),
+        None,
+    );
+    assert!(!state
+        .capture_event("wayland", &refill, &klipper, |_| {})
+        .unwrap());
+    assert_eq!(
+        state.handle("history.list", &json!({})).unwrap()["clips"],
+        json!([])
+    );
+}
