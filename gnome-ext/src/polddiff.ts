@@ -126,7 +126,7 @@ export class PollDiff {
       return offer.sizeUnknown ? old.sizeUnknown || (oldSize !== undefined && oldSize >= size) : size === oldSize;
     });
   }
-  private configuredWants(mime: string): boolean {
+  configuredWants(mime: string): boolean {
     const canonical = canonicalMime(mime);
     return this.formats.some((format) => format === canonical ||
       (format === 'text/plain' && canonical === 'text/plain;charset=utf-8') ||

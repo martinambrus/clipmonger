@@ -498,9 +498,11 @@ export class CaptureRelay {
     return this.privacyMemory.sensitiveTexts.some(entry => offer.identityHashes?.[entry.bound] === entry.hash);
   }
   /** A structured text format counts only when configured: drawing programs
-   * offer SVG beside their pictures, which must not be refused by default. */
+   * offer SVG beside their pictures, which must not be refused by default.
+   * Strict mode reads plain text alone, but turning it off within the hour
+   * must not let a re-offer of such a copy through. */
   private mayCarryPassword(mime: string): boolean {
-    return couldCarryPassword(mime) || (structuredTextMime(mime) && this.diff.wants(mime));
+    return couldCarryPassword(mime) || (structuredTextMime(mime) && this.diff.configuredWants(mime));
   }
   private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number; uncertain: boolean } | null = null;
   private selectionHandler: number | null = null;
