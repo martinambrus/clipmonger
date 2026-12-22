@@ -87,6 +87,14 @@ let readOrder: string[] = [];
 let focusWindow: any = null;
 let contentBytes = new Uint8Array([1, 2]);
 let contentRead: (mime: string, done: (value: unknown) => void) => unknown = (_mime, done) => done({ get_data: () => contentBytes });
+// Native digests; the hook lets a test act between the pieces of one payload.
+let checksumUpdates: number[] = [];
+let onChecksumUpdate: () => void = () => {};
+const checksum = { new: () => {
+  const hash = createHash('sha256');
+  return { update: (bytes: Uint8Array) => { hash.update(bytes); checksumUpdates.push(bytes.length); onChecksumUpdate(); },
+    get_string: () => hash.digest('hex') };
+} };
 class MemorySource {
   constructor(private mimes: string[]) {}
   get_mimetypes(): string[] { return this.mimes; }
@@ -116,7 +124,7 @@ class MemorySource {
     },
   }) } },
   Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 }, SelectionSourceMemory: MemorySource },
-  GLib: { uuid_string_random: () => '11111111-2222-4333-8444-555555555555', get_monotonic_time: () => 0, get_real_time: () => 0, ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes: Uint8Array) => new OwnedBytes(bytes) },
+  GLib: { uuid_string_random: () => '11111111-2222-4333-8444-555555555555', get_monotonic_time: () => 0, get_real_time: () => 0, ChecksumType: { SHA256: 0 }, Checksum: checksum, Bytes: { new: (bytes: Uint8Array) => new OwnedBytes(bytes) },
     compute_checksum_for_bytes: (_type: number, bytes: OwnedBytes | Uint8Array) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
     convert: (bytes: Uint8Array, to: string, from: string) => {
       assert.equal(to, 'UTF-8');
@@ -170,8 +178,12 @@ class MemorySource {
       throw new Error('invalid UTF-8');
     },
     PRIORITY_DEFAULT: 0, PRIORITY_HIGH: -100, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
-    idle_add: (_priority: number, fn: () => unknown) => {
-      const id = nextTimer++; timers.set(id, { ms: 0, fn }); return id;
+    PRIORITY_DEFAULT_IDLE: 200,
+    idle_add: (priority: number, fn: () => unknown) => {
+      const id = nextTimer++; timers.set(id, { ms: 0, fn });
+      // Hashing idles run on the next turn; owner-loss idles wait for the test.
+      if (priority === 200) setImmediate(() => { if (timers.delete(id)) fn(); });
+      return id;
     },
     timeout_add: (_priority: number, ms: number, fn: () => unknown) => {
       const id = nextTimer++; timers.set(id, { ms, fn }); return id;
@@ -263,6 +275,7 @@ function fixture(failedHook = false, diff = new PollDiff()) {
   textRead = done => done(text);
   timers.clear();
   missingRemovals = [];
+  checksumUpdates = []; onChecksumUpdate = () => {};
   const frames: Envelope[] = [];
   let rejection: Error | null = null;
   let reply: unknown;
@@ -7037,5 +7050,73 @@ test('t28 C1 a bare text/plain copy is read through the bounded transfer', async
     assert.deepEqual(reads, [['text/plain', 65]]);
     assert.equal(textReads, 0);
     assert.deepEqual((f.frames[0].params as any).event.truncated, ['text/plain']);
+  } finally { f.relay.stop(); }
+});
+
+const MIB = 1024 * 1024;
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const largeImage = (fill: number) => new Uint8Array(3 * MIB).fill(fill);
+
+test('t28 C2 a large image is hashed in pieces with main loop turns between them', async () => {
+  const f = fixture(); mimeRead = () => ['image/png'];
+  contentBytes = largeImage(1);
+  let turns = 0; let running = true;
+  const tick = () => { turns++; if (running) setImmediate(tick); };
+  setImmediate(tick);
+  const at: number[] = [];
+  onChecksumUpdate = () => at.push(turns);
+  try {
+    await f.poll();
+    assert.deepEqual(checksumUpdates, [MIB, MIB, MIB]);
+    assert.ok(at[0] < at[1] && at[1] < at[2], `updates in turns ${at}`);
+    const eof = f.frames.filter(frame => frame.method === 'blob.put').at(-1)!;
+    assert.equal((eof.params as any).sha256, sha256(contentBytes));
+  } finally { running = false; f.relay.stop(); }
+});
+
+test('t28 C2 stopping the relay while hashing reports nothing and leaves no sources', async () => {
+  const f = fixture(); mimeRead = () => ['image/png'];
+  contentBytes = largeImage(1);
+  onChecksumUpdate = () => { if (checksumUpdates.length === 1) setImmediate(() => f.relay.stop()); };
+  await f.poll();
+  assert.equal(f.frames.length, 0);
+  assert.equal(timers.size, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(checksumUpdates, [MIB]);
+  assert.deepEqual(missingRemovals, []);
+});
+
+test('t28 C2 an owner change while hashing discards the old result', async () => {
+  const f = fixture(); mimeRead = () => ['image/png'];
+  contentBytes = largeImage(1);
+  const next = largeImage(2);
+  onChecksumUpdate = () => {
+    if (checksumUpdates.length === 1) setImmediate(() => { contentBytes = next; ownerChanged!(); });
+  };
+  try {
+    await f.poll();
+    assert.equal(f.frames.length, 0);
+    await f.poll();
+    assert.equal(f.frames.filter(frame => frame.method === 'capture.report').length, 1);
+    const eof = f.frames.filter(frame => frame.method === 'blob.put').at(-1)!;
+    assert.equal((eof.params as any).sha256, sha256(next));
+  } finally { f.relay.stop(); }
+});
+
+test('t28 C2 a large password keeps its identity across the pieces', async () => {
+  const f = fixture(); let secret = largeImage(0x61);
+  boundedTransfer = (_t: number, _m: string, bound: number, stream: any, _c: any, done: any) => {
+    stream.write(secret.subarray(0, bound)); done(null, { ok: true });
+  };
+  mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+  try {
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+    mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 1, 'the re-offered secret stays out');
+    secret = largeImage(0x62); ownerChanged!(); await f.poll();
+    assert.equal(f.frames.filter(frame => frame.method === 'capture.report').length, 2);
+    const eof = f.frames.filter(frame => frame.method === 'blob.put').at(-1)!;
+    assert.equal((eof.params as any).sha256, sha256(secret));
   } finally { f.relay.stop(); }
 });
