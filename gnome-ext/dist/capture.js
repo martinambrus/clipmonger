@@ -414,6 +414,11 @@ function forgetCopySource(memory) {
     memory.copySource = null;
     memory.refusedSource = null;
 }
+/** Text formats that are not named text/*. */
+function structuredTextMime(mime) {
+    const name = mime.split(';')[0].trim().toLowerCase();
+    return /^(application\/(json|xml)|image\/svg\+xml)$/.test(name) || /\+(json|xml)$/.test(name);
+}
 export function createCapturePrivacyMemory() {
     return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
 }
@@ -480,6 +485,11 @@ export class CaptureRelay {
     }
     matchesSensitiveText(offer) {
         return this.privacyMemory.sensitiveTexts.some(entry => offer.identityHashes?.[entry.bound] === entry.hash);
+    }
+    /** A structured text format counts only when configured: drawing programs
+     * offer SVG beside their pictures, which must not be refused by default. */
+    mayCarryPassword(mime) {
+        return couldCarryPassword(mime) || (structuredTextMime(mime) && this.diff.wants(mime));
     }
     sensitiveRead = null;
     selectionHandler = null;
@@ -1005,7 +1015,7 @@ export class CaptureRelay {
             }
             // Without an identity, changed text names or markup cannot distinguish
             // an ordinary copy from a manager's re-offer of the password.
-            if (this.privacyMemory.uncertainText && boundedMimes.some(couldCarryPassword)) {
+            if (this.privacyMemory.uncertainText && boundedMimes.some(mime => this.mayCarryPassword(mime))) {
                 markHandled(null);
                 // Polling has no owner generation changes; format changes are the
                 // available evidence of a distinct copy without reading its contents.
@@ -1054,7 +1064,7 @@ export class CaptureRelay {
             if (this.sensitiveTextHash !== null && !selected.some(textBearingMime)) {
                 // Without a text identity, rich text could still carry the password.
                 // Keep pictures and file lists; custom text formats need the same care.
-                selected = selected.filter(mime => !couldCarryPassword(mime));
+                selected = selected.filter(mime => !this.mayCarryPassword(mime));
                 if (selected.length === 0) {
                     markHandled(null);
                     return;
