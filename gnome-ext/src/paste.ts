@@ -34,10 +34,12 @@ async function modifiersReleased(): Promise<boolean> {
   return false;
 }
 
+/** Module memory: every screen unlock makes a new PasteAssist. */
+let primaryWarned = false;
+
 export class PasteAssist {
   private capture: CaptureRelay | null;
   private keyboard: any = null;
-  private primaryWarned = false;
   private focusHandler: number | null = null;
   /** Last focused window that is not the popup: stable sequence, time and
    * app identities. */
@@ -171,8 +173,8 @@ export class PasteAssist {
       this.write(mime, bytes, true);
     } catch {
       if (handler !== null) selection.disconnect(handler);
-      if (!this.primaryWarned) {
-        this.primaryWarned = true;
+      if (!primaryWarned) {
+        primaryWarned = true;
         console.warn('paste.primary_unsupported: using the program clipboard shortcut');
       }
       const focused = (globalThis as any).global.display.get_focus_window?.()?.get_stable_sequence?.();
