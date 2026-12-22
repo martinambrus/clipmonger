@@ -50,9 +50,6 @@ fn make_external_profile() -> (PathBuf, PathBuf, Uuid) {
     )];
     store.insert_clip(&clip, &payload).unwrap();
     drop(store);
-    let conn = rusqlite::Connection::open(dir.join("clipstore.sqlite3")).unwrap();
-    conn.execute("UPDATE clips SET removed=1", []).unwrap();
-    drop(conn);
     let store = Store::open(&dir).unwrap();
     let zip = dir.join("valid.zip");
     store.backup_zip(&zip).unwrap();
@@ -181,7 +178,15 @@ fn external_entries() -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn backup_valid_archive_produces_matching_counts() {
-    let entries = external_entries();
+    let (dir, zip, _) = make_external_profile();
+    let store = Store::open(&dir).unwrap();
+    let deleted = sample_clip(Uuid::now_v7(), "deleted-clip", 1_700_000_020_000);
+    store
+        .insert_clip(&deleted, &[("text/plain".to_string(), b"deleted".to_vec())])
+        .unwrap();
+    store.soft_delete(deleted.id).unwrap();
+    store.backup_zip(&zip).unwrap();
+    let entries = read_zip_entries(&zip);
     let man = manifest(&entries);
     let db_bytes = &entries
         .iter()
