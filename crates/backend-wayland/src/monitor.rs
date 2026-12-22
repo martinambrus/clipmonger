@@ -469,6 +469,11 @@ fn primary_selection(
     observation: impl FnOnce() -> Option<(Vec<String>, u64)>,
 ) {
     let initial_observation = std::mem::replace(initial, false);
+    // A new selection replaces the pending one even when it yields nothing,
+    // and the pending one must not fire while this one is being probed.
+    if let Ok(mut guard) = shared.lock() {
+        guard.pending_primary = None;
+    }
     let Some((mime_types, len)) = observation() else {
         return;
     };
@@ -843,6 +848,28 @@ mod lifecycle_tests {
                 assert_eq!(poll_primary(&shared).initial, expected_initial);
                 true
             });
+        }
+    }
+
+    #[test]
+    fn an_unusable_primary_selection_replaces_the_pending_one() {
+        for next in [None, Some((vec![TEXT_MIME.into()], 2))] {
+            let shared = Arc::new(Mutex::new(MonitorShared {
+                min_len: 3,
+                debouncer: PrimaryDebouncer::new(1, 3),
+                ..MonitorShared::default()
+            }));
+            primary_selection(&shared, &mut false, || Some((vec![TEXT_MIME.into()], 10)));
+            primary_selection(&shared, &mut false, || next);
+            std::thread::sleep(Duration::from_millis(5));
+            let mut monitor = WlMonitor {
+                shared,
+                stop: Arc::new(AtomicBool::new(false)),
+                workers: Vec::new(),
+            };
+            // Without workers an empty poll reports them gone.
+            let polled = monitor.poll(Duration::ZERO);
+            assert!(polled.is_err(), "stale PRIMARY emitted: {polled:?}");
         }
     }
 

@@ -43,6 +43,18 @@ impl PrimaryDebouncer {
         false
     }
 
+    /// Forget the value waiting for its quiet period: a newer selection
+    /// replaced it.
+    pub fn cancel(&mut self) {
+        self.pending_at_ms = None;
+    }
+
+    /// Whether a value is waiting for its quiet period.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.pending_at_ms.is_some()
+    }
+
     /// Emit once after a full quiet period elapsed. Returns `Some(())`
     /// exactly once per coalesced burst.
     pub fn poll(&mut self, now_ms: u64) -> Option<()> {

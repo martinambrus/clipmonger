@@ -2028,6 +2028,77 @@ fn t511_primary_policy() {
     stop_owner(&stop, owner);
 }
 
+#[test]
+fn a_short_primary_selection_replaces_the_pending_one() {
+    let Some((_guard, xvfb)) = fixture("a_short_primary_selection_replaces_the_pending_one") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let behavior = OwnerConfig {
+        selection: "PRIMARY",
+        text: Arc::new(Mutex::new(b"already selected".to_vec())),
+        html: Arc::new(Mutex::new(Vec::new())),
+        silent: false,
+        refuse_timestamp: false,
+        incr_threshold: 0,
+        truncate_incr: false,
+        reown: Arc::new(AtomicUsize::new(0)),
+        owned: Arc::new(AtomicBool::new(false)),
+        targets_gate: None,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let owner = spawn_owner(
+        &display,
+        behavior.clone(),
+        Arc::clone(&stop),
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(None)),
+    );
+    assert!(
+        poll_until(Duration::from_secs(5), || {
+            behavior.owned.load(Ordering::SeqCst).then_some(())
+        })
+        .is_some(),
+        "primary owner never claimed PRIMARY"
+    );
+    let set_primary = |value: &[u8]| {
+        *behavior
+            .text
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = value.to_vec();
+        behavior.reown.fetch_add(1, Ordering::SeqCst);
+    };
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(true, 1000))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Primary])
+        .expect("monitor subscribe primary");
+    let mut next_primary = |budget: Duration| {
+        poll_until(budget, || {
+            monitor
+                .poll(Duration::from_millis(50))
+                .unwrap()
+                .into_iter()
+                .find(|event| event.origin == CaptureOrigin::Primary)
+        })
+    };
+    assert!(
+        next_primary(Duration::from_secs(5)).is_some(),
+        "the subscription snapshot never arrived"
+    );
+
+    set_primary(b"a long selection still settling");
+    thread::sleep(Duration::from_millis(200));
+    set_primary(b"x");
+    assert_eq!(
+        next_primary(Duration::from_millis(2500)),
+        None,
+        "the replaced selection was still emitted"
+    );
+
+    stop_owner(&stop, owner);
+}
+
 // ---------------------------------------------------------------------------
 // t506: hotkey register conflict + synthesized keypress
 // ---------------------------------------------------------------------------
