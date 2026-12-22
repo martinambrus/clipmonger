@@ -7,11 +7,10 @@ import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
 import Clutter from 'gi://Clutter';
 import { notify } from 'resource:///org/gnome/shell/ui/main.js';
-import type { CaptureRelay } from './capture.js';
+import { windowAppIds, type CaptureRelay } from './capture.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
 import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, requestedPasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs, PRESS_TARGET_MAX_AGE_MS, type AssistDone } from './pasteplan.js';
-import { windowAppIds } from './capture.js';
 
 /** Pause between the focus settling and the injected Ctrl+V. */
 const POLL_MS = 25;
