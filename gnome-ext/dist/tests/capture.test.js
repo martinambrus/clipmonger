@@ -2737,10 +2737,11 @@ test('bounded charset conversion applies limits to the UTF-8 byte length', async
         }
     }
 });
-test('MIME timeout uses St text negotiation even when bounded transfer is available', async () => {
+test('MIME timeout with a bare Mutter text target uses St text negotiation', async () => {
     const f = fixture();
     mimeRead = () => new Promise(() => { });
-    boundedTransfer = () => { assert.fail('unknown text target must use St'); };
+    nativeMimeTypes = ['text/plain'];
+    boundedTransfer = () => { assert.fail('a bare text target must use St'); };
     try {
         const poll = f.poll();
         await expireClipboardRead();
@@ -8851,4 +8852,59 @@ t28Test('without focus notifications identical content stays one report', async 
     finally {
         display.connect = connect;
     }
+});
+// A list of formats is what shows a password mark, so no list means no read.
+function t28Unlisted(name, run) {
+    test(`t28 B ${name}`, async () => {
+        const f = fixture();
+        const log = console.log;
+        const logs = [];
+        console.log = message => logs.push(String(message));
+        try {
+            await run(f, logs);
+        }
+        finally {
+            console.log = log;
+            f.relay.stop();
+        }
+    });
+}
+const t28Outages = (logs) => logs.filter(line => line.includes('clipboard formats unavailable'));
+t28Unlisted('no format list reads and reports nothing until one answers', async (f, logs) => {
+    mimeRead = () => new Promise(() => { });
+    for (let i = 0; i < 3; i++) {
+        const poll = f.poll();
+        await expireClipboardRead();
+        await poll;
+    }
+    assert.equal(f.frames.length, 0);
+    assert.equal(textReads, 0);
+    assert.deepEqual(contentReads, []);
+    assert.equal(t28Outages(logs).length, 1);
+    assert.ok(t28Outages(logs)[0].startsWith('clipmonger: '));
+    assert.ok(!logs.some(line => line.includes(text)));
+    mimeRead = () => ['text/plain'];
+    await f.poll();
+    assert.deepEqual(flags(f.frames), [true]);
+    mimeRead = () => { throw new Error('gone'); };
+    await f.poll();
+    await f.poll();
+    assert.equal(t28Outages(logs).length, 2, 'a successful listing re-arms the log');
+});
+t28Unlisted('a failed St listing still sees the password mark in Mutter\'s list', async (f) => {
+    mimeRead = () => Promise.reject(new Error('no list'));
+    nativeMimeTypes = ['text/plain', PASSWORD_HINT_MIME];
+    await f.poll();
+    assert.equal(textReads, 0);
+    assert.equal(f.frames.length, 1);
+    assert.equal(f.frames[0].params.event.sensitive, true);
+    assert.ok(!f.frames[0].params.payloads || Object.keys(f.frames[0].params.payloads).length === 0);
+});
+t28Unlisted('a failed St listing captures by Mutter\'s list', async (f, logs) => {
+    mimeRead = () => Promise.reject(new Error('no list'));
+    nativeMimeTypes = ['text/plain', 'image/png'];
+    await f.poll();
+    assert.deepEqual(contentReads, ['image/png']);
+    assert.deepEqual(Object.keys(payloadMap(f.frames[0].params.payloads)).sort(), ['image/png', 'text/plain']);
+    assert.equal(t28Outages(logs).length, 0);
 });
