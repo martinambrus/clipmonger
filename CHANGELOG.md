@@ -168,6 +168,50 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- A copy refused as private now uses up **Ignore next copy**, so the copy after
+  it is stored as usual. On Linux, a copy skipped with **Ignore next copy** is
+  no longer stored when it also arrives through the second clipboard
+  connection.
+
+- On KDE, a password that Klipper puts back on the clipboard is no longer
+  stored when the marked copy before it could not be read.
+
+- A copy that could not be saved is stored when it is offered again, instead of
+  being taken for a duplicate.
+
+- Clipmonger refuses to start when the system gives it no random bytes, instead
+  of creating a login token that could be guessed.
+
+- Large items left on disk by a crash or a failed save are now erased, and so
+  are copies of the history left by a backup or restore that was stopped.
+
+- **Purge removed clips** now reports an error instead of "0 purged".
+
+- A second damaged database no longer overwrites the copy kept of an earlier
+  one, and a large item is reported as not saved when its folder cannot be
+  written safely to disk.
+
+- The same text copied from programs that name its format differently is one
+  history entry, and the clip used last stays on top when two are used at
+  almost the same time.
+
+- Closing a program no longer stores its last copy again after you pasted or
+  typed another clip, or when only line endings or an invisible byte order
+  mark differ.
+
+- Popup search no longer finds a file list by file names it no longer holds.
+
+- Office copies whose text is only invisible characters keep their picture, and
+  so do short copies with a picture on Windows. Blank formatted copies that
+  start with a DOCTYPE are recognised as blank; ones with list markers or a
+  background picture are kept.
+
+- An empty line in a list of programs no longer matches programs without a
+  name.
+
+- `clipmonger-cli add` says in words when the input is over the size limit, and
+  stores a "too large" entry if the limit is lowered during the upload.
+
 - On GNOME, capture waits until the denylist has been loaded from
   Clipmonger, so a copy made right after login or a restart is checked against
   the full list. Changes to the denylist in the extension's settings apply
@@ -236,8 +280,8 @@ reserved for the release that passes all seg-11 §5 gates.
   input, it retries once instead of failing.
 
 - **Ignore next copy** is no longer used up by a copy that would not have been
-  stored anyway: a private copy, an empty one, or one whose formats are all
-  over their own size limits.
+  stored anyway because it is empty or because its formats are all over their
+  own size limits.
 
 - A copy whose formats are all over their size limits is no longer ignored
   when it comes right after a paste from Clipmonger.
