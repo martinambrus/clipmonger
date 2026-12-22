@@ -8507,6 +8507,57 @@ t26Test('R16 the kept text of a too large copy the daemon skipped is not reporte
     await f.poll();
     assert.equal(f.frames.length, 1);
 }, t26SmallLimit);
+for (const [name, accepted, total] of [
+    ['R17 after a lock the kept text of a copy stored as too large is still reported', true, 1],
+    ['R18 after a lock the kept text of a skipped too large copy is still not reported', false, 0],
+])
+    t26Test(name, async (f) => {
+        await t26Oversized(f, accepted);
+        // The daemon knows the copy, so it does not accept the report made after the lock.
+        f.respond({ accepted: false });
+        f.relay.stop();
+        const relay = new CaptureRelay(t26Ipc(f), t26SmallLimit(), 500, f.relay.privacyMemory);
+        relay.start();
+        const poll = () => relay.pollOnce();
+        try {
+            await poll();
+            await poll();
+            assert.deepEqual(flags(f.frames), [false, true], 'the copy is reported again as an initial one');
+            t26Quit();
+            await poll();
+            await poll();
+            assert.deepEqual(t26Reports(f.frames).slice(2), Array(total).fill({ 'text/plain': 'ok' }));
+        }
+        finally {
+            relay.stop();
+        }
+    }, t26SmallLimit);
+t26Test('R19 an unknown too large copy found at the start leaves its kept text to be reported', async (f) => {
+    f.relay.initialCapture = true;
+    mimeRead = () => [T26_TEXT, 'image/png'];
+    text = 'ok';
+    contentBytes = new Uint8Array(20);
+    f.respond({ accepted: false });
+    await f.poll();
+    assert.deepEqual(flags(f.frames), [true]);
+    t26Quit();
+    await f.poll();
+    t26KeptText(f, 2, 'ok');
+}, t26SmallLimit);
+t26Test('R20 a too large text with another charset name is not reported again', async (f) => {
+    const latin = 'text/plain;charset=iso-8859-1';
+    f.respond({ accepted: true });
+    boundedTransfer = (_type, _target, bound, stream, _cancel, done) => {
+        stream.write(new Uint8Array(bound).fill(65));
+        queueMicrotask(() => done(null, {}));
+    };
+    await t26Reported(f, [latin]);
+    assert.ok(f.frames[0].params.event.truncated.length > 0);
+    t26Quit(latin);
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+}, t26SmallLimit);
 t26Test('P1 a quit before the first poll reports the kept copy', async (f) => {
     t26Copy(T26_RICH);
     t26Quit();
