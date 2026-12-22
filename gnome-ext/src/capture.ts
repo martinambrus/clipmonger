@@ -303,6 +303,8 @@ function textBearingMime(mime: string): boolean {
 function couldCarryPassword(mime: string): boolean {
   if (textBearingMime(mime)) return true;
   const name = mime.split(';')[0].trim().toLowerCase();
+  // GTK 3 offers every copied picture under this icon name too.
+  if (name === 'text/ico') return false;
   const kind = formatClass(name);
   return kind === 'html' || kind === 'rtf' || kind === 'text'
     || (kind === undefined && name.startsWith('text/'));
