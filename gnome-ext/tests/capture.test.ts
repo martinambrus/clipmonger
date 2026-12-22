@@ -6549,6 +6549,33 @@ t26Test('R12 the kept picture of a captured copy adds no strict skip', async f =
   assert.equal(f.frames.length, 1);
 }, () => new PollDiff({ strict: true }));
 
+t26Test('R13 the kept copy of a marked password that was never read is not reported', async f => {
+  const before = nativeMimeTypes;
+  try {
+    nativeMimeTypes = [T26_TEXT, PASSWORD_HINT_MIME];
+    t26Copy(nativeMimeTypes);
+    nativeMimeTypes = []; t26Emit(null);
+    nativeMimeTypes = [T26_TEXT]; t26Emit(new MemorySource([T26_TEXT]));
+    mimeRead = () => [T26_TEXT];
+    await f.poll(); await f.poll();
+    assert.deepEqual(t26Reports(f.frames), []);
+    // The refusal belongs to that kept copy only.
+    text = 'synthetic later copy'; t26Copy([T26_TEXT]); await f.poll();
+    t26KeptText(f, 1, 'synthetic later copy');
+  } finally { nativeMimeTypes = before; }
+});
+t26Test('P18 a Shell copy made after a password owner left is reported', async f => {
+  const before = nativeMimeTypes;
+  try {
+    nativeMimeTypes = [T26_TEXT, PASSWORD_HINT_MIME];
+    t26Copy(nativeMimeTypes);
+    nativeMimeTypes = []; t26Emit(null); t26Idle();
+    nativeMimeTypes = [T26_TEXT]; t26Emit(new MemorySource([T26_TEXT]));
+    mimeRead = () => [T26_TEXT];
+    await f.poll();
+    t26KeptText(f, 1);
+  } finally { nativeMimeTypes = before; }
+});
 t26Test('P1 a quit before the first poll reports the kept copy', async f => {
   t26Copy(T26_RICH); t26Quit(); await f.poll();
   t26KeptText(f, 1);
