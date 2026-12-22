@@ -303,7 +303,7 @@ pub struct DbInfo {
     pub schema: u64,
     /// Live clips.
     pub clips: u64,
-    /// Removed clips waiting for a purge.
+    /// Deleted clips of which a tombstone row is left.
     pub removed: u64,
     /// The store is a read-only recovery handle.
     pub read_only: bool,
@@ -2586,7 +2586,13 @@ impl Store {
             true,
             || {},
         ) else {
-            return Ok(Some((rowid, false, true)));
+            // A deletion may have taken the payload: nothing left to index.
+            let present = self.lock().query_row(
+                "SELECT EXISTS(SELECT 1 FROM clip_payloads WHERE clip_id=?1 AND mime='text/uri-list')",
+                params![id],
+                |r| r.get::<_, bool>(0),
+            );
+            return Ok(Some((rowid, matches!(present, Ok(false)), true)));
         };
         let Ok(names) = crate::uri_search::basenames(&payload.data) else {
             return Ok(Some((rowid, false, true)));
@@ -2600,7 +2606,8 @@ impl Store {
             tx.execute("INSERT INTO uri_search(clip_id,version,parser_version,names) VALUES(?1,?2,3,?3) ON CONFLICT(clip_id) DO UPDATE SET version=excluded.version,parser_version=excluded.parser_version,names=excluded.names", params![id, version, names]).map_err(|e| db_err(&e))?;
             }
             tx.commit().map_err(|e| db_err(&e))?;
-            Ok(current == Some((rowid,version,purge_generation)))
+            // No payload left means a deletion won the race, not a failure.
+            Ok(current.is_none_or(|current| current == (rowid,version,purge_generation)))
         })().unwrap_or(false);
         Ok(Some((rowid, committed, true)))
     }
@@ -3520,7 +3527,8 @@ impl Store {
                 .is_none_or(|at| now_ms().saturating_sub(at) >= DAY_MS),
         };
         if due {
-            self.scrub(&conn, true)?;
+            // A failed rewrite must not be retried on every call.
+            self.scrub(&conn, true).inspect_err(|_| self.note_erase())?;
         }
         Ok(())
     }
@@ -5448,6 +5456,34 @@ mod tests {
             store.lock().execute("DELETE FROM uri_search", []).unwrap();
         }).unwrap().unwrap();
         assert!(!result.1);
+        assert_eq!(
+            store
+                .lock()
+                .query_row("SELECT count(*) FROM uri_search", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(profile);
+    }
+
+    #[test]
+    fn uri_backfill_of_a_clip_deleted_midway_is_not_a_failure() {
+        let profile = unique_dir("uri-delete-race");
+        let store = Store::open(&profile).unwrap();
+        let id = Uuid::now_v7();
+        store
+            .insert_clip(
+                &sample_clip(id, "", "race", 19),
+                &[("text/uri-list".into(), b"file:///old.txt".to_vec())],
+            )
+            .unwrap();
+        store.lock().execute("DELETE FROM uri_search", []).unwrap();
+        let result = store
+            .backfill_uri_step_with_hook(None, || store.soft_delete(id).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(result.1);
         assert_eq!(
             store
                 .lock()
