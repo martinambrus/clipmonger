@@ -9,7 +9,7 @@ import Clutter from 'gi://Clutter';
 import { notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
-import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, requestedPasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs } from './pasteplan.js';
+import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, requestedPasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs, PRESS_TARGET_MAX_AGE_MS } from './pasteplan.js';
 import { windowAppIds } from './capture.js';
 /** Pause between the focus settling and the injected Ctrl+V. */
 const POLL_MS = 25;
@@ -41,7 +41,8 @@ export class PasteAssist {
     /** Last focused window that is not the popup: stable sequence, time and
      * app identities. */
     lastFocus = null;
-    /** `lastFocus` when the popup took the focus: this popup's paste target. */
+    /** `lastFocus`, stamped when the popup took the focus or a per-clip hotkey
+     * was pressed: the paste target. */
     popupTarget = null;
     constructor(capture = null) { this.capture = capture; }
     /** Track the focus so each popup knows the window it was opened over
@@ -67,7 +68,8 @@ export class PasteAssist {
             if (!focus)
                 return;
             if (focus.get_title?.() === POPUP_TITLE) {
-                this.popupTarget = this.lastFocus;
+                // The target ages from now, however long the window had the focus.
+                this.popupTarget = this.lastFocus && { ...this.lastFocus, at: Date.now() };
             }
             else {
                 this.lastFocus = { id: focus.get_stable_sequence(), at: Date.now(), ids: windowAppIds(focus) };
@@ -105,12 +107,14 @@ export class PasteAssist {
                 return { id, ok: false, injected: false, error: 'paste data incomplete' };
             bytes = joined;
         }
-        const method = resolvePasteMethod(req.methods, this.popupTarget?.ids ?? []);
-        const unsupported = requestedPasteMethod(req.methods, this.popupTarget?.ids ?? []) === 'type';
+        // A target left by an old popup says nothing about where this goes.
+        const recent = this.popupTarget && Date.now() - this.popupTarget.at <= PRESS_TARGET_MAX_AGE_MS ? this.popupTarget.ids : [];
+        const method = resolvePasteMethod(req.methods, recent);
+        const unsupported = requestedPasteMethod(req.methods, recent) === 'type';
         const clipboardOnly = req.clipboard_only || method === 'none';
         // A file list pastes into a file manager as files: Shell's clipboard
         // holds one format, and the paths as text paste nothing there.
-        const files = !clipboardOnly && req.files_b64 && this.popupTarget && pasteWantsFiles(this.popupTarget.ids)
+        const files = !clipboardOnly && req.files_b64 && pasteWantsFiles(recent)
             ? copiedFiles(new TextDecoder().decode(base64Decode(req.files_b64))) : null;
         try {
             if (files !== null)
