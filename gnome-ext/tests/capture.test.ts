@@ -7184,3 +7184,9 @@ test('t28 F a marked copy of configured JSON alone arms the refusal in strict mo
     assert.equal(f.frames.filter(frame => frame.method === 'capture.report' && !(frame.params as any).event.sensitive).length, 0);
   } finally { f.relay.stop(); }
 });
+
+t28Test('a refused copy does not lend its verdict to the earlier content restored after it', async t => {
+  t.wait(5000); mimeRead = () => ['text/plain', PASSWORD_HINT_MIME]; text = 'synthetic secret'; await t.copy();
+  t.wait(500); mimeRead = () => ['text/plain']; text = 'synthetic first clipboard'; await t.copy();
+  assert.equal(t26Reports(t.f.frames).filter(payloads => payloads['text/plain'] === text).length, 1);
+});
