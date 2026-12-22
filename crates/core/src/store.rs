@@ -63,6 +63,12 @@ const DAY_MS: i64 = 86_400_000;
 const TOMBSTONE_MS: i64 = 7 * DAY_MS;
 /// DB file name inside a profile directory.
 const DB_NAME: &str = "clipstore.sqlite3";
+/// Lock file beside the DB: shared while large items are written, exclusive
+/// while files are erased. The DB file itself is left to `SQLite`'s own locks.
+const BLOB_LOCK_NAME: &str = "blobs.lock";
+/// Bounds on the leftover cleanup of one run.
+const LEFTOVER_ENTRIES: usize = 100_000;
+const LEFTOVER_INTENTS: usize = 1000;
 /// DDL for tables and indexes (the FTS table is created separately).
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
@@ -85,6 +91,7 @@ const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS clip_blobs(
   blob_key TEXT PRIMARY KEY, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
   codec TEXT NOT NULL DEFAULT 'raw', created_ms INTEGER NOT NULL);",
+    "CREATE TABLE IF NOT EXISTS blob_intents(blob_key TEXT PRIMARY KEY);",
     "CREATE TABLE IF NOT EXISTS uri_payload_versions(clip_id TEXT PRIMARY KEY, version INTEGER NOT NULL);",
     "CREATE TABLE IF NOT EXISTS uri_search(clip_id TEXT PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, version INTEGER NOT NULL, parser_version INTEGER NOT NULL, names TEXT NOT NULL);",
     "CREATE TRIGGER IF NOT EXISTS uri_payload_insert AFTER INSERT ON clip_payloads WHEN NEW.mime='text/uri-list' BEGIN INSERT INTO uri_payload_versions VALUES(NEW.clip_id,1) ON CONFLICT(clip_id) DO UPDATE SET version=version+1; DELETE FROM uri_search WHERE clip_id=NEW.clip_id; END;",
@@ -2298,8 +2305,6 @@ impl Store {
         self.insert_clip_inner(clip, &[], true)
     }
 
-    // The insert transaction keeps all related writes together.
-    #[allow(clippy::too_many_lines)]
     fn insert_clip_inner(
         &self,
         clip: &Clip,
@@ -2328,20 +2333,30 @@ impl Store {
                 }
             }
         }
-        let _gate = payloads
+        let large = payloads.iter().any(|(_, bytes)| bytes.len() > INLINE_LIMIT);
+        let _gate = large.then(|| self.gate());
+        // Held until the insert is committed or cleaned up, so that no other
+        // process takes these files for leftovers meanwhile.
+        let lock = large
+            .then(|| self.blob_lock())
+            .flatten()
+            .filter(|file| file.lock_shared().is_ok());
+        let ext: Vec<(String, String, String)> = payloads
             .iter()
-            .any(|(_, bytes)| bytes.len() > INLINE_LIMIT)
-            .then(|| self.gate());
-        let mut ext: Vec<(String, String, String)> = Vec::with_capacity(payloads.len());
-        for (mime, bytes) in payloads {
-            if bytes.len() > INLINE_LIMIT {
-                let (key, sha) = Self::blob_key_for(bytes);
-                self.write_blob_file(&key, bytes)?;
-                ext.push((mime.clone(), key, sha));
-            } else {
-                ext.push((mime.clone(), String::new(), String::new()));
-            }
-        }
+            .map(|(mime, bytes)| {
+                let (key, sha) = if bytes.len() > INLINE_LIMIT {
+                    Self::blob_key_for(bytes)
+                } else {
+                    Default::default()
+                };
+                (mime.clone(), key, sha)
+            })
+            .collect();
+        let announced = if large {
+            self.announce_blobs(&ext)?
+        } else {
+            Vec::new()
+        };
         // A capture leaves its identity empty for the store to fill with the
         // canonical hash just computed, so an image decodes once.
         let stored_hash = if clip.content_hash.is_empty() && !payloads.is_empty() {
@@ -2349,6 +2364,66 @@ impl Store {
         } else {
             clip.content_hash.as_str()
         };
+        let written = self.write_clip(
+            clip,
+            payloads,
+            &ext,
+            stored_hash,
+            uri_names.as_deref(),
+            insert_only,
+        );
+        if written.is_err() && !announced.is_empty() {
+            // Refused while another writer holds the lock: the next open
+            // erases them. Without a usable lock no later open could either.
+            let alone = |file: &fs::File| file.unlock().is_ok() && file.try_lock().is_ok();
+            if lock.as_ref().is_none_or(alone) {
+                let _ = self.erase_announced(Some(&announced));
+            }
+        }
+        written
+    }
+
+    /// Record, durably and before any of them is written, which files are not
+    /// there yet: only a recorded file may later be erased as a leftover.
+    fn announce_blobs(&self, ext: &[(String, String, String)]) -> Result<Vec<String>, CoreError> {
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err(&e))?;
+        let mut announced = Vec::new();
+        for (_, key, _) in ext.iter().filter(|(_, key, _)| !key.is_empty()) {
+            let absent = fs::symlink_metadata(self.blobs.join(key))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if absent && !announced.contains(key) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO blob_intents(blob_key) VALUES(?1)",
+                    params![key],
+                )
+                .map_err(|e| db_err(&e))?;
+                announced.push(key.clone());
+            }
+        }
+        tx.commit().map_err(|e| db_err(&e))?;
+        Ok(announced)
+    }
+
+    /// Write the files of a new clip, then its rows in one transaction.
+    // The insert transaction keeps all related writes together.
+    #[allow(clippy::too_many_lines)]
+    fn write_clip(
+        &self,
+        clip: &Clip,
+        payloads: &[(String, Vec<u8>)],
+        ext: &[(String, String, String)],
+        stored_hash: &str,
+        uri_names: Option<&str>,
+        insert_only: bool,
+    ) -> Result<InsertOutcome, CoreError> {
+        for ((_, bytes), (_, key, _)) in payloads.iter().zip(ext) {
+            if !key.is_empty() {
+                self.write_blob_file(key, bytes)?;
+            }
+        }
         let mut conn = self.lock();
         self.uri_epoch.fetch_add(1, Ordering::SeqCst);
         self.uri_incomplete.store(true, Ordering::SeqCst);
@@ -2373,8 +2448,6 @@ impl Store {
         // even if their OS-random IDs collide. General upserts retain their
         // existing behavior. Refuse before DELETE/payload/FTS writes.
         if inserted == 0 {
-            drop(tx);
-            self.discard_unrecorded_blobs(&conn, &ext);
             let message = if insert_only {
                 "metadata-only capture ID already exists"
             } else {
@@ -2383,6 +2456,14 @@ impl Store {
             return Err(CoreError::Unsupported {
                 message: message.to_string(),
             });
+        }
+        // The write lock is now held until the commit, so no sweep can run. One
+        // in another process may have removed a file since it was written or
+        // found above.
+        for ((_, bytes), (_, key, _)) in payloads.iter().zip(ext) {
+            if !key.is_empty() && fs::symlink_metadata(self.blobs.join(key)).is_err() {
+                self.write_blob_file(key, bytes)?;
+            }
         }
         tx.execute(
             "DELETE FROM clip_payloads WHERE clip_id=?1",
@@ -2422,9 +2503,11 @@ impl Store {
                     VALUES(?1,?2,1,NULL,?3,?4)",
                     params![clip.id.to_string(), mime, key, native],
                 ).map_err(|e| db_err(&e))?;
+                tx.execute("DELETE FROM blob_intents WHERE blob_key=?1", params![key])
+                    .map_err(|e| db_err(&e))?;
             }
         }
-        if let Some(names) = &uri_names {
+        if let Some(names) = uri_names {
             tx.execute("INSERT INTO uri_search(clip_id, version, parser_version, names) VALUES(?1, COALESCE((SELECT version FROM uri_payload_versions WHERE clip_id=?1),0), 3, ?2)", params![clip.id.to_string(), names]).map_err(|e| db_err(&e))?;
         }
         tx.execute(
@@ -3697,11 +3780,93 @@ impl Store {
         if unreferenced {
             let _ = self.sweep_pending(None);
         }
+        self.erase_abandoned_blobs();
         let conn = self.lock();
         if erased > 0 || unreferenced || scrub_owed(&conn).is_some() {
             truncate_now(&conn);
         }
         let _ = conn.busy_timeout(STORE_BUSY_TIMEOUT);
+    }
+
+    /// The handle on the blob lock file, creating it when needed.
+    fn blob_lock(&self) -> Option<fs::File> {
+        let path = self.db_path.with_file_name(BLOB_LOCK_NAME);
+        if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+            return None;
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(path).ok()
+    }
+
+    /// Erase what an interrupted insert left: temp files, and finished files
+    /// that were announced and never recorded. Best effort.
+    fn erase_abandoned_blobs(&self) {
+        let _gate = self.gate();
+        let Some(lock) = self.blob_lock() else {
+            return;
+        };
+        // Refused while anyone, in any process, is writing.
+        if lock.try_lock().is_err() || blobs_root_ok(&self.blobs).is_err() {
+            return;
+        }
+        if let Ok(entries) = fs::read_dir(&self.blobs) {
+            for entry in entries.take(LEFTOVER_ENTRIES).flatten() {
+                if entry.file_name().to_str().is_some_and(is_blob_temp_name) {
+                    let _ = remove_blob_file(&entry.path());
+                }
+            }
+        }
+        let _ = self.erase_announced(None);
+    }
+
+    /// Erase announced files that no clip records; `only` limits the keys.
+    /// The caller holds the gate and the blob lock exclusively.
+    fn erase_announced(&self, only: Option<&[String]>) -> Result<(), CoreError> {
+        let mut conn = self.lock();
+        // Looked up first: with nothing to do there is no write lock.
+        let mut keys: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT blob_key FROM blob_intents")
+                .map_err(|e| db_err(&e))?;
+            let rows = stmt.query_map([], |r| r.get(0)).map_err(|e| db_err(&e))?;
+            rows.filter_map(Result::ok)
+                .filter(|key| only.is_none_or(|only| only.contains(key)))
+                .take(LEFTOVER_INTENTS)
+                .collect()
+        };
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err(&e))?;
+        keys.retain(|key| {
+            let recorded = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM clip_blobs WHERE blob_key=?1) \
+                 OR EXISTS(SELECT 1 FROM clip_payloads WHERE blob_key=?1)",
+                params![key],
+                |r| r.get::<_, bool>(0),
+            );
+            match recorded {
+                Ok(true) => true,
+                // A file that cannot be removed keeps its row for a retry.
+                Ok(false) => {
+                    parse_blob_key(key).is_none()
+                        || safe_blob_path(&self.blobs, key)
+                            .and_then(|path| remove_blob_file(&path))
+                            .is_ok()
+                }
+                Err(_) => false,
+            }
+        });
+        for key in &keys {
+            tx.execute("DELETE FROM blob_intents WHERE blob_key=?1", params![key])
+                .map_err(|e| db_err(&e))?;
+        }
+        tx.commit().map_err(|e| db_err(&e))
     }
 
     /// Remove blob rows nothing refers to, with their files; `keys` limits the
@@ -3762,22 +3927,6 @@ impl Store {
             scrubbed(conn)?;
         }
         Ok(())
-    }
-
-    /// Remove files written for an insert that was then refused.
-    fn discard_unrecorded_blobs(&self, conn: &Connection, ext: &[(String, String, String)]) {
-        for (_, key, _) in ext.iter().filter(|(_, key, _)| !key.is_empty()) {
-            let recorded = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM clip_blobs WHERE blob_key=?1)",
-                params![key],
-                |r| r.get::<_, bool>(0),
-            );
-            if matches!(recorded, Ok(false)) {
-                if let Ok(path) = safe_blob_path(&self.blobs, key) {
-                    let _ = fs::remove_file(path);
-                }
-            }
-        }
     }
 
     /// Quarantine orphan blob files; report dangling rows (never delete).
@@ -4542,6 +4691,19 @@ fn sweep_key(conn: &mut Connection, blobs: &Path, key: &str) -> Result<(), CoreE
     tx.commit().map_err(|e| db_err(&e))
 }
 
+/// Exactly the name `write_blob_file_inner` gives a temp file.
+fn is_blob_temp_name(name: &str) -> bool {
+    let canonical = |s: &str| s.parse::<u64>().is_ok_and(|n| n.to_string() == s);
+    let Some(rest) = name.strip_prefix(".tmp-") else {
+        return false;
+    };
+    let mut parts = rest.rsplitn(3, '-');
+    let (Some(counter), Some(pid), Some(key)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    canonical(counter) && canonical(pid) && parse_blob_key(key).is_some()
+}
+
 /// Unlink a regular file; anything else at the path is left alone.
 fn remove_blob_file(path: &Path) -> Result<(), CoreError> {
     let m = match fs::symlink_metadata(path) {
@@ -5291,6 +5453,41 @@ mod tests {
             assert_eq!(std::fs::read_dir(profile.join("blobs")).unwrap().count(), 1);
             let _ = std::fs::remove_dir_all(profile);
         }
+    }
+
+    #[test]
+    fn a_file_swept_while_its_insert_runs_is_written_again() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let profile = unique_dir("swept-mid-insert");
+        let store = Store::open(&profile).unwrap();
+        let bytes = vec![7; super::INLINE_LIMIT + 1];
+        let (key, _) = Store::blob_key_for(&bytes);
+        let file = profile.join("blobs").join(key);
+        // The authorizer runs after the file is written and before the rows
+        // are, which is where a sweep in another process could take it.
+        let swept = file.clone();
+        store
+            .lock()
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if matches!(
+                    ctx.action,
+                    AuthAction::Insert {
+                        table_name: "clips"
+                    }
+                ) {
+                    let _ = std::fs::remove_file(&swept);
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        store
+            .insert_clip(
+                &sample_clip(Uuid::now_v7(), "", "", 1),
+                &[("image/png".into(), bytes.clone())],
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(profile);
     }
 
     #[test]

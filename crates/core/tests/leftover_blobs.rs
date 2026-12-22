@@ -1,12 +1,17 @@
 //! Large-item files no clip owns are erased, wanted files are never removed,
 //! and a purge that fails says so.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
+use clipmonger_core::model::{Clip, Rev};
 use clipmonger_core::store::Store;
 use clipmonger_core::CoreError;
 use rusqlite::Connection;
+use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -36,6 +41,351 @@ fn scratch() -> Scratch {
 
 fn sql(profile: &Path) -> Connection {
     Connection::open(profile.join("clipstore.sqlite3")).unwrap()
+}
+
+/// Larger than the inline limit, so it is stored as a file.
+fn large(fill: u8) -> Vec<u8> {
+    vec![fill; 256 * 1024 + 1]
+}
+
+/// The file name the store gives these bytes.
+fn key(bytes: &[u8]) -> String {
+    let hex = Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |mut hex, b| {
+            write!(hex, "{b:02x}").unwrap();
+            hex
+        });
+    format!("{}-{}", &hex[..32], bytes.len())
+}
+
+fn insert(store: &Store, contents: &[&[u8]]) -> Result<(), CoreError> {
+    let payloads: Vec<(String, Vec<u8>)> = contents
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| (format!("application/x-test-{i}"), bytes.to_vec()))
+        .collect();
+    let clip = Clip {
+        id: Uuid::now_v7(),
+        created_ms: 1,
+        source_app: None,
+        source_os: "linux".to_string(),
+        pinned: false,
+        removed: false,
+        preview: String::new(),
+        search_text: String::new(),
+        formats: Vec::new(),
+        bytes_total: 0,
+        content_hash: String::new(),
+        rev: Rev {
+            wall_ms: 1,
+            dev: "dev-test".to_string(),
+            ctr: 0,
+        },
+        last_used_ms: 1,
+        origin_dev: "dev-test".to_string(),
+        origin: "x11".to_string(),
+    };
+    store.insert_clip(&clip, &payloads).map(|_| ())
+}
+
+fn blob(profile: &Path, bytes: &[u8]) -> PathBuf {
+    profile.join("blobs").join(key(bytes))
+}
+
+/// The name of a temp file a writer of `bytes` would have left.
+fn temp_name(bytes: &[u8]) -> String {
+    format!(".tmp-{}-4242-7", key(bytes))
+}
+
+fn plant_temp(profile: &Path, bytes: &[u8]) -> PathBuf {
+    let path = profile.join("blobs").join(temp_name(bytes));
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn files(profile: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(profile.join("blobs"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A second handle on the lock file behaves like another process.
+fn lock_file(profile: &Path) -> std::fs::File {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.join("blobs.lock"))
+        .unwrap()
+}
+
+fn fail_inserts(profile: &Path) {
+    sql(profile)
+        .execute_batch(
+            "CREATE TRIGGER no_payload BEFORE INSERT ON clip_payloads BEGIN SELECT RAISE(ABORT,'refused'); END;",
+        )
+        .unwrap();
+}
+
+fn allow_inserts(profile: &Path) {
+    sql(profile)
+        .execute_batch("DROP TRIGGER no_payload")
+        .unwrap();
+}
+
+/// What a crash before the commit leaves: the finished file of `bytes`, with
+/// no clip. The other writer's lock keeps the failed insert from cleaning up.
+fn abandon(profile: &Path, store: &Store, bytes: &[u8]) {
+    let writer = lock_file(profile);
+    writer.lock_shared().unwrap();
+    fail_inserts(profile);
+    assert!(insert(store, &[bytes]).is_err());
+    allow_inserts(profile);
+    assert!(blob(profile, bytes).exists());
+}
+
+#[test]
+fn an_abandoned_temp_file_is_erased_at_open() {
+    let profile = scratch();
+    drop(Store::open(&profile).unwrap());
+    let temp = plant_temp(&profile, &large(1));
+    drop(Store::open(&profile).unwrap());
+    assert!(!temp.exists());
+}
+
+#[test]
+fn a_temp_file_dated_in_the_future_is_erased_too() {
+    let profile = scratch();
+    drop(Store::open(&profile).unwrap());
+    let temp = plant_temp(&profile, &large(2));
+    std::fs::File::options()
+        .write(true)
+        .open(&temp)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(365 * 86_400))
+        .unwrap();
+    drop(Store::open(&profile).unwrap());
+    assert!(!temp.exists());
+}
+
+#[test]
+fn a_finished_file_left_without_a_clip_is_erased_at_the_next_open() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    let bytes = large(3);
+    abandon(&profile, &store, &bytes);
+    drop(store);
+    drop(Store::open(&profile).unwrap());
+    assert_eq!(files(&profile), Vec::<String>::new());
+}
+
+#[test]
+fn a_failed_insert_leaves_no_new_file() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    fail_inserts(&profile);
+    assert!(insert(&store, &[&large(4), &large(5)]).is_err());
+    assert_eq!(files(&profile), Vec::<String>::new());
+}
+
+#[test]
+fn a_failed_insert_removes_only_the_file_it_added() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    let (recorded, unrecorded, new) = (large(6), large(7), large(8));
+    insert(&store, &[&recorded]).unwrap();
+    std::fs::write(blob(&profile, &unrecorded), &unrecorded).unwrap();
+    fail_inserts(&profile);
+    assert!(insert(&store, &[&recorded, &unrecorded, &new]).is_err());
+    assert_eq!(std::fs::read(blob(&profile, &recorded)).unwrap(), recorded);
+    assert_eq!(
+        std::fs::read(blob(&profile, &unrecorded)).unwrap(),
+        unrecorded
+    );
+    assert!(!blob(&profile, &new).exists());
+}
+
+#[test]
+fn files_of_a_database_set_aside_survive_a_fresh_one() {
+    let profile = scratch();
+    let bytes = large(9);
+    insert(&Store::open(&profile).unwrap(), &[&bytes]).unwrap();
+    let db = profile.join("clipstore.sqlite3");
+    std::fs::write(&db, [0x5a_u8; 4096]).unwrap();
+    assert!(matches!(
+        Store::open(&profile),
+        Err(CoreError::Corrupt { .. })
+    ));
+    for name in [
+        "clipstore.sqlite3",
+        "clipstore.sqlite3-wal",
+        "clipstore.sqlite3-shm",
+    ] {
+        let _ = std::fs::remove_file(profile.join(name));
+    }
+    drop(Store::open(&profile).unwrap());
+    drop(Store::open(&profile).unwrap());
+    assert_eq!(std::fs::read(blob(&profile, &bytes)).unwrap(), bytes);
+}
+
+#[test]
+fn a_database_from_another_profile_does_not_erase_this_profiles_files() {
+    let other = scratch();
+    insert(&Store::open(&other).unwrap(), &[&large(10)]).unwrap();
+    let profile = scratch();
+    let bytes = large(11);
+    insert(&Store::open(&profile).unwrap(), &[&bytes]).unwrap();
+    std::fs::copy(
+        other.join("clipstore.sqlite3"),
+        profile.join("clipstore.sqlite3"),
+    )
+    .unwrap();
+    drop(Store::open(&profile).unwrap());
+    assert_eq!(std::fs::read(blob(&profile, &bytes)).unwrap(), bytes);
+}
+
+#[test]
+fn nothing_is_erased_while_another_writer_holds_the_lock() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    let bytes = large(12);
+    let writer = lock_file(&profile);
+    writer.lock_shared().unwrap();
+    abandon(&profile, &store, &bytes);
+    let temp = plant_temp(&profile, &large(13));
+    drop(Store::open(&profile).unwrap());
+    assert!(temp.exists());
+    assert!(blob(&profile, &bytes).exists());
+    drop(writer);
+    drop(Store::open(&profile).unwrap());
+    assert_eq!(files(&profile), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_recorded_after_it_was_abandoned_is_kept() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    let bytes = large(14);
+    abandon(&profile, &store, &bytes);
+    insert(&store, &[&bytes]).unwrap();
+    drop(Store::open(&profile).unwrap());
+    assert_eq!(std::fs::read(blob(&profile, &bytes)).unwrap(), bytes);
+}
+
+#[test]
+fn a_large_insert_waits_for_a_running_cleanup() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    let cleanup = lock_file(&profile);
+    cleanup.lock().unwrap();
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| insert(&store, &[&large(15)]));
+        std::thread::sleep(Duration::from_millis(700));
+        let waited = !writer.is_finished() && files(&profile).is_empty();
+        cleanup.unlock().unwrap();
+        writer.join().unwrap().unwrap();
+        assert!(waited);
+    });
+    assert!(blob(&profile, &large(15)).exists());
+}
+
+#[test]
+fn only_regular_files_with_our_temp_names_are_erased() {
+    let profile = scratch();
+    drop(Store::open(&profile).unwrap());
+    let blobs = profile.join("blobs");
+    let k = key(&large(16));
+    let mut kept = vec![
+        "notes.txt".to_string(),
+        k.clone(),
+        format!("tmp-{k}-1-2"),
+        format!(".tmp-{k}-1"),
+        format!(".tmp-{k}-01-2"),
+        format!(".tmp-{k}-1-+2"),
+        format!(".tmp-{k}-1-2.bak"),
+        format!(".tmp-{}-1-2", k.to_uppercase()),
+        ".tmp-short-1-2".to_string(),
+    ];
+    for name in &kept {
+        std::fs::write(blobs.join(name), b"keep").unwrap();
+    }
+    let directory = format!(".tmp-{k}-5-5");
+    std::fs::create_dir(blobs.join(&directory)).unwrap();
+    std::fs::write(blobs.join(&directory).join("inside"), b"keep").unwrap();
+    kept.push(directory);
+    std::fs::create_dir(blobs.join("orphan-1")).unwrap();
+    let quarantined = blobs.join("orphan-1").join(temp_name(&large(16)));
+    std::fs::write(&quarantined, b"keep").unwrap();
+    kept.push("orphan-1".to_string());
+    #[cfg(unix)]
+    {
+        let link = format!(".tmp-{k}-6-6");
+        std::os::unix::fs::symlink(blobs.join("notes.txt"), blobs.join(&link)).unwrap();
+        kept.push(link);
+    }
+    kept.sort();
+    let temp = plant_temp(&profile, &large(17));
+    drop(Store::open(&profile).unwrap());
+    assert!(!temp.exists());
+    assert_eq!(files(&profile), kept);
+    assert!(quarantined.exists());
+}
+
+#[test]
+fn a_recovery_open_erases_nothing() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    let bytes = large(18);
+    abandon(&profile, &store, &bytes);
+    drop(store);
+    let temp = plant_temp(&profile, &large(19));
+    drop(Store::open_readonly_recovery(&profile).unwrap());
+    assert!(temp.exists());
+    assert!(blob(&profile, &bytes).exists());
+    drop(Store::open(&profile).unwrap());
+    assert_eq!(files(&profile), Vec::<String>::new());
+}
+
+#[test]
+fn an_unusable_lock_file_only_stops_the_cleanup() {
+    let profile = scratch();
+    drop(Store::open(&profile).unwrap());
+    let _ = std::fs::remove_file(profile.join("blobs.lock"));
+    std::fs::create_dir(profile.join("blobs.lock")).unwrap();
+    let temp = plant_temp(&profile, &large(20));
+    let store = Store::open(&profile).unwrap();
+    insert(&store, &[&large(21)]).unwrap();
+    assert!(temp.exists());
+    assert!(blob(&profile, &large(21)).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_lock_file_is_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let profile = scratch();
+    insert(&Store::open(&profile).unwrap(), &[&large(22)]).unwrap();
+    let mode = std::fs::metadata(profile.join("blobs.lock"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_failed_insert_leaves_no_new_file_without_a_usable_lock() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    let _ = std::fs::remove_file(profile.join("blobs.lock"));
+    std::fs::create_dir(profile.join("blobs.lock")).unwrap();
+    fail_inserts(&profile);
+    assert!(insert(&store, &[&large(23)]).is_err());
+    assert_eq!(files(&profile), Vec::<String>::new());
 }
 
 #[test]
