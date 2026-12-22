@@ -66,6 +66,10 @@ const DB_NAME: &str = "clipstore.sqlite3";
 /// Lock file beside the DB: shared while large items are written, exclusive
 /// while files are erased. The DB file itself is left to `SQLite`'s own locks.
 const BLOB_LOCK_NAME: &str = "blobs.lock";
+const BACKUP_LOCK_NAME: &str = "lock";
+const RESTORE_LOCK_NAME: &str = "restore.lock";
+/// In a restore stage: the restored store opened.
+const RESTORE_DONE_NAME: &str = "installed";
 /// Bounds on the leftover cleanup of one run.
 const LEFTOVER_ENTRIES: usize = 100_000;
 const LEFTOVER_INTENTS: usize = 1000;
@@ -264,6 +268,8 @@ enum RestoreFault {
     RollbackRename,
     OldOpen,
     Close,
+    /// The process dies after the restored store opened: the stage stays.
+    CrashAfterOpen,
 }
 #[cfg(test)]
 thread_local! {
@@ -615,6 +621,134 @@ fn create_private_dir(prefix: &str) -> Result<PathBuf, CoreError> {
 #[cfg(test)]
 thread_local! {
     static FAIL_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Mark a backup's scratch directory as in use. The lock gets its name only
+/// once it is held, so an unheld `lock` always means the backup is gone.
+/// `None` where files cannot be locked; such a directory is never erased.
+fn lock_backup_dir(dir: &Path) -> std::io::Result<Option<fs::File>> {
+    let new = dir.join("lock.new");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&new)?;
+    if file.lock().is_err() {
+        return Ok(None);
+    }
+    fs::rename(new, dir.join(BACKUP_LOCK_NAME))?;
+    Ok(Some(file))
+}
+
+/// Erase the database and blob copies of backups that were killed, from the
+/// temporary directory. A running backup holds its lock and keeps its copy.
+/// Best effort.
+pub fn erase_abandoned_backup_copies() {
+    erase_abandoned_backup_copies_in(&std::env::temp_dir());
+}
+
+fn erase_abandoned_backup_copies_in(temp: &Path) {
+    let Ok(entries) = fs::read_dir(temp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_backup_dir_name) {
+            continue;
+        }
+        // Neither call follows a symlink.
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() || !owned_by_current_user(&metadata) {
+            continue;
+        }
+        let path = entry.path().join(BACKUP_LOCK_NAME);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let Ok(lock) = fs::OpenOptions::new().read(true).write(true).open(&path) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        // Released first: Windows may refuse to remove a directory with an
+        // open file, and nobody takes an abandoned lock again.
+        drop(lock);
+        let _ = fs::remove_dir_all(entry.path());
+    }
+}
+
+/// `cm-backup-<pid>-<n>-<uuid>`, as [`create_private_dir`] names it.
+fn is_backup_dir_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("cm-backup-") else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    parts.next().is_some_and(is_number)
+        && parts.next().is_some_and(is_number)
+        && parts.next().is_some_and(is_simple_uuid)
+        && parts.next().is_none()
+}
+
+/// `.restore-<pid>-<uuid>`, as [`create_stage_root`] names it.
+fn is_restore_stage_name(name: &str) -> bool {
+    name.strip_prefix(".restore-")
+        .and_then(|rest| rest.split_once('-'))
+        .is_some_and(|(pid, id)| is_number(pid) && is_simple_uuid(id))
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_simple_uuid(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(unix)]
+#[allow(unsafe_code)] // std has no safe way to ask for the user id.
+fn owned_by_current_user(metadata: &fs::Metadata) -> bool {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    std::os::unix::fs::MetadataExt::uid(metadata) == user
+}
+
+#[cfg(not(unix))]
+fn owned_by_current_user(_metadata: &fs::Metadata) -> bool {
+    // The temporary directory is per user there.
+    true
+}
+
+/// The lock that restores share while they own a stage, and that the cleanup
+/// of stages needs alone.
+fn restore_lock(profile: &Path) -> Result<fs::File, CoreError> {
+    let path = profile.join(RESTORE_LOCK_NAME);
+    if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
+        return Err(CoreError::Unsupported {
+            message: format!("managed component is not a file: {}", path.display()),
+        });
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path).map_err(CoreError::Io)
+}
+
+/// Whether an abandoned stage holds nothing that is needed: the restore
+/// finished, or it never moved the old data in.
+fn restore_stage_is_expendable(stage: &Path) -> bool {
+    if fs::symlink_metadata(stage.join(RESTORE_DONE_NAME)).is_ok_and(|m| m.is_file()) {
+        return true;
+    }
+    let old = stage.join("old");
+    match fs::symlink_metadata(&old) {
+        Ok(metadata) => {
+            metadata.is_dir() && fs::read_dir(old).is_ok_and(|mut entries| entries.next().is_none())
+        }
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Sync directory entries after creating or renaming files (Unix only).
@@ -1670,10 +1804,13 @@ fn copy_new(src: &Path, dst: &Path) -> std::io::Result<()> {
 struct TmpGuard {
     /// Directory to remove.
     path: PathBuf,
+    /// Held while the directory is in use.
+    lock: Option<fs::File>,
 }
 
 impl Drop for TmpGuard {
     fn drop(&mut self) {
+        drop(self.lock.take());
         let _ = fs::remove_dir_all(&self.path);
     }
 }
@@ -3830,11 +3967,49 @@ impl Store {
             let _ = self.sweep_pending(None);
         }
         self.erase_abandoned_blobs();
+        self.erase_abandoned_restores();
         let conn = self.lock();
         if erased > 0 || unreferenced || scrub_owed(&conn).is_some() {
             truncate_now(&conn);
         }
         let _ = conn.busy_timeout(STORE_BUSY_TIMEOUT);
+    }
+
+    /// Erase the stages of restores that ended without removing them. A stage
+    /// that still holds the old database, with no sign that the restore
+    /// finished, may be the only good copy and stays. Best effort.
+    fn erase_abandoned_restores(&self) {
+        let Some(profile) = self.db_path.parent() else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(profile) else {
+            return;
+        };
+        let stages: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(is_restore_stage_name)
+                    // Does not follow a symlink.
+                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            })
+            .map(|entry| entry.path())
+            .collect();
+        if stages.is_empty() {
+            return;
+        }
+        let Ok(lock) = restore_lock(profile) else {
+            return;
+        };
+        // Refused while a restore, in any process, is under way.
+        if lock.try_lock().is_err() {
+            return;
+        }
+        for stage in stages.iter().filter(|s| restore_stage_is_expendable(s)) {
+            let _ = fs::remove_dir_all(stage);
+        }
     }
 
     /// The handle on the blob lock file, creating it when needed.
@@ -4073,7 +4248,11 @@ impl Store {
         let profile = self.db_path.parent().unwrap_or_else(|| Path::new("."));
         let config_data = config_bytes_for_backup(profile)?;
         let tmp = create_private_dir("cm-backup")?;
-        let _guard = TmpGuard { path: tmp.clone() };
+        let mut guard = TmpGuard {
+            path: tmp.clone(),
+            lock: None,
+        };
+        guard.lock = lock_backup_dir(&tmp).map_err(CoreError::Io)?;
         let tmp_db = tmp.join("clipstore.sqlite3");
         let tmp_blobs = tmp.join("blobs");
         let (clips, referenced, blob_entries, db_bytes) = {
@@ -4356,6 +4535,9 @@ pub struct PreparedRestore {
     cleanup: bool,
     has_config: bool,
     config_warning: Option<&'static str>,
+    /// Shared, so that restores do not block each other. Released after the
+    /// stage is removed.
+    _lock: fs::File,
 }
 
 /// Failed installation, with a usable original Store after successful rollback.
@@ -4386,6 +4568,15 @@ impl PreparedRestore {
                 message: "restore source aliases managed component".to_string(),
             });
         }
+        // Taken before the stage exists, so that no open takes it for abandoned.
+        let lock = restore_lock(&profile)?;
+        match lock.lock_shared() {
+            // Where files cannot be locked, the cleanup cannot lock either.
+            Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
+                return Err(CoreError::Io(error));
+            }
+            _ => {}
+        }
         let stage_root = create_stage_root(&profile)?;
         let mut prepared = Self {
             incoming: stage_root.join("incoming"),
@@ -4395,6 +4586,7 @@ impl PreparedRestore {
             cleanup: true,
             has_config: false,
             config_warning: None,
+            _lock: lock,
         };
         extract_zip(src, &prepared.incoming)?;
         prepared.config_warning = validate_profile(&prepared.incoming)?;
@@ -4500,6 +4692,12 @@ impl PreparedRestore {
             Ok(store) => {
                 // The restored store is already serving: best effort.
                 let _ = fsync_dir(&self.profile);
+                // Without it, a stage left by a crash is kept.
+                let _ = fs::File::create(self.stage_root.join(RESTORE_DONE_NAME));
+                #[cfg(test)]
+                if check_restore_fault(RestoreFault::CrashAfterOpen).is_err() {
+                    self.cleanup = false;
+                }
                 // Cleanup errors leave an owned recovery directory; never roll back
                 // after a serving connection has been published to the caller.
                 Ok(store)

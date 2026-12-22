@@ -124,10 +124,12 @@ fn profile_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             if path.is_dir() {
                 visit(root, &path, files);
             } else {
-                files.push((
-                    path.strip_prefix(root).unwrap().to_path_buf(),
-                    fs::read(path).unwrap(),
-                ));
+                let bytes = fs::read(&path).unwrap();
+                // Restore leaves its empty lock file, which holds no data.
+                if path.ends_with("restore.lock") && bytes.is_empty() {
+                    continue;
+                }
+                files.push((path.strip_prefix(root).unwrap().to_path_buf(), bytes));
             }
         }
     }

@@ -188,5 +188,10 @@ fn private_preparation_preserves_existing_profile_permissions_on_bad_zip() {
         fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
         0o755
     );
-    assert!(fs::read_dir(&profile).unwrap().next().is_none());
+    // Only the restore lock stays behind.
+    let left: Vec<_> = fs::read_dir(&profile)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["restore.lock"]);
 }

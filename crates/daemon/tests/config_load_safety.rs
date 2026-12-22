@@ -690,7 +690,10 @@ fn restore_read_only_config_refuses_before_preservation_or_profile_changes() {
     assert_eq!(bytes, raw);
     assert_eq!(inode, new_inode);
     assert_eq!(after, before);
-    assert_eq!(names(), files);
+    // The restore lock stays, empty.
+    let mut left = names();
+    left.retain(|name| name != "restore.lock");
+    assert_eq!(left, files);
     assert_eq!(profile.backups(), Vec::<PathBuf>::new());
 }
 
