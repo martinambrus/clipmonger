@@ -4699,6 +4699,15 @@ impl DaemonState {
             self.remember_sensitive_selection(transfer, event.origin);
         }
         if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive, event.initial) {
+            // A Klipper refill of a private copy must never stand in for it,
+            // even when the earlier copy went unread.
+            if event.sensitive
+                && event.origin == clipmonger_platform::types::CaptureOrigin::Clipboard
+                && !self.xwayland_mirror(origin)
+            {
+                self.last_capture_read
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             return skipped.map(|_| None);
         }
         // The retained offer must recheck privacy without marking this copy read twice.
