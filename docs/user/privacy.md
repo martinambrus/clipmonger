@@ -54,6 +54,11 @@ only counts that a copy was skipped.
 Not every password manager sets these marks. For those that don't, add them
 to the denylist.
 
+When you close a program, GNOME keeps what it had copied on the clipboard, in
+one format and without the mark. Clipmonger skips that kept copy when the
+original was marked, came from a program on the denylist, or was skipped with
+**Ignore next copy**.
+
 On GNOME, Clipmonger also remembers a marked copy without storing it. When the
 password manager closes and another program (such as a clipboard manager)
 offers the same text again, that copy is skipped too. This memory lasts for
