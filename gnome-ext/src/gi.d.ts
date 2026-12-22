@@ -14,5 +14,7 @@ declare module 'gi://Adw?version=1' { const m: any; export default m; }
 declare module 'resource:///org/gnome/shell/ui/main.js' { export const wm: any; export function notify(title: string, body?: string): void; }
 declare module 'resource:///org/gnome/shell/extensions/extension.js' {
   export class Extension { constructor(init: any); enable(): void; disable(): void; getSettings(): any; }
+}
+declare module 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js' {
   export class ExtensionPreferences { fillPreferencesWindow(window: any): void; getSettings(): any; }
 }
