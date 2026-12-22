@@ -8778,6 +8778,38 @@ t28Test('the user copying the same content again is reported', async (t) => {
     await t.f.poll();
     assert.equal(t.reports(), 2);
 });
+// What Mutter sends when a program replaces its own copy: no owner, a kept
+// copy of the old one and the new copy, all within a millisecond.
+function t28Replace() { t26Emit(null); t26Emit(new MemorySource([T26_TEXT])); }
+t28Test('a program replacing its own copy is reported', async (t) => {
+    t.wait(5000);
+    t28Replace();
+    await t.copy();
+    assert.equal(t.reports(), 2);
+    await t.f.poll();
+    assert.equal(t.reports(), 2);
+});
+t28Test('a program replacing its own copy without input is not a copy', async (t) => {
+    t.wait(60000);
+    t.idle(60000);
+    t28Replace();
+    await t.copy();
+    assert.equal(t.reports(), 1);
+});
+t28Test('a program replacing its own copy in a loop adds nothing', async (t) => {
+    for (let i = 0; i < 12; i++) {
+        t.wait(500);
+        t28Replace();
+        await t.copy();
+    }
+    assert.equal(t.reports(), 1);
+});
+t28Test('a program closing after recent input adds nothing', async (t) => {
+    t.wait(5000);
+    t28Replace();
+    await t.f.poll();
+    assert.equal(t.reports(), 1);
+});
 t28Test('an owner change without recent input is not a copy', async (t) => {
     t.wait(60000);
     t.idle(60000);
