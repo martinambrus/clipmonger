@@ -9195,3 +9195,27 @@ test('t28 C2 a large password keeps its identity across the pieces', async () =>
         f.relay.stop();
     }
 });
+test('t28 C3 an unchanged Office copy has its text decoded once', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain', 'application/x-openoffice-objectdescriptor-xml'];
+    text = 'synthetic office text';
+    // The first-read log line decodes the text for its own purpose.
+    f.relay.loggedFirstRead = true;
+    const decode = TextDecoder.prototype.decode;
+    let decodes = 0;
+    TextDecoder.prototype.decode = function (...args) {
+        const value = decode.apply(this, args);
+        if (value === text)
+            decodes++;
+        return value;
+    };
+    try {
+        for (let poll = 0; poll < 3; poll++)
+            await f.poll();
+        assert.equal(decodes, 1);
+    }
+    finally {
+        TextDecoder.prototype.decode = decode;
+        f.relay.stop();
+    }
+});
