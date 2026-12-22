@@ -65,6 +65,47 @@ class ClipboardReads {
             stop();
     }
 }
+const HASH_PIECE = 1024 * 1024;
+function after(value, next) {
+    return value instanceof Promise ? value.then(next) : next(value);
+}
+/** SHA-256 of bytes just read. A large payload is hashed one piece per main
+ * loop turn, so Shell keeps drawing. null when the reads were cancelled or the
+ * digest failed; the copy then counts as unread. */
+function hashRead(reads, bytes) {
+    if (bytes.length <= HASH_PIECE)
+        return nativeSha256(bytes);
+    if (reads.cancelled)
+        return null;
+    return new Promise((resolve) => {
+        let idle = null;
+        const unwatch = reads.watch(() => {
+            if (idle !== null)
+                GLib.source_remove(idle);
+            done(null);
+        });
+        function done(hash) { unwatch(); resolve(hash); }
+        let checksum;
+        let offset = 0;
+        const step = () => {
+            idle = null;
+            try {
+                checksum ??= GLib.Checksum.new(GLib.ChecksumType.SHA256);
+                checksum.update(bytes.subarray(offset, offset + HASH_PIECE));
+                offset += HASH_PIECE;
+                if (offset < bytes.length)
+                    idle = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, step);
+                else
+                    done(checksum.get_string());
+            }
+            catch {
+                done(null);
+            }
+            return GLib.SOURCE_REMOVE;
+        };
+        step();
+    });
+}
 /** The clipboard text. get_text may answer via callback or via a returned
  * promise, depending on Shell version; a callback that never fires must
  * not wedge the poll. null distinguishes failure from an answered empty text. */
@@ -153,10 +194,12 @@ function readContent(reads, clipboard, mime) {
     });
 }
 /** Keep only a size hint when the bytes cannot be used; never hash a prefix. */
-function contentOffer(mime, bytes, limit) {
+function contentOffer(reads, mime, bytes, limit) {
     if (bytes.length === 0)
         return { mime, sizeHint: 0 };
-    return bytes.length > limit ? { mime, sizeHint: bytes.length } : { mime, bytes, hash: nativeSha256(bytes) };
+    if (bytes.length > limit)
+        return { mime, sizeHint: bytes.length };
+    return after(hashRead(reads, bytes), hash => hash === null ? null : { mime, bytes, hash });
 }
 /** St treats the standard text targets as UTF-8 unless a charset is declared.
  * Other charsets need conversion so their identities match ordinary UTF-8 text. */
@@ -187,9 +230,23 @@ function normalizedSecret(bytes, charset, truncated, bound) {
         throw new Error('incomplete clipboard identity');
     return utf8;
 }
-function textIdentities(bytes, offer, bounds) {
-    return Object.fromEntries(bounds.map(bound => [bound, (bytes.length <= bound ? offer.hash : undefined)
-            ?? nativeSha256(bytes.subarray(0, bound + 1)) + (bytes.length >= bound + 1 ? ':oversize' : '')]));
+/** The offer with its password identity at each remembered bound. */
+function withIdentities(reads, bytes, offer, bounds, identityBound) {
+    const identityHashes = {};
+    const from = (index) => {
+        if (index === bounds.length)
+            return { ...offer, identityHash: identityHashes[identityBound], identityHashes };
+        const bound = bounds[index];
+        const known = bytes.length <= bound ? offer.hash : undefined;
+        const identity = known ?? after(hashRead(reads, bytes.subarray(0, bound + 1)), hash => hash === null ? null : hash + (bytes.length >= bound + 1 ? ':oversize' : ''));
+        return after(identity, hash => {
+            if (hash === null)
+                return null;
+            identityHashes[bound] = hash;
+            return from(index + 1);
+        });
+    };
+    return from(0);
 }
 /** Mutter caps the native transfer before clipboard bytes enter JavaScript.
  * Older Shell bindings can still use St without guessing from a partial read. */
@@ -233,6 +290,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
             return GLib.SOURCE_REMOVE;
         });
         const unwatch = reads.watch(() => { finish(null); cancellable.cancel(); });
+        // The transfer is over here, so hashing runs outside its watchdog.
         function finish(offer) {
             if (settled)
                 return;
@@ -264,10 +322,10 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
                         converting = false;
                         const offer = bytes.length > Math.min(limit, maxBytes)
                             ? { mime, sizeHint: bytes.length, sizeUnknown: size >= readSize }
-                            : contentOffer(mime, bytes, Math.min(limit, maxBytes));
+                            : contentOffer(reads, mime, bytes, Math.min(limit, maxBytes));
                         // A complete content digest already identifies this bounded text.
-                        const identityHashes = textIdentities(bytes, offer, identityBounds);
-                        finish({ ...offer, identityHash: identityHashes[identityBound], identityHashes });
+                        finish(after(offer, made => made === null ? null
+                            : withIdentities(reads, bytes, made, identityBounds, identityBound)));
                         return;
                     }
                     if (normalizeText) {
@@ -277,7 +335,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
                         converting = false;
                         finish(bytes.length > Math.min(limit, maxBytes)
                             ? { mime, sizeHint: bytes.length, sizeUnknown: size >= readSize }
-                            : contentOffer(mime, bytes, Math.min(limit, maxBytes)));
+                            : contentOffer(reads, mime, bytes, Math.min(limit, maxBytes)));
                         return;
                     }
                     // Reaching the bound says nothing about the unseen suffix.
@@ -286,7 +344,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
                     else if (size > Math.min(limit, maxBytes))
                         finish({ mime, sizeHint: size });
                     else
-                        finish(contentOffer(mime, output.steal_as_bytes().get_data() ?? new Uint8Array(), Math.min(limit, maxBytes)));
+                        finish(contentOffer(reads, mime, output.steal_as_bytes().get_data() ?? new Uint8Array(), Math.min(limit, maxBytes)));
                 }
                 catch {
                     // Conversion sees the same bytes and bound for this owner, so a
@@ -325,15 +383,13 @@ async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes,
         if (value === null)
             return null;
         const bytes = new TextEncoder().encode(value);
-        const offer = contentOffer(normalizeText ? 'text/plain' : mime, bytes, Math.min(limit, maxBytes));
-        if (identity) {
-            offer.identityHashes = textIdentities(bytes, offer, identityBounds);
-            offer.identityHash = offer.identityHashes[identityBound];
-        }
-        return offer;
+        const offer = await contentOffer(reads, normalizeText ? 'text/plain' : mime, bytes, Math.min(limit, maxBytes));
+        if (offer === null || !identity)
+            return offer;
+        return withIdentities(reads, bytes, offer, identityBounds, identityBound);
     }
     const bytes = await readContent(reads, clipboard, target);
-    return bytes === null ? null : contentOffer(mime, bytes, Math.min(limit, maxBytes));
+    return bytes === null ? null : contentOffer(reads, mime, bytes, Math.min(limit, maxBytes));
 }
 /** Mutter's own list of the offered formats, or null when it cannot say. */
 function nativeMimes(selection) {
