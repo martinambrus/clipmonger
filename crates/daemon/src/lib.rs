@@ -8054,14 +8054,43 @@ impl DaemonState {
 }
 
 #[cfg(test)]
+mod test_dir {
+    use std::path::{Path, PathBuf};
+
+    /// A test profile, removed when the test that made it ends.
+    pub(crate) struct TestDir(pub(crate) PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for TestDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for TestDir {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use serde_json::Value;
+
+    use super::test_dir::TestDir;
 
     use super::{now_ms, CapsAggregator, DaemonState};
 
     #[test]
     fn gesture_token_spends_once_and_only_for_its_target() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-{}", std::process::id()));
+        let dir = TestDir(std::env::temp_dir().join(format!("cm-gesture-{}", std::process::id())));
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         assert!(
@@ -8090,7 +8119,8 @@ mod tests {
 
     #[test]
     fn gesture_entropy_failure_leaves_no_entry() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-fail-{}", std::process::id()));
+        let dir =
+            TestDir(std::env::temp_dir().join(format!("cm-gesture-fail-{}", std::process::id())));
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         let mut failing = || Err(clipmonger_core::entropy::Error::UNSUPPORTED);
@@ -8102,7 +8132,9 @@ mod tests {
 
     #[test]
     fn gesture_zero_then_success_retries() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-zero-ok-{}", std::process::id()));
+        let dir = TestDir(
+            std::env::temp_dir().join(format!("cm-gesture-zero-ok-{}", std::process::id())),
+        );
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         let mut draws = vec![0u64, 42u64].into_iter();
@@ -8119,7 +8151,9 @@ mod tests {
 
     #[test]
     fn gesture_repeated_zero_exhausts() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-zero-ex-{}", std::process::id()));
+        let dir = TestDir(
+            std::env::temp_dir().join(format!("cm-gesture-zero-ex-{}", std::process::id())),
+        );
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         let mut calls = 0;
@@ -8136,7 +8170,9 @@ mod tests {
 
     #[test]
     fn gesture_collision_then_success_preserves_original() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-coll-ok-{}", std::process::id()));
+        let dir = TestDir(
+            std::env::temp_dir().join(format!("cm-gesture-coll-ok-{}", std::process::id())),
+        );
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         let first = state
@@ -8159,7 +8195,9 @@ mod tests {
 
     #[test]
     fn gesture_collision_exhaustion_leaves_existing_untouched() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-coll-ex-{}", std::process::id()));
+        let dir = TestDir(
+            std::env::temp_dir().join(format!("cm-gesture-coll-ex-{}", std::process::id())),
+        );
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         state
@@ -8176,7 +8214,9 @@ mod tests {
 
     #[test]
     fn gesture_collision_then_entropy_failure_no_fallback() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-coll-fail-{}", std::process::id()));
+        let dir = TestDir(
+            std::env::temp_dir().join(format!("cm-gesture-coll-fail-{}", std::process::id())),
+        );
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         state
@@ -8201,7 +8241,8 @@ mod tests {
 
     #[test]
     fn gesture_poisoned_map_fails_without_authority() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-poison-{}", std::process::id()));
+        let dir =
+            TestDir(std::env::temp_dir().join(format!("cm-gesture-poison-{}", std::process::id())));
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         let _ = std::panic::catch_unwind(|| {
@@ -8217,7 +8258,8 @@ mod tests {
 
     #[test]
     fn gesture_exact_ttl_and_backward_and_wrong_target_burn() {
-        let dir = std::env::temp_dir().join(format!("cm-gesture-ttl-{}", std::process::id()));
+        let dir =
+            TestDir(std::env::temp_dir().join(format!("cm-gesture-ttl-{}", std::process::id())));
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let state = DaemonState::new(store);
         let token = state
@@ -8260,7 +8302,7 @@ mod tests {
             .is_ok());
     }
 
-    pub(super) fn fresh_state(name: &str) -> (std::path::PathBuf, DaemonState) {
+    pub(super) fn fresh_state(name: &str) -> (TestDir, DaemonState) {
         let name: String = name
             .chars()
             .map(|ch| {
@@ -8274,7 +8316,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cm-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = clipmonger_core::Store::open(&dir).expect("store");
-        (dir, DaemonState::new(store))
+        (TestDir(dir), DaemonState::new(store))
     }
 
     #[test]
@@ -13251,7 +13293,8 @@ mod tests {
 
     #[test]
     fn ingest_enforces_max_items_oldest_first() {
-        let dir = std::env::temp_dir().join(format!("cm-retention-{}", std::process::id()));
+        let dir =
+            TestDir(std::env::temp_dir().join(format!("cm-retention-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir);
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let mut config = clipmonger_core::Config::default();
@@ -13272,8 +13315,9 @@ mod tests {
 
     #[test]
     fn scheduled_retention_expires_old_clips_without_a_capture() {
-        let dir =
-            std::env::temp_dir().join(format!("cm-retention-scheduled-{}", std::process::id()));
+        let dir = TestDir(
+            std::env::temp_dir().join(format!("cm-retention-scheduled-{}", std::process::id())),
+        );
         let _ = std::fs::remove_dir_all(&dir);
         let store = clipmonger_core::Store::open(&dir).expect("store");
         let mut config = clipmonger_core::Config::default();
@@ -13410,13 +13454,14 @@ mod restore_tests;
 
 #[cfg(test)]
 mod oversize_source_controls {
+    use super::test_dir::TestDir;
     use super::*;
     use std::cell::Cell;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
-    fn state() -> (PathBuf, DaemonState) {
+    fn state() -> (TestDir, DaemonState) {
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -13430,7 +13475,7 @@ mod oversize_source_controls {
         let store = Store::open(&path).unwrap();
         let mut cfg = clipmonger_core::Config::default();
         cfg.monitor.max_bytes = 4;
-        (path, DaemonState::with_config(store, cfg))
+        (TestDir(path), DaemonState::with_config(store, cfg))
     }
 
     fn entry(mime: &str) -> [OversizeEntry; 1] {

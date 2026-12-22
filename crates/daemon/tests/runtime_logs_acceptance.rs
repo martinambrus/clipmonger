@@ -8,6 +8,28 @@ use serde_json::{json, Value};
 use std::fmt::Write as _;
 use std::fs;
 
+/// A test profile, removed when the test that made it ends.
+struct TestDir(std::path::PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
 fn lines(state: &DaemonState, params: &Value) -> Vec<String> {
     state.handle("logs.tail", params).expect("actual logs.tail")["lines"]
         .as_array()
@@ -40,14 +62,14 @@ fn b64(bytes: &[u8]) -> String {
 )]
 fn runtime_api_and_failed_ingestion_observe_actual_production_behavior() {
     // A separate integration-test binary owns its one process-global daemon sink.
-    let dir = std::env::temp_dir().join(format!(
+    let dir = TestDir(std::env::temp_dir().join(format!(
         "cm-runtime-daemon-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos()
-    ));
+    )));
     fs::create_dir(&dir).expect("unique owned profile");
     let state = DaemonState::new(Store::open(&dir).unwrap());
     state.set_profile_dir(&dir);

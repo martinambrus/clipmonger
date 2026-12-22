@@ -13,11 +13,33 @@ use uuid::Uuid;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn unique_dir(tag: &str) -> PathBuf {
+/// A test profile, removed when the test that made it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+fn unique_dir(tag: &str) -> TestDir {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("cm-contain-{tag}-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TestDir(dir)
 }
 
 fn sample_clip(id: Uuid, preview: &str, last_used_ms: i64) -> Clip {
@@ -1334,7 +1356,8 @@ fn byte_retention_preflights_all_orphans_before_unlinking() {
         }
         let linked = usize::from(!linked_oldest);
         let normal = 1 - linked;
-        let target = unique_dir("byte-retention-target").join("owned");
+        let target_dir = unique_dir("byte-retention-target");
+        let target = target_dir.join("owned");
         std::fs::write(&target, &paths[linked].1).unwrap();
         std::fs::remove_file(&paths[linked].0).unwrap();
         std::os::unix::fs::symlink(&target, &paths[linked].0).unwrap();
@@ -1403,7 +1426,8 @@ fn backup_rejects_content_and_metadata_tamper_before_destination_write() {
             }
             _ => unreachable!(),
         }
-        let destination = unique_dir("backup-destination").join("existing.zip");
+        let destination_dir = unique_dir("backup-destination");
+        let destination = destination_dir.join("existing.zip");
         std::fs::write(&destination, b"original-destination").unwrap();
         let err = store.backup_zip(&destination).unwrap_err();
         assert!(

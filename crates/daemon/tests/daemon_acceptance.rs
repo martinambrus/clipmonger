@@ -23,7 +23,29 @@ use serde_json::Value;
 
 static CTR: AtomicU64 = AtomicU64::new(0);
 
-fn fresh_profile(tag: &str) -> PathBuf {
+/// A test profile, removed when the test that made it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+fn fresh_profile(tag: &str) -> TestDir {
     let n = CTR.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "clipmonger-daemon-harness-{}-{tag}-{n}",
@@ -31,7 +53,7 @@ fn fresh_profile(tag: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("harness temp profile must be creatable");
-    dir
+    TestDir(dir)
 }
 
 fn daemon_bin() -> &'static str {

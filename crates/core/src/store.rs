@@ -5924,13 +5924,13 @@ mod tests {
 
     mod delayed_erasure {
         use super::super::*;
-        use super::{sample_clip, unique_dir};
+        use super::{sample_clip, unique_dir, TestDir};
 
         const TRACE: &[u8] = b"QzvDelayedTraceMk";
 
         /// A database too large to rewrite inside a deletion, holding one clip with
         /// a marker. Secure delete is off so that deleting it leaves real traces.
-        fn large_store_with_trace(name: &str) -> (PathBuf, Store, Uuid) {
+        fn large_store_with_trace(name: &str) -> (TestDir, Store, Uuid) {
             let profile = unique_dir(name);
             let store = Store::open(&profile).unwrap();
             for i in 0..24_u8 {
@@ -6787,11 +6787,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn unique_dir(tag: &str) -> PathBuf {
+    /// A test profile, removed when the test that made it ends.
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for TestDir {
+        type Target = std::path::Path;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl AsRef<std::path::Path> for TestDir {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    fn unique_dir(tag: &str) -> TestDir {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("cm-self-{tag}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        TestDir(dir)
     }
 
     fn sample_clip(id: Uuid, preview: &str, search_text: &str, last_used_ms: i64) -> Clip {
@@ -6857,7 +6879,7 @@ mod tests {
         }
     }
 
-    fn rollback_fixture(tag: &str) -> (PathBuf, Uuid, rusqlite::Connection) {
+    fn rollback_fixture(tag: &str) -> (TestDir, Uuid, rusqlite::Connection) {
         let profile = unique_dir(tag);
         let store = Store::open(&profile).unwrap();
         let sentinel = sample_clip(Uuid::now_v7(), "sentinel", "sentinel", 17);
@@ -7600,7 +7622,7 @@ mod tests {
         assert_eq!(after, before + 2);
     }
 
-    fn same_timestamp_clips(tag: &str) -> (PathBuf, Store, [Uuid; 3]) {
+    fn same_timestamp_clips(tag: &str) -> (TestDir, Store, [Uuid; 3]) {
         let profile = unique_dir(tag);
         let store = Store::open(&profile).unwrap();
         let ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
@@ -8058,7 +8080,8 @@ mod tests {
         let keep = sample_clip(Uuid::now_v7(), "keep", "keep", 1_700_000_009_000);
         let _ = store.insert_clip(&keep, &text_payloads("keep")).unwrap();
         drop(store);
-        let evil = unique_dir("restore-evil").join("evil.zip");
+        let evil_dir = unique_dir("restore-evil");
+        let evil = evil_dir.join("evil.zip");
         {
             let file = std::fs::File::create(&evil).unwrap();
             let mut w = zip::ZipWriter::new(file);
@@ -8070,7 +8093,8 @@ mod tests {
             w.finish().unwrap();
         }
         assert!(Store::restore_zip(&evil, &profile).is_err());
-        let bad = unique_dir("restore-bad").join("bad.zip");
+        let bad_dir = unique_dir("restore-bad");
+        let bad = bad_dir.join("bad.zip");
         {
             let file = std::fs::File::create(&bad).unwrap();
             let mut w = zip::ZipWriter::new(file);
@@ -8111,7 +8135,7 @@ mod tests {
         let _report = store.gc_blobs(1_700_000_008_100);
         assert!(!profile.join("blobs").join("planted-orphan").exists());
         let mut found = false;
-        let mut stack = vec![profile.clone()];
+        let mut stack = vec![profile.to_path_buf()];
         while let Some(dir) = stack.pop() {
             for e in std::fs::read_dir(&dir).unwrap().flatten() {
                 let p = e.path();
