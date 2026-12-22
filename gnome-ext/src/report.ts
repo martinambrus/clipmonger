@@ -14,7 +14,7 @@ export async function emitCaptureReport(
   officePictures = false,
   initial = false,
   reportKey?: string,
-): Promise<void> {
+): Promise<unknown> {
   // Each attempt uploads again under a fresh clip ID: an earlier report may
   // have consumed its blobs, or the upload may have vanished on reconnect.
   const clip = newClipId();
@@ -28,8 +28,7 @@ export async function emitCaptureReport(
       offers: [...offers.map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes_hint })), ...truncatedOffers],
       truncated,
     };
-    await request(captureReportRequest(nextId(), event, {}, reportKey));
-    return;
+    return request(captureReportRequest(nextId(), event, {}, reportKey));
   }
   const payloads: Array<{ mime: string; inline_b64: string }> = [];
   const eventOffers: CaptureEvent['offers'] = offers.map(offer => ({
@@ -47,7 +46,7 @@ export async function emitCaptureReport(
       for (const frame of blobPutRequests(nextId, clip, offer.mime, offer.bytes, offer.hash)) await request(frame);
     } else payloads.push({ mime: offer.mime, inline_b64: base64Encode(offer.bytes) });
   }
-  await request(report);
+  return request(report);
 }
 
 /** Plan the combined frame before encoding payloads, so large multi-format

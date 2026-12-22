@@ -725,8 +725,8 @@ export class CaptureRelay {
       const privacy = this.diff.preflight(preflightMimes);
       if (mimesKnown) this.hintedOwner = privacy?.kind === 'Sensitive' && privacy.reason === 'password-hint'
         ? ownerGeneration : null;
-      const markHandled = (seen: SeenContent): void => {
-        this.privacyMemory.handled = { generation: ownerGeneration, mimes, seen };
+      const markHandled = (seen: SeenContent, handledMimes = mimes): void => {
+        this.privacyMemory.handled = { generation: ownerGeneration, mimes: handledMimes, seen };
       };
       if (privacy?.kind === 'Sensitive') {
         markHandled(null);
@@ -1024,9 +1024,9 @@ export class CaptureRelay {
       // Only a copy read in full, from the owner it was read from, can be handled.
       const complete = ownerGeneration === this.ownerGeneration && !textMissing
         && !offers.some((offer) => offer.sizeHint === 0 && !officeDocumentOffer(offer.mime));
-      const markFinished = (): void => {
+      const markFinished = (handledMimes?: string[]): void => {
         if (complete) markHandled(Object.fromEntries(offers.flatMap((offer) =>
-          offer.hash ? [[contentFamily(offer.mime), offer.hash]] : [])));
+          offer.hash ? [[contentFamily(offer.mime), offer.hash]] : [])), handledMimes);
       };
       const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now(),
         ownerGeneration: this.selectionHandler === null ? undefined : ownerGeneration });
@@ -1037,15 +1037,23 @@ export class CaptureRelay {
         console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
         const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
         let answered = false;
-        const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey),
+        let reply: unknown;
+        const delivered = await this.deliverReport(decision.fingerprint, async () => { reply = await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey); },
           () => { answered = true; });
-        if (answered) markFinished();
-        else if (delivered) this.unansweredGeneration = ownerGeneration;
+        if (answered) {
+          // A copy stored only as too large has no content in history, so its
+          // smaller formats must still be captured from the kept copy.
+          const metadataOnly = decision.truncated.length > 0 && !decision.officePictures
+            && (reply as { accepted?: unknown } | undefined)?.accepted !== false;
+          const tooLarge = new Set(decision.truncated.map(contentFamily));
+          markFinished(metadataOnly ? mimes.filter(mime => tooLarge.has(contentFamily(mime))) : undefined);
+        } else if (delivered) this.unansweredGeneration = ownerGeneration;
         if (delivered) {
           this.diff.commitReport(decision);
           this.pendingReport = null;
         }
-      } else if (decision.kind === 'Ignore' && decision.reason !== 'empty' && this.unansweredGeneration !== ownerGeneration) {
+      } else if (decision.kind === 'Ignore' && decision.reason !== 'empty' && this.unansweredGeneration !== ownerGeneration
+        && this.privacyMemory.handled?.generation !== ownerGeneration) {
         markFinished();
       }
       this.ipc.relay.recordSuccess();

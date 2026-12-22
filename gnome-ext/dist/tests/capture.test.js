@@ -8473,6 +8473,40 @@ t26Test('P18 a Shell copy made after a password owner left is reported', async (
         nativeMimeTypes = before;
     }
 });
+function t26Oversized(f, accepted) {
+    f.respond({ accepted });
+    text = 'ok';
+    contentBytes = new Uint8Array(20);
+    return t26Reported(f, [T26_TEXT, 'image/png']);
+}
+const t26SmallLimit = () => new PollDiff({ maxBytes: 10 });
+t26Test('R14 the kept text of a copy stored only as too large is reported', async (f) => {
+    await t26Oversized(f, true);
+    assert.deepEqual(t26Reports(f.frames), [{}]);
+    // Later polls see no change; they must not turn the text into a stored one.
+    await f.poll();
+    await f.poll();
+    t26Quit();
+    await f.poll();
+    await f.poll();
+    t26KeptText(f, 2, 'ok');
+}, t26SmallLimit);
+t26Test('R15 the kept picture of a copy stored as too large is not reported again', async (f) => {
+    await t26Oversized(f, true);
+    await f.poll();
+    t26Quit('image/png');
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+}, t26SmallLimit);
+t26Test('R16 the kept text of a too large copy the daemon skipped is not reported', async (f) => {
+    await t26Oversized(f, false);
+    await f.poll();
+    t26Quit();
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+}, t26SmallLimit);
 t26Test('P1 a quit before the first poll reports the kept copy', async (f) => {
     t26Copy(T26_RICH);
     t26Quit();
