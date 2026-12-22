@@ -6621,14 +6621,14 @@ for (const [name, accepted, total] of [
     assert.deepEqual(t26Reports(f.frames).slice(2), Array(total).fill({ 'text/plain': 'ok' }));
   } finally { relay.stop(); }
 }, t26SmallLimit);
-t26Test('R19 an unknown too large copy found at the start leaves its kept text to be reported', async f => {
+t26Test('R19 a too large copy refused at the start may have been skipped, so its kept text stays out', async f => {
   (f.relay as any).initialCapture = true;
   mimeRead = () => [T26_TEXT, 'image/png'];
   text = 'ok'; contentBytes = new Uint8Array(20);
   f.respond({ accepted: false }); await f.poll();
   assert.deepEqual(flags(f.frames), [true]);
-  t26Quit(); await f.poll();
-  t26KeptText(f, 2, 'ok');
+  t26Quit(); await f.poll(); await f.poll();
+  assert.equal(f.frames.length, 1);
 }, t26SmallLimit);
 t26Test('R20 a too large text with another charset name is not reported again', async f => {
   const latin = 'text/plain;charset=iso-8859-1';
