@@ -32,6 +32,45 @@ pub fn is_canonical_hash(hash: &str) -> bool {
 }
 
 fn hash_payloads(payloads: &[(String, Vec<u8>)], pixels: bool) -> String {
+    let items = normalized_items(payloads, pixels);
+    digest(items.iter().map(|(mime, bytes)| (*mime, bytes.as_slice())))
+}
+
+/// The two names platforms give the same UTF-8 plain text.
+const TEXT_SPELLINGS: [&str; 2] = ["text/plain", "text/plain;charset=utf-8"];
+
+/// The hash of `payloads` ([`content_hash`] with `pixels`, else
+/// [`legacy_content_hash`]) first, followed by the hashes they would have
+/// with their plain text under each spelling and under both. Only UTF-8 text
+/// whose entries agree has other spellings.
+pub(crate) fn spelling_hashes(payloads: &[(String, Vec<u8>)], pixels: bool) -> Vec<String> {
+    let items = normalized_items(payloads, pixels);
+    let borrowed = || items.iter().map(|(mime, bytes)| (*mime, bytes.as_slice()));
+    let mut hashes = vec![digest(borrowed())];
+    let mut texts = payloads
+        .iter()
+        .filter(|(mime, _)| TEXT_SPELLINGS.contains(&mime.as_str()));
+    let Some((_, text)) = texts.next() else {
+        return hashes;
+    };
+    if texts.any(|(_, other)| other != text) || std::str::from_utf8(text).is_err() {
+        return hashes;
+    }
+    let normalized = normalize(TEXT_SPELLINGS[0], text);
+    let [plain, utf8] = TEXT_SPELLINGS;
+    for spellings in [&[plain][..], &[utf8], &[plain, utf8]] {
+        let mut variant: Vec<(&str, &[u8])> = borrowed()
+            .filter(|(mime, _)| !TEXT_SPELLINGS.contains(mime))
+            .chain(spellings.iter().map(|mime| (*mime, normalized.as_slice())))
+            .collect();
+        variant.sort_by(|a, b| a.0.cmp(b.0));
+        hashes.push(digest(variant.into_iter()));
+    }
+    hashes
+}
+
+/// Hashed entries in canonical order.
+fn normalized_items(payloads: &[(String, Vec<u8>)], pixels: bool) -> Vec<(&str, Vec<u8>)> {
     let mut items: Vec<(&str, Vec<u8>)> = Vec::with_capacity(payloads.len());
     for (mime, bytes) in payloads {
         if is_native(mime) {
@@ -45,8 +84,12 @@ fn hash_payloads(payloads: &[(String, Vec<u8>)], pixels: bool) -> String {
         items.push((mime.as_str(), normalized));
     }
     items.sort_by(|a, b| a.0.cmp(b.0));
+    items
+}
+
+fn digest<'a>(items: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
     let mut hasher = Sha256::new();
-    for (mime, bytes) in &items {
+    for (mime, bytes) in items {
         hasher.update(mime.as_bytes());
         hasher.update([0x00]);
         hasher.update((bytes.len() as u64).to_le_bytes());
