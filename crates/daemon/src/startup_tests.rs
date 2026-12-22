@@ -914,6 +914,27 @@ fn t15_purged_content_has_no_startup_identity_to_match() {
     );
 }
 
+#[test]
+fn a_failed_purge_is_reported_like_a_failed_clear() {
+    let (path, state) = state("purge-error");
+    seed(&state, 1);
+    let id = rows(&state)["clips"][0]["id"].as_str().unwrap().to_string();
+    state
+        .handle("history.delete", &json!({"clip": id}))
+        .unwrap();
+    let conn = rusqlite::Connection::open(path.join("clipstore.sqlite3")).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER no_delete BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT,'refused'); END;",
+    )
+    .unwrap();
+    let purge = state
+        .handle("history.purge_removed", &json!({}))
+        .unwrap_err();
+    let clear = state.handle("history.clear", &json!({})).unwrap_err();
+    assert_eq!(purge.code, clear.code);
+    assert_eq!(purge.message, clear.message);
+}
+
 #[cfg(linux_x11)]
 #[test]
 fn t15_session_routes_agree_in_child() {

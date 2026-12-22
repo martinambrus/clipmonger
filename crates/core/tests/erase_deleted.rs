@@ -473,7 +473,7 @@ fn clear_history_drops_the_tombstone_of_a_deleted_pinned_clip() {
 
 #[test]
 fn purge_removed_drops_the_tombstone_of_a_deleted_pinned_clip() {
-    pinned_delete_then(|store| assert_eq!(store.purge_removed(), 1));
+    pinned_delete_then(|store| assert_eq!(store.purge_removed().unwrap(), 1));
 }
 
 fn failed_delete_changes_nothing(trigger: &str) {
@@ -570,7 +570,7 @@ fn startup_matching_works_from_tombstones() {
     check(&store, true, "after reopen");
     assert_none_present(&profile, &text.markers, "matching needs no content");
     assert_none_present(&profile, &stub_markers, "matching needs no content");
-    assert_eq!(store.purge_removed(), 2);
+    assert_eq!(store.purge_removed().unwrap(), 2);
     check(&store, false, "after purge");
     assert_healthy(&profile);
 }
@@ -986,7 +986,7 @@ fn purge_of_an_old_style_removed_row_leaves_no_content() {
     victim.insert(&store);
     mark_removed_the_old_way(&profile, &victim.id());
     assert_all_present(&profile, &victim.markers);
-    assert_eq!(store.purge_removed(), 1);
+    assert_eq!(store.purge_removed().unwrap(), 1);
     assert_none_present(&profile, &victim.markers, "purge");
     assert_healthy(&profile);
 }
@@ -1162,7 +1162,7 @@ fn schema_version_and_integrity_survive_every_removal_path() {
             ..default_limits()
         })
         .unwrap();
-    assert_eq!(store.purge_removed(), 4);
+    assert_eq!(store.purge_removed().unwrap(), 4);
     store.clear_history().unwrap();
     store.compact().unwrap();
     drop(store);
