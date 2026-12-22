@@ -5549,12 +5549,12 @@ for (const kind of ['empty', 'no-text', 'unrelated', 'same-shape'] as const) {
       text = kind === 'empty' ? '' : 'secret';
       if (kind === 'unrelated' || kind === 'same-shape') textRead = done => done(null);
       await f.poll(); await f.poll();
-      assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length,
-        kind === 'no-text' ? 0 : 1);
+      // Markup alone arms too: it can carry the password with no text to identify.
+      assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length, 1);
       textRead = done => done('public copy');
       mimeRead = () => kind === 'unrelated' ? ['text/plain'] : ['text/html', 'text/plain;charset=utf-8'];
       ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, kind === 'no-text' ? 2 : 1);
+      assert.equal(f.frames.length, 1);
     } finally { console.warn = warn; f.relay.stop(); }
   });
 }
@@ -6971,5 +6971,29 @@ test('t28 G an unconfigured svg drawing still reports its picture while armed', 
     mimeRead = () => ['image/svg+xml', 'image/png']; ownerChanged!(); await f.poll();
     assert.equal(f.frames.length, 2);
     assert.deepEqual(Object.keys(payloadMap((f.frames[1].params as any).payloads)), ['image/png']);
+  } finally { f.relay.stop(); }
+});
+
+for (const mime of ['text/html', 'text/rtf', 'application/json']) {
+  test(`t28 F a marked copy offering only ${mime} arms the refusal without a read`, async () => {
+    const f = fixture(false, t28Configured());
+    try {
+      mimeRead = () => [mime, PASSWORD_HINT_MIME]; await f.poll();
+      assert.equal(textReads, 0);
+      assert.deepEqual(contentReads, []);
+      assert.equal(f.frames.length, 1);
+      mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
+      assert.equal(f.frames.length, 1);
+      assert.equal(textReads, 0);
+    } finally { f.relay.stop(); }
+  });
+}
+test('t28 F a marked picture arms nothing', async () => {
+  const f = fixture(false, t28Configured());
+  try {
+    mimeRead = () => ['image/png', PASSWORD_HINT_MIME]; await f.poll();
+    mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.length, 2);
+    assert.deepEqual(Object.keys(payloadMap((f.frames[1].params as any).payloads)), ['text/plain']);
   } finally { f.relay.stop(); }
 });
