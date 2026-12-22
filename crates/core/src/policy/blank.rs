@@ -135,20 +135,10 @@ fn doctype_body(text: &str) -> Option<&str> {
     .then_some(body)
 }
 
-/// Public and system identifiers are quoted strings without `=`, which
-/// [`tag`] rejects.
+/// Ends at the first `>`, even a quoted one, as browsers do: skipping further
+/// could hide content that renders.
 fn after_doctype(body: &str) -> Option<&str> {
-    let mut quote = None;
-    let (end, _) = body.char_indices().find(|&(_, c)| {
-        match quote {
-            Some(open) if c == open => quote = None,
-            Some(_) => {}
-            None if matches!(c, '\'' | '"') => quote = Some(c),
-            None => return c == '>',
-        }
-        false
-    })?;
-    Some(&body[end + 1..])
+    body.split_once('>').map(|(_, rest)| rest)
 }
 
 /// A CSS or HTML background can paint a picture on an element without text.
@@ -474,13 +464,16 @@ mod html_tests {
     #[test]
     fn html_skips_doctype_with_quoted_identifiers() {
         let xhtml = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">"#;
-        for doctype in [xhtml, "<!doctype html>", "<!DocType html SYSTEM 'a>b'>"] {
+        for doctype in [xhtml, "<!doctype html>"] {
             assert!(drops(&format!("{doctype} <span> </span>")), "{doctype}");
             assert!(!drops(&format!("{doctype}<img src=x>")), "{doctype}");
         }
+        // Browsers end a DOCTYPE at its first `>`, so this picture renders.
+        assert!(!drops(r#"<!DOCTYPE html PUBLIC "><img src=x>">"#));
+        assert!(drops(r#"<!DOCTYPE html PUBLIC "unterminated>"#));
         for html in [
+            "<!DocType html SYSTEM 'a>b'>",
             "<!DOCTYPE html",
-            r#"<!DOCTYPE html PUBLIC "unterminated>"#,
             "<!DOCTYPEhtml>",
         ] {
             assert!(!drops(html), "{html}");
