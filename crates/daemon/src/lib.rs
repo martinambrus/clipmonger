@@ -1757,11 +1757,23 @@ fn short_windows_capture(origin: &str, min_len: u64, payloads: &[(String, Vec<u8
         .iter()
         .filter(|(mime, _)| capture::plain_text(mime))
         .all(|(_, bytes)| (bytes.len() as u64) < min_len);
+    // A picture is content whatever the length of the text beside it.
+    let pictured = payloads
+        .iter()
+        .any(|(mime, bytes)| mime == "text/html" && has_img_tag(bytes));
     has_text
         && short_text
+        && !pictured
         && payloads.iter().all(|(mime, _)| {
             capture::plain_text(mime) || matches!(mime.as_str(), "text/html" | "text/rtf")
         })
+}
+
+fn has_img_tag(html: &[u8]) -> bool {
+    html.windows(5).any(|window| {
+        window[..4].eq_ignore_ascii_case(b"<img")
+            && (window[4].is_ascii_whitespace() || matches!(window[4], b'/' | b'>'))
+    })
 }
 
 fn report_source_ignored(app: Option<&str>, cfg: &clipmonger_core::Config) -> bool {
@@ -8910,6 +8922,40 @@ mod tests {
             drop(state);
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn short_windows_copy_with_an_html_picture_is_not_short() {
+        let copy = |html: &str| {
+            [
+                ("text/plain".to_string(), b"a".to_vec()),
+                ("text/html".to_string(), html.as_bytes().to_vec()),
+            ]
+        };
+        for html in [
+            "<img src=x>",
+            "<p><IMG\r\nsrc=x></p>",
+            "<img/src=x>",
+            "<img>",
+        ] {
+            assert!(
+                !super::short_windows_capture("windows", 8, &copy(html)),
+                "{html}"
+            );
+        }
+        for html in ["<b>a</b>", "<imgx>", "<img", "img src=x"] {
+            assert!(
+                super::short_windows_capture("windows", 8, &copy(html)),
+                "{html}"
+            );
+        }
+        let (dir, state) = fresh_state("short-html-picture");
+        state.config.lock().unwrap().monitor.min_len = 8;
+        assert!(state
+            .ingest_capture_checked("windows", false, &copy("<img src=x>"))
+            .unwrap());
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
