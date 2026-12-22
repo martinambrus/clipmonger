@@ -148,11 +148,12 @@ from the history still works.
 To keep just one copy out of the history, for example a password you are
 about to copy, choose **Ignore next copy** in the tray menu (or run
 `clipmonger-cli --profile-dir <profile> ignore-next`). The next copy is not
-stored, and monitoring then carries on as before. A copy that would not be
-stored anyway (a private copy, an empty one, or one whose formats are all
-over their own size limits)
-does not use it up, and neither does a copy that is already in the history
-when the GNOME extension reports it again after reconnecting. A copy skipped
+stored, and monitoring then carries on as before. A copy refused as private,
+or because its program is on the ignore list, uses it up too. These copies do
+not use it up: an empty one, one whose formats are all over their own size
+limits, one skipped by strict mode or by a never-store pattern, and one that
+is already in the history when the GNOME extension reports it again after
+reconnecting. A copy skipped
 this way is remembered in memory for an hour, so it is not stored when it is
 reported again while still on the clipboard. Until that copy happens,
 the popup's status line says **the next copy will not be stored**. You can

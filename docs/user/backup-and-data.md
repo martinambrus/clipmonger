@@ -122,13 +122,17 @@ bytes** on the History tab of Settings.
   check on the database.
 - If the check fails, Clipmonger copies the damaged database (with its
   working files) to `clipstore.corrupt-<timestamp>.sqlite3` in the profile
-  folder, logs `startup.store_open_failed` in `logs/daemon.log` and does not
+  folder (with a number after the timestamp if that name is taken), logs `startup.store_open_failed` in `logs/daemon.log` and does not
   start the background service. The popup then reports that the connection
   is lost.
 - Backups carry a SHA-256 checksum of the database and of every blob, and a
   restore checks them before anything is replaced.
 - The database is opened in SQLite's write-ahead-log mode, so a crash or
   power loss does not leave half-written entries.
+- Files left behind by a save, backup or restore that never finished are
+  erased the next time Clipmonger starts. The exception is a `.restore-*`
+  folder that still holds your previous database: it is kept, because it may
+  be the only good copy.
 
 If the database is damaged, recover like this:
 <!-- TODO verify: recovery procedure after a failed quick_check (daemon exits; the original file stays in place) has not been tested end to end. -->
