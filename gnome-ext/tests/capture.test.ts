@@ -6386,3 +6386,21 @@ for (const failedHook of [false, true]) {
     } finally { f.relay.stop(); }
   });
 }
+
+for (const failedHook of [false, true]) {
+  test(`round6 a GTK 3 picture is stored during the refusal, signals ${!failedHook}`, async () => {
+    // The names GTK 3 really offers for a copied picture.
+    const picture = ['image/png', 'image/jpeg', 'image/bmp', 'image/x-icon', 'application/ico', 'image/ico', 'text/ico', 'image/tiff', 'image/webp', 'audio/x-riff'];
+    const f = fixture(failedHook, new PollDiff({ formats: ['text/plain', 'image/png'] }));
+    try {
+      round5Offer(round5Hinted, null); await f.poll();
+      assert.equal((f.relay as any).privacyMemory.uncertainText, true);
+      const before = f.frames.length;
+      round5Offer(picture, null); ownerChanged?.(); await f.poll();
+      assert.equal(f.frames.length, before + 1);
+      assert.deepEqual(Object.keys(payloadMap((f.frames[before].params as any).payloads)), ['image/png']);
+      round5Offer([...picture, 'text/x-note'], null); ownerChanged?.(); await f.poll();
+      assert.equal(f.frames.length, before + 1, 'other text formats still keep the copy out');
+    } finally { f.relay.stop(); }
+  });
+}
