@@ -3443,7 +3443,7 @@ test('a poll finishing after stop neither reports nor warns about owner notifica
     text = 'copy racing disable'; const pending = f.poll();
     f.relay.stop(); release!(); await pending;
     assert.equal(f.frames.length, 0);
-    assert.deepEqual(warnings, ['clipmonger: unidentified password refusal armed for text and markup copies']);
+    assert.deepEqual(warnings, []);
   } finally { console.warn = warn; f.relay.stop(); }
 });
 
@@ -5336,6 +5336,8 @@ test('t24 item5 stopping during MIME discovery remembers the password copy', asy
   const memory = (f.relay as any).privacyMemory;
   let release: (mimes: string[]) => void = () => {};
   mimeRead = () => new Promise(resolve => { release = resolve; });
+  nativeMimeTypes = ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+  ownerChanged!();
   const pending = f.poll();
   f.relay.stop();
   release(['text/plain;charset=utf-8', PASSWORD_HINT_MIME]);
@@ -5723,6 +5725,10 @@ test('round1 D1 cancelled discovery without owner signals refuses text until exp
   const f = fixture(true); const glib = (globalThis as any).__captureShell.GLib;
   const monotonic = glib.get_monotonic_time; let now = 1000000; glib.get_monotonic_time = () => now;
   const memory = (f.relay as any).privacyMemory;
+  mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+  await f.poll();
+  const before = f.frames.length;
+  text = 'pending password';
   let release: (mimes: string[]) => void = () => {};
   mimeRead = () => new Promise(resolve => { release = resolve; });
   const pending = f.poll(); f.relay.stop();
@@ -5731,12 +5737,12 @@ test('round1 D1 cancelled discovery without owner signals refuses text until exp
   const next = new CaptureRelay((f.relay as any).ipc, new PollDiff(), 500, memory);
   try {
     next.start(); await (next as any).pollOnce();
-    assert.equal(f.frames.length, 0, 'cancelling discovery must not expose the pending clipboard after restart');
+    assert.equal(f.frames.length, before, 'cancelling discovery must not expose the pending clipboard after restart');
     now += 3600 * 1000000; await (next as any).pollOnce();
-    assert.equal(f.frames.length, 1, 'a cancelled observation must expire after one hour');
+    assert.equal(f.frames.length, before + 1, 'a cancelled observation must expire after one hour');
     mimeRead = () => ['image/png']; nativeMimeTypes = mimeRead() as string[];
     await (next as any).pollOnce();
-    assert.equal(f.frames.length, 2, 'a different ordinary copy must still be captured');
+    assert.equal(f.frames.length, before + 2, 'a different ordinary copy must still be captured');
   } finally { glib.get_monotonic_time = monotonic; next.stop(); }
 });
 
@@ -6266,4 +6272,81 @@ test('round5 item1 an identity read cancelled by stop cannot be lifted by anothe
     round5Offer(round5Plain, 'password A'); ownerChanged!(); await next.poll();
     assert.equal(f.frames.length, before, 'A must not be reported after B was read');
   } finally { next?.relay.stop(); f.relay.stop(); }
+});
+
+
+// Stop the relay while it waits for the owner's format list.
+async function round5StopInDiscovery(f: Round5Fixture, names: string[]): Promise<void> {
+  let release: (names: string[]) => void = () => {};
+  mimeRead = () => new Promise(resolve => { release = resolve; });
+  const pending = f.poll(); f.relay.stop(); release(names); await pending;
+}
+// What a new relay reports when it is offered unhinted text.
+async function round5ReportsText(f: Round5Fixture, value: string): Promise<number> {
+  const next = round5Restart(f);
+  try {
+    const before = f.frames.length;
+    round5Offer(round5Plain, value); await next.poll();
+    return f.frames.length - before;
+  } finally { next.relay.stop(); }
+}
+
+test('round5 item2 stopping during discovery of an ordinary copy arms nothing', async () => {
+  const f = fixture();
+  try {
+    round5Offer(round5Plain, 'ordinary text'); ownerChanged!();
+    await round5StopInDiscovery(f, round5Plain);
+    assert.equal(await round5ReportsText(f, 'ordinary text'), 1);
+  } finally { f.relay.stop(); }
+});
+
+for (const failedHook of [false, true]) {
+  test(`round5 item2 stopping with nothing known arms nothing, signals ${!failedHook}`, async () => {
+    const f = fixture(failedHook);
+    try {
+      await round5StopInDiscovery(f, round5Plain);
+      assert.equal(await round5ReportsText(f, 'ordinary text'), 1);
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('round5 item2 without signals an ordinary copy replaces the hinted observation', async () => {
+  const f = fixture(true);
+  try {
+    round5Offer(round5Hinted, 'password A'); await f.poll();
+    round5Offer(round5Plain, 'ordinary text'); await f.poll();
+    await round5StopInDiscovery(f, round5Plain);
+    assert.equal(await round5ReportsText(f, 'later ordinary text'), 1);
+  } finally { f.relay.stop(); }
+});
+
+for (const failedHook of [false, true]) {
+  test(`round5 item2 a hinted copy seen by an earlier poll still arms, signals ${!failedHook}`, async () => {
+    const f = fixture(failedHook);
+    try {
+      round5Offer(round5Hinted, 'password A'); await f.poll();
+      text = 'password B'; textRead = done => done(text);
+      await round5StopInDiscovery(f, round5Hinted);
+      assert.equal(await round5ReportsText(f, 'password B'), 0);
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('round5 item2 a marked copy recorded by the owner handler still arms', async () => {
+  const f = fixture();
+  try {
+    round5Offer(round5Hinted, 'password A'); ownerChanged!();
+    await round5StopInDiscovery(f, round5Hinted);
+    assert.equal(await round5ReportsText(f, 'password A'), 0);
+  } finally { f.relay.stop(); }
+});
+
+test('round5 item2 the password hint beyond the format cap still arms', async () => {
+  const f = fixture();
+  try {
+    const names = [...round5Plain, ...Array.from({ length: 256 }, (_, i) => `application/x-test-${i}`), PASSWORD_HINT_MIME];
+    round5Offer(names, 'password A'); ownerChanged!();
+    await round5StopInDiscovery(f, names);
+    assert.equal(await round5ReportsText(f, 'password A'), 0);
+  } finally { f.relay.stop(); }
 });
