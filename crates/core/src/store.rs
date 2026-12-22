@@ -5470,6 +5470,123 @@ mod tests {
         let _ = std::fs::remove_dir_all(profile);
     }
 
+    mod delayed_erasure {
+        use super::super::*;
+        use super::{sample_clip, unique_dir};
+
+        const TRACE: &[u8] = b"QzvDelayedTraceMk";
+
+        /// A database too large to rewrite inside a deletion, holding one clip with
+        /// a marker. Secure delete is off so that deleting it leaves real traces.
+        fn large_store_with_trace(name: &str) -> (PathBuf, Store, Uuid) {
+            let profile = unique_dir(name);
+            let store = Store::open(&profile).unwrap();
+            for i in 0..24_u8 {
+                store
+                    .insert_clip(
+                        &sample_clip(Uuid::now_v7(), "", "filler", 2_000),
+                        &[("application/x-filler".into(), vec![i; 200 * 1024])],
+                    )
+                    .unwrap();
+            }
+            let id = Uuid::now_v7();
+            let body = TRACE.repeat(2000);
+            store
+                .insert_clip(
+                    &sample_clip(id, "", "trace", 1_000),
+                    &[("application/x-trace".into(), body)],
+                )
+                .unwrap();
+            assert!(!is_small(&store.lock()));
+            assert_eq!(scrub_owed(&store.lock()), None);
+            store
+                .lock()
+                .execute_batch("PRAGMA secure_delete=OFF")
+                .unwrap();
+            (profile, store, id)
+        }
+
+        fn trace_on_disk(profile: &Path) -> bool {
+            [DB_NAME.to_string(), format!("{DB_NAME}-wal")]
+                .iter()
+                .filter_map(|name| fs::read(profile.join(name)).ok())
+                .any(|data| data.windows(TRACE.len()).any(|w| w == TRACE))
+        }
+
+        fn age_last_erase(store: &Store, by: Duration) {
+            *store.last_erase.lock().unwrap() = Some(Instant::now().checked_sub(by).unwrap());
+        }
+
+        #[test]
+        fn large_database_is_rewritten_once_deletions_have_been_quiet() {
+            let (profile, store, id) = large_store_with_trace("scrub-quiet");
+            store.soft_delete(id).unwrap();
+            assert!(trace_on_disk(&profile), "control: a trace is left behind");
+            assert_eq!(scrub_owed(&store.lock()).as_deref(), Some("now"));
+
+            age_last_erase(&store, SCRUB_QUIET / 2);
+            store.maintain_erasure().unwrap();
+            assert!(trace_on_disk(&profile), "too early for a rewrite");
+
+            age_last_erase(&store, SCRUB_QUIET);
+            store.maintain_erasure().unwrap();
+            assert!(!trace_on_disk(&profile));
+            assert_eq!(scrub_owed(&store.lock()), None);
+            drop(store);
+            let _ = std::fs::remove_dir_all(profile);
+        }
+
+        #[test]
+        fn retention_traces_in_a_large_database_go_within_a_day() {
+            let (profile, store, _) = large_store_with_trace("scrub-daily");
+            let limits = Limits {
+                max_items: 24,
+                max_images: 0,
+                max_store_bytes: u64::MAX >> 1,
+                max_age_days: 0,
+            };
+            let rewritten_before = |ms: i64| {
+                set_meta(&store.lock(), "scrubbed_ms", &(now_ms() - ms).to_string()).unwrap();
+            };
+            rewritten_before(DAY_MS / 2);
+            assert_eq!(store.enforce_retention(&limits).unwrap(), 1);
+            assert!(trace_on_disk(&profile), "control: a trace is left behind");
+            assert_eq!(scrub_owed(&store.lock()).as_deref(), Some("later"));
+
+            store.maintain_erasure().unwrap();
+            assert!(trace_on_disk(&profile), "at most one rewrite a day");
+
+            rewritten_before(DAY_MS);
+            store.maintain_erasure().unwrap();
+            assert!(!trace_on_disk(&profile));
+            assert_eq!(scrub_owed(&store.lock()), None);
+            drop(store);
+            let _ = std::fs::remove_dir_all(profile);
+        }
+
+        #[test]
+        fn a_reader_only_postpones_the_rewrite_of_a_large_database() {
+            let (profile, store, id) = large_store_with_trace("scrub-reader");
+            let reader = Connection::open(profile.join(DB_NAME)).unwrap();
+            reader.execute_batch("BEGIN").unwrap();
+            reader
+                .query_row("SELECT count(*) FROM clips", [], |r| r.get::<_, i64>(0))
+                .unwrap();
+            store.soft_delete(id).unwrap();
+            age_last_erase(&store, SCRUB_QUIET);
+            store.maintain_erasure().unwrap();
+            assert!(trace_on_disk(&profile), "control: the reader is in the way");
+            assert_eq!(scrub_owed(&store.lock()).as_deref(), Some("now"));
+
+            reader.execute_batch("COMMIT").unwrap();
+            store.maintain_erasure().unwrap();
+            assert!(!trace_on_disk(&profile));
+            assert_eq!(scrub_owed(&store.lock()), None);
+            drop((reader, store));
+            let _ = std::fs::remove_dir_all(profile);
+        }
+    }
+
     #[test]
     fn uri_backfill_of_a_clip_deleted_midway_is_not_a_failure() {
         let profile = unique_dir("uri-delete-race");
