@@ -655,7 +655,10 @@ export class CaptureRelay {
                             source.kept = { of: lost.generation, mime };
                     }
                     this.privacyMemory.copySource = source;
-                    this.judgeOwnerChange(owner);
+                    // A program that replaces its own copy first leaves no owner and a kept
+                    // copy of the old one; neither says anything about the new copy.
+                    if (owner !== null && (lost === null || mime === null))
+                        this.judgeOwnerChange(owner);
                     try {
                         const focus = focusedWindowIds();
                         source.focus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
