@@ -612,12 +612,21 @@ fn create_private_dir(prefix: &str) -> Result<PathBuf, CoreError> {
     )))
 }
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Sync directory entries after creating or renaming files (Unix only).
 /// Filesystems without directory-sync support are accepted.
 ///
 /// # Errors
 /// Returns other I/O errors from opening or syncing the directory on Unix.
 pub fn fsync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_DIR_SYNC.get() {
+        return Err(std::io::Error::other("injected directory sync failure"));
+    }
     #[cfg(unix)]
     {
         finish_directory_sync(fs::File::open(dir).and_then(|file| file.sync_all()))
@@ -2048,7 +2057,9 @@ impl Store {
                 return Ok(());
             }
             fs::rename(&tmp, &final_path).map_err(CoreError::Io)?;
-            let _ = fsync_dir(&self.blobs);
+            // Nothing is committed yet: fail rather than record a file that
+            // a crash could still lose.
+            fsync_dir(&self.blobs).map_err(CoreError::Io)?;
             Ok(())
         })();
         if created {
@@ -4036,6 +4047,7 @@ impl Store {
             fs::rename(e.path(), quarantine_dir.join(&name)).map_err(CoreError::Io)?;
             orphaned_files += 1;
         }
+        // The files are already moved; a failed sync cannot undo that.
         let _ = fsync_dir(&self.blobs);
         Ok(GcReport {
             orphaned_files,
@@ -4486,6 +4498,7 @@ impl PreparedRestore {
         })();
         match install {
             Ok(store) => {
+                // The restored store is already serving: best effort.
                 let _ = fsync_dir(&self.profile);
                 // Cleanup errors leave an owned recovery directory; never roll back
                 // after a serving connection has been published to the caller.
@@ -7110,6 +7123,32 @@ mod tests {
             let mode = std::fs::metadata(&aside).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn blob_directory_sync_failure_fails_the_insert_without_leftovers() {
+        let profile = unique_dir("blob-dir-sync");
+        let store = Store::open(&profile).unwrap();
+        let clip = sample_clip(Uuid::now_v7(), "big", "big", 17);
+        let payloads = [("image/png".to_string(), vec![5_u8; super::INLINE_LIMIT + 1])];
+        super::FAIL_DIR_SYNC.set(true);
+        let result = store.insert_clip(&clip, &payloads);
+        super::FAIL_DIR_SYNC.set(false);
+        let error = result.expect_err("an unsynced blob must not be committed");
+        assert!(error.to_string().contains("injected"), "{error}");
+        assert!(!store.contains_clip_id(clip.id).unwrap());
+        for table in ["clips", "clip_payloads", "clip_blobs", "blob_intents"] {
+            let rows: i64 = store
+                .lock()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+        assert_eq!(std::fs::read_dir(profile.join("blobs")).unwrap().count(), 0);
+        store.insert_clip(&clip, &payloads).unwrap();
+        assert!(store.contains_clip_id(clip.id).unwrap());
+        drop(store);
         std::fs::remove_dir_all(&profile).unwrap();
     }
 
