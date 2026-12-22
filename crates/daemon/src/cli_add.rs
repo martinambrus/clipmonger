@@ -16,12 +16,8 @@ impl DaemonState {
                 .get("mime")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let mut blobs = self
-                .blob_buf
-                .lock()
-                .map_err(|_| IpcError::new("internal", "blob state poisoned".into()))?;
-            let now = now_ms();
-            blobs.retain(|_, asm| now >= asm.updated_ms && now - asm.updated_ms <= 60_000);
+            self.expire_uploads(now_ms());
+            let mut blobs = self.uploads();
             // Claim before validation so every error drops the staged input.
             let assembled = blobs.remove(&(upload.to_string(), mime.to_string()));
             blobs.retain(|(owner, _), _| owner != upload);
