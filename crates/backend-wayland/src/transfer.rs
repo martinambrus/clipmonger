@@ -51,6 +51,18 @@ fn read_selection(mime: &str, max_bytes: u64, primary: bool) -> Result<Vec<u8>> 
     })
 }
 
+/// MIME types offered on a selection. The library call connects and makes
+/// round trips of its own, so it runs under the read deadline.
+pub(crate) fn offered_types(
+    selection: wl_clipboard_rs::paste::ClipboardType,
+) -> Result<Vec<String>> {
+    crate::read_deadline::run(crate::read_deadline::READ_TIMEOUT, move |_| {
+        wl_clipboard_rs::paste::get_mime_types(selection, wl_clipboard_rs::paste::Seat::Unspecified)
+            .map(|types| types.into_iter().collect())
+            .map_err(|e| Error::Unavailable(format!("wayland formats: {e}")))
+    })
+}
+
 /// Wayland clipboard transfer.
 pub struct WlTransfer {
     /// `offer:<n>` counter bumped on every own write.
@@ -168,12 +180,7 @@ impl ClipboardTransfer for WlTransfer {
     const AFFINITY: Affinity = Affinity::Worker;
 
     fn formats(&self) -> Result<Vec<String>> {
-        wl_clipboard_rs::paste::get_mime_types(
-            wl_clipboard_rs::paste::ClipboardType::Regular,
-            wl_clipboard_rs::paste::Seat::Unspecified,
-        )
-        .map(|types| types.into_iter().collect())
-        .map_err(|e| Error::Unavailable(format!("wayland formats: {e}")))
+        offered_types(wl_clipboard_rs::paste::ClipboardType::Regular)
     }
 
     fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {

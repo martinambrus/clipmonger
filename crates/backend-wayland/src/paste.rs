@@ -165,11 +165,9 @@ impl PrimaryPaste {
             std::thread::sleep(std::time::Duration::from_millis(1200));
         }
         let current = self.transfer.read_primary(&self.mime, 64 << 20).ok();
-        let still_ours = wl_clipboard_rs::paste::get_mime_types(
-            wl_clipboard_rs::paste::ClipboardType::Primary,
-            wl_clipboard_rs::paste::Seat::Unspecified,
-        )
-        .is_ok_and(|types| types.contains(&self.marker));
+        let still_ours =
+            crate::transfer::offered_types(wl_clipboard_rs::paste::ClipboardType::Primary)
+                .is_ok_and(|types| types.contains(&self.marker));
         if still_ours && current.as_deref() == Some(self.written.as_slice()) {
             if let Some(bytes) = self.saved {
                 let payloads =
