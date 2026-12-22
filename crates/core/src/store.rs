@@ -3522,9 +3522,12 @@ impl Store {
         let due = match scrub_owed(&conn).as_deref() {
             None => false,
             Some("now") => self.scrub_is_due(&conn),
-            Some(_) => meta_value(&conn, "scrubbed_ms")
-                .and_then(|v| v.parse::<i64>().ok())
-                .is_none_or(|at| now_ms().saturating_sub(at) >= DAY_MS),
+            Some(_) => {
+                meta_value(&conn, "scrubbed_ms")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .is_none_or(|at| now_ms().saturating_sub(at) >= DAY_MS)
+                    && self.scrub_is_due(&conn)
+            }
         };
         if due {
             // A failed rewrite must not be retried on every call.
