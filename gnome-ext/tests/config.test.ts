@@ -100,3 +100,25 @@ test('round2 item6 hasPrivacyConfig accepts the daemon nested reply and rejects 
     { privacy, config: { privacy: { denylist: null } } }])
     assert.equal(hasPrivacyConfig(reply), false, JSON.stringify(reply));
 });
+
+test('capture stays closed on a reply with a malformed monitor section', () => {
+  const privacy = { denylist: [], strict: false };
+  for (const reply of [{ privacy, monitor: 'off' }, { privacy, monitor: null }, { config: { privacy, monitor: [] } }])
+    assert.equal(hasPrivacyConfig(reply), false, JSON.stringify(reply));
+  assert.equal(hasPrivacyConfig({ privacy, monitor: {} }), true);
+});
+
+test('capture stays closed on an exclusion list that cannot be read', () => {
+  const privacy = { denylist: [], strict: false };
+  for (const reply of [{ privacy, monitor: { ignores: 'keepassxc' } }, { privacy, monitor: { ignores: ['a', 1] } },
+    { privacy, monitor: { ignores: null }, ignores: 7 }, { privacy, ignores: {} }])
+    assert.equal(hasPrivacyConfig(reply), false, JSON.stringify(reply));
+  assert.equal(hasPrivacyConfig({ privacy, monitor: { ignores: ['keepassxc'] } }), true);
+});
+
+test('max_bytes and poll_ms must be positive safe integers', () => {
+  for (const bad of [0.5, 1.5, 2 ** 53, 0, -1, '500', Infinity]) {
+    const { monitor } = mergeConfig({ monitor: { max_bytes: bad, poll_ms: bad } });
+    assert.deepEqual([monitor.max_bytes, monitor.poll_ms], [DEFAULT_MAX_BYTES, 500], String(bad));
+  }
+});
