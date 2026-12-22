@@ -25,11 +25,33 @@ use uuid::Uuid;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Unique scratch dir under the OS temp dir. Never reuses across tests.
-fn unique_dir(tag: &str) -> PathBuf {
+/// A test profile, removed when the test that made it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+fn unique_dir(tag: &str) -> TestDir {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("cm-store-{}-{}-{}", tag, std::process::id(), n));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TestDir(dir)
 }
 
 fn sample_clip(id: Uuid, preview: &str, search_text: &str, last_used_ms: i64) -> Clip {
@@ -926,7 +948,8 @@ fn t312_restore_rejects_traversal_and_leaves_profile_untouched() {
     let before = snapshot_content(&store);
     drop(store);
 
-    let evil = unique_dir("t312-trav-zip").join("evil.zip");
+    let evil_dir = unique_dir("t312-trav-zip");
+    let evil = evil_dir.join("evil.zip");
     write_zip(&evil, |w| {
         let opts = zip::write::SimpleFileOptions::default();
         w.start_file("../evil.txt", opts).unwrap();
@@ -953,7 +976,8 @@ fn t312_restore_rejects_symlink_and_leaves_profile_untouched() {
         .expect("seed");
     drop(store);
 
-    let evil = unique_dir("t312-sym-zip").join("evil.zip");
+    let evil_dir = unique_dir("t312-sym-zip");
+    let evil = evil_dir.join("evil.zip");
     write_zip(&evil, |w| {
         let opts = zip::write::SimpleFileOptions::default();
         w.add_symlink("link", "/etc/passwd", opts).unwrap();
@@ -977,7 +1001,8 @@ fn t312_restore_rejects_bad_manifest_and_leaves_profile_untouched() {
     let before = snapshot_content(&store);
     drop(store);
 
-    let evil = unique_dir("t312-man-zip").join("evil.zip");
+    let evil_dir = unique_dir("t312-man-zip");
+    let evil = evil_dir.join("evil.zip");
     write_zip(&evil, |w| {
         let opts = zip::write::SimpleFileOptions::default();
         w.start_file("manifest.toml", opts).unwrap();

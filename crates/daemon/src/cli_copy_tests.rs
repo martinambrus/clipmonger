@@ -1,6 +1,7 @@
 use super::dispatch_delivery;
 #[cfg(linux_x11)]
 use super::{DaemonState, PermanentX11Engine, Store};
+use crate::test_dir::TestDir;
 
 #[test]
 fn clipboard_delivery_never_enters_paste_or_restore_path() {
@@ -48,7 +49,7 @@ fn copy_x11_uses_retained_engine_without_key_or_restore() {
             })
         }
     }
-    let path = std::env::temp_dir().join(format!("cli-copy-{}", uuid::Uuid::now_v7()));
+    let path = TestDir(std::env::temp_dir().join(format!("cli-copy-{}", uuid::Uuid::now_v7())));
     let state = DaemonState::new(Store::open(&path).unwrap());
     let writes = Arc::new(Mutex::new(Vec::new()));
     let observed = Arc::clone(&writes);
@@ -78,7 +79,7 @@ fn copy_x11_uses_retained_engine_without_key_or_restore() {
 
 #[test]
 fn successful_copy_bumps_recency_and_failure_preserves_it() {
-    let path = std::env::temp_dir().join(format!("copy-recency-{}", uuid::Uuid::now_v7()));
+    let path = TestDir(std::env::temp_dir().join(format!("copy-recency-{}", uuid::Uuid::now_v7())));
     let state = super::DaemonState::new(super::Store::open(&path).unwrap());
     let super::IngestOutcome::Stored(id) = state
         .ingest_capture_id(
@@ -154,7 +155,7 @@ fn successful_copy_bumps_recency_and_failure_preserves_it() {
 ))]
 #[test]
 fn clipboard_delivery_routes_through_public_handlers_headless() {
-    let path = std::env::temp_dir().join(format!("copy-routing-{}", uuid::Uuid::now_v7()));
+    let path = TestDir(std::env::temp_dir().join(format!("copy-routing-{}", uuid::Uuid::now_v7())));
     let state = super::DaemonState::new(super::Store::open(&path).unwrap());
     let super::IngestOutcome::Stored(id) = state
         .ingest_capture_id(

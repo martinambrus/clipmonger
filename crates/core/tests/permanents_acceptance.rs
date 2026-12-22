@@ -27,15 +27,37 @@ use uuid::Uuid;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn unique_dir(tag: &str) -> PathBuf {
+/// A test profile, removed when the test that made it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+fn unique_dir(tag: &str) -> TestDir {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir =
         std::env::temp_dir().join(format!("cm-perm-core-{}-{}-{}", tag, std::process::id(), n));
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    TestDir(dir)
 }
 
-fn open(tag: &str) -> (PathBuf, Store) {
+fn open(tag: &str) -> (TestDir, Store) {
     let dir = unique_dir(tag);
     let store = Store::open(&dir).expect("open store");
     (dir, store)

@@ -1,8 +1,10 @@
+use super::test_dir::TestDir;
 use super::{encode_thumbnail_png, DaemonState, IpcError, Store, Value};
 
-fn state(tag: &str) -> DaemonState {
+fn state(tag: &str) -> (TestDir, DaemonState) {
     let path = std::env::temp_dir().join(format!("cli-add-{tag}-{}", uuid::Uuid::now_v7()));
-    DaemonState::new(Store::open(&path).unwrap())
+    let state = DaemonState::new(Store::open(&path).unwrap());
+    (TestDir(path), state)
 }
 
 fn add(state: &DaemonState, mime: &str, bytes: &[u8]) -> Result<Value, IpcError> {
@@ -16,7 +18,7 @@ fn add(state: &DaemonState, mime: &str, bytes: &[u8]) -> Result<Value, IpcError>
 
 #[test]
 fn add_stores_and_dedupes_with_cli_origin() {
-    let state = state("dedupe");
+    let (_dir, state) = state("dedupe");
     let first = add(&state, "text/plain;charset=utf-8", b"hello CLI").unwrap();
     let second = add(&state, "text/plain;charset=utf-8", b"hello CLI").unwrap();
     assert!(first["id"].as_str().is_some());
@@ -30,7 +32,7 @@ fn add_stores_and_dedupes_with_cli_origin() {
 
 #[test]
 fn add_refuses_patterns_blank_short_and_paused() {
-    let state = state("refused");
+    let (_dir, state) = state("refused");
     state.config.lock().unwrap().privacy.ignore_patterns = vec!["secret".into()];
     for (bytes, reason) in [
         (b"secret".as_slice(), "pattern"),
@@ -59,7 +61,7 @@ fn add_refuses_patterns_blank_short_and_paused() {
 
 #[test]
 fn add_oversize_is_metadata_only_and_binary_is_preserved() {
-    let state = state("oversize");
+    let (_dir, state) = state("oversize");
     state.config.lock().unwrap().monitor.max_bytes = 4;
     let stub = state
         .handle(
@@ -105,7 +107,7 @@ fn add_oversize_is_metadata_only_and_binary_is_preserved() {
 #[test]
 fn add_preserves_ignore_next_and_capture_status() {
     for oversize in [false, true] {
-        let state = state("ignore-next");
+        let (_dir, state) = state("ignore-next");
         if oversize {
             state.config.lock().unwrap().monitor.max_bytes = 4;
         }
@@ -138,7 +140,7 @@ fn add_preserves_ignore_next_and_capture_status() {
 
 #[test]
 fn add_refusals_preserve_capture_status() {
-    let state = state("status");
+    let (_dir, state) = state("status");
     state.note_skip("private");
     let before = state.status_reply()["last_skip"].clone();
     state.config.lock().unwrap().privacy.ignore_patterns = vec!["secret".into()];
@@ -167,7 +169,7 @@ fn add_bad_params_claim_upload_and_prune_stale_assemblies() {
         serde_json::json!({"upload":"input","mime":"text/plain","bytes":"bad"}),
         serde_json::json!({"upload":"input","mime":"text/plain","bytes":3}),
     ] {
-        let state = state("cleanup");
+        let (_dir, state) = state("cleanup");
         let mime = params["mime"].as_str().unwrap_or("text/plain");
         state.handle("blob.put", &serde_json::json!({"clip":"input","mime":mime,"seq":0,"eof":true,"data_b64":"ZGF0YQ=="})).unwrap();
         let mut blobs = state.blob_buf.lock().unwrap();
@@ -193,7 +195,7 @@ fn add_bad_params_claim_upload_and_prune_stale_assemblies() {
 fn add_format_limit_refusals_preserve_ignore_next_and_capture_status() {
     // Cover uploaded input, metadata-only oversize input and the short-input check.
     for (max_bytes, min_len) in [(64, 0), (4, 0), (64, 16)] {
-        let state = state("format-limit");
+        let (_dir, state) = state("format-limit");
         {
             let mut cfg = state.config.lock().unwrap();
             cfg.monitor.max_bytes = max_bytes;
@@ -233,7 +235,7 @@ fn add_format_limit_refusals_preserve_ignore_next_and_capture_status() {
 }
 
 fn assert_shared_ingest_script_limit(oversize: bool) {
-    let state = state("shared-script-limit");
+    let (_dir, state) = state("shared-script-limit");
     state
         .config
         .lock()
@@ -289,7 +291,7 @@ fn shared_ingest_script_format_limit_oversize_preserves_capture_state() {
 }
 
 fn assert_add_limit_contract(mime: &str, bytes: &[u8]) {
-    let state = state("limit-boundary");
+    let (_dir, state) = state("limit-boundary");
     state
         .config
         .lock()
@@ -322,7 +324,7 @@ fn add_limit_contract_other_class_is_unlimited() {
 
 #[test]
 fn add_limit_contract_images_obey_picture_retention() {
-    let state = state("image-retention");
+    let (_dir, state) = state("image-retention");
     {
         let mut cfg = state.config.lock().unwrap();
         cfg.monitor.format_limits.insert("image".into(), 8);
@@ -347,7 +349,7 @@ fn add_limit_contract_images_obey_picture_retention() {
 
 #[test]
 fn add_requests_retry_when_class_limit_was_raised_before_metadata_add() {
-    let state = state("limit-race");
+    let (_dir, state) = state("limit-race");
     // The client bounded stdin at the old text limit, then the setting rose.
     state
         .config

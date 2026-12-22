@@ -1219,13 +1219,30 @@ mod tests {
     use serde_json::json;
 
     use super::{PopupSource, PRESS_DEBOUNCE};
+    use crate::test_dir::TestDir;
     use crate::{now_ms, DaemonState};
 
     const TOKEN: &str = "popup-token";
 
+    /// A served socket path, which takes its profile folder with it.
+    struct Socket(std::path::PathBuf, #[allow(dead_code)] TestDir);
+
+    impl std::ops::Deref for Socket {
+        type Target = std::path::Path;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl AsRef<std::path::Path> for Socket {
+        fn as_ref(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
     /// Daemon state with a hub served on a fresh socket, plus a counting
     /// launcher standing in for the UI.
-    async fn served(tag: &str) -> (Arc<DaemonState>, std::path::PathBuf, Arc<AtomicUsize>) {
+    async fn served(tag: &str) -> (Arc<DaemonState>, Socket, Arc<AtomicUsize>) {
         let dir = std::env::temp_dir().join(format!("cm-popup-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = clipmonger_core::Store::open(&dir).expect("store");
@@ -1275,7 +1292,7 @@ mod tests {
             .await
             .expect("bind");
         std::mem::forget(server);
-        (state, sock, launches)
+        (state, Socket(sock, TestDir(dir)), launches)
     }
 
     fn subscribe(sock: &std::path::Path) -> EventStream {
@@ -1331,9 +1348,10 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn config_set_pushes_config_changed_to_every_subscriber() {
         let (state, sock, _) = served("config-changed").await;
-        state.set_profile_dir(
-            &std::env::temp_dir().join(format!("cm-popup-config-changed-{}", std::process::id())),
+        let profile = TestDir(
+            std::env::temp_dir().join(format!("cm-popup-config-changed-{}", std::process::id())),
         );
+        state.set_profile_dir(&profile);
         let streams: Vec<EventStream> = (0..2)
             .map(|_| {
                 Client::connect(&sock, TOKEN)
@@ -1802,7 +1820,8 @@ mod tests {
     #[cfg(linux_wayland)]
     #[test]
     fn the_extension_reading_back_its_paste_is_not_a_new_copy() {
-        let dir = std::env::temp_dir().join(format!("cm-assist-echo-{}", std::process::id()));
+        let dir =
+            TestDir(std::env::temp_dir().join(format!("cm-assist-echo-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir);
         let state = DaemonState::new(clipmonger_core::Store::open(&dir).expect("store"));
         let pasted = |mime: &str, bytes: &[u8]| {
@@ -1897,7 +1916,8 @@ mod tests {
         );
         assert_eq!(assist_wait(usize::MAX), Duration::from_secs(20));
 
-        let dir = std::env::temp_dir().join(format!("cm-assist-chunks-{}", std::process::id()));
+        let dir =
+            TestDir(std::env::temp_dir().join(format!("cm-assist-chunks-{}", std::process::id())));
         let _ = std::fs::remove_dir_all(&dir);
         let state = DaemonState::new(clipmonger_core::Store::open(&dir).expect("store"));
         state

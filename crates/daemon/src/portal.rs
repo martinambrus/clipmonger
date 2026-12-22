@@ -623,7 +623,9 @@ mod tests {
 
     #[test]
     fn portal_writers_preserve_dead_monitor_and_unrelated_caps_during_recovery() {
-        let dir = std::env::temp_dir().join(format!("portal-caps-{}", uuid::Uuid::now_v7()));
+        use crate::test_dir::TestDir;
+        let dir =
+            TestDir(std::env::temp_dir().join(format!("portal-caps-{}", uuid::Uuid::now_v7())));
         let state = crate::DaemonState::new(clipmonger_core::Store::open(&dir).unwrap());
         let caps = BackendCaps {
             monitor: Level::Full,

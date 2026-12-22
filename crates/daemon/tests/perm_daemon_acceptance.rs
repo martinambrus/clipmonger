@@ -17,7 +17,29 @@ use serde_json::{json, Value};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn fresh_state(tag: &str) -> (PathBuf, DaemonState) {
+/// A test profile, removed when the test that made it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+fn fresh_state(tag: &str) -> (TestDir, DaemonState) {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "cm-perm-daemon-{}-{}-{}",
@@ -27,7 +49,7 @@ fn fresh_state(tag: &str) -> (PathBuf, DaemonState) {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let store = Store::open(&dir).expect("open store");
-    (dir, DaemonState::new(store))
+    (TestDir(dir), DaemonState::new(store))
 }
 
 fn create_sig(state: &DaemonState) -> Value {

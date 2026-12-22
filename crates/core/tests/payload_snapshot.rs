@@ -10,11 +10,33 @@ use uuid::Uuid;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn unique_dir(tag: &str) -> PathBuf {
+/// A test profile, removed when the test that made it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+fn unique_dir(tag: &str) -> TestDir {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("cm-payload-{tag}-{}-{n}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    dir
+    TestDir(dir)
 }
 
 fn sample_clip(id: Uuid, preview: &str, search_text: &str, last_used_ms: i64) -> Clip {

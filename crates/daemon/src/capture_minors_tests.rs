@@ -519,7 +519,7 @@ fn raw_offer_cap_is_applied_before_prioritization() {
 #[test]
 fn app_config_set_rejects_more_than_32_monitor_formats() {
     let (dir, state) = tests::fresh_state("monitor-formats-set-cap");
-    *state.profile_dir.lock().unwrap() = dir.clone();
+    *state.profile_dir.lock().unwrap() = dir.to_path_buf();
     let names = (0..33)
         .map(|i| format!("application/x-{i}"))
         .collect::<Vec<_>>();

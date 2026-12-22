@@ -1,3 +1,4 @@
+use super::test_dir::TestDir;
 use super::*;
 use crate::office_split_tests::{rows, PNG};
 
@@ -293,7 +294,7 @@ fn large_text() -> Vec<(String, Vec<u8>)> {
     vec![("text/plain".into(), vec![b'x'; 300_000])]
 }
 
-fn corrupt_newest_blob(name: &str) -> (std::path::PathBuf, DaemonState) {
+fn corrupt_newest_blob(name: &str) -> (TestDir, DaemonState) {
     let (dir, state) = tests::fresh_state(name);
     let mut payloads = rich();
     payloads[0] = large_text().remove(0);

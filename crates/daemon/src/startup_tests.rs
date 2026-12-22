@@ -1,11 +1,12 @@
+use super::test_dir::TestDir;
 use super::*;
 use serde_json::json;
 
-fn state(name: &str) -> (PathBuf, DaemonState) {
+fn state(name: &str) -> (TestDir, DaemonState) {
     let path = std::env::temp_dir().join(format!("t11-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     let store = Store::open(&path).unwrap();
-    (path, DaemonState::new(store))
+    (TestDir(path), DaemonState::new(store))
 }
 
 fn seed(state: &DaemonState, count: usize) {
@@ -1413,7 +1414,7 @@ fn t25_victim(state: &DaemonState) -> String {
     t25_store(state, format!("{head} {filler}{tail}"), 1_000)
 }
 
-fn t25_deleted(name: &str) -> (PathBuf, DaemonState, String) {
+fn t25_deleted(name: &str) -> (TestDir, DaemonState, String) {
     let (path, state) = state(name);
     let id = t25_victim(&state);
     assert_eq!(

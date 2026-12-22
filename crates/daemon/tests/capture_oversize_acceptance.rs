@@ -17,9 +17,32 @@ use serde_json::{json, Value};
 
 static NEXT_PROFILE: AtomicU64 = AtomicU64::new(0);
 
+/// A test profile, removed when the test that made it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
 struct Fixture {
-    path: PathBuf,
+    // Declared before `path`, so the store is closed before the folder goes.
     state: DaemonState,
+    path: TestDir,
 }
 
 impl Fixture {
@@ -33,7 +56,10 @@ impl Fixture {
             std::env::temp_dir().join(format!("cm-task71-{}-{now}-{nonce}", std::process::id()));
         std::fs::create_dir(&path).expect("fresh owned test directory");
         let state = DaemonState::with_config(Store::open(&path).expect("real store"), config);
-        Self { path, state }
+        Self {
+            path: TestDir(path),
+            state,
+        }
     }
 
     fn history(&self) -> Vec<Value> {

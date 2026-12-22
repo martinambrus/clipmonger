@@ -10,11 +10,33 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
-fn unique_dir(tag: &str) -> PathBuf {
+/// A test profile, removed when the test that made it ends.
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+fn unique_dir(tag: &str) -> TestDir {
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
     let d = std::env::temp_dir().join(format!("cm-phase2-{tag}-{}-{n}", std::process::id()));
     fs::create_dir_all(&d).unwrap();
-    d
+    TestDir(d)
 }
 fn sample_clip(id: Uuid, preview: &str, last_used_ms: i64) -> Clip {
     Clip {
@@ -39,7 +61,7 @@ fn sample_clip(id: Uuid, preview: &str, last_used_ms: i64) -> Clip {
         origin: "x11".to_string(),
     }
 }
-fn make_external_profile() -> (PathBuf, PathBuf, Uuid) {
+fn make_external_profile() -> (TestDir, PathBuf, Uuid) {
     let dir = unique_dir("src");
     let store = Store::open(&dir).unwrap();
     let id = Uuid::now_v7();
@@ -140,7 +162,8 @@ fn profile_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 fn assert_invalid(entries: Vec<(String, Vec<u8>)>, expected: &str) {
-    let archive = unique_dir("invalid").join("invalid.zip");
+    let archive_dir = unique_dir("invalid");
+    let archive = archive_dir.join("invalid.zip");
     write_zip(entries, &archive);
     let dst = unique_dir("destination");
     let store = Store::open(&dst).unwrap();
@@ -174,7 +197,7 @@ fn assert_invalid(entries: Vec<(String, Vec<u8>)>, expected: &str) {
 }
 
 fn external_entries() -> Vec<(String, Vec<u8>)> {
-    let (_, zip, _) = make_external_profile();
+    let (_dir, zip, _) = make_external_profile();
     read_zip_entries(&zip)
 }
 
@@ -200,7 +223,8 @@ fn backup_valid_archive_produces_matching_counts() {
         i64::try_from(db_bytes.len()).unwrap()
     );
     assert_eq!(man["db_sha256"].as_str().unwrap(), digest(db_bytes));
-    let db = unique_dir("snapshot").join("snapshot.sqlite3");
+    let db_dir = unique_dir("snapshot");
+    let db = db_dir.join("snapshot.sqlite3");
     fs::write(&db, db_bytes).unwrap();
     let conn = rusqlite::Connection::open(db).unwrap();
     let count: i64 = conn
@@ -376,7 +400,8 @@ fn restore_checks_db_digest_when_manifest_sha_omitted() {
 #[test]
 fn restore_checks_changed_db_digest_when_manifest_sha_omitted() {
     let mut entries = external_entries();
-    let db = unique_dir("mutated-db").join("db.sqlite3");
+    let db_dir = unique_dir("mutated-db");
+    let db = db_dir.join("db.sqlite3");
     let index = entries
         .iter()
         .position(|(n, _)| n == "clipstore.sqlite3")
@@ -427,7 +452,8 @@ fn restore_accepts_legacy_optional_omissions() {
         blob.remove("bytes");
         blob.remove("sha256");
     });
-    let zip = unique_dir("legacy").join("legacy.zip");
+    let zip_dir = unique_dir("legacy");
+    let zip = zip_dir.join("legacy.zip");
     write_zip(entries, &zip);
     let dst = unique_dir("legacy-destination");
     Store::restore_zip(&zip, &dst).unwrap();
