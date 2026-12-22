@@ -880,6 +880,9 @@ export class CaptureRelay {
         ? ownerGeneration : null;
       const markHandled = (seen: SeenContent, handledMimes = mimes): void => {
         this.privacyMemory.handled = { generation: ownerGeneration, mimes: handledMimes, seen };
+        // A handled or refused copy takes its verdict with it, so a program that
+        // restores the earlier content straight after adds no report.
+        if (this.recopyFrom !== null && this.recopyFrom <= ownerGeneration) this.recopyFrom = null;
       };
       if (privacy?.kind === 'Sensitive') {
         markHandled(null);
