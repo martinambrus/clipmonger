@@ -210,7 +210,16 @@ const nativeSelection = {
     return id;
   }, disconnect: (id: number) => { selectionHandlers.delete(id); },
 };
-(globalThis as any).global = { display: { get_focus_window: () => focusWindow, get_selection: () => nativeSelection } };
+const focusHandlers = new Map<number, () => void>();
+let nextFocusHandler = 1;
+(globalThis as any).global = { display: {
+  get_focus_window: () => focusWindow, get_selection: () => nativeSelection,
+  connect: (signal: string, changed: () => void) => {
+    assert.equal(signal, 'notify::focus-window');
+    const id = nextFocusHandler++; focusHandlers.set(id, changed); return id;
+  },
+  disconnect: (id: number) => { focusHandlers.delete(id); },
+} };
 const { CaptureRelay, createCapturePrivacyMemory } = await import('../src/capture.js');
 const { IpcClient } = await import('../src/ipc.js');
 
@@ -246,6 +255,7 @@ function fixture(failedHook = false, diff = new PollDiff()) {
   readOrder = [];
   focusWindow = null;
   ownerChanged = null; selectionHandlers.clear(); nativeOwner = {}; nativeMimeTypes = null;
+  focusHandlers.clear();
   hookFails = failedHook;
   lastMimes = [];
   mimeRead = () => ['text/plain'];
@@ -6748,4 +6758,107 @@ t26Test('P16 stop with a pending idle leaves no timer behind', async f => {
   f.relay.stop();
   assert.equal(timers.size, 0);
   assert.deepEqual(missingRemovals, []);
+});
+
+// Identical content is worth a second report only when the user copied it.
+interface T28Copy {
+  f: ReturnType<typeof fixture>;
+  /** Advance the fake monotonic clock. */
+  wait(ms: number): void;
+  idle(ms: number): void;
+  copy(owner?: unknown): Promise<void>;
+  reports(): number;
+}
+function t28Test(name: string, run: (t: T28Copy) => Promise<void>): void {
+  test(`t28 A ${name}`, async () => {
+    const shell = (globalThis as any).global;
+    const glib = (globalThis as any).__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time;
+    let now = 10_000_000;
+    let idle = 50;
+    glib.get_monotonic_time = () => now;
+    shell.backend = { get_core_idle_monitor: () => ({ get_idletime: () => idle }) };
+    const f = fixture();
+    const t: T28Copy = { f,
+      wait: ms => { now += ms * 1000; },
+      idle: ms => { idle = ms; },
+      copy: async (owner = {}) => { t26Emit(owner); await f.poll(); },
+      reports: () => t26Reports(f.frames).length,
+    };
+    try {
+      await t.copy();
+      assert.equal(t.reports(), 1);
+      await run(t);
+    } finally { f.relay.stop(); glib.get_monotonic_time = monotonic; delete shell.backend; }
+  });
+}
+function t28Focus(): void { for (const changed of [...focusHandlers.values()]) changed(); }
+
+t28Test('the user copying the same content again is reported', async t => {
+  t.wait(5000); await t.copy();
+  assert.equal(t.reports(), 2);
+  await t.f.poll();
+  assert.equal(t.reports(), 2);
+});
+t28Test('an owner change without recent input is not a copy', async t => {
+  t.wait(60000); t.idle(60000); await t.copy();
+  assert.equal(t.reports(), 1);
+});
+t28Test('an unsupported idle time is not a copy', async t => {
+  t.wait(5000); t.idle(-1); await t.copy();
+  assert.equal(t.reports(), 1);
+});
+t28Test('a kept or Shell-written selection is not a copy', async t => {
+  t.wait(5000); await t.copy(new MemorySource(['text/plain', 'text/html']));
+  assert.equal(t.reports(), 1);
+});
+t28Test('an owner change right after a focus change is not a copy', async t => {
+  t.wait(5000); t28Focus(); t.wait(100); await t.copy();
+  assert.equal(t.reports(), 1);
+});
+t28Test('a copy made a while after a focus change is reported', async t => {
+  t.wait(5000); t28Focus(); t.wait(600); await t.copy();
+  assert.equal(t.reports(), 2);
+});
+t28Test('an owner re-asserting in a loop adds nothing', async t => {
+  for (let i = 0; i < 12; i++) { t.wait(500); await t.copy(); }
+  assert.equal(t.reports(), 1);
+});
+t28Test('a copy that sets the selection twice adds one report', async t => {
+  t.wait(5000); t26Emit({}); t.wait(5); await t.copy();
+  await t.f.poll();
+  assert.equal(t.reports(), 2);
+});
+t28Test('a second selection after the report adds no other one', async t => {
+  t.wait(5000); await t.copy(); t.wait(5); await t.copy();
+  assert.equal(t.reports(), 2);
+});
+t28Test('a re-copy that fails in transport is retried once', async t => {
+  t.wait(5000); t.f.fail(); await t.copy();
+  t.f.recover(); await t.f.poll(); await t.f.poll();
+  assert.equal(t.reports(), 3, 'first copy, failed attempt, one retry');
+});
+t28Test('a later selection that is not a copy drops the undelivered verdict', async t => {
+  t.wait(5000); t.f.fail(); await t.copy();
+  t.f.recover(); t.wait(60000); t.idle(60000); await t.copy();
+  assert.equal(t.reports(), 2, 'first copy and the failed attempt');
+});
+t28Test('without an idle monitor identical content stays one report', async t => {
+  delete (globalThis as any).global.backend;
+  t.wait(5000); await t.copy();
+  assert.equal(t.reports(), 1);
+});
+t28Test('without focus notifications identical content stays one report', async t => {
+  const display = (globalThis as any).global.display;
+  const connect = display.connect;
+  t.f.relay.stop();
+  assert.equal(focusHandlers.size, 0, 'stop disconnects the focus handler');
+  delete display.connect;
+  try {
+    t.f.relay.start();
+    t.wait(5000); await t.copy();
+    const before = t.reports();
+    t.wait(5000); await t.copy();
+    assert.equal(t.reports(), before);
+  } finally { display.connect = connect; }
 });

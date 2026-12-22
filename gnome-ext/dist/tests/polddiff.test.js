@@ -482,3 +482,14 @@ for (const family of ['text', 'html', 'rtf', 'image', 'files']) {
         }
     }
 }
+test('t28 A recopy reports identical content only from another owner generation', () => {
+    const diff = new PollDiff();
+    const first = diff.decide({ offers: text('same'), ownerGeneration: 1, nowMs: 0 });
+    assert.ok(first.kind === 'Report');
+    diff.commitReport(first);
+    const unchanged = { kind: 'Ignore', reason: 'no-change' };
+    assert.deepEqual(diff.decide({ offers: text('same'), ownerGeneration: 1, recopy: true, nowMs: 1 }), unchanged);
+    assert.deepEqual(diff.decide({ offers: text('same'), recopy: true, nowMs: 2 }), unchanged);
+    assert.deepEqual(diff.decide({ offers: text('same'), ownerGeneration: 2, nowMs: 3 }), unchanged);
+    assert.equal(diff.decide({ offers: text('same'), ownerGeneration: 2, recopy: true, nowMs: 4 }).kind, 'Report');
+});
