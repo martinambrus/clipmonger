@@ -7125,8 +7125,6 @@ test('t28 C3 an unchanged Office copy has its text decoded once', async () => {
   const f = fixture();
   mimeRead = () => ['text/plain', 'application/x-openoffice-objectdescriptor-xml'];
   text = 'synthetic office text';
-  // The first-read log line decodes the text for its own purpose.
-  (f.relay as unknown as { loggedFirstRead: boolean }).loggedFirstRead = true;
   const decode = TextDecoder.prototype.decode;
   let decodes = 0;
   TextDecoder.prototype.decode = function (this: TextDecoder, ...args: Parameters<typeof decode>) {

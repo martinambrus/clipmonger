@@ -1242,8 +1242,7 @@ export class CaptureRelay {
                         return;
                     if (!this.loggedFirstRead) {
                         this.loggedFirstRead = true;
-                        const text = textOffer?.bytes ? new TextDecoder().decode(textOffer.bytes) : null;
-                        console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${text?.length ?? 'unavailable'} chars)`);
+                        console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${textOffer?.bytes?.length ?? 'unavailable'} bytes)`);
                     }
                     if (textOffer && (textOffer.sizeHint || textOffer.bytes?.length)) {
                         // Cached identities use each secret's original bound, so unchanged
