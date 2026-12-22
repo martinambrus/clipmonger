@@ -1,8 +1,6 @@
-//! History policy: dedupe, retention, oversize stubs (D-F3/F9/F10).
+//! History policy: retention, oversize stubs (D-F3/F9).
 
 mod blank;
-
-use uuid::Uuid;
 
 /// Inline threshold per payload: 256 KiB (D-F3, KiB = 1024).
 pub const INLINE_THRESHOLD_BYTES: u64 = 256 * 1024;
@@ -56,27 +54,6 @@ pub struct Limits {
     pub max_store_bytes: u64,
     /// Max clip age in days (0 = off).
     pub max_age_days: u64,
-}
-
-/// Minimal candidate view for the dedupe window scan.
-pub struct DedupeCandidate {
-    pub id: Uuid,
-    pub content_hash: String,
-    pub removed: bool,
-    pub last_used_ms: i64,
-}
-
-/// Find the dedupe hit (D-F10): scan the last `window` non-removed clips
-/// ordered by `last_used_ms` descending; the caller updates only
-/// `last_used_ms` (move-to-top) on hit.
-#[must_use]
-pub fn find_dedupe(candidates: &[DedupeCandidate], hash: &str, window: usize) -> Option<Uuid> {
-    let mut live: Vec<&DedupeCandidate> = candidates.iter().filter(|c| !c.removed).collect();
-    live.sort_by_key(|a| std::cmp::Reverse(a.last_used_ms));
-    live.into_iter()
-        .take(window)
-        .find(|c| c.content_hash == hash)
-        .map(|c| c.id)
 }
 
 /// Effective retention caps after `privacy.strict` halving (D-F9):
