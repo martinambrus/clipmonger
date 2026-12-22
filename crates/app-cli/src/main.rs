@@ -90,7 +90,7 @@ enum Cmd {
         /// Permanent clip id.
         id: String,
     },
-    /// Purge soft-deleted clips.
+    /// Forget deleted clips at once.
     #[command(name = "purge-removed")]
     PurgeRemoved,
     /// Delete every history clip except pinned ones; permanent clips are
