@@ -20,6 +20,8 @@ export class PollDiff {
     lastFingerprint = '';
     selfWriteOffers = [];
     observations = new WeakMap();
+    /** Whether each text read holds anything to see; an unchanged copy keeps its bytes between polls. */
+    visibleText = new WeakMap();
     lastObservation = null;
     selfWriteExpiry = 0;
     reading = false;
@@ -60,7 +62,15 @@ export class PollDiff {
     }
     hasOfficeText(offers) {
         return offers.some((offer) => officeDocumentOffer(offer.mime)) && offers.some((offer) => ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0].trim()) && offer.bytes &&
-            /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(offer.bytes)));
+            this.showsText(offer.bytes));
+    }
+    showsText(bytes) {
+        let shows = this.visibleText.get(bytes);
+        if (shows === undefined) {
+            shows = /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(bytes));
+            this.visibleText.set(bytes, shows);
+        }
+        return shows;
     }
     officePictures(focusedAppId) {
         return !this.strict && isDenylisted(focusedAppId, this.officePictureSplit);

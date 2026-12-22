@@ -40,6 +40,8 @@ export class PollDiff {
   private lastFingerprint = '';
   private selfWriteOffers: OfferInput[] = [];
   private observations = new WeakMap<object, CopyObservation>();
+  /** Whether each text read holds anything to see; an unchanged copy keeps its bytes between polls. */
+  private visibleText = new WeakMap<Uint8Array, boolean>();
   private lastObservation: CopyObservation | null = null;
   private selfWriteExpiry = 0;
   private reading = false;
@@ -80,7 +82,15 @@ export class PollDiff {
   hasOfficeText(offers: OfferInput[]): boolean {
     return offers.some((offer) => officeDocumentOffer(offer.mime)) && offers.some((offer) =>
       ['text/plain', 'UTF8_STRING', 'STRING', 'TEXT'].includes(offer.mime.split(';')[0].trim()) && offer.bytes &&
-      /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(offer.bytes)));
+      this.showsText(offer.bytes));
+  }
+  private showsText(bytes: Uint8Array): boolean {
+    let shows = this.visibleText.get(bytes);
+    if (shows === undefined) {
+      shows = /[^\s\u0000\u200B-\u200F\uFEFF]/u.test(new TextDecoder().decode(bytes));
+      this.visibleText.set(bytes, shows);
+    }
+    return shows;
   }
   officePictures(focusedAppId: AppIds): boolean {
     return !this.strict && isDenylisted(focusedAppId, this.officePictureSplit);
