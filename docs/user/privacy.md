@@ -64,8 +64,8 @@ text or formatted text for the same hour, because any of them could be the
 password offered again; pictures and files that come without any text are
 still stored. The GNOME Shell log has a line when this starts and ends.
 The same happens when the extension is turned off or restarted while it is
-still checking a copy. Clipmonger remembers up to eight marked copies, each
-for an hour. While a marked copy whose text was read is remembered, a copy
+still checking a copy that it already knows is marked. Clipmonger remembers
+up to eight marked copies, each for an hour. While a marked copy whose text was read is remembered, a copy
 that offers only formatted text (HTML or RTF) is not stored either, and a
 picture copied together with formatted text is stored without that text.
 
