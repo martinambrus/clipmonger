@@ -7176,3 +7176,13 @@ test('pin: with owner signals a denylisted window sends nothing and another wind
     assert.equal(Buffer.from(payloads['text/plain'], 'base64').toString(), text);
   } finally { f.relay.stop(); }
 });
+
+test('t28 F a marked copy of configured JSON alone arms the refusal in strict mode', async () => {
+  const f = fixture(false, new PollDiff({ strict: true, formats: ['text/plain', 'application/json'] }));
+  mimeRead = () => ['application/json', PASSWORD_HINT_MIME];
+  try {
+    await f.poll();
+    mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
+    assert.equal(f.frames.filter(frame => frame.method === 'capture.report' && !(frame.params as any).event.sensitive).length, 0);
+  } finally { f.relay.stop(); }
+});
