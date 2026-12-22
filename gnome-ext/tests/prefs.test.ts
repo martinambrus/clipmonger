@@ -82,3 +82,11 @@ test('a preference changed elsewhere survives closing an untouched window', () =
   h.denylist.leave();
   assert.deepEqual(h.writes, []);
 });
+
+// Preferences run in their own process, which has none of Shell's modules.
+test('the preferences import only what their process can load', () => {
+  const source = readFileSync(new URL('../../src/prefs.ts', import.meta.url), 'utf8');
+  const imports = [...source.matchAll(/^import .* from '([^']+)';$/gm)].map((match) => match[1]);
+  assert.deepEqual(imports, ['gi://Gtk?version=4.0', 'gi://Adw?version=1',
+    'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js']);
+});

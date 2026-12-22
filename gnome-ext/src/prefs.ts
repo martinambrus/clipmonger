@@ -2,7 +2,7 @@
 // VERIFY (T-702): Adw PreferencesPage/EntryRow API on GNOME 46-51.
 import Gtk from 'gi://Gtk?version=4.0';
 import Adw from 'gi://Adw?version=1';
-import { ExtensionPreferences } from 'resource:///org/gnome/shell/extensions/extension.js';
+import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 
 /** Write the row's text on Enter and when it loses the focus; returns the
  * same write for the window to run as it closes. An untouched row writes
