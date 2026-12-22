@@ -129,7 +129,7 @@ globalThis.__captureShell = {
                 },
             }) } },
     Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 }, SelectionSourceMemory: MemorySource },
-    GLib: { uuid_string_random: () => '11111111-2222-4333-8444-555555555555', get_monotonic_time: () => 0, ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes) => new OwnedBytes(bytes) },
+    GLib: { uuid_string_random: () => '11111111-2222-4333-8444-555555555555', get_monotonic_time: () => 0, get_real_time: () => 0, ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes) => new OwnedBytes(bytes) },
         compute_checksum_for_bytes: (_type, bytes) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
         convert: (bytes, to, from) => {
             assert.equal(to, 'UTF-8');
@@ -8908,3 +8908,42 @@ t28Unlisted('a failed St listing captures by Mutter\'s list', async (f, logs) =>
     assert.deepEqual(Object.keys(payloadMap(f.frames[0].params.payloads)).sort(), ['image/png', 'text/plain']);
     assert.equal(t28Outages(logs).length, 0);
 });
+// The monotonic clock stops while the computer is suspended; the wall clock does not.
+for (const [name, monotonicMinutes, wallMinutes, released] of [
+    ['a suspend counts towards the hour', 1, 121, true],
+    ['a small clock correction keeps protection', 59, 63, false],
+    ['a clock jump within the hour keeps protection', 10, 20, false],
+    ['a clock set back cannot extend the hour', 60, 60 - 24 * 60, true],
+]) {
+    for (const refusal of ['password hash', 'unidentified password']) {
+        test(`t28 D ${refusal}: ${name}`, async () => {
+            const f = fixture();
+            const glib = globalThis.__captureShell.GLib;
+            const monotonic = glib.get_monotonic_time;
+            const real = glib.get_real_time;
+            let now = 1_000_000;
+            let wall = 1_700_000_000_000_000;
+            glib.get_monotonic_time = () => now;
+            glib.get_real_time = () => wall;
+            try {
+                text = 'synthetic suspended password';
+                if (refusal === 'unidentified password')
+                    textRead = done => done(null);
+                mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+                await f.poll();
+                textRead = done => done(text);
+                now += monotonicMinutes * 60_000_000;
+                wall += wallMinutes * 60_000_000;
+                mimeRead = () => ['text/plain'];
+                ownerChanged();
+                await f.poll();
+                assert.equal(f.frames.length, released ? 2 : 1);
+            }
+            finally {
+                glib.get_monotonic_time = monotonic;
+                glib.get_real_time = real;
+                f.relay.stop();
+            }
+        });
+    }
+}
