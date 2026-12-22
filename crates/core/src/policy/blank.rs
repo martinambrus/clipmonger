@@ -38,6 +38,11 @@ fn html(mut text: &str) -> bool {
                 return false;
             };
             text = rest;
+        } else if let Some(body) = doctype_body(text) {
+            let Some(rest) = after_doctype(body) else {
+                return false;
+            };
+            text = rest;
         } else if text.starts_with('<') {
             let Some((name, closing, rest)) = tag(text) else {
                 return false;
@@ -114,6 +119,31 @@ fn after_comment(comment: &str) -> Option<&str> {
         }
     })?;
     Some(&comment[end + len..])
+}
+
+fn doctype_body(text: &str) -> Option<&str> {
+    const START: &str = "<!doctype";
+    let start = text.get(..START.len())?;
+    let body = &text[START.len()..];
+    (start.eq_ignore_ascii_case(START)
+        && body.starts_with(|c: char| c.is_ascii_whitespace() || c == '>'))
+    .then_some(body)
+}
+
+/// Public and system identifiers are quoted strings without `=`, which
+/// [`tag`] rejects.
+fn after_doctype(body: &str) -> Option<&str> {
+    let mut quote = None;
+    let (end, _) = body.char_indices().find(|&(_, c)| {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if matches!(c, '\'' | '"') => quote = Some(c),
+            None => return c == '>',
+        }
+        false
+    })?;
+    Some(&body[end + 1..])
 }
 
 fn after_office_marker(text: &str) -> Option<&str> {
@@ -428,6 +458,22 @@ mod html_tests {
             }
         }
         assert!(!drops("<plaintext><b>"));
+    }
+
+    #[test]
+    fn html_skips_doctype_with_quoted_identifiers() {
+        let xhtml = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">"#;
+        for doctype in [xhtml, "<!doctype html>", "<!DocType html SYSTEM 'a>b'>"] {
+            assert!(drops(&format!("{doctype} <span> </span>")), "{doctype}");
+            assert!(!drops(&format!("{doctype}<img src=x>")), "{doctype}");
+        }
+        for html in [
+            "<!DOCTYPE html",
+            r#"<!DOCTYPE html PUBLIC "unterminated>"#,
+            "<!DOCTYPEhtml>",
+        ] {
+            assert!(!drops(html), "{html}");
+        }
     }
 
     #[test]
