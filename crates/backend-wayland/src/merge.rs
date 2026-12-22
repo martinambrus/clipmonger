@@ -89,6 +89,12 @@ impl Merger {
         }
     }
 
+    /// Drop the record of `key`, so a retry of a copy that could not be
+    /// stored is not taken for a duplicate.
+    pub fn forget(&mut self, key: &str) {
+        self.last.remove(key);
+    }
+
     /// Offer one observation: `origin` is `"x11"`/`"wayland"`, `key` is
     /// [`MergeKey::of`] the payloads, `payload_mimes` the offered MIME list,
     /// `at_ms` the observation clock.
@@ -255,6 +261,15 @@ mod tests {
             MergeKey::of(&gnome),
             "without a UTF-8 variant the bare text still keys"
         );
+    }
+
+    #[test]
+    fn a_forgotten_key_is_emitted_again() {
+        let mut merger = Merger::new(2000);
+        let plain = mimes(&["text/plain"]);
+        assert_eq!(merger.offer("wayland", "k", &plain, 0), MergeDecision::Emit);
+        merger.forget("k");
+        assert_eq!(merger.offer("x11", "k", &plain, 100), MergeDecision::Emit);
     }
 
     #[test]
