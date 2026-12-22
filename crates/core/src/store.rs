@@ -7448,7 +7448,6 @@ mod tests {
                 let (clip, payloads) = store.get_clip(id).unwrap().unwrap();
                 assert_eq!(payloads, old);
                 assert_eq!(clip.content_hash, crate::hash::content_hash(&old));
-                std::fs::remove_dir_all(&profile).unwrap();
             }
         }
     }
@@ -7482,7 +7481,6 @@ mod tests {
             capture(&store, &mixed),
             InsertOutcome::Inserted(_)
         ));
-        std::fs::remove_dir_all(&profile).unwrap();
     }
 
     #[test]
@@ -7497,7 +7495,6 @@ mod tests {
         let new = spelled(&[UTF8], b"old");
         assert!(store.contains_payloads(&new).unwrap());
         assert_eq!(capture(&store, &new), InsertOutcome::MovedToTop(clip.id));
-        std::fs::remove_dir_all(&profile).unwrap();
     }
 
     /// True corruption is preserved aside and reported.
