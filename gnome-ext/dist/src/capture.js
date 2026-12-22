@@ -506,11 +506,13 @@ export class CaptureRelay {
             this.selectionHandler = selection?.connect('owner-changed', (_s, type, owner) => {
                 if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
                     // A kept copy follows the empty clipboard before the main loop runs again.
-                    const lost = owner === null ? null : this.lostOwner?.generation ?? null;
+                    const lost = owner === null ? null : this.lostOwner;
                     if (owner !== null)
                         this.forgetLostOwner();
                     else if (this.lostOwner === null) {
-                        this.lostOwner = { generation: this.ownerGeneration, idle: GLib.idle_add(GLib.PRIORITY_HIGH, () => {
+                        const last = this.privacyMemory.copySource;
+                        const hinted = last?.generation === this.ownerGeneration && !!last.mimes?.split('\n').includes(PASSWORD_HINT_MIME);
+                        this.lostOwner = { generation: this.ownerGeneration, hinted, idle: GLib.idle_add(GLib.PRIORITY_HIGH, () => {
                                 this.lostOwner = null;
                                 return GLib.SOURCE_REMOVE;
                             }) };
@@ -526,8 +528,13 @@ export class CaptureRelay {
                     const source = { generation: this.ownerGeneration,
                         focus: null, selection, mimes: selectionMimes(selection) };
                     const mime = lost === null ? null : keptMime(owner);
-                    if (lost !== null && mime !== null)
-                        source.kept = { of: lost, mime };
+                    if (lost !== null && mime !== null) {
+                        // The kept copy loses the password mark, so refuse it even if the marked one was never read.
+                        if (lost.hinted)
+                            source.retainedSeen = null;
+                        else
+                            source.kept = { of: lost.generation, mime };
+                    }
                     this.privacyMemory.copySource = source;
                     try {
                         const focus = focusedWindowIds();
