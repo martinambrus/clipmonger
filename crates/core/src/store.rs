@@ -2149,9 +2149,14 @@ impl Store {
         })?;
         blobs_root_ok(&self.blobs)?;
         let final_path = safe_blob_path(&self.blobs, key)?;
-        if fs::symlink_metadata(&final_path).is_ok() {
+        // A file found in place may not be durable yet: an earlier sync can have
+        // failed, or another writer can have only just renamed it.
+        let reuse = || -> Result<(), CoreError> {
             safe_blob_read_capped(&self.blobs, key, &sha, bytes.len())?;
-            return Ok(());
+            fsync_dir(&self.blobs).map_err(CoreError::Io)
+        };
+        if fs::symlink_metadata(&final_path).is_ok() {
+            return reuse();
         }
         let tmp_name = format!(
             ".tmp-{key}-{}-{}",
@@ -2190,8 +2195,7 @@ impl Store {
             #[cfg(test)]
             before_collision_check();
             if fs::symlink_metadata(&final_path).is_ok() {
-                safe_blob_read_capped(&self.blobs, key, &sha, bytes.len())?;
-                return Ok(());
+                return reuse();
             }
             fs::rename(&tmp, &final_path).map_err(CoreError::Io)?;
             // Nothing is committed yet: fail rather than record a file that
@@ -7349,6 +7353,30 @@ mod tests {
         assert_eq!(std::fs::read_dir(profile.join("blobs")).unwrap().count(), 0);
         store.insert_clip(&clip, &payloads).unwrap();
         assert!(store.contains_clip_id(clip.id).unwrap());
+        drop(store);
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
+    fn blob_directory_sync_failure_fails_an_insert_that_reuses_a_blob() {
+        let profile = unique_dir("blob-reuse-dir-sync");
+        let store = Store::open(&profile).unwrap();
+        let first = sample_clip(Uuid::now_v7(), "big", "big", 17);
+        let image = ("image/png".to_string(), vec![5_u8; super::INLINE_LIMIT + 1]);
+        let payloads = [image.clone()];
+        store.insert_clip(&first, &payloads).unwrap();
+        // The extra payload keeps dedupe from merging the two clips.
+        let mut second = sample_clip(Uuid::now_v7(), "other", "other", 18);
+        second.content_hash = String::new();
+        super::FAIL_DIR_SYNC.set(true);
+        let result = store.insert_clip(&second, &[image, ("text/html".into(), b"x".to_vec())]);
+        super::FAIL_DIR_SYNC.set(false);
+        let error = result.expect_err("a blob that may not be durable must not be committed");
+        assert!(error.to_string().contains("injected"), "{error}");
+        assert!(!store.contains_clip_id(second.id).unwrap());
+        let (_, kept) = store.get_clip(first.id).unwrap().unwrap();
+        assert_eq!(kept, payloads);
+        assert_eq!(std::fs::read_dir(profile.join("blobs")).unwrap().count(), 1);
         drop(store);
         std::fs::remove_dir_all(&profile).unwrap();
     }
