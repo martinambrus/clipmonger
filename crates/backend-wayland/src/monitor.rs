@@ -25,6 +25,36 @@ use clipmonger_platform::types::PASSWORD_HINT;
 /// Preferred MIME probed to measure a primary offer's length.
 const TEXT_MIME: &str = "text/plain";
 
+/// How long teardown waits for the watcher workers before leaving them behind.
+const JOIN_GRACE: Duration = Duration::from_secs(1);
+/// Connects are refused while this many earlier workers are still stuck.
+const MAX_STUCK: usize = 4;
+
+/// Workers that outlived their monitor inside a compositor round trip, which
+/// nothing can interrupt. Each sees its stop flag and exits if it ever wakes.
+static STUCK: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+fn stuck_workers() -> std::sync::MutexGuard<'static, Vec<JoinHandle<()>>> {
+    STUCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Join the workers that finish within [`JOIN_GRACE`] and keep the rest.
+fn join_or_park(workers: Vec<JoinHandle<()>>) {
+    let deadline = Instant::now() + JOIN_GRACE;
+    while workers.iter().any(|worker| !worker.is_finished()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for worker in workers {
+        if worker.is_finished() {
+            let _ = worker.join();
+        } else {
+            stuck_workers().push(worker);
+        }
+    }
+}
+
 /// Monitor subscription options (frozen API: exactly these fields).
 #[derive(Debug, Clone, Copy)]
 pub struct WlMonitorOpts {
@@ -72,7 +102,8 @@ impl WlMonitor {
     /// # Errors
     ///
     /// Returns [`Error::Unavailable`] without a Wayland session or a
-    /// data-control protocol.
+    /// data-control protocol, or while too many earlier watchers are still
+    /// stuck on a silent compositor.
     pub fn connect(opts: WlMonitorOpts) -> Result<Self> {
         let WlMonitorOpts {
             primary,
@@ -80,6 +111,15 @@ impl WlMonitor {
             min_len,
             capture_primary,
         } = opts;
+        {
+            let mut stuck = stuck_workers();
+            stuck.retain(|worker| !worker.is_finished());
+            if stuck.len() >= MAX_STUCK {
+                return Err(Error::Unavailable(
+                    "wayland monitor unavailable: compositor not answering".to_string(),
+                ));
+            }
+        }
         let shared = Arc::new(Mutex::new(MonitorShared {
             debouncer: PrimaryDebouncer::new(debounce_ms, min_len),
             min_len,
@@ -114,7 +154,7 @@ impl WlMonitor {
         if !outcome {
             stop.store(true, Ordering::Relaxed);
             cancel_all(&shared);
-            let _ = regular.join();
+            join_or_park(vec![regular]);
             return Err(Error::Unavailable(
                 "wayland monitor unavailable: no data-control session".to_string(),
             ));
@@ -141,9 +181,7 @@ impl Drop for WlMonitor {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         cancel_all(&self.shared);
-        while let Some(worker) = self.workers.pop() {
-            let _ = worker.join();
-        }
+        join_or_park(std::mem::take(&mut self.workers));
     }
 }
 
@@ -658,6 +696,27 @@ mod lifecycle_tests {
         let guard = shared.lock().unwrap();
         assert_eq!(guard.queue.len(), 0);
         assert!(guard.pending_primary.is_none());
+    }
+
+    #[test]
+    fn monitor_drop_leaves_a_stuck_worker_behind() {
+        let (release, blocked) = mpsc::channel::<()>();
+        let monitor = WlMonitor {
+            shared: Arc::new(Mutex::new(MonitorShared::default())),
+            stop: Arc::new(AtomicBool::new(false)),
+            workers: vec![std::thread::spawn(move || {
+                let _ = blocked.recv();
+            })],
+        };
+        let (done, result) = mpsc::channel();
+        let dropping = std::thread::spawn(move || {
+            drop(monitor);
+            done.send(()).unwrap();
+        });
+        let finished = result.recv_timeout(Duration::from_millis(2500)).is_ok();
+        release.send(()).unwrap();
+        dropping.join().unwrap();
+        assert!(finished, "monitor cleanup must not wait for a stuck worker");
     }
 
     #[test]

@@ -1,0 +1,48 @@
+//! A compositor that accepts connections and never answers.
+//!
+//! Exactly one test lives in this binary: it points `WAYLAND_DISPLAY` at
+//! its own socket, which is process-global.
+#![cfg(unix)]
+
+use std::os::unix::net::UnixListener;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use clipmonger_backend_wayland::{WlMonitor, WlMonitorOpts};
+
+#[test]
+fn a_silent_compositor_fails_requests_in_time() {
+    let dir = std::env::temp_dir().join(format!("cm-stalled-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("wayland-stalled");
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        // Keep every client open so that none of them sees an EOF.
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    std::env::remove_var("WAYLAND_SOCKET");
+    std::env::set_var("WAYLAND_DISPLAY", &socket);
+
+    let started = Instant::now();
+    let (send_monitor, monitor) = mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = WlMonitor::connect(WlMonitorOpts {
+            primary: false,
+            debounce_ms: 500,
+            min_len: 3,
+            capture_primary: false,
+        });
+        let _ = send_monitor.send(outcome.map(drop));
+    });
+    let left = |budget: u64| Duration::from_secs(budget).saturating_sub(started.elapsed());
+    let monitor = monitor.recv_timeout(left(10));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(monitor, Ok(Err(_))),
+        "monitor connect: {monitor:?}"
+    );
+}
