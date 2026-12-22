@@ -170,8 +170,29 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - On GNOME, capture waits until the denylist has been loaded from
   Clipmonger, so a copy made right after login or a restart is checked against
-  the full list. Changes to the denylist in the extension's settings apply at
-  once, and an entry with no program name no longer turns capture off.
+  the full list. Changes to the denylist in the extension's settings apply
+  without a new login, and an entry with no program name no longer turns capture off.
+
+- On GNOME, copying something again after you deleted its clip stores it again,
+  also while the program you copy from stays open.
+
+- The settings window of the GNOME extension opens again; it showed only an
+  error. An edit there is saved when you press Enter, leave the field or close
+  the window, so changing a denylist entry no longer drops it for a moment.
+
+- On GNOME, the hour for which a password copy is remembered now includes time
+  the computer is suspended. Passwords offered only as formatted text, or in a
+  JSON, XML or SVG format you added to **Monitor formats**, are covered too.
+
+- On GNOME, nothing is captured while the formats of a copy cannot be listed,
+  because the copy could be a marked password; capture tries again by itself.
+
+- On GNOME, large pictures and texts are read and checked in small steps, so
+  the screen does not stutter.
+
+- On GNOME, choosing a clip after working in one window for a long time pastes
+  with that window's paste method, and an old popup no longer decides how a
+  later paste is done.
 
 - On GNOME, closing a program no longer brings back what you copied from it.
   GNOME keeps such a copy on the clipboard in one format, and Clipmonger
