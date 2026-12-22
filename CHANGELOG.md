@@ -173,6 +173,13 @@ reserved for the release that passes all seg-11 §5 gates.
   the full list. Changes to the denylist in the extension's settings apply at
   once, and an entry with no program name no longer turns capture off.
 
+- On GNOME, closing a program no longer brings back what you copied from it.
+  GNOME keeps such a copy on the clipboard in one format, and Clipmonger
+  stored that as a new clip even if you had deleted the original, skipped it
+  with **Ignore next copy**, or copied it from a program on the denylist. A
+  marked password is kept out too when its program closes right after the
+  copy. Copying the same content again yourself still stores it.
+
 - On GNOME, a copy marked as a password is kept out more reliably: its
   formatted (HTML or RTF) form is not stored either, and a marked copy whose
   text cannot be read keeps out copies that contain text for an hour.
