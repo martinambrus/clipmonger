@@ -574,11 +574,10 @@ pub fn desktop_program_matches(app_ids: &[&str], programs: &[String]) -> bool {
     app_ids.iter().any(|id| {
         let id = id.trim().to_ascii_lowercase();
         programs.iter().any(|program| {
-            program
-                .trim()
-                .to_ascii_lowercase()
-                .trim_end_matches(".desktop")
-                == id.trim_end_matches(".desktop")
+            let program = program.trim().to_ascii_lowercase();
+            let program = program.trim_end_matches(".desktop");
+            // A blank list entry would otherwise match every unnamed app.
+            !program.is_empty() && program == id.trim_end_matches(".desktop")
         })
     })
 }

@@ -283,3 +283,16 @@ fn desktop_program_names_match_exactly_ignoring_case_and_desktop_suffix() {
     ));
     assert!(!desktop_program_matches(&[], &["soffice.bin".into()]));
 }
+
+#[test]
+fn desktop_program_entries_without_a_name_match_nothing() {
+    use clipmonger_platform::paste_policy::desktop_program_matches;
+    for program in ["", "  ", ".desktop", " .DESKTOP "] {
+        for identity in ["", "  ", ".desktop", "soffice.bin"] {
+            assert!(
+                !desktop_program_matches(&[identity], &[program.into()]),
+                "{identity:?}: {program:?}"
+            );
+        }
+    }
+}
