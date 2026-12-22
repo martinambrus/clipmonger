@@ -1044,15 +1044,18 @@ export class CaptureRelay {
           const tooLarge = decision.truncated.length > 0 && !decision.officePictures;
           const accepted = (reply as { accepted?: unknown } | undefined)?.accepted !== false;
           if (!tooLarge) markFinished();
-          else if (accepted || (report.initial && this.privacyMemory.handled?.generation !== ownerGeneration)) {
+          else if (accepted) {
             // Only the size is in history, so the smaller formats must still be
             // captured from the kept copy. All names of one text share its size.
             const family = (mime: string) => textBearingMime(mime) ? 'text/plain' : mime;
             const names = new Set(decision.truncated.map(family));
             markFinished(mimes.filter(mime => names.has(family(mime))));
-          } else if (!report.initial) markFinished();
-          // An initial report repeats a copy the daemon may know, so its refusal
-          // does not replace what the first answer said about that copy.
+          } else if (!report.initial || this.privacyMemory.handled?.generation !== ownerGeneration) {
+            // The user may have chosen to skip this copy, so keep all of it out.
+            // After a lock, a refusal only repeats a copy already answered, and
+            // that first answer stays valid.
+            markFinished();
+          }
         } else if (delivered) this.unansweredGeneration = ownerGeneration;
         if (delivered) {
           this.diff.commitReport(decision);
