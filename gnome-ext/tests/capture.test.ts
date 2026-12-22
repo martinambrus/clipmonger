@@ -2259,7 +2259,7 @@ test('bounded text prefers UTF-8 targets independent of offer order', async () =
   }
 });
 
-test('declared Latin-1 uses bounded conversion while bare text uses St', async () => {
+test('declared Latin-1 uses bounded conversion while bare text is taken as UTF-8', async () => {
   for (const mimes of [
     ['text/plain;charset=iso-8859-1'],
     ['text/plain;charset=iso-8859-1', 'text/plain'],
@@ -2272,7 +2272,7 @@ test('declared Latin-1 uses bounded conversion while bare text uses St', async (
     const latin1 = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
     contentRead = (_mime, done) => done({ get_data: () => latin1 });
     boundedTransfer = (_type: number, target: string, _bound: number, stream: any, _cancel: any, done: any) => {
-      reads.push(target); stream.write(latin1);
+      reads.push(target); stream.write(target === 'text/plain' ? new TextEncoder().encode(text) : latin1);
       queueMicrotask(() => done(null, {}));
     };
     try {
@@ -2281,8 +2281,8 @@ test('declared Latin-1 uses bounded conversion while bare text uses St', async (
       const mime = mimes[0].includes('charset') ? 'text/plain;charset=utf-8' : 'text/plain';
       assert.equal(payloadMap(params.payloads)[mime], Buffer.from('café').toString('base64'));
       assert.deepEqual(params.event.offers, [{ mime, bytes_hint: 5 }]);
-      assert.equal(textReads, mimes[0].includes('charset') ? 0 : 1);
-      assert.deepEqual(reads, mimes[0].includes('charset') ? [mimes[0]] : []);
+      assert.equal(textReads, 0);
+      assert.deepEqual(reads, [mimes[0]]);
       assert.deepEqual(contentReads, []);
     } finally { f.relay.stop(); }
   }
@@ -4539,11 +4539,11 @@ for (const sensitive of [false, true]) {
       calls.push(mime); stream.write(new Uint8Array([65])); done(null, { ok: true });
     };
     try {
-      await f.poll(); assert.deepEqual(calls, []);
+      await f.poll(); assert.deepEqual(calls, sensitive ? [] : ['text/plain']);
       assert.equal(f.frames.length, 1);
       assert.equal((f.frames[0].params as any).event.sensitive, sensitive, 'privacy still checks the full list');
       if (!sensitive) {
-        assert.equal(textReads, 1);
+        assert.equal(textReads, 0);
         assert.equal((f.relay as any).textReadOwner, `0:${capped.slice().sort().join('\n')}`);
       }
     } finally { f.relay.stop(); }
@@ -7021,3 +7021,21 @@ for (const signals of [false, true]) {
     } finally { console.warn = warn; glib.get_monotonic_time = monotonic; f.relay.stop(); }
   });
 }
+
+test('t28 C1 a bare text/plain copy is read through the bounded transfer', async () => {
+  const f = fixture(false, new PollDiff({ maxBytes: 64 }));
+  const huge = new Uint8Array(4096).fill(0x61);
+  const reads: Array<[string, number]> = [];
+  textRead = done => done('a'.repeat(huge.length));
+  boundedTransfer = (_type: number, target: string, bound: number, stream: any, _cancel: any, done: any) => {
+    reads.push([target, bound]);
+    stream.write(huge.subarray(0, bound));
+    done(null, { ok: true });
+  };
+  try {
+    await f.poll();
+    assert.deepEqual(reads, [['text/plain', 65]]);
+    assert.equal(textReads, 0);
+    assert.deepEqual((f.frames[0].params as any).event.truncated, ['text/plain']);
+  } finally { f.relay.stop(); }
+});
