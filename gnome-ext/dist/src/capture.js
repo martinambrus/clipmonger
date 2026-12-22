@@ -1199,12 +1199,21 @@ export class CaptureRelay {
                 let reply;
                 const delivered = await this.deliverReport(decision.fingerprint, async () => { reply = await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey); }, () => { answered = true; });
                 if (answered) {
-                    // A copy stored only as too large has no content in history, so its
-                    // smaller formats must still be captured from the kept copy.
-                    const metadataOnly = decision.truncated.length > 0 && !decision.officePictures
-                        && reply?.accepted !== false;
-                    const tooLarge = new Set(decision.truncated.map(contentFamily));
-                    markFinished(metadataOnly ? mimes.filter(mime => tooLarge.has(contentFamily(mime))) : undefined);
+                    const tooLarge = decision.truncated.length > 0 && !decision.officePictures;
+                    const accepted = reply?.accepted !== false;
+                    if (!tooLarge)
+                        markFinished();
+                    else if (accepted || (report.initial && this.privacyMemory.handled?.generation !== ownerGeneration)) {
+                        // Only the size is in history, so the smaller formats must still be
+                        // captured from the kept copy. All names of one text share its size.
+                        const family = (mime) => textBearingMime(mime) ? 'text/plain' : mime;
+                        const names = new Set(decision.truncated.map(family));
+                        markFinished(mimes.filter(mime => names.has(family(mime))));
+                    }
+                    else if (!report.initial)
+                        markFinished();
+                    // An initial report repeats a copy the daemon may know, so its refusal
+                    // does not replace what the first answer said about that copy.
                 }
                 else if (delivered)
                     this.unansweredGeneration = ownerGeneration;
