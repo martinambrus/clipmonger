@@ -3177,6 +3177,7 @@ impl CompactMaintenance {
             let mut erase_retry_at: Option<std::time::Instant> = None;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let Some(state) = weak.upgrade() else { break };
+                state.expire_uploads(now_ms());
                 if let Ok(guard) = state.store.read() {
                     if let Some(store) = guard.as_ref() {
                         store.expire_compact_snapshots();
@@ -5890,9 +5891,7 @@ impl DaemonState {
             .and_then(|event| event.get("clip"))
             .and_then(Value::as_str)
         {
-            if let Ok(mut blobs) = self.blob_buf.lock() {
-                blobs.retain(|(id, _), _| id != clip);
-            }
+            self.uploads().retain(|(id, _), _| id != clip);
         }
         reply
     }
@@ -5957,7 +5956,7 @@ impl DaemonState {
             initial,
             ..OversizeObservation::default()
         };
-        meta.blob_text_dropped = self.report_blob_text_limited(clip, &meta, &cfg)?;
+        meta.blob_text_dropped = self.report_blob_text_limited(clip, &meta, &cfg);
         let office_text = !report_text_limited(&meta, &cfg)
             && meta.mimes.iter().any(|mime| office_document_offer(mime))
             && meta.mimes.iter().any(|mime| capture::plain_text(mime));
@@ -5980,7 +5979,7 @@ impl DaemonState {
         let mut format_dropped = false;
         let mut payloads =
             decode_report_payloads(&meta, &cfg, &mut format_dropped, office_text, &mut oversize)?;
-        payloads.extend(self.claim_report_blobs(clip, &meta, &cfg)?);
+        payloads.extend(self.claim_report_blobs(clip, &meta, &cfg));
         order_report_payloads(&mut payloads, meta.offers);
         if self.report_is_paste_echo(&payloads, &limited_report_identity(&meta, &cfg)) {
             return Ok(serde_json::json!({"accepted": false}));
@@ -6091,12 +6090,9 @@ impl DaemonState {
         clip: &str,
         meta: &CaptureReportMetadata<'_>,
         cfg: &clipmonger_core::Config,
-    ) -> Result<bool, IpcError> {
-        let guard = self
-            .blob_buf
-            .lock()
-            .map_err(|_| IpcError::new("internal", "blob state poisoned".into()))?;
-        Ok(meta.offers.iter().any(|offer| {
+    ) -> bool {
+        let guard = self.uploads();
+        meta.offers.iter().any(|offer| {
             let Some(mime) = offer.get("mime").and_then(Value::as_str) else {
                 return false;
             };
@@ -6111,7 +6107,7 @@ impl DaemonState {
                                 .monitor
                                 .exceeds_format_limit(mime, asm.data.len() as u64)
                     })
-        }))
+        })
     }
 
     /// Take the finished `blob.put` payloads that a report's offers name
@@ -6122,11 +6118,8 @@ impl DaemonState {
         clip: &str,
         meta: &CaptureReportMetadata<'_>,
         cfg: &clipmonger_core::Config,
-    ) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
-        let mut guard = self
-            .blob_buf
-            .lock()
-            .map_err(|_| IpcError::new("internal", "blob state poisoned".to_string()))?;
+    ) -> Vec<(String, Vec<u8>)> {
+        let mut guard = self.uploads();
         let mut claimed = Vec::new();
         for offer in meta.offers {
             if offer.get("blob").and_then(Value::as_bool) != Some(true) {
@@ -6144,7 +6137,21 @@ impl DaemonState {
                 }
             }
         }
-        Ok(claimed)
+        claimed
+    }
+
+    /// The staged uploads. A panic elsewhere must not strand their bytes or
+    /// refuse every later upload.
+    fn uploads(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), BlobAsm>> {
+        self.blob_buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Drop uploads whose sender went away.
+    fn expire_uploads(&self, now: i64) {
+        self.uploads()
+            .retain(|_, asm| now >= asm.updated_ms && now - asm.updated_ms <= 60_000);
     }
 
     fn handle_blob_put(&self, params: &Value) -> Result<Value, IpcError> {
@@ -6201,12 +6208,9 @@ impl DaemonState {
             .map_or(16 * 1024 * 1024, |config| config.monitor.max_bytes);
         let key = (clip, mime);
         {
-            let mut guard = self
-                .blob_buf
-                .lock()
-                .map_err(|_| IpcError::new("internal", "blob state poisoned".to_string()))?;
             let now = now_ms();
-            guard.retain(|_, asm| now >= asm.updated_ms && now - asm.updated_ms <= 60_000);
+            self.expire_uploads(now);
+            let mut guard = self.uploads();
             if guard.get(&key).is_some_and(|asm| asm.done) {
                 guard.remove(&key);
             }
@@ -9619,6 +9623,62 @@ mod tests {
         drop(guard);
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn put_blob(state: &DaemonState, clip: &str) -> Result<Value, super::IpcError> {
+        state.handle(
+            "blob.put",
+            &serde_json::json!({"clip":clip,"mime":"text/plain","seq":0,"eof":true,"data_b64":"eA=="}),
+        )
+    }
+
+    #[test]
+    fn poisoned_upload_lock_still_takes_and_releases_uploads() {
+        let (_dir, state) = fresh_state("poisoned-uploads");
+        std::thread::scope(|scope| {
+            let _ = scope
+                .spawn(|| {
+                    let _guard = state.blob_buf.lock().unwrap();
+                    panic!("poison the upload lock");
+                })
+                .join();
+        });
+        assert!(state.blob_buf.is_poisoned());
+        put_blob(&state, "upload").unwrap();
+        state
+            .handle(
+                "history.add",
+                &serde_json::json!({"upload":"upload","mime":"text/plain","bytes":1}),
+            )
+            .unwrap();
+        // A retried report answered from the cache releases its new blobs.
+        let report = serde_json::json!({"report_key":"shell:poison","event":{"clip":"retry","sensitive":true}});
+        state.handle("capture.report", &report).unwrap();
+        put_blob(&state, "retry").unwrap();
+        state.handle("capture.report", &report).unwrap();
+        assert!(state
+            .blob_buf
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty());
+    }
+
+    #[test]
+    fn abandoned_uploads_expire_without_another_upload() {
+        let (_dir, state) = fresh_state("expired-uploads");
+        put_blob(&state, "abandoned").unwrap();
+        let put_ms = state
+            .blob_buf
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .updated_ms;
+        state.expire_uploads(put_ms + 60_000);
+        assert_eq!(state.blob_buf.lock().unwrap().len(), 1);
+        state.expire_uploads(put_ms + 60_001);
+        assert!(state.blob_buf.lock().unwrap().is_empty());
     }
 
     #[test]
