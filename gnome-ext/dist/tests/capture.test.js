@@ -8947,3 +8947,59 @@ for (const [name, monotonicMinutes, wallMinutes, released] of [
         });
     }
 }
+const t28Structured = ['application/json', 'application/xml', 'image/svg+xml', 'application/ld+json',
+    'Application/Atom+XML; charset=utf-8'];
+const t28Configured = () => new PollDiff({ formats: ['text/plain', 'image/png', ...t28Structured] });
+async function t28Arm(f) {
+    textRead = done => done(null);
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    await f.poll();
+    textRead = done => done(text);
+    assert.equal(f.frames.length, 1);
+}
+for (const mime of t28Structured) {
+    test(`t28 G an armed refusal keeps out a copy offering only ${mime}`, async () => {
+        const f = fixture(false, t28Configured());
+        try {
+            await t28Arm(f);
+            mimeRead = () => [mime];
+            ownerChanged();
+            await f.poll();
+            assert.equal(f.frames.length, 1);
+            assert.deepEqual(contentReads, []);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+    test(`t28 G a password hash keeps ${mime} out of a copy without text`, async () => {
+        const f = fixture(false, t28Configured());
+        try {
+            text = 'synthetic structured password';
+            mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+            await f.poll();
+            mimeRead = () => [mime, 'image/png'];
+            ownerChanged();
+            await f.poll();
+            assert.deepEqual(contentReads, ['image/png']);
+            assert.deepEqual(Object.keys(payloadMap(f.frames.at(-1).params.payloads)), ['image/png']);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+test('t28 G an unconfigured svg drawing still reports its picture while armed', async () => {
+    const f = fixture(false, new PollDiff({ formats: ['text/plain', 'image/png'] }));
+    try {
+        await t28Arm(f);
+        mimeRead = () => ['image/svg+xml', 'image/png'];
+        ownerChanged();
+        await f.poll();
+        assert.equal(f.frames.length, 2);
+        assert.deepEqual(Object.keys(payloadMap(f.frames[1].params.payloads)), ['image/png']);
+    }
+    finally {
+        f.relay.stop();
+    }
+});
