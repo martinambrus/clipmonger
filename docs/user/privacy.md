@@ -62,12 +62,14 @@ original was marked, came from a program on the denylist, or was skipped with
 On GNOME, Clipmonger also remembers a marked copy without storing it. When the
 password manager closes and another program (such as a clipboard manager)
 offers the same text again, that copy is skipped too. This memory lasts for
-up to an hour and survives a screen lock; it is kept in memory only, never on
-disk. If Clipmonger cannot read the text of a marked copy (for example because
-it uses an unusual text encoding), it keeps out every copy that contains
+up to an hour, including time the computer is suspended, and survives a screen
+lock; it is kept in memory only, never on disk. If Clipmonger cannot read the text of a marked copy (for example because
+it uses an unusual text encoding, or was offered only as formatted text), it
+keeps out every copy that contains
 text or formatted text for the same hour, because any of them could be the
 password offered again; pictures and files that come without any text are
-still stored. The GNOME Shell log has a line when this starts and ends.
+still stored. JSON, XML and SVG count as text here if you added them to
+**Monitor formats**. The GNOME Shell log has a line when this starts and ends.
 The same happens when the extension is turned off or restarted while it is
 still checking a copy that it already knows is marked. Clipmonger remembers
 up to eight marked copies, each for an hour. While a marked copy whose text was read is remembered, a copy
@@ -107,7 +109,8 @@ unavailable`.
 The GNOME extension does not capture anything until it has loaded the
 denylist from Clipmonger, so a copy made right after you log in or after
 Clipmonger restarts is checked against the full list. A change to the
-denylist in the extension's own settings applies at once.
+denylist in the extension's own settings applies when you press Enter, leave
+the field or close the window.
 
 On Wayland desktops other than GNOME, the system does not tell applications
 which program copied something, so the denylist cannot be applied there. Rely
