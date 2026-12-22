@@ -164,7 +164,7 @@ export class PollDiff {
       return { kind: 'Sensitive', reason: 'strict' };
     return null;
   }
-  decide(input: { offers: OfferInput[]; focusedAppId?: AppIds; hintValue?: string | null; ownerGeneration?: number; nowMs: number }): CaptureDecision {
+  decide(input: { offers: OfferInput[]; focusedAppId?: AppIds; hintValue?: string | null; ownerGeneration?: number; recopy?: boolean; nowMs: number }): CaptureDecision {
     const { offers, focusedAppId = null, nowMs } = input;
     const preflight = this.preflight(offers.map((offer) => offer.mime), focusedAppId);
     if (preflight) return preflight;
@@ -226,7 +226,10 @@ export class PollDiff {
     }
     // Partially stored copies also carry an owner suffix. Compare both full
     // fingerprints so restoring a limit cannot report that stored copy again.
-    if ((previous?.stored && fp === previous.fingerprint) || fp === this.lastFingerprint) {
+    // The user may copy identical content again, after deleting the clip for
+    // one. Only a newer owner can be such a copy.
+    const recopied = input.recopy && input.ownerGeneration !== undefined && input.ownerGeneration !== previous?.owner;
+    if (!recopied && ((previous?.stored && fp === previous.fingerprint) || fp === this.lastFingerprint)) {
       if (previous) { previous.maxBytes = this.maxBytes; previous.formatLimits = { ...this.formatLimits }; }
       this.lastFingerprint = fp;
       return { kind: 'Ignore', reason: 'no-change' };

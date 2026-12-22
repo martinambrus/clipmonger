@@ -323,6 +323,14 @@ function keptMime(owner: any): string | null {
   } catch { return null; }
 }
 
+/** A copy comes with input. Selections that move without it, within these
+ * bounds, are programs re-asserting what they already offered. */
+const COPY_IDLE_MS = 2000;
+const COPY_BURST_US = 2000 * 1000;
+/** Switching windows is input too, and many programs take the selection when
+ * they gain or lose focus. */
+const COPY_FOCUS_US = 500 * 1000;
+
 /** Hashes by format of what was read, or null for a copy privacy rules refused. */
 type SeenContent = Record<string, string> | null;
 const contentFamily = (mime: string) => mime === 'text/plain;charset=utf-8' ? 'text/plain' : mime;
@@ -415,6 +423,13 @@ export class CaptureRelay {
   }
   private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number; uncertain: boolean } | null = null;
   private selectionHandler: number | null = null;
+  private focusDisplay: any = null;
+  private focusHandler: number | null = null;
+  private focusChangedAt: number | null = null;
+  private lastOwnerChangeAt: number | null = null;
+  /** The first owner generation of a copy the user made, until a report that
+   * may repeat identical content for it is delivered. */
+  private recopyFrom: number | null = null;
   private denylistBlocked = false;
   private stopped = false;
   private discoveringMimes = false;
@@ -447,6 +462,16 @@ export class CaptureRelay {
     this.binaryReadFailures = 0;
     this.identityReadFailures = 0;
     this.hintedOwner = null;
+    this.focusChangedAt = null;
+    this.lastOwnerChangeAt = null;
+    this.recopyFrom = null;
+    try {
+      const display = (globalThis as any).global?.display;
+      this.focusHandler = display?.connect?.('notify::focus-window', () => {
+        this.focusChangedAt = GLib.get_monotonic_time();
+      }) ?? null;
+      this.focusDisplay = display;
+    } catch { this.focusHandler = null; }
     let selectionError: string | null = null;
     try {
       const selection = (globalThis as any).global?.display?.get_selection?.();
@@ -484,6 +509,7 @@ export class CaptureRelay {
             else source.kept = { of: lost.generation, mime };
           }
           this.privacyMemory.copySource = source;
+          this.judgeOwnerChange(owner);
           try {
             const focus = focusedWindowIds();
             source.focus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
@@ -524,6 +550,34 @@ export class CaptureRelay {
       this.selectionHandler = null;
       this.selection = null;
     }
+    if (this.focusHandler !== null) {
+      try { this.focusDisplay?.disconnect(this.focusHandler); } catch { /* shell gone */ }
+      this.focusHandler = null;
+      this.focusDisplay = null;
+    }
+  }
+
+  /** Decide whether identical content deserves another report. Only the first
+   * change of a burst decides: a program may take the selection twice for one
+   * copy, and one that re-asserts in a loop must not be judged afresh on
+   * every keystroke. */
+  private judgeOwnerChange(owner: unknown): void {
+    const now = GLib.get_monotonic_time();
+    const sameBurst = this.lastOwnerChangeAt !== null && now - this.lastOwnerChangeAt < COPY_BURST_US;
+    this.lastOwnerChangeAt = now;
+    if (!sameBurst) this.recopyFrom = this.looksUserCopied(owner, now) ? this.ownerGeneration : null;
+  }
+
+  /** Anything that cannot be checked counts against a user copy. */
+  private looksUserCopied(owner: unknown, now: number): boolean {
+    try {
+      // Mutter's kept copy of a closed program, and Shell's own writes.
+      const Memory = (Meta as any).SelectionSourceMemory;
+      if (!owner || typeof Memory !== 'function' || owner instanceof Memory) return false;
+      if (this.focusHandler === null || (this.focusChangedAt !== null && now - this.focusChangedAt < COPY_FOCUS_US)) return false;
+      const idle = (globalThis as any).global.backend.get_core_idle_monitor().get_idletime();
+      return typeof idle === 'number' && idle >= 0 && idle <= COPY_IDLE_MS;
+    } catch { return false; }
   }
 
   private forgetLostOwner(): void {
@@ -1028,8 +1082,9 @@ export class CaptureRelay {
         if (complete) markHandled(Object.fromEntries(offers.flatMap((offer) =>
           offer.hash ? [[contentFamily(offer.mime), offer.hash]] : [])), handledMimes);
       };
+      const recopy = this.recopyFrom !== null && ownerGeneration >= this.recopyFrom;
       const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now(),
-        ownerGeneration: this.selectionHandler === null ? undefined : ownerGeneration });
+        ownerGeneration: this.selectionHandler === null ? undefined : ownerGeneration, recopy });
       // Only an empty fallback needs more text reads; a known copy is already covered.
       if (exhaustedText && (decision.kind === 'Report' || (decision.kind === 'Ignore' && decision.reason !== 'empty')))
         this.exhaustedTextOwner = ownerGeneration;
@@ -1059,6 +1114,8 @@ export class CaptureRelay {
         } else if (delivered) this.unansweredGeneration = ownerGeneration;
         if (delivered) {
           this.diff.commitReport(decision);
+          // A copy made while this report was in flight keeps its own verdict.
+          if (recopy && this.recopyFrom !== null && this.recopyFrom <= ownerGeneration) this.recopyFrom = null;
           this.pendingReport = null;
         }
       } else if (decision.kind === 'Ignore' && decision.reason !== 'empty' && this.unansweredGeneration !== ownerGeneration
