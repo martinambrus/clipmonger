@@ -88,6 +88,13 @@ let readOrder = [];
 let focusWindow = null;
 let contentBytes = new Uint8Array([1, 2]);
 let contentRead = (_mime, done) => done({ get_data: () => contentBytes });
+class MemorySource {
+    mimes;
+    constructor(mimes) {
+        this.mimes = mimes;
+    }
+    get_mimetypes() { return this.mimes; }
+}
 globalThis.__captureShell = {
     Gio: {
         IOErrorEnum, io_error_quark: () => ioErrorDomain,
@@ -121,7 +128,7 @@ globalThis.__captureShell = {
                     return contentRead(mime, value => done(null, value));
                 },
             }) } },
-    Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 } },
+    Meta: { SelectionType: { SELECTION_CLIPBOARD: 1 }, SelectionSourceMemory: MemorySource },
     GLib: { uuid_string_random: () => '11111111-2222-4333-8444-555555555555', get_monotonic_time: () => 0, ChecksumType: { SHA256: 0 }, Bytes: { new: (bytes) => new OwnedBytes(bytes) },
         compute_checksum_for_bytes: (_type, bytes) => createHash('sha256').update(bytes instanceof OwnedBytes ? bytes.data : bytes).digest('hex'),
         convert: (bytes, to, from) => {
@@ -187,7 +194,12 @@ globalThis.__captureShell = {
             }
             throw new Error('invalid UTF-8');
         },
-        PRIORITY_DEFAULT: 0, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
+        PRIORITY_DEFAULT: 0, PRIORITY_HIGH: -100, SOURCE_CONTINUE: true, SOURCE_REMOVE: false,
+        idle_add: (_priority, fn) => {
+            const id = nextTimer++;
+            timers.set(id, { ms: 0, fn });
+            return id;
+        },
         timeout_add: (_priority, ms, fn) => {
             const id = nextTimer++;
             timers.set(id, { ms, fn });
@@ -8240,3 +8252,330 @@ for (const failedHook of [false, true]) {
         }
     });
 }
+// The program that owns the clipboard can quit; GNOME then offers one kept format.
+const T26_TEXT = 'text/plain;charset=utf-8';
+const T26_RICH = [T26_TEXT, 'text/html'];
+function t26Emit(owner) {
+    for (const handler of [...selectionHandlers.values()])
+        handler(nativeSelection, 1, owner);
+}
+function t26Copy(mimes) { mimeRead = () => mimes; t26Emit({}); }
+/** Both signals arrive in one main loop turn: no idle callback runs between them. */
+function t26Quit(mime = T26_TEXT) {
+    t26Emit(null);
+    t26Emit(new MemorySource([mime]));
+    mimeRead = () => [mime];
+}
+function t26Idle() {
+    for (const [id, timer] of [...timers])
+        if (timer.ms === 0 && !timer.fn())
+            timers.delete(id);
+}
+function t26Reports(frames) {
+    return frames.filter(f => f.method === 'capture.report').map(f => Object.fromEntries(Object.entries(payloadMap(f.params.payloads ?? {}))
+        .map(([mime, b64]) => [mime, Buffer.from(b64, 'base64').toString()])));
+}
+function t26Ipc(f) { return f.relay.ipc; }
+function t26Restart(f) {
+    f.relay.stop();
+    const relay = new CaptureRelay(t26Ipc(f), new PollDiff(), 500, f.relay.privacyMemory);
+    relay.start();
+    return { relay, poll: () => relay.pollOnce() };
+}
+function t26Test(name, run, diff) {
+    test(`t26 ${name}`, async () => {
+        const f = fixture(false, diff?.());
+        try {
+            await run(f);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+async function t26Reported(f, mimes = T26_RICH) {
+    t26Copy(mimes);
+    await f.poll();
+    assert.equal(f.frames.length, 1, 'the original is reported');
+}
+function t26KeptText(f, total, value = text) {
+    const reports = t26Reports(f.frames);
+    assert.equal(reports.length, total);
+    assert.deepEqual(reports.at(-1), { 'text/plain': value });
+}
+t26Test('R1 the kept copy of a reported rich copy is not reported', async (f) => {
+    await t26Reported(f);
+    t26Quit();
+    await f.poll();
+    await f.poll();
+    assert.equal(t26Reports(f.frames).length, 1);
+});
+t26Test('R2 the kept picture of a reported copy is not reported', async (f) => {
+    await t26Reported(f, ['image/png', 'text/html']);
+    t26Quit('image/png');
+    await f.poll();
+    assert.equal(t26Reports(f.frames).length, 1);
+});
+t26Test('R3 the kept copy of a copy the daemon refused is not reported', async (f) => {
+    f.fail(await daemonError('privacy'));
+    await t26Reported(f);
+    t26Quit();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+});
+t26Test('R4 a quit before the daemon answers does not report the kept copy', async (f) => {
+    let answer;
+    t26Ipc(f).request = (frame) => {
+        f.frames.push(frame);
+        return f.frames.length === 1 ? new Promise(resolve => { answer = resolve; }) : Promise.resolve();
+    };
+    t26Copy(T26_RICH);
+    const first = f.poll();
+    for (let i = 0; i < 50 && f.frames.length === 0; i++)
+        await Promise.resolve();
+    assert.equal(f.frames.length, 1);
+    t26Quit();
+    await f.poll();
+    answer();
+    await first;
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+});
+t26Test('R5 the same text copied again after the quit is reported', async (f) => {
+    await t26Reported(f, [T26_TEXT]);
+    t26Quit();
+    await f.poll();
+    t26Copy([T26_TEXT]);
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('R6 the same rich copy after the quit adds exactly one report', async (f) => {
+    await t26Reported(f);
+    t26Quit();
+    await f.poll();
+    t26Copy(T26_RICH);
+    await f.poll();
+    const reports = t26Reports(f.frames);
+    assert.equal(reports.length, 2);
+    assert.deepEqual(reports[1], reports[0]);
+});
+t26Test('R7 the kept copy of a denylisted copy is not reported', async (f) => {
+    focusWindow = { get_wm_class: () => 'private-editor' };
+    t26Copy(T26_RICH);
+    await f.poll();
+    focusWindow = { get_wm_class: () => 'allowed-editor' };
+    t26Quit();
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 0);
+}, () => new PollDiff({ denylist: ['private-editor'] }));
+t26Test('R8 a strict refusal is not reported again for the kept copy', async (f) => {
+    await t26Reported(f, ['image/png']);
+    t26Quit('image/png');
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+}, () => new PollDiff({ strict: true }));
+t26Test('R9 the kept copy of an unidentified password refusal is never reported', async (f) => {
+    const glib = globalThis.__captureShell.GLib;
+    const monotonic = glib.get_monotonic_time;
+    let now = 1000000;
+    glib.get_monotonic_time = () => now;
+    try {
+        t26Copy(['text/plain;charset=unsupported', 'text/html', PASSWORD_HINT_MIME]);
+        await f.poll();
+        t26Copy(T26_RICH);
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        t26Quit('text/html');
+        await f.poll();
+        now += 3600 * 1000000 + 1;
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+    }
+    finally {
+        glib.get_monotonic_time = monotonic;
+    }
+});
+t26Test('R10 a quit after disable and enable does not report the kept copy', async (f) => {
+    await t26Reported(f);
+    const next = t26Restart(f);
+    try {
+        await next.poll();
+        const before = f.frames.length;
+        t26Quit();
+        await next.poll();
+        assert.equal(f.frames.length, before);
+    }
+    finally {
+        next.relay.stop();
+    }
+});
+t26Test('R11 a dropped kept copy stays dropped after disable and enable', async (f) => {
+    await t26Reported(f);
+    t26Quit();
+    await f.poll();
+    const next = t26Restart(f);
+    try {
+        await next.poll();
+        assert.equal(f.frames.length, 1);
+    }
+    finally {
+        next.relay.stop();
+    }
+});
+t26Test('R12 the kept picture of a captured copy adds no strict skip', async (f) => {
+    await t26Reported(f, [T26_TEXT, 'image/png']);
+    t26Quit('image/png');
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+}, () => new PollDiff({ strict: true }));
+t26Test('P1 a quit before the first poll reports the kept copy', async (f) => {
+    t26Copy(T26_RICH);
+    t26Quit();
+    await f.poll();
+    t26KeptText(f, 1);
+});
+t26Test('P2 a quit during discovery reports the kept copy', async (f) => {
+    t26Emit({});
+    mimeRead = () => { t26Quit(); return T26_RICH; };
+    await f.poll();
+    await f.poll();
+    t26KeptText(f, 1);
+});
+t26Test('P3 a quit during a content read reports the kept copy', async (f) => {
+    contentRead = (_mime, done) => { t26Quit(); done({ get_data: () => contentBytes }); };
+    t26Copy(T26_RICH);
+    await f.poll();
+    await f.poll();
+    t26KeptText(f, 1);
+});
+t26Test('P4 a failed report leaves the kept copy to be reported', async (f) => {
+    f.fail();
+    await t26Reported(f);
+    t26Quit();
+    f.recover();
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('P5 a report given up on leaves the kept copy to be reported', async (f) => {
+    f.fail();
+    await t26Reported(f);
+    f.reconnect();
+    await f.poll();
+    f.reconnect();
+    await f.poll();
+    f.recover();
+    await f.poll();
+    assert.equal(f.frames.length, 3, 'gave up after three connections');
+    t26Quit();
+    await f.poll();
+    t26KeptText(f, 4);
+});
+t26Test('P6 a copy never captured before the quit is reported', async (f) => {
+    t26Ipc(f).captureReady = false;
+    t26Copy(T26_RICH);
+    await f.poll();
+    t26Quit();
+    t26Ipc(f).captureReady = true;
+    await f.poll();
+    t26KeptText(f, 1);
+});
+t26Test('P7 a text that could not be read is reported from the kept copy', async (f) => {
+    textRead = done => done(null);
+    t26Copy(T26_RICH);
+    // The later polls skip the given-up text; they must not count as a full read either.
+    for (let i = 0; i < 5; i++)
+        await f.poll();
+    assert.deepEqual(t26Reports(f.frames).map(Object.keys), [['text/html']]);
+    textRead = done => done(text);
+    t26Quit();
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('P17 a picture that could not be read is reported from the kept copy', async (f) => {
+    contentRead = (mime, done) => done(mime === 'image/png' ? null : { get_data: () => contentBytes });
+    t26Copy(['image/png', 'text/html']);
+    for (let i = 0; i < 5; i++)
+        await f.poll();
+    assert.deepEqual(t26Reports(f.frames).map(Object.keys), [['text/html']]);
+    contentRead = (_mime, done) => done({ get_data: () => contentBytes });
+    t26Quit('image/png');
+    await f.poll();
+    assert.deepEqual(t26Reports(f.frames).map(Object.keys), [['text/html'], ['image/png']]);
+});
+t26Test('P8 the kept text of a password stays out', async (f) => {
+    await t26Reported(f, [T26_TEXT, PASSWORD_HINT_MIME]);
+    t26Quit();
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+});
+t26Test('P9 a memory owner in a later turn is a new copy', async (f) => {
+    await t26Reported(f);
+    t26Emit(null);
+    t26Idle();
+    t26Emit(new MemorySource([T26_TEXT]));
+    mimeRead = () => [T26_TEXT];
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('P10 a memory owner replacing a live owner is a new copy', async (f) => {
+    await t26Reported(f);
+    t26Emit(new MemorySource([T26_TEXT]));
+    mimeRead = () => [T26_TEXT];
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('P11 an ordinary owner right after an empty clipboard is a new copy', async (f) => {
+    await t26Reported(f);
+    t26Emit(null);
+    t26Copy([T26_TEXT]);
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('P12 a format the original never offered is a new copy', async (f) => {
+    await t26Reported(f, ['text/uri-list']);
+    t26Quit();
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('P13 a memory owner with two formats is a new copy', async (f) => {
+    await t26Reported(f);
+    t26Emit(null);
+    t26Emit(new MemorySource(T26_RICH));
+    mimeRead = () => [T26_TEXT];
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('P14 a kept format with other content is reported', async (f) => {
+    await t26Reported(f);
+    text = 'synthetic other content';
+    t26Quit();
+    await f.poll();
+    t26KeptText(f, 2);
+});
+t26Test('P15 a replacement made while disabled is reported', async (f) => {
+    await t26Reported(f);
+    t26Quit();
+    await f.poll();
+    const before = f.frames.length;
+    text = 'synthetic copy made while disabled';
+    const next = t26Restart(f);
+    try {
+        await next.poll();
+        t26KeptText(f, before + 1);
+    }
+    finally {
+        next.relay.stop();
+    }
+});
+t26Test('P16 stop with a pending idle leaves no timer behind', async (f) => {
+    await t26Reported(f);
+    t26Emit(null);
+    f.relay.stop();
+    assert.equal(timers.size, 0);
+    assert.deepEqual(missingRemovals, []);
+});

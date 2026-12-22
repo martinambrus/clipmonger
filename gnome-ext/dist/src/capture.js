@@ -6,7 +6,7 @@ import Gio from 'gi://Gio?version=2.0';
 import Meta from 'gi://Meta';
 import GLib from 'gi://GLib?version=2.0';
 import { officeDocumentOffer, PASSWORD_HINT_MIME } from './polddiff.js';
-import { captureReportRequest, newClipId, TransportError } from './codec.js';
+import { captureReportRequest, newClipId, DaemonDecisionError, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
 import { POPUP_TITLE, copySource, formatClass, formatLimit, programName } from './config.js';
 import { nativeSha256 } from './native.js';
@@ -103,11 +103,14 @@ function readText(reads, clipboard) {
 async function completeReport(send) {
     try {
         await send();
+        return true;
     }
     catch (error) {
         if (error instanceof TransportError)
             throw error;
         console.log(`clipmonger: capture refused: ${error instanceof Error ? error.message : String(error)}`);
+        // A local error never reached the daemon.
+        return error instanceof DaemonDecisionError;
     }
 }
 /** Bytes of one clipboard format through `St.Clipboard.get_content`
@@ -361,6 +364,21 @@ function couldCarryPassword(mime) {
     return kind === 'html' || kind === 'rtf' || kind === 'text'
         || (kind === undefined && name.startsWith('text/'));
 }
+/** The one format of the copy Shell keeps when a clipboard owner quits. Shell's
+ * own writes use the same class, but not right after the owner left. */
+function keptMime(owner) {
+    const Memory = Meta.SelectionSourceMemory;
+    try {
+        if (typeof Memory !== 'function' || !(owner instanceof Memory))
+            return null;
+        const mimes = owner.get_mimetypes();
+        return mimes?.length === 1 ? mimes[0] : null;
+    }
+    catch {
+        return null;
+    }
+}
+const contentFamily = (mime) => mime === 'text/plain;charset=utf-8' ? 'text/plain' : mime;
 function forgetCopySource(memory) {
     // An off-time replacement can lose the password hint. Source attribution
     // can be forgotten, but the unidentified-text refusal must keep its hour.
@@ -369,13 +387,17 @@ function forgetCopySource(memory) {
     memory.refusedSource = null;
 }
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, copySource: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
+    return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
 }
 export class CaptureRelay {
     privacyMemory;
     timer = null;
     reads = new ClipboardReads();
     selection = null;
+    /** The generation whose owner left during this main loop turn. */
+    lostOwner = null;
+    /** A copy whose report was never answered must not count as handled. */
+    unansweredGeneration = null;
     diff;
     ipc;
     loggedFirstRead = false;
@@ -481,8 +503,18 @@ export class CaptureRelay {
             if (remembered && (remembered.selection !== selection
                 || (remembered.mimes !== null && mimes !== null && remembered.mimes !== mimes)))
                 forgetCopySource(this.privacyMemory);
-            this.selectionHandler = selection?.connect('owner-changed', (_s, type) => {
+            this.selectionHandler = selection?.connect('owner-changed', (_s, type, owner) => {
                 if (type === Meta.SelectionType.SELECTION_CLIPBOARD) {
+                    // A kept copy follows the empty clipboard before the main loop runs again.
+                    const lost = owner === null ? null : this.lostOwner?.generation ?? null;
+                    if (owner !== null)
+                        this.forgetLostOwner();
+                    else if (this.lostOwner === null) {
+                        this.lostOwner = { generation: this.ownerGeneration, idle: GLib.idle_add(GLib.PRIORITY_HIGH, () => {
+                                this.lostOwner = null;
+                                return GLib.SOURCE_REMOVE;
+                            }) };
+                    }
                     this.binaryOffers.clear();
                     this.textOffer = null;
                     this.identityOffers.clear();
@@ -491,8 +523,11 @@ export class CaptureRelay {
                     this.ownerGeneration++;
                     this.ownerChanged = true;
                     this.sensitiveReported = null;
-                    const source = { generation: this.ownerGeneration, focus: null,
-                        selection, mimes: selectionMimes(selection) };
+                    const source = { generation: this.ownerGeneration,
+                        focus: null, selection, mimes: selectionMimes(selection) };
+                    const mime = lost === null ? null : keptMime(owner);
+                    if (lost !== null && mime !== null)
+                        source.kept = { of: lost, mime };
                     this.privacyMemory.copySource = source;
                     try {
                         const focus = focusedWindowIds();
@@ -529,6 +564,7 @@ export class CaptureRelay {
         // clipboard still holds the copy that armed the refusal.
         this.privacyMemory.uncertainSource = null;
         this.reads.cancel();
+        this.forgetLostOwner();
         this.binaryOffers.clear();
         this.textOffer = null;
         this.identityOffers.clear();
@@ -544,6 +580,27 @@ export class CaptureRelay {
             this.selectionHandler = null;
             this.selection = null;
         }
+    }
+    forgetLostOwner() {
+        if (this.lostOwner === null)
+            return;
+        GLib.source_remove(this.lostOwner.idle);
+        this.lostOwner = null;
+    }
+    /** Match a kept copy to the copy it came from, once that one was handled. */
+    recogniseKeptCopy() {
+        const source = this.privacyMemory.copySource;
+        if (this.selectionHandler === null || source?.generation !== this.ownerGeneration)
+            return null;
+        const handled = this.privacyMemory.handled;
+        if (source.kept && handled?.generation === source.kept.of && handled.mimes.includes(source.kept.mime)) {
+            source.retainedSeen = handled.seen;
+            delete source.kept;
+            handled.generation = source.generation;
+            this.diff.forget();
+            console.log('clipmonger: clipboard owner quit, its kept copy was already handled');
+        }
+        return source;
     }
     captureBlockedByDenylist() {
         // Polling cannot attribute a copy to its owner. Reading an identity would
@@ -580,13 +637,14 @@ export class CaptureRelay {
     }
     /** A payload that repeatedly breaks new connections must not loop forever.
      * Return true after delivery on the same connection, or after giving up. */
-    async deliverReport(fingerprint, send) {
+    async deliverReport(fingerprint, send, answered) {
         if (this.failedReport?.fingerprint !== fingerprint)
             this.failedReport = { fingerprint, generations: new Set() };
         const failedReport = this.failedReport;
         const generation = this.ipc.relay.connectionGeneration;
         try {
-            await completeReport(send);
+            if (await completeReport(send))
+                answered?.();
             this.failedReport = null;
             return generation === this.ipc.relay.connectionGeneration;
         }
@@ -668,6 +726,7 @@ export class CaptureRelay {
         this.diff.setReading(true);
         const initial = this.initialCapture;
         const ownerGeneration = this.ownerGeneration;
+        const retainedSeen = this.recogniseKeptCopy()?.retainedSeen;
         const ownerChanged = this.ownerChanged;
         const readyAfterRead = () => {
             if (reads.cancelled || this.captureBlockedByDenylist())
@@ -682,6 +741,14 @@ export class CaptureRelay {
         };
         this.initialCapture = false;
         try {
+            // The original was refused, so there is nothing to look at or report again.
+            if (retainedSeen === null) {
+                if (this.pendingSensitive && readyAfterRead()) {
+                    await this.deliverSensitive();
+                    this.ipc.relay.recordSuccess();
+                }
+                return;
+            }
             const clipboard = St.Clipboard.get_default();
             // get_mimetypes has no watchdog of its own: if the clipboard owner never
             // answers, this await hangs, isReading wedges true, and every later tick
@@ -744,11 +811,18 @@ export class CaptureRelay {
             if (mimesKnown)
                 this.hintedOwner = privacy?.kind === 'Sensitive' && privacy.reason === 'password-hint'
                     ? ownerGeneration : null;
+            const markHandled = (seen) => {
+                this.privacyMemory.handled = { generation: ownerGeneration, mimes, seen };
+            };
             if (privacy?.kind === 'Sensitive') {
+                markHandled(null);
                 // A hinted copy separates unhinted re-offers even without owner signals.
                 if (this.selectionHandler === null)
                     this.privacyMemory.uncertainRefusedKey = null;
                 const key = boundedMimes.join('\n');
+                // Strict mode must not count a second skip for the kept copy of a captured one.
+                if (retainedSeen && privacy.reason === 'strict')
+                    this.sensitiveReported = key;
                 if (this.sensitiveRead?.key !== key || this.sensitiveRead.generation !== ownerGeneration)
                     this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0, uncertain: false };
                 const observation = this.sensitiveRead;
@@ -822,6 +896,7 @@ export class CaptureRelay {
             // Without an identity, changed text names or markup cannot distinguish
             // an ordinary copy from a manager's re-offer of the password.
             if (this.privacyMemory.uncertainText && boundedMimes.some(couldCarryPassword)) {
+                markHandled(null);
                 // Polling has no owner generation changes; format changes are the
                 // available evidence of a distinct copy without reading its contents.
                 const key = this.selectionHandler === null
@@ -843,13 +918,16 @@ export class CaptureRelay {
                 if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist')
                     this.refusedSource = { generation: ownerGeneration, selection: this.selection, mimes: selectionMimes(this.selection) };
             }
+            const refused = sourcePrivacy !== null || (this.refusedSource !== null && this.selectionHandler !== null);
+            if (refused)
+                markHandled(null);
             if (!readyAfterRead())
                 return;
             if (this.pendingSensitive)
                 await this.deliverSensitive();
             if (!readyAfterRead())
                 return;
-            if (sourcePrivacy || (this.refusedSource && this.selectionHandler !== null)) {
+            if (refused) {
                 this.ipc.relay.recordSuccess();
                 return;
             }
@@ -867,8 +945,10 @@ export class CaptureRelay {
                 // Without a text identity, rich text could still carry the password.
                 // Keep pictures and file lists; custom text formats need the same care.
                 selected = selected.filter(mime => !couldCarryPassword(mime));
-                if (selected.length === 0)
+                if (selected.length === 0) {
+                    markHandled(null);
                     return;
+                }
             }
             // A producer can change its advertised formats without a new owner.
             // Keep at most the formats this poll can actually report. Expired
@@ -885,6 +965,7 @@ export class CaptureRelay {
             const failedIdentityOffers = [];
             let textRead = false;
             let exhaustedText = false;
+            let textMissing = false;
             let discardOfficePictures = null;
             // A change during this read sets the flag again for the next poll.
             const changed = this.ownerChanged || this.selectionHandler === null;
@@ -921,6 +1002,7 @@ export class CaptureRelay {
                     if (this.selectionHandler !== null && this.exhaustedTextOwner === this.ownerGeneration) {
                         if (this.sensitiveTextHash !== null)
                             return;
+                        textMissing = true;
                         continue;
                     }
                     // get_text may answer via callback or via a returned promise,
@@ -977,11 +1059,14 @@ export class CaptureRelay {
                         // Cached identities use each secret's original bound, so unchanged
                         // clipboard polls do no native byte work.
                         if (this.matchesSensitiveText(textOffer)) {
+                            markHandled(null);
                             this.ipc.relay.recordSuccess();
                             return;
                         }
                         offers.push(textOffer);
                     }
+                    else
+                        textMissing = true;
                 }
                 else {
                     if (failedIdentityOffers.length > 0 && mime.split(';')[0].trim() !== 'text/plain')
@@ -1031,6 +1116,7 @@ export class CaptureRelay {
                         }
                         this.identityOffers.set(mime, { key, offer: identity });
                         if (this.matchesSensitiveText(identity)) {
+                            markHandled(null);
                             this.ipc.relay.recordSuccess();
                             return;
                         }
@@ -1080,6 +1166,20 @@ export class CaptureRelay {
             const rank = (mime) => advertisedOrder.get(mime)
                 ?? (mime === 'text/plain;charset=utf-8' ? advertisedOrder.get('text/plain') : undefined) ?? selected.length;
             offers.sort((a, b) => rank(a.mime) - rank(b.mime));
+            if (retainedSeen && !offers.some((offer) => {
+                const hash = retainedSeen[contentFamily(offer.mime)];
+                return offer.hash !== undefined && hash !== undefined && offer.hash !== hash;
+            })) {
+                this.ipc.relay.recordSuccess();
+                return;
+            }
+            // Only a copy read in full, from the owner it was read from, can be handled.
+            const complete = ownerGeneration === this.ownerGeneration && !textMissing
+                && !offers.some((offer) => offer.sizeHint === 0 && !officeDocumentOffer(offer.mime));
+            const markFinished = () => {
+                if (complete)
+                    markHandled(Object.fromEntries(offers.flatMap((offer) => offer.hash ? [[contentFamily(offer.mime), offer.hash]] : [])));
+            };
             const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now(),
                 ownerGeneration: this.selectionHandler === null ? undefined : ownerGeneration });
             // Only an empty fallback needs more text reads; a known copy is already covered.
@@ -1088,11 +1188,19 @@ export class CaptureRelay {
             if (decision.kind === 'Report') {
                 console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
                 const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
-                const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey));
+                let answered = false;
+                const delivered = await this.deliverReport(decision.fingerprint, () => emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey), () => { answered = true; });
+                if (answered)
+                    markFinished();
+                else if (delivered)
+                    this.unansweredGeneration = ownerGeneration;
                 if (delivered) {
                     this.diff.commitReport(decision);
                     this.pendingReport = null;
                 }
+            }
+            else if (decision.kind === 'Ignore' && decision.reason !== 'empty' && this.unansweredGeneration !== ownerGeneration) {
+                markFinished();
             }
             this.ipc.relay.recordSuccess();
         }
