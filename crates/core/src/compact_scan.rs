@@ -141,7 +141,8 @@ fn uri_row(conn: &rusqlite::Connection, id: &str) -> Result<Option<i64>, ScanErr
     if exists {
         Ok(conn
             .query_row(
-                "SELECT rowid FROM uri_search WHERE clip_id=?1 AND parser_version=3",
+                "SELECT rowid FROM uri_search WHERE clip_id=?1 AND parser_version=3 \
+                 AND version=COALESCE((SELECT version FROM uri_payload_versions WHERE clip_id=?1),0)",
                 [id],
                 |r| r.get(0),
             )
@@ -772,6 +773,32 @@ mod tests {
                 rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
                 expected,
                 "{mode:?} {query}"
+            );
+        }
+    }
+
+    #[test]
+    fn file_names_indexed_for_other_payloads_are_not_searched() {
+        let (_scratch, db) = setup();
+        insert(&db, 1, 1, "", "new.txt", false);
+        // The payloads changed (version 1) after these names were indexed.
+        db.lock()
+            .execute(
+                "INSERT INTO uri_payload_versions(clip_id,version) VALUES(?1,1)",
+                [id(1)],
+            )
+            .unwrap();
+        db.lock()
+            .execute("INSERT INTO uri_search(clip_id,version,parser_version,names) VALUES(?1,0,3,'old.txt')", [id(1)])
+            .unwrap();
+        for (query, expected) in [(r"^old\.txt$", 0), (r"^new\.txt$", 1)] {
+            let token = db
+                .begin_compact_scan_mode(1, query, SearchMode::Regex)
+                .unwrap();
+            assert_eq!(
+                collect(&db, token, MAX_BYTES, 1, 1).0.len(),
+                expected,
+                "{query}"
             );
         }
     }
