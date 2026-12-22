@@ -225,7 +225,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.db_size", "Size: {db} (write log {wal}, large items {blobs})"),
     ("config.db_free", "Free space inside the file: {free}"),
     ("config.db_schema", "Schema version: {schema}"),
-    ("config.db_clips", "Clips: {clips} (removed, waiting for a purge: {removed})"),
+    ("config.db_clips", "Clips: {clips} (deleted, only a fingerprint kept for up to 7 days: {removed})"),
     ("config.db_read_only", "The database is open read-only for recovery."),
     ("config.db_health_unknown", "Health: not checked yet"),
     ("config.db_health_ok", "Health: OK"),
