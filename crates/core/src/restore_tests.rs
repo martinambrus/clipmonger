@@ -208,6 +208,10 @@ fn catastrophic_rollback_and_old_reopen_failures_retain_recoverable_files() {
         assert!(recovery.is_dir());
         assert!(failure.error.to_string().contains("NewOpen"));
         assert!(failure.error.to_string().contains(&format!("{second:?}")));
+        // Only a failed reopen leaves nothing in the stage: the rollback had
+        // moved everything back, so the next open may erase it.
+        let holds_old_data = fs::read_dir(recovery.join("old")).unwrap().next().is_some();
+        assert_eq!(holds_old_data, second != RestoreFault::OldOpen);
         let original = if recovery.join("old").join(DB_NAME).exists() {
             recovery.join("old")
         } else {
@@ -220,7 +224,7 @@ fn catastrophic_rollback_and_old_reopen_failures_retain_recoverable_files() {
         );
         drop(store);
         Store::restore_zip(&archive, &profile).unwrap();
-        assert!(recovery.is_dir(), "fresh restore deleted older recovery");
+        assert_eq!(recovery.is_dir(), holds_old_data, "older recovery");
         assert_eq!(
             fs::read(profile.join(".blobs.prev/keep")).unwrap(),
             b"previous blobs"
@@ -597,4 +601,169 @@ fn extracted_directory_sync_failures_leave_the_profile_untouched() {
             );
         }
     }
+}
+
+/// A stage as a killed restore leaves it behind.
+fn leftover_stage(profile: &Path, old_data: bool) -> PathBuf {
+    let stage = super::create_stage_root(profile).unwrap();
+    fs::write(stage.join("incoming/clipstore.sqlite3"), b"incoming").unwrap();
+    if old_data {
+        fs::write(stage.join("old/clipstore.sqlite3"), b"old").unwrap();
+    }
+    stage
+}
+
+#[test]
+fn open_erases_abandoned_restore_stages_but_keeps_an_unfinished_restore() {
+    let scratch = Scratch::new();
+    let (_, profile, id) = setup(&scratch);
+    let untouched = leftover_stage(&profile, false);
+    let no_old = leftover_stage(&profile, false);
+    fs::remove_dir(no_old.join("old")).unwrap();
+    let finished = leftover_stage(&profile, true);
+    fs::write(finished.join("installed"), b"").unwrap();
+    let unfinished = leftover_stage(&profile, true);
+    let foreign = profile.join(".restore-1-notahexname");
+    fs::create_dir(&foreign).unwrap();
+    let file = profile.join(format!(".restore-1-{}", Uuid::now_v7().as_simple()));
+    fs::write(&file, b"keep").unwrap();
+
+    let store = Store::open(&profile).unwrap();
+    assert_original(&store, id, &profile);
+    assert!(!untouched.exists());
+    assert!(!no_old.exists());
+    assert!(!finished.exists());
+    assert_eq!(
+        fs::read(unfinished.join("old/clipstore.sqlite3")).unwrap(),
+        b"old"
+    );
+    assert!(foreign.is_dir());
+    assert!(file.is_file());
+}
+
+#[test]
+fn restore_stages_stay_while_a_restore_holds_the_lock() {
+    let scratch = Scratch::new();
+    let (archive, profile, _) = setup(&scratch);
+    let first = Store::prepare_restore(&archive, &profile).unwrap();
+    let second = Store::prepare_restore(&archive, &profile).unwrap();
+    let abandoned = leftover_stage(&profile, false);
+    Store::open(&profile).unwrap().close().unwrap();
+    assert!(first.stage_root().is_dir());
+    assert!(second.stage_root().is_dir());
+    assert!(abandoned.is_dir());
+    drop(first);
+    Store::open(&profile).unwrap().close().unwrap();
+    assert!(abandoned.is_dir(), "one restore is still under way");
+    drop(second);
+    Store::open(&profile).unwrap();
+    assert!(!abandoned.exists());
+}
+
+#[test]
+fn stage_of_a_restore_that_died_after_opening_is_erased_at_the_next_open() {
+    let scratch = Scratch::new();
+    let (archive, profile, _) = setup(&scratch);
+    let prepared = Store::prepare_restore(&archive, &profile).unwrap();
+    let stage = prepared.stage_root().to_path_buf();
+    faults(&[RestoreFault::CrashAfterOpen]);
+    let store = prepared.install_and_open().unwrap();
+    assert!(stage.join("installed").is_file());
+    assert!(stage.join("old/clipstore.sqlite3").is_file());
+    store.close().unwrap();
+    Store::open(&profile).unwrap();
+    assert!(!stage.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_stage_cleanup_never_follows_symlinks() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new();
+    let (_, profile, _) = setup(&scratch);
+    let outside = scratch.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"keep").unwrap();
+    fs::write(outside.join("installed"), b"").unwrap();
+    let link = profile.join(format!(".restore-1-{}", Uuid::now_v7().as_simple()));
+    symlink(&outside, &link).unwrap();
+    let inner = leftover_stage(&profile, false);
+    symlink(&outside, inner.join("incoming/link")).unwrap();
+    // An `old` that is not the directory the restore made proves nothing.
+    let odd = leftover_stage(&profile, false);
+    fs::remove_dir(odd.join("old")).unwrap();
+    let empty = scratch.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    symlink(&empty, odd.join("old")).unwrap();
+
+    Store::open(&profile).unwrap();
+    assert!(!inner.exists());
+    assert!(fs::symlink_metadata(&link).is_ok());
+    assert!(odd.is_dir());
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+}
+
+fn backup_leftover(temp: &Path, name: &str) -> PathBuf {
+    let dir = temp.join(name);
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("clipstore.sqlite3"), b"copy").unwrap();
+    dir
+}
+fn backup_name() -> String {
+    format!("cm-backup-12-0-{}", Uuid::now_v7().as_simple())
+}
+
+#[test]
+fn only_abandoned_backup_copies_are_erased() {
+    let scratch = Scratch::new();
+    let temp = &scratch.0;
+    let abandoned = backup_leftover(temp, &backup_name());
+    fs::write(abandoned.join("lock"), b"").unwrap();
+    let running = backup_leftover(temp, &backup_name());
+    let held = super::lock_backup_dir(&running).unwrap();
+    assert!(running.join("lock").is_file());
+    assert!(!running.join("lock.new").exists());
+    let unlocked_layout = backup_leftover(temp, &backup_name());
+    let odd_lock = backup_leftover(temp, &backup_name());
+    fs::create_dir(odd_lock.join("lock")).unwrap();
+    let compat = backup_leftover(temp, &format!("cm-backup-compat-{}", Uuid::now_v7()));
+    fs::write(compat.join("lock"), b"").unwrap();
+
+    super::erase_abandoned_backup_copies_in(temp);
+    assert!(!abandoned.exists());
+    assert!(running.is_dir());
+    assert!(unlocked_layout.is_dir());
+    assert!(odd_lock.is_dir());
+    assert!(compat.is_dir());
+
+    drop(held);
+    super::erase_abandoned_backup_copies_in(temp);
+    assert!(!running.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_cleanup_never_follows_symlinks() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new();
+    let temp = scratch.0.join("temp");
+    fs::create_dir(&temp).unwrap();
+    let outside = backup_leftover(&scratch.0, "outside");
+    fs::write(outside.join("lock"), b"").unwrap();
+    let link = temp.join(backup_name());
+    symlink(&outside, &link).unwrap();
+    let linked_lock = backup_leftover(&temp, &backup_name());
+    symlink(outside.join("lock"), linked_lock.join("lock")).unwrap();
+    let inner = backup_leftover(&temp, &backup_name());
+    fs::write(inner.join("lock"), b"").unwrap();
+    symlink(&outside, inner.join("link")).unwrap();
+
+    super::erase_abandoned_backup_copies_in(&temp);
+    assert!(!inner.exists());
+    assert!(fs::symlink_metadata(&link).is_ok());
+    assert!(linked_lock.is_dir());
+    assert_eq!(
+        fs::read(outside.join("clipstore.sqlite3")).unwrap(),
+        b"copy"
+    );
 }

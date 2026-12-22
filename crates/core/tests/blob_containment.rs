@@ -278,11 +278,16 @@ fn check_hostile_manifest_key(hostile_key: &str) {
         "sentinel must survive"
     );
     // An invalid archive may create an empty container, never data or staging leftovers.
+    // The restore lock stays: removing a lock file would race other holders.
     if dest.exists() {
-        assert!(
-            std::fs::read_dir(&dest).unwrap().next().is_none(),
-            "bad ZIP must leave only an empty destination container"
-        );
+        for entry in std::fs::read_dir(&dest).unwrap() {
+            let entry = entry.unwrap();
+            assert_eq!(
+                (entry.file_name(), entry.metadata().unwrap().len()),
+                ("restore.lock".into(), 0),
+                "bad ZIP must leave only an empty destination container"
+            );
+        }
     }
 }
 

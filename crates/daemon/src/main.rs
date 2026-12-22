@@ -1251,6 +1251,8 @@ async fn async_main(args: Vec<String>) {
             std::process::exit(1);
         }
     };
+    // A backup that was killed left a copy of the history behind.
+    clipmonger_core::store::erase_abandoned_backup_copies();
 
     let token = match write_token(&profile) {
         Ok(token) => token,
