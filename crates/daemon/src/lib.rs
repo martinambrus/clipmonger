@@ -1261,6 +1261,20 @@ fn has_visible_text(payloads: &[(String, Vec<u8>)], drop_blank: bool) -> bool {
     })
 }
 
+/// [`has_visible_text`] for choosing whether an office rendering is the copy
+/// itself: while blank copies are dropped, text of only zero-width marks
+/// leaves nothing to see but the picture.
+fn has_text_beside_picture(payloads: &[(String, Vec<u8>)], drop_blank: bool) -> bool {
+    has_visible_text(payloads, drop_blank)
+        && (!drop_blank
+            || payloads.iter().any(|(mime, bytes)| {
+                capture::plain_text(mime)
+                    && String::from_utf8_lossy(bytes)
+                        .chars()
+                        .any(|c| !c.is_whitespace() && !matches!(c, '\0' | '\u{200b}' | '\u{feff}'))
+            }))
+}
+
 /// Drop reads that cannot be what their format says ([`plausible_payload`])
 /// and report whether nothing is left. Windows makes its PNGs itself; other
 /// paths relay what an app served.
@@ -4796,7 +4810,7 @@ impl DaemonState {
         if !split
             && !rendering.is_empty()
             && !format_dropped.text
-            && !has_visible_text(&payloads, cfg.monitor.drop_blank)
+            && !has_text_beside_picture(&payloads, cfg.monitor.drop_blank)
         {
             if let Some(done) = self.read_capture_entries(
                 origin,
@@ -6009,7 +6023,7 @@ impl DaemonState {
         observation: OversizeObservation,
     ) -> Result<Value, IpcError> {
         let mut extras = if meta.mimes.iter().any(|mime| office_document_offer(mime))
-            && has_visible_text(&payloads, cfg.monitor.drop_blank)
+            && has_text_beside_picture(&payloads, cfg.monitor.drop_blank)
         {
             let (mut pictures, text) = payloads
                 .into_iter()
@@ -8814,6 +8828,87 @@ mod tests {
                 formats.iter().any(|mime| mime == "image/png"),
                 "{formats:?}"
             );
+        }
+    }
+
+    #[test]
+    fn office_copy_with_invisible_text_keeps_its_picture_unless_drop_blank_is_off() {
+        use clipmonger_platform::fakes::FakeTransfer;
+        use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+        const OFFER: &str = "application/x-openoffice-objectdescriptor-xml";
+        for (index, (text, drop_blank, gnome)) in ["\u{200b}", "\u{feff} \u{200b}\r\n\0"]
+            .iter()
+            .flat_map(|text| {
+                [(true, false), (true, true), (false, false), (false, true)]
+                    .map(|(drop_blank, gnome)| (*text, drop_blank, gnome))
+            })
+            .enumerate()
+        {
+            let (dir, state) = fresh_state(&format!("office-invisible-{index}"));
+            state.config.lock().unwrap().monitor.drop_blank = drop_blank;
+            let data: [(&str, &[u8]); 3] = [
+                ("image/png", OFFICE_PNG),
+                ("text/plain", text.as_bytes()),
+                ("text/html", b"<hr>"),
+            ];
+            let mimes = [OFFER, "image/png", "text/plain", "text/html"];
+            if gnome {
+                let payloads: serde_json::Map<String, Value> = data
+                    .iter()
+                    .map(|(mime, bytes)| {
+                        let data = super::encode_thumbnail_png(bytes);
+                        ((*mime).to_string(), data.into())
+                    })
+                    .collect();
+                let offers: Vec<Value> = mimes
+                    .iter()
+                    .map(|mime| serde_json::json!({ "mime": mime }))
+                    .collect();
+                let report = serde_json::json!({
+                    "event": {"sensitive": false, "offers": offers},
+                    "payloads": payloads
+                });
+                let reply = state.handle("capture.report", &report).unwrap();
+                assert_eq!(reply["accepted"], true);
+            } else {
+                let transfer = FakeTransfer::new(
+                    data.iter().map(|(mime, _)| (*mime).to_string()).collect(),
+                    data.iter()
+                        .map(|(mime, bytes)| ((*mime).to_string(), bytes.to_vec()))
+                        .collect(),
+                    None,
+                );
+                let event = CaptureEvent {
+                    source_apps: Vec::new(),
+                    native_sequence: None,
+                    initial: false,
+                    selection_indicator: None,
+                    offers: mimes
+                        .iter()
+                        .map(|mime| FormatOffer {
+                            mime: (*mime).to_string(),
+                            bytes_hint: None,
+                        })
+                        .collect(),
+                    origin: CaptureOrigin::Clipboard,
+                    sensitive: false,
+                };
+                assert!(state
+                    .capture_event("windows", &event, &transfer, |_| {})
+                    .unwrap());
+            }
+            let formats = {
+                let guard = state.store.read().unwrap();
+                let rows = guard.as_ref().unwrap().list_history(1, 0, false).unwrap();
+                rows[0].formats.clone()
+            };
+            assert_eq!(
+                formats.iter().any(|mime| mime == "image/png"),
+                drop_blank,
+                "{text:?} drop_blank={drop_blank} gnome={gnome}: {formats:?}"
+            );
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
