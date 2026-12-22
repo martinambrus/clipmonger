@@ -259,6 +259,8 @@ export class PollDiff {
         this.lastFingerprint = decision.fingerprint;
         this.lastObservation = this.observations.get(decision) ?? null;
     }
+    /** The last copy's owner is gone: the same content copied again is new. */
+    forget() { this.lastFingerprint = ''; this.lastObservation = null; }
     reset() { this.lastFingerprint = ''; this.selfWriteOffers = []; this.lastObservation = null; this.reading = false; }
 }
 /** Document markers distinguish an Office selection picture from copied content. */

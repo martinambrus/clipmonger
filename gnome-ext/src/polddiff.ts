@@ -265,6 +265,8 @@ export class PollDiff {
     this.lastFingerprint = decision.fingerprint;
     this.lastObservation = this.observations.get(decision) ?? null;
   }
+  /** The last copy's owner is gone: the same content copied again is new. */
+  forget(): void { this.lastFingerprint = ''; this.lastObservation = null; }
   reset(): void { this.lastFingerprint = ''; this.selfWriteOffers = []; this.lastObservation = null; this.reading = false; }
 }
 
