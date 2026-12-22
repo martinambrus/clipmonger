@@ -71,7 +71,7 @@ Windows Command Prompt:
 | `permanent-list` | Prints the permanent clips as JSON, including each clip's `id`. |
 | `permanent-create <GROUP> <NAME> <BODY> [--hotkey <HOTKEY>]` | Creates a permanent clip. |
 | `permanent-delete <ID>` | Deletes a permanent clip by id. Its hotkey is released. |
-| `purge-removed` | Permanently deletes the history entries you deleted in the popup. |
+| `purge-removed` | Forgets the fingerprints of the history entries you deleted in the popup. Their content is erased when you delete them. |
 | `clear-history --yes` | Deletes every history entry except pinned clips. Permanent clips are kept. Without `--yes` it refuses and exits with code 2. |
 | `db-info [--check]` | Prints the database size, schema version and clip counts as JSON; `--check` also runs the full integrity check (`health`: `ok` or `corrupt`). |
 | `db-compact` | Compacts the database and prints its size before and after. |

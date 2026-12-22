@@ -205,10 +205,13 @@ See [Settings](settings.md).
 
 ## Removing clips
 
-- Delete a single clip in the popup with **Delete** or **Delete entry**. This
-  hides it at once; **Purge removed clips** (Settings) or
-  `clipmonger-cli --profile-dir <profile> purge-removed` removes deleted
-  clips from the database for good.
+- Delete a single clip in the popup with **Delete** or **Delete entry**. Its
+  content is erased at once and cannot be brought back. Only a fingerprint (a
+  hash) stays, for up to 7 days, so that the same content is not saved again
+  when Clipmonger starts. **Purge removed clips** (Settings) or
+  `clipmonger-cli --profile-dir <profile> purge-removed` forgets the
+  fingerprints at once. A short password could be guessed from its
+  fingerprint by someone who can read your profile folder.
 - To delete the whole history at once, use **Clear history…** on the
   Databases tab of Settings, or `clipmonger-cli --profile-dir <profile>
   clear-history --yes`. Pinned clips and permanent clips are kept. This

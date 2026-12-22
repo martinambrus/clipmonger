@@ -136,6 +136,14 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
+- Deleting a clip now erases its content at once: text, pictures, file names,
+  preview and search words, also from the database's free space and write log.
+  Until now the content stayed on disk until **Purge removed clips**. A
+  deleted clip cannot be brought back. Only a fingerprint is kept, for up to
+  7 days, so that the same content is not saved again when Clipmonger starts.
+  Clips deleted with an earlier version are erased the first time this version
+  opens the history.
+
 - The Windows installer leaves Clipmonger closed after an upgrade. The finish
   page explains how to start it from the Start menu or at the next sign-in.
 
