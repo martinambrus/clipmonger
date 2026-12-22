@@ -837,8 +837,8 @@ fn t15_deleted_startup_payloads_stay_deleted_but_recopies_are_stored() {
         |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
     assert_eq!(
         retained,
-        (1, 1),
-        "deletion keeps both the identity and payload"
+        (1, 0),
+        "deletion keeps the identity and drops the payload"
     );
     drop(conn);
     drop(state);

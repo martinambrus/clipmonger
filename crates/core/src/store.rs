@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -51,6 +51,16 @@ const RESTORE_MAX_TOTAL: u64 = 4 * 1024 * 1024 * 1024;
 /// Documented reasonable bound: 1 MiB (typical config is < 10 KiB but allows
 /// extensive comments and future unknown fields; prevents unbounded allocation).
 const CONFIG_MAX_BYTES: u64 = 1024 * 1024;
+/// Databases up to this size are cheap enough to rewrite on the spot.
+const SMALL_DB_BYTES: i64 = 4 * 1024 * 1024;
+/// From this many clips on, rewriting the search index once beats erasing
+/// each entry in place.
+const BULK_ERASE: usize = 32;
+/// Quiet time before a large database is rewritten after a deletion.
+const SCRUB_QUIET: Duration = Duration::from_secs(30);
+const DAY_MS: i64 = 86_400_000;
+/// How long a deleted clip's identity is remembered.
+const TOMBSTONE_MS: i64 = 7 * DAY_MS;
 /// DB file name inside a profile directory.
 const DB_NAME: &str = "clipstore.sqlite3";
 /// DDL for tables and indexes (the FTS table is created separately).
@@ -80,6 +90,7 @@ const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TRIGGER IF NOT EXISTS uri_payload_insert AFTER INSERT ON clip_payloads WHEN NEW.mime='text/uri-list' BEGIN INSERT INTO uri_payload_versions VALUES(NEW.clip_id,1) ON CONFLICT(clip_id) DO UPDATE SET version=version+1; DELETE FROM uri_search WHERE clip_id=NEW.clip_id; END;",
     "CREATE TRIGGER IF NOT EXISTS uri_payload_delete AFTER DELETE ON clip_payloads WHEN OLD.mime='text/uri-list' BEGIN INSERT INTO uri_payload_versions VALUES(OLD.clip_id,1) ON CONFLICT(clip_id) DO UPDATE SET version=version+1; DELETE FROM uri_search WHERE clip_id=OLD.clip_id; END;",
     "CREATE TRIGGER IF NOT EXISTS uri_payload_update AFTER UPDATE ON clip_payloads WHEN OLD.mime='text/uri-list' OR NEW.mime='text/uri-list' BEGIN INSERT INTO uri_payload_versions VALUES(OLD.clip_id,1) ON CONFLICT(clip_id) DO UPDATE SET version=version+1; DELETE FROM uri_search WHERE clip_id=OLD.clip_id; END;",
+    "CREATE TABLE IF NOT EXISTS tombstones(clip_id TEXT PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, deleted_ms INTEGER NOT NULL);",
     "CREATE TABLE IF NOT EXISTS perm_groups(name TEXT PRIMARY KEY, system INTEGER NOT NULL DEFAULT 0);",
     "CREATE TABLE IF NOT EXISTS permanents(
   id TEXT PRIMARY KEY, grp TEXT NOT NULL REFERENCES perm_groups(name),
@@ -318,6 +329,11 @@ pub struct Store {
     /// The last full sweep could not index some clip ([`Store::uri_search_failed`]).
     uri_failed: std::sync::atomic::AtomicBool,
     uri_maintenance: Mutex<UriMaintenance>,
+    /// Keeps a blob sweep from unlinking a file an insert has written but not
+    /// yet committed. Taken before `conn`, never while holding it.
+    blob_gate: Mutex<()>,
+    /// When this handle last erased content.
+    last_erase: Mutex<Option<Instant>>,
 }
 
 #[derive(Debug, Default)]
@@ -1706,7 +1722,12 @@ impl Store {
         let mut attempt: u32 = 0;
         loop {
             match Self::try_open_once(profile, &db_path, &blobs, read_only, &budget) {
-                Ok(store) => return Ok(store),
+                Ok(store) => {
+                    if !read_only {
+                        store.erase_leftovers_at_open();
+                    }
+                    return Ok(store);
+                }
                 Err(TypedOpenError::Retryable { stage, err }) => {
                     // The entire failed attempt (including any transaction) is
                     // gone before observation, backoff, or the next connection.
@@ -1786,7 +1807,7 @@ impl Store {
             budget
                 .refresh(&conn, OpenStage::Wal)
                 .map_err(|e| opening_error(OpenStage::Wal, e))?;
-            conn.execute_batch("PRAGMA foreign_keys=ON")
+            conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON")
                 .map_err(|e| opening_error(OpenStage::Wal, e))?;
             ensure_schema_raw(&conn, now_ms(), budget)
                 .map_err(|e| opening_error(OpenStage::EnsureSchema, e))?;
@@ -1822,6 +1843,8 @@ impl Store {
             uri_incomplete: std::sync::atomic::AtomicBool::new(true),
             uri_failed: std::sync::atomic::AtomicBool::new(false),
             uri_maintenance: Mutex::new(UriMaintenance::default()),
+            blob_gate: Mutex::new(()),
+            last_erase: Mutex::new(None),
         })
     }
 
@@ -1877,6 +1900,8 @@ impl Store {
             uri_incomplete,
             uri_failed,
             uri_maintenance,
+            blob_gate,
+            last_erase,
         } = self;
         let connection = conn
             .into_inner()
@@ -1894,6 +1919,8 @@ impl Store {
                     uri_incomplete,
                     uri_failed,
                     uri_maintenance,
+                    blob_gate,
+                    last_erase,
                 },
                 db_err(&error),
             )
@@ -2027,7 +2054,7 @@ impl Store {
         self.lock()
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM clips c WHERE bytes_total=0 \
-             AND (content_hash=?1 OR (content_hash=?2 AND preview=?3)) \
+             AND (content_hash=?1 OR (content_hash=?2 AND (preview=?3 OR removed=1))) \
              AND NOT EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=c.id))",
                 params![identity, legacy_identity, legacy_preview],
                 |row| row.get(0),
@@ -2233,15 +2260,20 @@ impl Store {
                 });
             }
             tx.execute(
-                "UPDATE clips SET last_used_ms=?1, source_app=?2 WHERE id=?3",
+                "UPDATE clips SET last_used_ms=?1, source_app=?2 WHERE id=?3 AND removed=0",
                 params![previous.last_used_ms, previous.source_app, id.to_string()],
             )
             .map_err(|error| db_err(&error))?;
         } else {
             delete_clips(&tx, &[id.to_string()])?;
-            sweep_blobs(&tx, &self.blobs)?;
+            check_sweep(&tx, &self.blobs)?;
         }
-        tx.commit().map_err(|error| db_err(&error))
+        tx.commit().map_err(|error| db_err(&error))?;
+        drop(conn);
+        if previous.is_none() {
+            self.sweep_pending(None)?;
+        }
+        Ok(())
     }
 
     /// Insert or upsert a clip with payloads; dedupe moves the hit to top.
@@ -2284,15 +2316,22 @@ impl Store {
             .and_then(|(_, bytes)| crate::uri_search::basenames(bytes).ok());
         if !payloads.is_empty() {
             if let Some(hit) = self.dedupe_hit(&incoming, payloads, Some(&clip.id))? {
-                self.lock()
+                let moved = self.lock()
                     .execute(
-                        "UPDATE clips SET last_used_ms=?1, source_app=COALESCE(?2,source_app) WHERE id=?3",
+                        "UPDATE clips SET last_used_ms=?1, source_app=COALESCE(?2,source_app) WHERE id=?3 AND removed=0",
                         params![clip.last_used_ms, clip.source_app, hit.to_string()],
                     )
                     .map_err(|e| db_err(&e))?;
-                return Ok(InsertOutcome::MovedToTop(hit));
+                // The hit may have been deleted since it was found.
+                if moved > 0 {
+                    return Ok(InsertOutcome::MovedToTop(hit));
+                }
             }
         }
+        let _gate = payloads
+            .iter()
+            .any(|(_, bytes)| bytes.len() > INLINE_LIMIT)
+            .then(|| self.gate());
         let mut ext: Vec<(String, String, String)> = Vec::with_capacity(payloads.len());
         for (mime, bytes) in payloads {
             if bytes.len() > INLINE_LIMIT {
@@ -2322,7 +2361,7 @@ impl Store {
             source_os=excluded.source_os, pinned=excluded.pinned, removed=excluded.removed, preview=excluded.preview, \
             search_text=excluded.search_text, bytes_total=excluded.bytes_total, content_hash=excluded.content_hash, \
             rev_ms=excluded.rev_ms, rev_dev=excluded.rev_dev, rev_ctr=excluded.rev_ctr, \
-            last_used_ms=excluded.last_used_ms, origin_dev=excluded.origin_dev, origin=excluded.origin WHERE ?17",
+            last_used_ms=excluded.last_used_ms, origin_dev=excluded.origin_dev, origin=excluded.origin WHERE ?17 AND clips.removed=0",
             params![
                 clip.id.to_string(), clip.created_ms, clip.source_app, clip.source_os,
                 i64::from(clip.pinned), i64::from(clip.removed), clip.preview, clip.search_text,
@@ -2334,8 +2373,15 @@ impl Store {
         // even if their OS-random IDs collide. General upserts retain their
         // existing behavior. Refuse before DELETE/payload/FTS writes.
         if inserted == 0 {
+            drop(tx);
+            self.discard_unrecorded_blobs(&conn, &ext);
+            let message = if insert_only {
+                "metadata-only capture ID already exists"
+            } else {
+                "clip was deleted"
+            };
             return Err(CoreError::Unsupported {
-                message: "metadata-only capture ID already exists".to_string(),
+                message: message.to_string(),
             });
         }
         tx.execute(
@@ -2410,7 +2456,7 @@ impl Store {
         let changed = self
             .lock()
             .execute(
-                "UPDATE clips SET last_used_ms=?1 WHERE id=?2",
+                "UPDATE clips SET last_used_ms=?1 WHERE id=?2 AND removed=0",
                 params![now_ms, id.to_string()],
             )
             .map_err(|e| db_err(&e))?;
@@ -3272,23 +3318,75 @@ impl Store {
         Ok(clips)
     }
 
-    /// Mark one clip removed (soft delete).
+    /// Delete one clip: its content is erased at once and only its identity
+    /// stays, as a tombstone, so that startup does not capture it again. An
+    /// unknown or already erased clip is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Unsupported`] on a recovery handle, or a backend
+    /// error when the write fails (the clip is then unchanged). An error from
+    /// removing the clip's blob file is returned after the clip is erased.
+    pub fn soft_delete(&self, id: Uuid) -> Result<(), CoreError> {
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        let id = id.to_string();
+        let keys: Vec<String> = {
+            let mut conn = self.lock();
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| db_err(&e))?;
+            let erased: Option<bool> = tx
+                .query_row(
+                    "SELECT removed=1 AND EXISTS(SELECT 1 FROM tombstones WHERE clip_id=?1) \
+                     FROM clips WHERE id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| db_err(&e))?;
+            if erased != Some(false) {
+                return Ok(());
+            }
+            let keys = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT DISTINCT blob_key FROM clip_payloads \
+                         WHERE clip_id=?1 AND blob_key IS NOT NULL",
+                    )
+                    .map_err(|e| db_err(&e))?;
+                let mapped = stmt
+                    .query_map(params![id], |r| r.get(0))
+                    .map_err(|e| db_err(&e))?;
+                mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))?
+            };
+            self.erase_rows(&tx, std::slice::from_ref(&id))?;
+            owe_scrub(&tx, true)?;
+            tx.commit().map_err(|e| db_err(&e))?;
+            keys
+        };
+        self.after_erase(Some(&keys))
+    }
+
+    /// Pin or unpin a clip; `false` when there is no such live clip.
     ///
     /// # Errors
     ///
     /// Returns [`CoreError::Unsupported`] on a recovery handle, or a backend
     /// error when the write fails.
-    pub fn soft_delete(&self, id: Uuid) -> Result<(), CoreError> {
+    pub fn set_pinned(&self, id: Uuid, pinned: bool) -> Result<bool, CoreError> {
         if self.read_only {
             return Err(readonly_err());
         }
-        self.lock()
+        let changed = self
+            .lock()
             .execute(
-                "UPDATE clips SET removed=1 WHERE id=?1",
-                params![id.to_string()],
+                "UPDATE clips SET pinned=?1 WHERE id=?2 AND removed=0",
+                params![i64::from(pinned), id.to_string()],
             )
             .map_err(|e| db_err(&e))?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// Hard-delete every removed clip; returns the purge count.
@@ -3302,19 +3400,27 @@ impl Store {
         if self.read_only {
             return Ok(0);
         }
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
-        validate_db_keys(&tx)?;
-        let ids = removed_ids(&tx)?;
-        let n = ids.len() as u64;
-        delete_clips(&tx, &ids)?;
-        sweep_blobs(&tx, &self.blobs)?;
-        tx.commit().map_err(|e| db_err(&e))?;
+        let n = {
+            let mut conn = self.lock();
+            let tx = conn.transaction().map_err(|e| db_err(&e))?;
+            validate_db_keys(&tx)?;
+            let ids = removed_ids(&tx)?;
+            self.hard_delete(&tx, &ids)?;
+            check_sweep(&tx, &self.blobs)?;
+            tx.commit().map_err(|e| db_err(&e))?;
+            ids.len() as u64
+        };
+        // The rows are gone whatever happens to the files, which are retried.
+        let _ = if n == 0 {
+            self.sweep_pending(None)
+        } else {
+            self.after_erase(None)
+        };
         Ok(n)
     }
 
-    /// Hard-delete every history clip that is not pinned, removed or not;
-    /// permanent clips are a separate table and untouched. Returns how
+    /// Hard-delete every history clip that is not pinned, and every removed
+    /// one; permanent clips are a separate table and untouched. Returns how
     /// many clips were deleted.
     ///
     /// # Errors
@@ -3325,23 +3431,32 @@ impl Store {
         if self.read_only {
             return Err(readonly_err());
         }
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
-        validate_db_keys(&tx)?;
-        let ids: Vec<String> = {
-            let mut stmt = tx
-                .prepare("SELECT id FROM clips WHERE pinned=0")
-                .map_err(|e| db_err(&e))?;
-            let mapped = stmt.query_map([], |r| r.get(0)).map_err(|e| db_err(&e))?;
-            mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))?
+        let n = {
+            let mut conn = self.lock();
+            let tx = conn.transaction().map_err(|e| db_err(&e))?;
+            validate_db_keys(&tx)?;
+            let ids: Vec<String> = {
+                let mut stmt = tx
+                    .prepare("SELECT id FROM clips WHERE pinned=0 OR removed=1")
+                    .map_err(|e| db_err(&e))?;
+                let mapped = stmt.query_map([], |r| r.get(0)).map_err(|e| db_err(&e))?;
+                mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))?
+            };
+            self.hard_delete(&tx, &ids)?;
+            check_sweep(&tx, &self.blobs)?;
+            tx.commit().map_err(|e| db_err(&e))?;
+            ids.len() as u64
         };
-        delete_clips(&tx, &ids)?;
-        sweep_blobs(&tx, &self.blobs)?;
-        tx.commit().map_err(|e| db_err(&e))?;
-        Ok(ids.len() as u64)
+        let _ = if n == 0 {
+            self.sweep_pending(None)
+        } else {
+            self.after_erase(None)
+        };
+        Ok(n)
     }
 
-    /// Enforce count, byte, and age caps oldest-first (pinned exempt).
+    /// Enforce count, byte, and age caps oldest-first (pinned exempt), and
+    /// forget tombstones older than a week.
     ///
     /// # Errors
     ///
@@ -3351,21 +3466,308 @@ impl Store {
         if self.read_only {
             return Err(readonly_err());
         }
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
-        validate_db_keys(&tx)?;
-        let mut purged = 0_u64;
-        if limits.max_images == 0 {
-            purged += enforce_count(&tx, limits.max_items, None)?;
-        } else {
-            purged += enforce_count(&tx, limits.max_items, Some(false))?;
-            purged += enforce_count(&tx, limits.max_images, Some(true))?;
+        // A row that refuses to be erased must not keep the limits from applying.
+        let leftovers = self.erase_untombstoned().unwrap_or(0);
+        let (purged, expired) = {
+            let mut conn = self.lock();
+            let tx = conn.transaction().map_err(|e| db_err(&e))?;
+            validate_db_keys(&tx)?;
+            let mut purged = 0_u64;
+            if limits.max_images == 0 {
+                purged += enforce_count(&tx, limits.max_items, None)?;
+            } else {
+                purged += enforce_count(&tx, limits.max_items, Some(false))?;
+                purged += enforce_count(&tx, limits.max_images, Some(true))?;
+            }
+            purged += enforce_age(&tx, limits.max_age_days, now_ms())?;
+            purged += enforce_bytes(&tx, limits.max_store_bytes)?;
+            let expired = expired_ids(&tx, now_ms().saturating_sub(TOMBSTONE_MS))?;
+            delete_clips(&tx, &expired)?;
+            if purged > 0 || !expired.is_empty() {
+                owe_scrub(&tx, false)?;
+            }
+            check_sweep(&tx, &self.blobs)?;
+            tx.commit().map_err(|e| db_err(&e))?;
+            (purged, expired.len())
+        };
+        let _ = self.sweep_pending(None);
+        let conn = self.lock();
+        if purged > 0 || expired > 0 || leftovers > 0 {
+            truncate_now(&conn);
         }
-        purged += enforce_age(&tx, limits.max_age_days, now_ms())?;
-        purged += enforce_bytes(&tx, limits.max_store_bytes)?;
-        sweep_blobs(&tx, &self.blobs)?;
-        tx.commit().map_err(|e| db_err(&e))?;
+        if scrub_owed(&conn).as_deref() == Some("now") && self.scrub_is_due(&conn) {
+            let _ = self.scrub(&conn, true);
+        }
         Ok(purged)
+    }
+
+    /// Rewrite the database when a deletion still owes it: soon after a
+    /// deletion, or once a day for what retention removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a backend error when the rewrite fails; it stays owed.
+    pub fn maintain_erasure(&self) -> Result<(), CoreError> {
+        if self.read_only {
+            return Ok(());
+        }
+        let conn = self.lock();
+        let due = match scrub_owed(&conn).as_deref() {
+            None => false,
+            Some("now") => self.scrub_is_due(&conn),
+            Some(_) => meta_value(&conn, "scrubbed_ms")
+                .and_then(|v| v.parse::<i64>().ok())
+                .is_none_or(|at| now_ms().saturating_sub(at) >= DAY_MS),
+        };
+        if due {
+            self.scrub(&conn, true)?;
+        }
+        Ok(())
+    }
+
+    fn scrub_is_due(&self, conn: &Connection) -> bool {
+        is_small(conn)
+            || self
+                .last_erase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none_or(|at| at.elapsed() >= SCRUB_QUIET)
+    }
+
+    fn note_erase(&self) {
+        *self
+            .last_erase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+    }
+
+    fn gate(&self) -> MutexGuard<'_, ()> {
+        self.blob_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn fts5_index(&self, conn: &Connection) -> bool {
+        self.fts
+            && conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                     WHERE name='clips_fts' AND sql LIKE '%fts5%')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false)
+    }
+
+    /// Run `delete` on search index rows so that no words stay behind. FTS5's
+    /// secure-delete keeps term prefixes, so when `thorough` the whole index is
+    /// merged afterwards instead.
+    fn erase_from_index(
+        &self,
+        conn: &Connection,
+        thorough: bool,
+        delete: impl FnOnce() -> Result<(), CoreError>,
+    ) -> Result<(), CoreError> {
+        if !self.fts5_index(conn) {
+            return delete();
+        }
+        if !thorough {
+            ensure_secure_delete(conn)?;
+            return delete();
+        }
+        set_secure_delete(conn, false)?;
+        delete()?;
+        conn.execute("INSERT INTO clips_fts(clips_fts) VALUES('optimize')", [])
+            .map_err(|e| db_err(&e))?;
+        set_secure_delete(conn, true)
+    }
+
+    /// Erase the content of these clips, keeping rows and identity hashes.
+    fn erase_rows(&self, conn: &Connection, ids: &[String]) -> Result<(), CoreError> {
+        load_erase_ids(conn, ids)?;
+        let thorough = ids.len() >= BULK_ERASE || is_small(conn);
+        self.erase_from_index(conn, thorough, || {
+            for table in ["clip_payloads", "uri_search", "clips_fts"] {
+                conn.execute(
+                    &format!(
+                        "DELETE FROM {table} WHERE clip_id IN (SELECT id FROM temp.erase_ids)"
+                    ),
+                    [],
+                )
+                .map_err(|e| db_err(&e))?;
+            }
+            Ok(())
+        })?;
+        conn.execute(
+            "UPDATE clips SET removed=1, pinned=0, preview='', search_text='', \
+             source_app=NULL, bytes_total=0 WHERE id IN (SELECT id FROM temp.erase_ids)",
+            [],
+        )
+        .map_err(|e| db_err(&e))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO tombstones(clip_id, deleted_ms) \
+             SELECT id, ?1 FROM clips WHERE id IN (SELECT id FROM temp.erase_ids)",
+            params![now_ms()],
+        )
+        .map_err(|e| db_err(&e))?;
+        Ok(())
+    }
+
+    /// Delete clip rows the user asked to be rid of.
+    fn hard_delete(&self, conn: &Connection, ids: &[String]) -> Result<(), CoreError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let thorough = ids.len() >= BULK_ERASE || is_small(conn);
+        self.erase_from_index(conn, thorough, || delete_clips(conn, ids))?;
+        owe_scrub(conn, true)
+    }
+
+    /// Erase removed rows that still hold content (older versions and restored
+    /// backups leave them); returns how many there were.
+    fn erase_untombstoned(&self) -> Result<usize, CoreError> {
+        let count = {
+            let mut conn = self.lock();
+            // Looked up first: with nothing to do there is no write lock.
+            if untombstoned_ids(&conn)?.is_empty() {
+                return Ok(0);
+            }
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| db_err(&e))?;
+            let ids = untombstoned_ids(&tx)?;
+            self.erase_rows(&tx, &ids)?;
+            check_sweep(&tx, &self.blobs)?;
+            owe_scrub(&tx, true)?;
+            tx.commit().map_err(|e| db_err(&e))?;
+            ids.len()
+        };
+        self.note_erase();
+        Ok(count)
+    }
+
+    /// Best effort: nothing here may keep the store from opening.
+    fn erase_leftovers_at_open(&self) {
+        // Startup must not wait out another writer for housekeeping.
+        if self.lock().busy_timeout(OPEN_WAIT_SLICE).is_err() {
+            return;
+        }
+        let erased = self.erase_untombstoned().unwrap_or(0);
+        let unreferenced = {
+            let conn = self.lock();
+            if self.fts5_index(&conn) {
+                let _ = ensure_secure_delete(&conn);
+            }
+            // Databases from before erasure hold deleted content in free pages
+            // and old index segments.
+            // Recorded for an empty history too, so later opens write nothing.
+            if meta_value(&conn, "erase_v1").is_none() {
+                let _ = (|| -> Result<(), CoreError> {
+                    let tx = conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+                    let used: bool = tx
+                        // The purge counter shows that rows were hard-deleted
+                        // before, so even an empty history can have leftovers.
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM clips) OR EXISTS(\
+                             SELECT 1 FROM meta WHERE k='uri_purge_generation')",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .map_err(|e| db_err(&e))?;
+                    if used {
+                        owe_scrub(&tx, true)?;
+                        self.note_erase();
+                    }
+                    set_meta(&tx, "erase_v1", "1")?;
+                    tx.commit().map_err(|e| db_err(&e))
+                })();
+            }
+            unreferenced_keys(&conn).is_ok_and(|keys| !keys.is_empty())
+        };
+        if unreferenced {
+            let _ = self.sweep_pending(None);
+        }
+        let conn = self.lock();
+        if erased > 0 || unreferenced || scrub_owed(&conn).is_some() {
+            truncate_now(&conn);
+        }
+        let _ = conn.busy_timeout(STORE_BUSY_TIMEOUT);
+    }
+
+    /// Remove blob rows nothing refers to, with their files; `keys` limits the
+    /// sweep. A file that cannot be removed keeps its row for a later retry.
+    fn sweep_pending(&self, keys: Option<&[String]>) -> Result<(), CoreError> {
+        let _gate = self.gate();
+        let mut conn = self.lock();
+        let all;
+        let keys = if let Some(keys) = keys {
+            keys
+        } else {
+            all = unreferenced_keys(&conn)?;
+            &all
+        };
+        let mut first_error = Ok(());
+        for key in keys {
+            let swept = sweep_key(&mut conn, &self.blobs, key);
+            if first_error.is_ok() {
+                first_error = swept;
+            }
+        }
+        first_error
+    }
+
+    /// What follows a committed deletion: files, then the WAL, then free space.
+    fn after_erase(&self, keys: Option<&[String]>) -> Result<(), CoreError> {
+        self.note_erase();
+        let swept = self.sweep_pending(keys);
+        let conn = self.lock();
+        if is_small(&conn) {
+            // The deletion has happened; a failed rewrite stays owed.
+            let _ = self.scrub(&conn, false);
+        } else {
+            truncate_now(&conn);
+        }
+        swept
+    }
+
+    /// Rewrite the database so that no erased bytes stay in it or in its WAL.
+    /// Never waits for a reader: the rewrite then stays owed.
+    fn scrub(&self, conn: &Connection, rebuild: bool) -> Result<(), CoreError> {
+        if !truncate_now(conn) {
+            return Ok(());
+        }
+        conn.busy_timeout(Duration::ZERO).map_err(|e| db_err(&e))?;
+        let rewritten = (|| {
+            if rebuild && self.fts5_index(conn) {
+                rebuild_index(conn)?;
+            }
+            conn.execute_batch("VACUUM").map_err(|e| db_err(&e))
+        })();
+        let restored = conn
+            .busy_timeout(STORE_BUSY_TIMEOUT)
+            .map_err(|e| db_err(&e));
+        rewritten?;
+        restored?;
+        if truncate_now(conn) {
+            scrubbed(conn)?;
+        }
+        Ok(())
+    }
+
+    /// Remove files written for an insert that was then refused.
+    fn discard_unrecorded_blobs(&self, conn: &Connection, ext: &[(String, String, String)]) {
+        for (_, key, _) in ext.iter().filter(|(_, key, _)| !key.is_empty()) {
+            let recorded = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM clip_blobs WHERE blob_key=?1)",
+                params![key],
+                |r| r.get::<_, bool>(0),
+            );
+            if matches!(recorded, Ok(false)) {
+                if let Ok(path) = safe_blob_path(&self.blobs, key) {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
     }
 
     /// Quarantine orphan blob files; report dangling rows (never delete).
@@ -3487,6 +3889,13 @@ impl Store {
                 .busy_timeout(Duration::from_secs(5))
                 .map_err(|e| db_err(&e))?;
             validate_db_keys(&snap_conn)?;
+            // The copy has the live file's free pages and old index segments.
+            if self.fts5_index(&snap_conn) {
+                rebuild_index(&snap_conn)?;
+            }
+            snap_conn
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(|e| db_err(&e))?;
             let clips: i64 = snap_conn
                 .query_row("SELECT COUNT(*) FROM clips", [], |r| r.get(0))
                 .map_err(|e| db_err(&e))?;
@@ -3692,10 +4101,19 @@ impl Store {
         };
         let before = size();
         let conn = self.lock();
-        conn.execute_batch(
-            "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
-        )
-        .map_err(|e| db_err(&e))?;
+        let owed = scrub_owed(&conn).is_some();
+        if owed && self.fts5_index(&conn) {
+            rebuild_index(&conn)?;
+        }
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
+            .map_err(|e| db_err(&e))?;
+        let busy: i64 = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .map_err(|e| db_err(&e))?;
+        if owed && busy == 0 {
+            scrubbed(&conn)?;
+            truncate_now(&conn);
+        }
         drop(conn);
         Ok((before, size()))
     }
@@ -4009,6 +4427,23 @@ fn removed_ids(conn: &Connection) -> Result<Vec<String>, CoreError> {
     mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))
 }
 
+/// Fill `temp.erase_ids` with `ids`, so that one statement can match them all.
+fn load_erase_ids(conn: &Connection, ids: &[String]) -> Result<(), CoreError> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS erase_ids(id TEXT PRIMARY KEY); \
+         DELETE FROM temp.erase_ids;",
+    )
+    .map_err(|e| db_err(&e))?;
+    for id in ids {
+        conn.execute(
+            "INSERT OR IGNORE INTO temp.erase_ids(id) VALUES(?1)",
+            params![id],
+        )
+        .map_err(|e| db_err(&e))?;
+    }
+    Ok(())
+}
+
 /// Delete clip and FTS rows; the caller sweeps after all SQL deletions.
 fn delete_clips(conn: &Connection, ids: &[String]) -> Result<(), CoreError> {
     if !ids.is_empty() {
@@ -4020,10 +4455,16 @@ fn delete_clips(conn: &Connection, ids: &[String]) -> Result<(), CoreError> {
                 message: "URI purge generation exhausted".to_string(),
             });
         }
+        // `clip_id` is not indexed in the search table: one statement per id
+        // would scan the whole index each time.
+        load_erase_ids(conn, ids)?;
+        conn.execute(
+            "DELETE FROM clips_fts WHERE clip_id IN (SELECT id FROM temp.erase_ids)",
+            [],
+        )
+        .map_err(|e| db_err(&e))?;
     }
     for id in ids {
-        conn.execute("DELETE FROM clips_fts WHERE clip_id=?1", params![id])
-            .map_err(|e| db_err(&e))?;
         conn.execute("DELETE FROM clips WHERE id=?1", params![id])
             .map_err(|e| db_err(&e))?;
         // The cascading payload delete increments the version, so remove it
@@ -4037,51 +4478,194 @@ fn delete_clips(conn: &Connection, ids: &[String]) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Delete blob rows no payload references, with their files.
-fn sweep_blobs(conn: &Connection, blobs: &Path) -> Result<(), CoreError> {
+/// Keys of blob rows no payload refers to.
+fn unreferenced_keys(conn: &Connection) -> Result<Vec<String>, CoreError> {
     let mut stmt = conn
         .prepare(
             "SELECT blob_key FROM clip_blobs WHERE blob_key NOT IN \
             (SELECT blob_key FROM clip_payloads WHERE blob_key IS NOT NULL)",
         )
         .map_err(|e| db_err(&e))?;
-    let keys: Vec<String> = stmt
-        .query_map([], |r| r.get(0))
-        .map_err(|e| db_err(&e))?
-        .collect::<Result<_, _>>()
-        .map_err(|e| db_err(&e))?;
-    drop(stmt);
+    let mapped = stmt.query_map([], |r| r.get(0)).map_err(|e| db_err(&e))?;
+    mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))
+}
+
+/// Refuse a deletion whole when a blob it leaves to sweep is hostile; runs
+/// before the commit.
+fn check_sweep(conn: &Connection, blobs: &Path) -> Result<(), CoreError> {
+    let keys = unreferenced_keys(conn)?;
     for k in &keys {
         parse_blob_key(k).ok_or_else(|| CoreError::Corrupt {
             message: "invalid blob key".to_string(),
         })?;
     }
     blobs_root_ok(blobs)?;
-    let mut pending: Vec<(String, PathBuf, bool)> = Vec::with_capacity(keys.len());
     for k in &keys {
-        let path = safe_blob_path(blobs, k)?;
-        let exists = fs::symlink_metadata(&path).is_ok();
-        pending.push((k.clone(), path, exists));
+        safe_blob_path(blobs, k)?;
     }
-    for (k, path, exists) in pending {
-        conn.execute("DELETE FROM clip_blobs WHERE blob_key=?1", params![k])
-            .map_err(|e| db_err(&e))?;
-        if exists {
-            let m = fs::symlink_metadata(&path).map_err(CoreError::Io)?;
-            if m.file_type().is_symlink() || !m.is_file() {
-                continue;
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-                if (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-                    continue;
-                }
-            }
-            fs::remove_file(&path).map_err(CoreError::Io)?;
+    Ok(())
+}
+
+/// Remove one unreferenced blob: its file first, then its row.
+fn sweep_key(conn: &mut Connection, blobs: &Path, key: &str) -> Result<(), CoreError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| db_err(&e))?;
+    let unreferenced: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM clip_blobs WHERE blob_key=?1) \
+             AND NOT EXISTS(SELECT 1 FROM clip_payloads WHERE blob_key=?1)",
+            params![key],
+            |r| r.get(0),
+        )
+        .map_err(|e| db_err(&e))?;
+    if !unreferenced {
+        return Ok(());
+    }
+    parse_blob_key(key).ok_or_else(|| CoreError::Corrupt {
+        message: "invalid blob key".to_string(),
+    })?;
+    blobs_root_ok(blobs)?;
+    remove_blob_file(&safe_blob_path(blobs, key)?)?;
+    tx.execute("DELETE FROM clip_blobs WHERE blob_key=?1", params![key])
+        .map_err(|e| db_err(&e))?;
+    tx.commit().map_err(|e| db_err(&e))
+}
+
+/// Unlink a regular file; anything else at the path is left alone.
+fn remove_blob_file(path: &Path) -> Result<(), CoreError> {
+    let m = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(CoreError::Io(e)),
+    };
+    if m.file_type().is_symlink() || !m.is_file() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if (m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Ok(());
         }
     }
+    fs::remove_file(path).map_err(CoreError::Io)
+}
+
+/// IDs of removed clips whose content was never erased.
+fn untombstoned_ids(conn: &Connection) -> Result<Vec<String>, CoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id FROM clips c WHERE removed=1 \
+             AND NOT EXISTS(SELECT 1 FROM tombstones t WHERE t.clip_id=c.id)",
+        )
+        .map_err(|e| db_err(&e))?;
+    let mapped = stmt.query_map([], |r| r.get(0)).map_err(|e| db_err(&e))?;
+    mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))
+}
+
+/// IDs of clips deleted at or before `cutoff`.
+fn expired_ids(conn: &Connection, cutoff: i64) -> Result<Vec<String>, CoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.id FROM tombstones t JOIN clips c ON c.id=t.clip_id \
+             WHERE c.removed=1 AND t.deleted_ms<=?1",
+        )
+        .map_err(|e| db_err(&e))?;
+    let mapped = stmt
+        .query_map(params![cutoff], |r| r.get(0))
+        .map_err(|e| db_err(&e))?;
+    mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))
+}
+
+fn meta_value(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row("SELECT v FROM meta WHERE k=?1", params![key], |r| r.get(0))
+        .ok()
+}
+
+fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), CoreError> {
+    conn.execute(
+        "INSERT INTO meta(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+        params![key, value],
+    )
+    .map_err(|e| db_err(&e))?;
+    Ok(())
+}
+
+/// `now` or `later` while the database still has to be rewritten.
+fn scrub_owed(conn: &Connection) -> Option<String> {
+    meta_value(conn, "scrub_owed")
+}
+
+fn owe_scrub(conn: &Connection, now: bool) -> Result<(), CoreError> {
+    conn.execute(
+        "INSERT INTO meta(k,v) VALUES('scrub_owed',?1) ON CONFLICT(k) DO UPDATE \
+         SET v=excluded.v WHERE v<>'now'",
+        params![if now { "now" } else { "later" }],
+    )
+    .map_err(|e| db_err(&e))?;
+    Ok(())
+}
+
+fn scrubbed(conn: &Connection) -> Result<(), CoreError> {
+    set_meta(conn, "scrubbed_ms", &now_ms().to_string())?;
+    conn.execute("DELETE FROM meta WHERE k='scrub_owed'", [])
+        .map_err(|e| db_err(&e))?;
+    Ok(())
+}
+
+/// Truncate the WAL without waiting; `false` when a reader or writer is in the way.
+fn truncate_now(conn: &Connection) -> bool {
+    let previous: i64 = conn
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .unwrap_or(0);
+    let done = conn.busy_timeout(Duration::ZERO).is_ok()
+        && conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .is_ok_and(|busy| busy == 0);
+    let _ = conn.busy_timeout(Duration::from_millis(u64::try_from(previous).unwrap_or(0)));
+    done
+}
+
+fn is_small(conn: &Connection) -> bool {
+    let pragma = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0));
+    match (pragma("PRAGMA page_count"), pragma("PRAGMA page_size")) {
+        (Ok(pages), Ok(size)) => pages.saturating_mul(size) <= SMALL_DB_BYTES,
+        _ => false,
+    }
+}
+
+fn set_secure_delete(conn: &Connection, on: bool) -> Result<(), CoreError> {
+    conn.execute(
+        "INSERT INTO clips_fts(clips_fts, rank) VALUES('secure-delete', ?1)",
+        params![i64::from(on)],
+    )
+    .map_err(|e| db_err(&e))?;
+    Ok(())
+}
+
+/// The setting is stored in the database, so it is written only once.
+fn ensure_secure_delete(conn: &Connection) -> Result<(), CoreError> {
+    let on: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM clips_fts_config WHERE k='secure-delete' AND v=1)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| db_err(&e))?;
+    if on {
+        Ok(())
+    } else {
+        set_secure_delete(conn, true)
+    }
+}
+
+fn rebuild_index(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute("INSERT INTO clips_fts(clips_fts) VALUES('rebuild')", [])
+        .map_err(|e| db_err(&e))?;
     Ok(())
 }
 
@@ -4886,6 +5470,10 @@ mod tests {
         store
             .lock()
             .authorizer(Some(move |ctx: AuthContext<'_>| {
+                // A VACUUM copies every table into its own scratch database.
+                if ctx.database_name != Some("main") {
+                    return Authorization::Allow;
+                }
                 let denied = match ctx.action {
                     AuthAction::Delete { table_name }
                     | AuthAction::Insert { table_name }
@@ -6412,7 +7000,14 @@ mod tests {
         store
             .insert_clip(&removed, &text_payloads("removed"))
             .unwrap();
-        store.soft_delete(removed.id).unwrap();
+        // Flagged only, so that the row keeps payloads to be corrupted below.
+        store
+            .lock()
+            .execute(
+                "UPDATE clips SET removed=1 WHERE id=?1",
+                [removed.id.to_string()],
+            )
+            .unwrap();
         let expected = vec![
             (stub.id, vec![]),
             (multi.id, formats),
