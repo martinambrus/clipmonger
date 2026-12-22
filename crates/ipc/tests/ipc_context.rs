@@ -450,6 +450,15 @@ async fn duplicate_completion_preserves_peer_and_later_registration() {
     let response = receive(&mut read).await;
     assert_eq!(response.id, "same");
     assert!(response.result.is_some());
+    // The server answers before it drops the registration, so that a Cancel
+    // still aborts a large write. Until then a Cancel reaches this request too.
+    timeout(LIMIT, async {
+        while Arc::strong_count(&completed_flag) > 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     send(
         &mut write,
         frame(
