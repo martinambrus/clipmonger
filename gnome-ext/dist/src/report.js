@@ -15,8 +15,7 @@ export async function emitCaptureReport(nextId, request, offers, truncated, sour
             offers: [...offers.map((offer) => ({ mime: offer.mime, bytes_hint: offer.bytes_hint })), ...truncatedOffers],
             truncated,
         };
-        await request(captureReportRequest(nextId(), event, {}, reportKey));
-        return;
+        return request(captureReportRequest(nextId(), event, {}, reportKey));
     }
     const payloads = [];
     const eventOffers = offers.map(offer => ({
@@ -38,7 +37,7 @@ export async function emitCaptureReport(nextId, request, offers, truncated, sour
         else
             payloads.push({ mime: offer.mime, inline_b64: base64Encode(offer.bytes) });
     }
-    await request(report);
+    return request(report);
 }
 /** Plan the combined frame before encoding payloads, so large multi-format
  * copies avoid both oversized frames and wasted base64 work on the Shell. */
