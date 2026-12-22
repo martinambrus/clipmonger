@@ -45,7 +45,7 @@ function harness(previous: string | null = 'previous selection', ids = ['kitty']
   (globalThis as any).global = { display: { get_selection: () => { if (failure === 'connect') throw new Error('PRIMARY unavailable'); return selection; }, get_focus_window: () => ({ get_stable_sequence: () => 7, get_title: () => 'xterm' }) }, get_pointer: () => [0, 0, 0] };
   assist.targetFocused();
   const select = (text: string) => { primary = text; owner = {}; handler?.(selection, 1, owner); };
-  return { assist, writes, keys, select, hasOwner: () => owner !== null };
+  return { assist, Assist, writes, keys, select, hasOwner: () => owner !== null };
 }
 
 test('Shift+Insert publishes PRIMARY before injection and restores previous selection', async () => {
@@ -152,4 +152,17 @@ test('the target of a popup closed long ago does not choose the paste method', a
   const result = await assist.assist({ id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true,
     methods: [{ app: 'nautilus', chord: 'none' }] });
   assert.equal(result.clipboard_only, undefined);
+});
+
+test('a missing PRIMARY selection is warned about once per Shell process', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { assist, Assist } = harness('previous selection', ['editor'], 'unsupported');
+  // A screen unlock makes a new PasteAssist from the same loaded module.
+  const next = new Assist();
+  next.pressKeys = () => {};
+  next.targetFocused();
+  const request = { id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true, methods: [{ app: '*', chord: 'shift+insert' }] };
+  await assist.assist(request);
+  await next.assist(request);
+  assert.equal(warn.mock.callCount(), 1);
 });
