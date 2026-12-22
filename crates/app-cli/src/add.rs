@@ -70,7 +70,7 @@ fn add_with(
     let (_, mut limit) = monitor_limits(&config, mime)?;
     let mut bytes = vec![first];
     extend_bounded(&mut bytes, &mut input, limit)?;
-    let reply = send_add(call, mime, &bytes, limit);
+    let reply = send_or_stub(call, mime, &bytes, limit);
     if !matches!(&reply, Err(error) if error.code == "upload_required" && error.retryable) {
         return reply;
     }
@@ -78,7 +78,37 @@ fn add_with(
     let config = call("config.get", json!({"key":"monitor"}))?;
     (_, limit) = monitor_limits(&config, mime)?;
     extend_bounded(&mut bytes, &mut input, limit)?;
-    send_add(call, mime, &bytes, limit)
+    send_or_stub(call, mime, &bytes, limit)
+}
+
+fn send_or_stub(
+    call: &mut impl FnMut(&str, Value) -> Result<Value, IpcError>,
+    mime: &str,
+    bytes: &[u8],
+    limit: u64,
+) -> Result<Value, IpcError> {
+    let mut upload_failed = false;
+    let reply = send_add(
+        &mut |method, params| {
+            let reply = call(method, params);
+            upload_failed |= method == "blob.put" && reply.is_err();
+            reply
+        },
+        mime,
+        bytes,
+        limit,
+    );
+    if !upload_failed {
+        return reply;
+    }
+    // The limit may have dropped since it was read; a stub needs no upload.
+    let config = call("config.get", json!({"key":"monitor"}))?;
+    let (_, limit) = monitor_limits(&config, mime)?;
+    if bytes.len() as u64 > limit {
+        send_add(call, mime, bytes, limit)
+    } else {
+        reply
+    }
 }
 
 fn send_add(
@@ -192,6 +222,46 @@ mod tests {
         .unwrap_err();
         assert_eq!(adds, 2);
         assert_eq!(error.code, "upload_required");
+    }
+
+    #[test]
+    fn add_sends_a_stub_when_the_size_limit_drops_during_upload() {
+        for (lowered, stored) in [(4, true), (64, false), (5, false)] {
+            let mut configs = 0;
+            let mut methods = Vec::new();
+            let result = add_with(
+                &mut |method, params| {
+                    methods.push(method.to_string());
+                    match method {
+                        "config.get" => {
+                            configs += 1;
+                            let max = if configs == 1 { 64 } else { lowered };
+                            Ok(json!({"config":{"max_bytes":max}}))
+                        }
+                        "blob.put" => Err(IpcError::new("bad_params", "too big".into())),
+                        "history.add" => {
+                            assert_eq!(params["bytes"], 5);
+                            assert!(params.get("upload").is_none());
+                            Ok(json!({"id":"stub"}))
+                        }
+                        _ => panic!("unexpected method"),
+                    }
+                },
+                "text/plain",
+                b'1',
+                &b"2345"[..],
+            );
+            if stored {
+                assert_eq!(result.unwrap()["id"], "stub");
+                assert_eq!(
+                    methods,
+                    ["config.get", "blob.put", "config.get", "history.add"]
+                );
+            } else {
+                assert_eq!(result.unwrap_err().message, "too big");
+                assert_eq!(methods, ["config.get", "blob.put", "config.get"]);
+            }
+        }
     }
 
     #[test]
