@@ -613,6 +613,9 @@ impl Worker {
 
     fn primary_changed(&mut self, initial: bool) -> Result<()> {
         self.primary_initial = initial;
+        // The new selection replaces the pending one, even if it is never read.
+        self.debouncer.cancel();
+        self.primary_armed = false;
         self.deferred.check_terminal()?;
         let owner = session::selection_owner(&self.conn, self.atoms.primary);
         if owner == 0 || owner == self.win {
@@ -639,7 +642,7 @@ impl Worker {
         if self.debouncer.offer(bytes.len() as u64, at) {
             self.emit_primary()?;
         } else {
-            self.primary_armed = true;
+            self.primary_armed = self.debouncer.is_pending();
         }
         Ok(())
     }
