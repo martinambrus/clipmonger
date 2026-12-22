@@ -289,10 +289,14 @@ fn owner_exit_identical_newest_recopy_refreshes_last_used_and_clears_skip() {
     assert!(state.last_stub.lock().unwrap().is_none());
 }
 
+fn large_text() -> Vec<(String, Vec<u8>)> {
+    vec![("text/plain".into(), vec![b'x'; 300_000])]
+}
+
 fn corrupt_newest_blob(name: &str) -> (std::path::PathBuf, DaemonState) {
     let (dir, state) = tests::fresh_state(name);
     let mut payloads = rich();
-    payloads[1].1 = vec![b'x'; 300_000];
+    payloads[0] = large_text().remove(0);
     let id = seed(&state, &payloads, 123);
     // Remove only this temp profile's blobs, leaving its metadata readable.
     std::fs::remove_dir_all(dir.join("blobs")).unwrap();
@@ -311,7 +315,7 @@ fn corrupt_newest_blob(name: &str) -> (std::path::PathBuf, DaemonState) {
 fn owner_exit_unreadable_newest_does_not_lose_the_copy() {
     let (_dir, state) = corrupt_newest_blob("owner-exit-corrupt-capture");
     assert!(state
-        .ingest_capture_checked("gnome", false, &[text("text/plain", "office selection")])
+        .ingest_capture_checked("gnome", false, &large_text())
         .unwrap());
     let clips = rows(&state);
     assert_eq!(clips.len(), 2);
@@ -436,11 +440,11 @@ fn owner_exit_read_errors_log_once_without_clip_data() {
             .skip_next_copy
             .store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(!state
-            .ingest_capture_checked("gnome", false, &[text("text/plain", "office selection")])
+            .ingest_capture_checked("gnome", false, &large_text())
             .unwrap());
     }
     assert!(state
-        .ingest_capture_checked("gnome", false, &[text("text/plain", "office selection")])
+        .ingest_capture_checked("gnome", false, &large_text())
         .unwrap());
     let log = std::fs::read_to_string(dir.join("logs/daemon.log")).unwrap();
     let events: Vec<Value> = log
@@ -454,7 +458,7 @@ fn owner_exit_read_errors_log_once_without_clip_data() {
         3,
         "only timestamp, severity and event"
     );
-    assert!(!log.contains("office selection"), "{log}");
+    assert!(!log.contains("xxxxxxxx"), "{log}");
     assert!(!log.contains("text/plain"), "{log}");
     assert!(!log.contains(&dir.to_string_lossy().to_string()), "{log}");
 }
@@ -566,4 +570,161 @@ fn owner_exit_pinned_older_clip_does_not_override_newest() {
     assert_eq!(clips.len(), 3);
     assert_eq!(clips[1].id, newer);
     assert_eq!(clips[2].id, old);
+}
+
+/// A recopy sooner than a person makes one would be merged away.
+#[cfg(any(linux_x11, linux_wayland))]
+fn expire_merge_window(state: &DaemonState) {
+    #[cfg(linux_wayland)]
+    {
+        *state.merger.lock().unwrap() = clipmonger_backend_wayland::merge::Merger::new(2000);
+    }
+    let _ = state;
+}
+
+#[test]
+fn owner_exit_reads_only_the_compared_formats() {
+    let (dir, state) = tests::fresh_state("owner-exit-compared-only");
+    let mut payloads = rich();
+    payloads[1].1 = vec![b'x'; 300_000];
+    seed(&state, &payloads, 123);
+    std::fs::remove_dir_all(dir.join("blobs")).unwrap();
+    assert!(!state.ingest_capture("gnome", false, &[text("text/plain", "office selection")]));
+    assert_eq!(rows(&state).len(), 1);
+}
+
+#[test]
+fn owner_exit_longer_stored_text_is_a_new_copy() {
+    let (_dir, state) = tests::fresh_state("owner-exit-over-cap");
+    let mut payloads = rich();
+    payloads[0] = large_text().remove(0);
+    seed(&state, &payloads, 123);
+    assert!(state.ingest_capture("gnome", false, &[text("text/plain", "x")]));
+    assert_eq!(rows(&state).len(), 2);
+}
+
+#[test]
+fn owner_exit_last_capture_matches_after_another_clip_is_used() {
+    let (_dir, state) = tests::fresh_state("owner-exit-type-out");
+    let other = seed(&state, &[text("text/plain", "older clip")], 123);
+    assert!(state.ingest_capture("gnome", false, &rich()));
+    // Typing out writes no clipboard and only moves the typed clip to the top.
+    state
+        .copy_clip_with(clipmonger_platform::types::ClipRef(other), || {
+            Ok(Value::Null)
+        })
+        .unwrap();
+    let before = rows(&state);
+    assert!(!state.ingest_capture(
+        "gnome",
+        false,
+        &[text("text/plain;charset=utf-8", "office selection")]
+    ));
+    assert_eq!(rows(&state), before);
+}
+
+#[test]
+fn owner_exit_last_capture_matches_across_plain_text_spellings() {
+    let (_dir, state) = tests::fresh_state("owner-exit-spelling");
+    let id = seed(&state, &rich(), 123);
+    let other = seed(&state, &[text("text/plain", "older clip")], 124);
+    let mut respelled = rich();
+    respelled[0] = text("text/plain;charset=utf-8", "office selection");
+    assert!(state.ingest_capture("gnome", false, &respelled));
+    assert_eq!(rows(&state)[0].id, id, "deduped onto the stored spelling");
+    state
+        .copy_clip_with(clipmonger_platform::types::ClipRef(other), || {
+            Ok(Value::Null)
+        })
+        .unwrap();
+    assert!(!state.ingest_capture(
+        "gnome",
+        false,
+        &[text("text/plain;charset=utf-8", "office selection")]
+    ));
+    assert_eq!(rows(&state).len(), 2);
+}
+
+#[test]
+fn owner_exit_removed_last_capture_never_matches() {
+    let (_dir, state) = tests::fresh_state("owner-exit-last-removed");
+    let other = seed(&state, &[text("text/plain", "older clip")], 123);
+    assert!(state.ingest_capture("gnome", false, &rich()));
+    let last = rows(&state)[0].id;
+    assert_ne!(last, other);
+    state
+        .store_read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .soft_delete(last)
+        .unwrap();
+    assert!(state.ingest_capture(
+        "gnome",
+        false,
+        &[text("text/plain;charset=utf-8", "office selection")]
+    ));
+    assert_eq!(rows(&state).len(), 2);
+}
+
+/// The last copy is `rich()`; then another clip is put on the clipboard.
+#[cfg(any(linux_x11, linux_wayland))]
+fn recopy_after_write(name: &str, write: impl FnOnce(&DaemonState, &[(String, Vec<u8>)])) {
+    let (_dir, state) = tests::fresh_state(name);
+    let pasted = [text("text/plain", "pasted clip")];
+    let other = seed(&state, &pasted, 123);
+    assert!(state.ingest_capture("gnome", false, &rich()));
+    write(&state, &pasted);
+    state
+        .copy_clip_with(clipmonger_platform::types::ClipRef(other), || {
+            Ok(Value::Null)
+        })
+        .unwrap();
+    expire_merge_window(&state);
+    assert!(state.ingest_capture(
+        "gnome",
+        false,
+        &[text("text/plain;charset=utf-8", "office selection")]
+    ));
+    assert_eq!(rows(&state)[0].search_text, "office selection");
+}
+
+#[cfg(linux_x11)]
+#[test]
+fn owner_exit_recopy_after_an_x11_write_is_stored() {
+    recopy_after_write("owner-exit-x11-write", |state, payloads| {
+        state.x11_self_write(payloads, || Ok::<_, ()>(())).unwrap();
+    });
+}
+
+#[cfg(linux_wayland)]
+#[test]
+fn owner_exit_recopy_after_a_wayland_write_is_stored() {
+    recopy_after_write("owner-exit-wayland-write", |state, payloads| {
+        state
+            .wayland_self_write(payloads, || Ok::<_, ()>(()))
+            .unwrap();
+    });
+}
+
+#[test]
+fn owner_exit_ignores_line_endings_and_a_byte_order_mark() {
+    for (stored, incoming) in [
+        ("one\r\ntwo\r\n", "one\ntwo\n"),
+        ("one\ntwo", "one\r\ntwo"),
+        ("one\rtwo", "one\ntwo"),
+        ("\u{feff}one", "one"),
+        ("one", "\u{feff}one"),
+    ] {
+        let (_dir, state) = tests::fresh_state("owner-exit-line-endings");
+        let mut payloads = rich();
+        payloads[0] = text("text/plain", stored);
+        seed(&state, &payloads, 123);
+        let before = rows(&state);
+        assert!(
+            !state.ingest_capture("gnome", false, &[text("UTF8_STRING", incoming)]),
+            "{stored:?} {incoming:?}"
+        );
+        assert_eq!(rows(&state), before);
+    }
 }

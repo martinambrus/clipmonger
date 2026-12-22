@@ -184,6 +184,7 @@ impl DaemonState {
         if let Some(files) = files {
             params["files_b64"] = serde_json::Value::from(crate::encode_thumbnail_png(files));
         }
+        self.forget_last_capture();
         let delivered = hub.publish(PASTE_ASSIST_TOPIC, params) > 0;
         let answer = delivered
             .then(|| {
@@ -1450,8 +1451,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let payloads = [("text/html".to_string(), b"<b>copied</b>".to_vec())];
+        *state.last_captured.lock().unwrap() = Some((uuid::Uuid::nil(), Vec::new()));
         let result = state.copy_via_extension(&payloads).unwrap().unwrap();
         assert_eq!(result, json!({"copied":true,"format":"text/html"}));
+        assert!(state.last_captured.lock().unwrap().is_none());
         let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(params["inject"], false);
         assert_eq!(params["clipboard_only"], true);
