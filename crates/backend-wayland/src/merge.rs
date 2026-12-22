@@ -72,6 +72,9 @@ pub enum MergeDecision {
     EmitWaylandWins,
 }
 
+/// Marks a record of a copy that was skipped, followed by who saw it.
+const HELD: &str = "held:";
+
 /// Windowed first-wins merger with the Wayland tie-break.
 #[derive(Debug, Default)]
 pub struct Merger {
@@ -98,11 +101,6 @@ impl Merger {
     /// Offer one observation: `origin` is `"x11"`/`"wayland"`, `key` is
     /// [`MergeKey::of`] the payloads, `payload_mimes` the offered MIME list,
     /// `at_ms` the observation clock.
-    ///
-    /// # Panics
-    ///
-    /// Never panics: the prior-row lookup only runs when the row exists
-    /// (the `fresh` branch returns early otherwise).
     pub fn offer(
         &mut self,
         origin: &str,
@@ -110,29 +108,61 @@ impl Merger {
         payload_mimes: &[String],
         at_ms: u64,
     ) -> MergeDecision {
-        let fresh = match self.last.get(key) {
-            None => true,
-            Some((_, _, prev_at)) => at_ms.saturating_sub(*prev_at) > self.window_ms,
-        };
-        if fresh {
-            self.last.insert(
-                key.to_string(),
-                (origin.to_string(), payload_mimes.to_vec(), at_ms),
-            );
-            return MergeDecision::Emit;
+        if self.suppresses(origin, key, payload_mimes, at_ms) {
+            return MergeDecision::SuppressDuplicate;
         }
-        let (prev_origin, prev_mimes, _) = self.last.get(key).expect("checked above");
-        if origin == "wayland"
-            && prev_origin == "x11"
-            && prev_mimes.iter().all(|mime| payload_mimes.contains(mime))
+        let decision = if self
+            .seen_within_window(key, at_ms)
+            .is_some_and(|(prev_origin, _)| prev_origin == "x11")
         {
-            self.last.insert(
-                key.to_string(),
-                (origin.to_string(), payload_mimes.to_vec(), at_ms),
-            );
-            return MergeDecision::EmitWaylandWins;
-        }
-        MergeDecision::SuppressDuplicate
+            MergeDecision::EmitWaylandWins
+        } else {
+            MergeDecision::Emit
+        };
+        self.record(origin, key, payload_mimes, at_ms);
+        decision
+    }
+
+    /// Whether [`Self::offer`] would drop this observation, without
+    /// recording it.
+    #[must_use]
+    pub fn suppresses(
+        &self,
+        origin: &str,
+        key: &str,
+        payload_mimes: &[String],
+        at_ms: u64,
+    ) -> bool {
+        self.seen_within_window(key, at_ms)
+            .is_some_and(|(prev_origin, prev_mimes)| {
+                if let Some(skipped) = prev_origin.strip_prefix(HELD) {
+                    return origin != skipped;
+                }
+                !(origin == "wayland"
+                    && prev_origin == "x11"
+                    && prev_mimes.iter().all(|mime| payload_mimes.contains(mime)))
+            })
+    }
+
+    /// The copy `origin` saw was deliberately not stored: suppress what the
+    /// other bridges report of it within the window, a richer Wayland one
+    /// included. `origin` itself seeing it again is a new copy.
+    pub fn hold(&mut self, origin: &str, key: &str, payload_mimes: &[String], at_ms: u64) {
+        self.record(&format!("{HELD}{origin}"), key, payload_mimes, at_ms);
+    }
+
+    fn seen_within_window(&self, key: &str, at_ms: u64) -> Option<(&str, &[String])> {
+        self.last
+            .get(key)
+            .filter(|(_, _, prev_at)| at_ms.saturating_sub(*prev_at) <= self.window_ms)
+            .map(|(origin, mimes, _)| (origin.as_str(), mimes.as_slice()))
+    }
+
+    fn record(&mut self, origin: &str, key: &str, payload_mimes: &[String], at_ms: u64) {
+        self.last.insert(
+            key.to_string(),
+            (origin.to_string(), payload_mimes.to_vec(), at_ms),
+        );
     }
 }
 
@@ -270,6 +300,32 @@ mod tests {
         assert_eq!(merger.offer("wayland", "k", &plain, 0), MergeDecision::Emit);
         merger.forget("k");
         assert_eq!(merger.offer("x11", "k", &plain, 100), MergeDecision::Emit);
+    }
+
+    #[test]
+    fn suppresses_answers_like_offer_without_recording() {
+        let mut merger = Merger::new(2000);
+        let plain = mimes(&["text/plain"]);
+        assert!(!merger.suppresses("x11", "k", &plain, 0));
+        assert_eq!(merger.offer("x11", "k", &plain, 0), MergeDecision::Emit);
+        assert!(merger.suppresses("x11", "k", &plain, 100));
+        assert!(!merger.suppresses("wayland", "k", &plain, 100));
+        assert!(!merger.suppresses("x11", "k", &plain, 2001));
+    }
+
+    #[test]
+    fn held_key_suppresses_only_the_other_bridge() {
+        let mut merger = Merger::new(2000);
+        merger.hold("x11", "k", &mimes(&["text/plain"]), 0);
+        assert!(!merger.suppresses("x11", "k", &mimes(&["text/plain"]), 100));
+        assert_eq!(
+            merger.offer("wayland", "k", &mimes(&["text/plain", "text/html"]), 100),
+            MergeDecision::SuppressDuplicate
+        );
+        assert_eq!(
+            merger.offer("x11", "k", &mimes(&["text/plain"]), 2001),
+            MergeDecision::Emit
+        );
     }
 
     #[test]

@@ -19,7 +19,7 @@ fn event(mime: &str, bytes: u64) -> CaptureEvent {
 }
 
 #[test]
-fn privacy_blank_and_limit_refusals_preserve_ignore_next_on_both_routes() {
+fn only_private_refusals_use_up_ignore_next_on_both_routes() {
     for report in [false, true] {
         for reason in ["private", "strict", "pattern", "blank", "format_limit"] {
             let (_dir, state) = tests::fresh_state(&format!("t21-ignore-{report}-{reason}"));
@@ -59,15 +59,20 @@ fn privacy_blank_and_limit_refusals_preserve_ignore_next_on_both_routes() {
                     .capture_event("x11", &observed, &transfer, |_| {})
                     .unwrap());
             }
-            assert!(state.skip_next_armed(), "{report}: {reason}");
+            let preserved = reason != "private";
+            assert_eq!(state.skip_next_armed(), preserved, "{report}: {reason}");
             assert_eq!(state.status_reply()["last_skip"]["reason"], reason);
             state.config.lock().unwrap().monitor.format_limits.clear();
             state.config.lock().unwrap().privacy.ignore_patterns.clear();
-            assert!(!state.ingest_capture(
-                "test",
-                false,
-                &[("text/plain".into(), b"next ordinary copy".to_vec())]
-            ));
+            assert_eq!(
+                state.ingest_capture(
+                    "test",
+                    false,
+                    &[("text/plain".into(), b"next ordinary copy".to_vec())]
+                ),
+                !preserved,
+                "{report}: {reason}"
+            );
             assert!(!state.skip_next_armed());
         }
     }
@@ -408,7 +413,7 @@ fn large_target_lists_keep_prioritized_formats_and_ignore_long_names() {
 }
 
 #[test]
-fn windows_read_policy_errors_preserve_ignore_next_and_track_unread_changes() {
+fn windows_read_exclusion_uses_up_ignore_next_and_a_changed_clipboard_does_not() {
     use clipmonger_platform::traits::ClipboardTransfer;
     use clipmonger_platform::types::{Affinity, Error, PayloadMap, Result};
     struct Rejected(bool);
@@ -441,7 +446,7 @@ fn windows_read_policy_errors_preserve_ignore_next_and_track_unread_changes() {
         assert!(!state
             .capture_event("windows", &observed, &Rejected(excluded), |_| {})
             .unwrap());
-        assert!(state.skip_next_armed());
+        assert_eq!(state.skip_next_armed(), !excluded);
         if excluded {
             assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
         }
@@ -864,6 +869,96 @@ fn klipper_refill_of_a_copy_that_failed_to_store_is_stored() {
                 .capture_event("wayland", &refill, &transfer, |_| {})
                 .unwrap(),
             "oversize={oversize}"
+        );
+    }
+}
+
+fn arm_ignore_next(state: &DaemonState) {
+    state
+        .handle("monitor.set", &json!({"skip_next": true}))
+        .unwrap();
+}
+
+#[cfg(linux_wayland)]
+fn text_copy(state: &DaemonState, origin: &str, mimes: &[&str], text: &str) -> bool {
+    let payloads: Vec<_> = mimes
+        .iter()
+        .map(|mime| ((*mime).to_string(), text.as_bytes().to_vec()))
+        .collect();
+    state.ingest_capture(origin, false, &payloads)
+}
+
+#[test]
+fn denylisted_program_report_uses_up_ignore_next_unless_initial() {
+    let (_dir, state) = tests::fresh_state("ignore-next-app");
+    state.config.lock().unwrap().privacy.denylist = vec!["keepassxc".into()];
+    arm_ignore_next(&state);
+    for initial in [true, false] {
+        assert_eq!(
+            state
+                .handle(
+                    "capture.report",
+                    &json!({"event": {"source_app": "keepassxc", "initial": initial,
+                        "offers": [{"mime": "text/plain"}]}})
+                )
+                .unwrap()["accepted"],
+            false
+        );
+        assert_eq!(state.skip_next_armed(), initial);
+    }
+    assert_eq!(state.status_reply()["last_skip"]["reason"], "app");
+}
+
+/// Pins behaviour the refusal rule must not change.
+#[test]
+fn paused_and_script_refusals_leave_ignore_next_armed() {
+    let (_dir, state) = tests::fresh_state("ignore-next-paused");
+    arm_ignore_next(&state);
+    state.config.lock().unwrap().privacy.strict = true;
+    let entries = [OversizeEntry {
+        mime: "image/png".into(),
+        bytes_hint: Some(1),
+    }];
+    state
+        .ingest_oversize_id("x11", &entries, 1, || Ok(1), false)
+        .unwrap();
+    assert!(state.skip_next_armed(), "a script add is not a copy");
+    *state.monitoring_paused.lock().unwrap() = true;
+    let mut private = event("text/plain", 6);
+    private.sensitive = true;
+    let transfer = FakeTransfer::new(vec![], std::collections::HashMap::default(), None);
+    assert!(!state
+        .capture_event("x11", &private, &transfer, |_| {})
+        .unwrap());
+    assert!(state.skip_next_armed(), "paused");
+}
+
+#[cfg(linux_wayland)]
+#[test]
+fn a_bridged_duplicate_does_not_use_up_ignore_next() {
+    let (_dir, state) = tests::fresh_state("ignore-next-duplicate");
+    assert!(text_copy(&state, "wayland", &["text/plain"], "first"));
+    assert!(text_copy(&state, "wayland", &["text/plain"], "second"));
+    arm_ignore_next(&state);
+    assert!(!text_copy(&state, "gnome", &["text/plain"], "first"));
+    assert!(state.skip_next_armed());
+}
+
+#[cfg(linux_wayland)]
+#[test]
+fn the_other_bridge_does_not_store_a_skipped_copy() {
+    let plain: &[&str] = &["text/plain"];
+    let richer: &[&str] = &["text/plain", "text/plain;charset=utf-8"];
+    for (first, second, second_mimes) in [("wayland", "x11", plain), ("x11", "wayland", richer)] {
+        let (_dir, state) = tests::fresh_state(&format!("ignore-next-bridge-{first}"));
+        arm_ignore_next(&state);
+        assert!(!text_copy(&state, first, plain, "secret note"));
+        assert!(!state.skip_next_armed());
+        assert!(!text_copy(&state, second, second_mimes, "secret note"));
+        assert_eq!(
+            state.handle("history.list", &json!({})).unwrap()["clips"],
+            json!([]),
+            "{first} then {second}"
         );
     }
 }

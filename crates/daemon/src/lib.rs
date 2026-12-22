@@ -1678,6 +1678,16 @@ fn klipper_refill(event: &clipmonger_platform::types::CaptureEvent) -> bool {
         .any(|offer| offer.mime.strip_prefix("x-os/").unwrap_or(&offer.mime) == KLIPPER_REFILL_MIME)
 }
 
+/// The merge key, offered MIME types and clock of one observation.
+#[cfg(linux_wayland)]
+fn merge_observation(payloads: &[(String, Vec<u8>)]) -> (String, Vec<String>, u64) {
+    (
+        clipmonger_backend_wayland::merge::MergeKey::of(payloads),
+        payloads.iter().map(|(mime, _)| mime.clone()).collect(),
+        u64::try_from(now_ms().max(0)).unwrap_or_default(),
+    )
+}
+
 fn strict_capture_requires_skip(
     event: &clipmonger_platform::types::CaptureEvent,
     cfg: &clipmonger_core::Config,
@@ -4134,7 +4144,10 @@ impl DaemonState {
         }
         // Later copies retain the native text-only skip path, which avoids
         // asking an application for an Office picture we will discard.
-        if !extras.initial && origin != "windows" && self.ignore_capture_once(capture, payloads) {
+        if !extras.initial
+            && origin != "windows"
+            && self.ignore_capture_once(origin, capture, payloads)
+        {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if has_visible_text(payloads, cfg.monitor.drop_blank) && !cfg.privacy.strict {
@@ -4157,7 +4170,7 @@ impl DaemonState {
         }
         // Companion reads can discover a privacy exclusion after text. Only
         // a fully checked, storable copy may consume Ignore next.
-        if self.ignore_capture_once(capture, payloads) {
+        if self.ignore_capture_once(origin, capture, payloads) {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if self.capture_merged(origin, sensitive, payloads, capture) {
@@ -4313,6 +4326,43 @@ impl DaemonState {
         }
     }
 
+    /// Whether the other bridge already delivered this observation; unlike
+    /// [`Self::capture_merged`] nothing is recorded.
+    #[allow(clippy::unused_self, unused_variables)]
+    fn merge_duplicate(
+        &self,
+        origin: &str,
+        sensitive: bool,
+        payloads: &[(String, Vec<u8>)],
+        capture: bool,
+    ) -> bool {
+        #[cfg(linux_wayland)]
+        {
+            if capture && !sensitive && !payloads.is_empty() {
+                let (key, mimes, at_ms) = merge_observation(payloads);
+                return self
+                    .merger
+                    .lock()
+                    .is_ok_and(|merger| merger.suppresses(origin, &key, &mimes, at_ms));
+            }
+        }
+        false
+    }
+
+    /// Keep the other bridge from storing a copy that was skipped here.
+    #[allow(clippy::unused_self, unused_variables)]
+    fn hold_merged(&self, origin: &str, payloads: &[(String, Vec<u8>)]) {
+        #[cfg(linux_wayland)]
+        {
+            if !payloads.is_empty() {
+                let (key, mimes, at_ms) = merge_observation(payloads);
+                if let Ok(mut merger) = self.merger.lock() {
+                    merger.hold(origin, &key, &mimes, at_ms);
+                }
+            }
+        }
+    }
+
     #[allow(clippy::unused_self, unused_variables)]
     fn capture_merged(
         &self,
@@ -4326,9 +4376,7 @@ impl DaemonState {
             // Explicit script adds must reach store dedupe, even if a monitor
             // just observed the same content through a clipboard bridge.
             if capture && !sensitive && !payloads.is_empty() {
-                let key = clipmonger_backend_wayland::merge::MergeKey::of(payloads);
-                let mimes: Vec<String> = payloads.iter().map(|(mime, _)| mime.clone()).collect();
-                let at_ms = u64::try_from(now_ms().max(0)).unwrap_or_default();
+                let (key, mimes, at_ms) = merge_observation(payloads);
                 let duplicate = self.merger.lock().is_ok_and(|mut merger| {
                     merger.offer(origin, &key, &mimes, at_ms)
                         == clipmonger_backend_wayland::merge::MergeDecision::SuppressDuplicate
@@ -4471,12 +4519,23 @@ impl DaemonState {
         self.record_privacy_skip(reason, true, false)
     }
 
+    fn disarm_ignore_next(&self) {
+        if !self.paused() {
+            self.take_skip_next();
+        }
+    }
+
     fn record_privacy_skip(
         &self,
         reason: &'static str,
         capture: bool,
         initial: bool,
     ) -> Result<bool, IpcError> {
+        // Other refusals cannot tell a new copy from the desktop's keeper
+        // re-offering an old one, so they must not spend Ignore next on it.
+        if reason == "private" && capture && !initial {
+            self.disarm_ignore_next();
+        }
         if initial {
             return Ok(false);
         }
@@ -5151,11 +5210,22 @@ impl DaemonState {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn ignore_capture_once(&self, capture: bool, payloads: &[(String, Vec<u8>)]) -> bool {
+    fn ignore_capture_once(
+        &self,
+        origin: &str,
+        capture: bool,
+        payloads: &[(String, Vec<u8>)],
+    ) -> bool {
         if !capture || !self.skip_next_armed() {
             return false;
         }
-        self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads))
+        if self.merge_duplicate(origin, false, payloads, capture)
+            || !self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads))
+        {
+            return false;
+        }
+        self.hold_merged(origin, payloads);
+        true
     }
 
     /// Disarm "ignore next copy", returning whether it was armed: the copy
@@ -5740,6 +5810,7 @@ impl DaemonState {
         {
             if !initial {
                 self.note_skip("app");
+                self.disarm_ignore_next();
             }
             return Ok(serde_json::json!({"accepted": false}));
         }
@@ -11012,15 +11083,15 @@ mod tests {
             .unwrap());
         assert_eq!(history_texts(&state), vec!["kept".to_string()]);
 
-        // A private copy leaves Ignore next armed for an ordinary copy.
+        // A private copy is the copy Ignore next was armed for.
         state
             .handle("monitor.set", &serde_json::json!({"skip_next": true}))
             .unwrap();
         assert!(!state
             .ingest_capture_checked("x11", true, &text(b"pw"))
             .unwrap());
-        assert!(state.skip_next_armed());
-        assert!(!state
+        assert!(!state.skip_next_armed());
+        assert!(state
             .ingest_capture_checked("x11", false, &text(b"after"))
             .unwrap());
 
