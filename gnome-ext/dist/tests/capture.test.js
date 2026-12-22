@@ -8166,3 +8166,52 @@ test('round5 item2 the password hint beyond the format cap still arms', async ()
         f.relay.stop();
     }
 });
+for (const failedReads of [1, 2]) {
+    test(`round5 item3 stop after failed identity read ${failedReads} keeps the password private`, async () => {
+        const diff = () => new PollDiff({ formats: ['text/plain', 'image/png'] });
+        const f = fixture(false, diff());
+        let next;
+        try {
+            round5Offer(round5Hinted, null);
+            ownerChanged();
+            for (let read = 0; read < failedReads; read++)
+                await f.poll();
+            assert.equal(textReads, failedReads);
+            f.relay.stop();
+            const before = f.frames.length;
+            round5Offer(round5Plain, 'password A');
+            next = round5Restart(f, diff());
+            await next.poll();
+            assert.equal(f.frames.length, before, 'the unhinted password must not be reported after restart');
+            round5Offer(['image/png'], null);
+            ownerChanged();
+            await next.poll();
+            assert.equal(f.frames.length, before + 1);
+            assert.deepEqual(Object.keys(payloadMap(f.frames[before].params.payloads)), ['image/png']);
+        }
+        finally {
+            next?.relay.stop();
+            f.relay.stop();
+        }
+    });
+}
+for (const failedHook of [false, true]) {
+    test(`round5 item3 a file copy without other text is stored during the refusal, signals ${!failedHook}`, async () => {
+        const files = ['text/uri-list', 'x-special/gnome-copied-files'];
+        const f = fixture(failedHook, new PollDiff({ formats: ['text/plain', ...files] }));
+        try {
+            round5Offer(round5Hinted, null);
+            await f.poll();
+            assert.equal(f.relay.privacyMemory.uncertainText, true);
+            const before = f.frames.length;
+            round5Offer(files, null);
+            ownerChanged?.();
+            await f.poll();
+            assert.equal(f.frames.length, before + 1);
+            assert.deepEqual(Object.keys(payloadMap(f.frames[before].params.payloads)).sort(), files);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
