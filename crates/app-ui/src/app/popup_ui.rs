@@ -918,7 +918,8 @@ impl PopupApp {
         let mut edit_row: Option<uuid::Uuid> = None;
         let mut show_qr = false;
         let mut paste_as = None;
-        // List content height minus the height the list may use.
+        // List content height minus the room above the footer. The room is
+        // negative when what stands above the list already reaches the footer.
         let mut list_overflow: Option<f32> = None;
         if let Some(thumbs) = &mut self.thumbnails {
             thumbs.begin_frame();
@@ -999,10 +1000,9 @@ impl PopupApp {
             } else if self.make_permanent.is_some() {
                 self.render_make_permanent(ui);
             } else if self.sets_layout {
-                let list_height = (content_bottom - ui.cursor().top()).max(0.0);
                 list_overflow = Some(self.render_sets(
                     ui,
-                    list_height,
+                    content_bottom,
                     &mut thumbnail_demand,
                     &mut sets_clicks,
                 ));
@@ -1059,7 +1059,8 @@ impl PopupApp {
                     if rows.is_empty() {
                         ui.label(strings::text("popup.empty"));
                     }
-                    let list_height = (content_bottom - ui.cursor().top()).max(0.0);
+                    let room = content_bottom - ui.cursor().top();
+                    let list_height = room.max(0.0);
                     let permanents_area = egui::ScrollArea::vertical()
                         .animated(false)
                         .min_scrolled_height(0.0)
@@ -1092,7 +1093,7 @@ impl PopupApp {
                                 }
                             }
                         });
-                    list_overflow = Some(permanents_area.content_size.y - list_height);
+                    list_overflow = Some(permanents_area.content_size.y - room);
                 } else {
                     let count = self.vm.visible().len();
                     let searching = self.compact.searching();
@@ -1166,7 +1167,8 @@ impl PopupApp {
                     });
                     #[cfg(test)]
                     let mut history_clip = None;
-                    let list_height = (content_bottom - ui.cursor().top()).max(0.0);
+                    let room = content_bottom - ui.cursor().top();
+                    let list_height = room.max(0.0);
                     let history_area = egui::ScrollArea::vertical()
                         .animated(false)
                         .min_scrolled_height(0.0)
@@ -1370,7 +1372,7 @@ impl PopupApp {
                                 }));
                             }
                         });
-                    list_overflow = Some(history_area.content_size.y - list_height);
+                    list_overflow = Some(history_area.content_size.y - room);
                     #[cfg(test)]
                     if let Some(thumbs) = &mut self.thumbnails {
                         thumbs.history_area = Some((
