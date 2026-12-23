@@ -36,6 +36,14 @@ pub use compact_registry::{SnapshotError, SnapshotToken};
 const SCHEMA_VERSION: i64 = 1;
 /// Per-payload inline limit in bytes (D-F3, KiB = 1024).
 const INLINE_LIMIT: usize = 256 * 1024;
+/// Longest text an edit may give a clip, in bytes.
+pub const MAX_EDIT_TEXT_BYTES: usize = 256 * 1024;
+// An edited text is stored inline: an edit writes no blob file.
+const _: () = assert!(MAX_EDIT_TEXT_BYTES <= INLINE_LIMIT);
+/// Longest clip title, in characters.
+pub const MAX_TITLE_CHARS: usize = 200;
+/// Characters of a clip's text kept as its preview.
+pub const PREVIEW_CHARS: usize = 200;
 /// Dedupe scan window (matches default `history.dedupe_window`).
 const DEDUPE_WINDOW: usize = 100;
 /// Legacy startup matching examines only a bounded recent slice of history.
@@ -108,6 +116,8 @@ const SCHEMA_STATEMENTS: &[&str] = &[
   name TEXT NOT NULL, hotkey TEXT, kind TEXT NOT NULL,
   body TEXT NOT NULL, js TEXT,
   rev_ms INTEGER NOT NULL, rev_dev TEXT NOT NULL, rev_ctr INTEGER NOT NULL DEFAULT 0);",
+    // Beside `clips`, not in it, so that older versions still open the store.
+    "CREATE TABLE IF NOT EXISTS clip_extras(clip_id TEXT PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT '');",
 ];
 
 /// Counter for unique scratch directory names.
@@ -135,6 +145,23 @@ pub enum InsertOutcome {
     MovedToTop(Uuid),
     /// Metadata-only stub (no payloads stored).
     Stubbed(Uuid),
+}
+
+/// Why [`Store::edit_clip`] changed nothing. Never carries content.
+#[derive(Debug, thiserror::Error)]
+pub enum EditError {
+    /// No live clip has this ID.
+    #[error("no such clip")]
+    NotFound,
+    /// The clip's content is not the one the edit was made from.
+    #[error("the clip has changed")]
+    Conflict,
+    /// The new title or text is not accepted for this clip.
+    #[error("{0}")]
+    Refused(&'static str),
+    /// The store failed or refuses writes.
+    #[error(transparent)]
+    Core(#[from] CoreError),
 }
 
 /// Bounded single-MIME payload snapshot (P4 Task 20 Part 1).
@@ -2379,7 +2406,16 @@ impl Store {
         payloads: &[(String, Vec<u8>)],
         exclude: Option<&Uuid>,
     ) -> Result<Option<Uuid>, CoreError> {
-        let conn = self.lock();
+        self.dedupe_hit_in(&self.lock(), incoming, payloads, exclude)
+    }
+
+    fn dedupe_hit_in(
+        &self,
+        conn: &Connection,
+        incoming: &[String],
+        payloads: &[(String, Vec<u8>)],
+        exclude: Option<&Uuid>,
+    ) -> Result<Option<Uuid>, CoreError> {
         let window = i64_from_usize(DEDUPE_WINDOW)?;
         let mut stmt = conn
             .prepare(
@@ -2405,7 +2441,7 @@ impl Store {
             let equal = if crate::hash::is_canonical_hash(stored) {
                 incoming.contains(stored)
             } else {
-                let Some(old) = Self::try_load_payloads(&conn, &self.blobs, id) else {
+                let Some(old) = Self::try_load_payloads(conn, &self.blobs, id) else {
                     continue;
                 };
                 let legacy =
@@ -3658,24 +3694,183 @@ impl Store {
             if erased != Some(false) {
                 return Ok(());
             }
-            let keys = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT DISTINCT blob_key FROM clip_payloads \
-                         WHERE clip_id=?1 AND blob_key IS NOT NULL",
-                    )
-                    .map_err(|e| db_err(&e))?;
-                let mapped = stmt
-                    .query_map(params![id], |r| r.get(0))
-                    .map_err(|e| db_err(&e))?;
-                mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))?
-            };
+            let keys = blob_keys_of(&tx, &id)?;
             self.erase_rows(&tx, std::slice::from_ref(&id))?;
             owe_scrub(&tx, true)?;
             tx.commit().map_err(|e| db_err(&e))?;
             keys
         };
         self.after_erase(Some(&keys))
+    }
+
+    /// The title of a clip; empty when it has none.
+    ///
+    /// # Errors
+    ///
+    /// Returns a backend error when the read fails.
+    pub fn clip_title(&self, id: Uuid) -> Result<String, CoreError> {
+        title_of(&self.lock(), &id.to_string())
+    }
+
+    /// Change a live clip's title, its text, or both. A new text replaces
+    /// every format of the clip with one plain text one, and the old content
+    /// is erased as a deletion erases it. When another clip already holds
+    /// that text, the other clip survives, this one is erased, and the
+    /// other's ID is returned. An edit never creates a clip.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError::NotFound`] or [`EditError::Conflict`] (when
+    /// `expected_hash` is not the clip's content hash), [`EditError::Refused`]
+    /// for a title or text that cannot be used, and [`EditError::Core`] on a
+    /// recovery handle or when the write fails. The clip is then unchanged.
+    pub fn edit_clip(
+        &self,
+        id: Uuid,
+        title: Option<&str>,
+        text: Option<&str>,
+        expected_hash: Option<&str>,
+    ) -> Result<Option<Uuid>, EditError> {
+        let edited = self.commit_edit(id, title, text, expected_hash)?;
+        if let Some(keys) = edited.erased {
+            // The edit has happened; what cannot be cleaned up now is retried
+            // by a later open.
+            let _ = self.after_erase(Some(&keys));
+        }
+        Ok(edited.merged_into)
+    }
+
+    /// The transaction of [`Self::edit_clip`].
+    fn commit_edit(
+        &self,
+        id: Uuid,
+        title: Option<&str>,
+        text: Option<&str>,
+        expected_hash: Option<&str>,
+    ) -> Result<CommittedEdit, EditError> {
+        if self.read_only {
+            return Err(readonly_err().into());
+        }
+        if title.is_none() && text.is_none() {
+            return Err(EditError::Refused("nothing to change"));
+        }
+        let title = title.map(clean_title).transpose()?;
+        let text = text.map(clean_text).transpose()?;
+        let payloads: Option<ClipPayloads> = text.map(|text| {
+            vec![(
+                "text/plain;charset=utf-8".to_string(),
+                text.as_bytes().to_vec(),
+            )]
+        });
+        let spellings = payloads.as_deref().map(|p| spelling_hashes(p, true));
+        let id_text = id.to_string();
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| db_err(&e))?;
+        let hash: String = tx
+            .query_row(
+                "SELECT content_hash FROM clips WHERE id=?1 AND removed=0",
+                params![id_text],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| db_err(&e))?
+            .ok_or(EditError::NotFound)?;
+        if expected_hash.is_some_and(|expected| expected != hash) {
+            return Err(EditError::Conflict);
+        }
+        let old_title = title_of(&tx, &id_text)?;
+        let new_title = title.as_deref().unwrap_or(&old_title);
+        let now = now_ms();
+        let mut merged_into = None;
+        let mut erased = None;
+        if let (Some(text), Some(payloads), Some(spellings)) = (text, &payloads, &spellings) {
+            check_text_editable(&tx, &id_text)?;
+            let keys = blob_keys_of(&tx, &id_text)?;
+            merged_into = match equal_clip(&tx, spellings, &id_text)? {
+                Some(other) => Some(other),
+                None => self.dedupe_hit_in(&tx, spellings, payloads, Some(&id))?,
+            };
+            if let Some(other) = merged_into {
+                let other = other.to_string();
+                tx.execute(
+                    "UPDATE clips SET \
+                     pinned=max(pinned, (SELECT pinned FROM clips WHERE id=?2)), \
+                     last_used_ms=max(last_used_ms, (SELECT last_used_ms FROM clips WHERE id=?2)), \
+                     rev_ms=max(rev_ms, ?3), rev_ctr=rev_ctr+1 WHERE id=?1",
+                    params![other, id_text, now],
+                )
+                .map_err(|e| db_err(&e))?;
+                if !new_title.is_empty() {
+                    put_title(&tx, &other, new_title)?;
+                }
+                self.erase_rows(&tx, std::slice::from_ref(&id_text))?;
+            } else {
+                self.replace_content(&tx, &id_text, text, &spellings[0], now)?;
+                put_title(&tx, &id_text, new_title)?;
+            }
+            owe_scrub(&tx, true)?;
+            erased = Some(keys);
+        } else {
+            put_title(&tx, &id_text, new_title)?;
+            tx.execute(
+                "UPDATE clips SET rev_ms=max(rev_ms, ?2), rev_ctr=rev_ctr+1 WHERE id=?1",
+                params![id_text, now],
+            )
+            .map_err(|e| db_err(&e))?;
+            // A replaced title must not stay in the WAL or in free pages.
+            if !old_title.is_empty() && old_title != new_title {
+                owe_scrub(&tx, true)?;
+                erased = Some(Vec::new());
+            }
+        }
+        tx.commit().map_err(|e| db_err(&e))?;
+        Ok(CommittedEdit {
+            merged_into,
+            erased,
+        })
+    }
+
+    /// Replace every payload of a clip with `text`, and all that derives
+    /// from them.
+    fn replace_content(
+        &self,
+        conn: &Connection,
+        id: &str,
+        text: &str,
+        hash: &str,
+        now: i64,
+    ) -> Result<(), CoreError> {
+        self.erase_from_index(conn, is_small(conn), || {
+            for table in ["clip_payloads", "uri_search", "clips_fts"] {
+                conn.execute(
+                    &format!("DELETE FROM {table} WHERE clip_id=?1"),
+                    params![id],
+                )
+                .map_err(|e| db_err(&e))?;
+            }
+            Ok(())
+        })?;
+        let preview: String = text.chars().take(PREVIEW_CHARS).collect();
+        conn.execute(
+            "UPDATE clips SET preview=?2, search_text=?3, bytes_total=?4, content_hash=?5, \
+             rev_ms=max(rev_ms, ?6), rev_ctr=rev_ctr+1 WHERE id=?1",
+            params![id, preview, text, i64_from_usize(text.len())?, hash, now],
+        )
+        .map_err(|e| db_err(&e))?;
+        conn.execute(
+            "INSERT INTO clip_payloads(clip_id, mime, external, data, blob_key, native_id) \
+             VALUES(?1,'text/plain;charset=utf-8',0,?2,NULL,NULL)",
+            params![id, text.as_bytes()],
+        )
+        .map_err(|e| db_err(&e))?;
+        conn.execute(
+            "INSERT INTO clips_fts(clip_id, text) VALUES(?1,?2)",
+            params![id, text],
+        )
+        .map_err(|e| db_err(&e))?;
+        Ok(())
     }
 
     /// Pin or unpin a clip; `false` when there is no such live clip.
@@ -3899,7 +4094,7 @@ impl Store {
         load_erase_ids(conn, ids)?;
         let thorough = ids.len() >= BULK_ERASE || is_small(conn);
         self.erase_from_index(conn, thorough, || {
-            for table in ["clip_payloads", "uri_search", "clips_fts"] {
+            for table in ["clip_payloads", "uri_search", "clips_fts", "clip_extras"] {
                 conn.execute(
                     &format!(
                         "DELETE FROM {table} WHERE clip_id IN (SELECT id FROM temp.erase_ids)"
@@ -3958,6 +4153,30 @@ impl Store {
         Ok(count)
     }
 
+    /// Delete the titles of removed clips: a version that does not know
+    /// `clip_extras` erases a clip without its title.
+    fn erase_removed_titles(&self) -> Result<(), CoreError> {
+        const REMOVED: &str = "clip_id IN (SELECT id FROM clips WHERE removed=1)";
+        let conn = self.lock();
+        // Looked up first: with nothing to do there is no write lock.
+        let stale: bool = conn
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM clip_extras WHERE {REMOVED})"),
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|e| db_err(&e))?;
+        if stale {
+            let tx = conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+            tx.execute(&format!("DELETE FROM clip_extras WHERE {REMOVED}"), [])
+                .map_err(|e| db_err(&e))?;
+            owe_scrub(&tx, true)?;
+            tx.commit().map_err(|e| db_err(&e))?;
+            self.note_erase();
+        }
+        Ok(())
+    }
+
     /// Best effort: nothing here may keep the store from opening.
     fn erase_leftovers_at_open(&self) {
         // Startup must not wait out another writer for housekeeping.
@@ -3965,6 +4184,7 @@ impl Store {
             return;
         }
         let erased = self.erase_untombstoned().unwrap_or(0);
+        let _ = self.erase_removed_titles();
         let unreferenced = {
             let conn = self.lock();
             if self.fts5_index(&conn) {
@@ -4871,6 +5091,137 @@ fn removed_ids(conn: &Connection) -> Result<Vec<String>, CoreError> {
         .prepare("SELECT id FROM clips WHERE removed=1")
         .map_err(|e| db_err(&e))?;
     let mapped = stmt.query_map([], |r| r.get(0)).map_err(|e| db_err(&e))?;
+    mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))
+}
+
+/// What a committed edit leaves to do.
+struct CommittedEdit {
+    merged_into: Option<Uuid>,
+    /// Set when content was erased: the blob keys the clip held.
+    erased: Option<Vec<String>>,
+}
+
+/// A title as stored: one trimmed line.
+fn clean_title(title: &str) -> Result<String, EditError> {
+    let breaks = [
+        '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    let title = title.replace("\r\n", " ").replace(breaks, " ");
+    let title = title.trim();
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(EditError::Refused("title too long"));
+    }
+    Ok(title.to_string())
+}
+
+/// A text as stored: without the NUL terminators captures drop too.
+fn clean_text(text: &str) -> Result<&str, EditError> {
+    let text = text.trim_end_matches('\0');
+    if text.is_empty() {
+        return Err(EditError::Refused("empty text"));
+    }
+    if text.len() > MAX_EDIT_TEXT_BYTES {
+        return Err(EditError::Refused("text too long"));
+    }
+    Ok(text)
+}
+
+/// Whether there is a `clip_extras` table: a recovery handle on a store from
+/// an older version has none.
+fn has_extras(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='clip_extras')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+fn title_of(conn: &Connection, id: &str) -> Result<String, CoreError> {
+    if !has_extras(conn).map_err(|e| db_err(&e))? {
+        return Ok(String::new());
+    }
+    conn.query_row(
+        "SELECT title FROM clip_extras WHERE clip_id=?1",
+        params![id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(|e| db_err(&e))
+    .map(Option::unwrap_or_default)
+}
+
+/// Set a clip's title; an empty one removes the row.
+fn put_title(conn: &Connection, id: &str, title: &str) -> Result<(), CoreError> {
+    let sql = if title.is_empty() {
+        "DELETE FROM clip_extras WHERE clip_id=?1 AND ?2=''"
+    } else {
+        "INSERT INTO clip_extras(clip_id, title) VALUES(?1,?2) \
+         ON CONFLICT(clip_id) DO UPDATE SET title=excluded.title"
+    };
+    conn.execute(sql, params![id, title])
+        .map_err(|e| db_err(&e))?;
+    Ok(())
+}
+
+/// Text can be edited only where it is the content: not on a picture without
+/// text, nor on a file list, whose text merely names the files.
+fn check_text_editable(conn: &Connection, id: &str) -> Result<(), EditError> {
+    let mut stmt = conn
+        .prepare("SELECT mime FROM clip_payloads WHERE clip_id=?1")
+        .map_err(|e| db_err(&e))?;
+    let mimes: Vec<String> = stmt
+        .query_map(params![id], |r| r.get(0))
+        .map_err(|e| db_err(&e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| db_err(&e))?;
+    let has = |wanted: &str| {
+        mimes.iter().any(|mime| {
+            let base = mime.split(';').next().unwrap_or_default().trim();
+            base.eq_ignore_ascii_case(wanted)
+        })
+    };
+    if !has("text/plain") || has("text/uri-list") {
+        return Err(EditError::Refused("the text of this clip cannot be edited"));
+    }
+    Ok(())
+}
+
+/// The newest other live clip, of any age, with one of these content hashes.
+fn equal_clip(conn: &Connection, hashes: &[String], id: &str) -> Result<Option<Uuid>, CoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, last_used_ms FROM clips WHERE content_hash=?1 AND removed=0 AND id<>?2 \
+             ORDER BY last_used_ms DESC, id DESC LIMIT 1",
+        )
+        .map_err(|e| db_err(&e))?;
+    let mut newest: Option<(i64, String)> = None;
+    for hash in hashes {
+        let found = stmt
+            .query_row(params![hash, id], |r| Ok((r.get(1)?, r.get(0)?)))
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        newest = newest.max(found);
+    }
+    newest
+        .map(|(_, id)| {
+            id.parse::<Uuid>().map_err(|e| CoreError::Corrupt {
+                message: format!("bad clip id: {e}"),
+            })
+        })
+        .transpose()
+}
+
+/// Blob keys a clip's payloads refer to.
+fn blob_keys_of(conn: &Connection, id: &str) -> Result<Vec<String>, CoreError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT blob_key FROM clip_payloads \
+             WHERE clip_id=?1 AND blob_key IS NOT NULL",
+        )
+        .map_err(|e| db_err(&e))?;
+    let mapped = stmt
+        .query_map(params![id], |r| r.get(0))
+        .map_err(|e| db_err(&e))?;
     mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))
 }
 
@@ -7351,6 +7702,48 @@ mod tests {
         let reopened = Store::open(&profile).unwrap();
         assert!(history_ids(&reopened).contains(&sentinel.id));
         assert!(user_version(&path) > 0);
+    }
+
+    #[test]
+    fn an_edit_cut_off_after_its_commit_is_cleaned_up_by_the_next_open() {
+        const MARKER: &str = "Crash9OldTextMk";
+        fn holds_marker(profile: &Path) -> bool {
+            let mut files = vec![db_path(profile), profile.join("clipstore.sqlite3-wal")];
+            let blobs = std::fs::read_dir(profile.join("blobs")).unwrap();
+            files.extend(blobs.map(|entry| entry.unwrap().path()));
+            files.iter().any(|file| {
+                std::fs::read(file)
+                    .is_ok_and(|data| data.windows(MARKER.len()).any(|w| w == MARKER.as_bytes()))
+            })
+        }
+        let dir = unique_dir("edit-crash");
+        let image = unique_dir("edit-crash-image");
+        let store = Store::open(&dir).unwrap();
+        let id = Uuid::now_v7();
+        // Large enough to be kept in a blob file.
+        let old = format!("{0} {MARKER} {0}", ".".repeat(150 * 1024));
+        store
+            .insert_clip(&sample_clip(id, "old", &old, 1), &text_payloads(&old))
+            .unwrap();
+        assert!(store.commit_edit(id, None, Some("new"), None).is_ok());
+
+        // The files as a crash before the cleanup would leave them.
+        std::fs::create_dir_all(image.join("blobs")).unwrap();
+        for name in ["clipstore.sqlite3", "clipstore.sqlite3-wal"] {
+            std::fs::copy(dir.join(name), image.join(name)).unwrap();
+        }
+        for entry in std::fs::read_dir(dir.join("blobs")).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), image.join("blobs").join(entry.file_name())).unwrap();
+        }
+        assert!(holds_marker(&image), "control: nothing was cleaned up yet");
+
+        let reopened = Store::open(&image).unwrap();
+
+        assert!(!holds_marker(&image));
+        let (clip, payloads) = reopened.get_clip(id).unwrap().unwrap();
+        assert_eq!(clip.search_text, "new");
+        assert_eq!(payloads[0].1, b"new");
     }
 
     #[test]

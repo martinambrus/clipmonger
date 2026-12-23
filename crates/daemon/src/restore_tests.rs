@@ -131,6 +131,7 @@ fn actual_old_reopen_failure_reports_unavailable_and_retains_recovery() {
         ("history.get", json!({"clip":"missing"})),
         ("history.delete", json!({"clip":"missing"})),
         ("history.pin", json!({"clip":"missing"})),
+        ("history.update", json!({"clip":"missing"})),
         ("capture.report", json!({"payloads":{"text/plain":"bmV3"}})),
         ("capture.report", json!({"event":{"sensitive":true}})),
         (

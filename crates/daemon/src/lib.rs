@@ -5687,7 +5687,10 @@ impl DaemonState {
             // text lookup needs bounded metadata as well as a bounded payload.
             clip.search_text.clear();
         }
-        let mut reply = serde_json::json!({"clip": clip});
+        let title = store
+            .clip_title(found)
+            .map_err(|e| IpcError::new("backend", e.to_string()))?;
+        let mut reply = serde_json::json!({"clip": clip, "title": title});
         if plain_text {
             let text = clipmonger_core::plain_text::plain_text(&payloads);
             if let Some(len) = text
@@ -5701,6 +5704,62 @@ impl DaemonState {
             }
         }
         Ok(reply)
+    }
+
+    /// `history.update`: change a clip's title, text or both.
+    fn handle_history_update(&self, params: &Value) -> Result<Value, IpcError> {
+        use clipmonger_core::EditError;
+        use clipmonger_ipc::proto::methods::{HistoryUpdateParams, HistoryUpdateResult};
+        // No capture may store the new text between the search for an equal
+        // clip and the edit. Taken before the store, as captures take them.
+        let _capture = self.lock_capture_ingest();
+        let guard = self.store_read()?;
+        let store = guard
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+        // The parse error would quote the title or text.
+        let request: HistoryUpdateParams = serde_json::from_value(params.clone())
+            .map_err(|_| IpcError::new("bad_params", "invalid history.update".into()))?;
+        let max_bytes = self
+            .config
+            .lock()
+            .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
+            .monitor
+            .max_bytes;
+        // A larger limit than a capture's would store what none could.
+        if request
+            .text
+            .as_ref()
+            .is_some_and(|text| text.trim_end_matches('\0').len() as u64 > max_bytes)
+        {
+            return Err(IpcError::new(
+                "bad_params",
+                "history.update: text too long".into(),
+            ));
+        }
+        let merged_into = store
+            .edit_clip(
+                request.clip,
+                request.title.as_deref(),
+                request.text.as_deref(),
+                request.expected_hash.as_deref(),
+            )
+            .map_err(|error| {
+                let code = match &error {
+                    EditError::NotFound => "not_found",
+                    EditError::Conflict => "conflict",
+                    EditError::Refused(_) => "bad_params",
+                    EditError::Core(error) => error.code(),
+                };
+                IpcError::new(code, format!("history.update: {error}"))
+            })?;
+        drop(guard);
+        self.notify_history_changed();
+        serde_json::to_value(HistoryUpdateResult {
+            updated: true,
+            merged_into,
+        })
+        .map_err(|e| IpcError::new("internal", e.to_string()))
     }
 
     /// Dispatch one `history.*` method.
@@ -5740,6 +5799,7 @@ impl DaemonState {
                 Ok(serde_json::json!({"clips": page, "truncated": truncated}))
             }
             "history.get" => self.handle_history_get(params),
+            "history.update" => self.handle_history_update(params),
             "history.delete" => match self.requested_clip(params)? {
                 Some(found) => self
                     .store_read()?
@@ -11724,6 +11784,155 @@ mod tests {
         }
     }
 
+    fn captured(state: &DaemonState, text: &str) -> String {
+        let payloads = [("text/plain".to_string(), text.as_bytes().to_vec())];
+        assert!(state
+            .ingest_capture_checked("x11", false, &payloads)
+            .unwrap());
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        listed["clips"][0]["id"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn history_update_changes_title_and_text_and_history_get_reports_them() {
+        let (_dir, state) = fresh_state("history-update");
+        let id = captured(&state, "before");
+        let get = |state: &DaemonState| {
+            state
+                .handle(
+                    "history.get",
+                    &serde_json::json!({"clip":id,"plain_text":true}),
+                )
+                .unwrap()
+        };
+        let reply = get(&state);
+        assert_eq!(reply["title"], "");
+        let hash = reply["clip"]["content_hash"].clone();
+
+        let updated = state
+            .handle(
+                "history.update",
+                &serde_json::json!({"clip":id,"title":"name","text":"after","expected_hash":hash}),
+            )
+            .unwrap();
+        assert_eq!(
+            updated,
+            serde_json::json!({"updated":true,"merged_into":null})
+        );
+        let reply = get(&state);
+        assert_eq!(reply["title"], "name");
+        assert_eq!(reply["plain_text"], "after");
+
+        let other = captured(&state, "target");
+        let merged = state
+            .handle(
+                "history.update",
+                &serde_json::json!({"clip":id,"text":"target"}),
+            )
+            .unwrap();
+        assert_eq!(merged["merged_into"], other.as_str());
+        assert_eq!(history_texts(&state).len(), 1);
+    }
+
+    #[test]
+    fn history_update_reports_each_refusal_and_changes_nothing() {
+        let (dir, state) = fresh_state("history-update-errors");
+        let id = captured(&state, "kept");
+        let missing = uuid::Uuid::now_v7().to_string();
+        let long_title = "t".repeat(201);
+        let long_text = "x".repeat(clipmonger_core::store::MAX_EDIT_TEXT_BYTES + 1);
+        let refused = |params: Value| state.handle("history.update", &params).unwrap_err().code;
+        for (params, code) in [
+            (serde_json::json!({"clip":id}), "bad_params"),
+            (serde_json::json!({"title":"t"}), "bad_params"),
+            (serde_json::json!({"clip":"nope","title":"t"}), "bad_params"),
+            (serde_json::json!({"clip":id,"title":7}), "bad_params"),
+            (serde_json::json!({"clip":id,"text":""}), "bad_params"),
+            (
+                serde_json::json!({"clip":id,"text":long_text}),
+                "bad_params",
+            ),
+            (
+                serde_json::json!({"clip":id,"title":long_title}),
+                "bad_params",
+            ),
+            (serde_json::json!({"clip":missing,"title":"t"}), "not_found"),
+            (
+                serde_json::json!({"clip":id,"text":"new","expected_hash":"other"}),
+                "conflict",
+            ),
+        ] {
+            assert_eq!(refused(params), code);
+        }
+        state.config.lock().unwrap().monitor.max_bytes = 3;
+        assert_eq!(
+            refused(serde_json::json!({"clip":id,"text":"four"})),
+            "bad_params"
+        );
+        assert_eq!(history_texts(&state), ["kept"]);
+
+        let files = [("text/uri-list".to_string(), b"file:///tmp/a\r\n".to_vec())];
+        state.config.lock().unwrap().monitor.max_bytes = 1024;
+        assert!(state.ingest_capture_checked("x11", false, &files).unwrap());
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(
+            refused(serde_json::json!({"clip":listed["clips"][0]["id"],"text":"new"})),
+            "bad_params"
+        );
+
+        *state.store.write().unwrap() =
+            Some(clipmonger_core::Store::open_readonly_recovery(&dir).unwrap());
+        assert_eq!(
+            refused(serde_json::json!({"clip":id,"title":"t"})),
+            "unsupported"
+        );
+        *state.store.write().unwrap() = None;
+        assert_eq!(
+            refused(serde_json::json!({"clip":id,"title":"t"})),
+            "unavailable"
+        );
+    }
+
+    #[test]
+    fn compact_search_finds_a_clip_by_its_title() {
+        let (_dir, state) = fresh_state("compact-title");
+        let id = captured(&state, "body");
+        captured(&state, "another");
+        state
+            .handle(
+                "history.update",
+                &serde_json::json!({"clip":id,"title":"Quarterly"}),
+            )
+            .unwrap();
+        state
+            .with_store(|store| {
+                store
+                    .prepare_compact_history_index(
+                        std::time::Duration::from_secs(10),
+                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    )
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let result = state
+            .handle(
+                "history.compact",
+                &serde_json::json!({
+                    "owner": 1, "generation": 1, "query": "quarter", "cursor": null,
+                    "byte_budget": 65536, "candidate_budget": 32, "row_budget": 50
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(result["rows"][0]["id"], id.as_str());
+        assert_eq!(result["rows"][0]["title"], "Quarterly");
+    }
+
     #[test]
     fn status_lists_the_newer_paste_params() {
         let (_dir, state) = fresh_state("status-paste-params");
@@ -11820,8 +12029,9 @@ mod tests {
                 params["plain_text"] = serde_json::json!(flag);
             }
             let reply = state.handle("history.get", &params).unwrap();
-            assert_eq!(reply.as_object().unwrap().len(), 1);
+            assert_eq!(reply.as_object().unwrap().len(), 2);
             assert!(reply.get("clip").is_some());
+            assert_eq!(reply["title"], "");
         }
     }
 
