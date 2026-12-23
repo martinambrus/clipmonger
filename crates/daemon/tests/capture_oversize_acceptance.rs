@@ -98,6 +98,11 @@ impl Fixture {
     }
 
     fn assert_stub(&self, mime: &str) -> Value {
+        self.assert_stub_from(mime, &Value::Null)
+    }
+
+    /// [`Self::assert_stub`] for a copy whose program is known.
+    fn assert_stub_from(&self, mime: &str, source: &Value) -> Value {
         let history = self.history();
         assert_eq!(history.len(), 1, "whole capture has one row");
         let clip = &history[0];
@@ -111,7 +116,7 @@ impl Fixture {
             "Store derives formats from actual payload rows"
         );
         assert_eq!(clip["bytes_total"], json!(0));
-        assert!(clip["source_app"].is_null());
+        assert_eq!(&clip["source_app"], source);
         assert_eq!(self.scalar("SELECT COUNT(*) FROM clip_payloads"), 0);
         assert_eq!(self.scalar("SELECT COUNT(*) FROM clip_blobs"), 0);
         assert_eq!(blob_files(&self.path.join("blobs")), 0);
@@ -549,7 +554,7 @@ fn gnome_mixed_truncation_precedes_inline_decode_and_preserves_unknown_size() {
         )
         .expect("oversize IPC");
     assert_eq!(result["accepted"], true);
-    let clip = fixture.assert_stub("image/png");
+    let clip = fixture.assert_stub_from("image/png", &json!("editor"));
     assert!(clip["preview"].as_str().unwrap().contains("size unknown"));
 }
 

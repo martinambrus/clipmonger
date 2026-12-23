@@ -50,7 +50,7 @@ fn office_split_report_stores_picture_first_text_last_and_source() {
     assert_eq!(clips[0].search_text, "slide");
     assert_eq!(clips[1].formats, ["image/png"]);
     assert!(clips[0].last_used_ms > clips[1].last_used_ms);
-    assert_eq!(clips[0].source_app, None);
+    assert_eq!(clips[0].source_app.as_deref(), Some("powerpnt"));
     assert_eq!(clips[1].source_app.as_deref(), Some("powerpnt"));
     let store = state.store.read().unwrap();
     let (_, picture) = store
@@ -244,7 +244,7 @@ fn office_split_native_on_order_payloads_source_and_dedupe() {
         assert_eq!(clips[0].formats, ["text/plain", "text/html"]);
         assert_eq!(clips[1].formats, ["image/png"]);
         assert!(clips[0].last_used_ms > clips[1].last_used_ms);
-        assert_eq!(clips[0].source_app, None);
+        assert_eq!(clips[0].source_app.as_deref(), Some("soffice.exe"));
         assert_eq!(clips[1].source_app.as_deref(), Some("soffice.exe"));
     }
 }
@@ -319,7 +319,7 @@ fn office_split_native_picture_limit_failure_and_oversize_keep_text() {
             let clip = &clips[0];
             assert_eq!(clip.search_text, "slide", "{name}");
             assert_eq!(clip.formats, ["text/plain", "text/html"], "{name}");
-            assert_eq!(clip.source_app, None, "{name}");
+            assert_eq!(clip.source_app.as_deref(), Some("soffice"), "{name}");
             assert!(clip.created_ms >= before && clip.created_ms <= now_ms());
             let timing = (
                 clip.last_used_ms - clip.created_ms,

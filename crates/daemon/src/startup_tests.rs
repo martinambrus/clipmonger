@@ -206,6 +206,7 @@ fn fix1_oversize_identity_uses_all_formats_and_ignores_order_and_limit() {
         1,
         clipmonger_core::entropy::random_u64,
         false,
+        None,
     )
     .unwrap();
     // Profiles from 0.5.0 identify stubs by their bounded label.
@@ -582,6 +583,7 @@ fn fix1_incomplete_legacy_stub_labels_do_not_match_different_startup_metadata() 
             1,
             clipmonger_core::entropy::random_u64,
             false,
+            None,
         )
         .unwrap();
         assert!(
