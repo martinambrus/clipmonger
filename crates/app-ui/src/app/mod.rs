@@ -537,8 +537,8 @@ impl PopupApp {
     }
 
     /// Apply shell effects in order: `Send` goes to the bridge (and is traced
-    /// as `Paste { target }` when it is a `PasteClipTo`, with `target` true when
-    /// it names a window, or an `ExecPermanent`, with `target` false);
+    /// as `Paste { target }` when it is a `PasteClipTo` or an `ExecPermanent`,
+    /// with `target` true when it names a window);
     /// `AllowForeground` calls the `allow_foreground` hook; `Hide` clears a
     /// pending activation and `Raise` sets it; `ClearSearch` empties the search
     /// text and selects row 0;
@@ -555,7 +555,8 @@ impl PopupApp {
             Effect::Send(
                 UiCmd::PasteClipTo(_, target, _, _)
                 | UiCmd::PasteClipsTo(_, target, _, _)
-                | UiCmd::PasteClipAs(_, target, _, _, _),
+                | UiCmd::PasteClipAs(_, target, _, _, _)
+                | UiCmd::ExecPermanent(_, target, _, _),
             ) => *target,
             _ => None,
         });
@@ -565,13 +566,11 @@ impl PopupApp {
                     match &cmd {
                         UiCmd::PasteClipTo(_, target, _, _)
                         | UiCmd::PasteClipsTo(_, target, _, _)
-                        | UiCmd::PasteClipAs(_, target, _, _, _) => {
+                        | UiCmd::PasteClipAs(_, target, _, _, _)
+                        | UiCmd::ExecPermanent(_, target, _, _) => {
                             self.record(&TraceEvent::Paste {
                                 target: target.is_some(),
                             });
-                        }
-                        UiCmd::ExecPermanent(_) => {
-                            self.record(&TraceEvent::Paste { target: false });
                         }
                         _ => {}
                     }

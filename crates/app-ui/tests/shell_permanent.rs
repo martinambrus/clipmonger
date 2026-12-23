@@ -305,7 +305,10 @@ fn pick_clip(n: u128) -> Event {
 }
 
 fn pick_perm(n: u128) -> Event {
-    Event::PickPermanent { id: id(n) }
+    Event::PickPermanent {
+        id: id(n),
+        picked_ms: PICKED_MS,
+    }
 }
 
 fn paste_failed(text: &str) -> Event {
@@ -343,7 +346,17 @@ fn raised() -> Vec<Effect> {
 }
 
 fn exec(n: u128) -> Vec<Effect> {
-    vec![Effect::Send(UiCmd::ExecPermanent(id(n)))]
+    exec_in(n, None, None)
+}
+
+/// The exec of a pick made in a popup that knew `target` and `gesture`.
+fn exec_in(n: u128, target: Option<u64>, gesture: Option<u64>) -> Vec<Effect> {
+    vec![Effect::Send(UiCmd::ExecPermanent(
+        id(n),
+        target,
+        PICKED_MS,
+        gesture,
+    ))]
 }
 
 fn paste_to_foreground(n: u128) -> Vec<Effect> {
@@ -375,34 +388,37 @@ fn pick_cases() -> Vec<Case> {
             .ev(0, pick_perm(1), picked(), &[open(false)])
             .tick(0, nothing(), &[])
             .tick(10_000, nothing(), &[]),
-        // the context is ignored and cleared
+        // the context goes with the exec and is cleared
         Case::new(
-            "open with target and gesture: same effects, context cleared",
+            "open with target and gesture: the exec takes both, context cleared",
             false,
         )
         .ev(0, hotkey(7, 9), opened(), &[open(true), ctx(7, 9)])
         .ev(5, pick_perm(1), picked(), &[open(false), no_ctx()])
         .ev(10, Event::Hidden, nothing(), &[due(160)])
         .tick(159, nothing(), &[])
-        .tick(160, exec(1), &[no_due()])
+        .tick(160, exec_in(1, Some(7), Some(9)), &[no_due()])
         .tick(1_000, nothing(), &[]),
         // a hotkey target, no gesture
-        Case::new("open with a target only: still no targeted paste", false)
-            .ev(
-                0,
-                push("hotkey", false, Some(5), None),
-                opened(),
-                &[
-                    open(true),
-                    Then::Ctx(Context {
-                        target: Some(5),
-                        gesture: None,
-                    }),
-                ],
-            )
-            .ev(5, pick_perm(1), picked(), &[open(false), no_ctx()])
-            .ev(10, Event::Hidden, nothing(), &[due(160)])
-            .tick(160, exec(1), &[no_due()]),
+        Case::new(
+            "open with a target only: the exec takes it, still after the hide",
+            false,
+        )
+        .ev(
+            0,
+            push("hotkey", false, Some(5), None),
+            opened(),
+            &[
+                open(true),
+                Then::Ctx(Context {
+                    target: Some(5),
+                    gesture: None,
+                }),
+            ],
+        )
+        .ev(5, pick_perm(1), picked(), &[open(false), no_ctx()])
+        .ev(10, Event::Hidden, nothing(), &[due(160)])
+        .tick(160, exec_in(1, Some(5), None), &[no_due()]),
         // the error line is not a part of the hide
         Case::new("open with an error line: the pick keeps it", true)
             .ev(0, error_ev("boom"), nothing(), &[err("boom")])
@@ -427,7 +443,7 @@ fn pick_cases() -> Vec<Case> {
     ]
 }
 
-// PickPermanent: closed does nothing; open gives [AllowForeground, Hide], clears the context, sends nothing yet
+// PickPermanent: closed does nothing; open gives [AllowForeground, Hide], captures and clears the context, sends nothing yet
 #[test]
 fn rule_permanent_pick_cases() {
     run(pick_cases());
@@ -511,8 +527,28 @@ fn release_cases() -> Vec<Case> {
             .ev(210, pick_perm(2), picked(), &[open(false), no_ctx()])
             .ev(220, Event::Hidden, nothing(), &[due(370)])
             .tick(369, nothing(), &[])
-            .tick(370, exec(2), &[no_due()]),
+            .tick(370, exec_in(2, Some(3), Some(4)), &[no_due()]),
     ]
+}
+
+/// The daemon needs both: the window to paste into, and the gesture that lets
+/// it paste into an elevated one.
+#[test]
+fn a_permanent_paste_names_the_target_and_gesture_of_its_hotkey() {
+    let mut shell = Shell::new(false);
+    let _ = shell.handle(hotkey(1, 2), 0);
+    let _ = shell.handle(pick_perm(7), 10);
+    let _ = shell.handle(Event::Hidden, 20);
+    let effects = shell.tick(20 + PASTE_DELAY_MS);
+    let [Effect::Send(command)] = effects.as_slice() else {
+        panic!("one command: {effects:?}");
+    };
+    let params = clipmonger_app_ui::ipc_bridge::params_for(command);
+    assert_eq!(
+        (params["target_hwnd"].as_u64(), params["gesture"].as_u64()),
+        (Some(1), Some(2)),
+        "{params}"
+    );
 }
 
 // tick: no send before Hidden; ExecPermanent exactly at hidden + 150 ms, once; the first confirmation counts
@@ -591,13 +627,13 @@ fn drop_cases() -> Vec<Case> {
             .tick(160, nothing(), &[])
             .tick(100_000, nothing(), &[]),
         Case::new(
-            "a hotkey push while open replaces the context, the pick ignores it",
+            "a hotkey push while open replaces the context, the pick takes it",
             true,
         )
         .ev(0, hotkey(1, 2), raised(), &[ctx(1, 2)])
         .ev(5, pick_perm(1), picked(), &[open(false), no_ctx()])
         .ev(10, Event::Hidden, nothing(), &[due(160)])
-        .tick(160, exec(1), &[no_due()]),
+        .tick(160, exec_in(1, Some(1), Some(2)), &[no_due()]),
     ]
 }
 
@@ -680,7 +716,7 @@ fn interplay_cases() -> Vec<Case> {
         .ev(30, pick_perm(1), picked(), &[open(false), no_ctx()])
         .ev(40, Event::Hidden, nothing(), &[due(190)])
         .tick(189, nothing(), &[])
-        .tick(190, exec(1), &[no_due()])
+        .tick(190, exec_in(1, Some(3), Some(4)), &[no_due()])
         .tick(1_000, nothing(), &[]),
         Case::new(
             "an open drops the exec and the next clip paste goes alone",

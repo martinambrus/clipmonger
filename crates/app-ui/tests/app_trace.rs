@@ -128,6 +128,16 @@ fn show_popup(source: &str, toggle: bool) -> Event {
 // The JSON line
 // ---------------------------------------------------------------------------
 
+/// `cmd` without the wall-clock pick time, which no expectation can name.
+fn timeless(cmd: UiCmd) -> UiCmd {
+    match cmd {
+        UiCmd::ExecPermanent(id, target, _, gesture) => {
+            UiCmd::ExecPermanent(id, target, 0, gesture)
+        }
+        other => other,
+    }
+}
+
 // line: one JSON object per event with t_ms, ev and the fields of that event
 #[test]
 fn rule_line_has_the_documented_fields() {
@@ -253,6 +263,7 @@ fn rule_open_source_words() {
         },
         Event::PickPermanent {
             id: Uuid::from_u128(1),
+            picked_ms: 5,
         },
         Event::Hidden,
         Event::Key,
@@ -296,6 +307,7 @@ fn rule_hide_reason_words() {
         (
             Event::PickPermanent {
                 id: Uuid::from_u128(2),
+                picked_ms: 5,
             },
             "pick",
         ),
@@ -708,7 +720,7 @@ impl Rig {
     }
 
     fn cmds(&self) -> Vec<UiCmd> {
-        self.cmds.try_iter().collect()
+        self.cmds.try_iter().map(timeless).collect()
     }
 
     fn is_open(&self) -> bool {
@@ -1003,7 +1015,10 @@ fn rule_app_permanent_pick_writes_hide_then_paste_without_a_target() {
     rig.tick();
     thread::sleep(Duration::from_millis(170));
     rig.tick();
-    assert_eq!(rig.cmds(), vec![UiCmd::ExecPermanent(Uuid::from_u128(77))]);
+    assert_eq!(
+        rig.cmds(),
+        vec![UiCmd::ExecPermanent(Uuid::from_u128(77), None, 0, None)]
+    );
     assert_eq!(
         rig.trace(),
         vec![
@@ -1350,7 +1365,7 @@ fn fix_x1_settings_activation_does_not_pick_a_clip() {
         assert!(rig
             .cmds()
             .iter()
-            .all(|cmd| !matches!(cmd, UiCmd::PasteClipTo(..) | UiCmd::ExecPermanent(_))));
+            .all(|cmd| !matches!(cmd, UiCmd::PasteClipTo(..) | UiCmd::ExecPermanent(..))));
         assert_eq!(rig.foreground.load(Ordering::SeqCst), 0);
         assert_eq!(rig.trace(), vec![open_line("hotkey", true, true)]);
     }
@@ -1444,7 +1459,10 @@ fn send_permanent(rig: &mut Rig) {
     rig.tick();
     thread::sleep(Duration::from_millis(170));
     rig.tick();
-    assert_eq!(rig.cmds(), vec![UiCmd::ExecPermanent(Uuid::from_u128(77))]);
+    assert_eq!(
+        rig.cmds(),
+        vec![UiCmd::ExecPermanent(Uuid::from_u128(77), None, 0, None)]
+    );
 }
 
 #[test]
@@ -1513,7 +1531,7 @@ fn permanent_backend_failure(message: &str) -> UiEvent {
         }
     }
     let (tx, rx) = Bridge::spawn(Box::new(FailedExec(message.to_string())));
-    tx.send(UiCmd::ExecPermanent(Uuid::from_u128(77)))
+    tx.send(UiCmd::ExecPermanent(Uuid::from_u128(77), None, 0, None))
         .expect("exec");
     rx.recv_timeout(Duration::from_secs(2)).expect("exec reply")
 }
@@ -1604,7 +1622,7 @@ fn fix_c3_clip_failure_does_not_hide_a_later_exec_failure() {
             rig.push(request());
             rig.tick();
             send_permanent(&mut rig);
-            tx.send(UiCmd::ExecPermanent(Uuid::from_u128(77)))
+            tx.send(UiCmd::ExecPermanent(Uuid::from_u128(77), None, 0, None))
                 .expect("later exec");
             if settings {
                 rig.tray(TrayAction::OpenConfig);
