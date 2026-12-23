@@ -193,9 +193,20 @@ function readContent(reads, clipboard, mime) {
         }
     });
 }
-/** Whether the clipboard owner gives `target` when asked for it by name, or
- * null when it does not answer in time. At most one byte is read where the
- * Shell can bound a transfer. */
+const PROBE_BYTES = 64;
+/** A name no program offers. An owner that answers it answers everything. */
+const UNOFFERED_MIME = 'application/x-clipmonger-probe';
+/** How Mutter's X11 and kept-copy sources say they lack a format. A Wayland
+ * client answers with no bytes instead, and every other error is a failure. */
+function lacksFormat(error) {
+    return !!(error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)
+        || (error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.FAILED) && error.message === 'Mimetype not in selection'));
+}
+function probeAnswer(bytes) {
+    return bytes.length === 0 ? 'absent' : bytes.subarray(0, PROBE_BYTES);
+}
+/** Ask the clipboard owner for `target` by name. At most 64 bytes are read
+ * where the Shell can bound a transfer. */
 function probeFormat(reads, clipboard, target) {
     if (reads.cancelled)
         return Promise.resolve(null);
@@ -218,25 +229,38 @@ function probeFormat(reads, clipboard, target) {
                 GLib.source_remove(timer);
             resolve(answer);
         }
+        const content = (bytes) => {
+            try {
+                finish(bytes ? probeAnswer(new Uint8Array(bytes.get_data?.() ?? bytes.toArray?.() ?? [])) : null);
+            }
+            catch {
+                finish(null);
+            }
+        };
         try {
             const selection = globalThis.global?.display?.get_selection?.();
             if (typeof selection?.transfer_async === 'function') {
                 const output = Gio.MemoryOutputStream.new_resizable();
-                selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, 1, output, cancellable, (_selection, result) => {
+                selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, PROBE_BYTES, output, cancellable, (_selection, result) => {
                     try {
                         const ok = selection.transfer_finish(result);
                         output.close(null);
-                        finish(!!ok);
+                        if (!ok)
+                            finish(null);
+                        else if (output.get_data_size() === 0)
+                            finish('absent');
+                        else
+                            finish(probeAnswer(output.steal_as_bytes().get_data() ?? new Uint8Array()));
                     }
-                    catch {
-                        finish(false);
+                    catch (error) {
+                        finish(lacksFormat(error) ? 'absent' : null);
                     }
                 });
             }
             else if (typeof clipboard.get_content === 'function') {
-                const returned = clipboard.get_content(St.ClipboardType.CLIPBOARD, target, (_c, bytes) => finish(!!bytes));
+                const returned = clipboard.get_content(St.ClipboardType.CLIPBOARD, target, (_c, bytes) => content(bytes));
                 if (returned && typeof returned.then === 'function')
-                    returned.then(bytes => finish(!!bytes), () => finish(false));
+                    returned.then(content, () => finish(null));
             }
             else
                 finish(null);
@@ -1020,23 +1044,33 @@ export class CaptureRelay {
             || this.ipc.relay.state !== 'Ready' || this.ipc.relay.capturePaused || this.ipc.captureReady === false)
             return null;
         const stale = () => reads.cancelled || generation !== this.ownerGeneration;
-        const marked = await probeFormat(reads, clipboard, PASSWORD_HINT_MIME);
-        if (marked === null || stale())
+        const mark = await probeFormat(reads, clipboard, PASSWORD_HINT_MIME);
+        if (mark === null || stale())
             return null;
+        let marked = mark !== 'absent';
+        let answersAll = false;
+        if (mark !== 'absent' && new TextDecoder().decode(mark).trim() !== 'secret') {
+            const unoffered = await probeFormat(reads, clipboard, UNOFFERED_MIME);
+            if (unoffered === null || stale())
+                return null;
+            answersAll = unoffered !== 'absent';
+            marked = !answersAll;
+        }
         // A denylisted program's copy is refused without looking any further.
         if (!marked && this.diff.preflight([], focusedAppIds) !== null)
             return copy.mimes = ['text/plain'];
         if (marked)
             this.hintedOwner = generation;
+        // Nothing but the text of an owner that answers any name can be believed.
         const targets = marked ? [...TEXT_TARGETS, ...MARKUP_TARGETS]
-            : [...new Set([...TEXT_TARGETS, ...this.diff.formats])].filter(mime => this.diff.wants(mime));
+            : [...new Set([...TEXT_TARGETS, ...(answersAll ? [] : this.diff.formats)])].filter(mime => this.diff.wants(mime));
         const found = marked ? [PASSWORD_HINT_MIME] : [];
         for (const target of targets) {
             const offered = await probeFormat(reads, clipboard, target);
             // A marked copy is refused whether or not its text answers.
             if (stale() || (offered === null && !marked))
                 return null;
-            if (offered !== false)
+            if (offered !== 'absent')
                 found.push(target);
         }
         return copy.mimes = found;

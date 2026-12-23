@@ -52,6 +52,8 @@ class OwnedBytes {
 const ioErrorDomain = 1;
 // Match gjs errors by their Gio class, domain and code, not just their message.
 class IOErrorEnum extends Error {
+  static FAILED = 0;
+  static NOT_FOUND = 1;
   static CANCELLED = 19;
   readonly domain = ioErrorDomain;
   readonly code: number;
@@ -210,7 +212,7 @@ function sensitiveTransfer(_type: number, _target: string, bound: number, stream
 }
 const nativeSelection = {
   get transfer_async() { return boundedTransfer || lastMimes.includes(PASSWORD_HINT_MIME) ? boundedTransfer ?? sensitiveTransfer : undefined; },
-  transfer_finish: (result: any) => result?.ok ?? transferFinish(),
+  transfer_finish: (result: any) => { if (result?.error) throw result.error; return result?.ok ?? transferFinish(); },
   get_mimetypes: () => nativeMimeTypes,
   connect: (_signal: string, changed: (selection: unknown, type: number, owner: object) => void) => {
     if (hookFails) throw new Error('no owner signal');
@@ -7460,7 +7462,8 @@ function t34Unlisted(name: string, run: (t: T34Unlisted) => Promise<void>,
       const bytes = offered[target];
       if (bytes === 'silent') return;
       if (bytes) stream.write(bytes.subarray(0, bound));
-      done(null, { ok: bytes !== undefined });
+      // A format the owner does not have, as an X11 owner answers.
+      done(null, bytes ? { ok: true } : { error: new IOErrorEnum({ code: IOErrorEnum.NOT_FOUND, message: 'not found' }) });
     };
     mimeRead = () => Promise.reject(new Error('no list'));
     const wait = (ms: number) => { now += ms * 1000; };
@@ -7511,7 +7514,7 @@ for (const skip of [false, true]) {
     assert.deepEqual(t34Payloads(t.f.frames), [{}]);
   }, { skip });
 }
-for (const [shape, mark] of [['some bytes', t34Bytes('secret')], ['no bytes', new Uint8Array()]] as const) {
+for (const [shape, mark] of [['its usual value', t34Bytes('secret')], ['a trailing newline', t34Bytes('secret\n')], ['another value', t34Bytes('yes')]] as const) {
   t34Unlisted(`a password mark read by name with ${shape} refuses the copy`, async t => {
     t.offered[PASSWORD_HINT_MIME] = mark;
     t.offered['image/png'] = new Uint8Array([1, 2, 3]);
@@ -7540,6 +7543,84 @@ t34Unlisted('an unanswered request for the password mark reads nothing', async t
   delete t.offered[PASSWORD_HINT_MIME]; await t.f.poll();
   assert.equal(t.f.frames.length, 1);
 });
+/** Answers each named request the way one kind of source does. */
+function t34Source(t: T34Unlisted, absent: (target: string) => { bytes?: Uint8Array; error?: Error; ok?: boolean }): void {
+  boundedTransfer = (_type: number, target: string, bound: number, stream: any, _cancel: any, done: any) => {
+    t.asked.push([target, bound]);
+    const bytes = t.offered[target];
+    const answer = bytes instanceof Uint8Array ? { bytes, ok: true } : absent(target);
+    if (answer.bytes) stream.write(answer.bytes.subarray(0, bound));
+    done(null, answer);
+  };
+}
+const t34Error = (code: number, message: string) => ({ error: new IOErrorEnum({ code, message }) });
+for (const [kind, answer] of [
+  ['a Wayland client', { ok: true }],
+  ['an X11 owner', t34Error(IOErrorEnum.NOT_FOUND, 'Could not find data type')],
+  ['the kept copy', t34Error(IOErrorEnum.FAILED, 'Mimetype not in selection')],
+] as const) {
+  t34Unlisted(`${kind} without a password mark has its text stored`, async t => {
+    t34Source(t, () => answer);
+    ownerChanged!(); await t.settle();
+    assert.deepEqual(t34Payloads(t.f.frames), [{ 'text/plain': 'unlisted text' }]);
+  });
+}
+for (const [shape, answer] of [
+  ['fails', t34Error(IOErrorEnum.FAILED, 'Broken pipe')],
+  ['is cancelled', t34Error(IOErrorEnum.CANCELLED, 'Operation was cancelled')],
+  ['throws another error', { error: new Error('Mimetype not in selection') }],
+  ['reports no success', { ok: false }],
+] as const) {
+  t34Unlisted(`a password mark request that ${shape} stores nothing`, async t => {
+    t34Source(t, target => target === PASSWORD_HINT_MIME ? answer : { ok: true });
+    ownerChanged!(); await t.settle(); await t.f.poll();
+    assert.deepEqual([...new Set(t.asked.map(([target]) => target))], [PASSWORD_HINT_MIME]);
+    assert.equal(textReads, 0);
+    assert.equal(t.f.frames.length, 0);
+    // A later poll asks again and can settle it.
+    t34Source(t, () => ({ ok: true }));
+    await t.f.poll();
+    assert.deepEqual(t34Payloads(t.f.frames), [{ 'text/plain': 'unlisted text' }]);
+  });
+}
+t34Unlisted('an owner that answers every name is not marked, and only its text is read', async t => {
+  const content = t34Bytes('unlisted text');
+  t34Source(t, () => ({ bytes: content, ok: true }));
+  t.offered['text/plain'] = content;
+  ownerChanged!(); await t.settle(); await t.f.poll();
+  assert.equal(t.f.frames.length, 1);
+  assert.equal(t34Reports(t.f.frames)[0].event.sensitive, false);
+  assert.deepEqual(t34Payloads(t.f.frames), [{ 'text/plain': 'unlisted text' }]);
+  assert.ok(!t.asked.some(([target]) => /html|png|rtf|uri/.test(target)));
+  assert.equal(t.asked.filter(([target]) => target === 'application/x-clipmonger-probe').length, 1);
+});
+t34Unlisted('a password manager that marks its copy has nothing stored', async t => {
+  t.offered[PASSWORD_HINT_MIME] = t34Bytes('secret');
+  ownerChanged!(); await t.settle(); await t.f.poll();
+  assert.equal(t.f.frames.length, 1);
+  assert.equal(t34Reports(t.f.frames)[0].event.sensitive, true);
+  assert.deepEqual(t34Payloads(t.f.frames), [{}]);
+  assert.ok(!t.asked.some(([target]) => target === 'application/x-clipmonger-probe'));
+});
+t34Unlisted('an unknown answer to the made-up name reads nothing', async t => {
+  t.offered[PASSWORD_HINT_MIME] = t34Bytes('unlisted text');
+  t34Source(t, () => t34Error(IOErrorEnum.FAILED, 'Broken pipe'));
+  ownerChanged!(); await t.settle(); await t.f.poll();
+  assert.ok(t.asked.every(([target]) => target === PASSWORD_HINT_MIME || target === 'application/x-clipmonger-probe'));
+  assert.equal(textReads, 0);
+  assert.equal(t.f.frames.length, 0);
+});
+for (const [shape, mark, stored] of [['no bytes object', null, 0], ['empty bytes', new Uint8Array(), 1]] as const) {
+  t34Unlisted(`without bounded transfers, a mark answered with ${shape} stores ${stored}`, async t => {
+    boundedTransfer = null;
+    contentRead = (mime, done) => done(mime === PASSWORD_HINT_MIME
+      ? mark && { get_data: () => mark }
+      : mime === 'text/plain' ? { get_data: () => t34Bytes('unlisted text') } : { get_data: () => new Uint8Array() });
+    textRead = done => done('unlisted text');
+    ownerChanged!(); await t.settle();
+    assert.equal(t.f.frames.length, stored);
+  });
+}
 t34Unlisted('a new owner waits for its own timeout', async t => {
   ownerChanged!(); await t.f.poll();
   t.wait(T34_WAIT); ownerChanged!(); await t.f.poll();
