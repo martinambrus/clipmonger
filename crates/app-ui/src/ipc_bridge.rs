@@ -246,6 +246,9 @@ pub enum UiEvent {
     /// The permanent clips may have changed: a daemon push, or a new
     /// subscription that may have missed one.
     PermanentsChanged,
+    /// The configuration may have changed: a daemon push, or a new
+    /// subscription.
+    ConfigChanged,
     /// `CopyPermanent` put the clip on the clipboard.
     PermanentCopied,
     /// `CopyPermanent` failed.

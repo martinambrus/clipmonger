@@ -732,8 +732,10 @@ impl PopupApp {
     ///   `MonitorPaused`, `ConfigApplied`, `Purged`: exactly what the old shell's
     ///   `drain_events` did (see git history of `main.rs`); `PasteDone` does
     ///   nothing (the popup hid at the pick).
-    /// - `Config`: the Settings document is replaced and its edits cleared; the
-    ///   shell hears it and answers with `ApplyTheme` and `ApplyKeys` effects.
+    /// - `Config`: the Settings document is replaced; unsaved input stays and
+    ///   the other edit buffers are cleared. The shell hears it and answers
+    ///   with `ApplyTheme` and `ApplyKeys` effects.
+    /// - `ConfigChanged`: send `ConfigGet`.
     /// - `ConfigSetFailed`: while the Settings window is open the text goes
     ///   under that setting (or to the error line for a key without a row),
     ///   its text field takes focus and only its key leaves `pending_apply`;
@@ -1017,6 +1019,7 @@ impl PopupApp {
                 self.refresh_tray_permanents();
                 self.send(UiCmd::PermGroups);
             }
+            UiEvent::ConfigChanged => self.send(UiCmd::ConfigGet),
             UiEvent::PermanentsChanged => {
                 self.send(UiCmd::ListPermanents);
                 self.send(UiCmd::PermGroups);
@@ -1097,6 +1100,9 @@ impl PopupApp {
             UiEvent::RestoredConfig(body) => {
                 if let Ok(mut config) = self.config.lock() {
                     config.restore_pending = false;
+                    // Nothing typed before the restore applies to it.
+                    config.doc = None;
+                    config.edits.clear();
                     config.dark = settings_ui::DEFAULT_DARK;
                     config.font_scale = settings_ui::DEFAULT_FONT_SCALE;
                 }
@@ -1236,11 +1242,20 @@ impl PopupApp {
                 let placement_changed = new_placement != self.placement;
                 if let Ok(mut config) = self.config.lock() {
                     let config = &mut *config;
+                    let mut doc = doc;
+                    let old = config.doc.take();
+                    if let Some(old) = &old {
+                        doc.carry_staged(old);
+                    }
                     config.doc = Some(doc);
                     config.load_notice = config_model::config_load_notice(&body);
-                    // Keep the typed text of settings that show an error.
+                    // Keep what was typed: the text of settings that show an
+                    // error, and text that is not the value it started from.
                     let errors = &config.field_errors;
-                    config.edits.retain(|key, _| errors.contains_key(key));
+                    config.edits.retain(|key, text| {
+                        errors.contains_key(key)
+                            || old.as_ref().is_some_and(|old| typed_over(old, key, text))
+                    });
                 }
                 self.preview_width = width;
                 self.preview_lines = lines;
@@ -2097,6 +2112,20 @@ impl runner::App for PopupApp {
 /// the popup sees a focus-out that reverses moments later; a loss that ends
 /// within this grace is ignored. Windows dismisses at once, as before.
 pub const FOCUS_LOSS_GRACE_MS: Millis = if cfg!(windows) { 0 } else { 150 };
+
+/// Whether the edit buffer `text` of setting `key` no longer shows the value
+/// saved in `doc`, which it started from.
+fn typed_over(doc: &config_model::ConfigDoc, key: &str, text: &str) -> bool {
+    config_model::ROWS
+        .iter()
+        .find(|row| row.key == key)
+        .is_some_and(|row| {
+            let saved = doc
+                .get(key)
+                .map_or_else(String::new, |value| config_model::value_text(row.kind, value));
+            saved != text
+        })
+}
 
 /// Hotkey pushes closer together than this are a held key's auto-repeat
 /// (repeat rates run 25–33 per second; deliberate presses are slower).

@@ -2963,7 +2963,8 @@ fn rule_config_bad_key_override_is_ignored() {
     assert_compact_begin(&rig.cmds());
 }
 
-// rule 11: the Settings document is replaced and its edits are cleared
+// rule 11: the Settings document is replaced and its untouched edit buffers
+// are cleared
 #[test]
 fn rule_config_replaces_the_document_and_clears_the_edits() {
     let mut rig = Rig::closed();
@@ -2980,7 +2981,7 @@ fn rule_config_replaces_the_document_and_clears_the_edits() {
         );
         config
             .edits
-            .insert("history.max_items".to_string(), "99".to_string());
+            .insert("history.max_items".to_string(), "10".to_string());
     }
     rig.push(config_reply(&json!({"history": {"max_items": 25}})));
     rig.tick();
@@ -2993,6 +2994,45 @@ fn rule_config_replaces_the_document_and_clears_the_edits() {
         Some(&json!(25))
     );
     assert!(config.edits.is_empty());
+}
+
+// The configuration can be read again while Settings holds unsaved input.
+#[test]
+fn rule_config_read_again_keeps_the_unsaved_input() {
+    let mut rig = Rig::closed();
+    rig.push(config_reply(
+        &json!({"history": {"max_items": 10}, "popup": {"preview_width": 80}}),
+    ));
+    rig.tick();
+    {
+        let mut config = rig.app.config().lock().expect("settings");
+        config
+            .doc
+            .as_mut()
+            .expect("doc")
+            .stage("history.max_items", json!(99))
+            .expect("valid");
+        config
+            .edits
+            .insert("history.max_items".to_string(), "99".to_string());
+        config
+            .edits
+            .insert("popup.preview_width".to_string(), "80".to_string());
+    }
+    rig.push(config_reply(
+        &json!({"history": {"max_items": 25}, "popup": {"preview_width": 60}}),
+    ));
+    rig.tick();
+    let config = rig.app.config().lock().expect("settings");
+    let doc = config.doc.as_ref().expect("doc");
+    assert_eq!(doc.get("history.max_items"), Some(&json!(25)));
+    assert_eq!(doc.staged("history.max_items"), Some(&json!(99)));
+    assert_eq!(
+        config.edits.get("history.max_items").map(String::as_str),
+        Some("99")
+    );
+    // An untouched field shows the new value.
+    assert_eq!(config.edits.get("popup.preview_width"), None);
 }
 
 // ---------------------------------------------------------------------------

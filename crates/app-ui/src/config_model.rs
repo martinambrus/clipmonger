@@ -813,6 +813,15 @@ impl ConfigDoc {
             .collect()
     }
 
+    /// Take over the edits pending in `old`, an earlier snapshot. One that
+    /// matches the saved value by now is no longer pending.
+    pub fn carry_staged(&mut self, old: &Self) {
+        for (key, value) in &old.staged {
+            // It was valid when it was staged.
+            let _ = self.stage(key, value.clone());
+        }
+    }
+
     /// Drop the staged edit for one key.
     pub fn unstage(&mut self, key: &str) {
         self.staged.remove(key);
