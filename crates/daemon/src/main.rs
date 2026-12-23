@@ -753,6 +753,9 @@ fn setup_wayland_backend(
             .ok();
 
     state.register_backend("wayland", caps);
+    if probe.protocol != clipmonger_backend_wayland::probe::Protocol::None {
+        state.use_wayland_live_clipboard();
+    }
     let monitor = if transfer.is_some() { monitor } else { None };
     state.set_monitor_available("wayland", monitor.is_some());
 

@@ -126,6 +126,12 @@ impl DaemonState {
         }
     }
 
+    /// On a compositor with data-control, empty its clipboard.
+    #[cfg(linux_wayland)]
+    pub fn use_wayland_live_clipboard(&self) {
+        self.set_live_clipboard("wayland", Arc::new(clipmonger_backend_wayland::WlLive));
+    }
+
     /// The latest capture was stored: record what the clipboard holds.
     pub(super) fn remember_capture(&self, token: Option<String>) {
         let Some((id, _)) = lock(&self.last_captured).clone() else {

@@ -22,6 +22,8 @@ pub mod cosmic_toplevel;
 #[cfg(unix)]
 pub mod fake_input;
 #[cfg(unix)]
+pub mod live;
+#[cfg(unix)]
 pub mod monitor;
 #[cfg(unix)]
 pub mod paste;
@@ -34,6 +36,8 @@ pub mod transfer;
 #[cfg(unix)]
 pub mod virtual_keyboard;
 
+#[cfg(unix)]
+pub use live::WlLive;
 #[cfg(unix)]
 pub use monitor::{WlMonitor, WlMonitorOpts};
 #[cfg(unix)]
