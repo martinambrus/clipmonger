@@ -43,7 +43,7 @@ pub const MAX_ENTRY_BYTES: u64 = crate::store::RESTORE_MAX_ENTRY;
 pub const MAX_TOTAL_BYTES: u64 = crate::store::RESTORE_MAX_TOTAL;
 
 /// Which cap a record is over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cap {
     Line,
     Formats,
@@ -178,7 +178,7 @@ impl Record {
     }
 
     /// The caps on single fields, shared by both directions.
-    fn check_fields(&self) -> Result<(), Cap> {
+    pub(crate) fn check_fields(&self) -> Result<(), Cap> {
         fn within(text: &str, chars: usize, cap: Cap) -> Result<(), Cap> {
             if text.chars().nth(chars).is_some() {
                 return Err(cap);

@@ -6,7 +6,10 @@
 pub mod archive;
 pub mod atomic;
 pub mod export;
+pub mod import;
+pub(crate) mod merge;
 pub mod record;
+pub mod source;
 
 use crate::CoreError;
 
@@ -28,6 +31,24 @@ pub enum TransferError {
     /// A requested permanent group does not exist.
     #[error("no permanent group named {0:?}")]
     UnknownGroup(String),
+    /// The file is neither an export ZIP nor JSON Lines.
+    #[error("not a Clipmonger export file")]
+    NotAnExport,
+    /// The file is a backup, which restores a whole profile.
+    #[error("this is a backup: use Restore")]
+    IsBackup,
+    /// The file is of a format this version does not read.
+    #[error("the file is of a newer format")]
+    NewerFormat,
+    /// The archive is damaged or holds something an export never does.
+    #[error("the file is refused: {0}")]
+    BadFile(&'static str),
+    /// The file is not the one that was planned.
+    #[error("the file changed since it was checked")]
+    Changed,
+    /// Large items cannot be written safely.
+    #[error("the content files are in use or cannot be locked")]
+    BlobLock,
     /// The store or the file system failed.
     #[error(transparent)]
     Core(#[from] CoreError),

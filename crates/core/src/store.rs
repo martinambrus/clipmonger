@@ -22,6 +22,9 @@ use crate::policy::Limits;
 
 #[path = "compact_index.rs"]
 mod compact_index;
+
+#[path = "store_import.rs"]
+pub(crate) mod store_import;
 pub use compact_index::IndexStatus as CompactIndexStatus;
 
 #[path = "compact_scan.rs"]
@@ -35,7 +38,7 @@ pub use compact_registry::{SnapshotError, SnapshotToken};
 /// Schema version this code reads and writes (D-F1).
 const SCHEMA_VERSION: i64 = 1;
 /// Per-payload inline limit in bytes (D-F3, KiB = 1024).
-const INLINE_LIMIT: usize = 256 * 1024;
+pub(crate) const INLINE_LIMIT: usize = 256 * 1024;
 /// Longest text an edit may give a clip, in bytes.
 pub const MAX_EDIT_TEXT_BYTES: usize = 256 * 1024;
 // An edited text is stored inline: an edit writes no blob file.
@@ -5245,7 +5248,7 @@ struct CommittedEdit {
 }
 
 /// A title as stored: one trimmed line.
-fn clean_title(title: &str) -> Result<String, EditError> {
+pub(crate) fn clean_title(title: &str) -> Result<String, EditError> {
     let breaks = [
         '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
     ];
@@ -5655,6 +5658,10 @@ fn referenced_keys(conn: &Connection) -> Result<HashSet<String>, CoreError> {
     mapped.collect::<Result<_, _>>().map_err(|e| db_err(&e))
 }
 
+/// A clip in `clips` that holds pictures and nothing else: counted against
+/// `max_images`.
+const PICTURE_ONLY: &str = "EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=clips.id AND p.mime LIKE 'image/%') AND NOT EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=clips.id AND p.mime NOT LIKE 'image/%')";
+
 /// Delete oldest unpinned clips while the live count exceeds `max`.
 fn enforce_count(
     tx: &rusqlite::Transaction<'_>,
@@ -5663,11 +5670,10 @@ fn enforce_count(
 ) -> Result<u64, CoreError> {
     // Payload existence queries use the existing (clip_id, mime) primary key.
     // Empty stubs and mixed copies stay in the ordinary history count.
-    let picture_only = "EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=clips.id AND p.mime LIKE 'image/%') AND NOT EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=clips.id AND p.mime NOT LIKE 'image/%')";
     let class = match pictures {
         None => String::new(),
-        Some(true) => format!(" AND ({picture_only})"),
-        Some(false) => format!(" AND NOT ({picture_only})"),
+        Some(true) => format!(" AND ({PICTURE_ONLY})"),
+        Some(false) => format!(" AND NOT ({PICTURE_ONLY})"),
     };
     let live: i64 = tx
         .query_row(
