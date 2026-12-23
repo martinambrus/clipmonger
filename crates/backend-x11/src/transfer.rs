@@ -657,18 +657,11 @@ impl ClipboardTransfer for X11Transfer {
             &mut serve,
             &mut deferred,
         )?;
-        let mut out = Vec::new();
-        for name in session::atom_names(&conn, &targets).into_iter().flatten() {
-            if name == "TARGETS" || name == "TIMESTAMP" {
-                continue;
-            }
-            if let Some(canonical) = mime::x11_to_canonical(&name) {
-                if !out.contains(&canonical) {
-                    out.push(canonical);
-                }
-            }
-        }
-        Ok(out)
+        let names: Vec<String> = session::atom_names(&conn, &targets)
+            .into_iter()
+            .flatten()
+            .collect();
+        Ok(mime::offered_mimes(&names))
     }
 
     fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {

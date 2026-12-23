@@ -3339,23 +3339,14 @@ impl DaemonState {
     #[cfg(linux_x11)]
     fn x11_projection(payloads: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
         use clipmonger_backend_x11::mime::{
-            canonical_to_x11, served_target, targets_for, x11_to_canonical,
+            canonical_to_x11, offered_mimes, served_target, targets_for,
         };
         let names = payloads
             .iter()
             .map(|(mime, _)| mime.clone())
             .collect::<Vec<_>>();
         let mut projected = Vec::new();
-        for atom in targets_for(&names) {
-            if atom == "TARGETS" || atom == "TIMESTAMP" {
-                continue;
-            }
-            let Some(mime) = x11_to_canonical(&atom) else {
-                continue;
-            };
-            if projected.iter().any(|(prior, _)| prior == &mime) {
-                continue;
-            }
+        for mime in offered_mimes(&targets_for(&names)) {
             let target = canonical_to_x11(&mime)
                 .unwrap_or_else(|| mime.strip_prefix("x-os/").unwrap_or(&mime));
             if let Some((_, bytes)) = served_target(target, payloads) {
@@ -9300,9 +9291,9 @@ mod tests {
 
     #[cfg(linux_x11)]
     #[test]
-    fn x11_utf8_only_write_matches_both_capture_aliases() {
+    fn x11_utf8_only_write_matches_its_capture() {
         use clipmonger_backend_x11::mime::{
-            canonical_to_x11, served_target, targets_for, x11_to_canonical,
+            canonical_to_x11, offered_mimes, served_target, targets_for,
         };
         use clipmonger_platform::fakes::FakeTransfer;
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
@@ -9313,11 +9304,7 @@ mod tests {
         )];
         let mut data = std::collections::HashMap::new();
         let mut offers = Vec::new();
-        for atom in targets_for(&[payloads[0].0.clone()]) {
-            if matches!(atom.as_str(), "TARGETS" | "TIMESTAMP") {
-                continue;
-            }
-            let mime = x11_to_canonical(&atom).unwrap();
+        for mime in offered_mimes(&targets_for(&[payloads[0].0.clone()])) {
             let target = canonical_to_x11(&mime).unwrap();
             let (_, bytes) =
                 served_target(target, &payloads).expect("every offered text alias is readable");
@@ -9327,7 +9314,7 @@ mod tests {
                 bytes_hint: None,
             });
         }
-        assert_eq!(data.len(), 2);
+        assert_eq!(data.len(), 1);
         let transfer = FakeTransfer::new(data.keys().cloned().collect(), data, None);
         let event = CaptureEvent {
             source_apps: Vec::new(),
@@ -9349,6 +9336,15 @@ mod tests {
         assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
     }
 
+    /// A raw type is the one thing an X11 capture names differently
+    /// (`x-os/`), so it takes a configured one to tell the two apart.
+    #[cfg(all(linux_x11, linux_wayland))]
+    fn capture_raw_pdf(state: &DaemonState) {
+        let mut config = clipmonger_core::Config::default();
+        config.monitor.formats.push("application/pdf".into());
+        state.set_config(config);
+    }
+
     #[cfg(all(linux_x11, linux_wayland))]
     #[test]
     fn bridge_matches_distinct_whole_capture_projections_in_both_orders() {
@@ -9356,12 +9352,16 @@ mod tests {
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         for (name, x11_first) in [("self-bridge-proj-x", true), ("self-bridge-proj-w", false)] {
             let (_dir, state) = fresh_state(name);
-            let payloads = vec![(
-                "text/plain;charset=utf-8".to_string(),
-                b"permanent text".to_vec(),
-            )];
+            capture_raw_pdf(&state);
+            let payloads = vec![
+                (
+                    "text/plain;charset=utf-8".to_string(),
+                    b"permanent text".to_vec(),
+                ),
+                ("application/pdf".to_string(), b"%PDF".to_vec()),
+            ];
             let x11 = DaemonState::x11_projection(&payloads);
-            assert_eq!(x11.len(), 2);
+            assert_eq!(x11[1].0, "x-os/application/pdf");
             assert_ne!(
                 clipmonger_core::hash::content_hash(&payloads),
                 clipmonger_core::hash::content_hash(&x11)
@@ -9418,24 +9418,31 @@ mod tests {
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         for (name, companion) in [("swapped-initial", false), ("swapped-companion", true)] {
             let (_dir, state) = fresh_state(name);
-            let payloads = vec![(
-                "text/plain;charset=utf-8".to_string(),
-                b"same text".to_vec(),
-            )];
+            capture_raw_pdf(&state);
+            let payloads = vec![
+                (
+                    "text/plain;charset=utf-8".to_string(),
+                    b"same text".to_vec(),
+                ),
+                ("application/pdf".to_string(), b"%PDF".to_vec()),
+            ];
             let event = CaptureEvent {
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
                 selection_indicator: None,
-                offers: vec![FormatOffer {
-                    mime: payloads[0].0.clone(),
-                    bytes_hint: None,
-                }],
+                offers: payloads
+                    .iter()
+                    .map(|(mime, _)| FormatOffer {
+                        mime: mime.clone(),
+                        bytes_hint: None,
+                    })
+                    .collect(),
                 origin: CaptureOrigin::Clipboard,
                 sensitive: false,
             };
             let transfer = FakeTransfer::new(
-                vec![payloads[0].0.clone()],
+                payloads.iter().map(|(mime, _)| mime.clone()).collect(),
                 payloads.clone().into_iter().collect(),
                 None,
             );
@@ -9465,10 +9472,14 @@ mod tests {
             ("swapped-wayland-companion", true),
         ] {
             let (_dir, state) = fresh_state(name);
-            let payloads = vec![(
-                "text/plain;charset=utf-8".to_string(),
-                b"same text".to_vec(),
-            )];
+            capture_raw_pdf(&state);
+            let payloads = vec![
+                (
+                    "text/plain;charset=utf-8".to_string(),
+                    b"same text".to_vec(),
+                ),
+                ("application/pdf".to_string(), b"%PDF".to_vec()),
+            ];
             let projected = DaemonState::x11_projection(&payloads);
             let transfer = FakeTransfer::new(
                 projected.iter().map(|(mime, _)| mime.clone()).collect(),

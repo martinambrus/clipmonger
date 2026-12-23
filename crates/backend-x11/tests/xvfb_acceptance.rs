@@ -3866,3 +3866,40 @@ fn a_request_without_a_property_is_answered_in_the_target_atom() {
         .value;
     assert_eq!(value, b"old");
 }
+
+/// Our writes also offer the legacy `TEXT` alias, which must not come back
+/// as a second format.
+#[test]
+fn an_own_utf8_write_is_captured_as_utf8_only() {
+    let Some((_guard, xvfb)) = fixture("an_own_utf8_write_is_captured_as_utf8_only") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let writer = X11Transfer::connect(Some(display.as_str())).expect("writer connect");
+    writer
+        .write(&[("text/plain;charset=utf-8".to_string(), b"once".to_vec())])
+        .expect("write");
+    assert_eq!(
+        writer.formats().expect("formats"),
+        ["text/plain;charset=utf-8"]
+    );
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let event = poll_until(Duration::from_secs(5), || {
+        monitor
+            .poll(Duration::from_millis(20))
+            .expect("poll")
+            .into_iter()
+            .next()
+    })
+    .expect("capture of our own write");
+    let offered: Vec<&str> = event
+        .offers
+        .iter()
+        .map(|offer| offer.mime.as_str())
+        .collect();
+    assert_eq!(offered, ["text/plain;charset=utf-8"]);
+}
