@@ -2,6 +2,7 @@
 
 pub mod capture_rules;
 pub mod chord;
+pub mod denylist;
 pub mod fakes;
 pub mod live;
 pub mod paste_policy;

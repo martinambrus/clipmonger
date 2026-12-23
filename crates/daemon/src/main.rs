@@ -542,13 +542,12 @@ fn setup_x11_backend(
         }
     };
 
-    let mut denylist = config.monitor.ignores.clone();
-    denylist.extend(config.privacy.denylist.iter().cloned());
-    state.use_x11_live_clipboard(denylist.clone());
+    state.use_x11_live_clipboard();
     let monitor_opts = MonitorOpts {
         capture_primary: config.monitor.capture_primary,
         debounce_ms: config.monitor.primary_debounce_ms,
-        denylist,
+        // The monitor gets the daemon's shared list instead.
+        denylist: Vec::new(),
         max_bytes: config.monitor.max_bytes,
     };
     let mut kinds = vec![SubscribeKind::Clipboard];
@@ -560,6 +559,7 @@ fn setup_x11_backend(
             X11Monitor::connect_with_capture_snapshot(
                 None,
                 monitor_opts.clone(),
+                state.native_denylist(),
                 x11_capture_snapshot(transfer.clone()),
             )
         },
@@ -608,6 +608,7 @@ fn setup_x11_backend(
                             X11Monitor::connect_with_capture_snapshot(
                                 None,
                                 monitor_opts_clone.clone(),
+                                state.native_denylist(),
                                 x11_capture_snapshot(transfer.borrow().clone()),
                             )
                         },
@@ -882,19 +883,20 @@ fn setup_macos_backend(
             None
         }
     };
-    let mut denylist = config.monitor.ignores.clone();
-    denylist.extend(config.privacy.denylist.iter().cloned());
     let monitor_opts = MonitorOpts {
         poll_ms: config.monitor.poll_ms,
-        denylist,
+        // The monitor gets the daemon's shared list instead.
+        denylist: Vec::new(),
         max_bytes: config.monitor.max_bytes,
     };
     state.set_live_clipboard("macos", Arc::new(clipmonger_backend_macos::MacLive));
     let kinds = vec![SubscribeKind::Clipboard];
-    let monitor =
-        clipmonger_daemon::capture::subscribed(|| MacMonitor::new(monitor_opts.clone()), &kinds)
-            .map_err(|e| eprintln!("daemon: macos monitor unavailable: {e}"))
-            .ok();
+    let monitor = clipmonger_daemon::capture::subscribed(
+        || MacMonitor::with_denylist(monitor_opts.clone(), state.native_denylist()),
+        &kinds,
+    )
+    .map_err(|e| eprintln!("daemon: macos monitor unavailable: {e}"))
+    .ok();
     let monitor = if transfer.is_some() { monitor } else { None };
     state.set_monitor_available("macos", monitor.is_some());
     state.set_hotkey_status(
@@ -921,7 +923,7 @@ fn setup_macos_backend(
                         *transfer.borrow_mut() = Some(Arc::new(MacTransfer::new()?));
                     }
                     clipmonger_daemon::capture::resubscribed(
-                        || MacMonitor::new(monitor_opts.clone()),
+                        || MacMonitor::with_denylist(monitor_opts.clone(), state.native_denylist()),
                         &kinds,
                     )
                 },

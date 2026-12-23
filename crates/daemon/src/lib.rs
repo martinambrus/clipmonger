@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clipmonger_core::{CoreError, Store};
 use clipmonger_ipc::proto::IpcError;
+use clipmonger_platform::denylist::SharedDenylist;
 use clipmonger_platform::types::{BackendCaps, Level, PasteStrategy};
 use serde_json::Value;
 
@@ -1090,6 +1091,11 @@ fn valid_capture_mime(mime: &str) -> bool {
 
 /// The wanted capture formats an observation offers, one entry per MIME
 /// with its largest size hint.
+/// Programs never recorded: `monitor.ignores` and `privacy.denylist`.
+fn excluded_programs(config: &clipmonger_core::Config) -> Vec<String> {
+    [&config.monitor.ignores[..], &config.privacy.denylist[..]].concat()
+}
+
 fn wanted_offers(
     event: &clipmonger_platform::types::CaptureEvent,
     cfg: &clipmonger_core::Config,
@@ -3203,6 +3209,9 @@ pub struct DaemonState {
     last_captured: Mutex<Option<LastCapture>>,
     /// SHA-256 of the text of the last sensitive copy (never stored).
     sensitive_text: Mutex<capture_rules::RefusedTexts>,
+    /// `monitor.ignores` + `privacy.denylist` as the X11 and macOS monitors
+    /// read them.
+    native_denylist: SharedDenylist,
     /// The capture rules and their patterns, read when the list changes.
     rule_cache: Mutex<capture_rules::RuleCache>,
     /// `privacy.ignore_patterns`, compiled when the list changes.
@@ -3579,6 +3588,7 @@ impl DaemonState {
             last_stub: Mutex::new(None),
             sensitive_text: Mutex::default(),
             rule_cache: Mutex::default(),
+            native_denylist: SharedDenylist::default(),
             ignore_patterns: Mutex::new(clipmonger_core::ignore_patterns::IgnorePatterns::default()),
             last_capture_read: std::sync::atomic::AtomicBool::new(true),
             #[cfg(linux_wayland)]
@@ -3618,15 +3628,16 @@ impl DaemonState {
     /// Live Windows capture exclusions; None means the config lock failed.
     #[must_use]
     pub fn windows_capture_exclusions(&self) -> Option<Vec<String>> {
-        self.config.lock().ok().map(|config| {
-            config
-                .monitor
-                .ignores
-                .iter()
-                .chain(&config.privacy.denylist)
-                .cloned()
-                .collect()
-        })
+        self.config
+            .lock()
+            .ok()
+            .map(|config| excluded_programs(&config))
+    }
+
+    /// The same list for the monitors that hold on to it.
+    #[must_use]
+    pub fn native_denylist(&self) -> SharedDenylist {
+        self.native_denylist.clone()
     }
 
     /// Whether a clipboard sequence belongs to a completed write of our own
@@ -4112,6 +4123,8 @@ impl DaemonState {
     fn publish_config(&self, config: clipmonger_core::Config) {
         if let Ok(mut slot) = self.config.lock() {
             *slot = config.clone();
+            // Under the lock, so that two changes cannot cross.
+            self.native_denylist.set(excluded_programs(&config));
         }
         #[cfg(test)]
         if let Some(hook) = self.publication_hook.lock().unwrap().take() {

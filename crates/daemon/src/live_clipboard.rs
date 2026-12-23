@@ -160,9 +160,9 @@ impl DaemonState {
     /// On an X11 session, empty its `CLIPBOARD`. Under a Wayland compositor
     /// the X11 selection is only a mirror.
     #[cfg(linux_x11)]
-    pub fn use_x11_live_clipboard(&self, denylist: Vec<String>) {
+    pub fn use_x11_live_clipboard(&self) {
         if super::x11_session() {
-            let clipboard = clipmonger_backend_x11::X11Live::new(None, denylist);
+            let clipboard = clipmonger_backend_x11::X11Live::new(None, self.native_denylist());
             self.set_live_clipboard("x11", Arc::new(clipboard));
         }
     }

@@ -11,6 +11,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use clipmonger_platform::denylist::SharedDenylist;
 use clipmonger_platform::traits::ClipboardMonitor;
 use clipmonger_platform::types::{
     Affinity, CaptureEvent, CaptureOrigin, Error, FormatOffer, Result, SubscribeKind,
@@ -40,7 +41,7 @@ pub struct MonitorOpts {
     /// PRIMARY quiet period before one coalesced event (ms).
     pub debounce_ms: u64,
     /// Owner window classes never recorded (union of
-    /// `monitor.ignores` + `privacy.denylist`).
+    /// `monitor.ignores` + `privacy.denylist`), for [`X11Monitor::connect`].
     pub denylist: Vec<String>,
     /// Largest single transfer accepted (bytes).
     pub max_bytes: u64,
@@ -89,21 +90,24 @@ impl X11Monitor {
     /// Returns [`Error::Unavailable`] without an X session, or while too many
     /// earlier workers are still stuck on a silent server.
     pub fn connect(display: Option<&str>, opts: MonitorOpts) -> Result<Self> {
-        Self::connect_with_capture_snapshot(display, opts, Arc::new(|_| None))
+        let denylist = opts.denylist.clone().into();
+        Self::connect_with_capture_snapshot(display, opts, denylist, Arc::new(|_| None))
     }
 
     /// Connect with the transfer's snapshot for newly subscribed copies.
+    /// `denylist` stands for `opts.denylist` and is read for every copy.
     ///
     /// # Errors
     /// Returns [`Error::Unavailable`] without an X session.
     pub fn connect_with_capture_snapshot(
         display: Option<&str>,
         opts: MonitorOpts,
+        denylist: SharedDenylist,
         snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
     ) -> Result<Self> {
         #[cfg(not(unix))]
         {
-            let _ = (display, opts, snapshot_policy);
+            let _ = (display, opts, denylist, snapshot_policy);
             return Err(Error::Unavailable(
                 "x11 monitor needs a Unix X11 session".to_string(),
             ));
@@ -121,6 +125,7 @@ impl X11Monitor {
                 run_worker(
                     worker_display.as_deref(),
                     opts,
+                    denylist,
                     snapshot_policy,
                     worker_shared,
                     worker_stop,
@@ -278,6 +283,7 @@ struct Worker {
     win: Window,
     atoms: Atoms,
     opts: MonitorOpts,
+    denylist: SharedDenylist,
     snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
@@ -299,6 +305,7 @@ struct Worker {
 fn run_worker(
     display: Option<&str>,
     opts: MonitorOpts,
+    denylist: SharedDenylist,
     snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
@@ -338,6 +345,7 @@ fn run_worker(
         win,
         atoms,
         opts,
+        denylist,
         snapshot_policy,
         shared,
         stop,
@@ -638,7 +646,7 @@ impl Worker {
             return Ok(());
         };
         let (sensitive, ignored_app, source_apps) =
-            classify_owner(&names, &self.opts.denylist, true, || {
+            classify_owner(&names, &self.denylist.get(), true, || {
                 self.owner_class(self.atoms.clipboard)
             });
         let offers = format_offers(&names);
@@ -713,7 +721,7 @@ impl Worker {
             .unwrap_or_default();
         self.deferred.check_terminal()?;
         let (sensitive, ignored_app, source_apps) =
-            classify_owner(&names, &self.opts.denylist, true, || {
+            classify_owner(&names, &self.denylist.get(), true, || {
                 self.owner_class(self.atoms.primary)
             });
         let offers = format_offers(&names);
@@ -795,7 +803,7 @@ impl Worker {
             .into_iter()
             .flatten()
             .collect();
-        let (sensitive, ..) = classify_owner(&names, &self.opts.denylist, false, || {
+        let (sensitive, ..) = classify_owner(&names, &self.denylist.get(), false, || {
             self.owner_class(self.atoms.clipboard)
         });
         Ok((!sensitive).then_some(targets))
@@ -1290,6 +1298,7 @@ mod lifecycle_tests {
                     denylist: Vec::new(),
                     max_bytes: 64,
                 },
+                denylist: SharedDenylist::default(),
                 snapshot_policy: Arc::new(|_| None),
                 shared: Arc::default(),
                 stop: Arc::default(),

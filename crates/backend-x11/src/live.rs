@@ -7,6 +7,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use clipmonger_platform::denylist::SharedDenylist;
 use clipmonger_platform::live::{
     cleared_payloads, LiveClipboard, LiveSelection, Replaced, Replacement,
 };
@@ -23,7 +24,7 @@ use crate::transfer::X11Transfer;
 /// X11 [`LiveClipboard`].
 pub struct X11Live {
     display: Option<String>,
-    denylist: Vec<String>,
+    denylist: SharedDenylist,
     /// Serves what was put on the clipboard for as long as it is there.
     owner: Mutex<Option<X11Transfer>>,
 }
@@ -31,10 +32,10 @@ pub struct X11Live {
 impl X11Live {
     /// Use `display` (or `$DISPLAY`); programs on `denylist` are never read.
     #[must_use]
-    pub fn new(display: Option<&str>, denylist: Vec<String>) -> Self {
+    pub fn new(display: Option<&str>, denylist: impl Into<SharedDenylist>) -> Self {
         Self {
             display: session::display_name(display),
-            denylist,
+            denylist: denylist.into(),
             owner: Mutex::new(None),
         }
     }
@@ -230,11 +231,9 @@ impl Selection<'_> {
                 );
             });
         }
+        let denylist = self.live.denylist.get();
         let ignored = ids.iter().any(|id| {
-            clipmonger_platform::paste_policy::program_matches(
-                &[&id.to_lowercase()],
-                &self.live.denylist,
-            )
+            clipmonger_platform::paste_policy::program_matches(&[&id.to_lowercase()], &denylist)
         });
         self.event.sensitive = hinted || ignored;
         self.event.ignored_app = ignored;
