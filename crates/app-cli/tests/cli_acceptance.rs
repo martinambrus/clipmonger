@@ -14,7 +14,8 @@
 //! Run: `cargo test -p clipmonger-app-cli --test cli_acceptance`
 //!
 //! The daemon binary is located as a target-dir sibling of this test
-//! executable (override with `CLIPMONGER_DAEMON_BIN`).
+//! executable (override with `CLIPMONGER_DAEMON_BIN`). Outside CI, the tests
+//! that need it are skipped when it has not been built.
 
 #[path = "support/test_dir.rs"]
 mod test_dir;
@@ -55,6 +56,24 @@ fn daemon_bin() -> PathBuf {
         .and_then(|deps| deps.parent())
         .map(|dir| dir.join(format!("clipmonger-daemon{}", std::env::consts::EXE_SUFFIX)));
     sibling.expect("daemon binary must sit beside the test executable")
+}
+
+/// The daemon is another package's binary, which `cargo test -p` of this one
+/// does not build. CI builds the whole workspace, so there it must exist.
+fn daemon_missing() -> bool {
+    let missing = !daemon_bin().exists();
+    if missing {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "no daemon binary at {}",
+            daemon_bin().display()
+        );
+        eprintln!(
+            "SKIP: no daemon binary at {}; run `cargo build -p clipmonger-daemon` first",
+            daemon_bin().display()
+        );
+    }
+    missing
 }
 
 fn run_cli(profile: &Path, args: &[&str]) -> Output {
@@ -175,6 +194,9 @@ fn cli_daemon_down_is_exit_1_with_message() {
 /// Daemon up: `status` prints a JSON result, exit 0.
 #[test]
 fn cli_status_roundtrip_against_daemon() {
+    if daemon_missing() {
+        return;
+    }
     let profile = fresh_profile("status");
     let _daemon = spawn_serving(&profile).expect("daemon must serve");
     let output = run_cli(&profile, &["status"]);
@@ -188,6 +210,9 @@ fn cli_status_roundtrip_against_daemon() {
 /// Daemon up: `list` prints a JSON result, exit 0.
 #[test]
 fn cli_list_roundtrip_against_daemon() {
+    if daemon_missing() {
+        return;
+    }
     let profile = fresh_profile("list");
     let _daemon = spawn_serving(&profile).expect("daemon must serve");
     let output = run_cli(&profile, &["list"]);
@@ -201,6 +226,9 @@ fn cli_list_roundtrip_against_daemon() {
 /// Daemon up: `permanent-delete` removes a clip `permanent-create` made.
 #[test]
 fn cli_permanent_create_then_delete() {
+    if daemon_missing() {
+        return;
+    }
     let profile = fresh_profile("perm-delete");
     let _daemon = spawn_serving(&profile).expect("daemon must serve");
     let created = stdout_json(
@@ -240,6 +268,9 @@ fn cli_permanent_create_then_delete() {
 /// Daemon up: `stop` exits 0 and the daemon process actually exits.
 #[test]
 fn cli_stop_stops_the_daemon() {
+    if daemon_missing() {
+        return;
+    }
     let profile = fresh_profile("stop");
     let mut daemon = spawn_serving(&profile).expect("daemon must serve");
     let output = run_cli(&profile, &["stop"]);
