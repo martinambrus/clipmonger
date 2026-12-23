@@ -528,6 +528,30 @@ impl X11Transfer {
         Ok(())
     }
 
+    /// [`ClipboardTransfer::formats`] that gives the owner `wait` to answer.
+    pub(crate) fn formats_within(&self, wait: Duration) -> Result<Vec<String>> {
+        let (conn, screen) = session::connect(self.display.as_deref())?;
+        let atoms = Atoms::intern(&conn)?;
+        let win = session::create_window(&conn, screen)?;
+        let mut serve = |_: session::OwnerEvent<'_>| false;
+        let mut deferred = session::DeferredQueue::new();
+        let targets = session::read_targets(
+            &conn,
+            self.selection(&atoms),
+            atoms.targets,
+            win,
+            atoms.tmp_prop,
+            wait,
+            &mut serve,
+            &mut deferred,
+        )?;
+        let names: Vec<String> = session::atom_names(&conn, &targets)
+            .into_iter()
+            .flatten()
+            .collect();
+        Ok(mime::offered_mimes(&names))
+    }
+
     fn selection_snapshot(&self, origin: CaptureOrigin) -> Option<(String, u64, u64)> {
         self.selection_watch.snapshot(origin)
     }
@@ -538,6 +562,26 @@ impl X11Transfer {
     }
 
     fn read_selection(&self, primary: bool, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
+        self.read_selection_within(primary, mime, max_bytes, TRANSFER_TIMEOUT)
+    }
+
+    /// [`ClipboardTransfer::read`] that gives the owner `wait` to answer.
+    pub(crate) fn read_within(
+        &self,
+        mime: &str,
+        max_bytes: u64,
+        wait: Duration,
+    ) -> Result<Vec<u8>> {
+        self.read_selection_within(self.primary, mime, max_bytes, wait)
+    }
+
+    fn read_selection_within(
+        &self,
+        primary: bool,
+        mime: &str,
+        max_bytes: u64,
+        wait: Duration,
+    ) -> Result<Vec<u8>> {
         let (conn, screen) = session::connect(self.display.as_deref())?;
         let atoms = Atoms::intern(&conn)?;
         let win = session::create_window(&conn, screen)?;
@@ -560,7 +604,7 @@ impl X11Transfer {
             win,
             atoms.tmp_prop,
             max_bytes,
-            TRANSFER_TIMEOUT,
+            wait,
             &mut serve,
             &mut deferred,
         )?;
@@ -728,26 +772,7 @@ impl ClipboardTransfer for X11Transfer {
     const AFFINITY: Affinity = Affinity::Worker;
 
     fn formats(&self) -> Result<Vec<String>> {
-        let (conn, screen) = session::connect(self.display.as_deref())?;
-        let atoms = Atoms::intern(&conn)?;
-        let win = session::create_window(&conn, screen)?;
-        let mut serve = |_: session::OwnerEvent<'_>| false;
-        let mut deferred = session::DeferredQueue::new();
-        let targets = session::read_targets(
-            &conn,
-            self.selection(&atoms),
-            atoms.targets,
-            win,
-            atoms.tmp_prop,
-            TRANSFER_TIMEOUT,
-            &mut serve,
-            &mut deferred,
-        )?;
-        let names: Vec<String> = session::atom_names(&conn, &targets)
-            .into_iter()
-            .flatten()
-            .collect();
-        Ok(mime::offered_mimes(&names))
+        self.formats_within(TRANSFER_TIMEOUT)
     }
 
     fn read(&self, mime: &str, max_bytes: u64) -> Result<Vec<u8>> {

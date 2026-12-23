@@ -4760,3 +4760,85 @@ fn a_capture_names_the_program_it_came_from() {
         assert_eq!(hinted.source_apps, Vec::<String>::new(), "{selection}");
     }
 }
+
+/// Seed the clipboard with `original`, paste another clip over it and hand
+/// back the engine, which serves what it restored.
+fn paste_over(
+    display: &str,
+    window: u32,
+    original: &[(String, Vec<u8>)],
+) -> (X11Paste, X11Transfer) {
+    let owner = X11Transfer::connect(Some(display)).expect("owner connect");
+    owner.write(original).expect("seed clipboard");
+    let paste = X11Paste::connect(Some(display)).expect("paste connect");
+    let target = PasteTarget {
+        app: AppId {
+            exe: "xvfb-harness".to_string(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: PlatformHandle::X11Window(u64::from(window)),
+        captured_ms: now_ms(),
+    };
+    let clip = [(
+        "text/plain;charset=utf-8".to_string(),
+        b"pasted-clip".to_vec(),
+    )];
+    paste
+        .paste_payloads(&target, &ClipRef(uuid::Uuid::now_v7()), &clip)
+        .expect("paste");
+    (paste, owner)
+}
+
+#[test]
+fn a_paste_puts_back_every_format_of_the_clipboard() {
+    let Some((_guard, xvfb)) = fixture("a_paste_puts_back_every_format_of_the_clipboard") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let (_scratch_conn, scratch) = make_scratch(&display).expect("scratch window");
+    let format = |mime: &str, bytes: &[u8]| (mime.to_string(), bytes.to_vec());
+    for original in [
+        vec![
+            format("text/plain;charset=utf-8", b"rich original"),
+            format("text/html", b"<b>rich original</b>"),
+            format("x-os/x-special/gnome-copied-files", b"copy\nfile:///tmp/a"),
+        ],
+        // No text at all.
+        vec![format("image/png", b"\x89PNG\r\n\x1a\n\0picture")],
+    ] {
+        let (_paste, _owner) = paste_over(&display, scratch, &original);
+        let reader = X11Transfer::connect(Some(display.as_str())).expect("reader connect");
+        for (mime, bytes) in &original {
+            assert_eq!(
+                reader.read(mime, 1 << 20).ok().as_ref(),
+                Some(bytes),
+                "{mime}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_paste_does_not_copy_a_password_marked_clipboard() {
+    let Some((_guard, xvfb)) = fixture("a_paste_does_not_copy_a_password_marked_clipboard") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let (_scratch_conn, scratch) = make_scratch(&display).expect("scratch window");
+    let original = [
+        ("text/plain;charset=utf-8".to_string(), b"hunter2".to_vec()),
+        (
+            format!("x-os/{}", clipmonger_platform::types::PASSWORD_HINT),
+            b"secret".to_vec(),
+        ),
+    ];
+    let (_paste, _owner) = paste_over(&display, scratch, &original);
+    let reader = X11Transfer::connect(Some(display.as_str())).expect("reader connect");
+    assert_eq!(
+        reader
+            .read("text/plain;charset=utf-8", 1 << 20)
+            .expect("clipboard read"),
+        b"pasted-clip".to_vec()
+    );
+}
