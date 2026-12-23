@@ -38,6 +38,7 @@ mod paste_methods;
 mod paste_queue;
 #[cfg(test)]
 mod paste_queue_tests;
+mod paste_select;
 #[cfg(test)]
 mod paste_transform_tests;
 #[cfg(any(
@@ -2979,6 +2980,9 @@ type RestoreHook = Box<dyn FnOnce(&clipmonger_core::store::PreparedRestore) + Se
 trait PermanentX11Engine: Send {
     fn set_method(&mut self, _method: clipmonger_platform::paste_policy::PasteMethod) {}
 
+    /// Shift+Left presses to send once the next delivery's target has read it.
+    fn select_after_paste(&mut self, _count: Option<usize>) {}
+
     fn serving_health(&self) -> clipmonger_platform::types::Result<bool> {
         Err(clipmonger_platform::types::Error::Unavailable(
             "X11 engine health unknown".into(),
@@ -3026,6 +3030,10 @@ struct PermanentX11Cache {
 
 #[cfg(linux_x11)]
 impl PermanentX11Engine for clipmonger_backend_x11::X11Paste {
+    fn select_after_paste(&mut self, count: Option<usize>) {
+        self.set_select_back(count);
+    }
+
     fn set_method(&mut self, method: clipmonger_platform::paste_policy::PasteMethod) {
         self.set_method(method);
     }
@@ -7342,7 +7350,7 @@ impl DaemonState {
         }
         #[cfg(not(linux_x11))]
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let params = serde_json::json!({"picked_ms": now_ms()});
+        let params = serde_json::json!({"picked_ms": now_ms(), "queue": id == PASTE_QUEUE_ID});
         let result = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
             self.paste_payloads_nonempty(clip, payloads, &params)
         });
@@ -7367,7 +7375,7 @@ impl DaemonState {
             eprintln!("daemon: permanent hotkey paste skipped: modifiers stayed held");
             return;
         }
-        let params = serde_json::json!({"target": pid, "picked_ms": now_ms()});
+        let params = serde_json::json!({"target": pid, "picked_ms": now_ms(), "queue": id == PASTE_QUEUE_ID});
         let result = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
             self.paste_payloads_nonempty(clip, payloads, &params)
         });
@@ -7414,7 +7422,7 @@ impl DaemonState {
                     let Ok(gesture) = self.mint_gesture_token(Some(target)) else {
                         return;
                     };
-                    let params = serde_json::json!({"target": target, "gesture": gesture, "picked_ms": now_ms()});
+                    let params = serde_json::json!({"target": target, "gesture": gesture, "picked_ms": now_ms(), "queue": id == PASTE_QUEUE_ID});
                     if !(*pause.borrow_mut())() {
                         return;
                     }
@@ -7472,6 +7480,7 @@ impl DaemonState {
                             target,
                             payloads,
                             self.x11_paste_method(target),
+                            id == PASTE_QUEUE_ID,
                             || Ok(Box::new(clipmonger_backend_x11::X11Paste::connect(None)?)),
                         )
                     },
@@ -7494,6 +7503,7 @@ impl DaemonState {
             target,
             payloads,
             self.x11_paste_method(target),
+            false,
             factory,
         )
     }
@@ -7505,6 +7515,7 @@ impl DaemonState {
         target: &clipmonger_platform::types::PasteTarget,
         payloads: &[(String, Vec<u8>)],
         method: clipmonger_platform::paste_policy::PasteMethod,
+        queue: bool,
         factory: impl FnOnce() -> clipmonger_platform::types::Result<Box<dyn PermanentX11Engine>>,
     ) -> clipmonger_platform::types::Result<()> {
         let restore = self.paste_budget().3;
@@ -7528,6 +7539,16 @@ impl DaemonState {
             )
         })?;
         engine.set_method(method);
+        let select = self.select_count(
+            payloads,
+            method,
+            &paste_methods::x11_target_ids(target)
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            queue,
+        );
+        engine.select_after_paste(select);
         if method == clipmonger_platform::paste_policy::PasteMethod::None {
             let result = engine.copy(payloads, &mut |_, payload, write| {
                 self.x11_self_write(payload, write)
@@ -7538,6 +7559,10 @@ impl DaemonState {
             return result;
         }
         let mut primary_window = None;
+        // The selection the target makes is not a copy.
+        let _selection_window = select.and_then(|_| {
+            self.primary_capture_window(clipmonger_platform::paste_policy::PasteMethod::ShiftInsert)
+        });
         // The second write to a selection is the restore.
         let mut written = [false; 2];
         engine.deliver_with(
@@ -7817,7 +7842,16 @@ impl DaemonState {
             if method == clipmonger_platform::paste_policy::PasteMethod::None {
                 return self.copy_for_paste(clip, payloads);
             }
-            let paste = paste.with_method(method);
+            let select = self.select_count(
+                payloads,
+                method,
+                &[
+                    target.app.exe.as_str(),
+                    clipmonger_backend_windows::window_class(&target.handle).as_str(),
+                ],
+                paste_select::from_queue(params),
+            );
+            let paste = paste.with_method(method).with_select_back(select);
             if clipmonger_backend_windows::target_integrity(&target.handle) == Integrity::High {
                 let target_id = match target.handle {
                     clipmonger_platform::types::PlatformHandle::WinHwnd(hwnd) => {
@@ -8016,12 +8050,17 @@ impl DaemonState {
         if method == clipmonger_platform::paste_policy::PasteMethod::None {
             return self.copy_for_paste(clip, payloads);
         }
-        let paste = MacPaste::new().map_err(unavailable)?.with_method(method);
+        let select = self.select_count(payloads, method, &refs, paste_select::from_queue(params));
+        let paste = MacPaste::new()
+            .map_err(unavailable)?
+            .with_method(method)
+            .with_select_back(select);
         if let Some(text) = paste_methods::macos_typing_text(selection, payloads, unicode_limit) {
             foreground
                 .activate(clipmonger_backend_macos::pid_of(&target).unwrap_or_default())
                 .map_err(unavailable)?;
             paste.type_unicode(text).map_err(unavailable)?;
+            paste.select_typed(&target);
         } else {
             // The second write is the restore.
             let mut written = false;
@@ -8109,7 +8148,8 @@ impl DaemonState {
         {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        self.deliver_x11_resolved_with_factory(clip.0, &target, payloads, method, || {
+        let queue = paste_select::from_queue(params);
+        self.deliver_x11_resolved_with_factory(clip.0, &target, payloads, method, queue, || {
             Ok(Box::new(clipmonger_backend_x11::X11Paste::connect(None)?))
         })
         .map_err(|e| {
@@ -8365,6 +8405,7 @@ impl DaemonState {
             }),
             "suppressed_self_writes": self.self_writes.lock().ok().map(|registry| registry.suppressed_count()),
             "autostart_portable": self.autostart_is_portable(),
+            "paste_select": self.paste_select_available(),
             "paste_params": clipmonger_ipc::proto::methods::PASTE_EXTRA_PARAMS,
         })
     }

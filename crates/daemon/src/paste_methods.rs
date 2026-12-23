@@ -125,10 +125,7 @@ impl DaemonState {
         &self,
         target: &clipmonger_platform::types::PasteTarget,
     ) -> PasteMethod {
-        let ids = clipmonger_backend_x11::X11Foreground::connect(None).map_or_else(
-            |_| vec![target.app.exe.clone()],
-            |f| f.identities_for_target(target),
-        );
+        let ids = x11_target_ids(target);
         let refs: Vec<_> = ids.iter().map(String::as_str).collect();
         self.resolved_paste_method(&refs, false)
     }
@@ -783,6 +780,15 @@ pub(super) fn with_wayland_primary<P>(
         }
     }
     injected
+}
+
+/// All names the target window reports for its program.
+#[cfg(linux_x11)]
+pub(super) fn x11_target_ids(target: &clipmonger_platform::types::PasteTarget) -> Vec<String> {
+    clipmonger_backend_x11::X11Foreground::connect(None).map_or_else(
+        |_| vec![target.app.exe.clone()],
+        |f| f.identities_for_target(target),
+    )
 }
 
 #[cfg(any(linux_x11, linux_wayland))]

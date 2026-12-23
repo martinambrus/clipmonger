@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use clipmonger_platform::chord::Chord;
 use clipmonger_platform::paste_policy::{guarded_restore_decision, PasteMethod};
+use clipmonger_platform::select_back::select_back;
 use clipmonger_platform::traits::{ClipboardTransfer as _, PasteEngine};
 use clipmonger_platform::types::{Affinity, ClipRef, Error, PasteStrategy, PasteTarget, Result};
 
@@ -34,6 +35,13 @@ const SNAPSHOT_MAX: u64 = 64 << 20;
 const UNICODE_CHUNK: usize = 20;
 /// Pause between injected chunks.
 const UNICODE_GAP_MS: u64 = 5;
+/// Pause after the paste before the pasted text is selected: macOS does not
+/// tell when the target has read the pasteboard.
+const SELECT_SETTLE_MS: u64 = 200;
+/// Gap between Left presses, and after a run of them for the Shift flag to
+/// clear before the modifiers are checked again.
+const SELECT_KEY_GAP_MS: u64 = 2;
+const SELECT_CHUNK_GAP_MS: u64 = 30;
 
 /// Hook invoked around each clipboard write in a paste operation (same
 /// shape as the X11 backend): it receives the canonical payload and the
@@ -146,9 +154,54 @@ pub struct MacPaste {
     method: PasteMethod,
     transfer: MacTransfer,
     foreground: MacForeground,
+    select_back: Option<usize>,
 }
 
 impl MacPaste {
+    /// Press Shift+Left this many times after the paste, to select it.
+    #[must_use]
+    pub fn with_select_back(mut self, count: Option<usize>) -> Self {
+        self.select_back = count;
+        self
+    }
+
+    /// Select the text just typed into `target` ([`Self::type_unicode`]).
+    pub fn select_typed(&self, target: &PasteTarget) {
+        if let Some(pid) = pid_of(target) {
+            self.select_pasted(pid);
+        }
+    }
+
+    /// Shift+Left over the pasted text while `pid` stays in front.
+    fn select_pasted(&self, pid: i32) {
+        let Some(count) = self.select_back else {
+            return;
+        };
+        std::thread::sleep(Duration::from_millis(SELECT_SETTLE_MS));
+        let chord = KeyChord {
+            mods: vec![Modifier {
+                code: keys::KVK_SHIFT,
+                flag: keys::FLAG_SHIFT,
+            }],
+            key: keys::KVK_LEFT,
+        };
+        select_back(
+            count,
+            |wait| {
+                wait_modifiers_released(wait).is_ok() && MacForeground::focused_pid() == Some(pid)
+            },
+            |presses| {
+                input_allowed()?;
+                for _ in 0..presses {
+                    post_chord(&chord)?;
+                    std::thread::sleep(Duration::from_millis(SELECT_KEY_GAP_MS));
+                }
+                std::thread::sleep(Duration::from_millis(SELECT_CHUNK_GAP_MS));
+                Ok(())
+            },
+        );
+    }
+
     /// Override the standard paste shortcut for this operation.
     #[must_use]
     pub fn with_method(mut self, method: PasteMethod) -> Self {
@@ -164,6 +217,7 @@ impl MacPaste {
     pub fn new() -> Result<Self> {
         Ok(Self {
             method: PasteMethod::CtrlV,
+            select_back: None,
             transfer: MacTransfer::new()?,
             foreground: MacForeground::new()?,
         })
@@ -277,6 +331,7 @@ impl MacPaste {
         input_allowed()?;
         if let Some(chord) = method_chord(self.method) {
             post_chord(&chord)?;
+            self.select_pasted(pid);
         }
 
         let Some(saved) = saved else {

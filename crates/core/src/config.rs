@@ -397,6 +397,10 @@ pub struct PopupConfig {
     /// next one there instead of leaving it empty.
     #[serde(default)]
     pub put_back_after_delete: bool,
+    /// After a paste of plain text that was sent as keys, select it again
+    /// with Shift+Left.
+    #[serde(default)]
+    pub paste_and_select: bool,
     /// Separator of the clips pasted together (default a new line).
     #[serde(default)]
     pub paste_separator: PasteSeparator,
@@ -456,6 +460,7 @@ impl Default for PopupConfig {
             delivery: PasteDelivery::default(),
             restore_clipboard: false,
             put_back_after_delete: false,
+            paste_and_select: false,
             paste_separator: PasteSeparator::default(),
             hide_from_capture: false,
             plain_paste_hotkey: String::new(),

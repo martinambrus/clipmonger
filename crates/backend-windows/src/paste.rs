@@ -56,7 +56,14 @@ pub struct WinPaste {
     clipboard_first: bool,
     #[cfg_attr(not(windows), allow(dead_code))]
     restore_clipboard: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    select_back: Option<usize>,
 }
+
+/// Pause after the paste chord before the pasted text is selected: Windows
+/// does not tell when the target has read the clipboard.
+#[cfg(windows)]
+const SELECT_SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl WinPaste {
     /// Apply a per-program method, including the typing delivery preference.
@@ -86,6 +93,7 @@ impl WinPaste {
             dwell_ms: 1000,
             clipboard_first: false,
             restore_clipboard: true,
+            select_back: None,
         }
     }
 
@@ -107,6 +115,13 @@ impl WinPaste {
     #[must_use]
     pub fn with_restore_clipboard(mut self, restore: bool) -> Self {
         self.restore_clipboard = restore;
+        self
+    }
+
+    /// Press Shift+Left this many times after the paste, to select it.
+    #[must_use]
+    pub fn with_select_back(mut self, count: Option<usize>) -> Self {
+        self.select_back = count;
         self
     }
 
@@ -168,14 +183,26 @@ impl WinPaste {
                 .map(|(_, bytes)| bytes.clone());
             match self.route_for(text.as_deref().map(typed_len)) {
                 DeliveryRoute::Copy => unreachable!("copy returned before focus changed"),
-                DeliveryRoute::Inject => inject_text(&text.unwrap_or_default())
-                    .map_err(|detail| Error::Io(format!("unicode inject failed: {detail}"))),
+                DeliveryRoute::Inject => {
+                    inject_text(&text.unwrap_or_default())
+                        .map_err(|detail| Error::Io(format!("unicode inject failed: {detail}")))?;
+                    // Typed keys are queued ahead of the arrows: no pause.
+                    if let Some(count) = self.select_back {
+                        select_pasted(raw, count, std::time::Duration::ZERO);
+                    }
+                    Ok(())
+                }
                 DeliveryRoute::Clipboard => clipboard_restore(
                     payloads,
                     self.dwell_ms,
                     self.restore_clipboard,
                     observer,
                     self.method,
+                    || {
+                        if let Some(count) = self.select_back {
+                            select_pasted(raw, count, SELECT_SETTLE);
+                        }
+                    },
                 ),
             }
         }
@@ -491,6 +518,38 @@ impl ClipboardSwap {
     }
 }
 
+/// Shift+Left pressed `presses` times as virtual-key edges; the arrow is the
+/// extended one, so that Num Lock cannot cancel Shift.
+#[cfg(any(windows, test))]
+fn shift_left_events(presses: usize) -> Vec<(u16, u32)> {
+    const SHIFT: u16 = 0x10;
+    const LEFT: u16 = 0x25;
+    let mut events = vec![(SHIFT, 0)];
+    for _ in 0..presses {
+        events.extend([(LEFT, 1), (LEFT, 3)]);
+    }
+    events.push((SHIFT, 2));
+    events
+}
+
+/// Select the text just delivered to `hwnd`, while it stays in front.
+#[cfg(windows)]
+fn select_pasted(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    count: usize,
+    settle: std::time::Duration,
+) {
+    std::thread::sleep(settle);
+    clipmonger_platform::select_back::select_back(
+        count,
+        |wait| {
+            crate::sys::wait_modifiers_released(wait).is_ok()
+                && crate::sys::foreground_hwnd() == Some(hwnd)
+        },
+        |presses| crate::sys::send_key_events(&shift_left_events(presses)).map_err(Error::Io),
+    );
+}
+
 /// Unicode injection via enigo text (preferred, no clipboard clobber).
 #[cfg(windows)]
 fn inject_text(bytes: &[u8]) -> std::result::Result<(), String> {
@@ -513,13 +572,14 @@ fn clipboard_restore(
     restore: bool,
     observer: Option<&dyn ClipboardWriteObserver>,
     method: PasteMethod,
+    after_chord: impl FnOnce(),
 ) -> Result<()> {
     let swap = ClipboardSwap::begin_with(payloads, restore, observer)?;
     finalize_paste(
         swap,
         dwell_ms,
         restore,
-        || press_method(method),
+        || press_method(method).map(|()| after_chord()),
         |swap, dwell, restore| swap.finish_with(dwell, restore, observer),
     )
 }
@@ -562,6 +622,21 @@ impl PasteEngine for WinPaste {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selecting_holds_shift_over_extended_left_presses() {
+        assert_eq!(
+            shift_left_events(2),
+            [
+                (0x10, 0),
+                (0x25, 1),
+                (0x25, 3),
+                (0x25, 1),
+                (0x25, 3),
+                (0x10, 2)
+            ]
+        );
+    }
 
     #[test]
     fn route_clipboard_first_always_clipboard() {

@@ -193,6 +193,7 @@ fn restore_clipboard_puts_the_old_value_back_after_a_joined_paste() {
                     &target,
                     payloads,
                     PasteMethod::CtrlV,
+                    false,
                     || Ok(Box::new(X11Paste::connect(Some(&display))?)),
                 )
                 .unwrap();

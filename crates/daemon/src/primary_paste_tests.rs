@@ -70,6 +70,7 @@ fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
             &target,
             &clip,
             PasteMethod::ShiftInsert,
+            false,
             || Ok(Box::new(X11Paste::connect(Some(&display))?)),
         )
         .unwrap();

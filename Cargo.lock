@@ -700,6 +700,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "unicode-segmentation",
  "uuid",
  "windows-sys 0.61.2",
  "wl-clipboard-rs",

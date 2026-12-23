@@ -224,6 +224,47 @@ struct TransferShared {
     /// Owner the indicator was recorded for (reads only refresh it when
     /// ownership moved, so a restore check never invalidates itself).
     last_owner: Option<Window>,
+    /// Whether one program has asked for what we serve now.
+    watch: Option<ReadWatch>,
+}
+
+struct ReadWatch {
+    /// Any window of the program.
+    window: Window,
+    /// Cleared once we serve something else.
+    open: bool,
+    read: bool,
+}
+
+impl TransferShared {
+    fn close_watch(&mut self) {
+        if let Some(watch) = self.watch.as_mut() {
+            watch.open = false;
+        }
+    }
+
+    /// Note a request for our text made by the watched program's own X
+    /// client; a clipboard manager or another program does not count.
+    fn note_read(
+        &mut self,
+        conn: &x11rb14::rust_connection::RustConnection,
+        req: &xproto::SelectionRequestEvent,
+    ) {
+        let client = !conn.setup().resource_id_mask;
+        let payloads = &self.server.store.payloads;
+        let Some(watch) = self.watch.as_mut().filter(|watch| watch.open) else {
+            return;
+        };
+        if req.requestor & client != watch.window & client {
+            return;
+        }
+        let text = session::atom_name(conn, req.target).is_some_and(|name| {
+            (matches!(name.as_str(), "UTF8_STRING" | "STRING" | "TEXT")
+                || name.starts_with("text/plain"))
+                && mime::served_target(&name, payloads).is_some()
+        });
+        watch.read |= text;
+    }
 }
 
 const SERVING_HEALTHY: u8 = 0;
@@ -405,6 +446,7 @@ impl X11Transfer {
             .lock()
             .map_err(|e| Error::Io(format!("transfer state lock failed: {e}")))?;
         session::claim_selection(&conn, self.win, self.selection(&self.serving.atoms))?;
+        shared.close_watch();
         shared.server.store.payloads = payload.to_vec();
         shared.serial += 1;
         shared.last_owner = Some(self.win);
@@ -428,6 +470,7 @@ impl X11Transfer {
         if !session::claim_selection_at(&conn, self.win, selection, time)? {
             return Ok(false);
         }
+        shared.close_watch();
         shared.server.store.payloads = payload.to_vec();
         shared.serial += 1;
         shared.last_owner = Some(self.win);
@@ -441,6 +484,24 @@ impl X11Transfer {
         } else {
             atoms.clipboard
         }
+    }
+
+    /// Watch for the program owning `window` to ask for the text now served.
+    pub(crate) fn watch_reads(&self, window: Window) {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.watch = Some(ReadWatch {
+                window,
+                open: true,
+                read: false,
+            });
+        }
+    }
+
+    /// Whether the watched program has asked.
+    pub(crate) fn was_read(&self) -> bool {
+        self.shared
+            .lock()
+            .is_ok_and(|shared| shared.watch.as_ref().is_some_and(|watch| watch.read))
     }
 
     /// Release PRIMARY only while this transfer still owns it.
@@ -623,6 +684,7 @@ fn serve_loop(
                         &req,
                         &mut guard.server,
                     );
+                    guard.note_read(&conn, &req);
                 }
             }
             Some(Event::PropertyNotify(event)) if event.state == xproto::Property::DELETE => {

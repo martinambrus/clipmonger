@@ -441,6 +441,61 @@ const SHIFT_PASTE_APPS: &[&str] = &[
     "cosmic-term",
 ];
 
+/// Terminals and consoles that paste with another chord than the ones above.
+const OTHER_TERMINALS: &[&str] = &[
+    "xterm",
+    "uxterm",
+    "rxvt",
+    "urxvt",
+    "lxterminal",
+    "mate-terminal",
+    "qterminal",
+    "deepin-terminal",
+    "io.elementary.terminal",
+    "sakura",
+    "termite",
+    "blackbox",
+    "ghostty",
+    "com.mitchellh.ghostty",
+    "warp",
+    "dev.warp.warp-stable",
+    "hyper",
+    "tabby",
+    "windowsterminal",
+    "wt",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "conhost",
+    "openconsole",
+    "mintty",
+    "putty",
+    "conemu",
+    "conemu64",
+    "mobaxterm",
+    "terminal",
+    "com.apple.terminal",
+    "iterm2",
+    "com.googlecode.iterm2",
+    // Window classes, for console programs that report their own name.
+    "consolewindowclass",
+    "cascadia_hosting_window_class",
+    "pseudoconsolewindow",
+];
+
+/// Whether any identity names a terminal or console, where Shift+Left types an
+/// escape sequence instead of selecting.
+#[must_use]
+pub fn is_terminal(ids: &[&str]) -> bool {
+    ids.iter().any(|id| {
+        let id = normalized_app(id);
+        SHIFT_PASTE_APPS
+            .iter()
+            .chain(OTHER_TERMINALS)
+            .any(|terminal| *terminal == id)
+    })
+}
+
 fn normalized_app(id: &str) -> String {
     let id = id.trim().to_lowercase();
     id.strip_suffix(".desktop")
@@ -677,5 +732,35 @@ mod alias_tests {
         let id = registry.register_tracked("sized".into(), None, 4);
         registry.register_hash_alias(id, "sized".into(), "mimes".into());
         assert!(!registry.should_suppress("mimes", None, 2005));
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+
+    #[test]
+    fn terminals_and_consoles_are_recognized_by_any_identity() {
+        for id in [
+            "gnome-terminal-server",
+            "XTerm",
+            "urxvt",
+            "kitty",
+            "WindowsTerminal.exe",
+            "cmd.exe",
+            "ConsoleWindowClass",
+            "CASCADIA_HOSTING_WINDOW_CLASS",
+            "powershell.exe",
+            "mintty.exe",
+            "putty.exe",
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "com.mitchellh.ghostty",
+        ] {
+            assert!(is_terminal(&["something", id]), "{id}");
+        }
+        for id in ["gedit", "notepad.exe", "firefox", "com.apple.TextEdit", ""] {
+            assert!(!is_terminal(&[id]), "{id}");
+        }
     }
 }

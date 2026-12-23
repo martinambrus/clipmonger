@@ -46,6 +46,8 @@ pub struct ConfigWindowState {
     pub clear_history_confirm: bool,
     /// The daemon runs portable, where Start on login is unavailable.
     pub autostart_portable: bool,
+    /// The daemon cannot send the keys that select a paste on this desktop.
+    pub paste_select_unavailable: bool,
     /// Command to bind in the desktop's own shortcut settings when the
     /// desktop does not let apps register global shortcuts (Sway,
     /// Hyprland, COSMIC): from the daemon's `caps.popup_hotkey_command`.
@@ -103,6 +105,7 @@ impl ConfigWindowState {
             perm_confirm_delete: None,
             clear_history_confirm: false,
             autostart_portable: false,
+            paste_select_unavailable: false,
             hotkey_command: None,
             autostart_command: None,
             field_errors: std::collections::HashMap::new(),
@@ -589,9 +592,11 @@ pub fn render_config_viewport(
                         if *kind == config_model::Kind::Bool {
                             let mut flag = current == "true";
                             let portable = key == "autostart.enabled" && config.autostart_portable;
+                            let no_select =
+                                key == "popup.paste_and_select" && config.paste_select_unavailable;
                             if ui
                                 .add_enabled(
-                                    !portable,
+                                    !portable && !no_select,
                                     egui::Checkbox::new(&mut flag, label.as_str()),
                                 )
                                 .changed()
@@ -600,6 +605,9 @@ pub fn render_config_viewport(
                             }
                             if portable {
                                 ui.label(strings::text("config.restore_warning_portable"));
+                            }
+                            if no_select {
+                                ui.label(strings::text("config.paste_select_unavailable"));
                             }
                             if key == "autostart.enabled" {
                                 if let Some(command) = config.autostart_command.clone() {

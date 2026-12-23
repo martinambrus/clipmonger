@@ -345,6 +345,12 @@ pub const ROWS: &[Row] = &[
         label: "config.popup_put_back_after_delete",
     },
     Row {
+        key: "popup.paste_and_select",
+        tab: Tab::Popup,
+        kind: Kind::Bool,
+        label: "config.popup_paste_and_select",
+    },
+    Row {
         key: "popup.paste_separator",
         tab: Tab::Popup,
         kind: Kind::Enum,
