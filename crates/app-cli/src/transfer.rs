@@ -67,6 +67,7 @@ impl PrivateDir {
     fn new() -> Result<Self, IpcError> {
         let name = clipmonger_core::entropy::random_u64().map_err(|e| local("temp", e))?;
         let path = std::env::temp_dir().join(format!("cm-transfer-{name:016x}"));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
