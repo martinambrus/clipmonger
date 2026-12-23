@@ -339,6 +339,8 @@ pub struct PopupVm {
     clear_note: Option<&'static str>,
     /// Banner text for a popup chord another application holds.
     hotkey_conflict: String,
+    /// Banner text for a config.toml the daemon cannot read.
+    settings_file: String,
     keymap: keymap::Keymap,
 }
 
@@ -383,6 +385,7 @@ impl PopupVm {
             clear_offered: false,
             clear_note: None,
             hotkey_conflict: String::new(),
+            settings_file: String::new(),
             keymap: keymap::Keymap::defaults(),
         }
     }
@@ -458,6 +461,14 @@ impl PopupVm {
         self.hotkey_conflict = chord.map_or_else(String::new, |chord| {
             strings::text("popup.hotkey_conflict").replace("{chord}", chord)
         });
+    }
+
+    /// Record that the daemon cannot read config.toml, as the path and what
+    /// it uses instead (`None` clears it).
+    pub fn set_settings_file(&mut self, fallback: Option<(&str, &str)>) {
+        self.settings_file = fallback
+            .and_then(|(path, using)| crate::config_model::settings_file_warning(path, using))
+            .unwrap_or_default();
     }
 
     /// Mark the captured target stale or valid.
@@ -640,11 +651,11 @@ impl PopupVm {
         )
     }
 
-    /// Whether the banner is an alert drawn in the error colour: a popup
-    /// chord another application holds.
+    /// Whether the banner is an alert drawn in the error colour: an
+    /// unreadable config.toml, or a popup chord another application holds.
     #[must_use]
     pub fn banner_alert(&self) -> bool {
-        !self.offline && !self.hotkey_conflict.is_empty()
+        !self.offline && (!self.settings_file.is_empty() || !self.hotkey_conflict.is_empty())
     }
 
     /// Banner text for the current state, empty when all is well.
@@ -652,6 +663,8 @@ impl PopupVm {
     pub fn banner(&self) -> &str {
         if self.offline {
             strings::text("popup.offline")
+        } else if !self.settings_file.is_empty() {
+            &self.settings_file
         } else if !self.hotkey_conflict.is_empty() {
             &self.hotkey_conflict
         } else {
@@ -1100,5 +1113,32 @@ mod whitespace_row_tests {
             let id = super::skip_reason_text_id(reason);
             assert_eq!(id.map(crate::strings::text), Some(text), "{reason}");
         }
+    }
+}
+
+#[cfg(test)]
+mod settings_file_banner_tests {
+    #[test]
+    fn an_unreadable_settings_file_outranks_the_hotkey_and_not_offline() {
+        let mut vm = super::PopupVm::new();
+        vm.set_hotkey_conflict(Some("Ctrl+Alt+V"));
+        vm.set_settings_file(Some(("/p/config.toml", "last_good")));
+        assert!(vm.banner_alert());
+        assert_eq!(
+            vm.banner(),
+            "Clipmonger cannot read /p/config.toml. It uses your last readable settings until \
+             the file is fixed."
+        );
+        vm.set_settings_file(Some(("/p/config.toml", "nothing")));
+        assert_eq!(
+            vm.banner(),
+            "Clipmonger cannot read /p/config.toml. No copies are stored until the file is fixed."
+        );
+        vm.set_offline(true);
+        assert!(!vm.banner_alert());
+        assert!(!vm.banner().contains("config.toml"));
+        vm.set_offline(false);
+        vm.set_settings_file(None);
+        assert!(vm.banner().contains("Ctrl+Alt+V"));
     }
 }

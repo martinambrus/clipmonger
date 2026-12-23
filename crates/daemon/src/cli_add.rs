@@ -4,6 +4,7 @@ use super::{
     trim_text_terminators, valid_capture_mime, DaemonState, IngestOutcome, IpcError, OversizeEntry,
     Value,
 };
+use clipmonger_core::config::FileFallback;
 
 impl DaemonState {
     pub(super) fn handle_history_add(&self, params: &Value) -> Result<Value, IpcError> {
@@ -43,7 +44,10 @@ impl DaemonState {
             .map_err(|_| IpcError::new("internal", "config state poisoned".into()))?
             .clone();
         if self.capture_paused()? {
-            return Err(refused("monitoring paused"));
+            return Err(refused(match cfg.file_fallback {
+                Some(FileFallback::Nothing) => "config.toml cannot be read",
+                _ => "monitoring paused",
+            }));
         }
         if report_source_ignored(Some("clipmonger-cli"), &cfg) {
             return Err(refused("app"));

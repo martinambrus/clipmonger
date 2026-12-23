@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use clipmonger_core::config::FileFallback;
 use clipmonger_core::{CoreError, Store};
 use clipmonger_ipc::proto::IpcError;
 use clipmonger_platform::denylist::SharedDenylist;
@@ -3260,6 +3261,8 @@ pub struct DaemonState {
     /// Loaded config served by `config.get`/`config.set`.
     config: Mutex<clipmonger_core::Config>,
     config_backup: Mutex<config_safety::ConfigBackup>,
+    /// What the previous poll of an unreadable config.toml saw.
+    config_poll: Mutex<Option<config_safety::ConfigSeen>>,
     /// Serialize profile operations (backup.create, backup.restore, config.set)
     profile_op: Mutex<()>,
     capture_ingest: Mutex<()>,
@@ -3678,6 +3681,7 @@ impl DaemonState {
             portal_bind_pending: Mutex::new(false),
             config: Mutex::new(config),
             config_backup: Mutex::new(config_safety::ConfigBackup::Pending),
+            config_poll: Mutex::new(None),
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
             transfer: transfer_jobs::Jobs::default(),
@@ -4252,6 +4256,9 @@ impl DaemonState {
         }
         if turned_off {
             self.forget_auto_switch();
+        }
+        if config.file_fallback.is_none() {
+            self.keep_last_good_config();
         }
         #[cfg(test)]
         if let Some(hook) = self.publication_hook.lock().unwrap().take() {
@@ -5025,6 +5032,10 @@ impl DaemonState {
     /// The caller holds `profile_op`, so config publication and retention
     /// use one coherent profile without recursively locking it.
     fn enforce_retention_locked(&self, operation: &str) -> Result<u64, IpcError> {
+        // The user's limits are unknown; the defaults could delete history.
+        if self.file_fallback() == Some(FileFallback::Nothing) {
+            return Ok(0);
+        }
         let mut store_failure = None;
         let result = (|| {
             let limits = self
@@ -5958,11 +5969,15 @@ impl DaemonState {
         })
     }
 
+    /// Whether captured copies are refused: paused, or the privacy settings
+    /// are unknown.
     fn capture_paused(&self) -> Result<bool, IpcError> {
-        self.monitoring_paused
+        let paused = self
+            .monitoring_paused
             .lock()
             .map(|flag| *flag)
-            .map_err(|_| IpcError::new("internal", "monitor flag poisoned".to_string()))
+            .map_err(|_| IpcError::new("internal", "monitor flag poisoned".to_string()))?;
+        Ok(paused || self.file_fallback() == Some(FileFallback::Nothing))
     }
 
     /// Whether "ignore next copy" is armed.
@@ -8921,6 +8936,7 @@ impl DaemonState {
             "running": true,
             "version": DAEMON_VERSION,
             "monitoring_paused": self.paused(),
+            "settings_file": self.settings_file_status(),
             "skip_next": self.skip_next_armed(),
             "paste_queue": self.refresh_paste_queue(now_ms()),
             "clear_refused": self.refusal().is_some(),
@@ -15589,6 +15605,9 @@ mod startup_tests;
 
 #[cfg(test)]
 mod capture_minors_tests;
+
+#[cfg(test)]
+mod config_fallback_tests;
 
 #[cfg(test)]
 mod status_note_tests;

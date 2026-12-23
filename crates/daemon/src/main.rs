@@ -1168,6 +1168,24 @@ fn run_helper_job(job: &clipmonger_backend_windows::helper::Job) -> Result<(), S
 /// How often the daemon enforces retention without a new capture.
 const RETENTION_PERIOD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
+/// How often an unreadable config.toml is looked at again.
+const CONFIG_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Make the login item match the settings just published.
+async fn apply_autostart(state: &DaemonState, enabled: bool) {
+    if let Err(e) = state.apply_autostart_startup(enabled).await {
+        let _ = clipmonger_core::runtime_log::global_emit(
+            clipmonger_core::runtime_log::Role::Daemon,
+            clipmonger_core::runtime_log::Severity::Warn,
+            "autostart.startup_failed",
+            &[
+                ("class", clipmonger_daemon::runtime_platform_class(&e)),
+                ("code", "startup_failed"),
+            ],
+        );
+    }
+}
+
 fn main() {
     #[cfg(feature = "backend-windows")]
     if let Some(request) = clipmonger_backend_windows::elevated_task::parse_registrar_invocation(
@@ -1303,23 +1321,7 @@ async fn async_main(args: Vec<String>) {
 
     // WIN-F2: load `<profile>/config.toml`, defaults when missing. The popup
     // hotkey and paste budget below are wired from it on Windows.
-    let config = Config::load(&profile.join("config.toml")).unwrap_or_else(|error| {
-        let _ = clipmonger_core::runtime_log::global_emit(
-            clipmonger_core::runtime_log::Role::Daemon,
-            clipmonger_core::runtime_log::Severity::Warn,
-            "startup.config_failed",
-            &[("class", clipmonger_core::runtime_log::core_class(&error))],
-        );
-        let mut fallback = Config::default();
-        fallback
-            .load_problems
-            .push(clipmonger_core::config::ConfigLoadProblem {
-                key: "config.toml".into(),
-                reason: "unreadable".into(),
-            });
-        fallback.apply_env();
-        fallback
-    });
+    let config = DaemonState::load_profile_config(&profile);
 
     // Plaintext copies a killed import left behind. Not waited for.
     std::thread::spawn(|| {
@@ -1378,18 +1380,7 @@ async fn async_main(args: Vec<String>) {
             |exe| clipmonger_daemon::autostart::AutostartService::from_profile(&profile, &exe),
         );
         let _ = state.set_autostart_service(service);
-        let enabled = config.autostart.enabled;
-        if let Err(e) = state.apply_autostart_startup(enabled).await {
-            let _ = clipmonger_core::runtime_log::global_emit(
-                clipmonger_core::runtime_log::Role::Daemon,
-                clipmonger_core::runtime_log::Severity::Warn,
-                "autostart.startup_failed",
-                &[
-                    ("class", clipmonger_daemon::runtime_platform_class(&e)),
-                    ("code", "startup_failed"),
-                ],
-            );
-        }
+        apply_autostart(&state, config.autostart.enabled).await;
     }
     // Desktop entries give the app id the portal and KWin need. Test
     // daemons (profiles under the temp folder) never write them.
@@ -1421,6 +1412,20 @@ async fn async_main(args: Vec<String>) {
             hourly.tick().await;
             let state = Arc::clone(&retention_state);
             let _ = tokio::task::spawn_blocking(move || state.enforce_retention_now()).await;
+        }
+    });
+    // Recover from an unreadable config.toml once the user has fixed it.
+    let config_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(CONFIG_POLL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let state = Arc::clone(&config_state);
+            let recovered = tokio::task::spawn_blocking(move || state.poll_config_file()).await;
+            if let Ok(Some(enabled)) = recovered {
+                apply_autostart(&config_state, enabled).await;
+            }
         }
     });
     let handler_state = Arc::clone(&state);
