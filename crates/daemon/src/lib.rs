@@ -27,6 +27,11 @@ mod capture_skips;
 mod clip_files;
 mod config_safety;
 mod config_transfer;
+mod transfer_jobs;
+#[cfg(test)]
+#[path = "transfer_jobs_tests.rs"]
+mod transfer_jobs_tests;
+pub use transfer_jobs::TransferJobs;
 #[cfg(test)]
 mod config_transfer_tests;
 mod office_split;
@@ -3252,6 +3257,8 @@ pub struct DaemonState {
     /// Serialize profile operations (backup.create, backup.restore, config.set)
     profile_op: Mutex<()>,
     capture_ingest: Mutex<()>,
+    /// The export or import that runs ([`transfer_jobs`]).
+    transfer: transfer_jobs::Jobs,
     /// Emptying the clipboard of removed clips (see [`live_clipboard`]).
     live: live_clipboard::Live,
     /// Replies survive reconnects so a lost response cannot repeat a copy.
@@ -3667,6 +3674,7 @@ impl DaemonState {
             config_backup: Mutex::new(config_safety::ConfigBackup::Pending),
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
+            transfer: transfer_jobs::Jobs::default(),
             live: live_clipboard::Live::default(),
             capture_reports: Mutex::new(VecDeque::new()),
             capture_skips: Mutex::new(capture_skips::CaptureSkips::default()),
@@ -7253,6 +7261,11 @@ impl DaemonState {
             .profile_op
             .lock()
             .map_err(|_| IpcError::new("internal", "profile op poisoned".to_string()))?;
+        // A job reads the store throughout, and a restore waiting for it
+        // would stall every other reader. Jobs start under `profile_op`.
+        if self.transfer.running() {
+            return Err(transfer_jobs::busy());
+        }
         // Prepare before closing Store
         let prepared = Store::prepare_restore(Path::new(src), &profile)
             .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
@@ -8978,6 +8991,7 @@ impl DaemonState {
             "config.export" => self.handle_config_export(params),
             "config.import" => self.handle_config_import(params),
             "config.reset" => self.handle_config_reset(params),
+            method if method.starts_with("transfer.") => self.handle_transfer(method, params),
             "backup.create" => self.handle_backup_create(params),
             "backup.restore" => {
                 let result = self.handle_backup_restore(params);
