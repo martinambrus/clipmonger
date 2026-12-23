@@ -389,7 +389,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("keys.popup_hotkey", "{key} is the popup hotkey."),
     ("keys.plain_hotkey", "{key} is the plain-paste hotkey."),
     ("keys.used", "{key} is already used by {action}. Change that key first."),
-    ("keys.broken", "The saved keys do not load ({reason}), so the popup uses the default keys. The keys below are the saved ones: fix the problem or press Reset all keys."),
+    ("keys.broken", "The saved keys do not load in full ({reason}). The popup uses the default key for each entry that does not load. The keys below are the saved ones: fix the problem or press Reset all keys."),
 ];
 
 /// Every view string id shipped in v1.
