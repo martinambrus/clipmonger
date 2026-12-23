@@ -58,7 +58,8 @@ reserved for the release that passes all seg-11 §5 gates.
   text or file paths to a phone. The popup shows a QR code for up to 2953
   UTF-8 bytes; Escape or Close returns to the list without pasting.
 - `clipmonger-cli config get [KEY]` prints all stored settings or one dotted
-  key as JSON. Unknown keys exit with a clear error.
+  key as JSON. Unknown keys exit with a clear error, and settings in
+  `config.toml` that are not valid are listed as warnings.
 - `clipmonger-cli copy ID` and `copy-permanent ID` put a stored clip on the
   clipboard without pasting, changing focus or restoring the previous copy,
   and move it to the top of the history as a paste does. GNOME without
@@ -167,6 +168,52 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- On X11 desktops without a clipboard manager, what you copied stays available
+  after you close the program. Clipmonger offered this before, but programs
+  such as those built with GTK and Qt ask for it in another way and were
+  refused. A copy marked as private or from a program on the denylist is not
+  kept.
+
+- On X11, a large copy could lose its beginning. It is now stored whole, or not
+  at all.
+
+- On X11, a clip with a special format is offered to other programs under the
+  format's own name, and text with letters outside Latin-1 is no longer sent
+  garbled to old programs that can only read Latin-1.
+
+- Clipmonger is much less likely to hang, or to refuse to quit, when the X
+  server, the Wayland desktop or the program that owns the clipboard stops
+  answering.
+
+- Text you select with the mouse no longer uses up **Ignore next copy** when
+  **Capture primary selection** is on; the copy you make next is the one left
+  out. A selection you replaced quickly is no longer stored late.
+
+- **Ignore next copy** also covers a "too large" copy that the desktop reports
+  twice.
+
+- On X11, a copy made while Clipmonger starts is no longer recorded twice, and
+  pasting works without a restart when Clipmonger started before the display
+  was ready.
+
+- Restoring a backup keeps your old data on disk when the restored files cannot
+  be written safely.
+
+- **Pause for one hour**, status updates and Quit no longer wait while another
+  window covers the popup.
+
+- When a search expires while you scroll, it starts again instead of showing an
+  error.
+
+- On Windows, **Popup unicode limit** counts characters instead of bytes, so
+  text with accents, Chinese characters or emoji is typed up to the full limit.
+
+- The Windows installer asks before it replaces a newer version (a silent
+  install goes on without asking), lets a running Clipmonger quit by itself
+  before it ends it, and compiles its helper in a folder only administrators
+  can write to. The uninstaller keeps the registration of an installation in
+  another folder.
 
 - A copy refused as private now uses up **Ignore next copy**, so the copy after
   it is stored as usual. On Linux, a copy skipped with **Ignore next copy** is

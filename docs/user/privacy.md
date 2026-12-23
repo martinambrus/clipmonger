@@ -59,6 +59,10 @@ one format and without the mark. Clipmonger skips that kept copy when the
 original was marked, came from a program on the denylist, or was skipped with
 **Ignore next copy**.
 
+On X11 desktops without another clipboard manager, Clipmonger itself keeps the
+last copy on the clipboard when its program closes, so you can still paste it.
+It does not do this for a marked copy or one from a program on the denylist.
+
 On GNOME, Clipmonger also remembers a marked copy without storing it. When the
 password manager closes and another program (such as a clipboard manager)
 offers the same text again, that copy is skipped too. This memory lasts for
@@ -148,7 +152,10 @@ from the history still works.
 To keep just one copy out of the history, for example a password you are
 about to copy, choose **Ignore next copy** in the tray menu (or run
 `clipmonger-cli --profile-dir <profile> ignore-next`). The next copy is not
-stored, and monitoring then carries on as before. A copy refused as private,
+stored, and monitoring then carries on as before. Text you only select with the
+mouse is not a copy: with **Capture primary selection** on, it is not stored
+while Clipmonger waits for the next copy, and it does not use up **Ignore next
+copy**. A copy refused as private,
 or because its program is on the ignore list, uses it up too. These copies do
 not use it up: an empty one, one whose formats are all over their own size
 limits, one skipped by strict mode or by a never-store pattern, and one that
