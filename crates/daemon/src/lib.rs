@@ -5282,11 +5282,9 @@ impl DaemonState {
         {
             return Ok(IngestOutcome::Skipped("initial observation"));
         }
-        if capture && self.skip_capture_identity(identity) {
-            return Ok(IngestOutcome::Skipped("skip_next"));
-        }
-        drop(gate);
         let seen = StubSeen::new(origin, &bounded, copy, now);
+        // Before Ignore next: the other path's report of a delivered copy
+        // must not use it up.
         if capture
             && self
                 .last_stub
@@ -5295,6 +5293,12 @@ impl DaemonState {
         {
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
+        if capture && self.skip_capture_identity(identity) {
+            // The other path may still report the skipped copy.
+            self.remember_stub(seen);
+            return Ok(IngestOutcome::Skipped("skip_next"));
+        }
+        drop(gate);
         let id = store_stub(
             store,
             origin,

@@ -976,3 +976,68 @@ fn the_other_bridge_stores_a_copy_that_failed_to_store() {
         .ingest_capture_checked("x11", false, &payloads)
         .unwrap());
 }
+
+fn huge_entries(mime: &str, bytes: u64) -> [OversizeEntry; 1] {
+    [OversizeEntry {
+        mime: mime.into(),
+        bytes_hint: Some(bytes),
+    }]
+}
+
+fn report_oversize(
+    state: &DaemonState,
+    origin: &str,
+    entries: &[OversizeEntry],
+    at: i64,
+) -> IngestOutcome {
+    state
+        .ingest_oversize_id(origin, entries, at, || Ok(42), true)
+        .unwrap()
+}
+
+fn history_len(state: &DaemonState) -> usize {
+    state.handle("history.list", &json!({})).unwrap()["clips"]
+        .as_array()
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn the_other_bridge_does_not_store_a_stub_of_a_skipped_oversize_copy() {
+    let (_dir, state) = tests::fresh_state("ignore-next-oversize-bridge");
+    state.config.lock().unwrap().monitor.max_bytes = 8;
+    arm_ignore_next(&state);
+    let skipped = huge_entries("image/png", 100);
+    assert!(matches!(
+        report_oversize(&state, "x11", &skipped, 1_000),
+        IngestOutcome::Skipped("skip_next")
+    ));
+    assert!(matches!(
+        report_oversize(&state, "wayland", &skipped, 1_100),
+        IngestOutcome::Skipped("duplicate monitor observation")
+    ));
+    assert_eq!(history_len(&state), 0);
+    assert!(matches!(
+        report_oversize(&state, "x11", &huge_entries("image/png", 200), 1_200),
+        IngestOutcome::Stored(_)
+    ));
+    assert_eq!(history_len(&state), 1);
+}
+
+#[test]
+fn an_already_stored_oversize_copy_does_not_use_up_ignore_next() {
+    let (_dir, state) = tests::fresh_state("ignore-next-oversize-duplicate");
+    state.config.lock().unwrap().monitor.max_bytes = 8;
+    let copy = huge_entries("image/png", 100);
+    assert!(matches!(
+        report_oversize(&state, "x11", &copy, 1_000),
+        IngestOutcome::Stored(_)
+    ));
+    arm_ignore_next(&state);
+    assert!(matches!(
+        report_oversize(&state, "wayland", &copy, 1_100),
+        IngestOutcome::Skipped("duplicate monitor observation")
+    ));
+    assert!(state.skip_next_armed());
+    assert_eq!(history_len(&state), 1);
+}
