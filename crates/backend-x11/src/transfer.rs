@@ -457,6 +457,7 @@ impl X11Transfer {
         let (conn, screen) = session::connect(self.display.as_deref())?;
         let atoms = Atoms::intern(&conn)?;
         let win = session::create_window(&conn, screen)?;
+        session::mark_reader(&conn, &atoms, win);
         let selection = if primary {
             atoms.primary
         } else {

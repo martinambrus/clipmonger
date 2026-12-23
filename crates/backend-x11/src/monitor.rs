@@ -330,6 +330,7 @@ fn run_worker(
             .ok()
             .and_then(|cookie| cookie.check().ok());
         }
+        session::mark_reader(&conn, &atoms, win);
         Some((win, atoms))
     });
     let Some(Some((win, atoms))) = setup else {
@@ -423,10 +424,6 @@ impl Worker {
             .unwrap_or_default()
     }
 
-    fn wants(&self, kind: SubscribeKind) -> bool {
-        self.subscribed().contains(&kind)
-    }
-
     fn pump_events(&mut self) -> Result<()> {
         loop {
             match next_event(&mut self.deferred, || {
@@ -479,10 +476,13 @@ impl Worker {
     }
 
     fn on_owner_change(&mut self, selection: Atom, indicator: String) -> Result<()> {
-        if selection == self.atoms.clipboard && self.wants(SubscribeKind::Clipboard) {
+        // A kind subscribed but not yet snapshotted is left to its snapshot.
+        let listening =
+            |kind| self.snapshotted_kinds.contains(&kind) && self.subscribed().contains(&kind);
+        if selection == self.atoms.clipboard && listening(SubscribeKind::Clipboard) {
             self.clipboard_changed(false, Some(indicator))?;
         } else if selection == self.atoms.primary
-            && self.wants(SubscribeKind::Primary)
+            && listening(SubscribeKind::Primary)
             && self.opts.capture_primary
         {
             self.primary_changed(false)?;
@@ -509,15 +509,38 @@ impl Worker {
                 continue;
             }
             match kind {
-                SubscribeKind::Clipboard => self.clipboard_changed(true, None)?,
+                SubscribeKind::Clipboard => {
+                    self.drop_covered_changes(self.atoms.clipboard)?;
+                    self.clipboard_changed(true, None)?;
+                }
                 SubscribeKind::Primary => {
                     if self.opts.capture_primary {
+                        self.drop_covered_changes(self.atoms.primary)?;
                         self.primary_changed(true)?;
                     }
                 }
             }
         }
         self.snapshotted_kinds = kinds;
+        Ok(())
+    }
+
+    /// Forget the ownership changes of `selection` that the snapshot about to
+    /// be read covers, so that one copy is not reported twice. The server
+    /// sends every earlier change before it answers the owner query.
+    fn drop_covered_changes(&mut self, selection: Atom) -> Result<()> {
+        session::selection_owner(&self.conn, selection);
+        while let Some(event) = worker_event(self.conn.poll_for_event())? {
+            self.deferred.try_push(event)?;
+        }
+        let server = &mut self.server;
+        self.deferred.retain(|event| match event {
+            Event::XfixesSelectionNotify(change) if change.selection == selection => {
+                server.note_owner_change(change);
+                false
+            }
+            _ => true,
+        });
         Ok(())
     }
 
@@ -898,10 +921,11 @@ impl Worker {
             .converted(result)?
             .map(|(_, value)| value)
             .unwrap_or_default();
-        if !targets.len().is_multiple_of(4) {
-            return Ok(());
-        }
-        let (chunks, _) = targets.as_chunks::<4>();
+        // A list that is not whole atoms saves nothing, and is refused below.
+        let chunks: &[[u8; 4]] = match targets.as_chunks::<4>() {
+            (chunks, []) => chunks,
+            _ => &[],
+        };
         let atoms: Vec<Atom> = chunks
             .iter()
             .map(|chunk| Atom::from_ne_bytes(*chunk))

@@ -3618,6 +3618,232 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
     stop_owner(&stop, owner);
 }
 
+/// Convert `CLIPBOARD` to `target` as another application would: the reply's
+/// type and bytes, or `None` when the owner refuses.
+fn ask_clipboard(conn: &RustConnection, win: Window, target: &[u8]) -> Option<(Atom, Vec<u8>)> {
+    let property = intern(conn, b"ASKED");
+    conn.convert_selection(
+        win,
+        intern(conn, b"CLIPBOARD"),
+        intern(conn, target),
+        property,
+        x11rb::CURRENT_TIME,
+    )
+    .expect("convert")
+    .check()
+    .expect("convert check");
+    conn.flush().expect("flush");
+    if wait_notify(conn).property == 0 {
+        return None;
+    }
+    let reply = xproto::get_property(conn, true, win, property, xproto::AtomEnum::ANY, 0, 1024)
+        .expect("property")
+        .reply()
+        .expect("property value");
+    Some((reply.type_, reply.value))
+}
+
+#[test]
+fn a_string_request_is_answered_in_latin_1_or_refused() {
+    let Some((_guard, xvfb)) = fixture("a_string_request_is_answered_in_latin_1_or_refused") else {
+        return;
+    };
+    let transfer = X11Transfer::connect(Some(xvfb.addr())).unwrap();
+    let (conn, win) = make_scratch(xvfb.addr()).expect("requestor");
+    let string = intern(&conn, b"STRING");
+    let utf8 = intern(&conn, b"UTF8_STRING");
+    let text = "caf\u{e9}".as_bytes().to_vec();
+    transfer
+        .write(&[
+            ("text/plain;charset=utf-8".into(), text.clone()),
+            ("text/plain".into(), text.clone()),
+        ])
+        .unwrap();
+    assert_eq!(
+        ask_clipboard(&conn, win, b"STRING"),
+        Some((string, b"caf\xe9".to_vec()))
+    );
+    assert_eq!(
+        ask_clipboard(&conn, win, b"TEXT"),
+        Some((utf8, text.clone()))
+    );
+    // Our own capture must read back what was written, or the daemon takes
+    // its own write for a new copy.
+    assert_eq!(transfer.read("text/plain", 1024).unwrap(), text);
+    // Bytes that are not UTF-8 are Latin-1 already.
+    transfer
+        .write(&[("text/plain".into(), b"caf\xe9".to_vec())])
+        .unwrap();
+    assert_eq!(
+        ask_clipboard(&conn, win, b"STRING"),
+        Some((string, b"caf\xe9".to_vec()))
+    );
+    transfer
+        .write(&[("text/plain;charset=utf-8".into(), "\u{20ac}".into())])
+        .unwrap();
+    assert_eq!(ask_clipboard(&conn, win, b"STRING"), None);
+}
+
+#[test]
+fn a_malformed_save_list_is_refused() {
+    let Some((_guard, xvfb)) = fixture("a_malformed_save_list_is_refused") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("dying owner");
+    let manager = intern(&conn, b"CLIPBOARD_MANAGER");
+    let manager_win = wait_owner(&conn, manager);
+    let save_targets = intern(&conn, b"SAVE_TARGETS");
+    xproto::set_selection_owner(&conn, win, intern(&conn, b"CLIPBOARD"), x11rb::CURRENT_TIME)
+        .expect("own")
+        .check()
+        .expect("own check");
+    send_save_targets(&conn, manager_win, save_targets, 0).expect("send SAVE_TARGETS");
+    let answer = poll_until(Duration::from_secs(8), || {
+        while let Some(event) = conn.poll_for_event().expect("poll") {
+            match event {
+                Event::SelectionRequest(req) => {
+                    let listing = req.target == save_targets;
+                    if listing {
+                        xproto::change_property(
+                            &conn,
+                            PropMode::REPLACE,
+                            req.requestor,
+                            req.property,
+                            xproto::AtomEnum::ATOM,
+                            8,
+                            3,
+                            &[1, 2, 3],
+                        )
+                        .expect("write list")
+                        .check()
+                        .expect("write list check");
+                    }
+                    send_notify(
+                        &conn,
+                        req.requestor,
+                        req.time,
+                        req.selection,
+                        req.target,
+                        if listing { req.property } else { 0 },
+                    )
+                    .expect("notify");
+                    conn.flush().expect("flush");
+                }
+                Event::SelectionNotify(notify) if notify.selection == manager => {
+                    return Some(notify.property);
+                }
+                _ => {}
+            }
+        }
+        None
+    });
+    assert_eq!(answer, Some(0), "the dying owner waits for a reply");
+}
+
+/// A copy made while the start snapshot waits on the other selection is
+/// read by the snapshot of its own, and must not be reported again.
+fn one_report_at_start(test: &str, first: SubscribeKind) {
+    let Some((_guard, xvfb)) = fixture(test) else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let (second, held, copied, origin) = match first {
+        SubscribeKind::Clipboard => (
+            SubscribeKind::Primary,
+            "CLIPBOARD",
+            "PRIMARY",
+            CaptureOrigin::Primary,
+        ),
+        SubscribeKind::Primary => (
+            SubscribeKind::Clipboard,
+            "PRIMARY",
+            "CLIPBOARD",
+            CaptureOrigin::Clipboard,
+        ),
+    };
+    let (gate, asked, release, _response) = make_targets_gate();
+    let owner = |selection, targets_gate| {
+        let behavior = OwnerConfig {
+            selection,
+            text: Arc::new(Mutex::new(b"at start".to_vec())),
+            html: Arc::new(Mutex::new(b"<p>at start</p>".to_vec())),
+            silent: false,
+            refuse_timestamp: false,
+            incr_threshold: 0,
+            truncate_incr: false,
+            reown: Arc::new(AtomicUsize::new(0)),
+            owned: Arc::new(AtomicBool::new(false)),
+            targets_gate,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = spawn_owner(
+            &display,
+            behavior.clone(),
+            stop.clone(),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(None)),
+        );
+        assert!(poll_until(Duration::from_secs(5), || behavior
+            .owned
+            .load(Ordering::SeqCst)
+            .then_some(()))
+        .is_some());
+        (behavior, stop, handle)
+    };
+    let (_, stop_held, held_owner) = owner(held, Some(gate));
+    let (behavior, stop, handle) = owner(copied, None);
+    let mut monitor = X11Monitor::connect(Some(&display), default_opts(true, 0)).unwrap();
+    monitor.subscribe(&[first, second]).unwrap();
+    asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the start snapshot asks for TARGETS");
+    behavior.reown.fetch_add(1, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(300));
+    release.send(()).expect("release the snapshot");
+
+    let mut reports = |budget: Duration| {
+        let deadline = Instant::now() + budget;
+        let mut initial = Vec::new();
+        while Instant::now() < deadline {
+            let events = monitor.poll(Duration::from_millis(50)).unwrap();
+            initial.extend(
+                events
+                    .into_iter()
+                    .filter(|event| event.origin == origin)
+                    .map(|event| event.initial),
+            );
+        }
+        initial
+    };
+    assert_eq!(reports(Duration::from_secs(1)), [true], "one start report");
+    behavior.reown.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(reports(Duration::from_secs(1)), [false], "a later copy");
+    stop_owner(&stop, handle);
+    stop_owner(&stop_held, held_owner);
+}
+
+#[test]
+fn a_clipboard_copy_at_start_is_reported_once() {
+    one_report_at_start(
+        "a_clipboard_copy_at_start_is_reported_once",
+        SubscribeKind::Primary,
+    );
+}
+
+#[test]
+fn a_primary_selection_at_start_is_reported_once() {
+    one_report_at_start(
+        "a_primary_selection_at_start_is_reported_once",
+        SubscribeKind::Clipboard,
+    );
+}
+
 // ---------------------------------------------------------------------------
 // SAVE_TARGETS as a selection conversion (freedesktop ClipboardManager)
 // ---------------------------------------------------------------------------

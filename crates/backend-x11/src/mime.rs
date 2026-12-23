@@ -45,7 +45,7 @@ pub fn offered_mimes(targets: &[String]) -> Vec<String> {
         .any(|name| name == "UTF8_STRING" || name == "STRING");
     let mut out = Vec::new();
     for name in targets {
-        if name == "TARGETS" || name == "TIMESTAMP" || (name == "TEXT" && has_text) {
+        if is_meta_target(name) || (name == "TEXT" && has_text) {
             continue;
         }
         if let Some(canonical) = x11_to_canonical(name) {
@@ -256,6 +256,22 @@ mod tests {
             ["text/plain", "x-os/FooBar"]
         );
         assert_eq!(offered_mimes(&names(&["TEXT"])), ["text/plain"]);
+    }
+
+    #[test]
+    fn a_meta_target_is_not_a_format() {
+        let targets = [
+            "TARGETS",
+            "TIMESTAMP",
+            "MULTIPLE",
+            "SAVE_TARGETS",
+            "DELETE",
+            "INSERT_SELECTION",
+            "INSERT_PROPERTY",
+            "UTF8_STRING",
+        ]
+        .map(String::from);
+        assert_eq!(offered_mimes(&targets), ["text/plain;charset=utf-8"]);
     }
 
     #[test]
