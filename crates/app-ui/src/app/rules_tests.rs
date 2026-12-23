@@ -1,0 +1,116 @@
+//! Settings > Privacy > Rules per program, driven headlessly.
+use serde_json::json;
+
+use super::rules_test_rig::Window;
+
+fn two_rules() -> Window {
+    Window::privacy(json!({"rules": [
+        {"app": "alpha", "store": false},
+        {"app": "beta", "skip": ["html"]},
+    ]}))
+}
+
+#[test]
+fn move_up_and_down_swap_rows() {
+    let window = two_rules();
+    window.click("Move down", 0);
+    assert_eq!(
+        window.staged_rules(),
+        Some(json!([
+            {"app": "beta", "skip": ["html"]},
+            {"app": "alpha", "store": false},
+        ]))
+    );
+    window.click("Move up", 1);
+    assert_eq!(window.dirty(), Vec::<String>::new());
+}
+
+#[test]
+fn a_malformed_row_survives_apply_and_is_marked() {
+    let broken = json!({"app": "bad", "store": "sometimes", "note": "mine", "skip": "video"});
+    let nameless = json!({"store": false});
+    let junk = json!("not a table");
+    let window = Window::privacy(json!({"rules": [
+        broken, nameless, junk, {"app": "beta", "color": "red"},
+    ]}));
+    assert!(window.shows("Broken rule, kept in the file as written. Check: .store, .skip"));
+    assert!(window.shows("This rule has no program name, so it is ignored."));
+    assert!(window.shows("This entry is not a rule, so it is ignored."));
+    // Only the last rule is edited.
+    window.click("RTF", 2);
+    let edited = json!([
+        broken, nameless, junk, {"app": "beta", "color": "red", "skip": ["rtf"]},
+    ]);
+    assert_eq!(window.apply(), vec![("privacy.rules".to_string(), edited)]);
+}
+
+#[test]
+fn editing_a_broken_rule_keeps_what_was_not_touched() {
+    let window = Window::privacy(json!({"rules": [{
+        "app": "bad", "store": "sometimes", "note": "mine",
+        "skip": ["video", "html"], "ignore_patterns": [7, "a"],
+    }]}));
+    window.click("HTML", 0);
+    window.click("Pictures", 0);
+    assert_eq!(
+        window.staged_rules(),
+        Some(json!([{
+            "app": "bad", "store": "sometimes", "note": "mine",
+            "skip": ["video", "image"], "ignore_patterns": [7, "a"],
+        }]))
+    );
+}
+
+#[test]
+fn an_untouched_list_stages_nothing() {
+    let window = Window::privacy(json!({"rules": [
+        {"app": "bad", "store": 3, "skip": "video", "ignore_patterns": "("},
+        {"nonsense": true},
+    ]}));
+    assert!(window.shows("Rules per program"));
+    assert!(window.shows("Move down"));
+    assert_eq!(window.dirty(), Vec::<String>::new());
+    assert_eq!(window.state.lock().unwrap().field_errors.len(), 0);
+}
+
+#[test]
+fn adding_and_removing_a_rule_without_saved_rules_leaves_nothing_to_apply() {
+    let window = Window::privacy(json!({}));
+    assert!(window.shows("Rules are checked from top to bottom"));
+    window.click("Add rule", 0);
+    assert!(window.shows("Enter a program name or * before saving."));
+    assert_eq!(window.dirty(), Vec::<String>::new());
+    window.click("Program name, or * for every program", 0);
+    window.type_text("gedit");
+    assert_eq!(window.staged_rules(), Some(json!([{"app": "gedit"}])));
+    window.click("Store nothing", 0);
+    assert_eq!(
+        window.staged_rules(),
+        Some(json!([{"app": "gedit", "store": false}]))
+    );
+    window.click("Remove", 0);
+    assert_eq!(window.dirty(), Vec::<String>::new());
+}
+
+#[test]
+fn an_invalid_pattern_is_refused_and_the_typed_text_stays() {
+    let window = Window::privacy(json!({"rules": [{"app": "alpha", "ignore_patterns": ["ab"]}]}));
+    window.click("ab", 0);
+    window.type_text("(");
+    assert_eq!(window.dirty(), Vec::<String>::new());
+    assert!(window.shows(crate::strings::text("config.invalid_pattern")));
+    assert!(window
+        .texts()
+        .iter()
+        .any(|text| text.contains('(') && text.replace('(', "") == "ab"));
+}
+
+#[test]
+fn revert_restores_the_saved_rules() {
+    let window = two_rules();
+    window.click("Remove", 0);
+    assert!(!window.shows("alpha"));
+    window.click("Revert", 0);
+    assert!(window.shows("alpha"));
+    assert_eq!(window.dirty(), Vec::<String>::new());
+}

@@ -61,6 +61,7 @@ pub struct ConfigWindowState {
     /// Setting whose text field takes keyboard focus on the next frame.
     pub focus_field: Option<String>,
     pub(crate) key_editor: super::popup_keys_ui::KeyEditor,
+    pub(super) rules: super::rules_ui::RulesEditor,
 }
 
 impl ConfigWindowState {
@@ -111,6 +112,7 @@ impl ConfigWindowState {
             field_errors: std::collections::HashMap::new(),
             focus_field: None,
             key_editor: super::popup_keys_ui::KeyEditor::default(),
+            rules: super::rules_ui::RulesEditor::default(),
         }
     }
 }
@@ -204,6 +206,8 @@ pub fn render_config_viewport(
     let mut stage_edits: Vec<(String, Value)> = Vec::new();
     let mut invalid_edits: Vec<String> = Vec::new();
     let mut theme_changed = false;
+    // Settings whose new value cannot be saved and says so itself.
+    let mut unstage: Vec<String> = Vec::new();
     let mut perm_send: Vec<ipc_bridge::UiCmd> = Vec::new();
     let mut perm_save = false;
     let mut perm_cancel = false;
@@ -640,6 +644,15 @@ pub fn render_config_viewport(
                                 *draft = value.to_string();
                                 stage_edits.push((key.clone(), value));
                             }
+                        } else if *kind == config_model::Kind::Rules {
+                            let list = serde_json::from_str(current)
+                                .unwrap_or_else(|_| Value::Array(Vec::new()));
+                            config.rules.sync(&list);
+                            match config.rules.show(ui) {
+                                Some(Ok(value)) => stage_edits.push((key.clone(), value)),
+                                Some(Err(())) => unstage.push(key.clone()),
+                                None => {}
+                            }
                         } else if *kind == config_model::Kind::Enum {
                             let mut picked = current.clone();
                             egui::ComboBox::from_id_salt(("cfg_enum", key.as_str()))
@@ -781,6 +794,12 @@ pub fn render_config_viewport(
             }
         }
     }
+    for key in unstage.into_iter().filter(|_| accept_edits) {
+        if let Some(doc) = &mut config.doc {
+            doc.unstage(&key);
+            config.field_errors.remove(&key);
+        }
+    }
     for key in invalid_edits.into_iter().filter(|_| accept_edits) {
         if let Some(doc) = &mut config.doc {
             doc.unstage(&key);
@@ -810,6 +829,7 @@ pub fn render_config_viewport(
         config.pending_apply.clear();
         config.edits.clear();
         config.field_errors.clear();
+        config.rules = super::rules_ui::RulesEditor::default();
         config.doc = None;
         send(ipc_bridge::UiCmd::BackupRestore(config.backup_path.clone()));
     }
@@ -830,6 +850,7 @@ pub fn render_config_viewport(
         }
         config.edits.clear();
         config.field_errors.clear();
+        config.rules = super::rules_ui::RulesEditor::default();
     }
     if do_apply && !config.restore_pending {
         if let Some(doc) = config.doc.as_ref() {

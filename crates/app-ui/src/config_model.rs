@@ -51,6 +51,8 @@ pub enum Kind {
     /// List of regular expressions, edited one per line (patterns may
     /// contain commas).
     PatternList,
+    /// List of per-program capture rules.
+    Rules,
 }
 
 /// One row of the settings matrix.
@@ -301,6 +303,12 @@ pub const ROWS: &[Row] = &[
         tab: Tab::Privacy,
         kind: Kind::PatternList,
         label: "config.privacy_ignore_patterns",
+    },
+    Row {
+        key: "privacy.rules",
+        tab: Tab::Privacy,
+        kind: Kind::Rules,
+        label: "config.rules_title",
     },
     Row {
         key: "tray.enabled",
@@ -615,6 +623,10 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
             Ok(())
         }
         Kind::PasteChords => validate_paste_chords(value),
+        // Entries are kept as written, broken ones too; the editor checks
+        // what was typed.
+        Kind::Rules if value.is_array() => Ok(()),
+        Kind::Rules => Err("config.invalid_type".to_string()),
     }
 }
 
@@ -693,7 +705,7 @@ pub fn parse_edit(kind: Kind, text: &str) -> Option<Value> {
                 .map(|line| Value::String(line.to_string()))
                 .collect(),
         )),
-        Kind::ChordMap | Kind::PasteChords => serde_json::from_str(text).ok(),
+        Kind::ChordMap | Kind::PasteChords | Kind::Rules => serde_json::from_str(text).ok(),
     }
 }
 
@@ -816,7 +828,12 @@ impl ConfigDoc {
         } else {
             Some(value.clone())
         };
-        if self.get(key) == comparable.as_ref() {
+        // An empty list of rules is not written, so it reads back as absent.
+        let no_rules = Value::Array(Vec::new());
+        let saved = self
+            .get(key)
+            .or_else(|| (key == "privacy.rules").then_some(&no_rules));
+        if saved == comparable.as_ref() {
             self.staged.remove(key);
         } else {
             self.staged.insert(key.to_string(), value);
