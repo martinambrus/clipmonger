@@ -614,9 +614,8 @@ fn incr_receive(
             "INCR payload of {total} bytes exceeds {max_bytes} bytes"
         )));
     }
-    // ACK the announce so the owner starts sending chunks.
-    let _ = xproto::delete_property(conn, requestor, property);
-    let _ = conn.flush();
+    // Reading the announce deleted it, which ACKed it. Deleting again could
+    // erase the first chunk.
     let mut buf = Vec::new();
     loop {
         if Instant::now() >= deadline {
@@ -1459,5 +1458,151 @@ mod self_write_alias_tests {
             both.for_target("STRING").map(|(_, bytes)| bytes),
             Some(b"plain".as_slice())
         );
+    }
+}
+
+#[cfg(test)]
+mod incr_receive_tests {
+    use super::*;
+    use std::io::BufRead as _;
+    use std::process::{Child, Command, Stdio};
+    use x11rb14::protocol::Event;
+
+    struct TestServer(Child);
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            // SIGTERM rather than `Child::kill`, so the server removes its
+            // lock file and socket.
+            if let Ok(pid) = i32::try_from(self.0.id()) {
+                // Safety: the child is not reaped yet, so the id is still ours.
+                #[allow(unsafe_code)]
+                unsafe {
+                    libc::kill(pid, libc::SIGTERM);
+                }
+            }
+            let _ = self.0.wait();
+        }
+    }
+
+    fn start_server() -> Option<(TestServer, String)> {
+        let spawned = Command::new("Xvfb")
+            .args(["-displayfd", "1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut server = match spawned {
+            Ok(child) => TestServer(child),
+            Err(e) => {
+                assert!(
+                    std::env::var_os("CLIPMONGER_XVFB_REQUIRED").is_none(),
+                    "required Xvfb unavailable: {e}"
+                );
+                eprintln!("SKIP ALL (incr_receive): {e}");
+                return None;
+            }
+        };
+        let mut number = String::new();
+        std::io::BufReader::new(server.0.stdout.take().expect("piped stdout"))
+            .read_line(&mut number)
+            .expect("display number");
+        assert!(!number.trim().is_empty(), "Xvfb exited without a display");
+        Some((server, format!(":{}", number.trim())))
+    }
+
+    fn write_chunk(conn: &RustConnection, window: Window, property: Atom, chunk: &[u8]) {
+        xproto::change_property(
+            conn,
+            xproto::PropMode::REPLACE,
+            window,
+            property,
+            Atom::from(AtomEnum::STRING),
+            8,
+            u32::try_from(chunk.len()).expect("small chunk"),
+            chunk,
+        )
+        .expect("write chunk")
+        .check()
+        .expect("write chunk check");
+    }
+
+    /// An owner may write its first chunk as soon as the announce is deleted,
+    /// before the receiver does anything else.
+    #[test]
+    fn a_first_chunk_written_right_after_the_announce_is_kept() {
+        let Some((_server, display)) = start_server() else {
+            return;
+        };
+        let (conn, screen) = x11rb14::connect(Some(&display)).expect("requestor");
+        let requestor = conn.generate_id().expect("window id");
+        xproto::create_window(
+            &conn,
+            x11rb14::COPY_DEPTH_FROM_PARENT,
+            requestor,
+            conn.setup().roots[screen].root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            xproto::WindowClass::INPUT_OUTPUT,
+            x11rb14::COPY_FROM_PARENT,
+            &xproto::CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .expect("create")
+        .check()
+        .expect("create check");
+        let property = xproto::intern_atom(&conn, false, b"INCR_TEST")
+            .expect("intern")
+            .reply()
+            .expect("intern reply")
+            .atom;
+
+        let (owner, _) = x11rb14::connect(Some(&display)).expect("owner");
+        xproto::change_window_attributes(
+            &owner,
+            requestor,
+            &xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .expect("watch")
+        .check()
+        .expect("watch check");
+        write_chunk(&owner, requestor, property, b"first ");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let sender = std::thread::spawn(move || {
+            let mut rest = [b"second".as_slice(), b""].into_iter();
+            let mut next = rest.next();
+            while let Some(chunk) = next {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                match owner.poll_for_event().expect("owner poll") {
+                    Some(Event::PropertyNotify(event))
+                        if event.atom == property && event.state == xproto::Property::DELETE =>
+                    {
+                        write_chunk(&owner, requestor, property, chunk);
+                        next = rest.next();
+                    }
+                    Some(_) => {}
+                    None => std::thread::sleep(POLL_STEP),
+                }
+            }
+        });
+
+        let (_, received) = incr_receive(
+            &conn,
+            requestor,
+            property,
+            &12u32.to_ne_bytes(),
+            1024,
+            deadline,
+            &mut |_| false,
+            &mut DeferredQueue::new(),
+        )
+        .expect("transfer");
+        sender.join().expect("owner thread");
+        assert_eq!(String::from_utf8_lossy(&received), "first second");
     }
 }
