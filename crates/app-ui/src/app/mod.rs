@@ -107,7 +107,12 @@ struct PopupFrame {
     grown_from: Option<(i32, i32)>,
     /// Wayland: how many undone grows may be requested again.
     regrows_left: u8,
+    /// Size and top-left to return to after the QR view grew the popup.
+    before_qr: Option<PlacedSize>,
 }
+
+/// Physical size and top-left of the popup.
+type PlacedSize = ((i32, i32), Option<(i32, i32)>);
 
 /// Undone grows requested again per show.
 const REGROW_LIMIT: u8 = 3;
@@ -124,6 +129,23 @@ impl PopupFrame {
             || placement::popup_size(fit, scale, work),
             |top| placement::popup_size_from_top(fit, scale, work, top),
         )
+    }
+
+    /// Ask the window for the frame's size and, where known, its position.
+    #[allow(clippy::cast_precision_loss)]
+    fn send(&self, ctx: &egui::Context) {
+        let (w, h) = self.size;
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+            w as f32 / self.scale,
+            h as f32 / self.scale,
+        )));
+        if let Some(pos) = self.pos {
+            let ppp = ctx.pixels_per_point();
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                pos.0 as f32 / ppp,
+                pos.1 as f32 / ppp,
+            )));
+        }
     }
 }
 
@@ -1629,6 +1651,17 @@ impl PopupApp {
             let egui_pos = egui::pos2(pos.0 as f32 / ppp, pos.1 as f32 / ppp);
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui_pos));
         }
+        // A re-placement while the QR view is up sizes for the code; closing it
+        // goes back to what the list needs.
+        let before_qr = work
+            .filter(|_| self.qr.visible() && desktop.supports_global_position)
+            .zip(self.popup_fit)
+            .map(|(work, fit)| {
+                let size = PopupFrame::size_for(work, scale, top, fit);
+                let mut listed = desktop.clone();
+                listed.popup_physical_size = size;
+                (size, placement::place_with_context(self.placement, &listed))
+            });
         self.popup_frame = work.map(|work| PopupFrame {
             work,
             scale,
@@ -1637,6 +1670,7 @@ impl PopupApp {
             top,
             grown_from: None,
             regrows_left: REGROW_LIMIT,
+            before_qr,
         });
     }
 
@@ -1670,25 +1704,43 @@ impl PopupApp {
             return;
         }
         if grows {
+            if self.qr.visible() && frame.before_qr.is_none() {
+                frame.before_qr = Some((frame.size, frame.pos));
+            }
             if frame.pos.is_none() {
                 frame.grown_from = Some(actual);
             }
             frame.size = (frame.size.0.max(width), frame.size.1.max(height));
         }
-        let (w, h) = frame.size;
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-            w as f32 / frame.scale,
-            h as f32 / frame.scale,
-        )));
         if let Some(pos) = frame.pos {
-            let pos = placement::place(self.placement, pos, &[frame.work], frame.size);
-            frame.pos = Some(pos);
-            let ppp = ctx.pixels_per_point();
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                pos.0 as f32 / ppp,
-                pos.1 as f32 / ppp,
-            )));
+            frame.pos = Some(placement::place(
+                self.placement,
+                pos,
+                &[frame.work],
+                frame.size,
+            ));
         }
+        frame.send(ctx);
+    }
+
+    /// Undo the growth of the QR view once it closes. A list that has come to
+    /// need more room in the meantime grows again on its next pass.
+    #[allow(clippy::cast_possible_truncation)]
+    fn restore_popup(&mut self, ctx: &egui::Context) {
+        let Some(frame) = self.popup_frame.as_mut() else {
+            return;
+        };
+        let Some((size, pos)) = frame.before_qr.take() else {
+            return;
+        };
+        if frame.pos.is_none() {
+            // Mutter may answer the shrink with the old size, as with a grow.
+            let viewport = ctx.viewport_rect().size() * frame.scale;
+            frame.grown_from = Some((viewport.x.round() as i32, viewport.y.round() as i32));
+        }
+        frame.size = size;
+        frame.pos = pos;
+        frame.send(ctx);
     }
 }
 
