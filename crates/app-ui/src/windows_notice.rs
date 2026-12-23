@@ -1,9 +1,11 @@
 //! Clipboard-only feedback through the UI's existing tray icon.
-use std::sync::atomic::{AtomicPtr, Ordering};
-use windows::core::GUID;
-use windows::Win32::Foundation::HWND;
+use crate::tray_identity::{self, Address, Claim, Identity};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use windows::core::{GUID, HSTRING};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_GUID, NIF_INFO, NIIF_INFO, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_GUID, NIF_INFO, NIIF_INFO, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 
 /// Upper half of every tray identity: the ASCII bytes of "clipmong".
@@ -48,22 +50,68 @@ fn guid_for_path(path: &str) -> u128 {
     TRAY_GUID_PREFIX | u128::from(hash)
 }
 
+/// Claim the tray GUID for the life of this process. Windows drops the mutex
+/// with the last handle, so a killed process leaves no claim behind.
+#[must_use]
+pub fn claim_tray_identity() -> Claim {
+    let name = HSTRING::from(format!("Local\\ClipmongerTray-{:032x}", tray_guid()));
+    // SAFETY: the name is terminated and outlives the call; GetLastError is
+    // read before any other call, and only a handle just opened is closed.
+    #[allow(unsafe_code)]
+    unsafe {
+        match CreateMutexW(None, false, &name) {
+            // A handle kept here would outlive the owner and block the next.
+            Ok(handle) if GetLastError() == ERROR_ALREADY_EXISTS => {
+                let _ = CloseHandle(handle);
+                Claim::Theirs
+            }
+            // Never closed: the open handle is the claim.
+            Ok(_) => Claim::Ours,
+            Err(_) => Claim::Unknown,
+        }
+    }
+}
+
+/// Remove the icon a dead process left under the tray GUID. Failing is normal:
+/// there is usually none.
+pub fn delete_stale_icon() {
+    let data = NOTIFYICONDATAW {
+        cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
+        uFlags: NIF_GUID,
+        guidItem: GUID::from_u128(tray_guid()),
+        ..Default::default()
+    };
+    // SAFETY: data is initialized and valid for this synchronous call.
+    #[allow(unsafe_code)]
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &raw const data);
+    }
+}
+
 static TRAY_WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+static TRAY_HAS_GUID: AtomicBool = AtomicBool::new(false);
 
 /// Retain the handle while the launcher retains the tray icon.
-pub fn set_tray_window(hwnd: *mut std::ffi::c_void) {
+pub fn set_tray_window(hwnd: *mut std::ffi::c_void, identity: Identity) {
+    TRAY_HAS_GUID.store(identity == Identity::Guid, Ordering::Relaxed);
     TRAY_WINDOW.store(hwnd, Ordering::Relaxed);
 }
 
-fn balloon_data(hwnd: HWND, message: &str) -> NOTIFYICONDATAW {
+fn balloon_data(hwnd: HWND, address: Address, message: &str) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
         hWnd: hwnd,
-        uFlags: NIF_GUID | NIF_INFO,
-        guidItem: GUID::from_u128(tray_guid()),
+        uFlags: NIF_INFO,
         dwInfoFlags: NIIF_INFO,
         ..Default::default()
     };
+    match address {
+        Address::Guid => {
+            data.uFlags |= NIF_GUID;
+            data.guidItem = GUID::from_u128(tray_guid());
+        }
+        Address::Id(id) => data.uID = id,
+    }
     for (out, ch) in data.szInfo.iter_mut().take(255).zip(message.encode_utf16()) {
         *out = ch;
     }
@@ -84,11 +132,19 @@ pub fn show(message: &str) {
     if hwnd.is_null() {
         return;
     }
-    let data = balloon_data(HWND(hwnd), message);
-    // SAFETY: data is initialized, terminated and valid for this synchronous call.
-    #[allow(unsafe_code)]
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &raw const data);
+    let identity = if TRAY_HAS_GUID.load(Ordering::Relaxed) {
+        Identity::Guid
+    } else {
+        Identity::WindowAndId
+    };
+    for address in tray_identity::addresses(identity) {
+        let data = balloon_data(HWND(hwnd), address, message);
+        // SAFETY: data is initialized, terminated and valid for this synchronous call.
+        #[allow(unsafe_code)]
+        let shown = unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const data) };
+        if shown.as_bool() {
+            break;
+        }
     }
 }
 
@@ -97,7 +153,11 @@ mod tests {
     use super::*;
     #[test]
     fn notice_modifies_the_existing_guid_icon_with_terminated_text() {
-        let data = balloon_data(HWND::default(), crate::strings::text("paste.manual"));
+        let data = balloon_data(
+            HWND::default(),
+            Address::Guid,
+            crate::strings::text("paste.manual"),
+        );
         assert_eq!(data.uFlags, NIF_GUID | NIF_INFO);
         assert_eq!(data.guidItem, GUID::from_u128(tray_guid()));
         let end = data.szInfo.iter().position(|ch| *ch == 0).unwrap();
@@ -106,9 +166,16 @@ mod tests {
             "Copied — paste it yourself"
         );
         assert_eq!(
-            balloon_data(HWND::default(), &"é".repeat(500)).szInfo[255],
+            balloon_data(HWND::default(), Address::Guid, &"é".repeat(500)).szInfo[255],
             0
         );
+    }
+
+    #[test]
+    fn notice_for_an_icon_without_the_guid_uses_its_number() {
+        let data = balloon_data(HWND::default(), Address::Id(2), "text");
+        assert_eq!(data.uFlags, NIF_INFO);
+        assert_eq!(data.uID, 2);
     }
 
     #[test]
