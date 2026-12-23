@@ -127,3 +127,51 @@ fn the_only_listed_switch_writes_its_key() {
         vec![("privacy.only_listed_programs".to_string(), json!(true))]
     );
 }
+
+const UNKNOWN: &str = "This desktop does not tell Clipmonger which program copied: rules for a program and the ignore list cannot apply. Rules for * still apply.";
+const NOTHING: &str = "Only listed programs are stored, so no copy is stored here.";
+
+/// The Privacy tab after the service answered `status`.
+fn after_status(status: Option<serde_json::Value>, only_listed: bool) -> Window {
+    let (cmds, _sent) = std::sync::mpsc::channel();
+    let (_events_tx, events) = std::sync::mpsc::channel();
+    let mut app = super::PopupApp::new(super::AppParts {
+        profile: "status-rig".into(),
+        cmds,
+        events,
+        tray: Box::new(|_, _| Vec::new()),
+        hold: None,
+        open: false,
+        status_period: super::STATUS_PERIOD,
+        trace: None,
+        allow_foreground: Box::new(|| {}),
+    });
+    app.on_bridge(super::UiEvent::Config(
+        json!({"config": {"privacy": {"only_listed_programs": only_listed}}}),
+    ));
+    if let Some(status) = status {
+        app.on_bridge(super::UiEvent::Status(status));
+    }
+    app.config().lock().unwrap().tab = "Privacy".into();
+    Window::over(std::sync::Arc::clone(app.config()))
+}
+
+#[test]
+fn the_unknown_program_note_follows_the_status() {
+    let unknown = after_status(Some(json!({"capture_program": false})), false);
+    assert!(unknown.shows(UNKNOWN));
+    assert!(!unknown.shows(NOTHING));
+    let listed = after_status(Some(json!({"capture_program": false})), true);
+    assert!(listed.shows(UNKNOWN));
+    assert!(listed.shows(NOTHING));
+    for status in [
+        Some(json!({"capture_program": true})),
+        Some(json!({})),
+        None,
+    ] {
+        let window = after_status(status.clone(), true);
+        assert!(window.shows("Rules per program"));
+        assert!(!window.shows(UNKNOWN), "{status:?}");
+        assert!(!window.shows(NOTHING), "{status:?}");
+    }
+}
