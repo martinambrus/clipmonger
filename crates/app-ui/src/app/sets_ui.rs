@@ -292,13 +292,14 @@ impl PopupApp {
             .replace("{last}", &last.to_string())
     }
 
-    /// Paint the `sets` list into `ui`, at most `list_height` tall, and
-    /// report what was clicked. Returns the overflow of the list content.
+    /// Paint the `sets` list into `ui`, ending at `bottom`, and report what
+    /// was clicked. Returns the list content's height minus the room for it,
+    /// which is negative when what stands above the list passes `bottom`.
     #[allow(clippy::too_many_lines)]
     pub(super) fn render_sets(
         &mut self,
         ui: &mut egui::Ui,
-        list_height: f32,
+        bottom: f32,
         demand: &mut Vec<crate::thumbnail_worker::Key>,
         clicks: &mut SetsClicks,
     ) -> f32 {
@@ -312,10 +313,12 @@ impl PopupApp {
                 "popup.empty"
             }));
         }
+        // Measured after the empty list's line, which takes room too.
+        let room = bottom - ui.cursor().top();
         let area = egui::ScrollArea::vertical()
             .animated(false)
             .min_scrolled_height(0.0)
-            .max_height(list_height)
+            .max_height(room.max(0.0))
             .id_salt("popup_sets")
             .show(ui, |ui| {
                 let mut clip_lines = 0;
@@ -407,7 +410,7 @@ impl PopupApp {
                     }
                 }
             });
-        area.content_size.y - list_height
+        area.content_size.y - room
     }
 
     /// One history clip line: thumbnail, cut preview, hover and menu.

@@ -11,6 +11,8 @@ mod edit_ui;
 mod marks_ui;
 mod paste_as_ui;
 mod paste_methods_ui;
+#[cfg(test)]
+mod popup_header_tests;
 mod popup_keys_ui;
 mod popup_ui;
 mod qr_ui;
