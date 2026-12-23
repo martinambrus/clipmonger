@@ -252,7 +252,7 @@ mod tests {
     struct Profile(std::path::PathBuf);
     impl Profile {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
+            let path = crate::test_dir::socket_root().join(format!(
                 "cm-visible-{}-{}",
                 std::process::id(),
                 uuid::Uuid::now_v7()

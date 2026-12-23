@@ -16,7 +16,13 @@ use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
 
 fn temp_dir(tag: &str) -> TestDir {
-    let dir = std::env::temp_dir().join(format!("cm-ui-push-{tag}-{}", std::process::id()));
+    // A socket path has a short limit, which a long `TMPDIR` alone can exceed.
+    let root = if cfg!(unix) {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = root.join(format!("cm-ui-push-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     TestDir(dir)
 }
