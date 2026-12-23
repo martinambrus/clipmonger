@@ -39,7 +39,7 @@ pub(super) fn run(client: &Client, cmd: &ConfigCmd) -> Result<ExitCode, IpcError
 }
 
 /// The daemon has its own working folder.
-fn absolute(path: &std::path::Path) -> Result<String, IpcError> {
+pub(super) fn absolute(path: &std::path::Path) -> Result<String, IpcError> {
     std::env::current_dir()
         .map_err(|error| IpcError::new("path", error.to_string()))?
         .join(path)
@@ -90,12 +90,12 @@ fn import(client: &Client, file: &std::path::Path, yes: bool) -> Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
-fn rows<'a>(reply: &'a Value, list: &str) -> &'a [Value] {
+pub(super) fn rows<'a>(reply: &'a Value, list: &str) -> &'a [Value] {
     reply[list].as_array().map_or(&[], Vec::as_slice)
 }
 
 /// Text from a settings file must not drive the terminal.
-fn printable(text: &str) -> String {
+pub(super) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c.is_control() {
@@ -107,7 +107,7 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
-fn print_plan(reply: &Value) {
+pub(super) fn print_plan(reply: &Value) {
     let text = |value: &Value| printable(value.as_str().unwrap_or_default());
     let shown = |value: &Value| {
         if value.is_null() {
