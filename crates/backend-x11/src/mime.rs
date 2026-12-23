@@ -3,6 +3,8 @@
 //! Canonical mapping is the seg-03 §2 X11 column; anything without a
 //! canonical row passes through as `x-os/<atom-name>`.
 
+use clipmonger_platform::types::{Error, Result};
+
 /// Map a canonical MIME name to its X11 target atom name.
 #[must_use]
 pub fn canonical_to_x11(canonical: &str) -> Option<&'static str> {
@@ -33,6 +35,24 @@ pub fn x11_to_canonical(name: &str) -> Option<String> {
         _ if name.starts_with("x-os/") => Some(name.to_string()),
         _ => Some(format!("x-os/{name}")),
     }
+}
+
+/// Bytes read as `canonical`, with text made UTF-8. `STRING`, read as
+/// `text/plain`, is Latin-1, though many programs send UTF-8 as `STRING`:
+/// bytes that are already UTF-8 are kept.
+///
+/// # Errors
+///
+/// [`Error::ReadLimit`] when the UTF-8 form is longer than `max_bytes`.
+pub fn text_from_x11(canonical: &str, bytes: Vec<u8>, max_bytes: u64) -> Result<Vec<u8>> {
+    if canonical != "text/plain" || std::str::from_utf8(&bytes).is_ok() {
+        return Ok(bytes);
+    }
+    let text: String = bytes.into_iter().map(char::from).collect();
+    if text.len() as u64 > max_bytes {
+        return Err(Error::ReadLimit("X11 selection over cap".to_string()));
+    }
+    Ok(text.into_bytes())
 }
 
 /// Canonical names of the formats behind an owner's target list, without
