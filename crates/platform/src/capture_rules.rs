@@ -2,7 +2,7 @@
 //! ever remove: the denylist, private markers, strict mode and the global
 //! never-store patterns are checked on their own.
 
-use clipmonger_core::config::ProgramRule;
+use clipmonger_core::config::{format_class, ProgramRule};
 
 use crate::paste_policy::normalized_app;
 
@@ -33,8 +33,20 @@ pub struct CaptureDecision {
     pub refusal: Option<Refusal>,
     /// The refusal is a rule's that names the program.
     pub named_refusal: bool,
+    /// Format classes to leave out.
+    pub skip: Vec<&'static str>,
+    /// One of the rules leaving formats out names the program.
+    pub named_skip: bool,
     /// Never-store patterns, one list per matched rule that has any.
     pub patterns: Vec<Vec<String>>,
+}
+
+impl CaptureDecision {
+    /// Whether the format `mime` is one to leave out.
+    #[must_use]
+    pub fn skips(&self, mime: &str) -> bool {
+        format_class(mime).is_some_and(|class| self.skip.contains(&class))
+    }
 }
 
 /// A Windows program is also known by the file name of its full path.
@@ -83,6 +95,12 @@ pub fn decide(rules: &[ProgramRule], only_listed: bool, windows: &[Vec<&str>]) -
             decision.refusal = Some(Refusal::Rule);
             decision.named_refusal |= rule.app.trim() != "*";
         }
+        for class in &rule.skip {
+            if !decision.skip.contains(class) {
+                decision.skip.push(class);
+            }
+        }
+        decision.named_skip |= !rule.skip.is_empty() && rule.app.trim() != "*";
         if !rule.ignore_patterns.is_empty() && !decision.patterns.contains(&rule.ignore_patterns) {
             decision.patterns.push(rule.ignore_patterns.clone());
         }
@@ -93,6 +111,9 @@ pub fn decide(rules: &[ProgramRule], only_listed: bool, windows: &[Vec<&str>]) -
 #[cfg(test)]
 #[path = "capture_rules_allow_tests.rs"]
 mod allow_tests;
+#[cfg(test)]
+#[path = "capture_rules_skip_tests.rs"]
+mod skip_tests;
 #[cfg(test)]
 #[path = "capture_rules_tests.rs"]
 mod tests;

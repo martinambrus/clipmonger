@@ -731,7 +731,13 @@ impl DaemonState {
             .lock()
             .map_err(|_| Error::Unavailable("config state poisoned".into()))?
             .clone();
-        let mut wanted = wanted_offers(&event, &cfg);
+        // A capture would leave out what the rules skip. Programs the
+        // clipboard does not name are recognised by the token instead.
+        let ids = event.source_apps.iter().map(String::as_str).collect();
+        let rules = self
+            .capture_decision(&[ids])
+            .map_err(|error| Error::Unavailable(error.message))?;
+        let mut wanted = wanted_offers(&event, &cfg, |mime| !rules.skips(mime));
         let rendering = take_office_rendering(&event, &mut wanted);
         let mut drops = limit_capture_offers(&mut wanted, &cfg.monitor);
         let mut payloads = Vec::new();

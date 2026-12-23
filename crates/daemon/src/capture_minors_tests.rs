@@ -514,7 +514,7 @@ fn raw_offer_cap_is_applied_before_prioritization() {
         mime: "text/plain".into(),
         bytes_hint: None,
     });
-    assert!(wanted_offers(&observed, &clipmonger_core::Config::default()).is_empty());
+    assert!(wanted_offers(&observed, &clipmonger_core::Config::default(), |_| true).is_empty());
 }
 
 #[test]
@@ -659,7 +659,7 @@ fn exactly_32_wanted_formats_keep_the_advertised_order() {
         })
         .collect();
     assert_eq!(
-        wanted_offers(&observed, &cfg)
+        wanted_offers(&observed, &cfg, |_| true)
             .into_iter()
             .map(|entry| entry.mime)
             .collect::<Vec<_>>(),

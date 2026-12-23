@@ -116,7 +116,7 @@ impl DaemonState {
         })
     }
 
-    fn own_write_pending(&self, origin: &str, event: &CaptureEvent) -> bool {
+    pub(super) fn own_write_pending(&self, origin: &str, event: &CaptureEvent) -> bool {
         let primary = if event.origin == CaptureOrigin::Primary {
             "-primary"
         } else {
@@ -146,6 +146,36 @@ impl DaemonState {
         }
         self.refuse_native(origin, event, transfer, (refusal, rules.named_refusal))?;
         Ok(None)
+    }
+
+    /// Count a copy of which the rules left nothing to store.
+    pub(super) fn record_emptied(
+        &self,
+        named: bool,
+        initial: bool,
+        primary: bool,
+    ) -> Result<(), IpcError> {
+        self.record_rule_refusal((Refusal::Rule, named), initial, primary)
+    }
+
+    /// Refuse a native copy that holds only formats the rules skip.
+    pub(super) fn refuse_emptied<T: ClipboardTransfer>(
+        &self,
+        origin: &str,
+        event: &CaptureEvent,
+        transfer: &T,
+        named: bool,
+    ) -> Result<(), IpcError> {
+        self.refuse_native(origin, event, transfer, (Refusal::Rule, named))
+    }
+
+    /// Offer to empty the clipboard of a native copy that was read and then
+    /// left with nothing to store.
+    pub(super) fn note_emptied(&self, origin: &str, event: &CaptureEvent) {
+        // Wayland could only compare a text, and there is none here.
+        if origin != "wayland" && event.origin != CaptureOrigin::Primary && !event.initial {
+            self.note_ruled_out(origin, event);
+        }
     }
 
     pub(super) fn refuse_unless_own_write<T: ClipboardTransfer>(
