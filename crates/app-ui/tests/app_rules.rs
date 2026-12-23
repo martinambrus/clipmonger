@@ -7877,3 +7877,48 @@ fn qr_close_restores_the_size_and_position_the_popup_had() {
         }
     }
 }
+
+#[test]
+fn qr_picture_only_compact_row_never_requests_text() {
+    let mut rig = Rig::opened();
+    rig.app = rig.app.with_sets_layout();
+    rig.push(UiEvent::HistoryChanged);
+    rig.show();
+    let commands = rig.cmds();
+    let tag = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        })
+        .expect("compact request");
+    let rows = json!([
+        {"id":id(1),"pinned":false,"last_used_ms":2,"preview":"QR preview","preview_truncated":false,"kind":"text","thumbnail_hash":null},
+        {"id":id(2),"pinned":false,"last_used_ms":1,"preview":"","preview_truncated":false,"kind":"image","thumbnail_hash":null},
+    ]);
+    rig.push(UiEvent::CompactHistory(tag.clone(), Ok(json!({"owner":tag.params.owner,"generation":tag.params.generation,"rows":rows,"cursor":null,"done":true,"bytes_read":0,"candidates":2}))));
+    rig.show();
+    rig.show();
+    let _ = rig.cmds();
+    // The picture row has no text to find it by: it is right under the other.
+    let above = popup_widget(&mut rig, "QR preview").rect;
+    let position = egui::pos2(above.center().x, above.bottom() + 20.0);
+    rig.input(egui::Event::PointerMoved(position));
+    rig.show();
+    for pressed in [true, false] {
+        rig.input(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.show();
+    }
+    assert!(rig.show().painted("Show QR code"));
+    let commands = rig.cmds();
+    assert!(
+        !commands.iter().any(|cmd| matches!(cmd, UiCmd::QrText(..))),
+        "{commands:?}"
+    );
+    qr_disabled_reason(&mut rig, "popup.qr_no_text");
+}

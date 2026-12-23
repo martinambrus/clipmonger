@@ -835,14 +835,15 @@ impl PopupApp {
                                         make_permanent_row = Some(clip_id);
                                         ui.close();
                                     }
-                                    show_qr |= self.qr_menu_item(
-                                        ui,
-                                        clip_id,
-                                        legacy
-                                            .as_ref()
-                                            .filter(|_| compact.is_none())
-                                            .map(|clip| clip.formats.as_slice()),
+                                    let no_text = compact.as_ref().map_or_else(
+                                        || {
+                                            legacy.as_ref().is_some_and(|clip| {
+                                                super::qr_ui::formats_lack_text(&clip.formats)
+                                            })
+                                        },
+                                        super::qr_ui::picture_only,
                                     );
+                                    show_qr |= self.qr_menu_item(ui, clip_id, no_text);
                                     paste_as = self.paste_as_menu(ui, clip_id).or(paste_as);
                                     if ui.button(strings::text("popup.delete")).clicked() {
                                         delete_row = Some(row);
