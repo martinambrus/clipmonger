@@ -68,6 +68,8 @@ pub struct ConfigWindowState {
     pub(super) rules: super::rules_ui::RulesEditor,
     /// Program whose rule the Privacy tab goes to, kept until it is drawn.
     pub(super) rule_focus: Option<String>,
+    /// Export and import on the Databases tab.
+    pub transfer: crate::transfer_panel::Panel,
 }
 
 impl ConfigWindowState {
@@ -122,6 +124,7 @@ impl ConfigWindowState {
             key_editor: super::popup_keys_ui::KeyEditor::default(),
             rules: super::rules_ui::RulesEditor::default(),
             rule_focus: None,
+            transfer: crate::transfer_panel::Panel::default(),
         }
     }
 }
@@ -231,6 +234,7 @@ pub fn render_config_viewport(
     let mut perm_begin_edit: Option<uuid::Uuid> = None;
     let mut perm_select: Option<usize> = None;
     let mut perm_confirm: Option<uuid::Uuid> = None;
+    let mut panel_cmds: Vec<ipc_bridge::UiCmd> = Vec::new();
     let send = |cmd: ipc_bridge::UiCmd| {
         let _ = cmds.send(cmd);
     };
@@ -248,6 +252,7 @@ pub fn render_config_viewport(
     if let Some(value) = config.key_editor.capture(ui, &keys, &hotkeys) {
         stage_edits.push(("popup.keys.*".to_string(), value));
     }
+    super::transfer_ui::poll(ui, &mut config.transfer, &mut panel_cmds);
     egui::CentralPanel::default().show(ui, |ui| {
         if config.restore_pending {
             ui.disable();
@@ -294,51 +299,59 @@ pub fn render_config_viewport(
             ui.separator();
         }
         if config.tab == "databases" && !filtering {
-            ui.label(strings::text("config.profile_path"));
-            ui.label(config.profile.display().to_string());
-            ui.separator();
-            ui.strong(strings::text("config.db_title"));
-            if let Some(cmd) = database_info(ui, &mut config) {
-                db_cmd = Some(cmd);
-            }
-            ui.separator();
-            if ui.button(strings::text("config.purge_removed")).clicked() {
-                do_purge = true;
-            }
-            if config.clear_history_confirm {
-                ui.label(strings::text("config.clear_history_confirm"));
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(strings::text("config.clear_history_yes"))
-                        .clicked()
-                    {
-                        do_clear = true;
-                        config.clear_history_confirm = false;
+            egui::ScrollArea::vertical()
+                .id_salt("databases_body")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.label(strings::text("config.profile_path"));
+                    ui.label(config.profile.display().to_string());
+                    ui.separator();
+                    ui.strong(strings::text("config.db_title"));
+                    if let Some(cmd) = database_info(ui, &mut config) {
+                        db_cmd = Some(cmd);
+                    }
+                    ui.separator();
+                    if ui.button(strings::text("config.purge_removed")).clicked() {
+                        do_purge = true;
+                    }
+                    if config.clear_history_confirm {
+                        ui.label(strings::text("config.clear_history_confirm"));
+                        ui.horizontal(|ui| {
+                            if ui
+                                .button(strings::text("config.clear_history_yes"))
+                                .clicked()
+                            {
+                                do_clear = true;
+                                config.clear_history_confirm = false;
+                            }
+                            if ui
+                                .button(strings::text("config.clear_history_no"))
+                                .clicked()
+                            {
+                                config.clear_history_confirm = false;
+                            }
+                        });
+                    } else if ui.button(strings::text("config.clear_history")).clicked() {
+                        config.clear_history_confirm = true;
+                    }
+                    ui.label(strings::text("config.backup_path"));
+                    ui.add(egui::TextEdit::singleline(&mut config.backup_path));
+                    if ui.button(strings::text("config.backup_create")).clicked() {
+                        do_backup = true;
                     }
                     if ui
-                        .button(strings::text("config.clear_history_no"))
+                        .add_enabled(
+                            !config.restore_pending,
+                            egui::Button::new(strings::text("config.backup_restore")),
+                        )
                         .clicked()
                     {
-                        config.clear_history_confirm = false;
+                        do_restore = true;
                     }
+                    ui.separator();
+                    let groups = config.perm_vm.group_names();
+                    super::transfer_ui::show(ui, &mut config.transfer, &groups, &mut panel_cmds);
                 });
-            } else if ui.button(strings::text("config.clear_history")).clicked() {
-                config.clear_history_confirm = true;
-            }
-            ui.label(strings::text("config.backup_path"));
-            ui.add(egui::TextEdit::singleline(&mut config.backup_path));
-            if ui.button(strings::text("config.backup_create")).clicked() {
-                do_backup = true;
-            }
-            if ui
-                .add_enabled(
-                    !config.restore_pending,
-                    egui::Button::new(strings::text("config.backup_restore")),
-                )
-                .clicked()
-            {
-                do_restore = true;
-            }
         } else if config.tab == "about" && !filtering {
             ui.label(strings::text("config.help_title"));
             ui.label(strings::text("config.about_version"));
@@ -811,7 +824,7 @@ pub fn render_config_viewport(
             Err(id) => config.error = strings::text(id).to_string(),
         }
     }
-    for cmd in perm_send {
+    for cmd in perm_send.into_iter().chain(panel_cmds) {
         send(cmd);
     }
     if theme_changed && !config.restore_pending && !do_restore {

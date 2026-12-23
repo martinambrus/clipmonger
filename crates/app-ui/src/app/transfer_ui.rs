@@ -1,0 +1,674 @@
+//! The Export and Import parts of the Databases tab, and what the app does
+//! with the answers.
+
+use std::time::Instant;
+
+use clipmonger_ipc::proto::IpcError;
+use serde_json::Value;
+
+use super::{settings_ui, PopupApp};
+use crate::ipc_bridge::UiCmd;
+use crate::strings;
+use crate::transfer_panel::{Busy, Checked, Outcome, Panel, Request, POLL_EVERY};
+
+/// Most lines of one list in a summary; the rest are counted.
+const LIST_SHOWN: usize = 20;
+
+/// Longest old or new value shown in a list of settings changes.
+const VALUE_SHOWN: usize = 200;
+
+impl PopupApp {
+    pub(super) fn on_transfer(&mut self, request: &Request, outcome: Result<Value, IpcError>) {
+        let Ok(mut config) = self.config.lock() else {
+            return;
+        };
+        let was = config.transfer.busy.is_some();
+        let followup = config.transfer.reply(request, outcome, Instant::now());
+        let ended = was && config.transfer.busy.is_none();
+        drop(config);
+        if let Some(next) = followup.send {
+            self.send(UiCmd::Transfer(next));
+        }
+        if let Some(keys) = followup.refresh {
+            self.settings_changed(&keys);
+        }
+        // The counts on the Databases tab.
+        if ended && matches!(request, Request::Status(_)) {
+            self.send(UiCmd::DbInfo(false));
+        }
+    }
+
+    /// Settings were written other than by the form: read them again, and
+    /// drop what was typed over the ones that changed.
+    pub(super) fn settings_changed(&mut self, keys: &[String]) {
+        if let Ok(mut config) = self.config.lock() {
+            for key in keys {
+                let row = if key == "popup.keys" {
+                    "popup.keys.*"
+                } else {
+                    key.as_str()
+                };
+                if let Some(doc) = &mut config.doc {
+                    doc.unstage(row);
+                }
+                config.edits.remove(row);
+                config.field_errors.remove(row);
+                if key == "privacy.rules" {
+                    config.rules = super::rules_ui::RulesEditor::default();
+                }
+                // A theme or a key map no longer in the file is not in the
+                // reply either, so the defaults are put back here.
+                if key == "ui.theme" {
+                    config.dark = settings_ui::DEFAULT_DARK;
+                    config.font_scale = settings_ui::DEFAULT_FONT_SCALE;
+                }
+            }
+        }
+        if keys.iter().any(|key| key.starts_with("popup.keys")) {
+            let _ = self.vm.apply_keys(&std::collections::BTreeMap::new());
+        }
+        self.send(UiCmd::ConfigGet);
+    }
+}
+
+/// Ask how far the job is when that is due, on whichever tab, and wake up
+/// for the next question.
+pub(super) fn poll(ui: &egui::Ui, panel: &mut Panel, send: &mut Vec<UiCmd>) {
+    send.extend(panel.poll(Instant::now()).map(UiCmd::Transfer));
+    if panel.busy.is_some() {
+        ui.ctx().request_repaint_after(POLL_EVERY / 2);
+    }
+}
+
+fn start(panel: &mut Panel, request: Option<Request>, send: &mut Vec<UiCmd>) {
+    if let Some(request) = request {
+        send.extend(panel.start(request, Instant::now()).map(UiCmd::Transfer));
+    }
+}
+
+/// A full-width path field.
+fn path_field(ui: &mut egui::Ui, label: &str, path: &mut String) {
+    ui.label(strings::text(label));
+    ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY));
+}
+
+fn warn(ui: &mut egui::Ui, text: impl Into<String>) {
+    let color = ui.visuals().warn_fg_color;
+    ui.colored_label(color, text.into());
+}
+
+/// The progress of the job under way, with its Cancel button.
+fn progress(ui: &mut egui::Ui, panel: &mut Panel, export: bool, send: &mut Vec<UiCmd>) {
+    let Some(busy) = panel
+        .busy
+        .as_ref()
+        .filter(|busy| busy.request.is_export() == export)
+    else {
+        return;
+    };
+    ui.label(progress_text(busy));
+    let cancellable = matches!(
+        busy.request,
+        Request::Export { .. } | Request::Plan { .. } | Request::Apply { .. }
+    );
+    let cancelling = busy.cancelling;
+    if cancellable
+        && ui
+            .add_enabled(
+                !cancelling,
+                egui::Button::new(strings::text("transfer.cancel")),
+            )
+            .clicked()
+    {
+        send.extend(panel.cancel().map(UiCmd::Transfer));
+    }
+}
+
+fn progress_text(busy: &Busy) -> String {
+    let id = match busy.request {
+        Request::Export { .. } | Request::ExportSettings { .. } => "transfer.exporting",
+        Request::Plan { .. } | Request::CheckSettings { .. } => "transfer.checking",
+        _ => "transfer.importing",
+    };
+    let mut text = strings::text(id).to_string();
+    if busy.total > 0 {
+        text.push(' ');
+        text.push_str(
+            &strings::text("transfer.progress")
+                .replace("{done}", &busy.done.to_string())
+                .replace("{total}", &busy.total.to_string()),
+        );
+    }
+    text
+}
+
+/// The whole of both parts.
+pub(super) fn show(ui: &mut egui::Ui, panel: &mut Panel, groups: &[String], send: &mut Vec<UiCmd>) {
+    export_part(ui, panel, groups, send);
+    ui.separator();
+    import_part(ui, panel, send);
+}
+
+fn export_part(ui: &mut egui::Ui, panel: &mut Panel, groups: &[String], send: &mut Vec<UiCmd>) {
+    let heading = ui.strong(strings::text("transfer.export_title"));
+    if std::mem::take(&mut panel.reveal) {
+        heading.scroll_to_me(Some(egui::Align::TOP));
+    }
+    ui.checkbox(&mut panel.history, strings::text("transfer.history"));
+    ui.checkbox(&mut panel.permanents, strings::text("transfer.permanents"));
+    if panel.permanents {
+        ui.indent("export_groups", |ui| {
+            ui.checkbox(&mut panel.all_groups, strings::text("transfer.all_groups"));
+            if !panel.all_groups {
+                for name in groups {
+                    let mut on = panel.groups.contains(name);
+                    if ui.checkbox(&mut on, name).changed() {
+                        if on {
+                            panel.groups.insert(name.clone());
+                        } else {
+                            panel.groups.remove(name);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    ui.checkbox(&mut panel.settings, strings::text("transfer.settings"));
+    ui.add_enabled(
+        panel.history,
+        egui::Checkbox::new(&mut panel.sources, strings::text("transfer.sources")),
+    );
+    path_field(ui, "transfer.export_path", &mut panel.path);
+    warn(ui, strings::text("transfer.readable_warning"));
+    let idle = panel.busy.is_none();
+    let export = panel.export_request(groups);
+    if ui
+        .add_enabled(
+            idle && export.is_some(),
+            egui::Button::new(strings::text("transfer.export")),
+        )
+        .clicked()
+    {
+        start(panel, export, send);
+    }
+    export_status(ui, panel, false, send);
+    path_field(ui, "transfer.settings_path", &mut panel.settings_path);
+    let settings = panel.export_settings_request();
+    if ui
+        .add_enabled(
+            idle && settings.is_some(),
+            egui::Button::new(strings::text("transfer.export_settings")),
+        )
+        .clicked()
+    {
+        start(panel, settings, send);
+    }
+    export_status(ui, panel, true, send);
+}
+
+/// Below the button that started it: the question about an existing file, the
+/// progress and the result.
+fn export_status(ui: &mut egui::Ui, panel: &mut Panel, settings: bool, send: &mut Vec<UiCmd>) {
+    let ours = |request: &Request| {
+        request.is_export() && matches!(request, Request::ExportSettings { .. }) == settings
+    };
+    if let Some(again) = panel.overwrite.clone().filter(|again| ours(again)) {
+        let path = again.params()["path"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        warn(
+            ui,
+            strings::text("transfer.overwrite").replace("{path}", &path),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(strings::text("transfer.replace")).clicked() {
+                start(panel, Some(again.clone()), send);
+            }
+            if ui.button(strings::text("transfer.keep")).clicked() {
+                panel.overwrite = None;
+            }
+        });
+    }
+    if panel.busy.as_ref().is_some_and(|busy| ours(&busy.request)) {
+        progress(ui, panel, true, send);
+    }
+    match &panel.export_outcome {
+        Some((of_settings, outcome)) if *of_settings == settings => show_outcome(ui, outcome),
+        _ => {}
+    }
+}
+
+fn import_part(ui: &mut egui::Ui, panel: &mut Panel, send: &mut Vec<UiCmd>) {
+    ui.strong(strings::text("transfer.import_title"));
+    path_field(ui, "transfer.import_path", &mut panel.import_path);
+    let check = panel.check_request();
+    if ui
+        .add_enabled(
+            panel.busy.is_none() && check.is_some(),
+            egui::Button::new(strings::text("transfer.check")),
+        )
+        .clicked()
+    {
+        start(panel, check, send);
+    }
+    if let Some(checked) = panel.checked.clone() {
+        summary(ui, panel, &checked, send);
+    }
+    progress(ui, panel, false, send);
+    if let Some(outcome) = &panel.import_outcome {
+        show_outcome(ui, outcome);
+    }
+}
+
+/// The checked summary, with its Import and Cancel buttons.
+fn summary(ui: &mut egui::Ui, panel: &mut Panel, checked: &Checked, send: &mut Vec<UiCmd>) {
+    ui.separator();
+    let path = checked.request.params()["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    ui.label(strings::text("transfer.summary_of").replace("{path}", &path));
+    let clips = matches!(checked.request, Request::Plan { .. });
+    if clips {
+        clip_summary(ui, &checked.reply, false);
+        ui.label(strings::text("transfer.not_remembered"));
+    }
+    if let Some(settings) = checked.settings() {
+        settings_changes(ui, settings, false);
+    }
+    if clips {
+        let refused = checked.reply.get("settings_error");
+        if checked.settings().is_some() || refused.is_some() {
+            if let Some(error) = refused {
+                let message = error["message"].as_str().unwrap_or_default();
+                warn(
+                    ui,
+                    strings::text("transfer.settings_error").replace("{message}", message),
+                );
+            }
+            let box_ = egui::Checkbox::new(
+                &mut panel.apply_settings,
+                strings::text("transfer.apply_settings"),
+            );
+            if ui
+                .add_enabled(panel.busy.is_none() && refused.is_none(), box_)
+                .changed()
+            {
+                let again = panel.recheck_request();
+                start(panel, again, send);
+            }
+        }
+    }
+    if !checked.has_work() {
+        ui.label(strings::text("transfer.nothing"));
+    }
+    if panel.import_path.trim() != path {
+        warn(ui, strings::text("transfer.check_again"));
+    }
+    let import = panel.import_request();
+    let label = if clips {
+        "transfer.import"
+    } else {
+        "transfer.apply_file"
+    };
+    let idle = panel.busy.is_none();
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                idle && import.is_some(),
+                egui::Button::new(strings::text(label)),
+            )
+            .clicked()
+        {
+            start(panel, import, send);
+        }
+        if ui
+            .add_enabled(idle, egui::Button::new(strings::text("transfer.discard")))
+            .clicked()
+        {
+            panel.forget_check();
+        }
+    });
+}
+
+/// `id` with `{count}` filled in from `value`.
+fn count_line(id: &str, value: &Value) -> String {
+    strings::text(id).replace("{count}", &value.as_u64().unwrap_or(0).to_string())
+}
+
+/// Like [`count_line`], for a sentence that reads differently for one.
+fn plural_line(id: &str, value: &Value) -> String {
+    strings::counted(id, value.as_u64().unwrap_or(0))
+}
+
+/// The reason a record was refused, in words.
+fn refusal_text(reason: &str) -> String {
+    let id = match reason {
+        "not_allowed" => "transfer.refused_not_allowed",
+        "ignore_pattern" => "transfer.refused_ignore_pattern",
+        "excluded_app" => "transfer.refused_excluded_app",
+        "program_rule" => "transfer.refused_program_rule",
+        "rule_pattern" => "transfer.refused_rule_pattern",
+        "history_limit" => "transfer.refused_history_limit",
+        "invalid" => "transfer.refused_invalid",
+        cap if cap.starts_with("over_cap_") => {
+            return strings::text("transfer.refused_over_cap")
+                .replace("{what}", &cap["over_cap_".len()..]);
+        }
+        other => return other.to_string(),
+    };
+    strings::text(id).to_string()
+}
+
+/// One line per refusal reason under the line `title`.
+fn refusals(ui: &mut egui::Ui, title: &str, reasons: &Value) {
+    let Some(reasons) = reasons.as_object().filter(|reasons| !reasons.is_empty()) else {
+        return;
+    };
+    ui.label(strings::text(title));
+    ui.indent(title, |ui| {
+        for (reason, count) in reasons {
+            let count = count.as_u64().unwrap_or(0);
+            ui.label(format!("{}: {count}", refusal_text(reason)));
+        }
+    });
+}
+
+/// A titled list of which only the first lines are shown.
+fn list(ui: &mut egui::Ui, title: &str, lines: &[String], count: u64, shown: usize) {
+    if count == 0 {
+        return;
+    }
+    ui.label(strings::text(title).replace("{count}", &count.to_string()));
+    ui.indent(title, |ui| {
+        for line in lines.iter().take(shown) {
+            ui.label(line);
+        }
+        let more = count.saturating_sub(lines.len().min(shown) as u64);
+        if more > 0 {
+            ui.label(strings::text("transfer.more").replace("{count}", &more.to_string()));
+        }
+    });
+}
+
+fn texts(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// What an import of clips does, or once `done` did.
+fn clip_summary(ui: &mut egui::Ui, reply: &Value, done: bool) {
+    for (title, key) in [
+        ("transfer.history", "history"),
+        ("transfer.permanents", "permanents"),
+    ] {
+        let counts = &reply[key];
+        let number = |name: &str| counts[name].as_u64().unwrap_or(0).to_string();
+        ui.label(
+            strings::text("transfer.counts")
+                .replace("{kind}", strings::text(title))
+                .replace("{new}", &number("new"))
+                .replace("{duplicate}", &number("duplicate"))
+                .replace("{deleted}", &number("deleted")),
+        );
+        // An empty indent would still draw its guide line.
+        let refused = &counts["refused"];
+        if refused.as_object().is_some_and(|map| !map.is_empty()) {
+            ui.indent(key, |ui| refusals(ui, "transfer.refused", refused));
+        }
+    }
+    refusals(ui, "transfer.lines_refused", &reply["lines_refused"]);
+    let items = |key: &str| reply[key]["items"].as_array().cloned().unwrap_or_default();
+    let count = |key: &str| reply[key]["count"].as_u64().unwrap_or(0);
+    let word = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
+    let renamed: Vec<String> = items("renamed")
+        .iter()
+        .map(|item| {
+            let (group, from) = (word(item, "group"), word(item, "from"));
+            format!("{group} / {from} → {}", word(item, "to"))
+        })
+        .collect();
+    list(
+        ui,
+        "transfer.renamed",
+        &renamed,
+        count("renamed"),
+        LIST_SHOWN,
+    );
+    let added: Vec<String> = items("hotkeys_added")
+        .iter()
+        .map(|item| {
+            let (group, name) = (word(item, "group"), word(item, "name"));
+            format!("{group} / {name}: {}", word(item, "hotkey"))
+        })
+        .collect();
+    let title = if done {
+        "transfer.hotkeys_now"
+    } else {
+        "transfer.hotkeys_added"
+    };
+    // Each one takes a key from every program, so none is left unsaid.
+    list(ui, title, &added, count("hotkeys_added"), usize::MAX);
+    let dropped: Vec<String> = items("hotkeys_dropped")
+        .iter()
+        .map(|item| {
+            let why = match item["why"].as_str() {
+                Some("in_use") => "transfer.hotkey_in_use",
+                Some("unsafe") => "transfer.hotkey_unsafe",
+                _ => "transfer.hotkey_invalid",
+            };
+            format!(
+                "{} / {}: {} ({})",
+                word(item, "group"),
+                word(item, "name"),
+                word(item, "hotkey"),
+                strings::text(why)
+            )
+        })
+        .collect();
+    list(
+        ui,
+        "transfer.hotkeys_dropped",
+        &dropped,
+        count("hotkeys_dropped"),
+        LIST_SHOWN,
+    );
+    let groups = texts(&reply["new_groups"]["items"]);
+    list(
+        ui,
+        "transfer.new_groups",
+        &groups,
+        count("new_groups"),
+        LIST_SHOWN,
+    );
+    let unknown = texts(&reply["unknown_fields"]);
+    if !unknown.is_empty() {
+        ui.label(strings::text("transfer.unknown_fields").replace("{names}", &unknown.join(", ")));
+    }
+    if reply["unknown_types"].as_u64().unwrap_or(0) > 0 {
+        ui.label(count_line(
+            "transfer.unknown_types",
+            &reply["unknown_types"],
+        ));
+    }
+    for message in texts(&reply["messages"]) {
+        ui.label(message);
+    }
+    if reply["only_listed_programs_not_applied"] == true {
+        ui.label(strings::text("transfer.only_listed"));
+    }
+}
+
+/// The name a setting has on its tab, else its key.
+pub(super) fn setting_name(key: &str) -> &str {
+    // Set by controls above every page, so it has no row.
+    if key == "ui.theme" {
+        return strings::text("transfer.theme_setting");
+    }
+    crate::config_model::ROWS
+        .iter()
+        .find(|row| row.key.strip_suffix(".*").unwrap_or(row.key) == key)
+        .map_or(key, |row| strings::text(row.label))
+}
+
+fn shown(value: &Value) -> String {
+    let text = match value {
+        Value::Null => return strings::text("transfer.not_set").to_string(),
+        Value::String(text) if !text.is_empty() => text.clone(),
+        other => other.to_string(),
+    };
+    if text.chars().count() > VALUE_SHOWN {
+        let cut: String = text.chars().take(VALUE_SHOWN).collect();
+        format!("{cut}…")
+    } else {
+        text
+    }
+}
+
+/// A list of settings changes with everything else the service says about
+/// them, for an import and for a reset, before it or once `done`.
+pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
+    let worded = |before: &'static str, after: &'static str| if done { after } else { before };
+    let rows = |key: &str| reply[key].as_array().cloned().unwrap_or_default();
+    let word = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
+    let changes = rows("changes");
+    if changes.is_empty() {
+        ui.label(strings::text(worded(
+            "transfer.no_changes",
+            "transfer.nothing_changed",
+        )));
+    } else {
+        ui.label(strings::text(worded(
+            "transfer.changes",
+            "transfer.changed",
+        )));
+        ui.indent("changes", |ui| {
+            for change in &changes {
+                let key = word(change, "key");
+                let line = format!(
+                    "{}: {} → {}",
+                    setting_name(&key),
+                    shown(&change["old"]),
+                    shown(&change["new"])
+                );
+                if change["weakens"] == true {
+                    let mark = strings::text("transfer.weakens");
+                    warn(ui, format!("{line} {mark}"));
+                } else {
+                    ui.label(line);
+                }
+            }
+        });
+    }
+    if reply["removes_clips"].as_u64().unwrap_or(0) > 0 {
+        warn(
+            ui,
+            plural_line(
+                worded("transfer.removes_clips", "transfer.removed_clips"),
+                &reply["removes_clips"],
+            ),
+        );
+    }
+    for kept in rows("kept") {
+        let name = word(&kept, "key");
+        let id = if kept["reason"] == "history_limit" {
+            "reset.kept_limit"
+        } else {
+            "reset.kept_privacy"
+        };
+        ui.label(plural_line(id, &kept["removes"]).replace("{setting}", setting_name(&name)));
+    }
+    for key in texts(&reply["env_skipped"]) {
+        ui.label(strings::text("transfer.env_skipped").replace("{setting}", setting_name(&key)));
+    }
+    for (list, id) in [
+        ("refused", "transfer.setting_refused"),
+        ("ignored", "transfer.setting_ignored"),
+    ] {
+        for note in rows(list) {
+            ui.label(
+                strings::text(id)
+                    .replace("{setting}", &word(&note, "key"))
+                    .replace("{reason}", &word(&note, "reason")),
+            );
+        }
+    }
+}
+
+/// What an export or import ended with.
+fn show_outcome(ui: &mut egui::Ui, outcome: &Outcome) {
+    match outcome {
+        Outcome::Failed(message) => {
+            let color = ui.visuals().error_fg_color;
+            ui.colored_label(
+                color,
+                strings::text("transfer.failed").replace("{message}", message),
+            );
+        }
+        Outcome::Cancelled(message) => {
+            // A plain cancel has nothing to add; one after the settings
+            // were applied says so.
+            if message == "cancelled" {
+                warn(ui, strings::text("transfer.cancelled_plain"));
+            } else {
+                warn(
+                    ui,
+                    strings::text("transfer.cancelled").replace("{message}", message),
+                );
+            }
+        }
+        Outcome::Done(request, result) => match request {
+            Request::Export { .. } => export_result(ui, request, result),
+            Request::ExportSettings { path, .. } => {
+                ui.label(strings::text("transfer.settings_exported").replace("{path}", path));
+            }
+            Request::ApplySettings { .. } => {
+                ui.label(strings::text("transfer.settings_imported"));
+                settings_changes(ui, result, true);
+            }
+            _ => {
+                ui.label(strings::text("transfer.imported"));
+                clip_summary(ui, result, true);
+                if let Some(settings) = result.get("settings") {
+                    settings_changes(ui, settings, true);
+                }
+            }
+        },
+    }
+}
+
+fn export_result(ui: &mut egui::Ui, request: &Request, result: &Value) {
+    let path = request.params()["path"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    ui.label(strings::text("transfer.exported").replace("{path}", &path));
+    let number = |value: &Value| value.as_u64().unwrap_or(0).to_string();
+    ui.label(
+        strings::text("transfer.exported_counts")
+            .replace("{history}", &number(&result["history"]))
+            .replace("{permanents}", &number(&result["permanents"]))
+            .replace("{groups}", &number(&result["groups"]["count"])),
+    );
+    if result["settings"] == true {
+        ui.label(strings::text("transfer.exported_settings"));
+    }
+    for (key, id) in [
+        ("deleted", "transfer.skipped_deleted"),
+        ("unreadable", "transfer.skipped_unreadable"),
+        ("without_content", "transfer.skipped_without_content"),
+        ("over_limit", "transfer.skipped_over_limit"),
+        ("not_paste", "transfer.skipped_not_paste"),
+    ] {
+        let count = &result["skipped"][key];
+        if count.as_u64().unwrap_or(0) > 0 {
+            warn(ui, count_line(id, count));
+        }
+    }
+}
