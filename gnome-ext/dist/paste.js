@@ -81,9 +81,32 @@ export class PasteAssist {
     /** Handle one daemon `paste.assist`; never throws. `fetchChunk` pulls
      * chunk `seq` of a clip too large to arrive inline (base64). */
     async assist(params, fetchChunk) {
-        return withMethodCapability(await this.assistRequest(params, fetchChunk));
+        const wrote = {};
+        const done = await this.assistRequest(params, wrote, fetchChunk);
+        return withMethodCapability(done.ok && wrote.token !== undefined ? { ...done, token: wrote.token } : done);
     }
-    async assistRequest(params, fetchChunk) {
+    /** Handle one `clipboard.clear_if`; never throws. The comparison and the
+     * write happen in one turn, so nothing can be copied in between. */
+    replaceIf(params) {
+        const req = (params ?? {});
+        const id = typeof req.id === 'number' ? req.id : 0;
+        if (typeof req.token !== 'string' || !this.capture)
+            return { id, result: 'failed' };
+        try {
+            if (!this.capture.holds(req.token))
+                return { id, result: 'changed' };
+            if (typeof req.mime === 'string' && typeof req.data_b64 === 'string')
+                this.write(req.mime, base64Decode(req.data_b64));
+            else
+                this.capture.emptyClipboard(() => St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, ''));
+            const token = this.capture.clipboardToken();
+            return { id, result: 'done', ...(token === undefined ? {} : { token }) };
+        }
+        catch {
+            return { id, result: 'failed' };
+        }
+    }
+    async assistRequest(params, wrote, fetchChunk) {
         const req = parseAssist(params);
         const id = req?.id ?? 0;
         if (!req)
@@ -122,6 +145,7 @@ export class PasteAssist {
                 this.write(COPIED_FILES_MIME, new TextEncoder().encode(files));
             else
                 this.write(req.mime, bytes);
+            wrote.token = this.capture?.clipboardToken?.();
         }
         catch (e) {
             return { id, ok: false, injected: false, error: `clipboard write failed: ${e instanceof Error ? e.message : String(e)}` };

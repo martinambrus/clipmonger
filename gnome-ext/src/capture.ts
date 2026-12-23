@@ -435,6 +435,8 @@ export interface CapturePrivacyMemory {
   /** The last copy that was captured or refused. */
   handled: { generation: number; mimes: string[]; seen: SeenContent } | null;
   refusedSource: { generation: number; selection: any; mimes: string | null } | null;
+  /** The newest kept copy and the generation whose content it holds. */
+  lineage?: { generation: number; origin: number };
   sensitiveTexts: Array<{ hash: string; bound: number; expiresAt: number; startedAt: number }>;
   uncertainTextExpiresAt: number;
   uncertainTextStartedAt: number;
@@ -445,6 +447,8 @@ export interface CapturePrivacyMemory {
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
   return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
 }
+
+let epochCounter = 0;
 
 export class CaptureRelay {
   private timer: number | null = null;
@@ -462,6 +466,11 @@ export class CaptureRelay {
   // Ordinary text and exact-name identities can both be needed in one poll.
   private identityOffers = new Map<string, { key: string; offer: ReadOffer }>();
   private initialCapture = true;
+  /** New at each start: copies made while stopped are not counted. */
+  private epoch = '';
+  /** While our own empty text is being written, and its generation. */
+  private emptying = false;
+  private emptied: number | null = null;
   private get ownerGeneration(): number { return this.privacyMemory.ownerGeneration; }
   private set ownerGeneration(value: number) { this.privacyMemory.ownerGeneration = value; }
   private get refusedSource(): CapturePrivacyMemory['refusedSource'] { return this.privacyMemory.refusedSource; }
@@ -557,8 +566,30 @@ export class CaptureRelay {
     this.diff.markSelfWrite(hashed, Date.now());
   }
 
+  /** Names the content of the clipboard, or that of `generation`, so the
+   * daemon can ask to replace exactly it. A kept copy keeps the name of the
+   * copy it holds. Undefined when changes cannot be seen. */
+  clipboardToken(generation = this.ownerGeneration): string | undefined {
+    if (this.selectionHandler === null) return undefined;
+    const kept = this.privacyMemory.lineage;
+    return `${this.epoch}:${kept?.generation === generation ? kept.origin : generation}`;
+  }
+  /** Whether the clipboard still holds the content `token` names. */
+  holds(token: string): boolean {
+    return token === this.clipboardToken();
+  }
+  /** Run `write`, which puts empty text on the clipboard. Nothing is read
+   * from it, and whatever is copied next counts as new. */
+  emptyClipboard(write: () => void): void {
+    this.emptying = true;
+    try { write(); } finally { this.emptying = false; }
+    this.emptied = this.ownerGeneration;
+    this.diff.forget();
+  }
+
   start(): void {
     if (this.timer !== null) return;
+    this.epoch = `${GLib.uuid_string_random()}.${++epochCounter}`;
     this.stopped = false;
     this.reads = new ClipboardReads();
     this.denylistBlocked = false;
@@ -612,6 +643,9 @@ export class CaptureRelay {
             focus: null, selection, mimes: selectionMimes(selection) };
           const mime = lost === null ? null : keptMime(owner);
           if (lost !== null && mime !== null) {
+            const kept = this.privacyMemory.lineage;
+            this.privacyMemory.lineage = { generation: this.ownerGeneration,
+              origin: kept?.generation === lost.generation ? kept.origin : lost.generation };
             // The kept copy loses the password mark, so refuse it even if the marked one was never read.
             if (lost.hinted) source.retainedSeen = null;
             else source.kept = { of: lost.generation, mime };
@@ -619,7 +653,7 @@ export class CaptureRelay {
           this.privacyMemory.copySource = source;
           // A program that replaces its own copy first leaves no owner and a kept
           // copy of the old one; neither says anything about the new copy.
-          if (owner !== null && (lost === null || mime === null)) this.judgeOwnerChange(owner);
+          if (owner !== null && !this.emptying && (lost === null || mime === null)) this.judgeOwnerChange(owner);
           try {
             const focus = focusedWindowIds();
             source.focus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
@@ -771,7 +805,7 @@ export class CaptureRelay {
       clip: newClipId(), origin: 'Clipboard', source_app: null,
       sensitive: pending.strictMimes.length === 0,
       offers: pending.strictMimes.map(mime => ({ mime, bytes_hint: null })), initial: report.initial,
-    }, {}, report.reportKey)));
+    }, {}, report.reportKey, this.clipboardToken(pending.ownerGeneration))));
     if (delivered) {
       if (pending.ownerGeneration === this.ownerGeneration) this.sensitiveReported = pending.key;
       this.pendingSensitive = null;
@@ -838,8 +872,9 @@ export class CaptureRelay {
     };
     this.initialCapture = false;
     try {
-      // The original was refused, so there is nothing to look at or report again.
-      if (retainedSeen === null) {
+      // The original was refused, or we emptied the clipboard ourselves: there
+      // is nothing to look at or report.
+      if (retainedSeen === null || ownerGeneration === this.emptied) {
         if (this.pendingSensitive && readyAfterRead()) {
           await this.deliverSensitive();
           this.ipc.relay.recordSuccess();
@@ -1228,7 +1263,7 @@ export class CaptureRelay {
         const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
         let answered = false;
         let reply: unknown;
-        const delivered = await this.deliverReport(decision.fingerprint, async () => { reply = await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey); },
+        const delivered = await this.deliverReport(decision.fingerprint, async () => { reply = await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey, this.clipboardToken(ownerGeneration)); },
           () => { answered = true; });
         if (answered) {
           const tooLarge = decision.truncated.length > 0 && !decision.officePictures;

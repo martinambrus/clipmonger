@@ -6226,7 +6226,20 @@ impl DaemonState {
         reply
     }
 
+    /// A stored report leaves its copy on the clipboard under the report's
+    /// `token`, which is how a removal asks the extension about it.
     fn handle_capture_uncached(&self, params: &Value) -> Result<Value, IpcError> {
+        self.live.forget_note();
+        let reply = self.handle_capture_report(params)?;
+        if reply["accepted"] == true {
+            if let Some(token) = params.get("token").and_then(Value::as_str) {
+                self.remember_capture(Some(token.to_string()));
+            }
+        }
+        Ok(reply)
+    }
+
+    fn handle_capture_report(&self, params: &Value) -> Result<Value, IpcError> {
         if self.extension_report_redundant() {
             return Ok(serde_json::json!({"accepted": false}));
         }
@@ -8398,6 +8411,7 @@ impl DaemonState {
                 Ok(serde_json::json!({"ok": true}))
             }
             "paste.assist_done" => Ok(self.assist_done(params)),
+            "clipboard.clear_done" => Ok(self.clear_done(params)),
             #[cfg(linux_wayland)]
             "paste.assist_chunk" => self.assist_chunk(params),
             "popup.open" => {

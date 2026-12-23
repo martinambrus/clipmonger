@@ -49,9 +49,8 @@ pub trait LiveClipboard: Send + Sync {
     /// Returns an error when the clipboard or its owner does not answer.
     fn open(&self, deadline: Instant) -> Result<Option<Box<dyn LiveSelection + '_>>>;
 
-    /// The native sequence number of the latest replacement, where the
-    /// system numbers them.
-    fn written_sequence(&self) -> Option<u32> {
+    /// The token of the latest replacement, where the system can name it.
+    fn written_token(&self) -> Option<String> {
         None
     }
 }

@@ -9,7 +9,7 @@ import { PasteAssist } from './paste.js';
 import { PopupPlacer } from './placer.js';
 import { DEFAULT_POPUP_HOTKEY, mergeConfig } from './config.js';
 import { nativeSha256 } from './native.js';
-import { pasteAssistChunkRequest, pasteAssistDoneRequest, permanentListRequest, useNativeBase64, useNativeSha256 } from './codec.js';
+import { pasteAssistChunkRequest, pasteAssistDoneRequest, clipboardClearDoneRequest, permanentListRequest, useNativeBase64, useNativeSha256 } from './codec.js';
 import GLib from 'gi://GLib?version=2.0';
 import { PermanentHotkeys } from './permhotkeys.js';
 import { parsePermanents } from './permbind.js';
@@ -54,6 +54,11 @@ export default class ClipmongerExtension extends Extension {
         ipc.onEvent = (env) => {
             if (env.method === 'permanents.changed') {
                 loadPermanents();
+                return;
+            }
+            if (env.method === 'clipboard.clear_if') {
+                void ipc.request(clipboardClearDoneRequest(ipc.nextId(), paste.replaceIf(env.params)))
+                    .catch(() => { });
                 return;
             }
             if (env.method !== 'paste.assist')

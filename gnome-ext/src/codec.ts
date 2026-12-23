@@ -92,15 +92,18 @@ export const helloRequest = (id: string, token: string): Envelope =>
 export const pingRequest = (id: string): Envelope => req(id, 'ping', {});
 export const configGetRequest = (id: string): Envelope => req(id, 'config.get', {});
 export const eventsSubscribeRequest = (id: string): Envelope =>
-  req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed'] });
+  req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'] });
 export const permanentListRequest = (id: string): Envelope => req(id, 'permanent.list', {});
 export const permanentExecRequest = (id: string, permanent: string): Envelope =>
   req(id, 'permanent.exec', { id: permanent });
 /** Answer to the daemon's `paste.assist` (pasteplan.ts AssistDone). */
 export const pasteAssistChunkRequest = (id: string, assist: number, seq: number): Envelope =>
   req(id, 'paste.assist_chunk', { id: assist, seq });
-export const pasteAssistDoneRequest = (id: string, done: { id: number; ok: boolean; injected: boolean; error?: string }): Envelope =>
+export const pasteAssistDoneRequest = (id: string, done: { id: number; ok: boolean; injected: boolean; error?: string; token?: string }): Envelope =>
   req(id, 'paste.assist_done', done);
+/** Answer to the daemon's `clipboard.clear_if` (pasteplan.ts ClearDone). */
+export const clipboardClearDoneRequest = (id: string, done: { id: number; result: string; token?: string }): Envelope =>
+  req(id, 'clipboard.clear_done', done);
 export const hotkeyFiredRequest = (id: string, hotkeyId: number, focusedPopupPid: number | null = null): Envelope =>
   req(id, 'hotkey.fired', focusedPopupPid !== null && Number.isSafeInteger(focusedPopupPid) && focusedPopupPid > 0
     ? { id: hotkeyId, focused_popup_pid: focusedPopupPid } : { id: hotkeyId });
@@ -116,8 +119,9 @@ export interface CaptureEvent {
   initial?: boolean;
 }
 /** Inline payload arrays preserve owner order; large payloads go via blobPutRequests first. */
-export function captureReportRequest(id: string, event: CaptureEvent, payloads: Record<string, string> | Array<{ mime: string; inline_b64: string }> = {}, reportKey?: string): Envelope {
-  return req(id, 'capture.report', { event, payloads, ...(reportKey === undefined ? {} : { report_key: reportKey }) });
+export function captureReportRequest(id: string, event: CaptureEvent, payloads: Record<string, string> | Array<{ mime: string; inline_b64: string }> = {}, reportKey?: string, token?: string): Envelope {
+  return req(id, 'capture.report', { event, payloads, ...(reportKey === undefined ? {} : { report_key: reportKey }),
+    ...(token === undefined ? {} : { token }) });
 }
 export function* blobPutRequests(nextId: () => string, clip: string, mime: string, bytes: Uint8Array, hash: string): Generator<Envelope> {
   const count = Math.max(1, Math.ceil(bytes.length / CHUNK_RAW_BYTES));

@@ -10,7 +10,7 @@ import { notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { windowAppIds, type CaptureRelay } from './capture.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
-import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, requestedPasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs, PRESS_TARGET_MAX_AGE_MS, type AssistDone } from './pasteplan.js';
+import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, requestedPasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs, PRESS_TARGET_MAX_AGE_MS, type AssistDone, type ClearDone, type ClearRequest } from './pasteplan.js';
 
 /** Pause between the focus settling and the injected Ctrl+V. */
 const POLL_MS = 25;
@@ -79,10 +79,27 @@ export class PasteAssist {
   /** Handle one daemon `paste.assist`; never throws. `fetchChunk` pulls
    * chunk `seq` of a clip too large to arrive inline (base64). */
   async assist(params: unknown, fetchChunk?: (id: number, seq: number) => Promise<string>): Promise<AssistDone> {
-    return withMethodCapability(await this.assistRequest(params, fetchChunk));
+    const wrote: { token?: string } = {};
+    const done = await this.assistRequest(params, wrote, fetchChunk);
+    return withMethodCapability(done.ok && wrote.token !== undefined ? { ...done, token: wrote.token } : done);
   }
 
-  private async assistRequest(params: unknown, fetchChunk?: (id: number, seq: number) => Promise<string>): Promise<AssistDone> {
+  /** Handle one `clipboard.clear_if`; never throws. The comparison and the
+   * write happen in one turn, so nothing can be copied in between. */
+  replaceIf(params: unknown): ClearDone {
+    const req = (params ?? {}) as Partial<ClearRequest>;
+    const id = typeof req.id === 'number' ? req.id : 0;
+    if (typeof req.token !== 'string' || !this.capture) return { id, result: 'failed' };
+    try {
+      if (!this.capture.holds(req.token)) return { id, result: 'changed' };
+      if (typeof req.mime === 'string' && typeof req.data_b64 === 'string') this.write(req.mime, base64Decode(req.data_b64));
+      else this.capture.emptyClipboard(() => St.Clipboard.get_default().set_text(St.ClipboardType.CLIPBOARD, ''));
+      const token = this.capture.clipboardToken();
+      return { id, result: 'done', ...(token === undefined ? {} : { token }) };
+    } catch { return { id, result: 'failed' }; }
+  }
+
+  private async assistRequest(params: unknown, wrote: { token?: string }, fetchChunk?: (id: number, seq: number) => Promise<string>): Promise<AssistDone> {
     const req = parseAssist(params);
     const id = req?.id ?? 0;
     if (!req) return { id, ok: false, injected: false, error: 'malformed paste request' };
@@ -113,6 +130,7 @@ export class PasteAssist {
     try {
       if (files !== null) this.write(COPIED_FILES_MIME, new TextEncoder().encode(files));
       else this.write(req.mime, bytes);
+      wrote.token = this.capture?.clipboardToken?.();
     } catch (e) {
       return { id, ok: false, injected: false, error: `clipboard write failed: ${e instanceof Error ? e.message : String(e)}` };
     }

@@ -73,6 +73,21 @@ pub(super) struct Live {
     note: Mutex<Note>,
 }
 
+/// Whether the extension can be handed `payloads` in one message.
+fn extension_takes(payloads: &[(String, Vec<u8>)]) -> bool {
+    #[cfg(linux_wayland)]
+    return crate::popup::assist_payload(payloads)
+        .is_some_and(|(_, bytes)| bytes.len() <= crate::popup::ASSIST_INLINE_BYTES);
+    #[cfg(not(linux_wayland))]
+    {
+        let _ = payloads;
+        false
+    }
+}
+
+#[cfg(linux_wayland)]
+mod extension;
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -182,13 +197,36 @@ impl DaemonState {
     /// We are about to put `payloads`, made from the clips `ids`, on the
     /// clipboard.
     pub(super) fn remember_written(&self, ids: &[uuid::Uuid], payloads: &[(String, Vec<u8>)]) {
+        self.remember_named(ids, payloads, None);
+    }
+
+    fn remember_named(
+        &self,
+        ids: &[uuid::Uuid],
+        payloads: &[(String, Vec<u8>)],
+        token: Option<String>,
+    ) {
         self.live.remember(Known {
             ids: ids.to_vec(),
             hashes: self.written_hashes(payloads),
             text: text_identity(payloads),
-            token: None,
+            token,
             restored: false,
         });
+    }
+
+    /// The extension named the clipboard after writing `payloads`, one format
+    /// of what was last remembered as written.
+    #[cfg(linux_wayland)]
+    pub(super) fn name_written(&self, payloads: &[(String, Vec<u8>)], token: &str) {
+        let hashes = self.written_hashes(payloads);
+        let text = text_identity(payloads);
+        if let Some(latest) = lock(&self.live.known).front_mut().filter(|known| {
+            (text.is_some() && known.text == text)
+                || known.hashes.iter().any(|hash| hashes.contains(hash))
+        }) {
+            latest.token = Some(token.to_string());
+        }
     }
 
     #[cfg_attr(not(any(linux_x11, macos_backend)), allow(dead_code))]
@@ -304,14 +342,34 @@ impl DaemonState {
         Some(doomed)
     }
 
-    fn empty_clipboard_of(&self, doomed: &Doomed) -> &'static str {
+    /// Run `step` against the clipboard of this session, one step at a time:
+    /// the registered one, or else the GNOME extension's.
+    fn with_live<T>(&self, step: impl FnOnce(&str, &dyn LiveClipboard, Instant) -> T) -> Option<T> {
         let route = self.live.route.read().ok().and_then(|route| route.clone());
-        let Some((origin, clipboard)) = route else {
-            return "unknown";
-        };
         let _step = lock(&self.live.step);
         let deadline = Instant::now() + STEP_DEADLINE;
-        match self.replace_removed(origin, clipboard.as_ref(), doomed, deadline) {
+        if let Some((origin, clipboard)) = route {
+            return Some(step(origin, clipboard.as_ref(), deadline));
+        }
+        #[cfg(linux_wayland)]
+        if self.extension_connected() || self.extension_clears() {
+            return Some(step(
+                "gnome",
+                &extension::ExtensionLive::new(self),
+                deadline,
+            ));
+        }
+        None
+    }
+
+    fn empty_clipboard_of(&self, doomed: &Doomed) -> &'static str {
+        let outcome = self.with_live(|origin, clipboard, deadline| {
+            self.replace_removed(origin, clipboard, doomed, deadline)
+        });
+        let Some(outcome) = outcome else {
+            return "unknown";
+        };
+        match outcome {
             Ok((Replaced::Done, put_back)) => {
                 if put_back {
                     "put_back"
@@ -405,14 +463,15 @@ impl DaemonState {
         let next = doomed
             .newest
             .filter(|newest| held.contains(newest))
-            .and_then(|_| self.next_clip());
+            .and_then(|_| self.next_clip())
+            .filter(|(_, payloads)| origin != "gnome" || extension_takes(payloads));
         match next {
             Some((id, payloads)) => {
                 let outcome = self.write_back(origin, clipboard, &payloads, || {
                     selection.replace_if_unchanged(Replacement::Content(&payloads))
                 });
                 if outcome == Replaced::Done {
-                    self.remember_written(&[id], &payloads);
+                    self.remember_named(&[id], &payloads, clipboard.written_token());
                 }
                 (outcome, true)
             }
@@ -445,6 +504,12 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         write: impl FnOnce() -> Replaced,
     ) -> Replaced {
+        // The extension knows its own writes.
+        #[cfg(linux_wayland)]
+        if origin == "gnome" {
+            self.forget_last_capture();
+            return write();
+        }
         #[cfg(all(windows, feature = "backend-windows"))]
         if origin == "windows" {
             use clipmonger_backend_windows::paste::ClipboardWriteObserver as _;
@@ -453,7 +518,12 @@ impl DaemonState {
             let outcome = write();
             if let Some(id) = pending {
                 if outcome == Replaced::Done {
-                    observer.written(id, clipboard.written_sequence());
+                    observer.written(
+                        id,
+                        clipboard
+                            .written_token()
+                            .and_then(|sequence| sequence.parse().ok()),
+                    );
                 } else {
                     observer.failed(id);
                 }

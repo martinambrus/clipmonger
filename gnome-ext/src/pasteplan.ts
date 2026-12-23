@@ -7,7 +7,12 @@
  * pasted into a file manager instead of the paths as text. */
 export interface AssistRequest { id: number; mime: string; data_b64?: string; size?: number; chunks?: number; inject: boolean; methods?: PasteRule[]; clipboard_only?: boolean; restore_primary?: boolean; files_b64?: string }
 /** The `paste.assist_done` answer. */
-export interface AssistDone { id: number; ok: boolean; injected: boolean; error?: string; clipboard_only?: boolean; method_unsupported?: boolean; paste_methods?: 1 }
+export interface AssistDone { id: number; ok: boolean; injected: boolean; error?: string; clipboard_only?: boolean; method_unsupported?: boolean; paste_methods?: 1; token?: string }
+/** The daemon's `clipboard.clear_if`: empty the clipboard, or put this text
+ * or picture there, only while it holds what `token` names. */
+export interface ClearRequest { id: number; token: string; mime?: string; data_b64?: string }
+/** The `clipboard.clear_done` answer; `token` names what is there now. */
+export interface ClearDone { id: number; result: 'done' | 'changed' | 'failed'; token?: string }
 
 /** Confirms that this extension applied the daemon's method policy. */
 export function withMethodCapability(done: AssistDone): AssistDone {
