@@ -4102,3 +4102,84 @@ fn save_targets_message_keeps_a_copy_made_during_the_transfer() {
         Handoff::Message,
     );
 }
+
+/// A secret must go away with its app: the owner keeps the selection and
+/// nothing is taken over.
+fn sensitive_handoff(test: &str, path: Handoff, offered: &[&str], wm_class: Option<&[u8]>) {
+    let Some((_guard, xvfb)) = fixture(test) else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut opts = default_opts(false, 0);
+    opts.denylist = vec!["keepassxc".to_string()];
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), opts).expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    let manager_win = wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
+    let owner = start_handoff_owner(&display, offered, false);
+    if let Some(class) = wm_class {
+        conn.change_property(
+            PropMode::REPLACE,
+            owner.win,
+            xproto::AtomEnum::WM_CLASS,
+            xproto::AtomEnum::STRING,
+            8,
+            u32::try_from(class.len()).expect("short class"),
+            class,
+        )
+        .expect("set class")
+        .check()
+        .expect("set class check");
+    }
+
+    ask_handoff(path, &conn, win, manager_win);
+    assert_eq!(handoff_answer(path, &conn, &owner), 0, "refused");
+    assert_eq!(clipboard_owner(&conn), owner.win, "the owner keeps it");
+    stop_owner(&owner.stop, owner.handle);
+}
+
+const HINTED: &[&str] = &["TARGETS", "UTF8_STRING", "x-kde-passwordManagerHint"];
+const PLAIN: &[&str] = &["TARGETS", "UTF8_STRING"];
+const DENIED_CLASS: &[u8] = b"keepassxc\0KeePassXC\0";
+
+#[test]
+fn save_targets_conversion_refuses_a_password_hint() {
+    sensitive_handoff(
+        "save_targets_conversion_refuses_a_password_hint",
+        Handoff::Conversion,
+        HINTED,
+        None,
+    );
+}
+
+#[test]
+fn save_targets_message_refuses_a_password_hint() {
+    sensitive_handoff(
+        "save_targets_message_refuses_a_password_hint",
+        Handoff::Message,
+        HINTED,
+        None,
+    );
+}
+
+#[test]
+fn save_targets_conversion_refuses_a_denylisted_owner() {
+    sensitive_handoff(
+        "save_targets_conversion_refuses_a_denylisted_owner",
+        Handoff::Conversion,
+        PLAIN,
+        Some(DENIED_CLASS),
+    );
+}
+
+#[test]
+fn save_targets_message_refuses_a_denylisted_owner() {
+    sensitive_handoff(
+        "save_targets_message_refuses_a_denylisted_owner",
+        Handoff::Message,
+        PLAIN,
+        Some(DENIED_CLASS),
+    );
+}

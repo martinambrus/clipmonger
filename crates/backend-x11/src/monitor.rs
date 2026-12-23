@@ -728,16 +728,38 @@ impl Worker {
         if owner == 0 {
             return Ok(false);
         }
-        let targets = match self.listed_targets(req.requestor, req.property) {
-            Some(listed) => listed,
-            None => self.target_atoms(self.atoms.clipboard)?.unwrap_or_default(),
+        let Some(offered) = self.saveable_targets()? else {
+            return Ok(false);
         };
+        let targets = self
+            .listed_targets(req.requestor, req.property)
+            .unwrap_or(offered);
         let saved = self.fetch_targets(&targets)?;
         if saved.is_empty() || !self.clipboard_still_from(owner) {
             return Ok(false);
         }
         self.server.store.payloads = saved;
         Ok(session::claim_selection(&self.conn, self.win, self.atoms.clipboard).is_ok())
+    }
+
+    /// The clipboard owner's targets, or `None` when its copy must not
+    /// outlive it: capture would call it sensitive, or nothing tells. Its own
+    /// list is judged, as a requestor's may leave the password hint out.
+    fn saveable_targets(&mut self) -> Result<Option<Vec<Atom>>> {
+        let Some(targets) = self.target_atoms(self.atoms.clipboard)? else {
+            return Ok(None);
+        };
+        let names: Vec<String> = session::atom_names(&self.conn, &targets)
+            .into_iter()
+            .flatten()
+            .collect();
+        let (sensitive, _) = classify_owner(
+            &names,
+            &self.opts.denylist,
+            || false,
+            || self.owner_class(self.atoms.clipboard),
+        );
+        Ok((!sensitive).then_some(targets))
     }
 
     /// Whether taking over would still replace only `owner`'s copy. Reading
@@ -882,7 +904,10 @@ impl Worker {
             .iter()
             .map(|chunk| Atom::from_ne_bytes(*chunk))
             .collect();
-        let mut saved = self.fetch_targets(&atoms)?;
+        let mut saved = match self.saveable_targets()? {
+            Some(_) => self.fetch_targets(&atoms)?,
+            None => Vec::new(),
+        };
         if !self.clipboard_still_from(owner) {
             saved.clear();
         }
