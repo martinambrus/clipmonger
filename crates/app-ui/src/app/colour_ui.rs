@@ -136,6 +136,7 @@ mod tests {
             preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
+            title: None,
             group: Some("Design".into()),
         };
         assert_eq!(compact_colour(&row), None);

@@ -29,6 +29,8 @@ pub enum VmEffect {
     GroupTab(u8),
     /// Execute this permanent clip.
     ExecPermanent(Uuid),
+    /// Open the editor for this history clip.
+    Edit(Uuid),
 }
 
 /// Preview-kind string id for one clip, from its MIME formats.
@@ -224,6 +226,8 @@ pub struct CompactRow {
     pub preview_truncated: bool,
     pub kind: CompactKind,
     pub thumbnail_hash: Option<String>,
+    /// The title the user gave a history clip.
+    pub title: Option<String>,
     /// Permanent group of a search result that is a permanent clip.
     pub group: Option<String>,
 }
@@ -232,6 +236,11 @@ impl CompactRow {
     /// The display label, leaving the original preview available for hover.
     #[must_use]
     pub fn display_label(&self, width: u32, lines: u32) -> (String, bool) {
+        if let Some(title) = &self.title {
+            // The content preview stays one hover away.
+            let label = display_preview_cut(title, width, 1).0;
+            return (label, !self.preview.chars().all(is_blank_character));
+        }
         // Stored history previews stop at 200 scalars. Compact rows have no
         // full text length, so an exactly full preview may hide the true end.
         let complete =
@@ -257,6 +266,7 @@ impl CompactRow {
             preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
+            title: None,
             group: Some(clip.group.clone()),
         }
     }
@@ -283,6 +293,9 @@ impl TryFrom<CompactHit> for CompactRow {
             preview_truncated: hit.preview_truncated,
             kind: hit.kind,
             thumbnail_hash: hit.thumbnail_hash,
+            title: hit
+                .title
+                .filter(|title| !title.chars().all(is_blank_character)),
             group: None,
         })
     }
@@ -696,6 +709,9 @@ impl PopupVm {
             keymap::Action::Pin if self.selected_permanent().is_none() => {
                 self.selected_id().map_or(VmEffect::None, VmEffect::Pin)
             }
+            keymap::Action::Edit if self.selected_permanent().is_none() => {
+                self.selected_id().map_or(VmEffect::None, VmEffect::Edit)
+            }
             keymap::Action::Refresh => VmEffect::Refresh,
             keymap::Action::GroupTab(n) => VmEffect::GroupTab(n),
             keymap::Action::Remove
@@ -754,6 +770,7 @@ mod compact_row_tests {
             preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
+            title: None,
             group: None,
         }]);
         assert_eq!(vm.visible(), vec![0]);
@@ -778,6 +795,7 @@ mod compact_row_tests {
             preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
+            title: None,
             group: Some("Brand".into()),
         }]);
         assert_eq!(
@@ -974,6 +992,7 @@ mod whitespace_row_tests {
             preview_truncated: false,
             kind: clipmonger_core::store::CompactKind::Text,
             thumbnail_hash: None,
+            title: None,
             group: Some("Group".into()),
         };
         assert_eq!(

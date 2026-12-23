@@ -501,6 +501,7 @@ mod tests {
             preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
+            title: None,
             group: None,
         }
     }

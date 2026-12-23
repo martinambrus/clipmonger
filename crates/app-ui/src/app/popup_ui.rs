@@ -235,6 +235,7 @@ impl PopupApp {
                 }
             }
             popup::VmEffect::ExecPermanent(id) => self.feed(Event::PickPermanent { id }),
+            popup::VmEffect::Edit(id) => self.open_editor(id),
         }
     }
 
@@ -415,6 +416,10 @@ impl PopupApp {
             let query_changed = matches!(action, keymap::Action::TypeChar(_));
             let effect = self.layout_action(action, permanent);
             self.apply_effect(effect);
+            // The editor takes the keys that follow.
+            if self.edit.is_some() {
+                break;
+            }
             if query_changed {
                 self.reconcile_query();
             }
@@ -657,6 +662,8 @@ impl PopupApp {
             return;
         }
         let events = ui.input(|input| input.events.clone());
+        // Also the pass that closes the editor keeps its keys from the list.
+        let editing = self.edit.is_some();
         let mut query = self.vm.query.clone();
         let mut clicked_row: Option<(usize, Click)> = Option::None;
         let mut clicked_perm_row: Option<(usize, Click)> = Option::None;
@@ -670,6 +677,7 @@ impl PopupApp {
         let mut thumbnail_demand = Vec::new();
         let mut sets_clicks = super::sets_ui::SetsClicks::default();
         let mut make_permanent_row: Option<uuid::Uuid> = None;
+        let mut edit_row: Option<uuid::Uuid> = None;
         let mut show_qr = false;
         let mut paste_as = None;
         // List content height minus the height the list may use.
@@ -731,16 +739,21 @@ impl PopupApp {
                     response.surrender_focus();
                 }
             }
-            let field = ui.add(
-                egui::TextEdit::singleline(&mut query)
-                    .id(search_id)
-                    .hint_text(strings::text("popup.search_hint")),
-            );
-            if std::mem::take(&mut self.focus_search) {
-                field.request_focus();
+            if !editing {
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut query)
+                        .id(search_id)
+                        .hint_text(strings::text("popup.search_hint")),
+                );
+                if std::mem::take(&mut self.focus_search) {
+                    field.request_focus();
+                }
+                search_focused = field.has_focus();
             }
-            search_focused = field.has_focus();
-            if self.make_permanent.is_some() {
+            if editing {
+                let height = (content_bottom - ui.cursor().top()).max(0.0);
+                self.render_editor(ui, height);
+            } else if self.make_permanent.is_some() {
                 self.render_make_permanent(ui);
             } else if self.sets_layout {
                 let list_height = (content_bottom - ui.cursor().top()).max(0.0);
@@ -1082,6 +1095,10 @@ impl PopupApp {
                                         pin_row = Some(row);
                                         ui.close();
                                     }
+                                    if ui.button(strings::text("popup.edit")).clicked() {
+                                        edit_row = Some(clip_id);
+                                        ui.close();
+                                    }
                                     if ui.button(strings::text("popup.make_permanent")).clicked() {
                                         make_permanent_row = Some(clip_id);
                                         ui.close();
@@ -1267,6 +1284,12 @@ impl PopupApp {
         if let Some(id) = make_permanent_row {
             self.open_make_permanent(id);
         }
+        if let Some(id) = edit_row {
+            self.open_editor(id);
+        }
+        if self.edit.is_some() {
+            self.grow_popup(ui.ctx());
+        }
         if show_qr {
             self.open_qr();
         }
@@ -1275,7 +1298,7 @@ impl PopupApp {
         }
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.
-        if self.make_permanent.is_none() && !self.qr.visible() {
+        if !editing && self.make_permanent.is_none() && !self.qr.visible() {
             self.handle_keys(ui.ctx(), search_focused, &events);
         }
         self.last_query.clone_from(&self.vm.query);
