@@ -12,6 +12,8 @@ mod popup_keys_ui;
 mod popup_ui;
 mod qr_ui;
 #[cfg(test)]
+mod rules_menu_tests;
+#[cfg(test)]
 mod rules_test_rig;
 #[cfg(test)]
 mod rules_tests;
@@ -179,6 +181,8 @@ pub struct PopupApp {
     /// One event peeked after the drain cap; handled first on the next pass.
     pending_event: Option<UiEvent>,
     tray: Box<TrayPoll>,
+    /// The Settings window is to be brought forward.
+    settings_raise: bool,
     /// What the tray's "Permanent clips" submenu lists.
     tray_permanents: PermanentsMenu,
     _hold: Option<Box<dyn Any>>,
@@ -294,6 +298,7 @@ impl PopupApp {
             events,
             pending_event: None,
             tray,
+            settings_raise: false,
             tray_permanents: PermanentsMenu::default(),
             _hold: hold,
             allow_foreground,
@@ -1434,6 +1439,18 @@ impl PopupApp {
         self.send(UiCmd::PermGroups);
     }
 
+    /// Open Settings at `program`'s capture rule and get the popup, which
+    /// stays on top of other windows, out of its way.
+    fn open_program_rules(&mut self, program: String) {
+        self.open_settings(Some("Privacy"));
+        if let Ok(mut config) = self.config.lock() {
+            config.filter.clear();
+            config.rule_focus = Some(program);
+        }
+        self.settings_raise = true;
+        self.feed(Event::Dismiss);
+    }
+
     /// Focus loss, as an edge on the popup window's focus. While the shell is
     /// open, the ROOT entry of the context's input viewports reporting
     /// `focused` feeds [`FocusTracker::observe`]; a loss it confirms calls
@@ -2046,6 +2063,7 @@ impl runner::App for PopupApp {
                         config.error.clear();
                         config.pending_apply.clear();
                         config.key_editor = popup_keys_ui::KeyEditor::default();
+                        config.rule_focus = None;
                     }
                 }
             }
@@ -2120,6 +2138,10 @@ impl runner::App for PopupApp {
 
     fn take_popup_activation(&mut self) -> bool {
         std::mem::take(&mut self.pending_activation)
+    }
+
+    fn take_settings_raise(&mut self) -> bool {
+        std::mem::take(&mut self.settings_raise)
     }
 
     fn wants_desktop_context(&self) -> bool {
