@@ -8703,16 +8703,25 @@ mod tests {
         // SQLite queues nobody for its write lock: with commits that wait for a
         // loaded disk, one writer can lose every turn for the whole busy
         // timeout. Without the syncs the lock is held too briefly for that.
-        // The store exists beforehand, since creating it syncs as well.
-        drop(Store::open(profile.as_ref()).expect("create"));
+        // Creating the store syncs as well, so a concurrent first open may
+        // give up on the lock and is tried again; any other failure is a bug.
+        let open = || {
+            for _ in 0..4 {
+                match Store::open(profile.as_ref()) {
+                    Err(error) if error.to_string().contains("database is locked") => {}
+                    result => return result.expect("open"),
+                }
+            }
+            Store::open(profile.as_ref()).expect("open")
+        };
         std::thread::scope(|s| {
             let mut handles = Vec::new();
-            let profile = &profile;
+            let open = &open;
             let start = &start;
             for w in 0..writers {
                 handles.push(s.spawn(move || {
                     start.wait();
-                    let store = Store::open(profile).expect("writer open");
+                    let store = open();
                     store
                         .lock()
                         .execute_batch("PRAGMA synchronous=OFF")
@@ -8730,7 +8739,7 @@ mod tests {
             for _ in 0..readers {
                 handles.push(s.spawn(|| {
                     start.wait();
-                    let store = Store::open(profile).expect("reader open");
+                    let store = open();
                     let mut seen = 0usize;
                     for _ in 0..(writers * per_writer) {
                         let rows = store.list_history(10_000, 0, false).expect("read");
