@@ -249,6 +249,32 @@ impl Admission {
     }
 }
 
+/// The settings by which staging decides what of a record is kept.
+#[derive(PartialEq)]
+struct Filters {
+    formats: Vec<String>,
+    max_bytes: u64,
+    format_limits: std::collections::BTreeMap<String, u64>,
+    strict: bool,
+    patterns: Vec<String>,
+    excluded: Vec<String>,
+    rules: Vec<clipmonger_core::config::ProgramRule>,
+}
+
+impl Filters {
+    fn of(config: &Config) -> Self {
+        Self {
+            formats: config.monitor.formats.clone(),
+            max_bytes: config.monitor.max_bytes,
+            format_limits: config.monitor.format_limits.clone(),
+            strict: config.privacy.strict,
+            patterns: config.privacy.ignore_patterns.clone(),
+            excluded: excluded_programs(config),
+            rules: config.privacy.program_rules(),
+        }
+    }
+}
+
 fn refusals(refused: &std::collections::BTreeMap<Refusal, u64>) -> Value {
     let mut out = serde_json::Map::new();
     for (why, count) in refused {
@@ -740,16 +766,25 @@ impl DaemonState {
         };
         let summary = self
             .with_store(|store| {
-                let staged = self
-                    .with_import_policy(|policy, _| {
-                        import::stage(store, source, digest, policy, progress)
-                    })?
-                    .map_err(transfer_error)?;
-                // Captures wait for the commit, which decides again by what
-                // the store and the settings hold by now.
+                let (staged, filters) = self.with_import_policy(|policy, config| {
+                    import::stage(store, source, digest, policy, progress)
+                        .map(|staged| (staged, Filters::of(config)))
+                        .map_err(transfer_error)
+                })??;
+                // Captures wait for the commit, which merges again with what
+                // the store holds by now but filters nothing a second time.
                 let _ingest = self.lock_capture_ingest();
-                self.with_import_policy(|policy, _| staged.commit(policy, progress))?
-                    .map_err(transfer_error)
+                self.with_import_policy(|policy, config| {
+                    if Filters::of(config) != filters {
+                        return Err(IpcError::new(
+                            "privacy_changed",
+                            "the privacy settings changed during the import; \
+                             it can be started again"
+                                .into(),
+                        ));
+                    }
+                    staged.commit(policy, progress).map_err(transfer_error)
+                })?
             })
             .map_err(|mut error| {
                 // The settings stay in force, so the user has to know.
