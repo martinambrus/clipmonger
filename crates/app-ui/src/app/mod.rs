@@ -11,6 +11,11 @@ mod paste_methods_ui;
 mod popup_keys_ui;
 mod popup_ui;
 mod qr_ui;
+#[cfg(test)]
+mod rules_test_rig;
+#[cfg(test)]
+mod rules_tests;
+mod rules_ui;
 mod sets_ui;
 mod settings_ui;
 mod thumbnail_ui;
@@ -1115,6 +1120,7 @@ impl PopupApp {
                     // Nothing typed before the restore applies to it.
                     config.doc = None;
                     config.edits.clear();
+                    config.rules = rules_ui::RulesEditor::default();
                     config.dark = settings_ui::DEFAULT_DARK;
                     config.font_scale = settings_ui::DEFAULT_FONT_SCALE;
                 }

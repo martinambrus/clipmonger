@@ -523,6 +523,12 @@ impl PrivacyConfig {
     pub fn program_rules(&self) -> Vec<ProgramRule> {
         parse_program_rules(&self.rules).0
     }
+
+    /// What is wrong with the entries that cannot be read in full.
+    #[must_use]
+    pub fn rule_problems(&self) -> Vec<ConfigLoadProblem> {
+        parse_program_rules(&self.rules).1
+    }
 }
 
 /// Format classes a rule may leave out; plain text is the copy itself.
