@@ -5,6 +5,7 @@
 //! content. Anything else, and any doubt, leaves it alone.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -71,6 +72,38 @@ struct Doomed {
     /// put back for it.
     newest: Option<uuid::Uuid>,
     texts: HashSet<String>,
+}
+
+/// Keeps `status` readers told when the skip note or the offer to clear the
+/// clipboard changes.
+#[derive(Default)]
+pub(super) struct NotePush {
+    /// Changes under way, which are pushed together once the last one ends.
+    held: AtomicUsize,
+    /// The reason and the offer the last push announced.
+    announced: Mutex<(Option<&'static str>, bool)>,
+}
+
+pub(super) struct NoteHold<'a>(&'a DaemonState);
+
+impl Drop for NoteHold<'_> {
+    fn drop(&mut self) {
+        let state = self.0;
+        if state.note_push.held.fetch_sub(1, Ordering::SeqCst) != 1 {
+            return;
+        }
+        let mut announced = lock(&state.note_push.announced);
+        let reason = state
+            .last_skip
+            .lock()
+            .ok()
+            .and_then(|slot| slot.map(|note| note.reason));
+        let now = (reason, state.refusal().is_some());
+        if *announced != now {
+            *announced = now;
+            state.notify_caps_changed();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -177,17 +210,17 @@ impl DaemonState {
         lock(&self.live.refused).clone()
     }
 
+    /// Until the returned guard drops, changes to the note and the offer are
+    /// gathered into one push, sent only if they then differ.
+    pub(super) fn hold_note_push(&self) -> NoteHold<'_> {
+        self.note_push.held.fetch_add(1, Ordering::SeqCst);
+        NoteHold(self)
+    }
+
     /// Offer (or withdraw) emptying the clipboard of a refused copy.
     pub(super) fn set_refused(&self, refused: Option<Refused>) {
-        let changed = {
-            let mut slot = lock(&self.live.refused);
-            let changed = slot.is_some() != refused.is_some();
-            *slot = refused;
-            changed
-        };
-        if changed {
-            self.notify_caps_changed();
-        }
+        let _push = self.hold_note_push();
+        *lock(&self.live.refused) = refused;
     }
 
     /// `event`, refused as private, is what the clipboard holds now.
