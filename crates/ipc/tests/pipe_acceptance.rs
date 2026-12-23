@@ -27,8 +27,13 @@
 //!   (socket key carries the pipe name; `client::connect` dispatches on the
 //!   `\\.\pipe\` prefix).
 
+#[cfg(feature = "server")]
+#[path = "../src/test_dir.rs"]
+mod test_dir;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "server")]
+use test_dir::TestDir;
 
 use clipmonger_ipc::framing;
 use serde_json::{json, Value};
@@ -58,7 +63,7 @@ static PIPE_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// The live pipe name derives from it via the real `pipe_name_for`, so every
 /// test binds its own pipe without inventing names outside the contract.
 #[cfg(feature = "server")]
-fn unique_profile(tag: &str) -> PathBuf {
+fn unique_profile(tag: &str) -> TestDir {
     let n = PIPE_COUNTER.fetch_add(1, Ordering::SeqCst);
     let mut dir = std::env::temp_dir();
     dir.push(format!(
@@ -66,13 +71,13 @@ fn unique_profile(tag: &str) -> PathBuf {
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).expect("temp profile dir must be creatable");
-    dir
+    TestDir(dir)
 }
 
 /// (profile dir, pipe name) pair: the pipe name is exactly what the daemon
 /// would use for this profile, unique to this test.
 #[cfg(feature = "server")]
-fn unique_pipe(tag: &str) -> (PathBuf, String) {
+fn unique_pipe(tag: &str) -> (TestDir, String) {
     let profile = unique_profile(tag);
     let name = framing::pipe_name_for(&profile);
     (profile, name)

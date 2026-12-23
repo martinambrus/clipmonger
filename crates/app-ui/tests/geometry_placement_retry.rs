@@ -1,9 +1,12 @@
 //! Headless controls for the production native attributes and lifecycle seams.
 //! They do not create OS windows or establish compositor behavior.
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use test_dir::TestDir;
 
 use clipmonger_app_ui::placement::Rect;
 use clipmonger_app_ui::runner::geometry::{
@@ -12,7 +15,7 @@ use clipmonger_app_ui::runner::geometry::{
 use clipmonger_app_ui::runner::window::{prepare_host, settings_builder, SETTINGS_CLASS};
 use winit::dpi::{PhysicalPosition, PhysicalSize, Position};
 
-fn fixture() -> PathBuf {
+fn fixture() -> (TestDir, PathBuf) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
         "cm-geometry-{}-{}",
@@ -20,7 +23,8 @@ fn fixture() -> PathBuf {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir(&path).unwrap();
-    path.join("state.json")
+    let state = path.join("state.json");
+    (TestDir(path), state)
 }
 
 struct Native {
@@ -122,7 +126,7 @@ fn restored_in_context(
 
 #[test]
 fn native_attributes_survive_close_reopen_and_persisted_reload_at_dpi_and_font_zoom() {
-    let path = fixture();
+    let (_dir, path) = fixture();
     let mut state = GeometryState::new(Some(path.clone()));
     let mut host = Some(Native::normal());
     state.handle(Lifecycle::Changed, host.as_ref(), true, |message| {
@@ -177,7 +181,7 @@ fn native_attributes_survive_close_reopen_and_persisted_reload_at_dpi_and_font_z
 
 #[test]
 fn quit_while_settings_open_captures_and_persists_current_normal_host() {
-    let path = fixture();
+    let (_dir, path) = fixture();
     let mut state = GeometryState::new(Some(path.clone()));
     state.handle(Lifecycle::Exit, Some(&Native::normal()), true, |message| {
         panic!("{message}")
@@ -194,7 +198,7 @@ fn quit_while_settings_open_captures_and_persists_current_normal_host() {
 fn event_close_and_quit_keep_last_normal_geometry_for_all_non_normal_states() {
     for lifecycle in [Lifecycle::Changed, Lifecycle::Close, Lifecycle::Exit] {
         for mode in 0..4 {
-            let path = fixture();
+            let (_dir, path) = fixture();
             let mut state = GeometryState::new(Some(path.clone()));
             state.handle(Lifecycle::Close, Some(&Native::normal()), true, |message| {
                 panic!("{message}")
@@ -223,7 +227,7 @@ fn event_close_and_quit_keep_last_normal_geometry_for_all_non_normal_states() {
 
 #[test]
 fn wayland_size_only_capture_and_attributes_never_query_or_set_global_position() {
-    let path = fixture();
+    let (_dir, path) = fixture();
     let mut state = GeometryState::new(Some(path.clone()));
     let native = Native::normal();
     state.handle(Lifecycle::Exit, Some(&native), false, |message| {
@@ -281,7 +285,7 @@ fn size_only_and_removed_monitor_restore_clamp_physical_size_with_observed_decor
 
 #[test]
 fn sibling_write_failure_keeps_previous_file_and_new_memory_and_reports_then_retries() {
-    let path = fixture();
+    let (_dir, path) = fixture();
     let mut state = GeometryState::new(Some(path.clone()));
     let original = Native::normal();
     state.handle(Lifecycle::Close, Some(&original), true, |message| {
@@ -329,7 +333,7 @@ fn missing_corrupt_unknown_and_zero_state_restore_default_native_size() {
         Some(r#"{"version":99,"logical_width":960,"logical_height":680}"#),
         Some(r#"{"version":1,"logical_width":0,"logical_height":680}"#),
     ] {
-        let path = fixture();
+        let (_dir, path) = fixture();
         if let Some(data) = data {
             std::fs::write(&path, data).unwrap();
         }
@@ -400,7 +404,7 @@ fn size_only_prefers_primary_monitor_scale_and_unknown_monitor_preserves_native_
 
 #[test]
 fn maximized_changed_disagreement_then_exit_preserves_g3() {
-    let path = fixture();
+    let (_dir, path) = fixture();
     let g2 = Native {
         size: PhysicalSize::new(1136, 580),
         scale: 1.0,
@@ -502,7 +506,7 @@ fn maximized_changed_disagreement_then_exit_preserves_g3() {
 #[test]
 fn maximized_close_and_direct_exit_disagreement_preserves_g3() {
     for lifecycle in [Lifecycle::Close, Lifecycle::Exit] {
-        let path = fixture();
+        let (_dir, path) = fixture();
         let g2 = Native {
             size: PhysicalSize::new(1136, 580),
             scale: 1.0,
@@ -547,7 +551,7 @@ fn maximized_close_and_direct_exit_disagreement_preserves_g3() {
 
 #[test]
 fn cached_true_native_false_restore_still_rejected() {
-    let path = fixture();
+    let (_dir, path) = fixture();
     let normal = Native {
         size: PhysicalSize::new(1280, 720),
         scale: 1.0,
@@ -584,7 +588,7 @@ fn cached_true_native_false_restore_still_rejected() {
 #[test]
 fn unknown_native_observation_preserves_g3_and_recovers() {
     for lifecycle in [Lifecycle::Close, Lifecycle::Exit] {
-        let path = fixture();
+        let (_dir, path) = fixture();
         let g2 = Native {
             size: PhysicalSize::new(1136, 580),
             scale: 1.0,
@@ -643,7 +647,7 @@ fn unknown_native_observation_preserves_g3_and_recovers() {
 
 #[test]
 fn subsequent_normal_capture_after_rejected_succeeds_and_wayland_no_position() {
-    let path = fixture();
+    let (_dir, path) = fixture();
     let g3 = Native {
         size: PhysicalSize::new(1280, 720),
         scale: 1.0,
@@ -731,7 +735,7 @@ fn subsequent_normal_capture_after_rejected_succeeds_and_wayland_no_position() {
 
 #[test]
 fn large_truly_normal_window_persists() {
-    let path = fixture();
+    let (_dir, path) = fixture();
     let large_normal = Native {
         size: PhysicalSize::new(1920, 1009),
         scale: 1.0,

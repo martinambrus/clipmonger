@@ -7,7 +7,10 @@
 //!
 //! Run: `cargo test -p clipmonger-app-ui --test backup_logs_ui_acceptance`
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
 use std::time::Duration;
+use test_dir::TestDir;
 
 use clipmonger_app_ui::ipc_bridge::{self, UiCmd, UiEvent};
 use serde_json::{json, Value};
@@ -215,6 +218,7 @@ fn ui_owned_initialization_status_enters_actual_bridge_reply() {
             .as_nanos()
     ));
     std::fs::create_dir(&dir).unwrap();
+    let dir = TestDir(dir);
     std::fs::write(dir.join("logs"), "obstruction").unwrap();
     assert!(runtime_log::init_global(&dir, Role::Ui).is_err());
     let (tx, rx) = ipc_bridge::Bridge::spawn(Box::new(Fake { respond: ok_tail }));
@@ -227,7 +231,6 @@ fn ui_owned_initialization_status_enters_actual_bridge_reply() {
     assert!(
         matches!(event,UiEvent::LogsTail {source,lines,sink_error:Some(error)} if source=="ui" && lines.len()==2 && error=="runtime_log.refused_logs_directory")
     );
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -26,6 +26,8 @@ pub mod search;
 pub mod shell;
 pub mod strings;
 pub mod target_session;
+#[cfg(test)]
+mod test_dir;
 #[cfg(feature = "gui")]
 pub mod thumbnail_transport;
 #[cfg(feature = "gui")]

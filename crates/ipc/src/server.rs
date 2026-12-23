@@ -1581,7 +1581,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn lifecycle_fires_hello_and_disconnect() {
-        let dir = std::env::temp_dir().join(format!("cm-lifecycle-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir(
+            std::env::temp_dir().join(format!("cm-lifecycle-{}", std::process::id())),
+        );
         let _ = std::fs::create_dir_all(&dir);
         let sock = dir.join("lc.sock");
         let events: Arc<Mutex<Vec<LifecycleEvent>>> = Arc::new(Mutex::new(Vec::new()));

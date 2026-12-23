@@ -2,9 +2,12 @@
 //! (`popup.open`); with no UI attached the daemon answers `delivered:false`
 //! and would start the UI (turned off here with `CLIPMONGER_NO_UI_SPAWN`).
 
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use test_dir::TestDir;
 
 use serde_json::Value;
 
@@ -37,13 +40,14 @@ fn cli(profile: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn show_popup_opens_via_the_daemon() {
-    let profile = std::env::temp_dir().join(format!("cm-cli-popup-{}", std::process::id()));
+    let profile =
+        TestDir(std::env::temp_dir().join(format!("cm-cli-popup-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&profile);
     std::fs::create_dir_all(&profile).expect("profile dir");
     let daemon = Daemon(
         Command::new(sibling("clipmonger-daemon"))
             .arg("--profile-dir")
-            .arg(&profile)
+            .arg(&*profile)
             .env("CLIPMONGER_NO_UI_SPAWN", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())

@@ -16,16 +16,19 @@
 //! The daemon binary is located as a target-dir sibling of this test
 //! executable (override with `CLIPMONGER_DAEMON_BIN`).
 
+#[path = "support/test_dir.rs"]
+mod test_dir;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use test_dir::TestDir;
 
 use serde_json::Value;
 
 static CTR: AtomicU64 = AtomicU64::new(0);
 
-fn fresh_profile(tag: &str) -> PathBuf {
+fn fresh_profile(tag: &str) -> TestDir {
     let n = CTR.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "clipmonger-cli-harness-{}-{tag}-{n}",
@@ -33,7 +36,7 @@ fn fresh_profile(tag: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("harness temp profile must be creatable");
-    dir
+    TestDir(dir)
 }
 
 fn cli_bin() -> &'static str {

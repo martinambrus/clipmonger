@@ -4,6 +4,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::process::{Command, Output, Stdio};
 
+mod test_dir;
+use test_dir::TestDir;
+
 pub fn run(
     args: &[&str],
     input: &[u8],
@@ -29,6 +32,7 @@ pub fn run_with_replies(
         clipmonger_core::entropy::random_u64().unwrap()
     ));
     std::fs::create_dir_all(&profile).unwrap();
+    let profile = TestDir(profile);
     let socket = profile.join("ipc.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -87,7 +91,7 @@ pub fn run_with_replies(
     });
     let mut child = Command::new(env!("CARGO_BIN_EXE_clipmonger-cli"))
         .arg("--profile-dir")
-        .arg(&profile)
+        .arg(&*profile)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -97,6 +101,5 @@ pub fn run_with_replies(
     child.stdin.take().unwrap().write_all(input).unwrap();
     let output = child.wait_with_output().unwrap();
     let requests = peer.join().unwrap();
-    std::fs::remove_dir_all(&profile).unwrap();
     (output, requests)
 }

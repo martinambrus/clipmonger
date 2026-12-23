@@ -7,3 +7,5 @@ pub mod framing;
 pub mod proto;
 #[cfg(feature = "server")]
 pub mod server;
+#[cfg(all(test, feature = "server", unix))]
+mod test_dir;

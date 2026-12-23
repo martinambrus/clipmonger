@@ -16,6 +16,8 @@
 //!
 //! Run: `cargo test -p clipmonger-app-ui --test app_rules`
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
 use std::any::Any;
 use std::io::Write;
 use std::path::PathBuf;
@@ -23,6 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+use test_dir::TestDir;
 
 use clipmonger_app_ui::app::{now_ms, AppParts, PopupApp, Trace, DRAIN_CAP, FOCUS_LOSS_GRACE_MS};
 use clipmonger_app_ui::ipc_bridge::{UiCmd, UiEvent};
@@ -4961,6 +4964,7 @@ fn ui_own_sink_failure_is_painted_without_daemon_connectivity() {
             .as_nanos()
     ));
     std::fs::create_dir(&dir).unwrap();
+    let dir = TestDir(dir);
     std::fs::write(dir.join("logs"), "obstruction").unwrap();
     assert!(runtime_log::init_global(&dir, Role::Ui).is_err());
     let mut rig = Rig::closed();
@@ -4973,7 +4977,6 @@ fn ui_own_sink_failure_is_painted_without_daemon_connectivity() {
     let pass = rig.show_settings();
     assert!(pass.painted("ui sink: runtime_log.refused_logs_directory"));
     assert!(pass.painted("last readable UI line"));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn active_list_rig(permanent: bool, count: u128) -> Rig {

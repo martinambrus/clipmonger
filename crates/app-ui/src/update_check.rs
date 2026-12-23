@@ -229,7 +229,9 @@ mod tests {
             eprintln!("SKIP: no curl");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("cm-update-feed-{}", std::process::id()));
+        let dir = crate::test_dir::TestDir(
+            std::env::temp_dir().join(format!("cm-update-feed-{}", std::process::id())),
+        );
         std::fs::create_dir_all(&dir).unwrap();
         let url = |name: &str, tag: &str| {
             let path = dir.join(name);
@@ -257,6 +259,5 @@ mod tests {
             check("0.4.0", "http://127.0.0.1:9/releases/latest"),
             Outcome::Unreachable
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

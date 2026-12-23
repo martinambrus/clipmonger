@@ -3,10 +3,13 @@
 //! Run: `cargo test -p clipmonger-ipc --features server --test push_acceptance`
 #![cfg(all(feature = "server", unix))]
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
+use test_dir::TestDir;
 
 use clipmonger_ipc::client::{Client, EventStream};
 use clipmonger_ipc::proto::methods::{
@@ -21,13 +24,13 @@ const CONFIG_TOPIC: &str = "config.changed";
 
 static SOCK_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn unique_sock(tag: &str) -> PathBuf {
+fn unique_sock(tag: &str) -> (TestDir, PathBuf) {
     let n = SOCK_COUNTER.fetch_add(1, Ordering::SeqCst);
     let mut dir = std::env::temp_dir();
     dir.push(format!("clipmonger-push-{}-{tag}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("tempdir must be creatable");
-    dir.push("t.sock");
-    dir
+    let sock = dir.join("t.sock");
+    (TestDir(dir), sock)
 }
 
 fn rules() -> Vec<TopicRule> {
@@ -130,7 +133,7 @@ fn t211_proto_roundtrips() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn t211_event_right_after_subscribe_arrives() {
-    let sock = unique_sock("deliver");
+    let (_sock_dir, sock) = unique_sock("deliver");
     let hub = EventHub::new(rules());
     serve(&sock, Some(hub.clone())).await;
     let stream = subscribe(&sock, &[SHOW_POPUP_TOPIC], json!({})).expect("subscribe");
@@ -144,7 +147,7 @@ async fn t211_event_right_after_subscribe_arrives() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn t211_held_event_reaches_first_subscriber() {
-    let sock = unique_sock("held");
+    let (_sock_dir, sock) = unique_sock("held");
     let hub = EventHub::new(rules());
     serve(&sock, Some(hub.clone())).await;
     let payload = json!({"source": "request"});
@@ -161,7 +164,7 @@ async fn t211_held_event_reaches_first_subscriber() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn t211_stale_held_event_is_dropped() {
-    let sock = unique_sock("stale");
+    let (_sock_dir, sock) = unique_sock("stale");
     let hub = EventHub::new(rules()).with_hold_ttl(Duration::from_millis(50));
     serve(&sock, Some(hub.clone())).await;
     let _ = hub.publish_or_hold(SHOW_POPUP_TOPIC, json!({"old": true}));
@@ -178,7 +181,7 @@ async fn t211_stale_held_event_is_dropped() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn t211_exclusive_topic_admits_one_subscriber_until_disconnect() {
-    let sock = unique_sock("exclusive");
+    let (_sock_dir, sock) = unique_sock("exclusive");
     let hub = EventHub::new(rules());
     serve(&sock, Some(hub.clone())).await;
     let first = subscribe(&sock, &[SHOW_POPUP_TOPIC], json!({})).expect("first subscribe");
@@ -198,7 +201,7 @@ async fn t211_exclusive_topic_admits_one_subscriber_until_disconnect() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn t211_non_exclusive_topic_fans_out() {
-    let sock = unique_sock("fanout");
+    let (_sock_dir, sock) = unique_sock("fanout");
     let hub = EventHub::new(rules());
     serve(&sock, Some(hub.clone())).await;
     let a = subscribe(&sock, &[CONFIG_TOPIC], json!({})).expect("subscribe a");
@@ -212,7 +215,7 @@ async fn t211_non_exclusive_topic_fans_out() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn t211_refusals_unknown_topic_and_guard() {
-    let sock = unique_sock("guard");
+    let (_sock_dir, sock) = unique_sock("guard");
     let guard = Arc::new(|_topic: &str, _pid: Option<u32>, params: &Value| {
         params.get("popup_hwnd").and_then(Value::as_u64) == Some(7)
     });
@@ -241,7 +244,7 @@ async fn t211_refusals_unknown_topic_and_guard() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn t211_requests_unaffected_and_no_hub_falls_through() {
-    let sock = unique_sock("requests");
+    let (_sock_dir, sock) = unique_sock("requests");
     let hub = EventHub::new(rules());
     serve(&sock, Some(hub)).await;
     let _stream = subscribe(&sock, &[SHOW_POPUP_TOPIC], json!({})).expect("subscribe");
@@ -251,7 +254,7 @@ async fn t211_requests_unaffected_and_no_hub_falls_through() {
         json!({"n": 1}),
         "requests keep working beside a subscription"
     );
-    let plain = unique_sock("nohub");
+    let (_plain_dir, plain) = unique_sock("nohub");
     serve(&plain, None).await;
     match subscribe(&plain, &[SHOW_POPUP_TOPIC], json!({})) {
         Ok(_) => panic!("without a hub the handler answers"),
