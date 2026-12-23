@@ -227,6 +227,19 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- **Windows: the ignore list.** A copy from an ignored program was left out
+  only until that program closed or was taken off the list, and then stored.
+  It now stays out until you copy it again.
+
+- **macOS: the ignore list.** After something was copied while the popup was
+  open, Clipmonger took every later copy for its own, and the ignore list did
+  nothing until Clipmonger was restarted. It now asks macOS for the program in
+  front each time.
+
+- On X11, the ignore list also applies to programs built with Qt, such as Kate
+  and other KDE programs. Before, Clipmonger could not tell which program made
+  their copies.
+
 - One popup key that cannot be used no longer drops all the others, and
   punctuation keys and Insert can be used.
 
