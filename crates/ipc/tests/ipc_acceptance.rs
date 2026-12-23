@@ -431,25 +431,6 @@ fn t201_history_update() {
 }
 
 #[test]
-fn t201_history_edit() {
-    roundtrip(&HistoryEditParams {
-        clip: Uuid::now_v7(),
-        preview: "edited preview".to_string(),
-    });
-    roundtrip(&HistoryEditResult { ok: true });
-}
-
-#[test]
-fn t201_history_duplicate() {
-    roundtrip(&HistoryDuplicateParams {
-        clip: Uuid::now_v7(),
-    });
-    roundtrip(&HistoryDuplicateResult {
-        new_clip: Uuid::now_v7(),
-    });
-}
-
-#[test]
 fn t201_paste_execute() {
     roundtrip(&PasteExecuteParams {
         transform: None,

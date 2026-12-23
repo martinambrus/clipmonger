@@ -176,27 +176,6 @@ pub struct HistoryUpdateResult {
     #[serde(default)]
     pub merged_into: Option<Uuid>,
 }
-/// Preview edit for `history.edit`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryEditParams {
-    pub clip: Uuid,
-    pub preview: String,
-}
-/// Preview edit output for `history.edit`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryEditResult {
-    pub ok: bool,
-}
-/// Duplicate request for `history.duplicate`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryDuplicateParams {
-    pub clip: Uuid,
-}
-/// Duplicate output for `history.duplicate`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryDuplicateResult {
-    pub new_clip: Uuid,
-}
 /// Script input request for `history.add`; oversized input needs no upload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryAddParams {
