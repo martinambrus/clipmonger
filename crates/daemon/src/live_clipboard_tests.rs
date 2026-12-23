@@ -594,3 +594,19 @@ fn deleting_an_older_clip_on_the_clipboard_only_empties_it() {
     let reply = desk.delete(older);
     desk.assert_emptied(&reply);
 }
+
+#[test]
+fn content_another_clip_still_holds_stays() {
+    let Some(mut desk) = desk("live-survivor") else {
+        return;
+    };
+    let formatted = desk.copy(&rich("secret"));
+    desk.copy(&text("other"));
+    let plain = desk.copy(&text("secret"));
+    assert_ne!(formatted, plain);
+    // What a plain paste of the formatted clip leaves behind.
+    desk.state.remember_written(&[formatted], &text("secret"));
+    desk.put(&text("secret"));
+    let reply = desk.delete(formatted);
+    desk.assert_kept(&reply, "secret");
+}
