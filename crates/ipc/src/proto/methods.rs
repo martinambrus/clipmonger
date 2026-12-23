@@ -214,7 +214,9 @@ pub struct HistoryAddResult {
 /// (`permanent.exec` takes `deliver` too). A service that does not know one
 /// ignores it and pastes something else than asked, so `status` lists the ones
 /// it takes as `paste_params` and a client checks before it sends one.
-pub const PASTE_EXTRA_PARAMS: &[&str] = &["transform", "deliver"];
+/// `clips`, a list of ids, stands in for `clip` to paste their texts joined
+/// together; `history.delete` takes it too, so the same check covers both.
+pub const PASTE_EXTRA_PARAMS: &[&str] = &["transform", "deliver", "clips"];
 /// Paste request for `paste.execute`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasteExecuteParams {
