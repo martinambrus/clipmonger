@@ -41,6 +41,8 @@ pub(super) struct SetsClicks {
     pub edit: Option<Uuid>,
     /// Copy a clip into a permanent group.
     pub make_permanent: Option<Uuid>,
+    /// Export the permanent group of this name alone.
+    pub export_group: Option<String>,
     /// Show the text fetched for the context menu.
     pub show_qr: bool,
     pub paste_as: Option<(Uuid, clipmonger_core::text_transform::TextTransform)>,
@@ -70,6 +72,16 @@ fn arrow(ui: &mut egui::Ui, open: bool, color: egui::Color32) {
         color,
         egui::Stroke::NONE,
     ));
+}
+
+/// The context menu of a permanent group, in either layout.
+pub(super) fn group_menu(response: &egui::Response, group: &str, export: &mut Option<String>) {
+    response.container_context_menu(|ui| {
+        if ui.button(strings::text("popup.export_group")).clicked() {
+            *export = Some(group.to_string());
+            ui.close();
+        }
+    });
 }
 
 impl PopupApp {
@@ -359,7 +371,7 @@ impl PopupApp {
                                 continue;
                             };
                             let text = format!("{} ({})", entry.name, entry.clips.len());
-                            list_row(ui, is_selected, |ui, color| {
+                            let response = list_row(ui, is_selected, |ui, color| {
                                 arrow(ui, open, color);
                                 ui.add(
                                     egui::Label::new(
@@ -367,7 +379,9 @@ impl PopupApp {
                                     )
                                     .selectable(false),
                                 );
-                            })
+                            });
+                            group_menu(&response, &entry.name, &mut clicks.export_group);
+                            response
                         }
                         Item::Permanent { group, clip } => {
                             let Some((_, name)) = self
@@ -511,6 +525,9 @@ impl PopupApp {
         }
         if let Some(id) = clicks.delete {
             self.send(ipc_bridge::UiCmd::DeleteClip(id));
+        }
+        if let Some(name) = clicks.export_group {
+            self.open_group_export(&name);
         }
         if clicks.show_qr {
             self.open_qr();
