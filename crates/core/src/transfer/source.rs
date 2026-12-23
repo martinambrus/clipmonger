@@ -10,6 +10,7 @@ use zip::ZipArchive;
 use super::archive::{
     FORMAT_NAME, FORMAT_VERSION, HISTORY_ENTRY, MANIFEST_ENTRY, PERMANENTS_ENTRY, SETTINGS_ENTRY,
 };
+use super::arsclip;
 use super::record::{
     DecodeError, Decoded, Record, MAX_LINE_BYTES, MAX_SETTINGS_BYTES, MAX_TOTAL_BYTES,
 };
@@ -28,6 +29,8 @@ pub enum Item {
     Refused(DecodeError),
     /// The settings file's text.
     Settings(String),
+    /// Something to tell the user about the source. It holds no clip content.
+    Message(String),
 }
 
 /// What an import reads from. It is read more than once: every read must give
@@ -54,7 +57,8 @@ const BACKUP_ENTRY: &str = "clipstore.sqlite3";
 const BOM: &[u8] = b"\xef\xbb\xbf";
 const DAMAGED: TransferError = TransferError::BadFile("the archive is damaged");
 
-/// An export ZIP or a JSON Lines file, told apart by content.
+/// An export ZIP, a JSON Lines file or `ArsClip`'s data (its database, its
+/// program folder or a ZIP of it), told apart by content.
 #[derive(Debug, Clone)]
 pub struct FileSource {
     path: PathBuf,
@@ -75,12 +79,19 @@ impl ImportSource for FileSource {
         each: &mut dyn FnMut(ItemDigest, Item) -> Result<(), TransferError>,
     ) -> Result<(), TransferError> {
         // Asked first: opening a pipe would wait for its writer.
-        if !std::fs::metadata(&self.path)?.is_file() {
+        let metadata = std::fs::metadata(&self.path)?;
+        if metadata.is_dir() {
+            return arsclip::read_folder(&self.path, each);
+        }
+        if !metadata.is_file() {
             return Err(TransferError::NotAnExport);
         }
         let mut file = BufReader::new(File::open(&self.path)?);
-        if file.fill_buf()?.starts_with(b"PK") {
-            read_zip(file, each)
+        let start = file.fill_buf()?;
+        if start.starts_with(arsclip::HEADER) {
+            arsclip::read_file(&self.path, each)
+        } else if start.starts_with(b"PK") {
+            read_zip(file, &self.path, each)
         } else {
             read_lines(&mut file, MAX_TOTAL_BYTES, true, each)?;
             Ok(())
@@ -90,11 +101,16 @@ impl ImportSource for FileSource {
 
 fn read_zip(
     file: BufReader<File>,
+    path: &Path,
     each: &mut dyn FnMut(ItemDigest, Item) -> Result<(), TransferError>,
 ) -> Result<(), TransferError> {
     let mut zip = ZipArchive::new(file).map_err(|_| DAMAGED)?;
     if zip.index_for_name(BACKUP_ENTRY).is_some() {
         return Err(TransferError::IsBackup);
+    }
+    // Every export has a manifest; a zipped ArsClip folder has a database.
+    if zip.index_for_name(MANIFEST_ENTRY).is_none() && arsclip::read_zip(&mut zip, path, each)? {
+        return Ok(());
     }
     if zip.len() > MAX_ENTRIES {
         return Err(TransferError::BadFile("too many entries"));

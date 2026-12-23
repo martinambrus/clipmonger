@@ -43,7 +43,9 @@ pub(super) struct ExportArgs {
 
 #[derive(clap::Args)]
 pub(super) struct ImportArgs {
-    /// An export ZIP or JSON Lines file, or `-` for stdin.
+    /// An export ZIP or JSON Lines file, `-` for stdin, or ArsClip's data:
+    /// its clips*.dat file, its program folder or a ZIP of it.
+    #[allow(clippy::doc_markdown)] // shown by --help as written
     file: PathBuf,
     /// Also apply the settings the file holds.
     #[arg(long)]
@@ -309,6 +311,9 @@ fn print_summary(plan: &Value, settings: bool) {
     }
     if let Some(count) = plan["unknown_types"].as_u64().filter(|count| *count > 0) {
         println!("records of an unknown type skipped: {count}");
+    }
+    for message in rows(plan, "messages") {
+        println!("note: {}", text(message));
     }
     if plan["only_listed_programs_not_applied"] == true {
         println!("note: \"only listed programs\" does not apply to imported clips");
