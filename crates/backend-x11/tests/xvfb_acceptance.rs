@@ -3344,6 +3344,28 @@ fn office_split_stalled_server_bounds_watch_snapshot() {
 }
 
 #[test]
+fn release_gives_up_on_a_server_that_stops_answering() {
+    let Some((_guard, xvfb)) = fixture("release_gives_up_on_a_server_that_stops_answering") else {
+        return;
+    };
+    let transfer = X11Transfer::connect(Some(xvfb.addr())).unwrap();
+    transfer
+        .write(&[("text/plain".into(), b"ours".to_vec())])
+        .unwrap();
+    let (grabber, _) = x11rb::connect(Some(xvfb.addr())).unwrap();
+    xproto::grab_server(&grabber).unwrap().check().unwrap();
+    let (send, result) = mpsc::channel();
+    let releasing = thread::spawn(move || {
+        let _ = send.send(transfer.release().is_ok());
+    });
+    let outcome = result.recv_timeout(Duration::from_secs(8));
+    xproto::ungrab_server(&grabber).unwrap();
+    grabber.flush().unwrap();
+    releasing.join().unwrap();
+    assert!(outcome.is_ok(), "release waited for the grabbed server");
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn office_split_monitor_event_and_transfer_guard_agree() {
     let Some((_guard, xvfb)) = fixture("office_split_monitor_event_and_transfer_guard_agree")

@@ -275,7 +275,7 @@ pub(crate) fn create_window(conn: &RustConnection, screen: usize) -> Result<Wind
 pub(crate) fn selection_owner(conn: &RustConnection, selection: Atom) -> Window {
     xproto::get_selection_owner(conn, selection)
         .ok()
-        .and_then(|cookie| cookie.reply().ok())
+        .and_then(|cookie| reply_before(conn, cookie, Instant::now() + TRANSFER_TIMEOUT))
         .map_or(0, |reply| reply.owner)
 }
 
@@ -389,11 +389,23 @@ impl Atoms {
 
 /// Reverse-map one atom to its name (best-effort).
 pub(crate) fn atom_name(conn: &RustConnection, atom: Atom) -> Option<String> {
-    xproto::get_atom_name(conn, atom)
-        .ok()?
-        .reply()
-        .ok()
-        .and_then(|reply| String::from_utf8(reply.name).ok())
+    atom_names(conn, &[atom]).pop().flatten()
+}
+
+/// [`atom_name`] for a whole list: every request is sent before the first
+/// reply is awaited, and one deadline covers them all.
+pub(crate) fn atom_names(conn: &RustConnection, atoms: &[Atom]) -> Vec<Option<String>> {
+    let cookies: Vec<_> = atoms
+        .iter()
+        .map(|&atom| xproto::get_atom_name(conn, atom).ok())
+        .collect();
+    bounded(conn, Instant::now() + TRANSFER_TIMEOUT, || {
+        cookies
+            .into_iter()
+            .map(|cookie| String::from_utf8(cookie?.reply().ok()?.name).ok())
+            .collect()
+    })
+    .unwrap_or_else(|| vec![None; atoms.len()])
 }
 
 /// Raw `SelectionNotify` bytes for `requestor` (trailing pad is zeroes).
@@ -990,6 +1002,16 @@ pub(crate) fn reply_before<R: x11rb14::x11_utils::TryParse>(
     cookie: x11rb14::cookie::Cookie<'_, RustConnection, R>,
     deadline: Instant,
 ) -> Option<R> {
+    bounded(conn, deadline, || cookie.reply().ok()).flatten()
+}
+
+/// Run `wait`, which blocks on replies from `conn`, and shut the connection
+/// down if it outlives `deadline`. `None` means the deadline passed.
+pub(crate) fn bounded<T>(
+    conn: &RustConnection,
+    deadline: Instant,
+    wait: impl FnOnce() -> T,
+) -> Option<T> {
     use std::os::fd::AsRawFd as _;
     let remaining = deadline.checked_duration_since(Instant::now())?;
     let fd = conn.stream().as_raw_fd();
@@ -1010,12 +1032,12 @@ pub(crate) fn reply_before<R: x11rb14::x11_utils::TryParse>(
             }
             false
         });
-        let reply = cookie.reply().ok();
+        let value = wait();
         drop(cancel);
         if watchdog.join().ok()? {
             None
         } else {
-            reply
+            Some(value)
         }
     })
 }
