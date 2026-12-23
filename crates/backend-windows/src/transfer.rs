@@ -838,19 +838,19 @@ impl ClipboardTransfer for WinCaptureTransfer {
                         let actual = clipboard_win::raw::seq_num().map(std::num::NonZeroU32::get);
                         let entries = (self.policy)();
                         let owner = crate::sys::clipboard_owner_executable();
-                        match crate::capture_policy::guarded(
+                        crate::capture_policy::guarded(
                             self.sequence,
                             actual,
                             owner.as_deref(),
                             entries.as_deref(),
                             body,
-                        ) {
-                            Ok(result) => result,
-                            Err(crate::capture_policy::Admission::OwnerDenied) => {
-                                Err(Error::CaptureExcluded)
-                            }
-                            Err(_) => Err(Error::CaptureChanged),
-                        }
+                        )
+                        .unwrap_or_else(|denied| {
+                            Err(crate::capture_policy::read_error(
+                                &denied,
+                                entries.is_some(),
+                            ))
+                        })
                     })
                 };
                 return read_png_outside(max_bytes, &open, &|| imp::png_raw(max_bytes), &|id| {
@@ -861,19 +861,19 @@ impl ClipboardTransfer for WinCaptureTransfer {
                 let actual = clipboard_win::raw::seq_num().map(std::num::NonZeroU32::get);
                 let entries = (self.policy)();
                 let owner = crate::sys::clipboard_owner_executable();
-                match crate::capture_policy::guarded(
+                crate::capture_policy::guarded(
                     self.sequence,
                     actual,
                     owner.as_deref(),
                     entries.as_deref(),
                     || read_open(mime, max_bytes),
-                ) {
-                    Ok(result) => result,
-                    Err(crate::capture_policy::Admission::OwnerDenied) => {
-                        Err(Error::CaptureExcluded)
-                    }
-                    Err(_) => Err(Error::CaptureChanged),
-                }
+                )
+                .unwrap_or_else(|denied| {
+                    Err(crate::capture_policy::read_error(
+                        &denied,
+                        entries.is_some(),
+                    ))
+                })
             })
         }
         #[cfg(not(windows))]

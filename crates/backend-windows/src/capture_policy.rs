@@ -1,6 +1,9 @@
 //! Capture-only owner and sequence checks. No policy applies to clipboard restore.
 use std::sync::Arc;
 
+#[cfg(any(windows, test))]
+use clipmonger_platform::types::Error;
+
 /// Live denylist, or None when configuration could not be read.
 pub type CapturePolicy = Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
 
@@ -39,6 +42,16 @@ pub(crate) fn admission(
     }
 }
 
+/// Why a read was refused. `listed`: the denylist was readable.
+#[cfg(any(windows, test))]
+pub(crate) fn read_error(denied: &Admission, listed: bool) -> Error {
+    match denied {
+        Admission::OwnerDenied if listed => Error::CaptureAppExcluded,
+        Admission::OwnerDenied => Error::CaptureExcluded,
+        Admission::Allow | Admission::Stale => Error::CaptureChanged,
+    }
+}
+
 /// Gate the actual byte-producing operation after the caller opens the clipboard.
 #[cfg(any(windows, test))]
 pub(crate) fn guarded<T>(
@@ -74,6 +87,20 @@ mod tests {
             .is_ok()
         );
         assert_eq!(reads.get(), 1);
+    }
+    #[test]
+    fn a_read_refused_by_the_denylist_says_so() {
+        let denied = Admission::OwnerDenied;
+        assert!(matches!(
+            read_error(&denied, true),
+            Error::CaptureAppExcluded
+        ));
+        // An unreadable config is no ignore list.
+        assert!(matches!(read_error(&denied, false), Error::CaptureExcluded));
+        assert!(matches!(
+            read_error(&Admission::Stale, true),
+            Error::CaptureChanged
+        ));
     }
     #[test]
     fn capture_guard_rejects_blocked_owner_and_stale_sequence() {

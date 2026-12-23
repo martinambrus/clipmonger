@@ -83,7 +83,7 @@ pub fn runtime_platform_class(error: &clipmonger_platform::types::Error) -> &'st
     use clipmonger_platform::types::Error;
     match error {
         Error::Unavailable(_) | Error::CaptureChanged => "unavailable",
-        Error::Denied(_) | Error::CaptureExcluded => "denied",
+        Error::Denied(_) | Error::CaptureExcluded | Error::CaptureAppExcluded => "denied",
         Error::Timeout(_) => "timeout",
         Error::TooLarge(_) | Error::ReadLimit(_) => "too_large",
         Error::Unsupported(_) => "unsupported",
@@ -1094,6 +1094,15 @@ fn valid_capture_mime(mime: &str) -> bool {
 /// Programs never recorded: `monitor.ignores` and `privacy.denylist`.
 fn excluded_programs(config: &clipmonger_core::Config) -> Vec<String> {
     [&config.monitor.ignores[..], &config.privacy.denylist[..]].concat()
+}
+
+/// Why a read was refused: the ignore list, or a private marker.
+fn read_refusal_reason(error: &clipmonger_platform::types::Error) -> &'static str {
+    if matches!(error, clipmonger_platform::types::Error::CaptureAppExcluded) {
+        "app"
+    } else {
+        "private"
+    }
 }
 
 fn wanted_offers(
@@ -4502,9 +4511,13 @@ impl DaemonState {
             if let Some(read) = extras.deferred.take() {
                 match read() {
                     Ok(picture) => extras.picture = picture,
-                    Err(clipmonger_platform::types::Error::CaptureExcluded) => {
-                        self.record_private_skip("private", extras.initial, extras.primary)?;
-                        return Ok(IngestOutcome::Skipped("private"));
+                    Err(
+                        error @ (clipmonger_platform::types::Error::CaptureExcluded
+                        | clipmonger_platform::types::Error::CaptureAppExcluded),
+                    ) => {
+                        let reason = read_refusal_reason(&error);
+                        self.record_private_skip(reason, extras.initial, extras.primary)?;
+                        return Ok(IngestOutcome::Skipped(reason));
                     }
                     Err(clipmonger_platform::types::Error::Timeout(_)) if origin == "wayland" => {
                         self.note_capture_unread(extras.primary);
@@ -5466,9 +5479,10 @@ impl DaemonState {
                 Err(error) => {
                     if origin == "windows" && event.native_sequence.is_some() {
                         match error {
-                            clipmonger_platform::types::Error::CaptureExcluded => {
+                            clipmonger_platform::types::Error::CaptureExcluded
+                            | clipmonger_platform::types::Error::CaptureAppExcluded => {
                                 return Some(self.record_privacy_skip(
-                                    "private",
+                                    read_refusal_reason(&error),
                                     true,
                                     event.initial,
                                 ))
@@ -10587,6 +10601,78 @@ mod tests {
         state
             .handle("monitor.set", &serde_json::json!({"skip_next": true}))
             .unwrap();
+    }
+
+    /// The Windows transfer, which finds the owner refused only when it
+    /// reads: `error` for the formats in `refused`.
+    struct RefusingRead {
+        refused: &'static str,
+        error: fn() -> clipmonger_platform::types::Error,
+    }
+
+    impl clipmonger_platform::traits::ClipboardTransfer for RefusingRead {
+        const AFFINITY: clipmonger_platform::types::Affinity =
+            clipmonger_platform::types::Affinity::Worker;
+        fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+        fn read(&self, mime: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+            if mime.starts_with(self.refused) {
+                Err((self.error)())
+            } else {
+                Ok(b"text".to_vec())
+            }
+        }
+        fn write(
+            &self,
+            _: &clipmonger_platform::types::PayloadMap,
+        ) -> clipmonger_platform::types::Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_refusal_at_read_time_keeps_its_reason() {
+        use clipmonger_platform::types::{CaptureOrigin, Error};
+        let (_dir, state) = fresh_state("read-refusal-reason");
+        for (error, expected) in [
+            ((|| Error::CaptureAppExcluded) as fn() -> Error, "app"),
+            (|| Error::CaptureExcluded, "private"),
+        ] {
+            state.clear_skip();
+            arm_ignore_next(&state);
+            let mut event = selection_event(CaptureOrigin::Clipboard, None);
+            event.native_sequence = Some(7);
+            let transfer = RefusingRead {
+                refused: "text/plain",
+                error,
+            };
+            assert!(!state
+                .capture_event("windows", &event, &transfer, |_| {})
+                .unwrap());
+            assert_eq!(state.status_reply()["last_skip"]["reason"], expected);
+            assert!(!state.skip_next_armed(), "{expected}");
+
+            // The same when only the office picture, read last, is refused.
+            state.clear_skip();
+            let outcome = state
+                .ingest_capture_with(
+                    "windows",
+                    false,
+                    &[("text/plain".into(), b"slide".to_vec())],
+                    true,
+                    super::CaptureExtras {
+                        deferred: Some(Box::new(move || Err(error()))),
+                        ..super::CaptureExtras::default()
+                    },
+                )
+                .unwrap();
+            assert!(matches!(outcome, super::IngestOutcome::Skipped(reason) if reason == expected));
+            assert_eq!(state.status_reply()["last_skip"]["reason"], expected);
+        }
     }
 
     #[test]
