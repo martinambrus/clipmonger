@@ -154,27 +154,34 @@ const SETTINGS_TABS: &[(config_model::Tab, &str)] = &[
 
 /// The text shown for one choice of an enum setting.
 fn choice_label<'a>(key: &str, choice: &'a str) -> &'a str {
-    if key == "popup.paste_separator" {
-        return match choice {
-            "newline" => strings::text("separator.newline"),
-            "blank_line" => strings::text("separator.blank_line"),
-            "space" => strings::text("separator.space"),
-            "tab" => strings::text("separator.tab"),
-            "comma" => strings::text("separator.comma"),
-            "nothing" => strings::text("separator.nothing"),
-            _ => choice,
-        };
-    }
-    if !matches!(key, "popup.middle_click" | "popup.double_click") {
-        return choice;
-    }
-    let id = match choice {
-        "none" => "action.none",
-        "paste" => "action.paste",
-        "paste_plain" => "action.paste_into",
-        "pin" => "action.pin",
-        "edit" => "action.edit",
-        "remove" => "action.remove",
+    let id = match (key, choice) {
+        ("popup.search_mode", "substring") => "search_mode.substring",
+        ("popup.search_mode", "words") => "search_mode.words",
+        ("popup.search_mode", "fuzzy") => "search_mode.fuzzy",
+        ("popup.search_mode", "regex") => "search_mode.regex",
+        ("popup.layout", "sets") => "layout.sets",
+        ("popup.layout", "tabs") => "layout.tabs",
+        ("popup.placement", "cursor") => "placement.cursor",
+        ("popup.placement", "center") => "placement.center",
+        ("popup.delivery", "clipboard_restore") => "delivery.clipboard",
+        ("popup.delivery", "unicode_inject") => "delivery.type",
+        ("logging.level", "trace") => "log_level.trace",
+        ("logging.level", "debug") => "log_level.debug",
+        ("logging.level", "info") => "log_level.info",
+        ("logging.level", "warn") => "log_level.warn",
+        ("logging.level", "error") => "log_level.error",
+        ("popup.paste_separator", "newline") => "separator.newline",
+        ("popup.paste_separator", "blank_line") => "separator.blank_line",
+        ("popup.paste_separator", "space") => "separator.space",
+        ("popup.paste_separator", "tab") => "separator.tab",
+        ("popup.paste_separator", "comma") => "separator.comma",
+        ("popup.paste_separator", "nothing") => "separator.nothing",
+        ("popup.middle_click" | "popup.double_click", "none") => "action.none",
+        ("popup.middle_click" | "popup.double_click", "paste") => "action.paste",
+        ("popup.middle_click" | "popup.double_click", "paste_plain") => "action.paste_into",
+        ("popup.middle_click" | "popup.double_click", "pin") => "action.pin",
+        ("popup.middle_click" | "popup.double_click", "edit") => "action.edit",
+        ("popup.middle_click" | "popup.double_click", "remove") => "action.remove",
         _ => return choice,
     };
     strings::text(id)
@@ -1028,5 +1035,27 @@ mod manual_hotkey_tests {
             super::permanent_command("/opt/c/clipmonger-cli --profile-dir /p show-popup", id),
             format!("/opt/c/clipmonger-cli --profile-dir /p exec-permanent {id}")
         );
+    }
+}
+
+#[cfg(test)]
+mod choice_label_tests {
+    use crate::config_model::{enum_choices, Kind, ROWS};
+
+    #[test]
+    fn every_enum_choice_is_shown_in_words() {
+        let mut raw = Vec::new();
+        for row in ROWS.iter().filter(|row| row.kind == Kind::Enum) {
+            let choices = enum_choices(row.key);
+            assert!(!choices.is_empty(), "{} has no choices", row.key);
+            for &choice in choices {
+                let label = super::choice_label(row.key, choice);
+                // A missing string comes back as its dotted id.
+                if label == choice || label.contains('.') {
+                    raw.push(format!("{}={choice}", row.key));
+                }
+            }
+        }
+        assert!(raw.is_empty(), "shown as stored values: {raw:?}");
     }
 }

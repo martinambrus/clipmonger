@@ -6847,8 +6847,8 @@ fn settings_enum_row_is_a_dropdown_that_stages_the_pick() {
     for _ in 0..3 {
         settings_frame(&mut rig, size, 1.0, Vec::new());
     }
-    click_settings_button(&mut rig, size, 1.0, "cursor");
-    click_settings_button(&mut rig, size, 1.0, "center");
+    click_settings_button(&mut rig, size, 1.0, strings::text("placement.cursor"));
+    click_settings_button(&mut rig, size, 1.0, strings::text("placement.center"));
     let cfg = rig.app.config().lock().expect("settings");
     assert_eq!(
         cfg.doc.as_ref().expect("doc").staged("popup.placement"),
