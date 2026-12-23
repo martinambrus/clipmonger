@@ -1,7 +1,10 @@
 //! UI side of the daemon push channel: push mapping, the one-UI-per-profile
 //! lock, the shared event queue, and the live listener (seg-02 §9).
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
 use std::time::Duration;
+use test_dir::TestDir;
 
 use clipmonger_app_ui::ipc_bridge::{Bridge, Transport, UiCmd, UiEvent};
 use clipmonger_app_ui::lifecycle::{claim_single_instance, InstanceClaim};
@@ -12,10 +15,10 @@ use clipmonger_ipc::proto::methods::{
 use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
 
-fn temp_dir(tag: &str) -> std::path::PathBuf {
+fn temp_dir(tag: &str) -> TestDir {
     let dir = std::env::temp_dir().join(format!("cm-ui-push-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    dir
+    TestDir(dir)
 }
 
 #[test]

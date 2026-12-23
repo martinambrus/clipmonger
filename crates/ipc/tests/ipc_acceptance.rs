@@ -12,8 +12,13 @@
 //! pinned there is deliberately asserted loosely here (e.g. welcome payload
 //! fields are checked for presence, not exact shape).
 
+#[cfg(all(feature = "server", unix))]
+#[path = "../src/test_dir.rs"]
+mod test_dir;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+#[cfg(all(feature = "server", unix))]
+use test_dir::TestDir;
 
 use clipmonger_core::model::{Clip, Rev};
 use clipmonger_ipc::framing;
@@ -293,13 +298,13 @@ static SOCK_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Fresh tempdir-scoped Unix socket path (short; never triggers the >100-char
 /// fallback). No external tempdir crate: plain std + pid + counter.
 #[cfg(all(feature = "server", unix))]
-fn unique_sock(tag: &str) -> PathBuf {
+fn unique_sock(tag: &str) -> (TestDir, PathBuf) {
     let n = SOCK_COUNTER.fetch_add(1, Ordering::SeqCst);
     let mut dir = std::env::temp_dir();
     dir.push(format!("clipmonger-ipc-{}-{tag}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("tempdir must be creatable");
-    dir.push("t.sock");
-    dir
+    let sock = dir.join("t.sock");
+    (TestDir(dir), sock)
 }
 
 // ---------------------------------------------------------------------------
@@ -1067,7 +1072,7 @@ fn connect_client(sock: &Path, token: &str) -> Client {
 #[cfg(all(feature = "server", unix))]
 #[tokio::test(flavor = "multi_thread")]
 async fn t205_echo_call() {
-    let sock = unique_sock("echo");
+    let (_sock_dir, sock) = unique_sock("echo");
     let (_tx, _store) = bind_test_server(&sock).await;
     #[allow(unused_mut)]
     let mut client = connect_client(&sock, TEST_TOKEN);
@@ -1087,7 +1092,7 @@ async fn t205_echo_call() {
 #[tokio::test(flavor = "multi_thread")]
 async fn t205_blob_chunk_frames() {
     // 3 MiB through chunk frames over a real socket; server reassembles.
-    let sock = unique_sock("blob");
+    let (_sock_dir, sock) = unique_sock("blob");
     let (_tx, _store) = bind_test_server(&sock).await;
     #[allow(unused_mut)]
     let mut client = connect_client(&sock, TEST_TOKEN);
@@ -1138,7 +1143,7 @@ async fn t205_blob_chunk_frames() {
 #[tokio::test(flavor = "multi_thread")]
 async fn t205_bad_token() {
     // D-F20: wrong token -> auth_failed, connection not established.
-    let sock = unique_sock("token");
+    let (_sock_dir, sock) = unique_sock("token");
     let (_tx, _store) = bind_test_server(&sock).await;
     match Client::connect(&sock, "wrong-token") {
         Ok(_) => panic!("connect with a bad token must fail"),
@@ -1215,7 +1220,7 @@ async fn t205_cancel_wire() {
     // Cancel semantics (builder picks the outcome): after cancel{id} the
     // in-flight request gets NO res or a `cancelled` error — never a success
     // result — and the connection stays usable afterwards.
-    let sock = unique_sock("cancel");
+    let (_sock_dir, sock) = unique_sock("cancel");
     let (unblock, _store) = bind_test_server(&sock).await;
     let (mut w, mut r, welcome) = raw_hello(&sock, "h1", TEST_TOKEN);
     assert_eq!(welcome.id, "h1");
@@ -1288,7 +1293,7 @@ async fn t205_cancel_wire() {
 async fn t205_oversize_drop() {
     use std::io::{ErrorKind, Read};
     // Oversize line -> server drops THAT connection, but stays up.
-    let sock = unique_sock("oversize");
+    let (_sock_dir, sock) = unique_sock("oversize");
     let (_tx, _store) = bind_test_server(&sock).await;
     let (mut w, mut r, welcome) = raw_hello(&sock, "h1", TEST_TOKEN);
     assert!(welcome.error.is_none());

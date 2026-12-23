@@ -1,8 +1,11 @@
 //! Popup preview width changes painted text while preserving clip data and picks.
 
+#[path = "../src/test_dir.rs"]
+mod test_dir;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use test_dir::TestDir;
 
 use clipmonger_app_ui::app::{AppParts, PopupApp};
 use clipmonger_app_ui::ipc_bridge::{method_for, params_for, UiCmd, UiEvent};
@@ -306,7 +309,7 @@ fn preview_full_query_still_finds_original_and_activation_correct() {
                 json!({"config": {"popup": {"preview_width": width}}}),
             ));
             rig.tick();
-            let store = compact_store(&decoy, &original);
+            let (_dir, store) = compact_store(&decoy, &original);
             let original_stored = store.get_clip(original.id).unwrap().unwrap();
             let decoy_stored = store.get_clip(decoy.id).unwrap().unwrap();
             for (input, stored) in [(&original, &original_stored.0), (&decoy, &decoy_stored.0)] {
@@ -386,9 +389,10 @@ fn preview_full_query_still_finds_original_and_activation_correct() {
     }
 }
 
-fn compact_store(decoy: &Clip, original: &Clip) -> clipmonger_core::Store {
+fn compact_store(decoy: &Clip, original: &Clip) -> (TestDir, clipmonger_core::Store) {
     let profile = std::env::temp_dir().join(format!("preview-compact-{}", Uuid::now_v7()));
     std::fs::create_dir(&profile).unwrap();
+    let profile = TestDir(profile);
     let store = clipmonger_core::Store::open(&profile).unwrap();
     for clip in [decoy, original] {
         store
@@ -413,7 +417,7 @@ fn compact_store(decoy: &Clip, original: &Clip) -> clipmonger_core::Store {
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
         .unwrap();
-    store
+    (profile, store)
 }
 
 // Serve the commands actually emitted by the popup from a real compact scan.

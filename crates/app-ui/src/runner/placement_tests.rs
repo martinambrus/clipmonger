@@ -43,6 +43,8 @@ struct Rig {
     popup: egui::Context,
     events: mpsc::Sender<UiEvent>,
     _cmds: mpsc::Receiver<UiCmd>,
+    // Last, so that it drops after the app.
+    _profile: crate::test_dir::TestDir,
 }
 
 impl Rig {
@@ -51,8 +53,6 @@ impl Rig {
             std::sync::atomic::AtomicUsize::new(0);
         let (cmds, cmd_rx) = mpsc::channel();
         let (events, event_rx) = mpsc::channel();
-        // Every control owns a unique throwaway profile under the coordinator's
-        // TMPDIR. Keep it for inspection instead of touching a user's profile.
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system time")
@@ -63,6 +63,7 @@ impl Rig {
             std::process::id()
         ));
         std::fs::create_dir(&profile).expect("create owned DPI control profile");
+        let guard = crate::test_dir::TestDir(profile.clone());
         let app = PopupApp::new(AppParts {
             profile,
             cmds,
@@ -80,6 +81,7 @@ impl Rig {
             popup: egui::Context::default(),
             events,
             _cmds: cmd_rx,
+            _profile: guard,
         };
         rig.config(&json!({"popup": {"placement": mode}}));
         assert!(rig.pass(false).is_empty(), "wait for native context");

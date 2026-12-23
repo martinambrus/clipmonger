@@ -191,12 +191,13 @@ mod tests {
 
     #[test]
     fn only_a_left_rendezvous_counts_as_a_crash() {
-        let profile = std::env::temp_dir().join(format!("cm-ui-crashed-{}", std::process::id()));
+        let profile = crate::test_dir::TestDir(
+            std::env::temp_dir().join(format!("cm-ui-crashed-{}", std::process::id())),
+        );
         let _ = std::fs::remove_dir_all(&profile);
         std::fs::create_dir_all(&profile).expect("profile");
         assert!(!super::daemon_crashed(&profile), "a clean stop removed it");
         std::fs::write(profile.join("rendezvous.json"), "{}").expect("rendezvous");
         assert!(super::daemon_crashed(&profile), "a crash leaves it");
-        let _ = std::fs::remove_dir_all(&profile);
     }
 }
