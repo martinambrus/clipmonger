@@ -189,7 +189,7 @@ fn skip_without_xvfb(reason: &str) -> Option<(Server, String)> {
     None
 }
 
-fn scratch_window(display: &str) -> (x11rb::rust_connection::RustConnection, u32) {
+pub(crate) fn scratch_window(display: &str) -> (x11rb::rust_connection::RustConnection, u32) {
     let (conn, screen) = x11rb::connect(Some(display)).unwrap();
     let window = conn.generate_id().unwrap();
     conn.create_window(

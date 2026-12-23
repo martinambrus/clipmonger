@@ -175,6 +175,20 @@ pub enum PasteDelivery {
     UnicodeInject,
 }
 
+/// What goes between the clips that are pasted together. An enum because a
+/// text setting is trimmed and could not hold a new line, space or tab.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasteSeparator {
+    #[default]
+    Newline,
+    BlankLine,
+    Space,
+    Tab,
+    Comma,
+    Nothing,
+}
+
 /// Delivery requested by a per-program paste rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PasteMethod {
@@ -379,6 +393,9 @@ pub struct PopupConfig {
     pub delivery: PasteDelivery,
     #[serde(default)]
     pub restore_clipboard: bool,
+    /// Separator of the clips pasted together (default a new line).
+    #[serde(default)]
+    pub paste_separator: PasteSeparator,
     /// Keep the popup out of screenshots, recordings and screen sharing
     /// (Windows, macOS). Off by default: the popup must stay visible over
     /// remote desktop and in product recordings; never applied inside a
@@ -430,6 +447,7 @@ impl Default for PopupConfig {
             delivery_dwell_ms: default_delivery_dwell_ms(),
             delivery: PasteDelivery::default(),
             restore_clipboard: false,
+            paste_separator: PasteSeparator::default(),
             hide_from_capture: false,
             plain_paste_hotkey: String::new(),
             ignore_next_hotkey: String::new(),

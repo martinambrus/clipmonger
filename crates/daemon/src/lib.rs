@@ -24,6 +24,9 @@ mod config_safety;
 mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
 mod cli_copy;
+mod paste_many;
+#[cfg(test)]
+mod paste_many_tests;
 mod paste_methods;
 #[cfg(test)]
 mod paste_transform_tests;
@@ -5867,6 +5870,9 @@ impl DaemonState {
             }
             "history.get" => self.handle_history_get(params),
             "history.update" => self.handle_history_update(params),
+            "history.delete" if params.get("clips").is_some() => {
+                self.delete_clips(&params["clips"])
+            }
             "history.delete" => match self.requested_clip(params)? {
                 Some(found) => self
                     .store_read()?
@@ -7509,6 +7515,13 @@ impl DaemonState {
             &[(String, Vec<u8>)],
         ) -> Result<Value, IpcError>,
     ) -> Result<Value, IpcError> {
+        if let Some(ids) = params.get("clips") {
+            // No single clip to move to the top: the nil id matches none.
+            return deliver(
+                clipmonger_platform::types::ClipRef(uuid::Uuid::nil()),
+                &self.joined_payloads(ids)?,
+            );
+        }
         let unknown = || IpcError::new("backend", "paste.execute: unknown clip".to_string());
         let found = self.requested_clip(params)?.ok_or_else(unknown)?;
         let (_, payloads) = self
@@ -12118,7 +12131,7 @@ mod tests {
         let status = state.handle("status", &serde_json::json!({})).unwrap();
         assert_eq!(
             status["paste_params"],
-            serde_json::json!(["transform", "deliver"])
+            serde_json::json!(["transform", "deliver", "clips"])
         );
     }
 
