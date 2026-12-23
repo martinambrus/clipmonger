@@ -54,6 +54,10 @@ pub enum UiCmd {
     DeleteClip(Uuid),
     /// Delete these clips in one call.
     DeleteClips(Vec<Uuid>),
+    /// Queue these clips, to be pasted one per press of the queue hotkey.
+    QueueStart(Vec<Uuid>),
+    /// Empty the paste queue.
+    QueueCancel,
     /// Pin or unpin one clip.
     PinClip(Uuid, bool),
     /// Paste one clip picked in the popup: into the target window (HWND
@@ -156,6 +160,10 @@ pub enum UiEvent {
     Deleted(Uuid),
     /// Server-confirmed delete of several clips.
     DeletedMany(Vec<Uuid>),
+    /// The service took the paste queue.
+    QueueStarted,
+    /// The service emptied the paste queue.
+    QueueCancelled,
     /// Server-confirmed pin with the stored flag.
     Pinned(Uuid, bool),
     /// Paste accepted by the daemon.
@@ -393,6 +401,8 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::CompactHistory(_) => "history.compact",
         UiCmd::CancelCompactHistory(_) => "history.compact.cancel",
         UiCmd::DeleteClip(_) | UiCmd::DeleteClips(_) => "history.delete",
+        UiCmd::QueueStart(_) => "paste.queue_start",
+        UiCmd::QueueCancel => "paste.queue_cancel",
         UiCmd::PinClip(_, _) => "history.pin",
         UiCmd::PasteClipTo(..) | UiCmd::PasteClipsTo(..) | UiCmd::PasteClipAs(..) => {
             "paste.execute"
@@ -455,7 +465,8 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         | UiCmd::ClearHistory
         | UiCmd::DbCompact
         | UiCmd::ListPermanents
-        | UiCmd::PermGroups => serde_json::json!({}),
+        | UiCmd::PermGroups
+        | UiCmd::QueueCancel => serde_json::json!({}),
         UiCmd::DbInfo(check) => serde_json::json!({ "check": check }),
         UiCmd::CompactHistory(request) => {
             serde_json::to_value(&request.params).unwrap_or(Value::Null)
@@ -503,7 +514,7 @@ pub fn params_for(cmd: &UiCmd) -> Value {
             }
             params
         }
-        UiCmd::DeleteClips(ids) => serde_json::json!({ "clips": ids }),
+        UiCmd::DeleteClips(ids) | UiCmd::QueueStart(ids) => serde_json::json!({ "clips": ids }),
         UiCmd::PasteClipsTo(ids, target, picked_ms, gesture) => {
             let clips = serde_json::json!({ "clips": ids });
             paste_params(clips, *target, *picked_ms, *gesture)
@@ -573,6 +584,9 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::DeleteClips(_), Err(error)) => {
             UiEvent::Error(format!("delete failed: {}", error.message))
         }
+        (UiCmd::QueueStart(_), Ok(_)) => UiEvent::QueueStarted,
+        (UiCmd::QueueCancel, Ok(_)) => UiEvent::QueueCancelled,
+        (UiCmd::QueueStart(_) | UiCmd::QueueCancel, Err(error)) => UiEvent::Error(error.message),
         (UiCmd::PinClip(id, _), Ok(body)) => {
             if let Some(pinned) = body.get("pinned").and_then(Value::as_bool) {
                 UiEvent::Pinned(id, pinned)

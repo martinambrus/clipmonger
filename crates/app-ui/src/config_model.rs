@@ -273,6 +273,12 @@ pub const ROWS: &[Row] = &[
         label: "config.popup_ignore_next_hotkey",
     },
     Row {
+        key: "popup.queue_hotkey",
+        tab: Tab::Popup,
+        kind: Kind::OptionalChord,
+        label: "config.popup_queue_hotkey",
+    },
+    Row {
         key: "popup.hide_from_capture",
         tab: Tab::Popup,
         kind: Kind::Bool,

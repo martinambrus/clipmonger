@@ -4,8 +4,8 @@
 use super::push::Wake;
 use super::strings;
 use super::tray_logic::{
-    escape_mnemonic, icon_sizes, icon_state, menu_entries, menu_id_action, more_label, MenuEntry,
-    PermanentsMenu, TrayAction, TrayInputs,
+    entry_label, escape_mnemonic, icon_sizes, icon_state, menu_entries, menu_id_action, more_label,
+    MenuEntry, PermanentsMenu, TrayAction, TrayInputs,
 };
 
 /// One clickable Linux tray menu item.
@@ -53,7 +53,7 @@ pub fn linux_menu(inputs: &TrayInputs) -> Vec<LinuxMenuRow> {
             MenuEntry::Separator => LinuxMenuRow::Separator,
             MenuEntry::Item(id) => LinuxMenuRow::Item(LinuxMenuItem {
                 id,
-                label: strings::text(id).to_string(),
+                label: entry_label(id, inputs),
                 action: action_for_id(id),
             }),
         })
@@ -188,11 +188,7 @@ impl ksni::Tray for KsniTray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: strings::text("tray.tooltip").to_string(),
-            description: if self.inputs.paused {
-                strings::text("tray.paused_tip").to_string()
-            } else {
-                String::new()
-            },
+            description: super::tray_logic::status_tip(&self.inputs),
             ..Default::default()
         }
     }

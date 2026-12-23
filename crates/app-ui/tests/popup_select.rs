@@ -675,3 +675,106 @@ fn the_separator_is_a_popup_setting_with_every_choice() {
     }
     assert_eq!(enum_choices(row.key).len(), 6);
 }
+
+const QUEUE_ENTRY: &str = "Paste one by one";
+const QUEUE_UNSET: &str = "Paste one by one (set its key in Settings)";
+
+/// The saved configuration with the paste queue hotkey set to `chord`.
+fn queue_hotkey(rig: &mut Rig, chord: &str) {
+    rig.push(UiEvent::Config(
+        json!({"config": {"popup": {"queue_hotkey": chord}}}),
+    ));
+    rig.show();
+    let _ = rig.cmds();
+}
+
+fn queue_requests(rig: &mut Rig) -> Vec<(&'static str, Value)> {
+    rig.show();
+    rig.cmds()
+        .iter()
+        .map(|cmd| (method_for(cmd), params_for(cmd)))
+        .filter(|(method, _)| method.starts_with("paste."))
+        .collect()
+}
+
+#[test]
+fn paste_one_by_one_waits_for_its_hotkey() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        queue_hotkey(&mut rig, "");
+        rig.mark(&[2, 1]);
+        rig.click("clip 1", NONE, SECONDARY);
+        assert!(rig.painted(QUEUE_ENTRY).is_none(), "sets={sets}");
+        rig.click(QUEUE_UNSET, NONE, PRIMARY);
+        assert_eq!(queue_requests(&mut rig), [], "sets={sets}");
+        assert!(rig.open_popup(), "sets={sets}");
+    }
+}
+
+#[test]
+fn paste_one_by_one_queues_in_marking_order_and_closes_the_popup() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        queue_hotkey(&mut rig, "ctrl+alt+q");
+        rig.mark(&[3, 1]);
+        rig.click("clip 1", NONE, SECONDARY);
+        rig.click(QUEUE_ENTRY, NONE, PRIMARY);
+        assert_eq!(
+            queue_requests(&mut rig),
+            [("paste.queue_start", json!({"clips": ids(&[3, 1])}))],
+            "sets={sets}"
+        );
+        rig.push(UiEvent::QueueStarted);
+        rig.show();
+        assert!(!rig.open_popup(), "sets={sets}");
+        rig.open();
+        assert!(rig.painted("2 selected").is_none(), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_refused_queue_leaves_the_popup_and_says_why() {
+    let mut rig = Rig::with_rows(false, 2);
+    rig.push(UiEvent::Error("unknown method: paste.queue_start".into()));
+    rig.show();
+    assert!(rig.open_popup());
+    assert!(rig.painted("unknown method: paste.queue_start").is_some());
+}
+
+#[test]
+fn the_status_line_counts_the_queue_and_cancels_it() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 2);
+        rig.push(UiEvent::Status(json!({"paste_queue": 2})));
+        assert!(
+            rig.painted("2 left in the paste queue").is_some(),
+            "sets={sets}"
+        );
+        rig.click("Cancel", NONE, PRIMARY);
+        assert_eq!(
+            queue_requests(&mut rig),
+            [("paste.queue_cancel", json!({}))],
+            "sets={sets}"
+        );
+        rig.push(UiEvent::QueueCancelled);
+        assert!(
+            rig.painted("2 left in the paste queue").is_none(),
+            "sets={sets}"
+        );
+    }
+}
+
+#[test]
+fn every_open_asks_for_the_status() {
+    let mut rig = Rig::with_rows(false, 2);
+    rig.push(UiEvent::Status(json!({})));
+    rig.press(egui::Key::Escape, NONE);
+    assert!(!rig.open_popup());
+    let _ = rig.cmds();
+    rig.push(UiEvent::ShowPopup(ShowPopupEvent {
+        source: "hotkey".to_string(),
+        ..ShowPopupEvent::default()
+    }));
+    rig.show();
+    assert!(rig.cmds().contains(&UiCmd::Status));
+}

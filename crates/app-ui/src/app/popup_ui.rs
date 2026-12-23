@@ -123,6 +123,8 @@ struct Footer {
     notice_off: bool,
     /// "Download": the release page to open.
     download: Option<String>,
+    /// "Cancel" beside the paste queue count.
+    cancel_queue: bool,
 }
 
 /// How a clip row was clicked.
@@ -821,6 +823,15 @@ impl PopupApp {
             );
         }
         ui.label(self.vm.status_line());
+        if self.queue_left > 0 {
+            ui.horizontal(|ui| {
+                ui.label(
+                    strings::text("popup.queue_left")
+                        .replace("{count}", &self.queue_left.to_string()),
+                );
+                footer.cancel_queue = ui.button(strings::text("popup.queue_cancel")).clicked();
+            });
+        }
         footer.settings = ui.button(strings::text("config.open_config")).clicked();
         footer
     }
@@ -874,6 +885,8 @@ impl PopupApp {
         let making_permanent = self.make_permanent.is_some();
         let deleting = self.marks.asking();
         let mut paste_together = false;
+        let mut queue_marked = false;
+        let queue_key = self.queue_key_set();
         let mut delete_marked = false;
         let mut query = self.vm.query.clone();
         let mut clicked_row: Option<(usize, Click)> = Option::None;
@@ -1290,7 +1303,9 @@ impl PopupApp {
                                     if together {
                                         super::marks_ui::marked_menu(
                                             ui,
+                                            queue_key,
                                             &mut paste_together,
+                                            &mut queue_marked,
                                             &mut delete_marked,
                                         );
                                         return;
@@ -1411,6 +1426,9 @@ impl PopupApp {
                 self.send(cmd);
             }
         }
+        if footer_actions.cancel_queue {
+            self.send(ipc_bridge::UiCmd::QueueCancel);
+        }
         if footer_actions.notice_shown {
             self.update_notice_seen = true;
         }
@@ -1490,10 +1508,14 @@ impl PopupApp {
             self.click_row(ui.ctx(), click, |app| app.vm.selected = row);
         }
         paste_together |= sets_clicks.paste_together;
+        queue_marked |= sets_clicks.queue_marked;
         delete_marked |= sets_clicks.delete_marked;
         self.apply_sets_clicks(ui.ctx(), sets_clicks);
         if paste_together {
             self.paste_marked();
+        }
+        if queue_marked {
+            self.queue_marked();
         }
         if delete_marked {
             self.ask_delete_marked();
