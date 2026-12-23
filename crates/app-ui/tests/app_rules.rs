@@ -6896,6 +6896,45 @@ fn portable_start_on_login_is_disabled_with_a_reason() {
     }
 }
 
+#[test]
+fn selecting_the_paste_is_disabled_where_the_daemon_cannot() {
+    let size = egui::vec2(960.0, 3000.0);
+    let label = strings::text("config.popup_paste_and_select");
+    let reason = strings::text("config.paste_select_unavailable");
+    for available in [false, true] {
+        let mut rig = settings_rig("Popup");
+        rig.push(UiEvent::Status(json!({"paste_select": available})));
+        rig.tick();
+        for _ in 0..3 {
+            settings_frame(&mut rig, size, 1.0, Vec::new());
+        }
+        let texts = settings_texts(&mut rig, size);
+        assert_eq!(
+            texts.iter().any(|(text, _, _)| text == reason),
+            !available,
+            "reason painted only where unavailable: {texts:?}"
+        );
+        let (_, rect, _) = texts
+            .iter()
+            .rev()
+            .find(|(text, _, _)| text == label)
+            .unwrap_or_else(|| panic!("missing {label:?}: {texts:?}"));
+        settings_click_at(&mut rig, size, rect.center());
+        let cfg = rig.app.config().lock().expect("settings");
+        let staged = cfg
+            .doc
+            .as_ref()
+            .expect("doc")
+            .staged("popup.paste_and_select")
+            .cloned();
+        assert_eq!(
+            staged,
+            available.then_some(json!(true)),
+            "available={available}"
+        );
+    }
+}
+
 fn settings_type(rig: &mut Rig, size: egui::Vec2, text: &str) {
     settings_frame(rig, size, 1.0, vec![egui::Event::Text(text.to_string())]);
     settings_frame(rig, size, 1.0, Vec::new());

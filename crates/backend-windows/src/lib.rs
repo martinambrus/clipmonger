@@ -51,7 +51,7 @@ pub use paste::WinPaste;
 pub use sys::{
     allow_set_foreground, foreground_window_id, hwnd_owner_pid, pipe_client_pid, pipe_server_pid,
     process_image_path, process_token_high, program_files_dir, show_owned_window,
-    spawn_elevated_worker,
+    spawn_elevated_worker, window_class,
 };
 pub use transfer::{WinCaptureTransfer, WinTransfer};
 

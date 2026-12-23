@@ -798,6 +798,8 @@ impl PopupApp {
                         .get("autostart_portable")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
+                    config.paste_select_unavailable =
+                        body.get("paste_select").and_then(Value::as_bool) == Some(false);
                     config.hotkey_command = body
                         .pointer("/caps/popup_hotkey_command")
                         .and_then(Value::as_str)

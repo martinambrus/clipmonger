@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use clipmonger_platform::paste_policy::{
     check_target, guarded_restore_decision, resolve_paste_method, PasteMethod,
 };
+use clipmonger_platform::select_back::select_back;
 use clipmonger_platform::traits::{ClipboardTransfer as _, PasteEngine};
 use clipmonger_platform::types::{
     Affinity, ClipRef, Error, PasteStrategy, PasteTarget, PlatformHandle, Result,
@@ -24,6 +25,11 @@ const DWELL_MS: u64 = 1200;
 /// Pause between the clipboard write and the paste chord (GNOME Terminal
 /// pasted nothing without it; 150 ms was enough on GNOME 46 Xorg).
 const CHORD_SETTLE_MS: u64 = 200;
+/// How long a target may take after the chord to ask for the text before
+/// nothing is selected.
+const SELECT_READ_WAIT: Duration = Duration::from_millis(1000);
+/// Pause after it asked, for it to insert what it received.
+const SELECT_SETTLE: Duration = Duration::from_millis(150);
 /// Canonical text MIME preferred for save/restore comparisons.
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
 
@@ -101,6 +107,7 @@ fn wait_modifier_state(
 /// X11 paste engine (`ClipboardRestore` only).
 pub struct X11Paste {
     method: std::cell::Cell<Option<PasteMethod>>,
+    select_back: std::cell::Cell<Option<usize>>,
     transfer: X11Transfer,
     primary: std::sync::Mutex<Option<X11Transfer>>,
     display: Option<String>,
@@ -110,6 +117,41 @@ impl X11Paste {
     /// Set the method resolved by the daemon for this operation.
     pub fn set_method(&mut self, method: PasteMethod) {
         self.method.set(Some(method));
+    }
+
+    /// Press Shift+Left `count` times after the next paste, once the target
+    /// has asked for the text.
+    pub fn set_select_back(&mut self, count: Option<usize>) {
+        self.select_back.set(count);
+    }
+
+    /// Select the pasted text, or nothing when the target never asked for it.
+    fn select_pasted(&self, target: &PasteTarget, served: &[&X11Transfer], count: usize) {
+        let deadline = Instant::now() + SELECT_READ_WAIT;
+        while !served.iter().any(|transfer| transfer.was_read()) {
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(SELECT_SETTLE);
+        let display = self.display.as_deref();
+        select_back(
+            count,
+            |wait| wait_modifiers_released(display, wait).is_ok() && self.has_focus(target),
+            |presses| press_shift_left(display, presses),
+        );
+    }
+
+    /// Whether keys sent now still reach `target`.
+    fn has_focus(&self, target: &PasteTarget) -> bool {
+        let window = target_window(target);
+        let active = X11Foreground::connect(self.display.as_deref())
+            .and_then(|foreground| foreground.capture_target());
+        window != 0
+            && active.map_or(true, |current| current.handle == target.handle)
+            && session::connect(self.display.as_deref())
+                .is_ok_and(|(conn, _)| focus_within(&conn, window))
     }
 
     /// Report health of the retained clipboard-serving connection.
@@ -168,6 +210,7 @@ impl X11Paste {
         {
             Ok(Self {
                 method: std::cell::Cell::new(None),
+                select_back: std::cell::Cell::new(None),
                 transfer: X11Transfer::connect(display)?,
                 primary: std::sync::Mutex::new(None),
                 display: session::display_name(display),
@@ -260,6 +303,7 @@ impl X11Paste {
             .method
             .take()
             .unwrap_or_else(|| resolve_paste_method(&[], &[target.app.exe.as_str()]));
+        let select = self.select_back.take();
         if payloads.is_empty() {
             return Err(Error::Unsupported("nothing to paste".to_string()));
         }
@@ -299,7 +343,20 @@ impl X11Paste {
         // a paste request made while its own query is still in flight.
         std::thread::sleep(Duration::from_millis(CHORD_SETTLE_MS));
         refocus_window(self.display.as_deref(), target_window(target));
+        let served: Vec<&X11Transfer> = std::iter::once(&clipboard)
+            .chain(primary.as_ref())
+            .map(|selection| selection.transfer)
+            .collect();
+        // Armed now: a read made before the chord is not the paste.
+        if select.is_some() {
+            for transfer in &served {
+                transfer.watch_reads(target_window(target));
+            }
+        }
         let chord = send_paste_chord(self.display.as_deref(), method);
+        if let (Ok(()), Some(count)) = (&chord, select) {
+            self.select_pasted(target, &served, count);
+        }
         if chord.is_ok() && restore {
             std::thread::sleep(Duration::from_millis(DWELL_MS));
         }
@@ -524,6 +581,7 @@ const XK_CONTROL_L: u32 = 0xffe3;
 const XK_SHIFT_L: u32 = 0xffe1;
 const XK_V: u32 = 0x0076;
 const XK_INSERT: u32 = 0xff63;
+const XK_LEFT: u32 = 0xff51;
 
 /// The first keycode whose base keysym is `keysym` in a keyboard mapping
 /// that starts at `min` with `per` keysyms per keycode.
@@ -598,6 +656,48 @@ fn send_paste_chord(display: Option<&str>, method: PasteMethod) -> Result<()> {
         .sync()
         .map_err(|e| Error::Io(format!("synthetic paste chord failed: {e}")));
     sent.and(synced)
+}
+
+/// Press Left `presses` times with Shift held.
+fn press_shift_left(display: Option<&str>, presses: usize) -> Result<()> {
+    use x11rb14::protocol::xtest::ConnectionExt as _;
+
+    let (conn, screen) = session::connect(display)?;
+    let setup = conn.setup();
+    let root = setup.roots[screen].root;
+    let (min, max) = (setup.min_keycode, setup.max_keycode);
+    let map = conn
+        .get_keyboard_mapping(min, max - min + 1)
+        .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?
+        .reply()
+        .map_err(|e| Error::Io(format!("x11 keymap reply failed: {e}")))?;
+    let per = usize::from(map.keysyms_per_keycode);
+    let keycode = |keysym| {
+        keycode_in(min, per, &map.keysyms, keysym)
+            .ok_or_else(|| Error::Unavailable(format!("no keycode mapped to keysym {keysym:#x}")))
+    };
+    let (shift, left) = (keycode(XK_SHIFT_L)?, keycode(XK_LEFT)?);
+    let send = |press: bool, code: u8| {
+        let kind = if press {
+            xproto::KEY_PRESS_EVENT
+        } else {
+            xproto::KEY_RELEASE_EVENT
+        };
+        conn.xtest_fake_input(kind, code, x11rb14::CURRENT_TIME, root, 0, 0, 0)
+            .map(drop)
+            .map_err(|e| Error::Io(format!("synthetic key event failed: {e}")))
+    };
+    let mut outcome = send(true, shift);
+    for _ in 0..presses {
+        outcome = outcome.and_then(|()| send(true, left));
+        // Released even after a failure, so no key stays down.
+        outcome = outcome.and(send(false, left));
+    }
+    let released = send(false, shift);
+    let synced = conn
+        .sync()
+        .map_err(|e| Error::Io(format!("synthetic selection failed: {e}")));
+    outcome.and(released).and(synced)
 }
 
 /// Press `keys` in order, then release them in reverse. Every key that was

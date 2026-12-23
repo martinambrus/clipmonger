@@ -6,6 +6,8 @@ use clipmonger_platform::types::{Error, Result};
 
 /// `kVK_ANSI_V`.
 pub const KVK_V: u16 = 0x09;
+/// `kVK_LeftArrow`.
+pub const KVK_LEFT: u16 = 0x7B;
 /// `kVK_Command`.
 pub const KVK_COMMAND: u16 = 0x37;
 /// `kVK_Shift`.

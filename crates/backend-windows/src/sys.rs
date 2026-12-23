@@ -670,6 +670,20 @@ pub fn foreground_window_id() -> Option<i64> {
     foreground_hwnd().map(|hwnd| hwnd as i64)
 }
 
+/// Window class of a paste target, empty when it cannot be read.
+#[must_use]
+#[cfg(windows)]
+pub fn window_class(handle: &clipmonger_platform::types::PlatformHandle) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let clipmonger_platform::types::PlatformHandle::WinHwnd(hwnd) = handle else {
+        return String::new();
+    };
+    let mut name = [0u16; 256];
+    // SAFETY: the buffer is valid for the length passed; a dead handle gives 0.
+    let length = unsafe { GetClassNameW(*hwnd as _, name.as_mut_ptr(), 256) };
+    String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or_default()])
+}
+
 /// Request that the verified UI popup be shown and made foreground. Returns
 /// true only when foreground is observed, not merely when a request is queued.
 #[must_use]
