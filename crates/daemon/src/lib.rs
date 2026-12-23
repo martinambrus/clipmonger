@@ -3046,6 +3046,9 @@ trait PermanentX11Engine: Send {
     /// Shift+Left presses to send once the next delivery's target has read it.
     fn select_after_paste(&mut self, _count: Option<usize>) {}
 
+    /// Formats that restoring the previous clipboard must leave out.
+    fn leave_unrestored(&mut self, _mimes: Vec<String>) {}
+
     fn serving_health(&self) -> clipmonger_platform::types::Result<bool> {
         Err(clipmonger_platform::types::Error::Unavailable(
             "X11 engine health unknown".into(),
@@ -3095,6 +3098,10 @@ struct PermanentX11Cache {
 impl PermanentX11Engine for clipmonger_backend_x11::X11Paste {
     fn select_after_paste(&mut self, count: Option<usize>) {
         self.set_select_back(count);
+    }
+
+    fn leave_unrestored(&mut self, mimes: Vec<String>) {
+        self.set_unrestored(mimes);
     }
 
     fn set_method(&mut self, method: clipmonger_platform::paste_policy::PasteMethod) {
@@ -3536,6 +3543,26 @@ impl DaemonState {
     ) -> Result<T, E> {
         let projected = Self::x11_projection(payloads);
         self.self_write_with(&projected, Some(payloads), "x11", write)
+    }
+
+    /// The native formats the settings ask to capture. A restore leaves them
+    /// out, as a write holding one cannot be told apart from a new copy.
+    #[cfg(linux_x11)]
+    fn captured_native_formats(&self) -> Vec<String> {
+        self.config.lock().map_or_else(
+            |_| Vec::new(),
+            |config| {
+                let native =
+                    |mime: &&String| mime.starts_with("x-os/") || mime.starts_with("x-os:");
+                config
+                    .monitor
+                    .formats
+                    .iter()
+                    .filter(native)
+                    .cloned()
+                    .collect()
+            },
+        )
     }
 
     fn self_write_now(&self) -> u64 {
@@ -7895,6 +7922,7 @@ impl DaemonState {
             )
         })?;
         engine.set_method(method);
+        engine.leave_unrestored(self.captured_native_formats());
         let select = self.select_count(
             payloads,
             method,
