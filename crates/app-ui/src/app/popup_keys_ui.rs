@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::chord::{display_chord, format_chord, parse_chord, reserved_reason, Os};
+use crate::chord::{
+    display_chord, format_chord, parse_chord, parse_popup_chord, reserved_reason, Os,
+};
 use crate::config_model::ConfigDoc;
 use crate::keymap::{Action, KeyEvent, Keymap, CONFIG_ACTIONS};
 use crate::strings;
@@ -105,13 +107,13 @@ fn default_chord(action: Action) -> Option<KeyEvent> {
 /// action, so that a map with a conflict can still be shown and repaired.
 fn key_of(keys: &Keys, name: &str, action: Action) -> Option<KeyEvent> {
     if let Some(text) = keys.get(name) {
-        return parse_chord(text).ok();
+        return parse_popup_chord(text).ok();
     }
     let default = default_chord(action)?;
     let taken = matches!(action, Action::Row(_))
         && keys.iter().any(|(other, text)| {
             CONFIG_ACTIONS.iter().any(|(known, _)| known == other)
-                && parse_chord(text).is_ok_and(|event| event.chord() == default.chord())
+                && parse_popup_chord(text).is_ok_and(|event| event.chord() == default.chord())
         });
     (!taken).then_some(default)
 }
@@ -147,6 +149,7 @@ fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os)
                 "Enter"
                     | "Escape"
                     | "Delete"
+                    | "Insert"
                     | "ArrowUp"
                     | "ArrowDown"
                     | "Home"
@@ -158,7 +161,13 @@ fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os)
             return Some(say("keys.typing"));
         }
     }
-    if command && !event.alt && !event.shift && matches!(key, "a" | "c" | "x" | "v") {
+    // Shift+Insert, Ctrl+Insert and Shift+Delete are the older paste, copy
+    // and cut keys.
+    let older = !event.alt
+        && !event.super_key
+        && ((key == "Insert" && event.ctrl != event.shift)
+            || (key == "Delete" && event.shift && !event.ctrl));
+    if older || command && !event.alt && !event.shift && matches!(key, "a" | "c" | "x" | "v") {
         return Some(say("keys.clipboard"));
     }
     if hotkeys.popup == Some(event.chord()) {

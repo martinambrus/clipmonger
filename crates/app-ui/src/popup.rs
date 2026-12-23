@@ -193,6 +193,7 @@ pub fn forwards_key_when_editing(name: &str) -> bool {
             | "Enter"
             | "Escape"
             | "F5"
+            | "Insert"
     )
 }
 

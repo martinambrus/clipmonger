@@ -866,3 +866,17 @@ fn delete_with_a_selection_or_after_a_caret_move_only_edits() {
     assert_eq!(deleted(&rig.cmds()), NOTHING);
     assert_eq!(rig.app.vm().query, "");
 }
+
+#[test]
+fn punctuation_and_insert_keys_can_be_bound() {
+    let mut rig = Rig::with_rows(false, 2);
+    saved_keys(&mut rig, &json!({"pin": "ctrl+,", "refresh": "Insert"}));
+    rig.down(egui::Key::Comma, CTRL);
+    assert_eq!(rig.cmds(), vec![UiCmd::PinClip(id(1), true)]);
+    rig.up(egui::Key::Comma);
+    rig.down(egui::Key::Insert, egui::Modifiers::NONE);
+    assert!(
+        matches!(rig.cmds().as_slice(), [UiCmd::CompactHistory(_)]),
+        "Insert refreshes"
+    );
+}
