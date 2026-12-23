@@ -542,7 +542,10 @@ impl PopupApp {
             // Delete is the list's when the field had nothing to delete. A
             // held key stays with the field that it started to edit.
             let delete = name == "Delete" && delete_free && !repeat;
-            if editing && !delete && !popup::forwards_key_when_editing(name) && !name.starts_with('F')
+            if editing
+                && !delete
+                && !popup::forwards_key_when_editing(name)
+                && !name.starts_with('F')
             {
                 continue;
             }

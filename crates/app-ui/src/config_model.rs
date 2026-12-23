@@ -579,8 +579,7 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
                 let Some(text) = chord_value.as_str() else {
                     return Err("config.invalid_type".to_string());
                 };
-                chord::parse_popup_chord(text)
-                    .map_err(|_| "config.invalid_chord".to_string())?;
+                chord::parse_popup_chord(text).map_err(|_| "config.invalid_chord".to_string())?;
             }
             Ok(())
         }
@@ -608,9 +607,9 @@ pub fn filter_rows(query: &str) -> Vec<usize> {
 
 /// Whether `q`, in lower case, is part of the name of a popup action.
 fn names_a_popup_action(q: &str) -> bool {
-    crate::keymap::CONFIG_ACTIONS.iter().any(|(name, _)| {
-        name.contains(q) || strings::popup_action(name).to_lowercase().contains(q)
-    })
+    crate::keymap::CONFIG_ACTIONS
+        .iter()
+        .any(|(name, _)| name.contains(q) || strings::popup_action(name).to_lowercase().contains(q))
 }
 
 /// Text form of a config value for an edit field; `parse_edit` reads it
