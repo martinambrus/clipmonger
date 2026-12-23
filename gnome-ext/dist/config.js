@@ -82,13 +82,18 @@ export function isDenylisted(appId, denylist) {
  * after the focus moved on. While the Clipmonger popup is focused the copy
  * cannot be the popup's (its own writes are marked and skipped), so it is
  * judged by the last other window focused, however long ago; otherwise by
- * the windows focused at this poll and the previous one.
+ * the windows focused at this poll and the previous one. When those are two
+ * different windows, `windows` keeps them apart so that the daemon's rules
+ * can judge each one.
  */
 export function copySource(current, previous, lastOther) {
     if (current.popup)
         return { ids: [...lastOther.ids], appId: lastOther.appId };
     const ids = [...new Set([...current.ids, ...previous.ids])];
-    return { ids, appId: current.appId ?? previous.appId };
+    const two = !previous.popup && current.ids.length > 0 && previous.ids.length > 0
+        && (ids.length > current.ids.length || ids.length > previous.ids.length);
+    return { ids, appId: current.appId ?? previous.appId,
+        ...(two ? { windows: [[...current.ids], [...previous.ids]] } : {}) };
 }
 export function withinCap(size, maxBytes) { return size >= 0 && size <= maxBytes; }
 const MODS = {

@@ -7334,3 +7334,48 @@ t26Test('t33 emptying reports nothing, and the same text copied again is reporte
   text = value; t26Copy([T26_TEXT]); await f.poll();
   t26KeptText(f, 2, value);
 });
+
+const t34Events = (frames: Envelope[]): any[] =>
+  frames.filter(frame => frame.method === 'capture.report').map(frame => (frame.params as any).event);
+const t34Window = (id: string) => ({ get_gtk_application_id: () => id });
+
+// Without owner signals a copy may come from either of the last two windows.
+for (const oversized of [false, true]) {
+  test(`t34 a copy seen across a focus change names each window, oversized=${oversized}`, async () => {
+    const f = fixture(true, new PollDiff(oversized ? { maxBytes: 8 } : {}));
+    try {
+      focusWindow = t34Window('first-editor'); text = 'one'; await f.poll();
+      focusWindow = t34Window('second-editor'); text = oversized ? 'far too long' : 'two'; await f.poll();
+      const event = t34Events(f.frames).at(-1);
+      assert.deepEqual(event.source_windows, [['second-editor'], ['first-editor']]);
+      assert.deepEqual(event.source_apps, ['second-editor', 'first-editor']);
+      assert.equal(event.source_app, 'second-editor');
+      assert.equal((event.truncated ?? []).length, oversized ? 1 : 0);
+    } finally { f.relay.stop(); }
+  });
+}
+test('t34 a copy seen in one window sends no window list', async () => {
+  const f = fixture(true);
+  try {
+    focusWindow = t34Window('first-editor'); text = 'one'; await f.poll();
+    text = 'two'; await f.poll();
+    assert.deepEqual(t34Events(f.frames).map(event => 'source_windows' in event), [false, false]);
+  } finally { f.relay.stop(); }
+});
+test('t34 the popup focused at the previous poll is not a second window', async () => {
+  const f = fixture(true);
+  try {
+    focusWindow = { get_title: () => POPUP_TITLE, get_wm_class: () => 'popup-class' }; await f.poll();
+    focusWindow = t34Window('second-editor'); text = 'two'; await f.poll();
+    assert.equal('source_windows' in t34Events(f.frames).at(-1), false);
+  } finally { f.relay.stop(); }
+});
+test('t34 a copy made in the popup and seen in another window names both real windows', async () => {
+  const f = fixture();
+  try {
+    focusWindow = t34Window('first-editor'); await f.poll();
+    focusWindow = { get_title: () => POPUP_TITLE }; text = 'from the popup'; ownerChanged!();
+    focusWindow = t34Window('second-editor'); await f.poll();
+    assert.deepEqual(t34Events(f.frames).at(-1).source_windows, [['second-editor'], ['first-editor']]);
+  } finally { f.relay.stop(); }
+});

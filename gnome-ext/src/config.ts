@@ -84,13 +84,19 @@ export interface FocusIds { ids: string[]; appId: string | null; popup?: boolean
  * after the focus moved on. While the Clipmonger popup is focused the copy
  * cannot be the popup's (its own writes are marked and skipped), so it is
  * judged by the last other window focused, however long ago; otherwise by
- * the windows focused at this poll and the previous one.
+ * the windows focused at this poll and the previous one. When those are two
+ * different windows, `windows` keeps them apart so that the daemon's rules
+ * can judge each one.
  */
-export function copySource(current: FocusIds, previous: FocusIds, lastOther: FocusIds): { ids: string[]; appId: string | null } {
+export function copySource(current: FocusIds, previous: FocusIds, lastOther: FocusIds): CopySource {
   if (current.popup) return { ids: [...lastOther.ids], appId: lastOther.appId };
   const ids = [...new Set([...current.ids, ...previous.ids])];
-  return { ids, appId: current.appId ?? previous.appId };
+  const two = !previous.popup && current.ids.length > 0 && previous.ids.length > 0
+    && (ids.length > current.ids.length || ids.length > previous.ids.length);
+  return { ids, appId: current.appId ?? previous.appId,
+    ...(two ? { windows: [[...current.ids], [...previous.ids]] } : {}) };
 }
+export interface CopySource { ids: string[]; appId: string | null; windows?: string[][] }
 /** One app identity or all of a window's identities. */
 export type AppIds = string | null | undefined | ReadonlyArray<string | null | undefined>;
 export function withinCap(size: number, maxBytes: number): boolean { return size >= 0 && size <= maxBytes; }

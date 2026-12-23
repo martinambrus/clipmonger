@@ -8,7 +8,7 @@ import GLib from 'gi://GLib?version=2.0';
 import { PollDiff, officeDocumentOffer, type OfferInput, PASSWORD_HINT_MIME } from './polddiff.js';
 import { captureReportRequest, newClipId, DaemonDecisionError, TransportError } from './codec.js';
 import { emitCaptureReport } from './report.js';
-import { POPUP_TITLE, copySource, formatClass, formatLimit, programName, type FocusIds } from './config.js';
+import { POPUP_TITLE, copySource, formatClass, formatLimit, programName, type CopySource, type FocusIds } from './config.js';
 import { nativeSha256 } from './native.js';
 import { CHARSET_TEXT_MIME, textCharacterWidth, useTextCharsetProbe } from './charsets.js';
 import type { IpcClient } from './ipc.js';
@@ -849,11 +849,13 @@ export class CaptureRelay {
     // Only a copy witnessed by this relay can override the current focus. A
     // remembered source may predate an unseen copy while disabled, so it can
     // only add a refusal. Popup-derived or missing samples still need the union.
-    const source = this.selectionHandler === null
+    const source: CopySource = this.selectionHandler === null
       ? copySource(current, this.previousFocus, this.lastOtherFocus)
       : this.observedOwnerChange && this.ownerFocus && !this.ownerFocus.popup ? this.ownerFocus
-      : copySource(current.popup ? this.lastOtherFocus : current, this.ownerFocus ?? current, this.lastOtherFocus);
-    const { ids: focusedAppIds, appId: focusedAppId } = source;
+      // A sample taken while the popup was focused holds the window before it.
+      : copySource(current.popup ? this.lastOtherFocus : current,
+        this.ownerFocus ? { ...this.ownerFocus, popup: false } : current, this.lastOtherFocus);
+    const { ids: focusedAppIds, appId: focusedAppId, windows: sourceWindows } = source;
     this.previousFocus = current;
     if (!current.popup) this.lastOtherFocus = current;
     if (this.diff.isReading) return;
@@ -1263,7 +1265,7 @@ export class CaptureRelay {
         const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
         let answered = false;
         let reply: unknown;
-        const delivered = await this.deliverReport(decision.fingerprint, async () => { reply = await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey, this.clipboardToken(ownerGeneration)); },
+        const delivered = await this.deliverReport(decision.fingerprint, async () => { reply = await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey, this.clipboardToken(ownerGeneration), sourceWindows); },
           () => { answered = true; });
         if (answered) {
           const tooLarge = decision.truncated.length > 0 && !decision.officePictures;
