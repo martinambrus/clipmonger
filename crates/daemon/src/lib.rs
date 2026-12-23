@@ -5685,10 +5685,14 @@ impl DaemonState {
         else {
             return Ok(serde_json::json!({"clip": null}));
         };
-        let cap = params.get("plain_text_max_bytes").and_then(Value::as_u64);
-        if plain_text && cap.is_some() {
-            // Search text can exceed the IPC frame limit on its own. A capped
-            // text lookup needs bounded metadata as well as a bounded payload.
+        // The reply is one IPC line, so a text lookup is bounded even when the
+        // caller names no limit.
+        let cap = params
+            .get("plain_text_max_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(HISTORY_LIST_BUDGET as u64);
+        if plain_text {
+            // The search text repeats the text and can fill the line alone.
             clip.search_text.clear();
         }
         let title = store
@@ -5700,7 +5704,7 @@ impl DaemonState {
             if let Some(len) = text
                 .as_ref()
                 .map(String::len)
-                .filter(|len| cap.is_some_and(|cap| *len as u64 > cap))
+                .filter(|len| *len as u64 > cap)
             {
                 reply["plain_text_len"] = serde_json::json!(len);
             } else {
@@ -12035,8 +12039,9 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert_eq!(old["plain_text"].as_str().map(str::len), Some(text.len()));
-        assert!(old.get("plain_text_len").is_none());
+        // Longer than the default limit.
+        assert_eq!(old["plain_text_len"], text.len());
+        assert!(old.get("plain_text").is_none());
         for plain_text in [None, Some(false)] {
             let mut params = serde_json::json!({"clip": id, "plain_text_max_bytes": 1});
             if let Some(flag) = plain_text {
@@ -12046,6 +12051,39 @@ mod tests {
             assert_eq!(reply.as_object().unwrap().len(), 2);
             assert!(reply.get("clip").is_some());
             assert_eq!(reply["title"], "");
+        }
+    }
+
+    #[test]
+    fn history_get_plain_text_sends_the_text_once_and_caps_it_unasked() {
+        let (_dir, state) = fresh_state("plain-default-cap");
+        for text in ["word\n".repeat(100), "line\n".repeat(200_000)] {
+            let payloads = [("text/plain".to_string(), text.as_bytes().to_vec())];
+            assert!(state
+                .ingest_capture_checked("x11", false, &payloads)
+                .unwrap());
+            let id = state
+                .store_read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .list_history(1, 0, false)
+                .unwrap()[0]
+                .id;
+            let reply = state
+                .handle(
+                    "history.get",
+                    &serde_json::json!({"clip": id, "plain_text": true}),
+                )
+                .unwrap();
+            assert_eq!(reply["clip"]["search_text"], "");
+            assert!(serde_json::to_vec(&reply).unwrap().len() < 1_048_576);
+            if text.len() <= super::HISTORY_LIST_BUDGET {
+                assert_eq!(reply["plain_text"], text);
+            } else {
+                assert_eq!(reply["plain_text_len"], text.len());
+                assert!(reply.get("plain_text").is_none());
+            }
         }
     }
 

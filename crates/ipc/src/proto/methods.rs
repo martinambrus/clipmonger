@@ -115,9 +115,9 @@ pub struct HistoryGetParams {
     pub clip: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_text: Option<bool>,
-    /// Longest `plain_text` to return; a longer one is reported as
-    /// `plain_text_len` instead. A capped lookup also returns the clip with an
-    /// empty `search_text`, so that the reply stays small.
+    /// Longest `plain_text` to return, 768 KiB when not given; a longer one is
+    /// reported as `plain_text_len` instead. A text lookup returns the clip
+    /// with an empty `search_text`, so that the text travels once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_text_max_bytes: Option<u64>,
 }
