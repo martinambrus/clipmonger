@@ -1089,3 +1089,26 @@ fn a_mouse_selection_does_not_replace_the_last_clipboard_copy() {
         );
     }
 }
+
+/// The extension refuses a denylisted program's copy itself and only says so.
+#[test]
+fn an_extension_refusal_of_an_ignored_app_is_noted_as_app() {
+    for initial in [true, false] {
+        let (_dir, state) = tests::fresh_state(&format!("extension-app-{initial}"));
+        arm_ignore_next(&state);
+        let reply = state
+            .handle(
+                "capture.report",
+                &json!({"token": "t1", "payloads": {},
+                    "event": {"source_app": null, "sensitive": true, "refused": "app",
+                        "offers": [], "initial": initial}}),
+            )
+            .unwrap();
+        assert_eq!(reply["accepted"], false);
+        assert_eq!(state.skip_next_armed(), initial);
+        let status = state.status_reply();
+        let noted = if initial { json!(null) } else { json!("app") };
+        assert_eq!(status["last_skip"]["reason"], noted);
+        assert_eq!(status["clear_refused"] == true, !initial);
+    }
+}
