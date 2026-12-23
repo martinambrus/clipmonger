@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
-use super::import::{DroppedHotkey, HotkeyProblem, Policy, Refusal, Renamed, Summary};
+use super::import::{AddedHotkey, DroppedHotkey, HotkeyProblem, Policy, Refusal, Renamed, Summary};
 use super::record::{
     Cap, HistoryRecord, PermanentRecord, Record, MAX_GROUPS, MAX_NAME_CHARS, MAX_PERMANENT_BYTES,
 };
@@ -386,6 +386,26 @@ impl Names {
     }
 }
 
+/// Whether a chord, in the one spelling [`Policy::chord`] gives, is a key
+/// that typing or the clipboard needs: one without ctrl, alt or super that is
+/// not a function key, or a copy, cut or paste key.
+#[must_use]
+pub fn takes_typing_key(chord: &str) -> bool {
+    let chord = chord.to_ascii_lowercase();
+    let (mods, key) = chord.rsplit_once('+').unwrap_or(("", &chord));
+    let held = mods
+        .split('+')
+        .any(|m| matches!(m, "ctrl" | "alt" | "super"));
+    let function_key = key
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n));
+    let clipboard = matches!(key, "c" | "v" | "x");
+    !held && !function_key
+        || matches!(mods, "ctrl" | "super") && clipboard
+        || mods == "ctrl" && key == "insert"
+}
+
 fn merge_permanents(
     incoming: &Incoming,
     snapshot: &Snapshot,
@@ -443,7 +463,15 @@ fn merge_permanents(
                 }
                 let hotkey = hotkey.as_ref().and_then(|raw| {
                     let why = match chord(raw) {
-                        Some(chord) if chords.insert(chord.clone()) => return Some(raw.clone()),
+                        Some(chord) if takes_typing_key(&chord) => HotkeyProblem::Unsafe,
+                        Some(chord) if chords.insert(chord.clone()) => {
+                            summary.hotkeys_added.push(AddedHotkey {
+                                group: group.clone(),
+                                name: placed.clone(),
+                                hotkey: raw.clone(),
+                            });
+                            return Some(raw.clone());
+                        }
                         Some(_) => HotkeyProblem::InUse,
                         None => HotkeyProblem::Invalid,
                     };

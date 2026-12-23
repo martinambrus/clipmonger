@@ -408,7 +408,7 @@ fn permanents_are_merged_by_group_name_and_text() {
             p("b", "", "four"),
             p("new", "ctrl+alt+2", "x"),
             p("taken", "Alt+Ctrl+2", "x"),
-            p("reserved", "super+v", "x"),
+            p("reserved", "super+p", "x"),
             p("broken", "nonsense", "x"),
             p(&long, "", "x"),
             p(&long, "", "y"),
@@ -420,7 +420,7 @@ fn permanents_are_merged_by_group_name_and_text() {
         ]),
     );
     let mut rules = rules();
-    rules.reserved = vec!["Super+V".to_string()];
+    rules.reserved = vec!["Super+P".to_string()];
     let summary = rules.import(&to, &file);
     let counts = &summary.permanents;
     assert_eq!((counts.new, counts.duplicate), (9, 3));

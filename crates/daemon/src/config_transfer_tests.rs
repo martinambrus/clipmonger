@@ -381,3 +381,39 @@ fn reset_lowers_a_history_limit_that_removes_nothing() {
     assert_eq!(current(&state).history.max_items, 750);
     assert_eq!(clips(&state), 3);
 }
+
+#[test]
+fn an_import_sets_no_hotkey_that_takes_a_typing_or_clipboard_key() {
+    const KEYS: [&str; 4] = [
+        "popup.hotkey",
+        "popup.ignore_next_hotkey",
+        "popup.plain_paste_hotkey",
+        "popup.queue_hotkey",
+    ];
+    let (dir, state) = daemon("unsafe-keys", "");
+    let before = current(&state);
+    let (checked, applied) = import(
+        &state,
+        &dir,
+        "[popup]\nhotkey = 'a'\nplain_paste_hotkey = 'ctrl+v'\n\
+         ignore_next_hotkey = 'shift+b'\nqueue_hotkey = 'ctrl+Insert'\n",
+    );
+    for reply in [&checked, &applied] {
+        let mut refused = keys(reply, "refused");
+        refused.sort();
+        assert_eq!(refused, KEYS, "{reply}");
+        for note in reply["refused"].as_array().unwrap() {
+            assert_eq!(note["reason"], "unsafe", "{reply}");
+        }
+        assert_eq!(keys(reply, "changes"), [""; 0]);
+    }
+    assert_eq!(current(&state), before);
+    // Set here by the user, it stays a key the user may choose.
+    call(
+        &state,
+        "config.set",
+        &json!({"key": "popup.plain_paste_hotkey", "value": "ctrl+v"}),
+    );
+    let (checked, _) = import(&state, &dir, "[popup]\nhotkey = 'ctrl+alt+j'\n");
+    assert_eq!(keys(&checked, "changes"), ["popup.hotkey"]);
+}

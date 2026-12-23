@@ -94,6 +94,14 @@ pub(super) fn rows<'a>(reply: &'a Value, list: &str) -> &'a [Value] {
     reply[list].as_array().map_or(&[], Vec::as_slice)
 }
 
+/// The words for a reason the service names with a code.
+pub(super) fn reason_words(reason: &str) -> &str {
+    match reason {
+        "unsafe" => "would take a typing or clipboard key",
+        other => other,
+    }
+}
+
 /// Text from a settings file must not drive the terminal.
 pub(super) fn printable(text: &str) -> String {
     text.chars()
@@ -131,7 +139,9 @@ pub(super) fn print_plan(reply: &Value) {
     }
     for (list, what) in [("ignored", "ignored"), ("refused", "refused")] {
         for note in rows(reply, list) {
-            println!("{what}: {} ({})", text(&note["key"]), text(&note["reason"]));
+            let reason = text(&note["reason"]);
+            let reason = reason_words(&reason);
+            println!("{what}: {} ({reason})", text(&note["key"]));
         }
     }
     for key in rows(reply, "env_skipped") {

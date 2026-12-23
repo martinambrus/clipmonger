@@ -604,10 +604,14 @@ pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
         ("ignored", "transfer.setting_ignored"),
     ] {
         for note in rows(list) {
+            let reason = match word(&note, "reason") {
+                reason if reason == "unsafe" => strings::text("transfer.hotkey_unsafe").to_string(),
+                reason => reason,
+            };
             ui.label(
                 strings::text(id)
                     .replace("{setting}", &word(&note, "key"))
-                    .replace("{reason}", &word(&note, "reason")),
+                    .replace("{reason}", &reason),
             );
         }
     }

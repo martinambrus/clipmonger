@@ -172,8 +172,13 @@ fn flag(params: &Value, name: &str) -> bool {
     params.get(name).and_then(Value::as_bool) == Some(true)
 }
 
+/// Above this many added hotkeys their names are cut, so that the whole list
+/// still fits one reply line.
+const FULL_NAMES_UP_TO: usize = 200;
+const SHORT_NAME_CHARS: usize = 32;
+
 /// A chord in one spelling, whatever order its modifiers were written in.
-fn normal_chord(raw: &str) -> Option<String> {
+pub(super) fn normal_chord(raw: &str) -> Option<String> {
     let mut chord = chord::parse(raw).ok()?;
     chord.mods.sort();
     Some(chord.to_string())
@@ -258,6 +263,27 @@ fn counts(counts: &Counts) -> Value {
     })
 }
 
+/// Every added hotkey. The chords differ from each other, so there are at
+/// most a few thousand.
+fn added_hotkeys(summary: &Summary) -> Value {
+    let added = &summary.hotkeys_added;
+    let chars = if added.len() > FULL_NAMES_UP_TO {
+        SHORT_NAME_CHARS
+    } else {
+        usize::MAX
+    };
+    let cut = |name: &str| name.chars().take(chars).collect::<String>();
+    let items: Vec<Value> = added
+        .iter()
+        .map(|a| {
+            // Spaces mean nothing in a chord and could pad the line.
+            let hotkey: String = a.hotkey.split_whitespace().collect();
+            json!({"group": cut(&a.group), "name": cut(&a.name), "hotkey": hotkey})
+        })
+        .collect();
+    json!({"items": items, "count": added.len()})
+}
+
 fn summary_reply(summary: &Summary) -> Value {
     let renamed: Vec<Value> = summary
         .renamed
@@ -273,6 +299,7 @@ fn summary_reply(summary: &Summary) -> Value {
             let why = match d.why {
                 import::HotkeyProblem::Invalid => "invalid",
                 import::HotkeyProblem::InUse => "in_use",
+                import::HotkeyProblem::Unsafe => "unsafe",
             };
             json!({"group": d.group, "name": d.name, "hotkey": d.hotkey, "why": why})
         })
@@ -282,6 +309,7 @@ fn summary_reply(summary: &Summary) -> Value {
         "permanents": counts(&summary.permanents),
         "lines_refused": refusals(&summary.lines_refused),
         "renamed": {"items": renamed, "count": summary.renamed.count},
+        "hotkeys_added": added_hotkeys(summary),
         "hotkeys_dropped": {"items": dropped, "count": summary.hotkeys_dropped.count},
         "new_groups": {"items": summary.new_groups.items, "count": summary.new_groups.count},
         "unknown_fields": summary.unknown_fields,
