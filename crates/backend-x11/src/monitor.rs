@@ -296,6 +296,9 @@ struct Worker {
     primary_armed: bool,
     primary_initial: bool,
     deferred: session::DeferredQueue,
+    /// Owner and time of the last `CLIPBOARD` change handled, subscribed or
+    /// not. `None` when the copy is older than the monitor.
+    clipboard_seen: Option<(Window, u32)>,
     /// Property our reads land in; replaced after an abandoned transfer.
     prop: Atom,
     prop_generation: u8,
@@ -355,6 +358,7 @@ fn run_worker(
         primary_armed: false,
         primary_initial: false,
         deferred: session::DeferredQueue::new(),
+        clipboard_seen: None,
         prop,
         prop_generation: 0,
     };
@@ -431,7 +435,7 @@ impl Worker {
             })? {
                 Some(Event::XfixesSelectionNotify(event)) => {
                     if event.subtype == SelectionEvent::SET_SELECTION_OWNER {
-                        self.server.note_owner_change(&event);
+                        self.note_change(&event);
                         self.on_owner_change(event.selection, capture_event_token(&event))?;
                     }
                 }
@@ -473,6 +477,33 @@ impl Worker {
         self.conn
             .flush()
             .map_err(|e| Error::Unavailable(format!("x11 monitor disconnected: {e}")))
+    }
+
+    fn note_change(&mut self, event: &xfixes::SelectionNotifyEvent) {
+        self.server.note_owner_change(event);
+        if event.selection == self.atoms.clipboard {
+            self.clipboard_seen = Some((event.owner, event.selection_timestamp));
+        }
+    }
+
+    /// Queue every event the server has sent up to now: it sends the changes
+    /// made before a request ahead of the reply.
+    fn defer_pending(&mut self) -> Result<()> {
+        session::selection_owner(&self.conn, self.atoms.clipboard);
+        while let Some(event) = worker_event(self.conn.poll_for_event())? {
+            self.deferred.try_push(event)?;
+        }
+        Ok(())
+    }
+
+    /// The `CLIPBOARD` changes still waiting in the queue, oldest first.
+    fn queued_copies(&self) -> impl DoubleEndedIterator<Item = (Window, u32)> + '_ {
+        self.deferred.iter().filter_map(|event| match event {
+            Event::XfixesSelectionNotify(change) if change.selection == self.atoms.clipboard => {
+                Some((change.owner, change.selection_timestamp))
+            }
+            _ => None,
+        })
     }
 
     fn on_owner_change(&mut self, selection: Atom, indicator: String) -> Result<()> {
@@ -529,18 +560,18 @@ impl Worker {
     /// be read covers, so that one copy is not reported twice. The server
     /// sends every earlier change before it answers the owner query.
     fn drop_covered_changes(&mut self, selection: Atom) -> Result<()> {
-        session::selection_owner(&self.conn, selection);
-        while let Some(event) = worker_event(self.conn.poll_for_event())? {
-            self.deferred.try_push(event)?;
-        }
-        let server = &mut self.server;
+        self.defer_pending()?;
+        let mut covered = Vec::new();
         self.deferred.retain(|event| match event {
             Event::XfixesSelectionNotify(change) if change.selection == selection => {
-                server.note_owner_change(change);
+                covered.push(*change);
                 false
             }
             _ => true,
         });
+        for change in &covered {
+            self.note_change(change);
+        }
         Ok(())
     }
 
@@ -750,9 +781,9 @@ impl Worker {
         if owner == self.win {
             return Ok(true);
         }
-        if owner == 0 {
+        let Some(copy) = self.copy_to_save()? else {
             return Ok(false);
-        }
+        };
         let Some(offered) = self.saveable_targets()? else {
             return Ok(false);
         };
@@ -760,11 +791,10 @@ impl Worker {
             .listed_targets(req.requestor, req.property)
             .unwrap_or(offered);
         let saved = self.fetch_targets(&targets)?;
-        if saved.is_empty() || !self.clipboard_still_from(owner) {
+        if saved.is_empty() {
             return Ok(false);
         }
-        self.server.store.payloads = saved;
-        Ok(session::claim_selection(&self.conn, self.win, self.atoms.clipboard).is_ok())
+        self.take_over(&copy, saved)
     }
 
     /// The clipboard owner's targets, or `None` when its copy must not
@@ -787,12 +817,92 @@ impl Worker {
         Ok((!sensitive).then_some(targets))
     }
 
-    /// Whether taking over would still replace only `owner`'s copy. Reading
-    /// it takes a while, and another program may have copied since. No owner
-    /// means `owner` has exited.
-    fn clipboard_still_from(&self, owner: Window) -> bool {
+    /// Identify the copy about to be read, or `None` when there is none to
+    /// take over.
+    fn copy_to_save(&mut self) -> Result<Option<SavedCopy>> {
+        self.defer_pending()?;
+        let owner = session::selection_owner(&self.conn, self.atoms.clipboard);
+        if owner == 0 || owner == self.win {
+            return Ok(None);
+        }
+        let latest = self.queued_copies().next_back().or(self.clipboard_seen);
+        let time = match latest {
+            Some((copier, time)) if copier == owner => time,
+            // Changed since the owner query.
+            Some(_) => return Ok(None),
+            // A copy older than the monitor. The time now is later than that
+            // copy and earlier than any newer one. The owner's `TIMESTAMP`
+            // is not used: a wrong answer would lose the copy.
+            None => match self.server_time()? {
+                Some(time) => time,
+                None => return Ok(None),
+            },
+        };
+        Ok(Some(SavedCopy {
+            owner,
+            time,
+            changes: self.queued_copies().count(),
+        }))
+    }
+
+    /// The server's clock, read from the notice of an empty append to a
+    /// property of ours.
+    fn server_time(&mut self) -> Result<Option<u32>> {
+        let property = self.atoms.timestamp;
+        session::bounded(&self.conn, Instant::now() + TRANSFER_TIMEOUT, || {
+            xproto::change_window_attributes(
+                &self.conn,
+                self.win,
+                &xproto::ChangeWindowAttributesAux::new()
+                    .event_mask(xproto::EventMask::PROPERTY_CHANGE),
+            )
+            .ok()?
+            .check()
+            .ok()?;
+            xproto::change_property(
+                &self.conn,
+                xproto::PropMode::APPEND,
+                self.win,
+                property,
+                xproto::AtomEnum::INTEGER,
+                32,
+                0,
+                &[],
+            )
+            .ok()?
+            .check()
+            .ok()
+        });
+        let mut time = None;
+        while let Some(event) = worker_event(self.conn.poll_for_event())? {
+            match event {
+                Event::PropertyNotify(notice)
+                    if notice.window == self.win && notice.atom == property =>
+                {
+                    time = Some(notice.time);
+                }
+                other => self.deferred.try_push(other)?,
+            }
+        }
+        Ok(time)
+    }
+
+    /// Serve `saved` in place of `copy`; `false` when something else was
+    /// copied since, through any window. No owner and no change means the
+    /// app has exited.
+    fn take_over(&mut self, copy: &SavedCopy, saved: Vec<(String, Vec<u8>)>) -> Result<bool> {
+        self.defer_pending()?;
         let current = session::selection_owner(&self.conn, self.atoms.clipboard);
-        current == owner || current == 0
+        if self.queued_copies().count() != copy.changes || (current != copy.owner && current != 0) {
+            return Ok(false);
+        }
+        let claimed =
+            session::claim_selection_at(&self.conn, self.win, self.atoms.clipboard, copy.time)
+                .unwrap_or(false);
+        if claimed {
+            self.server.store.payloads = saved;
+        }
+        Ok(claimed)
     }
 
     /// The targets a `SAVE_TARGETS` requestor listed in its property.
@@ -899,10 +1009,9 @@ impl Worker {
         if self.role != ManagerState::Serving {
             return Ok(());
         }
-        let owner = session::selection_owner(&self.conn, self.atoms.clipboard);
-        if owner == 0 || owner == self.win {
+        let Some(copy) = self.copy_to_save()? else {
             return Ok(());
-        }
+        };
         let mut serve = |event: session::OwnerEvent<'_>| {
             session::serve_owner_event(&self.conn, &self.atoms, &mut self.server, event)
         };
@@ -930,36 +1039,38 @@ impl Worker {
             .iter()
             .map(|chunk| Atom::from_ne_bytes(*chunk))
             .collect();
-        let mut saved = match self.saveable_targets()? {
+        let saved = match self.saveable_targets()? {
             Some(_) => self.fetch_targets(&atoms)?,
             None => Vec::new(),
         };
-        if !self.clipboard_still_from(owner) {
-            saved.clear();
-        }
-        // Notify only after every transfer finished (X-F5), then take over
-        // CLIPBOARD so the persisted copy stays readable. A `None` property
+        // Notify only after every transfer finished (X-F5) and CLIPBOARD is
+        // ours, so the persisted copy stays readable. A `None` property
         // refuses.
-        let property = if saved.is_empty() {
-            0
-        } else {
+        let property = if !saved.is_empty() && self.take_over(&copy, saved)? {
             self.atoms.save_targets
+        } else {
+            0
         };
         let _ = session::send_selection_notify(
             &self.conn,
             x11rb14::CURRENT_TIME,
-            owner,
+            copy.owner,
             self.atoms.manager,
             self.atoms.save_targets,
             property,
         );
-        if !saved.is_empty() {
-            self.server.store.payloads = saved;
-            let _ = session::claim_selection(&self.conn, self.win, self.atoms.clipboard);
-        }
         self.deferred.check_terminal()?;
         Ok(())
     }
+}
+
+/// The copy a `SAVE_TARGETS` handoff reads.
+struct SavedCopy {
+    owner: Window,
+    /// Server time the takeover claims with: not older than this copy.
+    time: u32,
+    /// `CLIPBOARD` changes queued before the reading began.
+    changes: usize,
 }
 
 fn format_offers(targets: &[String]) -> Vec<FormatOffer> {
@@ -1174,6 +1285,7 @@ mod lifecycle_tests {
                 primary_armed: false,
                 primary_initial: false,
                 deferred: session::DeferredQueue::new(),
+                clipboard_seen: None,
                 prop: 0,
                 prop_generation: 0,
             }

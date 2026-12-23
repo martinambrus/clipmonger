@@ -132,6 +132,10 @@ impl DeferredQueue {
         self.events.retain(keep);
     }
 
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &Event> {
+        self.events.iter()
+    }
+
     pub(crate) fn pop_front(&mut self) -> Option<Event> {
         self.events.pop_front()
     }
@@ -311,7 +315,24 @@ fn check_in_time(
 
 /// Claim `selection` for `win` (best-effort timestamp).
 pub(crate) fn claim_selection(conn: &RustConnection, win: Window, selection: Atom) -> Result<()> {
-    let cookie = xproto::set_selection_owner(conn, win, selection, x11rb14::CURRENT_TIME)
+    set_owner(conn, win, selection, x11rb14::CURRENT_TIME)
+}
+
+/// Claim `selection` for `win` as of `time`, and report whether `win` owns it.
+/// The server ignores a claim older than the last change of the selection, so
+/// a copy made since `time` stays.
+pub(crate) fn claim_selection_at(
+    conn: &RustConnection,
+    win: Window,
+    selection: Atom,
+    time: u32,
+) -> Result<bool> {
+    set_owner(conn, win, selection, time)?;
+    Ok(selection_owner(conn, selection) == win)
+}
+
+fn set_owner(conn: &RustConnection, win: Window, selection: Atom, time: u32) -> Result<()> {
+    let cookie = xproto::set_selection_owner(conn, win, selection, time)
         .map_err(|e| Error::Io(format!("x11 set_selection_owner failed: {e}")))?;
     check_in_time(conn, cookie, "set_selection_owner")?;
     conn.flush()
@@ -1600,6 +1621,41 @@ mod incr_receive_tests {
             .expect("display number");
         assert!(!number.trim().is_empty(), "Xvfb exited without a display");
         Some((server, format!(":{}", number.trim())))
+    }
+
+    #[test]
+    fn a_claim_older_than_the_newest_copy_is_refused() {
+        let Some((_server, display)) = start_server() else {
+            return;
+        };
+        let (conn, screen) = super::connect(Some(&display)).expect("connect");
+        let first = create_window(&conn, screen).expect("first window");
+        let second = create_window(&conn, screen).expect("second window");
+        let clipboard = Atoms::intern(&conn).expect("atoms").clipboard;
+        xfixes::query_version(&conn, 5, 0)
+            .expect("xfixes")
+            .reply()
+            .expect("xfixes reply");
+        xfixes::select_selection_input(
+            &conn,
+            first,
+            clipboard,
+            xfixes::SelectionEventMask::SET_SELECTION_OWNER,
+        )
+        .expect("select")
+        .check()
+        .expect("select check");
+        claim_selection(&conn, second, clipboard).expect("older copy");
+        let older = loop {
+            if let Event::XfixesSelectionNotify(change) = conn.wait_for_event().expect("event") {
+                break change.selection_timestamp;
+            }
+        };
+        assert!(claim_selection_at(&conn, first, clipboard, older).expect("claim"));
+        std::thread::sleep(Duration::from_millis(5));
+        claim_selection(&conn, second, clipboard).expect("newer copy");
+        assert!(!claim_selection_at(&conn, first, clipboard, older).expect("claim"));
+        assert_eq!(selection_owner(&conn, clipboard), second);
     }
 
     fn write_chunk(conn: &RustConnection, window: Window, property: Atom, chunk: &[u8]) {
