@@ -13,6 +13,8 @@ pub mod mime;
 pub mod primary;
 
 #[cfg(unix)]
+mod abandoned;
+#[cfg(unix)]
 pub mod autostart;
 #[cfg(unix)]
 pub mod foreground;

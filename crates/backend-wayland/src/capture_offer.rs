@@ -49,6 +49,8 @@ impl Drop for OfferReader {
             }
             if worker.is_finished() {
                 let _ = worker.join();
+            } else {
+                ABANDONED.park(worker);
             }
         }
     }
@@ -58,7 +60,11 @@ fn unavailable() -> Error {
     Error::Unavailable("wayland capture offer unavailable".into())
 }
 
+/// Offer workers still blocked when their reader was dropped.
+static ABANDONED: crate::read_deadline::Abandoned = crate::read_deadline::Abandoned::new();
+
 pub(crate) fn snapshot(event: &CaptureEvent) -> Result<CaptureSnapshot> {
+    ABANDONED.admit()?;
     let deadline = std::time::Instant::now() + crate::read_deadline::READ_TIMEOUT;
     let (ready, mimes) = mpsc::channel();
     let (requests, receiver) = mpsc::channel();
@@ -258,5 +264,48 @@ mod tests {
             reader.read("application/missing", 64, READ_TIMEOUT),
             Err(Error::Unavailable(_))
         ));
+    }
+
+    #[test]
+    fn snapshots_are_refused_while_too_many_offer_workers_are_blocked() {
+        use std::time::{Duration, Instant};
+
+        let (release, blocked) = mpsc::channel::<()>();
+        let blocked = std::sync::Arc::new(std::sync::Mutex::new(blocked));
+        for _ in 0..4 {
+            let blocked = std::sync::Arc::clone(&blocked);
+            let worker = std::thread::spawn(move || {
+                let _ = blocked.lock().unwrap().recv();
+            });
+            drop(OfferReader {
+                requests: None,
+                worker: Some(worker),
+            });
+        }
+        let event = CaptureEvent {
+            source_apps: Vec::new(),
+            native_sequence: None,
+            initial: false,
+            selection_indicator: None,
+            offers: Vec::new(),
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+        };
+        let attempt = || {
+            snapshot(&event)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        };
+        let refused = attempt();
+        drop(release);
+        assert!(
+            matches!(&refused, Err(why) if why.contains("too many")),
+            "{refused:?}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(&attempt(), Err(why) if why.contains("too many")) {
+            assert!(Instant::now() < deadline, "no place was freed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
