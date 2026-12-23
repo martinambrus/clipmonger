@@ -525,7 +525,19 @@ export class CaptureRelay {
   constructor(ipc: IpcClient, diff: PollDiff, pollMs = 500, private privacyMemory = createCapturePrivacyMemory()) {
     this.ipc = ipc; this.diff = diff; this.pollMs = pollMs;
   }
-  setPollMs(ms: number): void { this.pollMs = ms; }
+  /** The configured interval, applied to a running timer too: each poll
+   * is what triggers the reads. GLib takes a 32-bit interval. */
+  setPollMs(ms: number): void {
+    const pollMs = Math.min(Math.max(ms, 100), 60000);
+    if (pollMs === this.pollMs) return;
+    this.pollMs = pollMs;
+    if (this.timer === null) return;
+    GLib.source_remove(this.timer);
+    this.timer = this.addPollTimer();
+  }
+  private addPollTimer(): number {
+    return GLib.timeout_add(GLib.PRIORITY_DEFAULT, this.pollMs, () => { void this.pollOnce(); return GLib.SOURCE_CONTINUE; });
+  }
   /** Remember a paste's own clipboard write. Hashed natively, like the
    * capture: a JS hash of a large image would block the Shell and outlive
    * the self-write window. */
@@ -612,8 +624,7 @@ export class CaptureRelay {
       ? `clipmonger: owner-changed signal unavailable, polling every format${selectionError === null ? '' : `: ${selectionError}`}`
       : 'clipmonger: owner-changed signal connected');
     if (this.selectionHandler === null) this.initialCapture = false;
-    const tick = () => { void this.pollOnce(); return GLib.SOURCE_CONTINUE; };
-    this.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this.pollMs, tick);
+    this.timer = this.addPollTimer();
   }
   stop(): void {
     this.stopped = true;

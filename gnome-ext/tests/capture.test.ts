@@ -7217,3 +7217,30 @@ t28Test('a refused copy does not lend its verdict to the earlier content restore
   t.wait(500); mimeRead = () => ['text/plain']; text = 'synthetic first clipboard'; await t.copy();
   assert.equal(t26Reports(t.f.frames).filter(payloads => payloads['text/plain'] === text).length, 1);
 });
+
+test('a changed poll interval restarts the running poll timer, within bounds', async () => {
+  const f = fixture();
+  const pollTimers = () => [...timers].filter(([, timer]) => timer.ms !== 1500);
+  try {
+    const [[first, before]] = pollTimers();
+    assert.equal(before.ms, 500);
+    f.relay.setPollMs(500);
+    assert.deepEqual(pollTimers().map(([id]) => id), [first], 'an unchanged value keeps the timer');
+    for (const [set, runs] of [[2000, 2000], [1, 100], [2 ** 40, 60000]]) {
+      f.relay.setPollMs(set);
+      assert.deepEqual(pollTimers().map(([, timer]) => timer.ms), [runs], `set ${set}`);
+    }
+    const [[running]] = pollTimers();
+    f.relay.setPollMs(120000);
+    assert.deepEqual(pollTimers().map(([id]) => id), [running], 'still the longest interval');
+    pollTimers()[0][1].fn();
+    await new Promise(setImmediate);
+    assert.equal(f.frames.length, 1, 'the new timer polls');
+    f.relay.stop();
+    f.relay.setPollMs(250);
+    assert.deepEqual(pollTimers(), [], 'a stopped relay stays stopped');
+    f.relay.start();
+    assert.deepEqual(pollTimers().map(([, timer]) => timer.ms), [250]);
+    assert.deepEqual(missingRemovals, []);
+  } finally { f.relay.stop(); }
+});
