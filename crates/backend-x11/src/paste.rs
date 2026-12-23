@@ -299,11 +299,11 @@ impl X11Paste {
     }
 }
 
-fn prepare_primary(
-    primary: &mut Option<X11Transfer>,
+fn prepare_primary<T>(
+    primary: &mut Option<T>,
     method: PasteMethod,
     fallback: impl FnOnce() -> PasteMethod,
-    connect: impl FnOnce() -> Result<X11Transfer>,
+    connect: impl FnOnce() -> Result<T>,
 ) -> PasteMethod {
     if method == PasteMethod::ShiftInsert && primary.is_none() {
         if let Ok(transfer) = connect() {
@@ -637,7 +637,7 @@ mod chord_tests {
 
     #[test]
     fn primary_connect_is_lazy_and_failure_keeps_clipboard_delivery_available() {
-        let mut primary = None;
+        let mut primary = None::<()>;
         prepare_primary(
             &mut primary,
             PasteMethod::CtrlV,
@@ -657,6 +657,24 @@ mod chord_tests {
     }
 
     #[test]
+    fn connected_primary_is_cached_and_never_resolves_a_fallback() {
+        let mut primary = None;
+        for connected in [false, true] {
+            let method = prepare_primary(
+                &mut primary,
+                PasteMethod::ShiftInsert,
+                || panic!("a connected PRIMARY needs no fallback"),
+                || {
+                    assert!(!connected, "the cached transfer is reused");
+                    Ok(())
+                },
+            );
+            assert_eq!(method, PasteMethod::ShiftInsert);
+            assert_eq!(primary, Some(()));
+        }
+    }
+
+    #[test]
     fn unavailable_primary_uses_the_builtin_program_chord() {
         // macOS terminals keep Command+V in the built-in table.
         let terminal = if cfg!(target_os = "macos") {
@@ -665,7 +683,7 @@ mod chord_tests {
             PasteMethod::CtrlShiftV
         };
         for (app, expected) in [("KITTY.desktop", terminal), ("editor", PasteMethod::CtrlV)] {
-            let mut primary = None;
+            let mut primary = None::<()>;
             assert_eq!(
                 prepare_primary(
                     &mut primary,

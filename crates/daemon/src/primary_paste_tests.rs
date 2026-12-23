@@ -94,7 +94,6 @@ fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
         [false, false],
         "neither delayed restore observation belongs in history"
     );
-    std::thread::sleep(Duration::from_millis(600));
     let event = clipmonger_platform::types::CaptureEvent {
         origin: CaptureOrigin::Primary,
         sensitive: false,
@@ -113,14 +112,34 @@ fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
             b"new user selection".to_vec(),
         )])
         .unwrap();
-    assert!(
-        state
-            .capture_event("x11", &event, &transfer, |_| {})
-            .unwrap(),
-        "user selections resume after debounce plus margin"
-    );
+    assert_capture_resumes(&state, &event, &transfer);
     drop(state);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn assert_capture_resumes(
+    state: &DaemonState,
+    event: &clipmonger_platform::types::CaptureEvent,
+    transfer: &X11Transfer,
+) {
+    // The window ends on the daemon's own clock, so retry instead of
+    // guessing how long a loaded machine takes to get there.
+    let history = || {
+        let store = state.store.read().unwrap();
+        let store = store.as_ref().unwrap();
+        store.list_history(10, 0, true).unwrap().len()
+    };
+    let before = history();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !state.capture_event("x11", event, transfer, |_| {}).unwrap() {
+        assert_eq!(history(), before, "a suppressed selection is not stored");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "user selections resume after debounce plus margin"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(history(), before + 1);
 }
 
 fn private_server() -> Option<(Server, String)> {

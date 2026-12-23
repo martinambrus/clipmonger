@@ -3076,13 +3076,26 @@ fn primary_write_failure_uses_terminal_clipboard_shortcut_and_restores_clipboard
     );
     result.unwrap();
     let v = keysym_to_keycode(&conn, u32::from(b'v')).unwrap();
+    let mut pressed = Vec::new();
     let key = poll_until(Duration::from_secs(2), || {
         match conn.poll_for_event().unwrap() {
-            Some(Event::KeyPress(event)) if event.detail == v => Some(event),
+            Some(Event::KeyPress(event)) => {
+                pressed.push(event.detail);
+                (event.detail == v).then_some(event)
+            }
             _ => None,
         }
     })
     .expect("the terminal clipboard shortcut");
+    // A round trip first, so that any later key press has arrived.
+    conn.get_input_focus().unwrap().reply().unwrap();
+    while let Some(event) = conn.poll_for_event().unwrap() {
+        if let Event::KeyPress(event) = event {
+            pressed.push(event.detail);
+        }
+    }
+    let insert = keysym_to_keycode(&conn, 0xff63).unwrap();
+    assert!(!pressed.contains(&insert), "no Insert key: {pressed:?}");
     let modifiers = u16::from(xproto::KeyButMask::CONTROL | xproto::KeyButMask::SHIFT);
     assert_eq!(u16::from(key.state) & modifiers, modifiers);
     assert_eq!(
