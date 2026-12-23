@@ -114,6 +114,8 @@ pub(super) struct Live {
     known: Mutex<VecDeque<Known>>,
     /// Texts of removed clips that a paste must not restore.
     removed_texts: Mutex<HashSet<String>>,
+    /// Content identities of removed clips, for what has no text.
+    removed_hashes: Mutex<HashSet<String>>,
     note: Mutex<Note>,
     refused: Mutex<Option<Refused>>,
 }
@@ -167,6 +169,9 @@ impl Live {
         if let Some(text) = entry.text.as_ref().filter(|_| !entry.ids.is_empty()) {
             // Copied or pasted again since it was removed.
             lock(&self.removed_texts).remove(text);
+        }
+        if !entry.ids.is_empty() {
+            lock(&self.removed_hashes).retain(|hash| !entry.hashes.contains(hash));
         }
         let mut known = lock(&self.known);
         known.push_front(entry);
@@ -433,21 +438,27 @@ impl DaemonState {
     ) -> Result<(), E> {
         let _step = lock(&self.live.step);
         let text = text_identity(payloads);
-        if text
-            .as_ref()
-            .is_some_and(|text| lock(&self.live.removed_texts).contains(text))
-        {
+        let hashes = self.written_hashes(payloads);
+        if self.was_removed(text.as_ref(), &hashes) {
             return Ok(());
         }
         write()?;
-        self.remember_restored(payloads, text);
+        self.remember_restored(hashes, text);
         Ok(())
     }
 
-    fn remember_restored(&self, payloads: &[(String, Vec<u8>)], text: Option<String>) {
+    /// Whether a paste restore would put a removed clip back.
+    fn was_removed(&self, text: Option<&String>, hashes: &[String]) -> bool {
+        text.is_some_and(|text| lock(&self.live.removed_texts).contains(text)) || {
+            let removed = lock(&self.live.removed_hashes);
+            hashes.iter().any(|hash| removed.contains(hash))
+        }
+    }
+
+    fn remember_restored(&self, hashes: Vec<String>, text: Option<String>) {
         self.live.remember(Known {
             ids: Vec::new(),
-            hashes: self.written_hashes(payloads),
+            hashes,
             text,
             token: None,
             restored: true,
@@ -459,13 +470,11 @@ impl DaemonState {
     #[cfg(all(windows, feature = "backend-windows"))]
     pub(super) fn restore_allowed(&self, payloads: &[(String, Vec<u8>)]) -> bool {
         let text = text_identity(payloads);
-        if text
-            .as_ref()
-            .is_some_and(|text| lock(&self.live.removed_texts).contains(text))
-        {
+        let hashes = self.written_hashes(payloads);
+        if self.was_removed(text.as_ref(), &hashes) {
             return false;
         }
-        self.remember_restored(payloads, text);
+        self.remember_restored(hashes, text);
         true
     }
 
@@ -533,6 +542,10 @@ impl DaemonState {
                 .filter(|id| doomed.ids.contains(id));
         }
         lock(&self.live.removed_texts).extend(doomed.texts.iter().cloned());
+        if restoring {
+            let hashes = doomed.hashes.iter().map(|(_, hash)| hash.clone());
+            lock(&self.live.removed_hashes).extend(hashes);
+        }
         Some(doomed)
     }
 
