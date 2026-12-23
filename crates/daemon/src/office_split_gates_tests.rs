@@ -113,6 +113,68 @@ fn office_split_initial_known_text_never_reads_picture_or_consumes_ignore_next()
 }
 
 #[test]
+fn office_split_initial_oversize_picture_beside_known_text_keeps_ignore_next() {
+    for origin in ["x11", "windows"] {
+        let (_dir, state) = tests::fresh_state("office-split-initial-big-picture");
+        configure(&state, &["soffice"]);
+        state.config.lock().unwrap().monitor.max_bytes = 16;
+        state
+            .ingest_capture_id(
+                origin,
+                false,
+                &[("text/plain".into(), b"slide".to_vec())],
+                false,
+            )
+            .unwrap();
+        let before = rows(&state);
+        assert_eq!(before.len(), 1, "{origin}");
+        state
+            .skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let transfer = ProbeTransfer::new("", None);
+        let mut event = probe_event();
+        event.initial = true;
+        event.offers[1].bytes_hint = Some(1000);
+        assert!(!state
+            .capture_event(origin, &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(rows(&state), before, "{origin}");
+        assert_eq!(transfer.image_reads.get(), 0, "{origin}");
+        assert!(state.skip_next_armed(), "{origin}");
+    }
+}
+
+#[test]
+fn office_split_initial_oversize_known_text_keeps_ignore_next() {
+    for origin in ["x11", "windows"] {
+        // Oversize by the owner's size hint, then only once the text is read.
+        for (hint, max_bytes) in [(Some(1000), 16), (None, 4)] {
+            let (_dir, state) = tests::fresh_state("office-split-initial-big-text");
+            configure(&state, &["soffice"]);
+            state.config.lock().unwrap().monitor.max_bytes = max_bytes;
+            let transfer = ProbeTransfer::new("", None);
+            let mut event = probe_event();
+            event.offers[0].bytes_hint = hint;
+            assert!(state
+                .capture_event(origin, &event, &transfer, |_| {})
+                .unwrap());
+            let before = rows(&state);
+            assert_eq!(before.len(), 1, "{origin}: {hint:?}");
+            state
+                .skip_next_copy
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            event.initial = true;
+            assert!(!state
+                .capture_event(origin, &event, &transfer, |_| {})
+                .unwrap());
+            assert_eq!(rows(&state), before, "{origin}: {hint:?}");
+            assert_eq!(transfer.image_reads.get(), 0, "{origin}: {hint:?}");
+            assert!(state.skip_next_armed(), "{origin}: {hint:?}");
+        }
+    }
+}
+
+#[test]
 fn office_split_initial_new_text_stores_pair_and_repeat_preserves_ignore_next() {
     for origin in ["x11", "windows"] {
         let (_dir, state) = tests::fresh_state("office-split-initial-new");

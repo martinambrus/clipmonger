@@ -151,6 +151,41 @@ mod tests {
     }
 
     #[test]
+    fn office_split_identity_prefers_the_owner_class_over_the_leader() {
+        let ids = identities(
+            10,
+            |win, name| match (win, name) {
+                (10, "WM_CLASS") => Some(b"owner\0Owner\0".to_vec()),
+                (10, "WM_CLIENT_LEADER") => Some(20u32.to_ne_bytes().to_vec()),
+                (20, "WM_CLASS") => Some(b"leader\0Leader\0".to_vec()),
+                _ => None,
+            },
+            "local",
+            |_| panic!("the owner class must avoid proc"),
+        );
+        assert_eq!(ids, ["owner", "Owner"]);
+    }
+
+    #[test]
+    fn office_split_identity_classless_leader_falls_back_to_the_local_process() {
+        let ids = identities(
+            10,
+            |win, name| match (win, name) {
+                (10, "WM_CLIENT_LEADER") => Some(20u32.to_ne_bytes().to_vec()),
+                (10, "WM_CLIENT_MACHINE") => Some(b"local".to_vec()),
+                (10, "_NET_WM_PID") => Some(123u32.to_ne_bytes().to_vec()),
+                _ => None,
+            },
+            "local",
+            |pid| {
+                assert_eq!(pid, 123);
+                vec!["soffice.bin".into()]
+            },
+        );
+        assert_eq!(ids, ["soffice.bin"]);
+    }
+
+    #[test]
     fn office_split_identity_reads_only_local_process() {
         for machine in ["local", "remote", ""] {
             let calls = std::cell::Cell::new(0);

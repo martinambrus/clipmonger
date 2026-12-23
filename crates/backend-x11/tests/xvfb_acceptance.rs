@@ -3410,10 +3410,8 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
         log.clone(),
         win_slot.clone(),
     );
-    poll_until(Duration::from_secs(5), || {
-        behavior.owned.load(Ordering::SeqCst).then_some(())
-    })
-    .expect("owner claimed clipboard");
+    let win = poll_until(Duration::from_secs(5), || *win_slot.lock().unwrap())
+        .expect("owner claimed clipboard");
     let mut monitor = X11Monitor::connect(Some(display), default_opts(false, 0)).unwrap();
     monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
     let initial = poll_until(Duration::from_secs(5), || {
@@ -3453,7 +3451,6 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
         .reply()
         .unwrap()
         .atom;
-    let win = win_slot.lock().unwrap().unwrap();
     let timestamp: u32 = event
         .selection_indicator
         .as_ref()

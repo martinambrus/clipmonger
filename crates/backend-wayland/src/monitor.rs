@@ -572,6 +572,39 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn primary_watcher_offer_never_receives_an_unwanted_selection() {
+        use wl_clipboard_rs::paste::ClipboardType;
+        for (kinds, clipboard) in [
+            (vec![SubscribeKind::Clipboard], ClipboardType::Primary),
+            (Vec::new(), ClipboardType::Regular),
+        ] {
+            let shared = Arc::new(Mutex::new(MonitorShared {
+                kinds,
+                ..MonitorShared::default()
+            }));
+            let mut initial = true;
+            primary_watcher_offer(
+                &shared,
+                &mut initial,
+                Some(PrimaryOffer {
+                    clipboard,
+                    mime_types: vec![TEXT_MIME.into()],
+                    receive: |_: &str| -> Option<std::io::PipeReader> {
+                        panic!("an unwanted selection must not be received")
+                    },
+                }),
+                &AtomicBool::new(false),
+                crate::read_deadline::READ_TIMEOUT,
+                |message| panic!("unexpected log: {message}"),
+            );
+            assert!(!initial);
+            let guard = shared.lock().unwrap();
+            assert!(guard.pending_primary.is_none());
+            assert_eq!(guard.queue.len(), 0);
+        }
+    }
+
+    #[test]
     fn primary_watcher_offer_uses_read_timeout_then_accepts_the_next_selection() {
         use std::io::Write;
         for partial in [false, true] {

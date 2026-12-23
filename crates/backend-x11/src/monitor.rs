@@ -1025,6 +1025,17 @@ mod source_policy_tests {
     }
 
     #[test]
+    fn a_sensitive_copy_carries_no_source_apps() {
+        let hint = vec![super::PASSWORD_HINT.to_string()];
+        for (names, denylist) in [(hint, vec![]), (vec![], vec!["keepass".to_string()])] {
+            let (sensitive, source_apps) =
+                super::classify_owner(&names, &denylist, || true, || "keepassxc\0".into());
+            assert!(sensitive, "{names:?} {denylist:?}");
+            assert_eq!(source_apps, Vec::<String>::new(), "{names:?} {denylist:?}");
+        }
+    }
+
+    #[test]
     fn office_split_queries_owner_class_only_when_needed() {
         for split in [false, true] {
             let queries = std::cell::Cell::new(0);
