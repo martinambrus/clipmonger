@@ -707,3 +707,25 @@ fn a_changed_file_applies_neither_settings_nor_clips() {
     assert_eq!(previews(&to), [""; 0]);
     assert_eq!(max_items(&to), 750);
 }
+
+#[path = "../../core/tests/data/arsclip_sample.rs"]
+mod arsclip_sample;
+
+#[test]
+fn an_arsclip_database_is_planned_and_applied() {
+    let out = outside("arsclip");
+    let file = out.0.join("clipsSAMPLEPC.dat");
+    arsclip_sample::sample(&file);
+    let (_dir, state, _jobs) = daemon("arsclip", "");
+    let (plan, applied) = plan_and_apply(&state, &file, false);
+    for summary in [&plan, &applied] {
+        assert_eq!(summary["history"]["new"], 5, "{summary}");
+        assert_eq!(summary["permanents"]["new"], 2, "{summary}");
+        assert_eq!(summary["new_groups"]["count"], 3, "{summary}");
+        assert_eq!(
+            summary["messages"][0], "removed in ArsClip and not imported: 1",
+            "{summary}"
+        );
+    }
+    assert_eq!(previews(&state).len(), 5);
+}

@@ -142,6 +142,7 @@ fn transfer_error(error: TransferError) -> IpcError {
         TransferError::NotAnExport => "not_an_export",
         TransferError::IsBackup => "is_backup",
         TransferError::NewerFormat => "newer_format",
+        TransferError::SeveralDatabases(_) => "several_databases",
         TransferError::BadFile(_) => "bad_file",
         TransferError::Changed => "changed",
         TransferError::BlobLock => "blob_lock",
@@ -285,6 +286,7 @@ fn summary_reply(summary: &Summary) -> Value {
         "new_groups": {"items": summary.new_groups.items, "count": summary.new_groups.count},
         "unknown_fields": summary.unknown_fields,
         "unknown_types": summary.unknown_types,
+        "messages": summary.messages,
         "digest": summary.digest,
     })
 }

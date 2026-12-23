@@ -1,9 +1,10 @@
 //! Export of clips, permanent clips and settings to a file that another
 //! computer or person can import. The file is readable by anyone who gets
 //! it. [`record`] is the line format both directions share, with the caps an
-//! import enforces.
+//! import enforces. Imports also read the database of `ArsClip`.
 
 pub mod archive;
+mod arsclip;
 pub mod atomic;
 pub mod export;
 pub mod import;
@@ -37,6 +38,9 @@ pub enum TransferError {
     /// The file is a backup, which restores a whole profile.
     #[error("this is a backup: use Restore")]
     IsBackup,
+    /// A folder or archive holds more than one `ArsClip` database.
+    #[error("there are several ArsClip databases ({0}): choose one of the files")]
+    SeveralDatabases(String),
     /// The file is of a format this version does not read.
     #[error("the file is of a newer format")]
     NewerFormat,

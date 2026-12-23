@@ -136,6 +136,8 @@ pub struct Summary {
     pub unknown_fields: Vec<String>,
     /// Records of a type this version does not know, skipped.
     pub unknown_types: u64,
+    /// What the source has to say about itself, to be shown as it stands.
+    pub messages: Vec<String>,
     /// The file's settings, not applied.
     pub settings: Option<String>,
     /// Identifies what was read; [`stage`] refuses anything else.
@@ -273,7 +275,7 @@ fn read(
         }
         whole.update(digest);
         incoming.digests.push(digest);
-        if !matches!(item, Item::Settings(_)) {
+        if !matches!(item, Item::Settings(_) | Item::Message(_)) {
             records += 1;
             if records > MAX_RECORDS {
                 return Err(TransferError::BadFile("too many records"));
@@ -301,6 +303,7 @@ fn read(
                 *incoming.summary.lines_refused.entry(why).or_default() += 1;
             }
             Item::Settings(text) => incoming.summary.settings = Some(text),
+            Item::Message(text) => incoming.summary.messages.push(text),
         }
         Ok(())
     })?;
