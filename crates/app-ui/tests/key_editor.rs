@@ -236,7 +236,7 @@ fn keys_of_the_search_field_and_the_hotkeys_are_refused() {
             alt_ctrl,
             "Ctrl+Alt+V is the plain-paste hotkey.",
         ),
-        (egui::Key::Comma, CTRL, "That key cannot be used."),
+        (egui::Key::F25, CTRL, "That key cannot be used."),
     ] {
         let mut editor = Editor::new(&json!({}));
         editor.capture("Pin or unpin", key, modifiers);
@@ -433,4 +433,49 @@ fn the_mouse_rows_offer_readable_choices() {
         "{texts:?}"
     );
     assert!(texts.iter().any(|t| t == "Double click on a clip"));
+}
+
+#[test]
+fn punctuation_and_insert_keys_are_captured() {
+    let alt = egui::Modifiers::ALT;
+    for (key, modifiers, chord, shown) in [
+        (egui::Key::Comma, CTRL, "ctrl+,", "Ctrl+,"),
+        (egui::Key::Plus, CTRL, "ctrl+Plus", "Ctrl+Plus"),
+        (egui::Key::Minus, alt, "alt+-", "Alt+-"),
+        (egui::Key::Backslash, CTRL, "ctrl+\\", "Ctrl+\\"),
+        (egui::Key::Insert, egui::Modifiers::NONE, "Insert", "Insert"),
+        (egui::Key::Insert, alt, "alt+Insert", "Alt+Insert"),
+    ] {
+        let mut editor = Editor::new(&json!({}));
+        editor.capture("Pin or unpin", key, modifiers);
+        assert_eq!(
+            editor.staged(),
+            Some(json!({ "pin": chord })),
+            "{key:?}: {:?}",
+            editor.texts()
+        );
+        assert!(editor.says(&format!("Pin or unpin: {shown}")), "{shown}");
+        assert!(!editor.says("The saved keys do not load"), "{chord}");
+    }
+}
+
+#[test]
+fn punctuation_and_insert_keys_of_the_search_field_are_refused() {
+    let none = egui::Modifiers::NONE;
+    let shift = egui::Modifiers::SHIFT;
+    let typing = "types or edits in the search field";
+    let clipboard = "selects, copies or pastes in the search field";
+    for (key, modifiers, shown, sentence) in [
+        (egui::Key::Comma, none, ",", typing),
+        (egui::Key::Questionmark, shift, "Shift+?", typing),
+        (egui::Key::Insert, shift, "Shift+Insert", clipboard),
+        (egui::Key::Insert, CTRL, "Ctrl+Insert", clipboard),
+        (egui::Key::Delete, shift, "Shift+Delete", clipboard),
+    ] {
+        let mut editor = Editor::new(&json!({}));
+        editor.capture("Pin or unpin", key, modifiers);
+        let wanted = format!("{shown} {sentence}");
+        assert!(editor.says(&wanted), "{wanted}: {:?}", editor.texts());
+        assert_eq!(editor.staged(), None, "{wanted}");
+    }
 }

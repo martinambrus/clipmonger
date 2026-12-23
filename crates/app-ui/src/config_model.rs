@@ -579,7 +579,8 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
                 let Some(text) = chord_value.as_str() else {
                     return Err("config.invalid_type".to_string());
                 };
-                chord::parse_chord(text).map_err(|_| "config.invalid_chord".to_string())?;
+                chord::parse_popup_chord(text)
+                    .map_err(|_| "config.invalid_chord".to_string())?;
             }
             Ok(())
         }

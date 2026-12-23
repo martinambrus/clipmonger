@@ -223,7 +223,7 @@ impl Keymap {
                 .find(|(known, _)| known == name)
                 .ok_or_else(|| format!("unknown popup action {name}"))
                 .and_then(|(_, action)| {
-                    crate::chord::parse_chord(chord_text)
+                    crate::chord::parse_popup_chord(chord_text)
                         .map(|event| (*action, event))
                         .map_err(|error| error.to_string())
                 });
@@ -298,7 +298,12 @@ impl Keymap {
             return Some(*action);
         }
         if !event.ctrl && !event.alt && !event.super_key && event.key.chars().count() == 1 {
-            return event.key.chars().next().map(Action::TypeChar);
+            return event
+                .key
+                .chars()
+                .next()
+                .filter(|c| c.is_alphanumeric())
+                .map(Action::TypeChar);
         }
         Option::None
     }

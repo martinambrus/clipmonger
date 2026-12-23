@@ -81,12 +81,41 @@ fn canonical_key(raw: &str) -> Option<String> {
     None
 }
 
+/// The names only a popup key may have, beyond those of a global shortcut.
+/// `+` joins a chord, so it is spelled out.
+const POPUP_KEYS: &[&str] = &[
+    ",", ".", "/", ";", "'", "`", "-", "=", "[", "]", "\\", "{", "}", "|", ":", "?", "!", "Plus",
+    "Insert",
+];
+
+fn popup_key(raw: &str) -> Option<String> {
+    canonical_key(raw).or_else(|| {
+        POPUP_KEYS
+            .iter()
+            .find(|name| raw.eq_ignore_ascii_case(name))
+            .map(|name| (*name).to_string())
+    })
+}
+
 /// Parse a chord such as `ctrl+alt+v` into a key event.
 ///
 /// # Errors
 /// Returns [`ChordError`] for empty input, unknown or duplicate
 /// modifiers, a missing key, or an unrecognised key name.
 pub fn parse_chord(input: &str) -> Result<KeyEvent, ChordError> {
+    parse_with(input, canonical_key)
+}
+
+/// [`parse_chord`] for a key of the popup, which may also be a punctuation
+/// key or Insert.
+///
+/// # Errors
+/// As [`parse_chord`].
+pub fn parse_popup_chord(input: &str) -> Result<KeyEvent, ChordError> {
+    parse_with(input, popup_key)
+}
+
+fn parse_with(input: &str, name: fn(&str) -> Option<String>) -> Result<KeyEvent, ChordError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(ChordError("empty".into()));
@@ -139,7 +168,7 @@ pub fn parse_chord(input: &str) -> Result<KeyEvent, ChordError> {
     if key_raw.to_lowercase() == "hyper" {
         return Err(ChordError("unknown modifier hyper".into()));
     }
-    ev.key = canonical_key(key_raw).ok_or_else(|| ChordError(format!("unknown key {key_raw}")))?;
+    ev.key = name(key_raw).ok_or_else(|| ChordError(format!("unknown key {key_raw}")))?;
     Ok(ev)
 }
 
@@ -160,7 +189,7 @@ pub fn format_chord(event: &KeyEvent) -> String {
     if event.super_key {
         parts.push("super".to_string());
     }
-    let key = canonical_key(&event.key).unwrap_or_else(|| event.key.clone());
+    let key = popup_key(&event.key).unwrap_or_else(|| event.key.clone());
     parts.push(key);
     parts.join("+")
 }
@@ -184,7 +213,7 @@ pub fn display_chord(event: &KeyEvent) -> String {
     .filter(|(held, _)| *held)
     .map(|(_, name)| name.to_string())
     .collect();
-    let key = canonical_key(&event.key).unwrap_or_else(|| event.key.clone());
+    let key = popup_key(&event.key).unwrap_or_else(|| event.key.clone());
     parts.push(if key.chars().count() == 1 {
         key.to_uppercase()
     } else {
