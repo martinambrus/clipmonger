@@ -43,7 +43,10 @@ fn display() -> Option<Display> {
             continue;
         }
         let Ok(child) = Command::new("Xvfb")
-            .args([&name, "-screen", "0", "800x600x24", "-nolisten", "tcp"])
+            // Or it resets when the check below disconnects, and drops the
+            // next connection.
+            .args([&name, "-noreset", "-screen", "0", "800x600x24"])
+            .args(["-nolisten", "tcp"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

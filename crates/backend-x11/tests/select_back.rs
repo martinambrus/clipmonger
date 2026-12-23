@@ -37,7 +37,9 @@ impl Xvfb {
             }
             let display = format!(":{n}");
             let Ok(mut child) = Command::new("Xvfb")
-                .arg(&display)
+                // Or it resets when the check below disconnects, and drops
+                // the next connection.
+                .args([&display, "-noreset"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
