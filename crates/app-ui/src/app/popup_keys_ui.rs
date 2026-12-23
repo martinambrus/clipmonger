@@ -55,7 +55,7 @@ fn running_os() -> Os {
     }
 }
 
-fn is_modifier(key: egui::Key) -> bool {
+pub(super) fn is_modifier(key: egui::Key) -> bool {
     use egui::Key;
     matches!(
         key,
