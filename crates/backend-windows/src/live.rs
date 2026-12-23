@@ -30,7 +30,10 @@ impl WinLive {
 
 impl LiveClipboard for WinLive {
     fn open(&self, deadline: Instant) -> Result<Option<Box<dyn LiveSelection + '_>>> {
-        let event = crate::monitor::current_event(&self.policy)?;
+        let event = crate::monitor::current_event(
+            &self.policy,
+            &crate::capture_policy::RefusedCopy::shared(),
+        )?;
         if event.offers.is_empty() {
             return Ok(None);
         }
