@@ -26,6 +26,9 @@ mod capture_rules;
 mod capture_skips;
 mod clip_files;
 mod config_safety;
+mod config_transfer;
+#[cfg(test)]
+mod config_transfer_tests;
 mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
 #[cfg(test)]
@@ -2479,6 +2482,25 @@ fn apply_config_key(
     }
     *config = candidate;
     Ok(())
+}
+
+/// Forget what was wrong with the file under `key`, which was just written.
+fn settle_load_problems(config: &mut clipmonger_core::Config, key: &str) {
+    let section = key.split_once('.').map_or(key, |(section, _)| section);
+    config.load_problems.retain(|problem| {
+        problem.key != "config.toml"
+            && problem.key != section
+            && problem.key != key
+            && !problem
+                .key
+                .strip_prefix(key)
+                .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
+    });
+    // Rules are saved as written, so a broken one is still in the file.
+    if key == "privacy" || key == "privacy.rules" {
+        let problems = config.privacy.rule_problems();
+        config.load_problems.extend(problems);
+    }
 }
 
 // Validate the supplied edit only: unknown classes inherited from a file stay ignored.
@@ -7115,22 +7137,7 @@ impl DaemonState {
                 })?;
         }
         self.save_config_candidate(&candidate, &profile.join("config.toml"), key, old_enabled)?;
-        let section = key.split_once('.').map_or(key, |(section, _)| section);
-        candidate.load_problems.retain(|problem| {
-            problem.key != "config.toml"
-                && problem.key != section
-                && problem.key != key
-                && !problem
-                    .key
-                    .strip_prefix(key)
-                    .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
-        });
-        // Rules are saved as written, so a broken one is still in the file.
-        if key == "privacy" || key == "privacy.rules" {
-            candidate
-                .load_problems
-                .extend(candidate.privacy.rule_problems());
-        }
+        settle_load_problems(&mut candidate, key);
         candidate.apply_env();
         let retention_changed = previous_limits != retention_limits(&candidate);
         self.publish_config(candidate);
@@ -8968,6 +8975,9 @@ impl DaemonState {
             }
             "config.get" => Ok(self.handle_config_get(params)),
             "config.set" => self.handle_config_set(params),
+            "config.export" => self.handle_config_export(params),
+            "config.import" => self.handle_config_import(params),
+            "config.reset" => self.handle_config_reset(params),
             "backup.create" => self.handle_backup_create(params),
             "backup.restore" => {
                 let result = self.handle_backup_restore(params);

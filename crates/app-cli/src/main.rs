@@ -29,7 +29,7 @@ enum Cmd {
         #[arg(long, default_value = "text/plain;charset=utf-8", value_parser = add::parse_mime)]
         mime: String,
     },
-    /// Read stored configuration.
+    /// Read, export or import settings.
     Config {
         #[command(subcommand)]
         cmd: config::ConfigCmd,
@@ -216,11 +216,11 @@ fn main() -> ExitCode {
         return add::run(&profile, mime);
     }
     let client = connect(&profile);
-    if let Cmd::Config {
-        cmd: config::ConfigCmd::Get { key },
-    } = &cli.cmd
-    {
-        return print_result(config::get(&client, key.as_deref()), false);
+    if let Cmd::Config { cmd } = &cli.cmd {
+        return match config::run(&client, cmd) {
+            Ok(code) => code,
+            Err(error) => print_result(Err(error), false),
+        };
     }
 
     let (method, params, is_stop) = match &cli.cmd {

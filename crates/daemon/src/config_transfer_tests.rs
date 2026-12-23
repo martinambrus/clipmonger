@@ -1,0 +1,383 @@
+//! `config.export`, `config.import` and `config.reset` over the handler.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use clipmonger_core::settings_transfer::{export_toml, value_of};
+use serde_json::{json, Value};
+
+use super::test_dir::TestDir;
+use super::tests::fresh_state;
+use super::*;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Settings of every kind: scalars, lists, maps, rules and keys outside the
+/// typed sections.
+const CUSTOM: &str = r#"
+[monitor]
+format_limits = { html = 1000, image = 0 }
+formats = ["text/plain", "text/html"]
+ignores = ["vault"]
+[history]
+max_items = 900
+max_age_days = 30
+[popup]
+hotkey = "ctrl+alt+k"
+delivery = "unicode_inject"
+keys = { delete = "ctrl+d" }
+paste_chords = [{ app = "term", chord = "shift+insert" }]
+[privacy]
+denylist = ["keeper"]
+ignore_patterns = ['^\d{6}$']
+only_listed_programs = true
+rules = [{ app = "bank", store = false }, { app = "*", skip = ["html"] }]
+[updates]
+check = false
+[ui]
+theme = { mode = "light", font_scale = 1.5 }
+[tray]
+enabled = false
+[logging]
+level = "warn"
+[permanents]
+groups = ["work"]
+"#;
+
+/// The file settings `toml` holds.
+fn parsed(dir: &TestDir, toml: &str) -> clipmonger_core::Config {
+    let path = dir.0.join("start.toml");
+    std::fs::write(&path, toml).unwrap();
+    let config = clipmonger_core::Config::load(&path).unwrap();
+    assert_eq!(config.load_problems, []);
+    config.without_env()
+}
+
+fn daemon(name: &str, toml: &str) -> (TestDir, DaemonState) {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (dir, state) = fresh_state(&format!("transfer-{name}-{n}"));
+    state.set_profile_dir(&dir.0);
+    state.set_config(parsed(&dir, toml));
+    (dir, state)
+}
+
+/// A folder outside every profile.
+fn outside(name: &str) -> TestDir {
+    let path = std::env::temp_dir().join(format!("cm-transfer-out-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    TestDir(path)
+}
+
+fn current(state: &DaemonState) -> clipmonger_core::Config {
+    state.config.lock().unwrap().without_env()
+}
+
+fn call(state: &DaemonState, method: &str, params: &Value) -> Value {
+    state.handle(method, params).unwrap()
+}
+
+/// Dry run, then apply the same file.
+fn import(state: &DaemonState, dir: &TestDir, text: &str) -> (Value, Value) {
+    let path = dir.0.join("import.toml");
+    std::fs::write(&path, text).unwrap();
+    let checked = call(state, "config.import", &json!({"path": path}));
+    let applied = call(
+        state,
+        "config.import",
+        &json!({"path": path, "dry_run": false, "digest": checked["digest"]}),
+    );
+    (checked, applied)
+}
+
+fn keys(reply: &Value, list: &str) -> Vec<String> {
+    reply[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            item.get("key")
+                .unwrap_or(item)
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+fn add_clips(state: &DaemonState, count: i64) {
+    let guard = state.store_read().unwrap();
+    let store = guard.as_ref().unwrap();
+    let now = recency_ms();
+    for n in 0..count {
+        let payloads = vec![(
+            "text/plain;charset=utf-8".to_string(),
+            format!("clip {n}").into_bytes(),
+        )];
+        store_payloads(store, "test", false, &payloads, now - count + n);
+    }
+}
+
+fn clips(state: &DaemonState) -> usize {
+    let guard = state.store_read().unwrap();
+    let store = guard.as_ref().unwrap();
+    store.list_history(1000, 0, false).unwrap().len()
+}
+
+#[test]
+fn exported_settings_import_into_a_default_profile_unchanged() {
+    let (_a, source) = daemon("source", CUSTOM);
+    let (b_dir, target) = daemon("target", "");
+    let out = outside("roundtrip");
+    let file = out.0.join("settings.toml");
+    let reply = call(&source, "config.export", &json!({"path": file}));
+    assert_eq!(reply["path"], json!(file));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(call(&source, "config.export", &json!({}))["toml"], text);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    let (checked, applied) = import(&target, &b_dir, &text);
+    assert_eq!(checked, applied);
+    for list in ["ignored", "refused", "env_skipped"] {
+        assert_eq!(applied[list], json!([]), "{list}");
+    }
+    assert!(keys(&applied, "changes").contains(&"popup.keys".to_string()));
+    let saved = clipmonger_core::Config::load(&b_dir.0.join("config.toml")).unwrap();
+    for config in [current(&target), saved.without_env()] {
+        assert_eq!(export_toml(&config).unwrap(), text);
+    }
+    assert_eq!(
+        serde_json::to_value(current(&target)).unwrap(),
+        serde_json::to_value(current(&source)).unwrap()
+    );
+    // Nothing differs any more.
+    assert_eq!(import(&target, &b_dir, &text).1["changes"], json!([]));
+}
+
+#[test]
+fn export_refuses_the_profile_folder_existing_files_and_relative_paths() {
+    let (dir, state) = daemon("export", "");
+    let out = outside("export");
+    let file = out.0.join("s.toml");
+    std::fs::write(&file, "mine").unwrap();
+    let error = |params: Value| state.handle("config.export", &params).unwrap_err().code;
+    assert_eq!(error(json!({"path": file})), "target_exists");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+    call(
+        &state,
+        "config.export",
+        &json!({"path": file, "overwrite": true}),
+    );
+    assert!(std::fs::read_to_string(&file).unwrap().contains("[popup]"));
+    for inside in [dir.0.join("s.toml"), dir.0.join("blobs/s.toml")] {
+        assert_eq!(error(json!({"path": inside})), "refused_path");
+        assert!(!inside.exists());
+    }
+    assert_eq!(error(json!({"path": "s.toml"})), "invalid_params");
+}
+
+#[test]
+fn a_dry_run_writes_nothing_and_a_changed_file_is_not_applied() {
+    let (dir, state) = daemon("digest", "");
+    let path = dir.0.join("import.toml");
+    std::fs::write(&path, "[history]\nmax_items = 5\n").unwrap();
+    let checked = call(&state, "config.import", &json!({"path": path}));
+    assert_eq!(keys(&checked, "changes"), ["history.max_items"]);
+    assert_eq!(current(&state).history.max_items, 750);
+    assert!(!dir.0.join("config.toml").exists());
+
+    std::fs::write(&path, "[history]\nmax_items = 1\n").unwrap();
+    for digest in [checked["digest"].clone(), Value::Null] {
+        let error = state
+            .handle(
+                "config.import",
+                &json!({"path": path, "dry_run": false, "digest": digest}),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "changed");
+    }
+    assert_eq!(current(&state).history.max_items, 750);
+    assert!(!dir.0.join("config.toml").exists());
+}
+
+#[test]
+fn invalid_values_are_refused_and_the_rest_applied() {
+    let (dir, state) = daemon("invalid", "");
+    let (_, reply) = import(
+        &state,
+        &dir,
+        "[history]\nmax_items = -1\nmax_age_days = 9\n[popup]\nhotkey = 'ctrl+alt+k'\n\
+         paste_chords = [{ app = '*', chord = 'nope' }]\nunheard_of = 1\n\
+         [monitor]\nformat_limits = { video = 1 }\n[privacy]\nignore_patterns = ['(']\n\
+         denylist = 'one'\n[autostart]\nenabled = true\n",
+    );
+    let mut refused = keys(&reply, "refused");
+    refused.sort();
+    assert_eq!(
+        refused,
+        [
+            "history.max_items",
+            "monitor.format_limits",
+            "popup.paste_chords",
+            "privacy.denylist",
+            "privacy.ignore_patterns",
+        ]
+    );
+    let mut ignored = keys(&reply, "ignored");
+    ignored.sort();
+    assert_eq!(ignored, ["autostart", "popup.unheard_of"]);
+    let config = current(&state);
+    assert_eq!(config.history.max_age_days, 9);
+    assert_eq!(config.popup.hotkey, "ctrl+alt+k");
+    assert_eq!(config.history.max_items, 750);
+    assert!(!config.autostart.enabled);
+    assert_eq!(config.privacy.ignore_patterns, Vec::<String>::new());
+}
+
+#[test]
+fn an_environment_override_is_neither_exported_nor_imported() {
+    let (dir, state) = daemon("env", "");
+    // No other test reads this one.
+    std::env::set_var("CLIPMONGER_POPUP_PREVIEW_LINES", "7");
+    let mut config = parsed(&dir, "[popup]\npreview_lines = 2\n");
+    config.apply_env();
+    std::env::remove_var("CLIPMONGER_POPUP_PREVIEW_LINES");
+    state.set_config(config);
+    let text = call(&state, "config.export", &json!({}))["toml"].clone();
+    let text = text.as_str().unwrap();
+    assert!(text.contains("preview_lines = 2"), "{text}");
+
+    // Asked first: applying reads the environment again.
+    let reset = call(
+        &state,
+        "config.reset",
+        &json!({"keys": ["popup.preview_lines"]}),
+    );
+    assert_eq!(keys(&reset, "env_skipped"), ["popup.preview_lines"]);
+    assert_eq!(reset["changes"], json!([]));
+
+    let (_, reply) = import(
+        &state,
+        &dir,
+        "[popup]\npreview_lines = 5\npreview_width = 40\n",
+    );
+    assert_eq!(keys(&reply, "env_skipped"), ["popup.preview_lines"]);
+    assert_eq!(keys(&reply, "changes"), ["popup.preview_width"]);
+    assert_eq!(current(&state).popup.preview_lines, 2);
+}
+
+#[test]
+fn an_import_says_how_many_clips_it_removes() {
+    let (dir, state) = daemon("removes", "");
+    add_clips(&state, 5);
+    let (checked, applied) = import(&state, &dir, "[history]\nmax_items = 2\n");
+    assert_eq!(checked["removes_clips"], 3);
+    assert_eq!(applied["removes_clips"], 3);
+    assert_eq!(clips(&state), 2);
+    // Strict mode halves the caps.
+    let (checked, _) = import(&state, &dir, "[privacy]\nstrict = true\n");
+    assert_eq!(checked["removes_clips"], 1);
+    assert_eq!(clips(&state), 1);
+}
+
+#[test]
+fn reset_restores_the_chosen_keys_and_keeps_privacy_lists() {
+    let (dir, state) = daemon("reset", CUSTOM);
+    let dry = call(
+        &state,
+        "config.reset",
+        &json!({"keys": ["popup.hotkey", "ui.theme"]}),
+    );
+    assert_eq!(keys(&dry, "changes"), ["popup.hotkey", "ui.theme"]);
+    assert_eq!(current(&state).popup.hotkey, "ctrl+alt+k");
+    call(
+        &state,
+        "config.reset",
+        &json!({"keys": ["popup.hotkey", "ui.theme"], "dry_run": false}),
+    );
+    let config = current(&state);
+    assert_eq!(config.popup.hotkey, "ctrl+alt+h");
+    assert!(!config.extra.contains_key("ui"));
+    assert_eq!(
+        config.popup.delivery,
+        clipmonger_core::PasteDelivery::UnicodeInject
+    );
+    let saved = std::fs::read_to_string(dir.0.join("config.toml")).unwrap();
+    assert!(!saved.contains("[ui"), "{saved}");
+
+    let all = call(
+        &state,
+        "config.reset",
+        &json!({"all": true, "dry_run": false}),
+    );
+    assert_eq!(
+        keys(&all, "kept"),
+        [
+            "monitor.ignores",
+            "privacy.denylist",
+            "privacy.ignore_patterns",
+            "privacy.rules",
+            "privacy.only_listed_programs",
+        ]
+    );
+    let config = current(&state);
+    assert_eq!(config.privacy.denylist, ["keeper"]);
+    assert_eq!(config.privacy.rules.len(), 2);
+    assert!(config.privacy.only_listed_programs);
+    assert_eq!(config.history.max_age_days, 0);
+    assert_eq!(config.extra.len(), 0);
+
+    let lists = call(
+        &state,
+        "config.reset",
+        &json!({"all": true, "privacy_lists": true, "dry_run": false}),
+    );
+    assert_eq!(lists["kept"], json!([]));
+    assert!(lists["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|change| change["weakens"] == true));
+    assert_eq!(
+        serde_json::to_value(current(&state)).unwrap(),
+        serde_json::to_value(clipmonger_core::Config::default()).unwrap()
+    );
+}
+
+#[test]
+fn reset_keeps_a_history_limit_that_would_remove_clips() {
+    let (_dir, state) = daemon("kept", "[history]\nmax_items = 2000\nmax_age_days = 9\n");
+    add_clips(&state, 760);
+    let reply = call(
+        &state,
+        "config.reset",
+        &json!({"all": true, "dry_run": false}),
+    );
+    assert_eq!(
+        reply["kept"],
+        json!([{"key": "history.max_items", "reason": "history_limit", "removes": 10}])
+    );
+    assert_eq!(keys(&reply, "changes"), ["history.max_age_days"]);
+    assert_eq!(reply["removes_clips"], 0);
+    let config = current(&state);
+    assert_eq!(config.history.max_items, 2000);
+    assert_eq!(value_of(&config, "history.max_age_days"), json!(0));
+    assert_eq!(clips(&state), 760);
+}
+
+#[test]
+fn reset_lowers_a_history_limit_that_removes_nothing() {
+    let (_dir, state) = daemon("lowered", "[history]\nmax_items = 2000\n");
+    add_clips(&state, 3);
+    let reply = call(
+        &state,
+        "config.reset",
+        &json!({"keys": ["history.max_items"], "dry_run": false}),
+    );
+    assert_eq!(reply["kept"], json!([]));
+    assert_eq!(current(&state).history.max_items, 750);
+    assert_eq!(clips(&state), 3);
+}
