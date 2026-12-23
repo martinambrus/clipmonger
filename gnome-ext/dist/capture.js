@@ -303,6 +303,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
         try {
             selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, readSize, output, cancellable, (_selection, result) => {
                 let converting = false;
+                let filled = false;
                 try {
                     const ok = selection.transfer_finish(result);
                     output.close(null);
@@ -313,6 +314,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
                         return;
                     }
                     const size = output.get_data_size();
+                    filled = size >= readSize;
                     // Password identities keep only a native digest, including a bounded
                     // prefix for oversize data. A matching prefix stays private.
                     if (identity) {
@@ -350,6 +352,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
                     // Conversion sees the same bytes and bound for this owner, so a
                     // failed normalization cannot recover through another transfer.
                     state.conversionFailed ||= converting;
+                    state.overBound ||= converting && filled;
                     state.permanentFailure ||= converting;
                     finish(null);
                 }
@@ -365,6 +368,7 @@ function readBounded(reads, state, mime, target, limit, maxBytes, identity = fal
 }
 async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes, text = false, identity = false, identityBound = limit, normalizeText = false, bareTextFallback = false, identityBounds = [identityBound]) {
     state.conversionFailed = false;
+    state.overBound = false;
     const bounded = target === null ? null : readBounded(reads, state, mime, target, limit, maxBytes, identity, identityBound, normalizeText, identityBounds);
     if (bounded) {
         const offer = await bounded;
@@ -374,6 +378,12 @@ async function readOffer(reads, state, clipboard, mime, target, limit, maxBytes,
     if (normalizeText && !bareTextFallback)
         return null;
     if (text) {
+        // The owner filled the read bound, so the copy is over the limit and only
+        // an unbounded read would remain. While a password may be re-offered, an
+        // oversize offer without its identity could release companion formats,
+        // so the copy stays unread as after any failed conversion.
+        if (state.overBound)
+            return identity ? null : { mime: 'text/plain', sizeHint: Math.min(limit, maxBytes) + 1, sizeUnknown: true };
         // A bare target can still recover on a later poll if St fails this time.
         if (bareTextFallback)
             state.conversionFailed = false;
