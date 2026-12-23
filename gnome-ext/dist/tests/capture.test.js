@@ -9463,6 +9463,24 @@ t26Test('t33 the token follows a clipboard manager that takes the same copy over
     await f.poll();
     assert.equal(f.relay.holds(token), false, 'other content is another copy');
 });
+t26Test('t33 a paste of another clip with the same text keeps its own token', async (f) => {
+    mimeRead = () => [T26_TEXT, 'text/html'];
+    contentRead = (_mime, done) => done({ get_data: () => new TextEncoder().encode('<b>x</b>') });
+    t26Emit({});
+    await f.poll();
+    assert.equal(f.frames.length, 1);
+    const rich = t33Token(f.frames[0]);
+    // Shell writes through a source of its own.
+    mimeRead = () => [T26_TEXT];
+    t26Emit(new MemorySource([T26_TEXT]));
+    f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+    const pasted = f.relay.clipboardToken();
+    for (let poll = 0; poll < 2; poll++) {
+        await f.poll();
+        assert.equal(f.relay.holds(pasted), true);
+        assert.equal(f.relay.holds(rich), false);
+    }
+});
 t26Test('t33 other formats beside the same text are not the same copy', async (f) => {
     await t26Reported(f, [T26_TEXT]);
     const token = t33Token(f.frames[0]);
