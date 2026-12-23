@@ -6,12 +6,14 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use clipmonger_core::settings_transfer::{self as settings, Change, Note};
+use clipmonger_core::transfer::import::takes_typing_key;
 use clipmonger_core::transfer::record::MAX_SETTINGS_BYTES;
 use clipmonger_core::transfer::{atomic, TransferError};
 use clipmonger_core::Config;
 use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
 
+use super::transfer_jobs::normal_chord;
 use super::{apply_config_key, retention_limits, settle_load_problems, DaemonState};
 
 /// Longer old or new values are left out of a reply, which must fit one line.
@@ -106,6 +108,21 @@ fn set_value(candidate: &mut Config, key: &str, value: &Value) -> Result<(), Str
     Ok(())
 }
 
+/// Whether `value` for `key` would bind a typing or clipboard key in every
+/// program. A file anyone may have written must not do that unasked.
+fn unsafe_hotkey(key: &str, value: &Value) -> bool {
+    matches!(
+        key,
+        "popup.hotkey"
+            | "popup.plain_paste_hotkey"
+            | "popup.ignore_next_hotkey"
+            | "popup.queue_hotkey"
+    ) && value
+        .as_str()
+        .and_then(normal_chord)
+        .is_some_and(|chord| takes_typing_key(&chord))
+}
+
 /// What applying the settings in `text` to `current` would do, and the file
 /// settings it would leave.
 fn settings_candidate(current: &Config, text: &str) -> Result<(Config, Outcome), IpcError> {
@@ -123,6 +140,10 @@ fn settings_candidate(current: &Config, text: &str) -> Result<(Config, Outcome),
         if overridden.contains(&key) {
             out.env_skipped.push(key);
         } else if settings::value_of(&file, key) != value {
+            if unsafe_hotkey(key, &value) {
+                out.refused.push(Note::new(key, "unsafe"));
+                continue;
+            }
             match set_value(&mut candidate, key, &value) {
                 Ok(()) => keys.push(key),
                 Err(reason) => out.refused.push(Note::new(key, &reason)),

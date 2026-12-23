@@ -107,3 +107,38 @@ fn import_with_settings_asks_for_a_plan_under_them() {
         assert_eq!(requests[1]["params"]["settings"], json!(settings));
     }
 }
+
+#[test]
+fn an_import_lists_every_hotkey_it_adds_and_words_why_one_is_left_out() {
+    let added: Vec<Value> = (1..=120)
+        .map(|n| json!({"group": "g", "name": format!("n{n}"), "hotkey": format!("ctrl+alt+{n}")}))
+        .collect();
+    let result = json!({
+        "digest": "abc",
+        "hotkeys_added": {"items": added, "count": 120},
+        "hotkeys_dropped": {"items": [
+            {"group": "g", "name": "p", "hotkey": "ctrl+v", "why": "unsafe"},
+        ], "count": 1},
+        "settings": {"changes": [], "refused": [{"key": "popup.hotkey", "reason": "unsafe"}]},
+    });
+    let (output, _) = support::run(
+        &["import", "/tmp/a.zip", "--settings"],
+        &[],
+        vec![
+            ("transfer.plan", json!({"job": 1})),
+            (
+                "transfer.status",
+                json!({"state": "done", "result": result}),
+            ),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in [
+        "hotkey added to g/n1: ctrl+alt+1\n",
+        "hotkey added to g/n120: ctrl+alt+120\n",
+        "hotkey dropped from g/p: ctrl+v (would take a typing or clipboard key)\n",
+        "refused: popup.hotkey (would take a typing or clipboard key)\n",
+    ] {
+        assert!(stdout.contains(line), "{line:?} in {stdout}");
+    }
+}

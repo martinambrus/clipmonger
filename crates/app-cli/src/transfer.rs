@@ -11,7 +11,7 @@ use clipmonger_core::transfer::record::MAX_TOTAL_BYTES;
 use clipmonger_ipc::{client::Client, proto::IpcError};
 use serde_json::{json, Value};
 
-use super::config::{absolute, print_plan, printable, rows};
+use super::config::{absolute, print_plan, printable, reason_words, rows};
 
 #[derive(clap::Args)]
 #[allow(clippy::struct_excessive_bools)] // one per command-line switch
@@ -296,13 +296,21 @@ fn print_summary(plan: &Value, settings: bool) {
         );
     }
     more("renamed");
+    for item in rows(&plan["hotkeys_added"], "items") {
+        println!(
+            "hotkey added to {}/{}: {}",
+            text(&item["group"]),
+            text(&item["name"]),
+            text(&item["hotkey"])
+        );
+    }
     for item in rows(&plan["hotkeys_dropped"], "items") {
         println!(
             "hotkey dropped from {}/{}: {} ({})",
             text(&item["group"]),
             text(&item["name"]),
             text(&item["hotkey"]),
-            text(&item["why"]).replace('_', " ")
+            reason_words(&text(&item["why"])).replace('_', " ")
         );
     }
     more("hotkeys_dropped");

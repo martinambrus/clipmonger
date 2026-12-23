@@ -788,3 +788,104 @@ fn an_arsclip_database_is_planned_and_applied() {
     }
     assert_eq!(previews(&state).len(), 5);
 }
+
+#[test]
+fn an_import_binds_no_typing_or_clipboard_key_and_lists_what_it_binds() {
+    let (_dir, state, _jobs) = daemon("unsafe-keys", "");
+    let out = outside("unsafe-keys");
+    let unsafe_keys = [
+        "a",
+        "5",
+        "enter",
+        "shift+b",
+        "f25",
+        "Shift+Insert",
+        "ctrl+Insert",
+        "ctrl+v",
+        "ctrl+c",
+        "ctrl+x",
+        "win+v",
+        "cmd+c",
+        "super+x",
+    ];
+    let safe = [
+        "F5",
+        "shift+F24",
+        "ctrl+shift+v",
+        "ctrl+alt+c",
+        "alt+v",
+        "super+b",
+        "ctrl+b",
+    ];
+    let records: Vec<Value> = unsafe_keys
+        .iter()
+        .chain(&safe)
+        .map(|key| {
+            json!({"type": "permanent", "group": "g", "name": key, "text": key, "hotkey": key})
+        })
+        .collect();
+    let file = lines(&out, &records);
+    let (plan, applied) = plan_and_apply(&state, &file, false);
+    for reply in [&plan, &applied] {
+        let dropped = reply["hotkeys_dropped"]["items"].as_array().unwrap();
+        let dropped: Vec<(&str, &str)> = dropped
+            .iter()
+            .map(|d| (d["hotkey"].as_str().unwrap(), d["why"].as_str().unwrap()))
+            .collect();
+        let expected: Vec<(&str, &str)> = unsafe_keys.iter().map(|k| (*k, "unsafe")).collect();
+        assert_eq!(dropped, expected, "{reply}");
+        let added: Vec<Value> = safe
+            .iter()
+            .map(|k| json!({"group": "g", "name": k, "hotkey": k}))
+            .collect();
+        assert_eq!(
+            reply["hotkeys_added"],
+            json!({"items": added, "count": safe.len()})
+        );
+    }
+    let listed = call(&state, "permanent.list", &json!({}));
+    let mut bound: Vec<&str> = listed["permanents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["hotkey"].as_str())
+        .collect();
+    bound.sort_unstable();
+    let mut expected = safe.to_vec();
+    expected.sort_unstable();
+    assert_eq!(bound, expected);
+}
+
+#[test]
+fn every_added_hotkey_is_listed_and_the_reply_fits_one_line() {
+    let (_dir, state, _jobs) = daemon("many-keys", "");
+    let out = outside("many-keys");
+    let long = "\u{1f600}".repeat(190);
+    let mut records = Vec::new();
+    for mods in ["ctrl+alt", "ctrl+super", "alt+super", "ctrl+alt+super"] {
+        for n in 0..100 {
+            for shift in ["", "shift+"] {
+                records.push(json!({
+                    "type": "permanent",
+                    "group": long,
+                    "name": format!("{long}{}", records.len()),
+                    "text": "x",
+                    "hotkey": format!("{shift}{mods}+F{n}"),
+                }));
+            }
+        }
+    }
+    let file = lines(&out, &records);
+    let plan = run(&state, "transfer.plan", &json!({"path": file}));
+    assert_eq!(
+        plan["hotkeys_added"]["count"], 800,
+        "{}",
+        plan["permanents"]
+    );
+    assert_eq!(
+        plan["hotkeys_added"]["items"].as_array().unwrap().len(),
+        800
+    );
+    let line = plan.to_string().len();
+    assert!(line < 900 * 1024, "{line}");
+}

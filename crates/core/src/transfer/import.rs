@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
+pub use super::merge::takes_typing_key;
 use super::merge::{clean_name, kept_payloads, merge, HistoryCandidate, Incoming, Snapshot};
 use super::record::{Cap, DecodeError, Record, MAX_RECORDS};
 use super::source::{ImportSource, Item, ItemDigest};
@@ -112,6 +113,15 @@ pub struct Renamed {
 pub enum HotkeyProblem {
     Invalid,
     InUse,
+    /// Bound system-wide it would take a typing or clipboard key.
+    Unsafe,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedHotkey {
+    pub group: String,
+    pub name: String,
+    pub hotkey: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +140,9 @@ pub struct Summary {
     /// Lines that are not a record; their kind is unknown.
     pub lines_refused: BTreeMap<Refusal, u64>,
     pub renamed: Listed<Renamed>,
+    /// Every one, not only the first [`LIST_CAP`]: each takes a key from all
+    /// programs.
+    pub hotkeys_added: Vec<AddedHotkey>,
     pub hotkeys_dropped: Listed<DroppedHotkey>,
     pub new_groups: Listed<String>,
     /// Names of fields that were ignored.
