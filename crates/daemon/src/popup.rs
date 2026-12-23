@@ -105,6 +105,14 @@ impl DaemonState {
         self.publish_event(HISTORY_CHANGED_TOPIC);
     }
 
+    /// Tell `history.changed` subscribers which clips were deleted, so that
+    /// an open popup takes them out and keeps its place.
+    pub(crate) fn notify_history_deleted(&self, ids: &[uuid::Uuid]) {
+        if !ids.is_empty() {
+            self.publish_event_with(HISTORY_CHANGED_TOPIC, serde_json::json!({ "deleted": ids }));
+        }
+    }
+
     /// Tell `permanents.changed` subscribers (the GNOME extension) to
     /// re-read the permanent clips and their hotkeys.
     pub(crate) fn notify_permanents_changed(&self) {
@@ -434,13 +442,17 @@ impl DaemonState {
 
     /// Publish an empty event on `topic` to its current subscribers.
     fn publish_event(&self, topic: &str) {
+        self.publish_event_with(topic, serde_json::json!({}));
+    }
+
+    fn publish_event_with(&self, topic: &str, params: serde_json::Value) {
         let hub = self
             .popup
             .lock()
             .ok()
             .and_then(|trigger| trigger.hub.clone());
         if let Some(hub) = hub {
-            let _ = hub.publish(topic, serde_json::json!({}));
+            let _ = hub.publish(topic, params);
         }
     }
 

@@ -139,3 +139,35 @@ async fn a_changed_note_is_pushed_once() {
     state.note_skip("blank");
     after("a new reason that drops the button", 1);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_clips_pushes_which_ones_are_gone() {
+    let (dir, state) = fresh_state("note-delete-push");
+    let state = Arc::new(state);
+    let ids: Vec<uuid::Uuid> = ["one", "two", "three"]
+        .iter()
+        .map(
+            |text| match state.ingest_capture_id("x11", false, &plain(text), true) {
+                Ok(IngestOutcome::Stored(id)) => id,
+                _ => panic!("stored"),
+            },
+        )
+        .collect();
+    let pushed = listen(&state, &dir, "history.changed").await;
+    let next = || pushed.recv_timeout(std::time::Duration::from_secs(2));
+
+    state
+        .handle("history.delete", &json!({"clip": ids[0]}))
+        .unwrap();
+    assert_eq!(next().unwrap(), json!({"deleted": [ids[0]]}));
+    state
+        .handle("history.delete", &json!({"clip": ids[0]}))
+        .unwrap();
+    assert_eq!(arrived(&pushed), 0, "nothing was deleted");
+    state
+        .handle("history.delete", &json!({"clips": [ids[0], ids[1]]}))
+        .unwrap();
+    assert_eq!(next().unwrap(), json!({"deleted": [ids[1]]}));
+    assert_eq!(arrived(&pushed), 0);
+}

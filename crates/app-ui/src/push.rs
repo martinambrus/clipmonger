@@ -35,7 +35,14 @@ pub fn push_event(topic: &str, params: Value) -> Option<UiEvent> {
         SHOW_POPUP_TOPIC => serde_json::from_value::<ShowPopupEvent>(params)
             .ok()
             .map(UiEvent::ShowPopup),
-        HISTORY_CHANGED_TOPIC => Some(UiEvent::HistoryChanged),
+        HISTORY_CHANGED_TOPIC => Some(
+            // Deleted clips are only taken out of the lists: listing again
+            // would lose the open set and the selection.
+            params
+                .get("deleted")
+                .and_then(|ids| serde_json::from_value(ids.clone()).ok())
+                .map_or(UiEvent::HistoryChanged, UiEvent::DeletedMany),
+        ),
         CAPS_CHANGED_TOPIC => Some(UiEvent::CapsChanged),
         PERMANENTS_CHANGED_TOPIC => Some(UiEvent::PermanentsChanged),
         CONFIG_CHANGED_TOPIC => Some(UiEvent::ConfigChanged),

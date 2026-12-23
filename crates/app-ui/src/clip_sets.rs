@@ -490,12 +490,13 @@ impl ClipSets {
             })
             .flatten()
         });
-        if index < self.pinned {
+        let loose = index >= self.pinned;
+        if !loose {
             self.pinned -= 1;
         }
         self.rows.remove(index);
         if let Some(total) = self.total.as_mut() {
-            if index >= self.pinned {
+            if loose {
                 *total = total.saturating_sub(1);
             }
         }

@@ -6057,6 +6057,17 @@ impl DaemonState {
         })
     }
 
+    /// Those of `ids` that are still in the history.
+    fn live_clips(&self, ids: &[uuid::Uuid]) -> Vec<uuid::Uuid> {
+        self.with_store(|store| {
+            store
+                .live_identities(Some(ids))
+                .map_err(|e| IpcError::new(e.code(), e.to_string()))
+        })
+        .map(|live| live.into_iter().map(|(id, _)| id).collect())
+        .unwrap_or_default()
+    }
+
     /// `history.purge_removed`: hard-delete the removed clips.
     fn handle_purge_removed(&self) -> Result<Value, IpcError> {
         let purged = self
@@ -6235,6 +6246,7 @@ impl DaemonState {
             }
             "history.delete" => match self.requested_clip(params)? {
                 Some(found) => {
+                    let live = self.live_clips(&[found]);
                     let ((), clipboard) = self.removing(Some(&[found]), || {
                         self.store_read()?
                             .as_ref()
@@ -6244,6 +6256,7 @@ impl DaemonState {
                             .soft_delete(found)
                             .map_err(|e| IpcError::new("backend", e.to_string()))
                     })?;
+                    self.notify_history_deleted(&live);
                     Ok(serde_json::json!({"deleted": true, "clipboard": clipboard}))
                 }
                 None => Ok(serde_json::json!({"deleted": false})),
