@@ -25,6 +25,9 @@ mod sets_ui;
 mod settings_ui;
 mod thumbnail_ui;
 pub mod trace;
+#[cfg(test)]
+mod transfer_tests;
+mod transfer_ui;
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -1064,6 +1067,7 @@ impl PopupApp {
                 self.send(UiCmd::PermGroups);
             }
             UiEvent::ConfigChanged => self.send(UiCmd::ConfigGet),
+            UiEvent::Transfer(request, outcome) => self.on_transfer(&request, outcome),
             UiEvent::PermanentsChanged => {
                 self.send(UiCmd::ListPermanents);
                 self.send(UiCmd::PermGroups);

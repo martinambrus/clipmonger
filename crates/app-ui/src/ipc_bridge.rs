@@ -13,6 +13,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::push::Wake;
+use crate::transfer_panel;
 
 /// Blocking IPC call used by the bridge thread.
 pub trait Transport: Send {
@@ -143,6 +144,8 @@ pub enum UiCmd {
     LogsTail(u64),
     /// Fetch the last N log lines with explicit source.
     LogsTailSource { lines: u64, source: String },
+    /// Export or import, from the Databases tab.
+    Transfer(transfer_panel::Request),
 }
 
 /// Event delivered from the bridge thread to the shell.
@@ -272,6 +275,8 @@ pub enum UiEvent {
     PermanentCopied,
     /// `CopyPermanent` failed.
     PermanentCopyFailed(IpcError),
+    /// An export or import call was answered.
+    Transfer(transfer_panel::Request, Result<Value, IpcError>),
 }
 
 /// Bridge handle spawner; the thread owns the transport alone.
@@ -466,6 +471,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::BackupCreate(_) => "backup.create",
         UiCmd::BackupRestore(_) => "backup.restore",
         UiCmd::LogsTail(_) | UiCmd::LogsTailSource { .. } => "logs.tail",
+        UiCmd::Transfer(request) => request.method(),
     }
 }
 
@@ -581,6 +587,7 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::PinClip(id, pinned) => {
             serde_json::json!({ "clip": id.to_string(), "pinned": pinned })
         }
+        UiCmd::Transfer(request) => request.params(),
     }
 }
 
@@ -596,6 +603,7 @@ pub(crate) fn is_transport_error(error: &IpcError) -> bool {
 #[allow(clippy::too_many_lines)]
 fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
     match (cmd, outcome) {
+        (UiCmd::Transfer(request), outcome) => UiEvent::Transfer(request, outcome),
         (UiCmd::Status, Ok(body)) => UiEvent::Status(body),
         (UiCmd::ListHistory, Ok(body)) => UiEvent::History(body),
         (UiCmd::CompactHistory(request), outcome) => UiEvent::CompactHistory(request, outcome),
