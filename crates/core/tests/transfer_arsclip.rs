@@ -548,3 +548,37 @@ fn a_database_that_changes_after_the_plan_is_refused() {
     assert!(matches!(error, Err(TransferError::Changed)), "{error:?}");
     assert_eq!(to.texts().len(), 0);
 }
+
+#[test]
+fn rows_left_in_a_wal_file_are_said() {
+    let from = profile("ars-wal");
+    let folder = from.path("ArsClip");
+    std::fs::create_dir_all(&folder).unwrap();
+    let database = folder.join("clipsSAMPLEPC.dat");
+    sample(&database);
+    let bytes = std::fs::read(&database).unwrap();
+    let said = |file: &Path| {
+        let done = rules().plan(&profile("ars-wal-to"), file);
+        done.messages
+            .iter()
+            .any(|m| m.contains("-wal") && m.contains("close ArsClip and check again"))
+    };
+    let zipped = |name: &str, wal: &[u8]| {
+        from.file(
+            name,
+            zip_of(&[
+                ("ArsClip/clipsSAMPLEPC.dat", &bytes),
+                ("ArsClip/clipsSAMPLEPC.dat-wal", wal),
+            ]),
+        )
+    };
+    assert!(!said(&database));
+    let wal = folder.join("clipsSAMPLEPC.dat-wal");
+    std::fs::write(&wal, b"").unwrap();
+    assert!(!said(&database), "an empty one holds no rows");
+    assert!(!said(&zipped("empty.zip", b"")));
+    std::fs::write(&wal, b"rows").unwrap();
+    assert!(said(&database));
+    assert!(said(&folder));
+    assert!(said(&zipped("open.zip", b"rows")));
+}
