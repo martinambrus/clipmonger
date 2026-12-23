@@ -20,6 +20,7 @@ type Chord = (String, bool, bool, bool, bool);
 pub(super) struct Hotkeys {
     popup: Option<Chord>,
     plain_paste: Option<Chord>,
+    ignore_next: Option<Chord>,
 }
 
 impl Hotkeys {
@@ -31,6 +32,7 @@ impl Hotkeys {
         Self {
             popup: chord("popup.hotkey"),
             plain_paste: chord("popup.plain_paste_hotkey"),
+            ignore_next: chord("popup.ignore_next_hotkey"),
         }
     }
 }
@@ -165,6 +167,9 @@ fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os)
     }
     if hotkeys.plain_paste == Some(event.chord()) {
         return Some(say("keys.plain_hotkey"));
+    }
+    if hotkeys.ignore_next == Some(event.chord()) {
+        return Some(say("keys.ignore_next_hotkey"));
     }
     used_by(keys, name, event)
 }

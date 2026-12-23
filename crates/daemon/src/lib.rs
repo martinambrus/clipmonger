@@ -107,6 +107,12 @@ pub mod popup;
 /// GNOME extension) binds and delivers it without its own plumbing.
 pub const PLAIN_PASTE_ID: uuid::Uuid =
     uuid::Uuid::from_u128(0x636c_6970_6d6f_6e67_0000_706c_6169_6e01);
+
+/// Reserved permanent id of the "ignore next copy" hotkey
+/// (`popup.ignore_next_hotkey`), bound and delivered like [`PLAIN_PASTE_ID`].
+/// A press of it pastes nothing.
+pub const IGNORE_NEXT_ID: uuid::Uuid =
+    uuid::Uuid::from_u128(0x636c_6970_6d6f_6e67_0000_736b_6970_6e01);
 #[cfg(linux_wayland)]
 pub mod portal;
 #[cfg(linux_wayland)]
@@ -3568,6 +3574,40 @@ impl DaemonState {
         )
     }
 
+    /// The configured "ignore next copy" chord, trimmed; empty when off.
+    fn ignore_next_hotkey(&self) -> String {
+        self.config.lock().map_or_else(
+            |_| String::new(),
+            |config| config.popup.ignore_next_hotkey.trim().to_string(),
+        )
+    }
+
+    /// The hotkeys that are not permanent clips and are set, in binding
+    /// order.
+    fn reserved_hotkeys(&self) -> Vec<(uuid::Uuid, String)> {
+        [
+            (PLAIN_PASTE_ID, self.plain_paste_hotkey()),
+            (IGNORE_NEXT_ID, self.ignore_next_hotkey()),
+        ]
+        .into_iter()
+        .filter(|(_, chord)| !chord.is_empty())
+        .collect()
+    }
+
+    /// A press of the "ignore next copy" hotkey: arm it and have an open
+    /// popup read the status again. No window or clipboard is looked at.
+    /// `false` when the hotkey is off or no longer `expected_chord`.
+    fn arm_ignore_next(&self, expected_chord: Option<&str>) -> bool {
+        let chord = self.ignore_next_hotkey();
+        if chord.is_empty() || expected_chord.is_some_and(|wanted| wanted != chord) {
+            return false;
+        }
+        self.skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.notify_caps_changed();
+        true
+    }
+
     /// The newest clip as one plain-text payload. Refused when the latest
     /// copy was not stored (the clipboard then holds something else, maybe
     /// a password) and when the clip has no text or file list.
@@ -6828,14 +6868,13 @@ impl DaemonState {
         }
     }
 
-    /// Chords that are not permanent clips (the plain-paste hotkey), as
-    /// `permanent.list` hands them to the GNOME extension to bind alike.
+    /// Chords that are not permanent clips, as `permanent.list` hands them
+    /// to the GNOME extension to bind alike.
     fn extra_hotkeys(&self) -> Vec<Value> {
-        let plain = self.plain_paste_hotkey();
-        if plain.is_empty() {
-            return Vec::new();
-        }
-        vec![serde_json::json!({"id": PLAIN_PASTE_ID.to_string(), "hotkey": plain})]
+        self.reserved_hotkeys()
+            .into_iter()
+            .map(|(id, chord)| serde_json::json!({"id": id.to_string(), "hotkey": chord}))
+            .collect()
     }
 
     /// `permanent.list`: the permanent clips (of one group when given) and
@@ -6999,6 +7038,16 @@ impl DaemonState {
                 "permanent.exec: unknown permanent".to_string(),
             ));
         };
+        if id == IGNORE_NEXT_ID {
+            return if self.arm_ignore_next(None) {
+                Ok(serde_json::json!({"ok": true}))
+            } else {
+                Err(IpcError::new(
+                    "unavailable",
+                    "permanent hotkey changed".into(),
+                ))
+            };
+        }
         let result = self.execute_permanent_with(id, None, |payloads| {
             self.paste_payloads_nonempty(clipmonger_platform::types::ClipRef(id), payloads, params)
         });
@@ -7067,7 +7116,7 @@ impl DaemonState {
         )])
     }
 
-    /// Every permanent clip chord, then the plain-paste chord when set.
+    /// Every permanent clip chord, then the reserved chords that are set.
     fn permanent_hotkeys(&self) -> Result<Vec<(uuid::Uuid, String)>, IpcError> {
         let mut rows = self
             .store_read()?
@@ -7075,10 +7124,7 @@ impl DaemonState {
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
             .permanent_hotkeys()
             .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
-        let plain = self.plain_paste_hotkey();
-        if !plain.is_empty() {
-            rows.push((PLAIN_PASTE_ID, plain));
-        }
+        rows.extend(self.reserved_hotkeys());
         Ok(rows)
     }
 
@@ -7100,6 +7146,9 @@ impl DaemonState {
                 if id == PLAIN_PASTE_ID {
                     return (id, chord, "Paste as plain text".to_string());
                 }
+                if id == IGNORE_NEXT_ID {
+                    return (id, chord, "Ignore next copy".to_string());
+                }
                 let name = store
                     .get_permanent(id)
                     .ok()
@@ -7119,6 +7168,10 @@ impl DaemonState {
     /// fixed pause stands in.
     #[cfg(linux_wayland)]
     pub(crate) fn press_permanent_portal(&self, id: uuid::Uuid, chord: &str) {
+        if id == IGNORE_NEXT_ID {
+            self.arm_ignore_next(Some(chord));
+            return;
+        }
         #[cfg(linux_x11)]
         {
             use clipmonger_platform::types::Error;
@@ -7178,6 +7231,10 @@ impl DaemonState {
         backend: &str,
         pause: &mut dyn FnMut() -> bool,
     ) {
+        if id == IGNORE_NEXT_ID {
+            self.arm_ignore_next(Some(chord));
+            return;
+        }
         #[cfg(macos_backend)]
         if backend == "macos" {
             self.press_permanent_macos(id, chord, pause);

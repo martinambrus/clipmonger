@@ -2446,6 +2446,136 @@ mod tests {
         assert!(state.consume_gesture_token(456, crate::now_ms(), Some(0x5678)));
         assert!(!state.consume_gesture_token(456, crate::now_ms(), Some(0x5678)));
     }
+
+    /// The id and chord the hotkey owners are told to bind for `chord`.
+    fn bound_id(state: &DaemonState, chord: &str) -> uuid::Uuid {
+        state
+            .permanent_hotkeys()
+            .expect("hotkeys")
+            .into_iter()
+            .find(|row| row.1 == chord)
+            .map(|row| row.0)
+            .expect("the chord is bound")
+    }
+
+    fn set_ignore_next_chord(state: &DaemonState, chord: &str) {
+        state
+            .handle(
+                "config.set",
+                &json!({"key": "popup.ignore_next_hotkey", "value": chord}),
+            )
+            .expect("config.set");
+    }
+
+    /// The next copy is not stored, the one after it is.
+    fn assert_ignores_one_copy(state: &DaemonState, path: &str) {
+        assert_eq!(
+            state.handle("status", &json!({})).unwrap()["skip_next"],
+            json!(true),
+            "{path}: armed"
+        );
+        for (text, stored) in [("skipped", false), ("kept", true)] {
+            let payloads = vec![(
+                "text/plain;charset=utf-8".to_string(),
+                format!("{path} {text}").into_bytes(),
+            )];
+            assert_eq!(
+                state
+                    .ingest_capture_checked("x11", false, &payloads)
+                    .unwrap(),
+                stored,
+                "{path}: {text}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ignore_next_hotkey_is_listed_for_every_hotkey_owner() {
+        let (state, sock, _launches) = served("ignore-next-list").await;
+        state.set_profile_dir(sock.parent().expect("profile folder"));
+        assert!(
+            state.permanent_hotkeys().expect("hotkeys").is_empty(),
+            "off by default"
+        );
+        set_ignore_next_chord(&state, "ctrl+alt+n");
+        let id = bound_id(&state, "ctrl+alt+n");
+        let listed = state.handle("permanent.list", &json!({})).unwrap();
+        assert_eq!(
+            listed["extra_hotkeys"],
+            json!([{"id": id.to_string(), "hotkey": "ctrl+alt+n"}])
+        );
+        #[cfg(linux_wayland)]
+        {
+            let bindings = crate::portal::plan_bindings("", &state.portal_permanents());
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0].label, "Clipmonger: ignore next copy");
+        }
+        state
+            .handle(
+                "config.set",
+                &json!({"key": "popup.plain_paste_hotkey", "value": "ctrl+alt+v"}),
+            )
+            .expect("config.set");
+        assert_ne!(bound_id(&state, "ctrl+alt+v"), id);
+        set_ignore_next_chord(&state, "ctrl+alt+m");
+        assert_eq!(bound_id(&state, "ctrl+alt+m"), id, "a changed chord");
+        set_ignore_next_chord(&state, "");
+        assert_eq!(state.permanent_hotkeys().expect("hotkeys").len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ignore_next_press_only_arms_ignore_next() {
+        let (state, sock, _launches) = served("ignore-next-press").await;
+        state.set_profile_dir(sock.parent().expect("profile folder"));
+        set_ignore_next_chord(&state, "ctrl+alt+n");
+        let id = bound_id(&state, "ctrl+alt+n");
+        let mut events = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[CAPS_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((topic, _)) = events.next_event() {
+                if tx.send(topic).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut unused = || -> bool { panic!("an ignore-next press needs no paste target") };
+        let no_target: &mut dyn FnMut() -> bool = &mut unused;
+
+        state.press_permanent(id, "ctrl+alt+b", "x11", no_target);
+        assert_eq!(
+            state.handle("status", &json!({})).unwrap()["skip_next"],
+            json!(false),
+            "a press of a chord since changed is dropped"
+        );
+
+        state.press_permanent(id, "ctrl+alt+n", "x11", no_target);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).expect("pushed"),
+            CAPS_CHANGED_TOPIC,
+            "an open popup hears of it at once"
+        );
+        assert_ignores_one_copy(&state, "native");
+
+        let reply = state
+            .handle("permanent.exec", &json!({"id": id.to_string()}))
+            .expect("permanent.exec");
+        assert_eq!(reply, json!({"ok": true}));
+        assert_ignores_one_copy(&state, "gnome");
+
+        #[cfg(linux_wayland)]
+        {
+            state.press_permanent_portal(id, "ctrl+alt+n");
+            assert_ignores_one_copy(&state, "portal");
+        }
+
+        set_ignore_next_chord(&state, "");
+        state
+            .handle("permanent.exec", &json!({"id": id.to_string()}))
+            .expect_err("switched off");
+    }
 }
 
 #[cfg(test)]

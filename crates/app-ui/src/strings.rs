@@ -200,6 +200,10 @@ const ENTRIES: &[(&str, &str)] = &[
         "Paste as plain text hotkey (empty: off)",
     ),
     (
+        "config.popup_ignore_next_hotkey",
+        "Ignore next copy hotkey (empty: off)",
+    ),
+    (
         "config.popup_hide_from_capture",
         "Hide the popup from screenshots and screen sharing (not in remote desktop sessions)",
     ),
@@ -393,6 +397,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("keys.clipboard", "{key} selects, copies or pastes in the search field. Choose another key."),
     ("keys.popup_hotkey", "{key} is the popup hotkey."),
     ("keys.plain_hotkey", "{key} is the plain-paste hotkey."),
+    ("keys.ignore_next_hotkey", "{key} is the ignore-next-copy hotkey."),
     ("keys.used", "{key} is already used by {action}. Change that key first."),
     ("keys.broken", "The saved keys do not load in full ({reason}). The popup uses the default key for each entry that does not load. The keys below are the saved ones: fix the problem or press Reset all keys."),
 ];
@@ -568,6 +573,7 @@ pub const IDS: &[&str] = &[
     "config.popup_layout",
     "config.popup_clips_per_set",
     "config.popup_plain_paste_hotkey",
+    "config.popup_ignore_next_hotkey",
     "config.popup_hide_from_capture",
     "config.privacy_strict",
     "config.privacy_denylist",
@@ -738,6 +744,7 @@ pub const IDS: &[&str] = &[
     "keys.clipboard",
     "keys.popup_hotkey",
     "keys.plain_hotkey",
+    "keys.ignore_next_hotkey",
     "keys.used",
     "keys.broken",
 ];
