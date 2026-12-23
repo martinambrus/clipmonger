@@ -696,6 +696,9 @@ pub fn render_config_viewport(
                         if key == "monitor.office_picture_split" {
                             ui.label(strings::text("config.monitor_office_picture_split_help"));
                         }
+                        if key == "privacy.only_listed_programs" {
+                            ui.label(strings::text("config.privacy_only_listed_help"));
+                        }
                         if key == "monitor.format_limits" {
                             ui.label(strings::text("config.monitor_format_limits_help"));
                         }

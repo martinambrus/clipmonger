@@ -114,3 +114,16 @@ fn revert_restores_the_saved_rules() {
     assert!(window.shows("alpha"));
     assert_eq!(window.dirty(), Vec::<String>::new());
 }
+
+#[test]
+fn the_only_listed_switch_writes_its_key() {
+    let window = Window::privacy(json!({"only_listed_programs": false}));
+    assert!(window.shows(
+        "Programs without a rule of their own, and copies whose program is unknown, are not stored."
+    ));
+    window.click("Store copies only from listed programs", 1);
+    assert_eq!(
+        window.apply(),
+        vec![("privacy.only_listed_programs".to_string(), json!(true))]
+    );
+}

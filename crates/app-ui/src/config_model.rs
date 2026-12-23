@@ -310,6 +310,13 @@ pub const ROWS: &[Row] = &[
         kind: Kind::Rules,
         label: "config.rules_title",
     },
+    // After the rules: a new rule is applied before the switch needs it.
+    Row {
+        key: "privacy.only_listed_programs",
+        tab: Tab::Privacy,
+        kind: Kind::Bool,
+        label: "config.privacy_only_listed",
+    },
     Row {
         key: "tray.enabled",
         tab: Tab::Tray,
