@@ -4249,7 +4249,9 @@ impl DaemonState {
         if klipper_refill(event) && self.last_capture_read.load(SeqCst) {
             return true;
         }
-        self.last_capture_read.store(true, SeqCst);
+        if event.origin != clipmonger_platform::types::CaptureOrigin::Primary {
+            self.last_capture_read.store(true, SeqCst);
+        }
         false
     }
 
@@ -4419,7 +4421,7 @@ impl DaemonState {
                         return Ok(IngestOutcome::Skipped("private"));
                     }
                     Err(clipmonger_platform::types::Error::Timeout(_)) if origin == "wayland" => {
-                        self.note_capture_unread();
+                        self.note_capture_unread(extras.primary);
                         return Ok(IngestOutcome::Skipped("read_failed"));
                     }
                     Err(_) => return Ok(IngestOutcome::Skipped("changed")),
@@ -4913,9 +4915,12 @@ impl DaemonState {
     }
 
     /// Record that the latest capture read nothing (see `last_capture_read`).
-    fn note_capture_unread(&self) {
-        self.last_capture_read
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+    /// A mouse selection says nothing about the clipboard.
+    fn note_capture_unread(&self, primary: bool) {
+        if !primary {
+            self.last_capture_read
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     fn primary_capture_suppressed(
@@ -4976,7 +4981,9 @@ impl DaemonState {
             }
             Ok(None) => self.capture_event_inner(origin, event, transfer, plan, log),
             Err(error) => {
-                self.note_capture_unread();
+                self.note_capture_unread(
+                    event.origin == clipmonger_platform::types::CaptureOrigin::Primary,
+                );
                 log_capture_read_skipped(&error);
                 Ok(false)
             }
@@ -4996,6 +5003,7 @@ impl DaemonState {
             cfg,
             mut wanted,
         } = plan;
+        let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
         // Defer selection pictures so their size cannot replace the text copy.
         let rendering = take_office_rendering(event, &mut wanted);
         let limited_identity = oversize_identity(&wanted);
@@ -5008,13 +5016,12 @@ impl DaemonState {
                 OversizeObservation::from_event(event),
             );
         }
-        let selection = match transfer.capture_read_guard(event) {
-            Ok(selection) => selection,
-            Err(error) => {
-                self.note_capture_unread();
-                log_capture_read_skipped(&error);
-                return Ok(false);
-            }
+        let Ok(selection) = transfer
+            .capture_read_guard(event)
+            .inspect_err(log_capture_read_skipped)
+        else {
+            self.note_capture_unread(primary);
+            return Ok(false);
         };
         let mut payloads = Vec::new();
         let mut read_failed = false;
@@ -5055,7 +5062,7 @@ impl DaemonState {
         }
         if capture_selection_changed(transfer, event, selection.as_deref()) {
             // The monitor will deliver the new selection separately; never store a mixture.
-            self.note_capture_unread();
+            self.note_capture_unread(primary);
             return Ok(false);
         }
         payloads.retain(|(mime, _)| !format_dropped.companion(mime));
@@ -5070,7 +5077,7 @@ impl DaemonState {
             return Ok(false);
         }
         if nothing_plausible(origin, &mut payloads) {
-            self.note_capture_unread();
+            self.note_capture_unread(primary);
             return Ok(false);
         }
         if self.capture_is_short(origin, event, &cfg.monitor, &payloads)?
@@ -5091,7 +5098,7 @@ impl DaemonState {
             CaptureExtras::default()
         };
         extras.initial = event.initial;
-        extras.primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
+        extras.primary = primary;
         self.store_read_capture(origin, &payloads, extras)
     }
 
@@ -5101,13 +5108,14 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         extras: CaptureExtras<'_>,
     ) -> Result<bool, IpcError> {
-        if !extras.primary {
+        let primary = extras.primary;
+        if !primary {
             self.live.note_content(payloads);
         }
         self.ingest_capture_with(origin, false, payloads, true, extras)
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
             // The copy is lost, so a Klipper refill of it must be read.
-            .inspect_err(|_| self.note_capture_unread())
+            .inspect_err(|_| self.note_capture_unread(primary))
     }
 
     fn capture_read_plan<T: clipmonger_platform::traits::ClipboardTransfer>(
@@ -5284,7 +5292,10 @@ impl DaemonState {
                                 ))
                             }
                             clipmonger_platform::types::Error::CaptureChanged => {
-                                self.note_capture_unread();
+                                self.note_capture_unread(
+                                    event.origin
+                                        == clipmonger_platform::types::CaptureOrigin::Primary,
+                                );
                                 return Some(Ok(false));
                             }
                             _ => {}
@@ -5319,7 +5330,9 @@ impl DaemonState {
                     {
                         // A stalled source cannot leave a partial copy in history,
                         // and retrying its other formats would repeat the deadline.
-                        self.note_capture_unread();
+                        self.note_capture_unread(
+                            event.origin == clipmonger_platform::types::CaptureOrigin::Primary,
+                        );
                         return Some(Ok(false));
                     }
                 }
@@ -5336,11 +5349,14 @@ impl DaemonState {
         previous_read: bool,
         identity: &str,
     ) {
+        let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
         if !read_failed && self.suppress_capture_hash(origin, event, identity) {
-            self.last_capture_read
-                .store(previous_read, std::sync::atomic::Ordering::SeqCst);
+            if !primary {
+                self.last_capture_read
+                    .store(previous_read, std::sync::atomic::Ordering::SeqCst);
+            }
         } else {
-            self.note_capture_unread();
+            self.note_capture_unread(primary);
             if !event.initial {
                 self.note_format_limit();
             }
@@ -5408,6 +5424,7 @@ impl DaemonState {
         entries: &[OversizeEntry],
         observation: OversizeObservation,
     ) -> Result<bool, IpcError> {
+        let primary = observation.primary;
         self.ingest_oversize_observed_id(
             origin,
             entries,
@@ -5418,7 +5435,7 @@ impl DaemonState {
         )
         .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
         // The copy is lost, so a Klipper refill of it must be read.
-        .inspect_err(|_| self.note_capture_unread())
+        .inspect_err(|_| self.note_capture_unread(primary))
     }
 
     fn ingest_oversize_with(
@@ -10543,6 +10560,40 @@ mod tests {
         ));
         assert!(state.status_reply()["last_skip"].is_null());
         assert_eq!(history_texts(&state), ["selected"]);
+    }
+
+    fn flag(state: &DaemonState) -> bool {
+        state
+            .last_capture_read
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_selection_leaves_the_record_of_the_clipboard_read_alone() {
+        use clipmonger_platform::types::CaptureOrigin::Primary;
+        let (_dir, state) = fresh_state("selection-read-record");
+        let set = |read| {
+            state
+                .last_capture_read
+                .store(read, std::sync::atomic::Ordering::SeqCst);
+        };
+        set(false);
+        assert!(capture_text(
+            &state,
+            &selection_event(Primary, None),
+            "selected"
+        ));
+        assert!(!flag(&state), "a stored selection");
+        set(true);
+        let unreadable = clipmonger_platform::fakes::FakeTransfer::new(
+            Vec::new(),
+            std::collections::HashMap::new(),
+            None,
+        );
+        assert!(!state
+            .capture_event("x11", &selection_event(Primary, None), &unreadable, |_| {})
+            .unwrap());
+        assert!(flag(&state), "an unreadable selection");
     }
 
     #[test]
