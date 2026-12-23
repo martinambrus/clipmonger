@@ -127,6 +127,23 @@ fn used_by(keys: &Keys, name: &str, event: &KeyEvent) -> Option<String> {
         })
 }
 
+/// Whether the search field also deletes or undoes text on `event`, which has
+/// a modifier: a popup key there would act and change the query at once.
+fn edits_search_field(event: &KeyEvent, os: Os) -> bool {
+    let command = if os == Os::Macos {
+        event.super_key
+    } else {
+        event.ctrl
+    };
+    match event.key.to_ascii_lowercase().as_str() {
+        "backspace" | "delete" => event.ctrl || event.alt || event.super_key,
+        // The Emacs keys, which are Ctrl on macOS too.
+        "h" | "k" | "u" | "w" => event.ctrl,
+        "y" | "z" => command,
+        _ => false,
+    }
+}
+
 /// Why `event` cannot become the key of the action `name`.
 fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os) -> Option<String> {
     let say = |id: &str| strings::text(id).replace("{key}", &display_chord(event));
@@ -175,6 +192,9 @@ fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os)
     }
     if hotkeys.queue == Some(event.chord()) {
         return Some(say("keys.queue_hotkey"));
+    }
+    if edits_search_field(event, os) {
+        return Some(say("keys.editing"));
     }
     used_by(keys, name, event)
 }
@@ -423,5 +443,151 @@ mod tests {
             sentence.starts_with("Alt+Tab: Reserved by Windows"),
             "{sentence}"
         );
+    }
+
+    /// Whether a focused single-line field changes its text on `chord`, typed
+    /// into, just after an undo, or with the caret moved into the text.
+    fn edits_a_field(
+        os: egui::os::OperatingSystem,
+        chord: &egui::Event,
+        undo: egui::Modifiers,
+    ) -> bool {
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        [(false, 0), (true, 0), (false, 8)]
+            .into_iter()
+            .any(|(undone, left)| {
+                let ctx = egui::Context::default();
+                ctx.set_os(os);
+                let mut text = String::new();
+                let mut time = 0.0;
+                let mut frame = |text: &mut String, events: Vec<egui::Event>| {
+                    // Far enough apart for the field to keep undo points.
+                    time += 2.0;
+                    let raw = egui::RawInput {
+                        events,
+                        time: Some(time),
+                        ..egui::RawInput::default()
+                    };
+                    let mut output = ctx.run_ui(raw, |ui| {
+                        ui.add(egui::TextEdit::singleline(text)).request_focus();
+                    });
+                    output.textures_delta.clear();
+                };
+                frame(&mut text, Vec::new());
+                for word in ["alpha ", "beta ", "gamma"] {
+                    frame(&mut text, vec![egui::Event::Text(word.into())]);
+                    frame(&mut text, Vec::new());
+                }
+                if undone {
+                    frame(&mut text, vec![press(egui::Key::Z, undo)]);
+                    frame(&mut text, Vec::new());
+                }
+                for _ in 0..left {
+                    let arrow = press(egui::Key::ArrowLeft, egui::Modifiers::NONE);
+                    frame(&mut text, vec![arrow]);
+                }
+                let before = text.clone();
+                frame(&mut text, vec![chord.clone()]);
+                text != before
+            })
+    }
+
+    #[test]
+    fn a_chord_that_edits_the_search_field_is_refused() {
+        use egui::{Key, Modifiers};
+        let mac_command = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let pc_command = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let keys: Vec<Key> = Key::ALL
+            .iter()
+            .copied()
+            .filter(|key| key.name().len() == 1 || matches!(key, Key::Backspace | Key::Delete))
+            .collect();
+        let mut accepted = Vec::new();
+        for (system, os, command) in [
+            (egui::os::OperatingSystem::Nix, Os::X11, pc_command),
+            (egui::os::OperatingSystem::Mac, Os::Macos, mac_command),
+        ] {
+            let mut held = vec![
+                command,
+                command | Modifiers::SHIFT,
+                command | Modifiers::ALT,
+                Modifiers::ALT,
+                Modifiers::ALT | Modifiers::SHIFT,
+            ];
+            if os == Os::Macos {
+                held.extend([
+                    Modifiers::CTRL,
+                    Modifiers::CTRL | Modifiers::SHIFT,
+                    Modifiers::CTRL | Modifiers::ALT,
+                ]);
+            }
+            for modifiers in held {
+                for &key in &keys {
+                    let chord = egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    };
+                    let Some(event) = super::super::popup_ui::key_event(key, None, modifiers)
+                    else {
+                        continue;
+                    };
+                    if edits_a_field(system, &chord, command)
+                        && refusal(&Keys::new(), "pin", &event, &Hotkeys::default(), os).is_none()
+                    {
+                        accepted.push(format!("{os:?} {}", display_chord(&event)));
+                    }
+                }
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "edit the field, yet bindable: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn an_editing_chord_is_refused_with_its_reason() {
+        let refused = |text: &str, os| {
+            let event = parse_popup_chord(text).expect("chord");
+            refusal(&Keys::new(), "pin", &event, &Hotkeys::default(), os)
+        };
+        for (text, os) in [
+            ("Ctrl+Backspace", Os::X11),
+            ("Ctrl+H", Os::Windows),
+            ("Ctrl+K", Os::Wayland),
+            ("Ctrl+U", Os::Macos),
+            ("Ctrl+W", Os::X11),
+            ("Ctrl+Z", Os::X11),
+            ("Cmd+Z", Os::Macos),
+            ("Cmd+Backspace", Os::Macos),
+        ] {
+            let sentence = refused(text, os).unwrap_or_else(|| panic!("{text} accepted"));
+            assert!(sentence.contains("deletes or undoes text"), "{sentence}");
+        }
+        // Cmd+K edits nothing on macOS, nor does Ctrl+Z there.
+        for (text, os) in [
+            ("Cmd+K", Os::Macos),
+            ("Ctrl+Z", Os::Macos),
+            ("Ctrl+J", Os::X11),
+        ] {
+            assert_eq!(refused(text, os), None, "{text}");
+        }
     }
 }

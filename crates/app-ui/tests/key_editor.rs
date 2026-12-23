@@ -231,9 +231,9 @@ fn every_action_is_listed_under_a_heading_with_its_key() {
 #[test]
 fn a_captured_key_is_staged_and_the_default_key_removes_the_override() {
     let mut editor = Editor::new(&json!({}));
-    editor.capture("Pin or unpin", egui::Key::K, CTRL);
-    assert_eq!(editor.staged(), Some(json!({"pin": "ctrl+k"})));
-    assert!(editor.shows("Pin or unpin", "Ctrl+K"));
+    editor.capture("Pin or unpin", egui::Key::J, CTRL);
+    assert_eq!(editor.staged(), Some(json!({"pin": "ctrl+j"})));
+    assert!(editor.shows("Pin or unpin", "Ctrl+J"));
     assert!(!editor.says(CAPTURE));
     editor.capture("Pin or unpin", egui::Key::P, CTRL);
     assert_eq!(editor.staged(), None, "back to the saved, empty map");
@@ -316,10 +316,10 @@ fn a_modifier_pressed_before_the_key_is_part_of_the_chord() {
     let alt = egui::Modifiers::ALT;
     let shift = egui::Modifiers::SHIFT;
     for (held, key, modifiers, chord) in [
-        (egui::Key::ControlLeft, egui::Key::K, CTRL, "ctrl+k"),
+        (egui::Key::ControlLeft, egui::Key::J, CTRL, "ctrl+j"),
         (egui::Key::AltLeft, egui::Key::K, alt, "alt+k"),
         (egui::Key::ShiftLeft, egui::Key::F6, shift, "shift+F6"),
-        (egui::Key::ControlRight, egui::Key::K, CTRL, "ctrl+k"),
+        (egui::Key::ControlRight, egui::Key::J, CTRL, "ctrl+j"),
     ] {
         let mut editor = Editor::new(&json!({}));
         editor.press("Pin or unpin", "Change…");
@@ -340,9 +340,9 @@ fn a_modifier_and_its_key_in_one_pass_are_captured() {
     let mut editor = Editor::new(&json!({}));
     editor.press("Pin or unpin", "Change…");
     editor.stroke(egui::Key::ControlLeft, true, CTRL);
-    editor.stroke(egui::Key::K, true, CTRL);
+    editor.stroke(egui::Key::J, true, CTRL);
     editor.show();
-    assert_eq!(editor.staged(), Some(json!({"pin": "ctrl+k"})));
+    assert_eq!(editor.staged(), Some(json!({"pin": "ctrl+j"})));
 }
 
 #[test]
@@ -371,10 +371,10 @@ fn a_modifier_alone_leaves_the_capture_waiting() {
 fn a_capslock_that_is_ctrl_is_part_of_the_chord() {
     let mut editor = Editor::new(&json!({}));
     editor.press("Pin or unpin", "Change…");
-    editor.chord(egui::Key::CapsLock, egui::Key::K, CTRL);
+    editor.chord(egui::Key::CapsLock, egui::Key::J, CTRL);
     assert_eq!(
         editor.staged(),
-        Some(json!({"pin": "ctrl+k"})),
+        Some(json!({"pin": "ctrl+j"})),
         "{:?}",
         editor.texts()
     );
