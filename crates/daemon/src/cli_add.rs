@@ -90,7 +90,7 @@ impl DaemonState {
             let payloads = [(mime.to_string(), bytes)];
             let trimmed = trim_text_terminators(&payloads);
             if short_windows_capture("windows", cfg.monitor.min_len, &trimmed) {
-                if self.blank_capture(&trimmed, false)? {
+                if self.blank_capture(&trimmed, false, false)? {
                     return Err(refused("blank"));
                 }
                 return Err(refused("short: below monitor.min_len"));
