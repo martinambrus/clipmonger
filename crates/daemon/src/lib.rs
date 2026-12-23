@@ -25,6 +25,8 @@ mod config_safety;
 mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
 #[cfg(test)]
+mod capture_rules_allow_tests;
+#[cfg(test)]
 mod capture_rules_tests;
 mod cli_copy;
 mod live_clipboard;
