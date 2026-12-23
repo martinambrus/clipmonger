@@ -39,6 +39,15 @@ struct Known {
     restored: bool,
 }
 
+/// A copy refused as private that may still be on the clipboard: how to tell
+/// that it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Refused {
+    token: Option<String>,
+    /// Without a token: the identity of the marked text.
+    text: Option<String>,
+}
+
 /// What the capture being handled read.
 #[derive(Default)]
 struct Note {
@@ -71,6 +80,7 @@ pub(super) struct Live {
     /// Texts of removed clips that a paste must not restore.
     removed_texts: Mutex<HashSet<String>>,
     note: Mutex<Note>,
+    refused: Mutex<Option<Refused>>,
 }
 
 /// Whether the extension can be handed `payloads` in one message.
@@ -152,6 +162,123 @@ impl DaemonState {
     #[cfg(linux_wayland)]
     pub fn use_wayland_live_clipboard(&self) {
         self.set_live_clipboard("wayland", Arc::new(clipmonger_backend_wayland::WlLive));
+    }
+
+    pub(super) fn refusal(&self) -> Option<Refused> {
+        lock(&self.live.refused).clone()
+    }
+
+    /// Offer (or withdraw) emptying the clipboard of a refused copy.
+    pub(super) fn set_refused(&self, refused: Option<Refused>) {
+        let changed = {
+            let mut slot = lock(&self.live.refused);
+            let changed = slot.is_some() != refused.is_some();
+            *slot = refused;
+            changed
+        };
+        if changed {
+            self.notify_caps_changed();
+        }
+    }
+
+    /// `event`, refused as private, is what the clipboard holds now.
+    pub(super) fn note_refused(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+    ) {
+        let route = self
+            .live
+            .route
+            .read()
+            .ok()
+            .and_then(|route| route.as_ref().map(|(registered, _)| *registered));
+        if route != Some(origin) {
+            return;
+        }
+        // Wayland names no content: only its password mark can be checked.
+        let (token, text) = if origin == "wayland" {
+            let marked = lock(&self.sensitive_text).clone();
+            (None, marked.filter(|_| !event.ignored_app))
+        } else {
+            // Time 0 names no particular X11 copy.
+            let token = super::event_token(event).filter(|token| !token.ends_with("-ts:0"));
+            (token, None)
+        };
+        if token.is_some() || text.is_some() {
+            self.set_refused(Some(Refused { token, text }));
+        }
+    }
+
+    /// [`Self::note_refused`] for a copy the GNOME extension refused, which
+    /// its report names.
+    pub(super) fn note_refused_report(&self, params: &serde_json::Value) {
+        let token = params.get("token").and_then(serde_json::Value::as_str);
+        let other_route = self.live.route.read().map_or(true, |route| route.is_some());
+        if let Some(token) = token.filter(|_| !other_route) {
+            self.set_refused(Some(Refused {
+                token: Some(token.to_string()),
+                text: None,
+            }));
+        }
+    }
+
+    /// `clipboard.clear_refused`: empty the clipboard while it still holds the
+    /// refused copy. The reply is `emptied`, `changed` or `unknown`.
+    pub(super) fn clear_refused(&self) -> serde_json::Value {
+        let Some(refused) = self.refusal() else {
+            return serde_json::json!({"clipboard": "changed"});
+        };
+        let outcome = self.with_live(|origin, clipboard, deadline| {
+            Self::empty_refused(origin, clipboard, &refused, deadline)
+        });
+        let status = match outcome {
+            Some(Ok(Replaced::Done)) => {
+                self.set_last_capture(None);
+                "emptied"
+            }
+            Some(Ok(Replaced::Changed)) => "changed",
+            _ => "unknown",
+        };
+        // A copy refused meanwhile has its own offer.
+        if status != "unknown" && self.refusal().as_ref() == Some(&refused) {
+            self.set_refused(None);
+        }
+        serde_json::json!({"clipboard": status})
+    }
+
+    fn empty_refused(
+        origin: &str,
+        clipboard: &dyn LiveClipboard,
+        refused: &Refused,
+        deadline: Instant,
+    ) -> Result<Replaced, Error> {
+        let Some(mut selection) = clipboard.open(deadline)? else {
+            // Without the extension nothing is known; otherwise it is empty.
+            return Ok(if origin == "gnome" {
+                Replaced::Unknown
+            } else {
+                Replaced::Done
+            });
+        };
+        if let Some(token) = &refused.token {
+            if !selection.recall(token) {
+                return Ok(Replaced::Changed);
+            }
+        } else {
+            let event = selection.event();
+            let mime = ["text/plain;charset=utf-8", "text/plain"]
+                .into_iter()
+                .find(|mime| event.offers.iter().any(|offer| offer.mime == *mime));
+            let Some(mime) = mime.filter(|_| event.sensitive) else {
+                return Ok(Replaced::Changed);
+            };
+            let bytes = selection.read(mime, super::SENSITIVE_TEXT_MAX)?;
+            if refused.text != Some(sensitive_text_hash(&bytes)) {
+                return Ok(Replaced::Changed);
+            }
+        }
+        Ok(selection.replace_if_unchanged(Replacement::Empty))
     }
 
     /// The latest capture was stored: record what the clipboard holds.

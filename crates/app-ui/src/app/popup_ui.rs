@@ -125,6 +125,7 @@ struct Footer {
     download: Option<String>,
     /// "Cancel" beside the paste queue count.
     cancel_queue: bool,
+    clear_refused: bool,
 }
 
 /// How a clip row was clicked.
@@ -822,7 +823,14 @@ impl PopupApp {
                 strings::text("popup.selected").replace("{count}", &self.marks.len().to_string()),
             );
         }
-        ui.label(self.vm.status_line());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(self.vm.status_line());
+            if self.vm.clear_offered() {
+                footer.clear_refused = ui
+                    .small_button(strings::text("popup.clear_clipboard"))
+                    .clicked();
+            }
+        });
         if self.queue_left > 0 {
             ui.horizontal(|ui| {
                 ui.label(
@@ -1425,6 +1433,9 @@ impl PopupApp {
             if let Some(cmd) = self.compact.command() {
                 self.send(cmd);
             }
+        }
+        if footer_actions.clear_refused {
+            self.send(ipc_bridge::UiCmd::ClearRefused);
         }
         if footer_actions.cancel_queue {
             self.send(ipc_bridge::UiCmd::QueueCancel);

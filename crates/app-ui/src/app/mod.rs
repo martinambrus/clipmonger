@@ -466,6 +466,7 @@ impl PopupApp {
             // "offline" (the daemon still starting) or a stale paste queue
             // count would show until the next poll.
             self.last_poll = Instant::now();
+            self.vm.forget_clear_note();
             self.send(UiCmd::Status);
         } else if was_open && !is_open {
             self.pending_desktop = None;
@@ -779,6 +780,11 @@ impl PopupApp {
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                     recent_skip_reason(&body),
+                );
+                self.vm.set_clear_offered(
+                    body.get("clear_refused")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 );
                 self.vm.set_hotkey_conflict(
                     body.pointer("/caps/popup_hotkey_conflict")
@@ -1299,6 +1305,7 @@ impl PopupApp {
                 self.feed(Event::Dismiss);
             }
             UiEvent::QueueCancelled => self.queue_left = 0,
+            UiEvent::RefusedCleared(status) => self.vm.refused_cleared(&status),
             UiEvent::CapsChanged => {
                 self.send(UiCmd::Status);
                 self.send(UiCmd::CapsGet);
@@ -2525,6 +2532,87 @@ mod tests {
         assert!(
             !focus.observe(true, Some(false), 1002),
             "closing clears what was seen"
+        );
+    }
+
+    /// The texts painted by one pass of the popup, and where.
+    fn painted(
+        app: &mut PopupApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 800.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.render(ui));
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.job.text.clone(),
+                    text.pos + text.galley.size() / 2.0,
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_refused_copy_offers_to_clear_the_clipboard() {
+        let mut app = cycle_rig();
+        let (cmds, sent) = mpsc::channel();
+        app.cmds = cmds;
+        let ctx = egui::Context::default();
+        let button = |texts: &[(String, egui::Pos2)]| {
+            texts
+                .iter()
+                .find(|(text, _)| text == "Clear clipboard")
+                .map(|(_, at)| *at)
+        };
+        let status = |flag: bool| UiEvent::Status(serde_json::json!({"clear_refused": flag}));
+        app.on_bridge(status(false));
+        let _ = painted(&mut app, &ctx, Vec::new());
+        assert!(button(&painted(&mut app, &ctx, Vec::new())).is_none());
+
+        app.on_bridge(status(true));
+        let _ = painted(&mut app, &ctx, Vec::new());
+        let at = button(&painted(&mut app, &ctx, Vec::new())).expect("the button");
+        while sent.try_recv().is_ok() {}
+        for pressed in [true, false] {
+            let _ = painted(
+                &mut app,
+                &ctx,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let clears = std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|cmd| *cmd == UiCmd::ClearRefused)
+            .count();
+        assert_eq!(clears, 1);
+
+        app.on_bridge(UiEvent::RefusedCleared("changed".to_string()));
+        let texts = painted(&mut app, &ctx, Vec::new());
+        assert!(button(&texts).is_none());
+        assert!(
+            texts
+                .iter()
+                .any(|(text, _)| text.contains("the clipboard already holds something else")),
+            "{texts:?}"
         );
     }
 }
