@@ -910,6 +910,7 @@ impl PopupApp {
         let mut thumbnail_demand = Vec::new();
         let mut sets_clicks = super::sets_ui::SetsClicks::default();
         let mut make_permanent_row: Option<uuid::Uuid> = None;
+        let mut rules_for: Option<String> = None;
         let mut edit_row: Option<uuid::Uuid> = None;
         let mut show_qr = false;
         let mut paste_as = None;
@@ -1345,6 +1346,12 @@ impl PopupApp {
                                     );
                                     show_qr |= self.qr_menu_item(ui, clip_id, no_text);
                                     paste_as = self.paste_as_menu(ui, clip_id).or(paste_as);
+                                    let source = compact.as_ref().map_or_else(
+                                        || legacy.as_ref().and_then(|c| c.source_app.as_deref()),
+                                        |row| row.facts.source_app.as_deref(),
+                                    );
+                                    rules_for =
+                                        super::rules_ui::menu_item(ui, source).or(rules_for.take());
                                     if ui.button(strings::text("popup.delete")).clicked() {
                                         delete_row = Some(row);
                                         ui.close();
@@ -1448,6 +1455,9 @@ impl PopupApp {
         }
         if let Some(url) = footer_actions.download {
             let _ = crate::opener::open(&url);
+        }
+        if let Some(program) = rules_for {
+            self.open_program_rules(program);
         }
         if footer_actions.settings {
             self.open_settings(None);

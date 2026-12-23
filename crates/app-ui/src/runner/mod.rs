@@ -106,6 +106,11 @@ pub trait App {
         None
     }
 
+    /// One-shot request to bring the Settings window forward.
+    fn take_settings_raise(&mut self) -> bool {
+        false
+    }
+
     /// Whether placement needs fresh desktop context.
     fn wants_desktop_context(&self) -> bool {
         false
@@ -1104,6 +1109,7 @@ impl<A: App> Runner<A> {
         let desired = app.desired();
         let request = app.take_popup_activation();
         let metadata = app.take_popup_activation_metadata();
+        let raise_settings = app.take_settings_raise();
         let previous = std::mem::replace(&mut self.last, desired);
         if desired.exit {
             self.begin_shutdown(event_loop);
@@ -1149,6 +1155,12 @@ impl<A: App> Runner<A> {
             }
             if let Some(slot) = self.settings.as_mut() {
                 slot.deadline.at(now);
+            }
+        }
+        if raise_settings && desired.settings_open {
+            if let Err(e) = self.raise_settings(event_loop, previous.settings_open) {
+                self.fail(event_loop, e);
+                return;
             }
         }
         let policy = window::native_policy(self.per_show);
@@ -1275,6 +1287,29 @@ impl<A: App> Runner<A> {
                 slot.native_input.reset();
                 slot.deadline.clear();
             }
+        }
+        Ok(())
+    }
+
+    /// Bring the Settings window in front of other windows.
+    fn raise_settings(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        was_open: bool,
+    ) -> Result<(), RunError> {
+        if self.per_show {
+            // Wayland: a client cannot raise a window it has mapped, so an
+            // open one is shown again as a new window, as the popup is.
+            if was_open {
+                self.set_settings_open(event_loop, false)?;
+                self.set_settings_open(event_loop, true)?;
+                if let Some(slot) = self.settings.as_mut() {
+                    slot.deadline.at(Instant::now());
+                }
+            }
+        } else if let Some(host) = self.settings.as_ref().and_then(|slot| slot.host.as_ref()) {
+            host.window.set_minimized(false);
+            window::OsWindow::focus_window(&*host.window);
         }
         Ok(())
     }

@@ -21,7 +21,7 @@ fn is_clip_line(item: Item) -> bool {
 }
 
 /// What one pass of the `sets` list asked for.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 #[allow(clippy::struct_excessive_bools)] // One flag per marked-row menu entry.
 pub(super) struct SetsClicks {
     /// "Paste together", "Paste one by one" and "Delete selected" of a
@@ -35,6 +35,8 @@ pub(super) struct SetsClicks {
     pub pin: Option<(Uuid, bool)>,
     /// Delete a clip.
     pub delete: Option<Uuid>,
+    /// Open the capture rules of this program.
+    pub rules: Option<String>,
     /// Open the editor for a clip.
     pub edit: Option<Uuid>,
     /// Copy a clip into a permanent group.
@@ -475,6 +477,8 @@ impl PopupApp {
                 }
                 clicks.show_qr |= self.qr_menu_item(ui, row.id, super::qr_ui::picture_only(row));
                 clicks.paste_as = self.paste_as_menu(ui, row.id).or(clicks.paste_as);
+                let source = row.facts.source_app.as_deref();
+                clicks.rules = super::rules_ui::menu_item(ui, source).or(clicks.rules.take());
                 if ui.button(strings::text("popup.delete")).clicked() {
                     clicks.delete = Some(row.id);
                     ui.close();
@@ -513,6 +517,9 @@ impl PopupApp {
         }
         if let Some((id, transform)) = clicks.paste_as {
             self.pick_transformed(id, transform);
+        }
+        if let Some(program) = clicks.rules {
+            self.open_program_rules(program);
         }
         if let Some(id) = clicks.make_permanent {
             self.open_make_permanent(id);

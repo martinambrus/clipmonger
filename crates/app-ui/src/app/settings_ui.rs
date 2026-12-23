@@ -64,6 +64,8 @@ pub struct ConfigWindowState {
     pub focus_field: Option<String>,
     pub(crate) key_editor: super::popup_keys_ui::KeyEditor,
     pub(super) rules: super::rules_ui::RulesEditor,
+    /// Program whose rule the Privacy tab goes to, kept until it is drawn.
+    pub(super) rule_focus: Option<String>,
 }
 
 impl ConfigWindowState {
@@ -116,6 +118,7 @@ impl ConfigWindowState {
             focus_field: None,
             key_editor: super::popup_keys_ui::KeyEditor::default(),
             rules: super::rules_ui::RulesEditor::default(),
+            rule_focus: None,
         }
     }
 }
@@ -664,6 +667,9 @@ pub fn render_config_viewport(
                                 }
                             }
                             config.rules.sync(&list);
+                            if let Some(program) = config.rule_focus.take() {
+                                config.rules.focus(&program);
+                            }
                             match config.rules.show(ui) {
                                 Some(Ok(value)) => stage_edits.push((key.clone(), value)),
                                 Some(Err(())) => unstage.push(key.clone()),

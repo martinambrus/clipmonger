@@ -1,7 +1,8 @@
 //! The per-program capture rules, edited as the JSON values the file holds:
 //! whatever a control does not change survives an Apply, so a broken rule
 //! from a hand-edited file is never dropped or rewritten.
-use clipmonger_core::config::PrivacyConfig;
+use clipmonger_core::config::{PrivacyConfig, ProgramRule};
+use clipmonger_platform::capture_rules;
 use serde_json::{json, Map, Value};
 
 use crate::strings;
@@ -21,6 +22,10 @@ pub(super) struct RulesEditor {
     /// The list the rows show; another one from the document rebuilds them.
     seen: Option<Value>,
     rows: Vec<Row>,
+    /// The row whose program field takes the keyboard at the next draw.
+    focus: Option<usize>,
+    /// A rule added from outside the window, not staged yet.
+    added: bool,
 }
 
 #[derive(Debug)]
@@ -90,6 +95,29 @@ impl Row {
         }
     }
 
+    /// The rule as the service reads it, when it reads anything of it.
+    fn privacy(&self) -> Option<PrivacyConfig> {
+        serde_json::from_value(json!({"rules": [self.value]})).ok()
+    }
+
+    /// Whether this is a rule of `program`'s own, matched as captures are.
+    fn names(&self, program: &str) -> bool {
+        self.app().trim() != "*"
+            && self.privacy().is_some_and(|privacy| {
+                let rules: Vec<ProgramRule> = privacy
+                    .program_rules()
+                    .into_iter()
+                    .map(|rule| ProgramRule {
+                        store: false,
+                        ..rule
+                    })
+                    .collect();
+                capture_rules::decide(&rules, false, &[vec![program]])
+                    .refusal
+                    .is_some()
+            })
+    }
+
     /// What the service will make of an entry it cannot read in full.
     fn broken_note(&self) -> Option<String> {
         if !self.value.is_object() {
@@ -98,8 +126,8 @@ impl Row {
         if self.app().trim().is_empty() {
             return (!self.app_typed).then(|| strings::text("config.rules_no_program").to_string());
         }
-        let privacy: PrivacyConfig = serde_json::from_value(json!({"rules": [self.value]})).ok()?;
-        let parts = privacy
+        let parts = self
+            .privacy()?
             .rule_problems()
             .iter()
             .map(|problem| {
@@ -114,7 +142,7 @@ impl Row {
     }
 
     /// The controls of one rule. Returns whether something was changed.
-    fn show(&mut self, ui: &mut egui::Ui) -> bool {
+    fn show(&mut self, ui: &mut egui::Ui, focus: bool) -> bool {
         if let Some(note) = self.broken_note() {
             ui.colored_label(ui.visuals().warn_fg_color, note);
         }
@@ -129,6 +157,10 @@ impl Row {
                 .hint_text(strings::text("config.rules_program"))
                 .desired_width(f32::INFINITY),
         );
+        if focus {
+            program.request_focus();
+            program.scroll_to_me(Some(egui::Align::Center));
+        }
         if program.changed() {
             entry.insert("app".into(), app.into());
             self.app_typed = true;
@@ -210,6 +242,18 @@ fn skip_boxes(ui: &mut egui::Ui, entry: &mut Map<String, Value>) -> bool {
     changed
 }
 
+/// The context menu item of a clip copied from `program`; returns the
+/// program when it is picked.
+pub(super) fn menu_item(ui: &mut egui::Ui, program: Option<&str>) -> Option<String> {
+    let program = program.filter(|program| !program.trim().is_empty())?;
+    let label = strings::text("popup.program_rules").replace("{program}", program);
+    if !ui.button(label).clicked() {
+        return None;
+    }
+    ui.close();
+    Some(program.to_string())
+}
+
 impl RulesEditor {
     /// Show `list`, the staged or else the saved rules. Rows holding text
     /// that cannot be saved stay until it is fixed or reverted.
@@ -221,18 +265,39 @@ impl RulesEditor {
         self.seen = Some(list.clone());
     }
 
+    /// Go to `program`'s own rule. Without one, add a rule for it above the
+    /// first `*` rule, which would otherwise decide for it.
+    pub(super) fn focus(&mut self, program: &str) {
+        let index = self
+            .rows
+            .iter()
+            .position(|row| row.names(program))
+            .unwrap_or_else(|| {
+                let at = self
+                    .rows
+                    .iter()
+                    .position(|row| row.app().trim() == "*")
+                    .unwrap_or(self.rows.len());
+                self.rows.insert(at, Row::new(json!({"app": program})));
+                self.added = true;
+                at
+            });
+        self.focus = Some(index);
+    }
+
     /// Draw the rules. After a change: the list to stage, or `Err` while it
     /// holds something that cannot be saved.
     pub(super) fn show(&mut self, ui: &mut egui::Ui) -> Option<Result<Value, ()>> {
         ui.label(strings::text("config.rules_help"));
-        let mut changed = false;
+        let mut changed = std::mem::take(&mut self.added);
+        let focus = self.focus.take();
         let mut swap = None;
         let mut remove = None;
         let count = self.rows.len();
         for (index, row) in self.rows.iter_mut().enumerate() {
             ui.push_id(("rule", index), |ui| {
                 ui.group(|ui| {
-                    changed |= row.show(ui);
+                    changed |= row.show(ui, focus == Some(index));
                     ui.horizontal(|ui| {
                         let up = egui::Button::new(strings::text("config.rules_up"));
                         if ui.add_enabled(index > 0, up).clicked() {
