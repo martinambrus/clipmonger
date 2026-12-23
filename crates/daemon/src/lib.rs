@@ -3610,14 +3610,6 @@ impl DaemonState {
         }
     }
 
-    /// Whether native capture needs source identities for Office splitting.
-    #[must_use]
-    pub fn office_source_identity_needed(&self) -> bool {
-        self.config
-            .lock()
-            .is_ok_and(|cfg| !cfg.privacy.strict && !cfg.monitor.office_picture_split.is_empty())
-    }
-
     /// Replace the stored config (call once at startup with the loaded one).
     pub fn set_config(&self, config: clipmonger_core::Config) {
         self.publish_config(config);

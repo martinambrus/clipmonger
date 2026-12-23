@@ -610,3 +610,100 @@ fn content_another_clip_still_holds_stays() {
     let reply = desk.delete(formatted);
     desk.assert_kept(&reply, "secret");
 }
+
+impl Desk {
+    /// Give the other program's clipboard window a `WM_CLASS`, through its
+    /// client leader as toolkits do.
+    /// The name lasts as long as the returned connection.
+    #[must_use]
+    fn name_app(&mut self, class: &str) -> x11rb::rust_connection::RustConnection {
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        self.put(&text("before the program has a name"));
+        let (conn, screen) = x11rb::connect(Some(&self.display.1)).unwrap();
+        let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+        let owner = conn
+            .get_selection_owner(atom(b"CLIPBOARD"))
+            .unwrap()
+            .reply()
+            .unwrap()
+            .owner;
+        let leader = conn.generate_id().unwrap();
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            leader,
+            conn.setup().roots[screen].root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        let class = format!("{class}\0{class}\0");
+        x11rb::wrapper::ConnectionExt::change_property8(
+            &conn,
+            PropMode::REPLACE,
+            leader,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            class.as_bytes(),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        x11rb::wrapper::ConnectionExt::change_property32(
+            &conn,
+            PropMode::REPLACE,
+            owner,
+            atom(b"WM_CLIENT_LEADER"),
+            AtomEnum::WINDOW,
+            &[leader],
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn
+    }
+
+    /// Copy and report why it was not stored, if it was not.
+    fn try_copy(&mut self, value: &str) -> Option<&'static str> {
+        *self.state.last_skip.lock().unwrap() = None;
+        self.app.write(&text(value)).unwrap();
+        let stored = self.pump();
+        let reason = self
+            .state
+            .last_skip
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.reason);
+        assert_eq!(stored, reason.is_none(), "{value}: {reason:?}");
+        reason
+    }
+}
+
+#[test]
+fn a_program_rule_applies_to_x11_copies() {
+    let Some(mut desk) = desk("live-rule") else {
+        return;
+    };
+    let _editor = desk.name_app("editor");
+    assert_eq!(desk.try_copy("no rules"), None);
+    desk.state.config.lock().unwrap().privacy.rules =
+        serde_json::from_value(json!([{"app": "editor", "store": false}])).unwrap();
+    assert_eq!(desk.try_copy("refused"), Some("rule"));
+    desk.state.config.lock().unwrap().privacy.rules =
+        serde_json::from_value(json!([{"app": "editor"}])).unwrap();
+    desk.state
+        .config
+        .lock()
+        .unwrap()
+        .privacy
+        .only_listed_programs = true;
+    assert_eq!(desk.try_copy("listed"), None);
+}

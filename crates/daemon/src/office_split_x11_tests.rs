@@ -153,7 +153,6 @@ fn office_split_x11_helper_leader() {
     let mut monitor = X11Monitor::connect_with_capture_snapshot(
         Some(&display.1),
         opts.clone(),
-        Arc::new(|| true),
         Arc::clone(&snapshot),
     )
     .unwrap();
@@ -189,13 +188,9 @@ fn office_split_x11_helper_leader() {
     // The daemon resubscribes with a new monitor (main.rs), which snapshots
     // the owner that is already there.
     drop(monitor);
-    let mut monitor = X11Monitor::connect_with_capture_snapshot(
-        Some(&display.1),
-        opts.clone(),
-        Arc::new(|| true),
-        snapshot,
-    )
-    .unwrap();
+    let mut monitor =
+        X11Monitor::connect_with_capture_snapshot(Some(&display.1), opts.clone(), snapshot)
+            .unwrap();
     monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
     let again = monitor
         .poll(Duration::from_secs(5))

@@ -528,10 +528,6 @@ fn setup_x11_backend(
     };
     use clipmonger_platform::types::SubscribeKind;
 
-    let source_policy: Arc<dyn Fn() -> bool + Send + Sync> = {
-        let state = Arc::clone(state);
-        Arc::new(move || state.office_source_identity_needed())
-    };
     let transfer = match X11Transfer::connect_with_capture_policy(None, Arc::new(|| true)) {
         Ok(transfer) => Some(Arc::new(transfer)),
         Err(e) => {
@@ -564,7 +560,6 @@ fn setup_x11_backend(
             X11Monitor::connect_with_capture_snapshot(
                 None,
                 monitor_opts.clone(),
-                Arc::clone(&source_policy),
                 x11_capture_snapshot(transfer.clone()),
             )
         },
@@ -613,7 +608,6 @@ fn setup_x11_backend(
                             X11Monitor::connect_with_capture_snapshot(
                                 None,
                                 monitor_opts_clone.clone(),
-                                Arc::clone(&source_policy),
                                 x11_capture_snapshot(transfer.borrow().clone()),
                             )
                         },

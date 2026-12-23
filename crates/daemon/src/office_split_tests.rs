@@ -656,20 +656,6 @@ pub(super) fn runtime_log_child(test: &str) -> bool {
     false
 }
 
-#[test]
-fn office_split_native_source_policy_tracks_live_split_and_privacy() {
-    let (_dir, state) = tests::fresh_state("office-split-source-policy");
-    state.config.lock().unwrap().monitor.ignores = vec!["soffice".into()];
-    assert!(!state.office_source_identity_needed());
-    configure(&state, &["soffice"]);
-    assert!(state.office_source_identity_needed());
-    state.config.lock().unwrap().privacy.strict = true;
-    assert!(!state.office_source_identity_needed());
-    state.config.lock().unwrap().privacy.strict = false;
-    configure(&state, &[]);
-    assert!(!state.office_source_identity_needed());
-}
-
 #[cfg(linux_x11)]
 #[path = "office_split_x11_tests.rs"]
 mod x11;
