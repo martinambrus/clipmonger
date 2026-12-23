@@ -46,6 +46,19 @@ pub fn caps_for(xtest: bool, tray_available: bool) -> BackendCaps {
     caps
 }
 
+/// Capabilities when the display did not answer the probe: paste cannot be
+/// promised, but nothing says `XTest` is missing.
+#[cfg(unix)]
+pub(crate) fn unreachable_display_caps() -> BackendCaps {
+    let mut caps = normal_caps();
+    caps.paste.level = Level::Degraded;
+    caps.paste.reason = "X display unreachable".to_string();
+    // The daemon replaces notes with this prefix when it probes again.
+    caps.notes
+        .push("paste Degraded: X display unreachable".to_string());
+    caps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
