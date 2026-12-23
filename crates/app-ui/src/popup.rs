@@ -178,7 +178,8 @@ pub fn display_preview_cut(preview: &str, width: u32, lines: u32) -> (String, bo
 
 /// Whether a special key reaches the view-model while the search field is
 /// being edited: navigation and commit keys forward, text-editing keys stay
-/// with the field (Delete there edits text, never soft-deletes a clip).
+/// with the field. Delete is the field's too, except where it has no text to
+/// delete; the caller decides that from the caret.
 #[must_use]
 pub fn forwards_key_when_editing(name: &str) -> bool {
     matches!(

@@ -179,6 +179,16 @@ fn click_action(name: &str) -> Option<keymap::Action> {
     }
 }
 
+/// Whether Delete has nothing to remove from the text field `id`: it is
+/// empty, or its caret is at the end with nothing selected.
+fn delete_leaves_text(ctx: &egui::Context, id: egui::Id, text: &str) -> bool {
+    let end = text.chars().count();
+    end == 0
+        || egui::TextEdit::load_state(ctx, id)
+            .and_then(|state| state.cursor.char_range())
+            .is_none_or(|range| range.primary.index.0 == end && range.secondary.index.0 == end)
+}
+
 /// The key press as the popup and the key editor name it, or `None` for a key
 /// that cannot be bound.
 pub(super) fn key_event(
@@ -461,7 +471,13 @@ impl PopupApp {
     }
 
     /// Forward special keys to the view-model; typing stays in the field.
-    fn handle_keys(&mut self, ctx: &egui::Context, search_focused: bool, events: &[egui::Event]) {
+    fn handle_keys(
+        &mut self,
+        ctx: &egui::Context,
+        search_focused: bool,
+        delete_free: bool,
+        events: &[egui::Event],
+    ) {
         if events
             .iter()
             .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
@@ -504,7 +520,11 @@ impl PopupApp {
             let name = event.key.as_str();
             let unmodified = !event.ctrl && !event.alt && !event.super_key;
             let editing = search_focused && unmodified;
-            if editing && !popup::forwards_key_when_editing(name) && !name.starts_with('F') {
+            // Delete is the list's when the field had nothing to delete. A
+            // held key stays with the field that it started to edit.
+            let delete = name == "Delete" && delete_free && !repeat;
+            if editing && !delete && !popup::forwards_key_when_editing(name) && !name.starts_with('F')
+            {
                 continue;
             }
             let permanent = self.permanent_view();
@@ -793,6 +813,7 @@ impl PopupApp {
         let mut pin_row: Option<usize> = Option::None;
         let mut delete_row: Option<usize> = Option::None;
         let mut search_focused = false;
+        let mut delete_free = false;
         let mut first_page = false;
         let mut previous_page = false;
         let mut next_page = false;
@@ -862,6 +883,8 @@ impl PopupApp {
                 }
             }
             if !editing {
+                delete_free = delete_leaves_text(ui.ctx(), search_id, &query);
+                let before = query.clone();
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut query)
                         .id(search_id)
@@ -871,6 +894,7 @@ impl PopupApp {
                     field.request_focus();
                 }
                 search_focused = field.has_focus();
+                delete_free &= query == before;
             }
             if editing {
                 let height = (content_bottom - ui.cursor().top()).max(0.0);
@@ -1402,7 +1426,7 @@ impl PopupApp {
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.
         if !editing && self.make_permanent.is_none() && !self.qr.visible() {
-            self.handle_keys(ui.ctx(), search_focused, &events);
+            self.handle_keys(ui.ctx(), search_focused, delete_free, &events);
         }
         self.last_query.clone_from(&self.vm.query);
     }
