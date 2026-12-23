@@ -6,8 +6,8 @@ delivers it to the target window. The **Popup paste delivery** setting
 
 | Value | Name in this guide | Platforms |
 |---|---|---|
-| `clipboard_restore` (default) | Clipboard + Ctrl+V | Windows, macOS, Linux |
-| `unicode_inject` | Unicode injection | Windows, macOS |
+| **Through the clipboard** (`clipboard_restore`, default) | Clipboard + Ctrl+V | Windows, macOS, Linux |
+| **Type the text** (`unicode_inject`) | Unicode injection | Windows, macOS |
 
 ## Clipboard + Ctrl+V
 
@@ -50,7 +50,7 @@ Restoring applies on Windows, macOS and X11 desktops.
 
 ## Unicode injection
 
-With `unicode_inject`, Clipmonger types the clip's text into the target as
+With **Type the text** (`unicode_inject`), Clipmonger types the clip's text into the target as
 synthetic keystrokes. The clipboard is not touched.
 
 - Only text is typed. Formatting is not carried over.

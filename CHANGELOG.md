@@ -7,6 +7,17 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Export history, permanent clips and settings to a file (Settings › Databases,
+  or `clipmonger-cli export`), and import them after a check that lists what
+  would change. An import adds to what you have. The file is not encrypted.
+
+- Import the history and the permanent clips of ArsClip.
+
+- Share a group of permanent clips with **Export this group…**.
+
+- Reset one settings page or all settings to their defaults (Settings ›
+  Advanced). Clips stay, and privacy lists are kept unless you choose otherwise.
+
 - Select several clips in the popup with Ctrl+click, Shift+click or
   Ctrl+Space, then paste them together in that order, paste them one by one
   with a new hotkey, or delete them at once. **Between clips pasted together**
@@ -226,6 +237,14 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- A very long list of permanent clips no longer fails to load, and a very large
+  clip no longer hides the older history after it.
+
+- **Rules per program** that skip pictures skip every picture format.
+
+- Settings shows its choices in words, such as **At the mouse pointer** instead
+  of `cursor`. Popup keys that edit the search field cannot be chosen.
 
 - **Windows: the ignore list.** A copy from an ignored program was left out
   only until that program closed or was taken off the list, and then stored.
