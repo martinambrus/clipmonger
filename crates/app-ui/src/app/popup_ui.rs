@@ -82,8 +82,14 @@ pub(super) fn hinted_row(
                     right - hint.size().x,
                     ui.min_rect().center().y - hint.size().y / 2.0,
                 );
-                ui.painter()
-                    .galley(pos, hint, ui.visuals().weak_text_color());
+                // Weak text is barely readable on the selection background.
+                if selected {
+                    ui.painter()
+                        .galley_with_override_text_color(pos, hint, visuals.text_color());
+                } else {
+                    ui.painter()
+                        .galley(pos, hint, ui.visuals().weak_text_color());
+                }
             }
             if selected || response.hovered() || response.has_focus() {
                 ui.painter().set(
