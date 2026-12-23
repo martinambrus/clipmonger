@@ -884,7 +884,6 @@ fn setup_macos_backend(
     };
     let mut denylist = config.monitor.ignores.clone();
     denylist.extend(config.privacy.denylist.iter().cloned());
-    state.use_x11_live_clipboard(denylist.clone());
     let monitor_opts = MonitorOpts {
         poll_ms: config.monitor.poll_ms,
         denylist,
