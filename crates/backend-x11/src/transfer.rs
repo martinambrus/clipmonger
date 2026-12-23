@@ -14,6 +14,7 @@ use std::time::Duration;
 use clipmonger_platform::traits::ClipboardTransfer;
 use clipmonger_platform::types::{Affinity, CaptureOrigin, Error, PayloadMap, Result};
 use x11rb14::connection::Connection as _;
+use x11rb14::protocol::xfixes;
 use x11rb14::protocol::xproto::{self, Window};
 use x11rb14::protocol::Event;
 
@@ -285,6 +286,12 @@ impl X11Transfer {
             let (conn, screen) = session::connect(display_name.as_deref())?;
             let win = session::create_window(&conn, screen)?;
             let atoms = Atoms::intern(&conn)?;
+            let selection = if primary {
+                atoms.primary
+            } else {
+                atoms.clipboard
+            };
+            watch_acquisitions(&conn, win, selection);
             let serving = Arc::new(ServingConn {
                 conn: Mutex::new(conn),
                 atoms,
@@ -528,6 +535,27 @@ impl Drop for X11Transfer {
     }
 }
 
+/// Ask to be told when `win` takes `selection`, for the time `TIMESTAMP`
+/// reports. Without `XFixes` the request's own time is reported instead.
+fn watch_acquisitions(
+    conn: &x11rb14::rust_connection::RustConnection,
+    win: Window,
+    selection: xproto::Atom,
+) {
+    session::bounded(conn, std::time::Instant::now() + TRANSFER_TIMEOUT, || {
+        xfixes::query_version(conn, 5, 0).ok()?.reply().ok()?;
+        xfixes::select_selection_input(
+            conn,
+            win,
+            selection,
+            xfixes::SelectionEventMask::SET_SELECTION_OWNER,
+        )
+        .ok()?
+        .check()
+        .ok()
+    });
+}
+
 /// Answer conversions of our owned window until `stop`.
 fn serve_loop(
     serving: &Arc<ServingConn>,
@@ -576,6 +604,11 @@ fn serve_loop(
                         event.atom,
                         &mut guard.server,
                     );
+                }
+            }
+            Some(Event::XfixesSelectionNotify(event)) => {
+                if let Ok(mut guard) = shared.lock() {
+                    guard.server.note_owner_change(&event);
                 }
             }
             Some(_) => {}

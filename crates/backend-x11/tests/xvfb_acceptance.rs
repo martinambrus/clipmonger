@@ -3723,3 +3723,146 @@ fn manager_selection_offers_only_its_own_targets() {
         ]
     );
 }
+
+// ---------------------------------------------------------------------------
+// Owner-side ICCCM details: TIMESTAMP and obsolete requestors
+// ---------------------------------------------------------------------------
+
+/// A client that records when `selection` changes owner.
+fn owner_change_watch(display: &str, selection: &[u8]) -> x11rb14::rust_connection::RustConnection {
+    use x11rb14::connection::Connection as _;
+    use x11rb14::protocol::xfixes;
+    let (conn, screen) = x11rb14::connect(Some(display)).expect("watch connect");
+    let root = conn.setup().roots[screen].root;
+    xfixes::query_version(&conn, 5, 0)
+        .expect("xfixes")
+        .reply()
+        .expect("xfixes reply");
+    let atom = x11rb14::protocol::xproto::intern_atom(&conn, false, selection)
+        .expect("intern")
+        .reply()
+        .expect("intern reply")
+        .atom;
+    xfixes::select_selection_input(
+        &conn,
+        root,
+        atom,
+        xfixes::SelectionEventMask::SET_SELECTION_OWNER,
+    )
+    .expect("select")
+    .check()
+    .expect("select check");
+    conn
+}
+
+fn acquisition_time(watch: &x11rb14::rust_connection::RustConnection) -> u32 {
+    use x11rb14::connection::Connection as _;
+    poll_until(Duration::from_secs(5), || {
+        while let Some(event) = watch.poll_for_event().expect("poll") {
+            if let x11rb14::protocol::Event::XfixesSelectionNotify(notify) = event {
+                return Some(notify.selection_timestamp);
+            }
+        }
+        None
+    })
+    .expect("owner change")
+}
+
+/// The owner's `TIMESTAMP` answer to a request made well after `acquired`.
+fn asked_timestamp(display: &str, selection: &[u8], acquired: u32) -> Vec<u32> {
+    let (conn, win) = make_scratch(display).expect("requestor window");
+    let property = intern(&conn, b"TIME_PROBE");
+    conn.convert_selection(
+        win,
+        intern(&conn, selection),
+        intern(&conn, b"TIMESTAMP"),
+        property,
+        acquired.wrapping_add(60_000),
+    )
+    .expect("convert")
+    .check()
+    .expect("convert check");
+    conn.flush().expect("flush");
+    assert_eq!(wait_notify(&conn).property, property);
+    xproto::get_property(&conn, true, win, property, xproto::AtomEnum::ANY, 0, 4)
+        .expect("timestamp")
+        .reply()
+        .expect("timestamp value")
+        .value32()
+        .expect("one CARD32")
+        .collect()
+}
+
+#[test]
+fn timestamp_is_the_time_the_selection_was_acquired() {
+    let Some((_guard, xvfb)) = fixture("timestamp_is_the_time_the_selection_was_acquired") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    for (selection, primary) in [(&b"CLIPBOARD"[..], false), (&b"PRIMARY"[..], true)] {
+        let owner = if primary {
+            X11Transfer::connect_primary(Some(display.as_str()))
+        } else {
+            X11Transfer::connect(Some(display.as_str()))
+        }
+        .expect("owner connect");
+        let watch = owner_change_watch(&display, selection);
+        owner
+            .write(&[("text/plain;charset=utf-8".to_string(), b"when".to_vec())])
+            .expect("owner write");
+        let acquired = acquisition_time(&watch);
+        assert_eq!(asked_timestamp(&display, selection, acquired), [acquired]);
+    }
+}
+
+#[test]
+fn manager_timestamp_is_the_time_the_selection_was_acquired() {
+    let Some((_guard, xvfb)) = fixture("manager_timestamp_is_the_time_it_was_acquired") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let watch = owner_change_watch(&display, b"CLIPBOARD_MANAGER");
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let acquired = acquisition_time(&watch);
+    assert_eq!(
+        asked_timestamp(&display, b"CLIPBOARD_MANAGER", acquired),
+        [acquired]
+    );
+}
+
+/// Obsolete requestors name no property; ICCCM 2.2 says to use the target.
+#[test]
+fn a_request_without_a_property_is_answered_in_the_target_atom() {
+    let Some((_guard, xvfb)) = fixture("a_request_without_a_property") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let owner = X11Transfer::connect(Some(display.as_str())).expect("owner connect");
+    owner
+        .write(&[("text/plain;charset=utf-8".to_string(), b"old".to_vec())])
+        .expect("owner write");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    let utf8 = intern(&conn, b"UTF8_STRING");
+    conn.convert_selection(
+        win,
+        intern(&conn, b"CLIPBOARD"),
+        utf8,
+        x11rb::NONE,
+        x11rb::CURRENT_TIME,
+    )
+    .expect("convert")
+    .check()
+    .expect("convert check");
+    conn.flush().expect("flush");
+    assert_eq!(wait_notify(&conn).property, utf8);
+    let value = xproto::get_property(&conn, true, win, utf8, xproto::AtomEnum::ANY, 0, 16)
+        .expect("data")
+        .reply()
+        .expect("data value")
+        .value;
+    assert_eq!(value, b"old");
+}
