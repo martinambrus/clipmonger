@@ -1896,6 +1896,14 @@ pub(crate) mod silent_server {
             Self::serve(Some(setup_reply()))
         }
 
+        /// As [`Self::after_setup`], and the first requests are answered
+        /// with `replies` before the server goes silent.
+        pub(crate) fn after_setup_answering(replies: &[u8]) -> Self {
+            let mut greeting = setup_reply();
+            greeting.extend_from_slice(replies);
+            Self::serve(Some(greeting))
+        }
+
         fn serve(greeting: Option<Vec<u8>>) -> Self {
             let (listener, number) = (200..300u16)
                 .find_map(|number| {

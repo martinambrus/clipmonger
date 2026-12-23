@@ -18,6 +18,7 @@ use crate::session::{self, TRANSFER_TIMEOUT};
 use crate::transfer::{window_exists, X11Transfer};
 use x11rb14::connection::Connection as _;
 use x11rb14::protocol::xproto::{self, ConnectionExt as _, EventMask};
+use x11rb14::rust_connection::RustConnection;
 use x11rb14::wrapper::ConnectionExt as _;
 
 /// Dwell holding the clip on the clipboard before the guarded restore.
@@ -707,6 +708,18 @@ fn mapped_chord(mut method: PasteMethod, min: u8, per: usize, map: &[u32]) -> Re
         .collect()
 }
 
+/// Ask for XTEST while the wait can still be bounded: otherwise the first
+/// synthetic key asks for it and waits for the answer for ever.
+fn query_xtest(conn: &RustConnection) -> Result<()> {
+    use x11rb14::connection::RequestConnection as _;
+
+    session::answered(conn, "XTEST", || {
+        conn.extension_information(x11rb14::protocol::xtest::X11_EXTENSION_NAME)
+            .map(drop)
+    })?
+    .map_err(|e| Error::Io(format!("x11 XTEST query failed: {e}")))
+}
+
 fn send_paste_chord(display: Option<&str>, method: PasteMethod) -> Result<()> {
     use x11rb14::protocol::xtest::ConnectionExt as _;
 
@@ -719,6 +732,7 @@ fn send_paste_chord(display: Option<&str>, method: PasteMethod) -> Result<()> {
         .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?;
     let map = session::answered(&conn, "keymap", || cookie.reply())?
         .map_err(|e| Error::Io(format!("x11 keymap reply failed: {e}")))?;
+    query_xtest(&conn)?;
     let per = usize::from(map.keysyms_per_keycode);
     let chord = mapped_chord(method, min, per, &map.keysyms)?;
     let sent = press_and_release(&chord, |press, keycode| {
@@ -756,6 +770,7 @@ fn press_shift_left(display: Option<&str>, presses: usize) -> Result<()> {
             .ok_or_else(|| Error::Unavailable(format!("no keycode mapped to keysym {keysym:#x}")))
     };
     let (shift, left) = (keycode(XK_SHIFT_L)?, keycode(XK_LEFT)?);
+    query_xtest(&conn)?;
     let send = |press: bool, code: u8| {
         let kind = if press {
             xproto::KEY_PRESS_EVENT
@@ -1030,6 +1045,42 @@ mod silent_server_tests {
         assert_eq!(
             (modifiers, keys, chord, select, refocus),
             (Some(true), Some(true), Some(true), Some(true), Some(()))
+        );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod silent_xtest_tests {
+    use super::*;
+    use crate::session::silent_server::{finishes, reply, SilentDisplay};
+
+    /// The answer to the first request: a keymap holding the keys of a paste
+    /// and of a selection, one keysym for each of the 248 keycodes.
+    fn keymap_reply() -> Vec<u8> {
+        let mut map = [0_u32; 248];
+        map[..4].copy_from_slice(&[XK_CONTROL_L, XK_V, XK_SHIFT_L, XK_LEFT]);
+        // The first field of this reply is padding; its length is in words.
+        let mut bytes = reply(1, 0).to_vec();
+        bytes[1] = 1;
+        bytes[4..8].copy_from_slice(&248_u32.to_ne_bytes());
+        bytes.extend(map.iter().flat_map(|keysym| keysym.to_ne_bytes()));
+        bytes
+    }
+
+    #[test]
+    fn synthetic_keys_give_up_when_the_server_stops_after_the_keymap() {
+        let server = SilentDisplay::after_setup_answering(&keymap_reply());
+        let name = server.name.clone();
+        let chord = finishes(move || send_paste_chord(Some(&name), PasteMethod::CtrlV));
+        assert!(
+            matches!(chord, Some(Err(Error::Timeout(_)))),
+            "paste chord: {chord:?}"
+        );
+        let name = server.name.clone();
+        let select = finishes(move || press_shift_left(Some(&name), 1));
+        assert!(
+            matches!(select, Some(Err(Error::Timeout(_)))),
+            "selection keys: {select:?}"
         );
     }
 }
