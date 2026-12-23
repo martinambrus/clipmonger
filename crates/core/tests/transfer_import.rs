@@ -935,3 +935,30 @@ fn an_import_leaves_at_most_a_thousand_groups() {
     assert_eq!(done.permanents.new, 2, "existing groups still take clips");
     assert_eq!(done.new_groups.count, room as u64);
 }
+
+#[test]
+fn a_file_with_too_many_blank_lines_is_refused() {
+    let to = profile("blank");
+    let refused = |name: &str, content: Vec<u8>| {
+        let file = to.file(name, content);
+        matches!(
+            rules().try_plan(&to, &file),
+            Err(TransferError::BadFile("too many blank lines"))
+        )
+    };
+    let record = "{\"text\":\"a\"}\n";
+    let most = format!("{record}{}", "\n \t\r\n".repeat(5_000));
+    assert_eq!(
+        rules().plan(&to, &to.file("most.jsonl", &most)).history.new,
+        1
+    );
+    assert!(refused("over.jsonl", format!("{most}\n").into_bytes()));
+    // Every entry of an archive counts.
+    let half = "\n".repeat(5_001);
+    let zip = zip_of(&[
+        ("manifest.toml", MANIFEST),
+        ("permanents.jsonl", &half),
+        ("history.jsonl", &half),
+    ]);
+    assert!(refused("over.zip", zip));
+}
