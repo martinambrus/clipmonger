@@ -333,6 +333,10 @@ pub struct PopupVm {
     /// String id of the capture note: "ignore next copy" armed, or why the
     /// latest copy was not stored, while recent.
     capture_note: Option<&'static str>,
+    /// Whether the clipboard of a refused copy can be emptied, and what came
+    /// of asking.
+    clear_offered: bool,
+    clear_note: Option<&'static str>,
     /// Banner text for a popup chord another application holds.
     hotkey_conflict: String,
     keymap: keymap::Keymap,
@@ -374,6 +378,8 @@ impl PopupVm {
             offline: false,
             paused: false,
             capture_note: None,
+            clear_offered: false,
+            clear_note: None,
             hotkey_conflict: String::new(),
             keymap: keymap::Keymap::defaults(),
         }
@@ -504,11 +510,46 @@ impl PopupVm {
     /// copy" is armed, and the reason (`status.last_skip.reason`) the latest
     /// copy was not stored, or `None` when it was stored or long ago.
     pub fn set_capture_notes(&mut self, skip_next: bool, last_skip: Option<&str>) {
-        self.capture_note = if skip_next {
+        let note = if skip_next {
             Some("popup.skip_next_armed")
         } else {
             last_skip.and_then(skip_reason_text_id)
         };
+        if note != self.capture_note {
+            self.clear_note = None;
+        }
+        self.capture_note = note;
+    }
+
+    /// The daemon's `clear_refused` flag.
+    pub fn set_clear_offered(&mut self, offered: bool) {
+        if offered {
+            self.clear_note = None;
+        }
+        self.clear_offered = offered;
+    }
+
+    /// Whether to show the "Clear clipboard" button.
+    #[must_use]
+    pub fn clear_offered(&self) -> bool {
+        self.clear_offered
+    }
+
+    /// The daemon's answer to "Clear clipboard". The offer stays when it
+    /// could not tell.
+    pub fn refused_cleared(&mut self, status: &str) {
+        let (note, offered) = match status {
+            "emptied" => ("popup.clipboard_cleared", false),
+            "changed" => ("popup.clipboard_changed", false),
+            _ => ("popup.clipboard_not_cleared", true),
+        };
+        self.clear_note = Some(note);
+        self.clear_offered = offered;
+    }
+
+    /// An answer from before the popup was closed is no longer news.
+    pub fn forget_clear_note(&mut self) {
+        self.clear_note = None;
     }
 
     /// Drop one clip after the server confirms the delete.
@@ -621,7 +662,7 @@ impl PopupVm {
                 .unwrap_or(self.clips.len());
             strings::counted("popup.count", total)
         };
-        match self.capture_note {
+        match self.clear_note.or(self.capture_note) {
             Some(id) => format!("{count} · {}", strings::text(id)),
             None => count,
         }

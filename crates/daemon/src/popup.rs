@@ -1646,6 +1646,24 @@ mod tests {
 
     #[cfg(linux_wayland)]
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_copy_is_cleared_through_the_extension() {
+        let (state, sock, _) = served("clear-refused").await;
+        state.set_extension_connected(true);
+        let report = json!({"event":{"sensitive":true},"payloads":{},"token":"e:3"});
+        state.handle("capture.report", &report).unwrap();
+        assert_eq!(state.status_reply()["clear_refused"], true);
+        let clear =
+            || state.handle("clipboard.clear_refused", &json!({})).unwrap()["clipboard"].clone();
+        assert_eq!(clear(), "unknown", "nothing listens");
+        let seen = fake_clearer(&state, &sock, "done");
+        assert_eq!(clear(), "emptied");
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(params["token"], "e:3");
+        assert_eq!(state.status_reply()["clear_refused"], false);
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
     async fn extension_copy_disables_input_and_chooses_primary_format() {
         let (state, sock, _) = served("copy-assist").await;
         let seen = fake_extension(&sock, |params| match params["mime"].as_str() {

@@ -17,6 +17,8 @@ use std::time::Instant;
 struct Board {
     token: String,
     emptied: usize,
+    /// Text a password manager marked, readable without a token.
+    hinted: Option<&'static str>,
 }
 
 struct Fake(Arc<Mutex<Board>>);
@@ -32,10 +34,12 @@ impl LiveClipboard for Fake {
         &self,
         _: Instant,
     ) -> clipmonger_platform::types::Result<Option<Box<dyn LiveSelection + '_>>> {
+        let mut held = event(None);
+        held.sensitive = self.0.lock().unwrap().hinted.is_some();
         Ok(Some(Box::new(Held {
             board: Arc::clone(&self.0),
             token: String::new(),
-            event: event(None),
+            event: held,
         })))
     }
 }
@@ -45,7 +49,12 @@ impl LiveSelection for Held {
         &self.event
     }
     fn read(&mut self, _: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
-        Err(Error::Unavailable("not readable".into()))
+        self.board
+            .lock()
+            .unwrap()
+            .hinted
+            .map(|text| text.as_bytes().to_vec())
+            .ok_or_else(|| Error::Unavailable("not readable".into()))
     }
     fn recall(&mut self, token: &str) -> bool {
         self.token = token.to_string();
@@ -53,7 +62,7 @@ impl LiveSelection for Held {
     }
     fn replace_if_unchanged(self: Box<Self>, _: Replacement<'_>) -> Replaced {
         let mut board = self.board.lock().unwrap();
-        if board.token != self.token {
+        if board.hinted.is_none() && board.token != self.token {
             return Replaced::Changed;
         }
         board.emptied += 1;
@@ -99,6 +108,7 @@ fn board(state: &DaemonState, origin: &'static str, token: &str) -> Arc<Mutex<Bo
     let board = Arc::new(Mutex::new(Board {
         token: token.to_string(),
         emptied: 0,
+        hinted: None,
     }));
     state.set_live_clipboard(origin, Arc::new(Fake(Arc::clone(&board))));
     board
@@ -138,4 +148,75 @@ fn an_event_without_formats_is_not_a_copy_or_a_skip() {
     assert!(state.status_reply()["last_skip"].is_null());
     let listed = state.handle("history.list", &json!({})).unwrap();
     assert_eq!(listed["clips"], json!([]));
+}
+
+/// A copy refused as private.
+fn private_copy(state: &DaemonState, origin: &str, sequence: Option<u32>, ignored_app: bool) {
+    let mut copy = event(sequence);
+    copy.sensitive = true;
+    copy.ignored_app = ignored_app;
+    assert!(!state.capture_event(origin, &copy, &Text, |_| {}).unwrap());
+}
+
+fn offered(state: &DaemonState) -> bool {
+    state.status_reply()["clear_refused"] == true
+}
+
+fn clear_refused(state: &DaemonState) -> String {
+    let reply = state.handle("clipboard.clear_refused", &json!({})).unwrap();
+    reply["clipboard"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_refused_copy_can_be_cleared_once() {
+    for (origin, ignored_app) in [("windows", false), ("macos", true)] {
+        let (_dir, state) = fresh_state("refused-clear");
+        let board = board(&state, origin, "9");
+        assert!(!offered(&state));
+        private_copy(&state, origin, Some(9), ignored_app);
+        assert!(offered(&state), "{origin}");
+        assert_eq!(clear_refused(&state), "emptied", "{origin}");
+        assert_eq!(board.lock().unwrap().emptied, 1);
+        assert!(!offered(&state));
+    }
+}
+
+#[test]
+fn a_newer_copy_withdraws_the_offer() {
+    let (_dir, state) = fresh_state("refused-newer");
+    let board = board(&state, "windows", "9");
+    private_copy(&state, "windows", Some(9), false);
+    assert!(state
+        .capture_event("windows", &event(Some(10)), &Text, |_| {})
+        .unwrap());
+    assert!(!offered(&state));
+    assert_eq!(clear_refused(&state), "changed");
+    assert_eq!(board.lock().unwrap().emptied, 0);
+}
+
+#[test]
+fn a_clipboard_that_moved_on_is_left_alone() {
+    let (_dir, state) = fresh_state("refused-moved");
+    let board = board(&state, "windows", "12");
+    private_copy(&state, "windows", Some(9), false);
+    assert_eq!(clear_refused(&state), "changed");
+    assert_eq!(board.lock().unwrap().emptied, 0);
+    assert!(!offered(&state));
+}
+
+#[test]
+fn without_a_token_only_the_marked_refused_text_is_cleared() {
+    for (held, expected) in [(Some("copied"), "emptied"), (Some("other"), "changed")] {
+        let (_dir, state) = fresh_state("refused-hint");
+        let board = board(&state, "wayland", "");
+        board.lock().unwrap().hinted = held;
+        private_copy(&state, "wayland", None, false);
+        assert!(offered(&state));
+        assert_eq!(clear_refused(&state), expected, "{held:?}");
+    }
+    // A denylisted program's copy carries no hint to check.
+    let (_dir, state) = fresh_state("refused-hintless");
+    let _board = board(&state, "wayland", "");
+    private_copy(&state, "wayland", None, true);
+    assert!(!offered(&state));
 }

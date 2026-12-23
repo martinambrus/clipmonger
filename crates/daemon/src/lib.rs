@@ -4553,6 +4553,8 @@ impl DaemonState {
         macos_backend
     ))]
     pub(crate) fn forget_last_capture(&self) {
+        // Something else is about to be written over it.
+        self.set_refused(None);
         self.set_last_capture(None);
     }
 
@@ -4888,6 +4890,7 @@ impl DaemonState {
 
     /// Remember why the latest copy was not stored (see `last_skip`).
     fn note_skip(&self, reason: &'static str) {
+        self.set_refused(None);
         if let Ok(mut slot) = self.last_skip.lock() {
             *slot = Some((reason, now_ms()));
         }
@@ -4895,6 +4898,7 @@ impl DaemonState {
 
     /// The clipboard holds stored content, so the last skip note is stale.
     fn clear_skip(&self) {
+        self.set_refused(None);
         if let Ok(mut slot) = self.last_skip.lock() {
             *slot = None;
         }
@@ -5137,7 +5141,14 @@ impl DaemonState {
         let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
         let reason = if event.ignored_app { "app" } else { "private" };
         let refusal = event.sensitive.then_some(reason);
+        // A private mouse selection says nothing about the clipboard.
+        let kept = primary.then(|| self.refusal());
         if let Some(skipped) = self.mirror_or_refused(origin, refusal, event.initial, primary) {
+            if let Some(kept) = kept {
+                self.set_refused(kept);
+            } else if event.sensitive && !event.initial && !self.xwayland_mirror(origin) {
+                self.note_refused(origin, event);
+            }
             // A Klipper refill of a private copy must never stand in for it,
             // even when the earlier copy went unread.
             if event.sensitive
@@ -6251,6 +6262,7 @@ impl DaemonState {
             Some(Value::Bool(true)) => {
                 if !initial {
                     self.record_capture_privacy_skip("private")?;
+                    self.note_refused_report(params);
                 }
                 return Ok(serde_json::json!({"accepted": false}));
             }
@@ -6272,8 +6284,7 @@ impl DaemonState {
             .any(|app| report_source_ignored(Some(app), &cfg))
         {
             if !initial {
-                self.note_skip("app");
-                self.disarm_ignore_next();
+                self.skip_app_report(params);
             }
             return Ok(serde_json::json!({"accepted": false}));
         }
@@ -8348,6 +8359,7 @@ impl DaemonState {
             "monitoring_paused": self.paused(),
             "skip_next": self.skip_next_armed(),
             "paste_queue": self.refresh_paste_queue(now_ms()),
+            "clear_refused": self.refusal().is_some(),
             "last_skip": self.last_skip.lock().ok().and_then(|slot| {
                 slot.map(|(reason, at_ms)| serde_json::json!({"reason": reason, "at_ms": at_ms}))
             }),
@@ -8355,6 +8367,24 @@ impl DaemonState {
             "autostart_portable": self.autostart_is_portable(),
             "paste_params": clipmonger_ipc::proto::methods::PASTE_EXTRA_PARAMS,
         })
+    }
+
+    fn handle_clipboard(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
+        match method {
+            "clipboard.clear_done" => Ok(self.clear_done(params)),
+            "clipboard.clear_refused" => Ok(self.clear_refused()),
+            other => Err(IpcError::new(
+                "unknown_method",
+                format!("unknown method: {other}"),
+            )),
+        }
+    }
+
+    /// A copy the extension's report names as one from an ignored app.
+    fn skip_app_report(&self, params: &Value) {
+        self.note_skip("app");
+        self.disarm_ignore_next();
+        self.note_refused_report(params);
     }
 
     /// Dispatch one IPC method to a JSON result or typed wire error.
@@ -8411,7 +8441,7 @@ impl DaemonState {
                 Ok(serde_json::json!({"ok": true}))
             }
             "paste.assist_done" => Ok(self.assist_done(params)),
-            "clipboard.clear_done" => Ok(self.clear_done(params)),
+            _ if method.starts_with("clipboard.") => self.handle_clipboard(method, params),
             #[cfg(linux_wayland)]
             "paste.assist_chunk" => self.assist_chunk(params),
             "popup.open" => {

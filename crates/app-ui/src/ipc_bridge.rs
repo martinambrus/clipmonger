@@ -58,6 +58,8 @@ pub enum UiCmd {
     QueueStart(Vec<Uuid>),
     /// Empty the paste queue.
     QueueCancel,
+    /// Empty the clipboard of a copy that was refused as private.
+    ClearRefused,
     /// Pin or unpin one clip.
     PinClip(Uuid, bool),
     /// Paste one clip picked in the popup: into the target window (HWND
@@ -164,6 +166,8 @@ pub enum UiEvent {
     QueueStarted,
     /// The service emptied the paste queue.
     QueueCancelled,
+    /// How `ClearRefused` went: `emptied`, `changed` or `unknown`.
+    RefusedCleared(String),
     /// Server-confirmed pin with the stored flag.
     Pinned(Uuid, bool),
     /// Paste accepted by the daemon.
@@ -403,6 +407,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::DeleteClip(_) | UiCmd::DeleteClips(_) => "history.delete",
         UiCmd::QueueStart(_) => "paste.queue_start",
         UiCmd::QueueCancel => "paste.queue_cancel",
+        UiCmd::ClearRefused => "clipboard.clear_refused",
         UiCmd::PinClip(_, _) => "history.pin",
         UiCmd::PasteClipTo(..) | UiCmd::PasteClipsTo(..) | UiCmd::PasteClipAs(..) => {
             "paste.execute"
@@ -466,7 +471,8 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         | UiCmd::DbCompact
         | UiCmd::ListPermanents
         | UiCmd::PermGroups
-        | UiCmd::QueueCancel => serde_json::json!({}),
+        | UiCmd::QueueCancel
+        | UiCmd::ClearRefused => serde_json::json!({}),
         UiCmd::DbInfo(check) => serde_json::json!({ "check": check }),
         UiCmd::CompactHistory(request) => {
             serde_json::to_value(&request.params).unwrap_or(Value::Null)
@@ -586,6 +592,13 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         }
         (UiCmd::QueueStart(_), Ok(_)) => UiEvent::QueueStarted,
         (UiCmd::QueueCancel, Ok(_)) => UiEvent::QueueCancelled,
+        (UiCmd::ClearRefused, Ok(body)) => UiEvent::RefusedCleared(
+            body.get("clipboard")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        ),
+        (UiCmd::ClearRefused, Err(error)) => UiEvent::Error(error.message),
         (UiCmd::QueueStart(_) | UiCmd::QueueCancel, Err(error)) => UiEvent::Error(error.message),
         (UiCmd::PinClip(id, _), Ok(body)) => {
             if let Some(pinned) = body.get("pinned").and_then(Value::as_bool) {
