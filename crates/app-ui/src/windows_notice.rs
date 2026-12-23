@@ -17,9 +17,25 @@ const TRAY_GUID_PREFIX: u128 = 0x636c_6970_6d6f_6e67 << 64;
 pub fn tray_guid() -> u128 {
     static GUID: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
     *GUID.get_or_init(|| {
-        let path = std::env::current_exe()
-            .map(|path| path.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
+        let path = std::env::current_exe().map_or_else(
+            |_| {
+                // Every copy that gets here shares one identity.
+                let _ = clipmonger_core::runtime_log::global_emit(
+                    clipmonger_core::runtime_log::Role::Ui,
+                    clipmonger_core::runtime_log::Severity::Warn,
+                    "tray.identity_unavailable",
+                    &[("class", "io")],
+                );
+                String::new()
+            },
+            |path| {
+                // 8.3 names, junctions and subst drives all name one file.
+                std::fs::canonicalize(&path)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .to_lowercase()
+            },
+        );
         guid_for_path(&path)
     })
 }
