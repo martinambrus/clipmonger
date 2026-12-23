@@ -139,5 +139,9 @@ fn copy_error(error: &clipmonger_platform::types::Error) -> IpcError {
 
 fn copy_result(payloads: &[(String, Vec<u8>)]) -> Value {
     let (mime, _) = super::popup::assist_payload(payloads).expect("nonempty copy payloads");
-    serde_json::json!({"copied":true,"format":mime})
+    serde_json::to_value(clipmonger_ipc::proto::methods::CopyResult {
+        copied: true,
+        format: mime.to_string(),
+    })
+    .expect("plain fields serialize")
 }
