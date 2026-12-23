@@ -3,7 +3,10 @@
 #[cfg(target_os = "linux")]
 use super::push::Wake;
 use super::strings;
-use super::tray_logic::{icon_sizes, icon_state, menu_entries, MenuEntry, TrayAction, TrayInputs};
+use super::tray_logic::{
+    escape_mnemonic, icon_sizes, icon_state, menu_entries, menu_id_action, more_label, MenuEntry,
+    PermanentsMenu, TrayAction, TrayInputs,
+};
 
 /// One clickable Linux tray menu item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +26,22 @@ pub enum LinuxMenuRow {
     Item(LinuxMenuItem),
     /// Visual separator.
     Separator,
+    /// The permanent clips, or one of their groups; the label is escaped.
+    Submenu {
+        /// Label.
+        label: String,
+        /// Rows inside.
+        rows: Vec<LinuxMenuRow>,
+    },
+    /// One permanent clip; the label is escaped.
+    Clip {
+        /// Label.
+        label: String,
+        /// Shell action on click.
+        action: TrayAction,
+    },
+    /// A disabled line.
+    Note(String),
 }
 
 /// Map `menu_entries` output to Linux tray rows with resolved labels.
@@ -41,18 +60,55 @@ pub fn linux_menu(inputs: &TrayInputs) -> Vec<LinuxMenuRow> {
         .collect()
 }
 
-/// Shell action for one menu string id.
+/// [`linux_menu`] with the "Permanent clips" submenu after "Show popup".
+#[must_use]
+pub fn linux_menu_with(inputs: &TrayInputs, permanents: &PermanentsMenu) -> Vec<LinuxMenuRow> {
+    let mut rows = linux_menu(inputs);
+    if permanents.groups.is_empty() {
+        return rows;
+    }
+    let mut groups: Vec<LinuxMenuRow> = permanents
+        .groups
+        .iter()
+        .map(|group| {
+            let mut clips: Vec<LinuxMenuRow> = group
+                .clips
+                .iter()
+                .map(|(id, label)| LinuxMenuRow::Clip {
+                    label: escape_mnemonic(label, '_'),
+                    action: TrayAction::CopyPermanent(*id),
+                })
+                .collect();
+            if group.more > 0 {
+                clips.push(LinuxMenuRow::Note(more_label(group.more)));
+            }
+            LinuxMenuRow::Submenu {
+                label: escape_mnemonic(&group.label, '_'),
+                rows: clips,
+            }
+        })
+        .collect();
+    if permanents.more > 0 {
+        groups.push(LinuxMenuRow::Note(more_label(permanents.more)));
+    }
+    let after_show = rows
+        .iter()
+        .position(|row| matches!(row, LinuxMenuRow::Item(item) if item.id == "tray.show"))
+        .map_or(0, |at| at + 1);
+    rows.insert(
+        after_show,
+        LinuxMenuRow::Submenu {
+            label: strings::text("tray.permanents").to_string(),
+            rows: groups,
+        },
+    );
+    rows
+}
+
+/// Shell action for one menu string id of [`menu_entries`].
 #[must_use]
 pub fn action_for_id(id: &str) -> TrayAction {
-    match id {
-        "tray.show" => TrayAction::OpenPopup,
-        "tray.pause" | "tray.resume" => TrayAction::TogglePause,
-        "tray.pause_1h" => TrayAction::PauseFor1h,
-        "tray.skip_next" => TrayAction::SkipNextCopy,
-        "tray.config" => TrayAction::OpenConfig,
-        "tray.about" => TrayAction::About,
-        _ => TrayAction::Quit,
-    }
+    menu_id_action(id).unwrap_or(TrayAction::Quit)
 }
 
 /// The tray icon for `inputs` at every size, as `(edge, ARGB32 bytes)`, so the
@@ -78,6 +134,7 @@ pub fn icon_pixmaps(inputs: &TrayInputs) -> Vec<(i32, Vec<u8>)> {
 struct KsniTray {
     tx: std::sync::mpsc::Sender<TrayAction>,
     inputs: TrayInputs,
+    permanents: PermanentsMenu,
     wake: Wake,
 }
 
@@ -146,26 +203,44 @@ impl ksni::Tray for KsniTray {
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::StandardItem;
-        linux_menu(&self.inputs)
-            .into_iter()
+        self.items(linux_menu_with(&self.inputs, &self.permanents))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl KsniTray {
+    fn items(&self, rows: Vec<LinuxMenuRow>) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::{StandardItem, SubMenu};
+        rows.into_iter()
             .map(|row| match row {
                 LinuxMenuRow::Separator => ksni::MenuItem::Separator,
-                LinuxMenuRow::Item(item) => {
-                    let tx = self.tx.clone();
-                    let wake = self.wake.clone();
-                    let action = item.action.clone();
-                    ksni::MenuItem::Standard(StandardItem {
-                        label: item.label,
-                        activate: Box::new(move |_tray: &mut KsniTray| {
-                            let _ = tx.send(action.clone());
-                            wake();
-                        }),
-                        ..Default::default()
-                    })
-                }
+                LinuxMenuRow::Item(item) => self.clickable(item.label, item.action),
+                LinuxMenuRow::Clip { label, action } => self.clickable(label, action),
+                LinuxMenuRow::Submenu { label, rows } => ksni::MenuItem::SubMenu(SubMenu {
+                    label,
+                    submenu: self.items(rows),
+                    ..Default::default()
+                }),
+                LinuxMenuRow::Note(label) => ksni::MenuItem::Standard(StandardItem {
+                    label,
+                    enabled: false,
+                    ..Default::default()
+                }),
             })
             .collect()
+    }
+
+    fn clickable(&self, label: String, action: TrayAction) -> ksni::MenuItem<Self> {
+        let tx = self.tx.clone();
+        let wake = self.wake.clone();
+        ksni::MenuItem::Standard(ksni::menu::StandardItem {
+            label,
+            activate: Box::new(move |_tray: &mut KsniTray| {
+                let _ = tx.send(action.clone());
+                wake();
+            }),
+            ..Default::default()
+        })
     }
 }
 
@@ -182,6 +257,9 @@ pub struct LinuxTray {
     /// Inputs the tray shows, and the latest the app reported.
     shown: TrayInputs,
     wanted: TrayInputs,
+    /// The latest permanents, and whether the tray has yet to get them.
+    permanents: PermanentsMenu,
+    permanents_pending: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -199,6 +277,7 @@ impl LinuxTray {
             let tray = KsniTray {
                 tx,
                 inputs: snapshot,
+                permanents: PermanentsMenu::default(),
                 wake,
             };
             // A tray host (waybar, a panel) may start after us at login:
@@ -212,20 +291,37 @@ impl LinuxTray {
             degraded_reported: false,
             shown: snapshot,
             wanted: snapshot,
+            permanents: PermanentsMenu::default(),
+            permanents_pending: false,
         }
     }
 
-    /// Show `inputs` (pause/resume label, paused tint, tooltip); applied
-    /// once the service is up, and only when they changed.
-    pub fn show(&mut self, inputs: TrayInputs) {
+    /// Show `inputs` (pause/resume label, paused tint, tooltip) and the
+    /// permanent clips; applied once the service is up, and only when they
+    /// changed.
+    pub fn show(&mut self, inputs: TrayInputs, permanents: &PermanentsMenu) {
         self.wanted = inputs;
-        if self.wanted == self.shown {
+        if *permanents != self.permanents {
+            self.permanents.clone_from(permanents);
+            self.permanents_pending = true;
+        }
+        self.apply();
+    }
+
+    fn apply(&mut self) {
+        if self.wanted == self.shown && !self.permanents_pending {
             return;
         }
         if let Some(handle) = &self.handle {
             let wanted = self.wanted;
-            if handle.update(|tray| tray.inputs = wanted).is_some() {
+            let permanents = &self.permanents;
+            let updated = handle.update(|tray| {
+                tray.inputs = wanted;
+                tray.permanents.clone_from(permanents);
+            });
+            if updated.is_some() {
                 self.shown = wanted;
+                self.permanents_pending = false;
             }
         }
     }
@@ -236,8 +332,7 @@ impl LinuxTray {
             match self.ready.try_recv() {
                 Ok(Some(handle)) => {
                     self.handle = Some(handle);
-                    let wanted = self.wanted;
-                    self.show(wanted);
+                    self.apply();
                 }
                 Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.degraded_reported = true;

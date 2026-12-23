@@ -186,6 +186,8 @@ struct Rig {
     tray_polls: Arc<AtomicUsize>,
     /// The tray state the app reported at its last poll.
     tray_shown: Arc<Mutex<Option<tray_logic::TrayInputs>>>,
+    /// The permanent clips the tray was given at its last poll.
+    tray_menu: Arc<Mutex<tray_logic::PermanentsMenu>>,
     trace: Arc<Mutex<Vec<u8>>>,
     foreground: Arc<AtomicUsize>,
     requests: Arc<Mutex<Vec<Request>>>,
@@ -210,6 +212,8 @@ impl Rig {
         let polls = Arc::clone(&tray_polls);
         let tray_shown = Arc::new(Mutex::new(None));
         let shown = Arc::clone(&tray_shown);
+        let tray_menu = Arc::new(Mutex::new(tray_logic::PermanentsMenu::default()));
+        let menu = Arc::clone(&tray_menu);
         let hook = Arc::clone(&foreground);
         let hook_commands = Arc::clone(&cmd_rx);
         let hook_backlog = Arc::clone(&backlog);
@@ -218,7 +222,8 @@ impl Rig {
             profile: PathBuf::from("rig-profile"),
             cmds: cmd_tx,
             events: event_rx,
-            tray: Box::new(move |inputs| {
+            tray: Box::new(move |inputs, permanents| {
+                menu.lock().expect("tray menu").clone_from(permanents);
                 polls.fetch_add(1, Ordering::SeqCst);
                 *shown.lock().expect("tray shown") = Some(inputs);
                 std::mem::take(&mut *queue.lock().expect("tray queue"))
@@ -259,6 +264,7 @@ impl Rig {
             tray,
             tray_polls,
             tray_shown,
+            tray_menu,
             trace,
             foreground,
             requests,
@@ -1311,6 +1317,73 @@ fn rule_tray_shows_the_paused_state() {
     rig.tick();
     rig.tick();
     assert!(!rig.tray_shown.lock().unwrap().unwrap().paused);
+}
+
+// a permanents push keeps the list the tray menu shows current
+#[test]
+fn rule_permanents_push_lists_them_again() {
+    let mut rig = Rig::closed();
+    let event = clipmonger_app_ui::push::push_event("permanents.changed", json!({}))
+        .expect("the UI handles the topic");
+    rig.push(event);
+    rig.tick();
+    assert_eq!(rig.cmds(), vec![UiCmd::ListPermanents, UiCmd::PermGroups]);
+}
+
+// the tray submenu follows the lists, with the popup never opened
+#[test]
+fn rule_tray_menu_follows_the_permanent_lists() {
+    let mut rig = Rig::closed();
+    let listed = |rig: &Rig| {
+        let menu = rig.tray_menu.lock().expect("tray menu");
+        menu.groups
+            .iter()
+            .flat_map(|group| group.clips.iter().map(|(_, name)| name.clone()))
+            .collect::<Vec<_>>()
+    };
+    rig.push(UiEvent::Permanents(
+        json!({"permanents": [permanent_json(7, "Work", "Sig"), permanent_json(8, "Work", "Addr")]}),
+    ));
+    rig.push(UiEvent::PermGroups(
+        json!({"groups": [{"name": "Work", "system": false, "count": 2}]}),
+    ));
+    rig.tick();
+    assert_eq!(listed(&rig), ["Sig", "Addr"]);
+    rig.push(UiEvent::PermanentDeleted(id(7)));
+    rig.tick();
+    assert_eq!(listed(&rig), ["Addr"]);
+}
+
+// a failed tray copy is reported, not dropped
+#[test]
+fn rule_tray_copy_failure_is_an_error() {
+    let mut rig = Rig::closed();
+    rig.push(UiEvent::PermanentCopyFailed(
+        clipmonger_ipc::proto::IpcError::new("unavailable", "copy refused".to_string()),
+    ));
+    rig.tick();
+    assert_eq!(rig.error().as_deref(), Some("copy refused"));
+}
+
+// a permanent clip chosen in the tray is copied, never pasted
+#[test]
+fn rule_tray_permanent_clip_is_copied_not_pasted() {
+    let mut rig = Rig::closed();
+    rig.tray(&[TrayAction::CopyPermanent(id(7))]);
+    rig.tick();
+    let sent = rig.cmds();
+    let [cmd] = sent.as_slice() else {
+        panic!("one request: {sent:?}");
+    };
+    assert_eq!(
+        clipmonger_app_ui::ipc_bridge::method_for(cmd),
+        "permanent.exec"
+    );
+    assert_eq!(
+        clipmonger_app_ui::ipc_bridge::params_for(cmd),
+        json!({"id": id(7).to_string(), "deliver": "clipboard", "notify": true})
+    );
+    assert!(!rig.is_open(), "no popup for a tray copy");
 }
 
 // rule 4: MonitorPaused sets the paused flag shown by the status line

@@ -2047,6 +2047,36 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_restore_pushes_permanents_changed() {
+        let (state, sock, _) = served("restore-permanents").await;
+        let dir = std::env::temp_dir().join(format!(
+            "cm-popup-restore-permanents-{}",
+            std::process::id()
+        ));
+        state.profile_dir.lock().expect("profile").clone_from(&dir);
+        let dest = dir.join("backup.zip");
+        state
+            .handle("backup.create", &json!({"dest": dest.to_string_lossy()}))
+            .expect("backup");
+        let mut stream = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[PERMANENTS_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+        state
+            .handle("backup.restore", &json!({"src": dest.to_string_lossy()}))
+            .expect("restore");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(stream.next_event().map(|(method, _)| method));
+        });
+        let method = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("restore pushes permanents.changed")
+            .expect("event");
+        assert_eq!(method, PERMANENTS_CHANGED_TOPIC);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn hotkey_state_changes_push_caps_changed() {
         let (state, sock, _) = served("caps-changed").await;
         let mut stream = Client::connect(&sock, TOKEN)

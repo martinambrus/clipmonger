@@ -23,6 +23,22 @@ pub(super) fn dispatch_delivery(
     }
 }
 
+/// Tell the user a copy is on the clipboard, for a caller that shows nothing
+/// itself (the tray menu) and so asked with `notify`.
+pub(super) fn notify_after_copy(
+    params: &Value,
+    result: Result<Value, IpcError>,
+    notify: impl FnOnce(),
+) -> Result<Value, IpcError> {
+    if result.is_ok()
+        && params.get("deliver").and_then(Value::as_str) == Some("clipboard")
+        && params.get("notify").and_then(Value::as_bool) == Some(true)
+    {
+        notify();
+    }
+    result
+}
+
 impl DaemonState {
     pub(super) fn copy_clip_with(
         &self,

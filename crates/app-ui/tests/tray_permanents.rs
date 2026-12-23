@@ -1,0 +1,191 @@
+//! The tray's "Permanent clips" submenu: the model, its Linux rows, the menu
+//! ids and the copy request.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use clipmonger_app_ui::ipc_bridge::{Bridge, Transport, UiCmd, UiEvent};
+use clipmonger_app_ui::linux_tray::{linux_menu, linux_menu_with, LinuxMenuRow};
+use clipmonger_app_ui::strings;
+use clipmonger_app_ui::tray_logic::{
+    escape_mnemonic, menu_id_action, permanents_menu, PermanentsMenu, TrayAction, TrayInputs,
+    CLIP_MENU_PREFIX,
+};
+use clipmonger_core::model::PermanentClip;
+use clipmonger_ipc::proto::methods::PermanentGroupInfo;
+use clipmonger_ipc::proto::IpcError;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+fn group(name: &str, system: bool) -> PermanentGroupInfo {
+    PermanentGroupInfo {
+        name: name.to_string(),
+        system,
+        count: 0,
+    }
+}
+
+fn clip(n: u128, group: &str, name: &str) -> PermanentClip {
+    serde_json::from_value(json!({
+        "id": Uuid::from_u128(n).to_string(), "group": group, "name": name,
+        "kind": "Paste", "body": "text", "rev": {"wall_ms": 1, "dev": "d", "ctr": 0}
+    }))
+    .expect("clip")
+}
+
+#[test]
+fn clips_are_grouped_in_group_order_without_empty_or_system_groups() {
+    let menu = permanents_menu(
+        &[
+            group("B", false),
+            group("Empty", false),
+            group("Hidden", true),
+            group("A", false),
+        ],
+        &[
+            clip(1, "A", "one"),
+            clip(2, "B", "two"),
+            clip(3, "Hidden", "no"),
+            clip(4, "A", "four"),
+        ],
+    );
+    let listed: Vec<_> = menu
+        .groups
+        .iter()
+        .map(|g| {
+            let names: Vec<_> = g.clips.iter().map(|(_, name)| name.as_str()).collect();
+            (g.label.as_str(), names, g.more)
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [("B", vec!["two"], 0), ("A", vec!["one", "four"], 0)]
+    );
+    assert_eq!(menu.more, 0);
+}
+
+#[test]
+fn long_lists_and_labels_are_cut() {
+    let groups: Vec<_> = (0..23).map(|n| group(&format!("g{n}"), false)).collect();
+    let mut clips: Vec<_> = (1..23)
+        .map(|n| clip(100 + n, &format!("g{n}"), "x"))
+        .collect();
+    let long = "é".repeat(60);
+    let exact = "a".repeat(48);
+    clips.push(clip(1, "g0", &long));
+    clips.push(clip(2, "g0", &exact));
+    clips.push(clip(3, "g0", "two\r\nlines\nand\ttab"));
+    clips.extend((4..24).map(|n| clip(n, "g0", "more")));
+    let menu = permanents_menu(&groups, &clips);
+    assert_eq!((menu.groups.len(), menu.more), (20, 3));
+    let first = &menu.groups[0];
+    assert_eq!((first.clips.len(), first.more), (20, 3));
+    assert_eq!(first.clips[0].1, format!("{}…", "é".repeat(47)));
+    assert_eq!(first.clips[1].1, exact);
+    assert_eq!(first.clips[2].1, "two lines and tab");
+}
+
+fn labels(rows: &[LinuxMenuRow]) -> Vec<String> {
+    rows.iter()
+        .map(|row| match row {
+            LinuxMenuRow::Item(item) => item.label.clone(),
+            LinuxMenuRow::Separator => "-".to_string(),
+            LinuxMenuRow::Submenu { label, rows } => format!("{label}{:?}", labels(rows)),
+            LinuxMenuRow::Clip { label, .. } => label.clone(),
+            LinuxMenuRow::Note(label) => format!("({label})"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_submenu_follows_show_popup_and_is_absent_without_clips() {
+    let inputs = TrayInputs::default();
+    let empty = permanents_menu(&[group("Work", false)], &[]);
+    assert_eq!(empty, PermanentsMenu::default());
+    assert_eq!(linux_menu_with(&inputs, &empty), linux_menu(&inputs));
+
+    let mut menu = permanents_menu(&[group("R_D", false)], &[clip(1, "R_D", "a_b & c")]);
+    menu.groups[0].more = 2;
+    menu.more = 5;
+    let rows = linux_menu_with(&inputs, &menu);
+    assert_eq!(rows.len(), linux_menu(&inputs).len() + 1);
+    assert_eq!(
+        labels(&rows[1..2]),
+        [format!(
+            "{}{:?}",
+            strings::text("tray.permanents"),
+            [
+                format!(
+                    "R__D{:?}",
+                    ["a__b & c".to_string(), "(… 2 more in Settings)".to_string()]
+                ),
+                "(… 5 more in Settings)".to_string(),
+            ]
+        )]
+    );
+    assert_eq!(escape_mnemonic("a_b & c", '&'), "a_b && c");
+}
+
+#[test]
+fn no_menu_id_falls_through_to_quit() {
+    let id = Uuid::from_u128(9);
+    assert_eq!(
+        menu_id_action(&format!("{CLIP_MENU_PREFIX}{id}")),
+        Some(TrayAction::CopyPermanent(id))
+    );
+    for unknown in ["", "tray.permanents", "tray.more", "permanent:x", "17"] {
+        assert_eq!(menu_id_action(unknown), None, "{unknown:?}");
+    }
+    assert_eq!(menu_id_action("tray.quit"), Some(TrayAction::Quit));
+}
+
+/// Records each call; `status` advertises `paste_params`.
+struct Daemon {
+    params: Value,
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl Transport for Daemon {
+    fn call(&mut self, method: &str, params: &Value) -> Result<Value, IpcError> {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push((method.to_string(), params.clone()));
+        Ok(match method {
+            "status" => json!({"paste_params": self.params}),
+            _ => json!({"copied": true, "format": "text/plain"}),
+        })
+    }
+}
+
+fn copy_with(params: Value) -> (UiEvent, Vec<String>) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (cmds, events) = Bridge::spawn(Box::new(Daemon {
+        params,
+        calls: Arc::clone(&calls),
+    }));
+    cmds.send(UiCmd::CopyPermanent(Uuid::from_u128(1)))
+        .expect("send");
+    let event = events.recv_timeout(Duration::from_secs(5)).expect("reply");
+    let methods = calls
+        .lock()
+        .expect("calls")
+        .iter()
+        .map(|(method, _)| method.clone())
+        .collect();
+    (event, methods)
+}
+
+#[test]
+fn a_service_that_would_paste_instead_is_never_asked() {
+    let (event, methods) = copy_with(json!(["transform", "deliver"]));
+    assert_eq!(event, UiEvent::PermanentCopied);
+    assert_eq!(methods, ["status", "permanent.exec"]);
+
+    let (event, methods) = copy_with(Value::Null);
+    let UiEvent::PermanentCopyFailed(error) = event else {
+        panic!("refused: {event:?}");
+    };
+    assert_eq!(error.message, strings::text("tray.copy_daemon_old"));
+    assert_eq!(methods, ["status"], "no request that could paste");
+}

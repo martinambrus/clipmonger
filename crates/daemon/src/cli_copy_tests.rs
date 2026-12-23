@@ -1,4 +1,4 @@
-use super::dispatch_delivery;
+use super::{dispatch_delivery, notify_after_copy};
 #[cfg(linux_x11)]
 use super::{DaemonState, PermanentX11Engine, Store};
 use crate::test_dir::TestDir;
@@ -23,6 +23,53 @@ fn clipboard_delivery_never_enters_paste_or_restore_path() {
         || panic!()
     )
     .is_err());
+}
+
+#[test]
+fn notify_applies_only_to_a_successful_clipboard_delivery() {
+    let notices = std::cell::Cell::new(0);
+    let run = |params: serde_json::Value, ok: bool| {
+        notices.set(0);
+        let reply = if ok {
+            Ok(serde_json::json!({"copied":true}))
+        } else {
+            Err(super::IpcError::new("unavailable", "copy failed".into()))
+        };
+        let out = notify_after_copy(&params, reply, || notices.set(notices.get() + 1));
+        assert_eq!(out.is_ok(), ok, "the reply is passed through");
+        notices.get()
+    };
+    assert_eq!(
+        run(
+            serde_json::json!({"deliver":"clipboard","notify":true}),
+            true
+        ),
+        1
+    );
+    assert_eq!(
+        run(
+            serde_json::json!({"deliver":"clipboard","notify":true}),
+            false
+        ),
+        0
+    );
+    assert_eq!(run(serde_json::json!({"deliver":"clipboard"}), true), 0);
+    assert_eq!(
+        run(
+            serde_json::json!({"deliver":"clipboard","notify":false}),
+            true
+        ),
+        0
+    );
+    assert_eq!(
+        run(serde_json::json!({"notify":true}), true),
+        0,
+        "a paste is not a copy"
+    );
+    assert_eq!(
+        run(serde_json::json!({"deliver":"paste","notify":true}), true),
+        0
+    );
 }
 
 #[cfg(linux_x11)]

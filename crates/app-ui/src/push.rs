@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use clipmonger_ipc::client::Client;
 use clipmonger_ipc::proto::methods::{
-    ShowPopupEvent, CAPS_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
+    ShowPopupEvent, CAPS_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC, PERMANENTS_CHANGED_TOPIC,
+    SHOW_POPUP_TOPIC,
 };
 use serde_json::Value;
 
@@ -19,7 +20,12 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Topics the listener subscribes to. A daemon that answers `unknown_topic`
 /// (one without the change topics) gets the popup topic alone.
-const TOPICS: &[&str] = &[SHOW_POPUP_TOPIC, HISTORY_CHANGED_TOPIC, CAPS_CHANGED_TOPIC];
+const TOPICS: &[&str] = &[
+    SHOW_POPUP_TOPIC,
+    HISTORY_CHANGED_TOPIC,
+    CAPS_CHANGED_TOPIC,
+    PERMANENTS_CHANGED_TOPIC,
+];
 
 /// The shell event for one pushed frame, if the UI handles that topic.
 #[must_use]
@@ -30,6 +36,7 @@ pub fn push_event(topic: &str, params: Value) -> Option<UiEvent> {
             .map(UiEvent::ShowPopup),
         HISTORY_CHANGED_TOPIC => Some(UiEvent::HistoryChanged),
         CAPS_CHANGED_TOPIC => Some(UiEvent::CapsChanged),
+        PERMANENTS_CHANGED_TOPIC => Some(UiEvent::PermanentsChanged),
         _ => None,
     }
 }
@@ -58,6 +65,13 @@ pub fn spawn_listener(
             match client.subscribe(topics, extra.clone()) {
                 Ok(mut stream) => {
                     attempt = 0;
+                    // Changes made while nothing listened were not pushed.
+                    if topics.contains(&PERMANENTS_CHANGED_TOPIC) {
+                        if events.send(UiEvent::PermanentsChanged).is_err() {
+                            return;
+                        }
+                        wake();
+                    }
                     while let Ok((topic, params)) = stream.next_event() {
                         if let Some(event) = push_event(&topic, params) {
                             if events.send(event).is_err() {

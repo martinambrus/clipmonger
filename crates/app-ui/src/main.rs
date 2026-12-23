@@ -210,9 +210,10 @@ fn default_profile() -> PathBuf {
     Config::resolve_paths(portable, &dir).data_dir
 }
 
-/// Shows the current state (pause/resume label) and drains the actions
-/// clicked since the last call.
-type TrayPoll = Box<dyn FnMut(tray_logic::TrayInputs) -> Vec<TrayAction>>;
+/// Shows the current state (pause/resume label, permanent clips) and drains
+/// the actions clicked since the last call.
+type TrayPoll =
+    Box<dyn FnMut(tray_logic::TrayInputs, &tray_logic::PermanentsMenu) -> Vec<TrayAction>>;
 
 /// What the platform tray gives the app.
 struct TrayParts {
@@ -230,8 +231,8 @@ fn quit_event_name(pid: u32) -> String {
 /// `poll`, which also yields one Quit after `asked` is set.
 #[cfg(any(windows, test))]
 fn quit_when_asked(mut poll: TrayPoll, asked: Arc<AtomicBool>) -> TrayPoll {
-    Box::new(move |now| {
-        let mut actions = poll(now);
+    Box::new(move |now, permanents| {
+        let mut actions = poll(now, permanents);
         if asked.swap(false, Ordering::SeqCst) {
             actions.push(TrayAction::Quit);
         }
@@ -281,7 +282,7 @@ fn watch_quit_event(wake: push::Wake) -> Arc<AtomicBool> {
 /// never fatal.
 #[cfg(any(windows, target_os = "macos"))]
 fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::MenuEvent;
     use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
     let inputs = tray_logic::TrayInputs {
         paused: false,
@@ -289,27 +290,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         attached: online,
     };
     let (tx, rx) = mpsc::channel::<TrayAction>();
-    let menu = Menu::new();
-    let mut ids = std::collections::HashMap::new();
-    let mut pause_item = None;
-    for entry in tray_logic::menu_entries(&inputs) {
-        match entry {
-            tray_logic::MenuEntry::Separator => {
-                let _ = menu.append(&PredefinedMenuItem::separator());
-            }
-            tray_logic::MenuEntry::Item(id) => {
-                let item = MenuItem::new(strings::text(id), true, None);
-                ids.insert(
-                    item.id().0.clone(),
-                    clipmonger_app_ui::linux_tray::action_for_id(id),
-                );
-                let _ = menu.append(&item);
-                if id == "tray.pause" || id == "tray.resume" {
-                    pause_item = Some(item);
-                }
-            }
-        }
-    }
+    let (menu, pause_item) = native_menu(inputs, &tray_logic::PermanentsMenu::default());
     let click_tx = tx.clone();
     let click_wake = wake.clone();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
@@ -338,8 +319,8 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         }
     }));
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-        if let Some(action) = ids.get(&event.id().0) {
-            let _ = tx.send(action.clone());
+        if let Some(action) = tray_logic::menu_id_action(&event.id().0) {
+            let _ = tx.send(action);
             wake();
         }
     }));
@@ -359,7 +340,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
             &[("class", "tray_build_failed")],
         );
         TrayParts {
-            poll: Box::new(|_| Vec::new()),
+            poll: Box::new(|_, _| Vec::new()),
             hold: Option::None,
         }
     }
@@ -415,6 +396,63 @@ fn build_native_tray(
     native_tray_builder(icon.clone(), menu.clone()).build().ok()
 }
 
+/// The tray-icon menu, each item under the id `menu_id_action` reads, and its
+/// pause/resume item.
+#[cfg(any(windows, target_os = "macos"))]
+fn native_menu(
+    inputs: tray_logic::TrayInputs,
+    permanents: &tray_logic::PermanentsMenu,
+) -> (tray_icon::menu::Menu, Option<tray_icon::menu::MenuItem>) {
+    use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
+    let menu = Menu::new();
+    let mut pause_item = None;
+    for entry in tray_logic::menu_entries(&inputs) {
+        match entry {
+            tray_logic::MenuEntry::Separator => {
+                let _ = menu.append(&PredefinedMenuItem::separator());
+            }
+            tray_logic::MenuEntry::Item(id) => {
+                let item = MenuItem::with_id(id, strings::text(id), true, None);
+                let _ = menu.append(&item);
+                if id == "tray.pause" || id == "tray.resume" {
+                    pause_item = Some(item);
+                }
+                if id == "tray.show" && !permanents.groups.is_empty() {
+                    let _ = menu.append(&permanents_submenu(permanents));
+                }
+            }
+        }
+    }
+    (menu, pause_item)
+}
+
+/// The "Permanent clips" submenu, one submenu per group.
+#[cfg(any(windows, target_os = "macos"))]
+fn permanents_submenu(permanents: &tray_logic::PermanentsMenu) -> tray_icon::menu::Submenu {
+    use tray_icon::menu::{MenuItem, Submenu};
+    let note = |count| MenuItem::new(tray_logic::more_label(count), false, None);
+    let root = Submenu::new(strings::text("tray.permanents"), true);
+    for group in &permanents.groups {
+        let sub = Submenu::new(tray_logic::escape_mnemonic(&group.label, '&'), true);
+        for (id, label) in &group.clips {
+            let _ = sub.append(&MenuItem::with_id(
+                format!("{}{id}", tray_logic::CLIP_MENU_PREFIX),
+                tray_logic::escape_mnemonic(label, '&'),
+                true,
+                None,
+            ));
+        }
+        if group.more > 0 {
+            let _ = sub.append(&note(group.more));
+        }
+        let _ = root.append(&sub);
+    }
+    if permanents.more > 0 {
+        let _ = root.append(&note(permanents.more));
+    }
+    root
+}
+
 /// The tray-icon image for `state`: the notification area's size on Windows;
 /// on macOS a size that stays sharp when `AppKit` draws it 18 points tall.
 #[cfg(any(windows, target_os = "macos"))]
@@ -433,24 +471,30 @@ fn native_tray_icon(state: tray_logic::TrayUiState) -> Option<tray_icon::Icon> {
     tray_icon::Icon::from_rgba(rgba.to_vec(), edge, edge).ok()
 }
 
-/// Tray poll for the tray-icon menu: relabel the pause item when the paused
-/// state changes, swap the icon when its state changes, then drain the
+/// Tray poll for the tray-icon menu: rebuild the menu when the permanent
+/// clips change, else relabel the pause item when the paused state changes, swap the icon when its state changes, then drain the
 /// clicked actions.
 #[cfg(any(windows, target_os = "macos"))]
 fn windows_tray_poll(
     mut shown: tray_logic::TrayInputs,
-    pause_item: Option<tray_icon::menu::MenuItem>,
+    mut pause_item: Option<tray_icon::menu::MenuItem>,
     tray: tray_icon::TrayIcon,
     rx: mpsc::Receiver<TrayAction>,
-) -> Box<dyn FnMut(tray_logic::TrayInputs) -> Vec<TrayAction>> {
-    Box::new(move |now| {
+) -> TrayPoll {
+    let mut listed = tray_logic::PermanentsMenu::default();
+    Box::new(move |now, permanents| {
         let state = tray_logic::icon_state(&now);
         if state != tray_logic::icon_state(&shown) {
             if let Some(icon) = native_tray_icon(state) {
                 let _ = tray.set_icon(Some(icon));
             }
         }
-        if now.paused != shown.paused {
+        if *permanents != listed {
+            let (menu, item) = native_menu(now, permanents);
+            tray.set_menu(Some(Box::new(menu)));
+            pause_item = item;
+            listed.clone_from(permanents);
+        } else if now.paused != shown.paused {
             if let Some(item) = &pause_item {
                 item.set_text(strings::text(if now.paused {
                     "tray.resume"
@@ -474,8 +518,8 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
     };
     let mut tray = linux_tray::LinuxTray::spawn(&inputs, wake);
     TrayParts {
-        poll: Box::new(move |now| {
-            tray.show(now);
+        poll: Box::new(move |now, permanents| {
+            tray.show(now, permanents);
             tray.poll()
         }),
         hold: Option::None,
@@ -487,7 +531,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
 fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
     let _ = (wake, online);
     TrayParts {
-        poll: Box::new(|_| Vec::new()),
+        poll: Box::new(|_, _| Vec::new()),
         hold: Option::None,
     }
 }
@@ -619,11 +663,15 @@ mod quit_request_tests {
     #[test]
     fn a_quit_request_adds_one_quit_after_the_clicked_actions() {
         let asked = Arc::new(AtomicBool::new(false));
-        let mut poll = quit_when_asked(Box::new(|_| vec![TrayAction::About]), asked.clone());
-        assert_eq!(poll(INPUTS), vec![TrayAction::About]);
+        let mut poll = quit_when_asked(Box::new(|_, _| vec![TrayAction::About]), asked.clone());
+        let menu = tray_logic::PermanentsMenu::default();
+        assert_eq!(poll(INPUTS, &menu), vec![TrayAction::About]);
         asked.store(true, Ordering::SeqCst);
-        assert_eq!(poll(INPUTS), vec![TrayAction::About, TrayAction::Quit]);
-        assert_eq!(poll(INPUTS), vec![TrayAction::About]);
+        assert_eq!(
+            poll(INPUTS, &menu),
+            vec![TrayAction::About, TrayAction::Quit]
+        );
+        assert_eq!(poll(INPUTS, &menu), vec![TrayAction::About]);
     }
 }
 

@@ -35,7 +35,7 @@ mod paste_transform_tests;
     test
 ))]
 mod paste_transforms;
-use cli_copy::dispatch_delivery;
+use cli_copy::{dispatch_delivery, notify_after_copy};
 #[cfg(target_os = "linux")]
 pub mod desktop_entry;
 pub mod thumbnail;
@@ -6997,6 +6997,10 @@ impl DaemonState {
         };
         let result = self.execute_permanent_with(id, None, |payloads| {
             self.paste_payloads_nonempty(clipmonger_platform::types::ClipRef(id), payloads, params)
+        });
+        let result = notify_after_copy(params, result, || {
+            #[cfg(any(linux_wayland, linux_x11))]
+            notify::manual_paste(self.notification_runtime.as_ref());
         })?;
         if params.get("deliver").and_then(Value::as_str) == Some("clipboard")
             || result.get("toast").is_some()
@@ -8196,7 +8200,13 @@ impl DaemonState {
             "config.get" => Ok(self.handle_config_get(params)),
             "config.set" => self.handle_config_set(params),
             "backup.create" => self.handle_backup_create(params),
-            "backup.restore" => self.handle_backup_restore(params),
+            "backup.restore" => {
+                let result = self.handle_backup_restore(params);
+                if result.is_ok() {
+                    self.notify_permanents_changed();
+                }
+                result
+            }
             "logs.tail" => self.handle_logs_tail(params),
             other => Err(IpcError::new(
                 "unknown_method",
