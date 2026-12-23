@@ -35,8 +35,13 @@ fn config_get_prints_values_and_unknown_key_is_exit_one() {
         (vec!["config", "get"], json!({"monitor":{"max_bytes":4}})),
         (vec!["config", "get", "monitor.max_bytes"], json!(4)),
     ] {
-        let (output, _) = support::run(&args, &[], vec![("config.get", json!({"config":value}))]);
+        let mut replies = vec![("config.get", json!({"config":value}))];
+        if args.len() > 2 {
+            replies.push(("config.get", json!({"config":{},"load_problems":[]})));
+        }
+        let (output, _) = support::run(&args, &[], replies);
         assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
             value
@@ -68,4 +73,61 @@ fn config_get_accepts_a_known_nullable_value() {
     );
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "null");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_get_warns_about_load_problems_on_stderr() {
+    use serde_json::{json, Value};
+    let full = json!({
+        "config": {"monitor": {"max_bytes": 4}},
+        "load_problems": [
+            {"key": "monitor.max_bytes", "reason": "invalid type"},
+            {"key": "config.toml", "reason": "unreadable"},
+        ],
+        "save_blocked": "link",
+        "broken_backup": "config.toml.broken-1",
+        "warned_newer_version": true,
+    });
+    let keyed = json!({"config": 4});
+    for (args, replies, value) in [
+        (
+            vec!["config", "get"],
+            vec![("config.get", full.clone())],
+            full["config"].clone(),
+        ),
+        (
+            vec!["config", "get", "monitor.max_bytes"],
+            vec![("config.get", keyed), ("config.get", full.clone())],
+            json!(4),
+        ),
+    ] {
+        let (output, _) = support::run(&args, &[], replies);
+        assert!(output.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            value
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for part in [
+            "monitor.max_bytes: invalid type",
+            "all settings use their defaults",
+            "config.toml is a link",
+            "config.toml.broken-1",
+            "newer version",
+        ] {
+            assert!(stderr.contains(part), "{part:?} in {stderr}");
+        }
+    }
+    for (state, part) in [
+        ("invalid", "not a normal file"),
+        ("read_only", "read-only"),
+        ("unwritable", "could not be opened for writing"),
+        ("unreadable", "cannot be read"),
+    ] {
+        let reply = json!({"config": {}, "load_problems": [], "save_blocked": state});
+        let (output, _) = support::run(&["config", "get"], &[], vec![("config.get", reply)]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(part), "{state}: {stderr}");
+    }
 }
