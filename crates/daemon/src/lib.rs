@@ -1459,6 +1459,13 @@ fn capture_write_payloads(
 
 // A refused payload is never read just to recognize an echo. Its MIME and
 // known size still distinguish unrelated all-limited copies cheaply.
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    macos_backend,
+    test
+))]
 fn limited_payload_identity(payloads: &[(String, Vec<u8>)]) -> String {
     oversize_identity(
         &payloads
@@ -1471,6 +1478,13 @@ fn limited_payload_identity(payloads: &[(String, Vec<u8>)]) -> String {
     )
 }
 
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    macos_backend,
+    test
+))]
 fn limited_mime_identity(payloads: &[(String, Vec<u8>)]) -> String {
     oversize_identity(
         &payloads
@@ -1483,6 +1497,12 @@ fn limited_mime_identity(payloads: &[(String, Vec<u8>)]) -> String {
     )
 }
 
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    macos_backend
+))]
 fn filtered_write_hash(
     payloads: &mut Vec<(String, Vec<u8>)>,
     monitor: &clipmonger_core::config::MonitorConfig,
@@ -4396,6 +4416,12 @@ impl DaemonState {
 
     /// Call before writing the clipboard: it no longer holds the last copy, so
     /// a later recopy of that must move it to the top again.
+    #[cfg(any(
+        all(windows, feature = "backend-windows"),
+        linux_x11,
+        linux_wayland,
+        macos_backend
+    ))]
     pub(crate) fn forget_last_capture(&self) {
         self.set_last_capture(None);
     }
@@ -7049,6 +7075,9 @@ impl DaemonState {
         let pause = std::cell::RefCell::new(pause);
         #[cfg(macos_backend)]
         let _ = &pause;
+        // Wayland and backend-less builds have nothing to deliver with here.
+        #[cfg(not(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend)))]
+        let _ = (chord, &pause);
         Self::route_permanent(
             backend,
             || {
@@ -7315,6 +7344,13 @@ impl DaemonState {
     /// a fresh single-use gesture token (`gesture` param). Generic IPC
     /// callers cannot mint tokens, so tokenless elevated requests are
     /// refused without ever spawning.
+    #[cfg(any(
+        all(windows, feature = "backend-windows"),
+        linux_x11,
+        linux_wayland,
+        macos_backend,
+        test
+    ))]
     fn paste_payloads(
         &self,
         clip: clipmonger_platform::types::ClipRef,

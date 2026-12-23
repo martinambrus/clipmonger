@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[cfg(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend))]
 use clipmonger_platform::traits::AutostartManager;
 use clipmonger_platform::types::{Error, Result};
 
@@ -269,10 +270,12 @@ pub trait AutostartAdapter: Send + Sync {
     fn is_enabled(&self) -> Result<bool>;
 }
 
+#[cfg(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend))]
 struct GenericAdapter<M> {
     inner: Mutex<M>,
 }
 
+#[cfg(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend))]
 impl<M> AutostartAdapter for GenericAdapter<M>
 where
     M: AutostartManager + Send,
@@ -302,6 +305,7 @@ where
     }
 }
 
+#[cfg(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend))]
 fn make_adapter<M>(manager: M) -> Arc<dyn AutostartAdapter>
 where
     M: AutostartManager + Send + 'static,
@@ -594,6 +598,7 @@ impl AutostartService {
     }
 }
 
+#[cfg(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend))]
 fn absolute_path(path: &Path) -> Result<PathBuf> {
     if path.is_absolute() {
         // Validate no NUL etc. via path string check.
