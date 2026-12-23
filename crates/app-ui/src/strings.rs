@@ -25,6 +25,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.popup_search_fuzzy_fallback", "Use fuzzy search when substring or words finds no matches"),
     ("popup.no_results", "No matches"),
     ("popup.results", "{count} results"),
+    ("popup.results_one", "{count} result"),
     ("popup.result_page", "Page {page} of {pages}"),
     ("popup.results_end", "End of results"),
     ("popup.previous_page", "Previous page"),
@@ -36,6 +37,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("popup.next_page", "Next page"),
     ("popup.history_end", "End of history"),
     ("popup.count", "{count} items"),
+    ("popup.count_one", "{count} item"),
     ("popup.paused", "Monitoring paused"),
     ("popup.skip_next_armed", "the next copy will not be stored"),
     ("skip.private", "last copy not stored: the app marked it private"),
@@ -242,7 +244,9 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.db_compact", "Compact"),
     ("config.db_compacted", "Compacted: {before} → {after}"),
     ("config.db_purged", "Purged {count} removed clips."),
+    ("config.db_purged_one", "Purged {count} removed clip."),
     ("config.history_cleared", "Cleared {count} clips from the history."),
+    ("config.history_cleared_one", "Cleared {count} clip from the history."),
     ("config.db_open_folder", "Open profile folder"),
     ("config.db_open_failed", "Could not open the folder: {error}"),
     ("config.db_loading", "Reading database information…"),
@@ -323,6 +327,7 @@ pub const IDS: &[&str] = &[
     "config.popup_search_fuzzy_fallback",
     "popup.no_results",
     "popup.results",
+    "popup.results_one",
     "popup.skip_next_armed",
     "skip.private",
     "skip.pattern",
@@ -344,6 +349,7 @@ pub const IDS: &[&str] = &[
     "popup.next_page",
     "popup.history_end",
     "popup.count",
+    "popup.count_one",
     "popup.paused",
     "popup.degraded",
     "popup.offline",
@@ -516,7 +522,9 @@ pub const IDS: &[&str] = &[
     "config.db_compact",
     "config.db_compacted",
     "config.db_purged",
+    "config.db_purged_one",
     "config.history_cleared",
+    "config.history_cleared_one",
     "config.db_open_folder",
     "config.db_open_failed",
     "config.db_loading",
@@ -622,6 +630,18 @@ pub fn text(id: &str) -> &str {
         }
     }
     id
+}
+
+/// `id` with `{count}` filled in; a count of one uses the `<id>_one` text.
+#[must_use]
+pub fn counted<N: std::fmt::Display>(id: &str, count: N) -> String {
+    let count = count.to_string();
+    let message = if count == "1" {
+        text(&format!("{id}_one")).to_owned()
+    } else {
+        text(id).to_owned()
+    };
+    message.replace("{count}", &count)
 }
 
 #[cfg(test)]

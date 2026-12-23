@@ -876,8 +876,7 @@ impl PopupApp {
             UiEvent::Purged(count) => {
                 if self.shell.desired().settings_open {
                     if let Ok(mut config) = self.config.lock() {
-                        config.error = strings::text("config.db_purged")
-                            .replace("{count}", &count.to_string());
+                        config.error = strings::counted("config.db_purged", count);
                     }
                     self.send(UiCmd::DbInfo(false));
                 }
@@ -885,8 +884,7 @@ impl PopupApp {
             UiEvent::HistoryCleared(count) => {
                 if self.shell.desired().settings_open {
                     if let Ok(mut config) = self.config.lock() {
-                        config.error = strings::text("config.history_cleared")
-                            .replace("{count}", &count.to_string());
+                        config.error = strings::counted("config.history_cleared", count);
                     }
                     self.send(UiCmd::DbInfo(false));
                 }

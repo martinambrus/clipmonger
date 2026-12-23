@@ -6557,6 +6557,25 @@ fn compact_stale_cursor_restarts_the_search() {
 }
 
 #[test]
+fn settings_counts_of_one_clip_are_singular() {
+    let mut rig = Rig::closed();
+    rig.tray(&[TrayAction::OpenConfig]);
+    rig.tick();
+    let _ = rig.cmds();
+    for (event, message) in [
+        (UiEvent::Purged(1), "Purged 1 removed clip."),
+        (
+            UiEvent::HistoryCleared(1),
+            "Cleared 1 clip from the history.",
+        ),
+    ] {
+        rig.push(event);
+        rig.tick();
+        assert_eq!(rig.config_error(), message);
+    }
+}
+
+#[test]
 fn restored_missing_and_partial_theme_resets_previous_theme_defaults() {
     for (restored, expected_dark, expected_scale) in [
         (json!({"history":{"max_items":23}}), true, 1.0),
