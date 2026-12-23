@@ -1,0 +1,87 @@
+//! `config export` and `config import` against a scripted daemon.
+
+#![cfg(unix)]
+
+mod support;
+
+use serde_json::{json, Value};
+
+fn plan() -> Value {
+    json!({
+        "changes": [
+            {"key": "privacy.strict", "old": true, "new": false, "weakens": true},
+            {"key": "ui.theme", "old": null, "new": {"mode": "light"}, "weakens": false},
+        ],
+        "ignored": [{"key": "bad\u{9b}key", "reason": "unknown setting"}],
+        "refused": [{"key": "history.max_items", "reason": "invalid value"}],
+        "env_skipped": ["popup.hotkey"],
+        "kept": [],
+        "removes_clips": 4,
+        "digest": "abc",
+    })
+}
+
+#[test]
+fn import_without_yes_lists_the_changes_and_stops() {
+    let (output, requests) = support::run(
+        &["config", "import", "s.toml"],
+        &[],
+        vec![("config.import", plan())],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in [
+        "privacy.strict: true -> false  [weakens privacy]\n",
+        "ui.theme: (not set) -> {\"mode\":\"light\"}\n",
+        "ignored: bad\\u{9b}key (unknown setting)\n",
+        "refused: history.max_items (invalid value)\n",
+        "skipped, set by the environment: popup.hotkey\n",
+        "applying removes 4 clips\n",
+    ] {
+        assert!(stdout.contains(line), "{line:?} in {stdout}");
+    }
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    let path = requests[1]["params"]["path"].as_str().unwrap();
+    assert!(std::path::Path::new(path).is_absolute(), "{path}");
+    assert_eq!(requests[1]["params"].get("dry_run"), None);
+}
+
+#[test]
+fn import_with_yes_applies_the_checked_file() {
+    let (output, requests) = support::run(
+        &["config", "import", "/tmp/s.toml", "--yes"],
+        &[],
+        vec![("config.import", plan()), ("config.import", plan())],
+    );
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("changed 2 settings"));
+    assert_eq!(
+        requests[2]["params"],
+        json!({"path": "/tmp/s.toml", "dry_run": false, "digest": "abc"})
+    );
+}
+
+#[test]
+fn export_to_stdout_prints_the_text_and_warns() {
+    let (output, _) = support::run(
+        &["config", "export", "-"],
+        &[],
+        vec![("config.export", json!({"toml": "[popup]\n"}))],
+    );
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "[popup]\n");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("can read everything"));
+}
+
+#[test]
+fn export_to_an_existing_file_says_how_to_replace_it() {
+    let error = clipmonger_ipc::proto::IpcError::new("target_exists", "exists".to_string());
+    let (output, requests) = support::run_with_replies(
+        &["config", "export", "/tmp/s.toml"],
+        &[],
+        vec![("config.export", Err(error))],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--overwrite"));
+    assert_eq!(requests[1]["params"]["overwrite"], json!(false));
+}

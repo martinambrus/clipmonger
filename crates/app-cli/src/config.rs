@@ -1,3 +1,7 @@
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
 use clap::Subcommand;
 use clipmonger_ipc::{client::Client, proto::IpcError};
 use serde_json::{json, Value};
@@ -6,6 +10,139 @@ use serde_json::{json, Value};
 pub(super) enum ConfigCmd {
     /// Read all stored settings, or one dotted key.
     Get { key: Option<String> },
+    /// Write the settings to a file, or to stdout for `-`.
+    Export {
+        file: PathBuf,
+        /// Replace an existing file.
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// List what a settings file would change; with --yes, apply it.
+    Import {
+        file: PathBuf,
+        /// Apply the listed changes.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+pub(super) fn run(client: &Client, cmd: &ConfigCmd) -> Result<ExitCode, IpcError> {
+    match cmd {
+        ConfigCmd::Get { key } => {
+            let value = get(client, key.as_deref())?;
+            println!("{value}");
+            Ok(ExitCode::SUCCESS)
+        }
+        ConfigCmd::Export { file, overwrite } => export(client, file, *overwrite),
+        ConfigCmd::Import { file, yes } => import(client, file, *yes),
+    }
+}
+
+/// The daemon has its own working folder.
+fn absolute(path: &std::path::Path) -> Result<String, IpcError> {
+    std::env::current_dir()
+        .map_err(|error| IpcError::new("path", error.to_string()))?
+        .join(path)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| IpcError::new("path", "the file name is not valid text".into()))
+}
+
+fn export(client: &Client, file: &std::path::Path, overwrite: bool) -> Result<ExitCode, IpcError> {
+    if file.as_os_str() == "-" {
+        let reply = client.call("config.export", json!({}))?;
+        let text = reply["toml"].as_str().ok_or_else(|| {
+            IpcError::new("bad_response", "config.export: missing settings".into())
+        })?;
+        std::io::stdout()
+            .write_all(text.as_bytes())
+            .map_err(|error| IpcError::new("write", error.to_string()))?;
+    } else {
+        client
+            .call(
+                "config.export",
+                json!({"path": absolute(file)?, "overwrite": overwrite}),
+            )
+            .map_err(|mut error| {
+                if error.code == "target_exists" {
+                    error.message = "the file already exists; use --overwrite to replace it".into();
+                }
+                error
+            })?;
+    }
+    eprintln!("warning: anyone who gets the exported file can read everything in it");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn import(client: &Client, file: &std::path::Path, yes: bool) -> Result<ExitCode, IpcError> {
+    let path = absolute(file)?;
+    let checked = client.call("config.import", json!({"path": path}))?;
+    print_plan(&checked);
+    if !yes {
+        eprintln!("nothing was changed; run with --yes to apply");
+        return Ok(ExitCode::from(2));
+    }
+    let applied = client.call(
+        "config.import",
+        json!({"path": path, "dry_run": false, "digest": checked["digest"]}),
+    )?;
+    println!("changed {} settings", rows(&applied, "changes").len());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn rows<'a>(reply: &'a Value, list: &str) -> &'a [Value] {
+    reply[list].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Text from a settings file must not drive the terminal.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+fn print_plan(reply: &Value) {
+    let text = |value: &Value| printable(value.as_str().unwrap_or_default());
+    let shown = |value: &Value| {
+        if value.is_null() {
+            "(not set)".to_string()
+        } else {
+            printable(&value.to_string())
+        }
+    };
+    for change in rows(reply, "changes") {
+        let mark = if change["weakens"] == true {
+            "  [weakens privacy]"
+        } else {
+            ""
+        };
+        println!(
+            "{}: {} -> {}{mark}",
+            text(&change["key"]),
+            shown(&change["old"]),
+            shown(&change["new"])
+        );
+    }
+    for (list, what) in [("ignored", "ignored"), ("refused", "refused")] {
+        for note in rows(reply, list) {
+            println!("{what}: {} ({})", text(&note["key"]), text(&note["reason"]));
+        }
+    }
+    for key in rows(reply, "env_skipped") {
+        println!("skipped, set by the environment: {}", text(key));
+    }
+    if rows(reply, "changes").is_empty() {
+        println!("no setting would change");
+    }
+    if let Some(clips) = reply["removes_clips"].as_u64().filter(|clips| *clips > 0) {
+        println!("applying removes {clips} clips");
+    }
 }
 
 pub(super) fn get(client: &Client, key: Option<&str>) -> Result<Value, IpcError> {
