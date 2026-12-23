@@ -132,6 +132,8 @@ pub(super) enum Click {
     Primary {
         double: bool,
     },
+    /// The third quick click of the primary button.
+    Triple,
     Middle,
     /// Activated without the mouse (keyboard focus, accessibility).
     Activate,
@@ -143,8 +145,12 @@ impl Click {
         if response.middle_clicked() {
             Some(Self::Middle)
         } else if response.clicked_by(egui::PointerButton::Primary) {
-            (!response.triple_clicked()).then(|| Self::Primary {
-                double: response.double_clicked(),
+            Some(if response.triple_clicked() {
+                Self::Triple
+            } else {
+                Self::Primary {
+                    double: response.double_clicked(),
+                }
             })
         } else {
             response.clicked().then_some(Self::Activate)
@@ -442,6 +448,10 @@ impl PopupApp {
         let middle = setting("popup.middle_click", "none");
         let double = setting("popup.double_click", "paste");
         if click == Click::Middle && click_action(&middle).is_none() {
+            return;
+        }
+        // A double-click action can move another row under the pointer.
+        if click == Click::Triple && double != "paste" {
             return;
         }
         let reveal = self.sets_reveal;
