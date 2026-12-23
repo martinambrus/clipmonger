@@ -107,8 +107,13 @@ enum Xtest {
 fn probe_xtest(display: Option<&str>) -> Xtest {
     let name = session::display_name(display);
     let connect = || session::connect(name.as_deref());
-    // One retry: a connect can fail for a moment on a healthy display.
-    let connected = connect().or_else(|_| {
+    // One retry: a connect can fail for a moment on a healthy display. A
+    // server that let the whole budget pass is not asked again.
+    let started = std::time::Instant::now();
+    let connected = connect().or_else(|error| {
+        if started.elapsed() >= session::TRANSFER_TIMEOUT {
+            return Err(error);
+        }
         std::thread::sleep(std::time::Duration::from_millis(100));
         connect()
     });

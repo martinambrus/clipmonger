@@ -987,7 +987,7 @@ mod capture_guard_tests {
 #[cfg(all(test, unix))]
 mod silent_server_tests {
     use super::*;
-    use crate::session::silent_server::{connection, finishes};
+    use crate::session::silent_server::{connection, finishes, SilentDisplay};
 
     /// A transfer whose serving connection gets no more answers.
     fn stalled(conn: x11rb14::rust_connection::RustConnection) -> X11Transfer {
@@ -1011,6 +1011,16 @@ mod silent_server_tests {
                 state: Mutex::new(None),
             }),
         }
+    }
+
+    #[test]
+    fn a_read_gives_up_connecting_to_a_silent_server() {
+        let server = SilentDisplay::new();
+        let (conn, _server) = connection(&[]);
+        let mut transfer = stalled(conn);
+        transfer.display = Some(server.name.clone());
+        let outcome = finishes(move || transfer.read("text/plain", 64).is_err());
+        assert_eq!(outcome, Some(true));
     }
 
     #[test]

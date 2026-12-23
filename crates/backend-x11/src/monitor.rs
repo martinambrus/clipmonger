@@ -1218,6 +1218,22 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn a_monitor_that_cannot_connect_reports_it() {
+        let server = crate::session::silent_server::SilentDisplay::new();
+        let opts = MonitorOpts {
+            capture_primary: false,
+            debounce_ms: 0,
+            denylist: Vec::new(),
+            max_bytes: 1 << 20,
+        };
+        let mut monitor = X11Monitor::connect(Some(&server.name), opts).expect("connect");
+        let outcome = monitor.poll(TRANSFER_TIMEOUT + Duration::from_secs(3));
+        // Lets a worker still connecting end, so that dropping does not wait.
+        server.hang_up();
+        assert!(matches!(outcome, Err(Error::Unavailable(_))), "{outcome:?}");
+    }
+
+    #[test]
     fn workers_left_on_a_silent_server_are_limited() {
         let server = crate::session::silent_server::SilentDisplay::new();
         let connect = || {
