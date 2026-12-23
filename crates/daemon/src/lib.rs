@@ -3526,7 +3526,15 @@ impl DaemonState {
                     }
                     wanted.push((mime.clone(), bytes.clone()));
                 }
-                Some((clipmonger_core::hash::content_hash(&wanted), None))
+                let identity = clipmonger_core::hash::content_hash(&wanted);
+                // A capture leaves the picture of office text out.
+                let mut text_only = wanted.clone();
+                text_only.retain(|(mime, _)| !mime.starts_with("image/"));
+                let without_picture = (text_only.len() < wanted.len()
+                    && items.iter().any(|(mime, _)| office_document_offer(mime))
+                    && has_text_beside_picture(&text_only, cfg.monitor.drop_blank))
+                .then(|| clipmonger_core::hash::content_hash(&text_only));
+                Some((identity, without_picture))
             };
             Some((hash(payloads)?, alternate.and_then(hash)))
         });
