@@ -29,6 +29,8 @@ mod live_clipboard;
 mod live_clipboard_marker_tests;
 #[cfg(all(test, linux_x11))]
 mod live_clipboard_tests;
+#[cfg(test)]
+mod live_route_tests;
 mod paste_many;
 #[cfg(test)]
 mod paste_many_tests;
@@ -1307,6 +1309,14 @@ fn nothing_plausible(origin: &str, payloads: &mut Vec<(String, Vec<u8>)>) -> boo
         payloads.retain(|(mime, bytes)| plausible_payload(mime, bytes));
     }
     payloads.is_empty()
+}
+
+/// What a backend names this content by, where it can.
+fn event_token(event: &clipmonger_platform::types::CaptureEvent) -> Option<String> {
+    event
+        .selection_indicator
+        .clone()
+        .or_else(|| event.native_sequence.map(|sequence| sequence.to_string()))
 }
 
 /// Largest sensitive text whose hash is kept.
@@ -3200,6 +3210,25 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         }
     }
 
+    fn allows_restore(
+        &self,
+        saved: &[(u32, Vec<u8>)],
+        name_for_id: &dyn Fn(u32) -> Option<String>,
+        saved_file_list: Option<&[u8]>,
+    ) -> bool {
+        let Ok(max_bytes) = self.0.config.lock().map(|cfg| cfg.monitor.max_bytes) else {
+            return true;
+        };
+        clipmonger_backend_windows::transfer::project_saved_snapshot_with_file(
+            saved,
+            name_for_id,
+            max_bytes,
+            |_| true,
+            saved_file_list,
+        )
+        .is_none_or(|projected| self.0.restore_allowed(&projected))
+    }
+
     fn snapshot_file_limit(&self) -> Option<u64> {
         let cfg = self.0.config.lock().ok()?;
         wanted_capture_mime("text/uri-list", &cfg).then_some(cfg.monitor.max_bytes)
@@ -4905,7 +4934,7 @@ impl DaemonState {
         if matches!(stored, Ok(true))
             && event.origin == clipmonger_platform::types::CaptureOrigin::Clipboard
         {
-            self.remember_capture(event.selection_indicator.clone());
+            self.remember_capture(event_token(event));
         }
         stored
     }

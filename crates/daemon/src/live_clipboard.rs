@@ -191,7 +191,7 @@ impl DaemonState {
         });
     }
 
-    #[cfg_attr(not(linux_x11), allow(dead_code))]
+    #[cfg_attr(not(any(linux_x11, macos_backend)), allow(dead_code))]
     /// A paste puts the previous value back through `write`, unless that is
     /// the content of a clip removed meanwhile.
     pub(super) fn restore_write<E>(
@@ -208,6 +208,11 @@ impl DaemonState {
             return Ok(());
         }
         write()?;
+        self.remember_restored(payloads, text);
+        Ok(())
+    }
+
+    fn remember_restored(&self, payloads: &[(String, Vec<u8>)], text: Option<String>) {
         self.live.remember(Known {
             ids: Vec::new(),
             hashes: self.written_hashes(payloads),
@@ -215,7 +220,21 @@ impl DaemonState {
             token: None,
             restored: true,
         });
-        Ok(())
+    }
+
+    /// [`Self::restore_write`] for a paste that asks first and writes on its
+    /// own, with the clipboard open so that nothing can come in between.
+    #[cfg(all(windows, feature = "backend-windows"))]
+    pub(super) fn restore_allowed(&self, payloads: &[(String, Vec<u8>)]) -> bool {
+        let text = text_identity(payloads);
+        if text
+            .as_ref()
+            .is_some_and(|text| lock(&self.live.removed_texts).contains(text))
+        {
+            return false;
+        }
+        self.remember_restored(payloads, text);
+        true
     }
 
     /// Run `remove` for the clips `only` (every unpinned one for `None`),
@@ -327,7 +346,7 @@ impl DaemonState {
                 return Ok(KEPT);
             };
             if selection.recall(&token) {
-                match self.replace(origin, selection, doomed, &ids) {
+                match self.replace(origin, clipboard, selection, doomed, &ids) {
                     (Replaced::Changed, _) => break,
                     done => return Ok(done),
                 }
@@ -370,7 +389,7 @@ impl DaemonState {
         if held.is_empty() && !restored {
             return Ok(KEPT);
         }
-        Ok(self.replace(origin, selection, doomed, &held))
+        Ok(self.replace(origin, clipboard, selection, doomed, &held))
     }
 
     /// Empty `selection`, which holds the removed clips `held`, or put the
@@ -378,6 +397,7 @@ impl DaemonState {
     fn replace(
         &self,
         origin: &str,
+        clipboard: &dyn LiveClipboard,
         selection: Box<dyn LiveSelection + '_>,
         doomed: &Doomed,
         held: &[uuid::Uuid],
@@ -388,7 +408,7 @@ impl DaemonState {
             .and_then(|_| self.next_clip());
         match next {
             Some((id, payloads)) => {
-                let outcome = self.write_back(origin, &payloads, || {
+                let outcome = self.write_back(origin, clipboard, &payloads, || {
                     selection.replace_if_unchanged(Replacement::Content(&payloads))
                 });
                 if outcome == Replaced::Done {
@@ -414,12 +434,32 @@ impl DaemonState {
         not(any(linux_x11, linux_wayland, macos_backend)),
         allow(unused_variables, clippy::unused_self)
     )]
+    #[cfg_attr(
+        not(all(windows, feature = "backend-windows")),
+        allow(unused_variables)
+    )]
     fn write_back(
         &self,
         origin: &str,
+        clipboard: &dyn LiveClipboard,
         payloads: &[(String, Vec<u8>)],
         write: impl FnOnce() -> Replaced,
     ) -> Replaced {
+        #[cfg(all(windows, feature = "backend-windows"))]
+        if origin == "windows" {
+            use clipmonger_backend_windows::paste::ClipboardWriteObserver as _;
+            let observer = super::WindowsWriteObserver(self);
+            let pending = observer.begin(payloads);
+            let outcome = write();
+            if let Some(id) = pending {
+                if outcome == Replaced::Done {
+                    observer.written(id, clipboard.written_sequence());
+                } else {
+                    observer.failed(id);
+                }
+            }
+            return outcome;
+        }
         let write = || match write() {
             Replaced::Done => Ok(()),
             other => Err(other),

@@ -365,6 +365,17 @@ pub trait ClipboardWriteObserver {
     fn written(&self, id: u64, sequence: Option<u32>);
     /// Cancel a failed write.
     fn failed(&self, id: u64);
+    /// Whether a saved snapshot may be put back; `false` leaves the
+    /// clipboard as it is.
+    #[cfg(any(windows, test))]
+    fn allows_restore(
+        &self,
+        _saved: &[(u32, Vec<u8>)],
+        _name_for_id: &dyn Fn(u32) -> Option<String>,
+        _saved_file_list: Option<&[u8]>,
+    ) -> bool {
+        true
+    }
     /// Capture limit for a file list, if the monitor would read it.
     fn snapshot_file_limit(&self) -> Option<u64> {
         None

@@ -273,6 +273,12 @@ fn setup_windows_backend(
         let state = Arc::clone(state);
         Arc::new(move |sequence| state.expects_self_write(sequence))
     };
+    state.set_live_clipboard(
+        "windows",
+        Arc::new(clipmonger_backend_windows::live::WinLive::new(Arc::clone(
+            &policy,
+        ))),
+    );
     let monitor = {
         let policy = Arc::clone(&policy);
         move || {

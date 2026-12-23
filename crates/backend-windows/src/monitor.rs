@@ -358,7 +358,7 @@ type Offers = (Vec<FormatOffer>, Vec<(String, MarkerValue)>);
 
 /// Build the capture event for the current clipboard content.
 #[cfg(windows)]
-fn current_event(policy: &crate::capture_policy::CapturePolicy) -> Result<CaptureEvent> {
+pub(crate) fn current_event(policy: &crate::capture_policy::CapturePolicy) -> Result<CaptureEvent> {
     crate::transfer::imp::with_open("enumerate", || {
         let sequence = current_seq();
         let entries = policy();
