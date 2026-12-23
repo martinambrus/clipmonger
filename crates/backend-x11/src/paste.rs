@@ -65,6 +65,23 @@ pub fn wait_modifiers_released(display: Option<&str>, timeout: Duration) -> Resu
     })
 }
 
+/// Wait until no key at all is down, a hotkey's own key included.
+///
+/// # Errors
+/// Returns an error if the X server cannot be queried or the deadline expires.
+pub fn wait_keys_released(display: Option<&str>, timeout: Duration) -> Result<()> {
+    let (conn, _) = session::connect(display)?;
+    wait_modifier_state(timeout, || {
+        let keys = conn
+            .query_keymap()
+            .map_err(|e| Error::Io(format!("key state: {e}")))?
+            .reply()
+            .map_err(|e| Error::Io(format!("key state: {e}")))?
+            .keys;
+        Ok(keys.iter().all(|byte| *byte == 0))
+    })
+}
+
 fn wait_modifier_state(
     timeout: Duration,
     mut released: impl FnMut() -> Result<bool>,

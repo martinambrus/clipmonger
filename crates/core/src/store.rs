@@ -1897,6 +1897,21 @@ impl Store {
             .map_err(|e| db_err(&e))
     }
 
+    /// Whether the clip exists and is not deleted. No payload is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub fn is_live_clip(&self, id: Uuid) -> Result<bool, CoreError> {
+        self.lock()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clips WHERE id=?1 AND removed=0)",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(|e| db_err(&e))
+    }
+
     /// Open or create a store at `profile/clipstore.sqlite3`.
     ///
     /// # Errors

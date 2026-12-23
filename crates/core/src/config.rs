@@ -410,6 +410,10 @@ pub struct PopupConfig {
     /// nothing.
     #[serde(default)]
     pub ignore_next_hotkey: String,
+    /// Global chord that pastes the next clip of the paste queue; empty (the
+    /// default) binds nothing.
+    #[serde(default)]
+    pub queue_hotkey: String,
     /// Popup layout: `sets` (pinned clips, history in clip sets, then the
     /// permanent groups, as in `ArsClip`) or `tabs` (permanent groups as
     /// tabs, history in pages).
@@ -451,6 +455,7 @@ impl Default for PopupConfig {
             hide_from_capture: false,
             plain_paste_hotkey: String::new(),
             ignore_next_hotkey: String::new(),
+            queue_hotkey: String::new(),
             layout: default_layout(),
             clips_per_set: default_clips_per_set(),
             middle_click: default_middle_click(),

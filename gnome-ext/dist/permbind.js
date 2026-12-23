@@ -26,3 +26,8 @@ export function bindPlan(bound, wanted) {
     const grab = wanted.filter((p) => bound[p.id] !== p.accel);
     return { grab, release };
 }
+/** Flags for a permanent hotkey grab. Mutter repeats a held accelerator unless
+ *  told not to, and one press must run one paste. */
+export function grabFlags(flags) {
+    return flags.IGNORE_AUTOREPEAT ?? flags.NONE;
+}

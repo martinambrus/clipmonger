@@ -7,7 +7,7 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import { wm } from 'resource:///org/gnome/shell/ui/main.js';
 import { permanentExecRequest } from './codec.js';
-import { bindPlan } from './permbind.js';
+import { bindPlan, grabFlags } from './permbind.js';
 import { isWaylandSession } from './session.js';
 export class PermanentHotkeys {
     ipc;
@@ -35,7 +35,7 @@ export class PermanentHotkeys {
         for (const id of plan.release)
             this.release(display, id);
         for (const p of plan.grab) {
-            const action = display?.grab_accelerator?.(p.accel, Meta.KeyBindingFlags.NONE) ?? 0;
+            const action = display?.grab_accelerator?.(p.accel, grabFlags(Meta.KeyBindingFlags)) ?? 0;
             if (!action) {
                 console.log(`clipmonger: permanent hotkey ${p.accel} is already in use`);
                 continue;

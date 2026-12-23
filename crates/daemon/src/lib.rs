@@ -28,6 +28,9 @@ mod paste_many;
 #[cfg(test)]
 mod paste_many_tests;
 mod paste_methods;
+mod paste_queue;
+#[cfg(test)]
+mod paste_queue_tests;
 #[cfg(test)]
 mod paste_transform_tests;
 #[cfg(any(
@@ -116,6 +119,12 @@ pub const PLAIN_PASTE_ID: uuid::Uuid =
 /// A press of it pastes nothing.
 pub const IGNORE_NEXT_ID: uuid::Uuid =
     uuid::Uuid::from_u128(0x636c_6970_6d6f_6e67_0000_736b_6970_6e01);
+
+/// Reserved permanent id of the "paste one by one" hotkey
+/// (`popup.queue_hotkey`), bound and delivered like [`PLAIN_PASTE_ID`]. A
+/// press pastes the next clip of the paste queue.
+pub const PASTE_QUEUE_ID: uuid::Uuid =
+    uuid::Uuid::from_u128(0x636c_6970_6d6f_6e67_0000_7175_6575_6501);
 #[cfg(linux_wayland)]
 pub mod portal;
 #[cfg(linux_wayland)]
@@ -3062,6 +3071,8 @@ pub struct DaemonState {
     monitoring_paused: Mutex<bool>,
     /// "Ignore next copy": the next copy that would be stored is dropped.
     skip_next_copy: std::sync::atomic::AtomicBool,
+    /// Marked clips waiting to be pasted one per hotkey press.
+    paste_queue: Mutex<paste_queue::PasteQueue>,
     /// Why the latest copy was not stored and when (unix ms); cleared when
     /// a copy is stored. Reported in `status` for the popup.
     last_skip: Mutex<Option<(&'static str, i64)>>,
@@ -3240,6 +3251,7 @@ impl CompactMaintenance {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let Some(state) = weak.upgrade() else { break };
                 state.expire_uploads(now_ms());
+                state.refresh_paste_queue(now_ms());
                 if let Ok(guard) = state.store.read() {
                     if let Some(store) = guard.as_ref() {
                         store.expire_compact_snapshots();
@@ -3430,6 +3442,7 @@ impl DaemonState {
                 .is_some_and(|display| !display.is_empty()),
             monitoring_paused: Mutex::new(false),
             skip_next_copy: std::sync::atomic::AtomicBool::new(false),
+            paste_queue: Mutex::default(),
             last_skip: Mutex::new(None),
             paste_limits: Mutex::new((
                 config.popup.unicode_limit,
@@ -3592,6 +3605,7 @@ impl DaemonState {
         [
             (PLAIN_PASTE_ID, self.plain_paste_hotkey()),
             (IGNORE_NEXT_ID, self.ignore_next_hotkey()),
+            (PASTE_QUEUE_ID, self.queue_hotkey()),
         ]
         .into_iter()
         .filter(|(_, chord)| !chord.is_empty())
@@ -6073,6 +6087,9 @@ impl DaemonState {
         }
         let paused = *flag;
         drop(flag);
+        if paused {
+            self.end_paste_queue();
+        }
         if let Some(skip) = params.get("skip_next").and_then(Value::as_bool) {
             self.skip_next_copy
                 .store(skip, std::sync::atomic::Ordering::SeqCst);
@@ -6731,6 +6748,7 @@ impl DaemonState {
             self.preserve_invalid_config(&current, &profile.join("config.toml"))?;
         }
         let mut result = self.install_prepared_restore(prepared)?;
+        self.end_paste_queue();
         if let Some(cfg) = candidate {
             if !cfg.load_problems.is_empty() {
                 if let Ok(mut backup) = self.config_backup.lock() {
@@ -7073,8 +7091,12 @@ impl DaemonState {
                 ))
             };
         }
-        let result = self.execute_permanent_with(id, None, |payloads| {
-            self.paste_payloads_nonempty(clipmonger_platform::types::ClipRef(id), payloads, params)
+        // The Shell reports presses whether or not anything is queued.
+        if id == PASTE_QUEUE_ID && !self.paste_queue_ready() {
+            return Ok(serde_json::json!({"ok": true}));
+        }
+        let result = self.execute_hotkey_with(id, None, |clip, payloads| {
+            self.paste_payloads_nonempty(clip, payloads, params)
         });
         let result = notify_after_copy(params, result, || {
             #[cfg(any(linux_wayland, linux_x11))]
@@ -7174,6 +7196,9 @@ impl DaemonState {
                 if id == IGNORE_NEXT_ID {
                     return (id, chord, "Ignore next copy".to_string());
                 }
+                if id == PASTE_QUEUE_ID {
+                    return (id, chord, "next queued clip".to_string());
+                }
                 let name = store
                     .get_permanent(id)
                     .ok()
@@ -7197,6 +7222,9 @@ impl DaemonState {
             self.arm_ignore_next(Some(chord));
             return;
         }
+        if id == PASTE_QUEUE_ID && !self.paste_queue_ready() {
+            return;
+        }
         #[cfg(linux_x11)]
         {
             use clipmonger_platform::types::Error;
@@ -7215,8 +7243,8 @@ impl DaemonState {
         #[cfg(not(linux_x11))]
         std::thread::sleep(std::time::Duration::from_millis(300));
         let params = serde_json::json!({"picked_ms": now_ms()});
-        let result = self.execute_permanent_with(id, Some(chord), |payloads| {
-            self.paste_payloads_nonempty(clipmonger_platform::types::ClipRef(id), payloads, &params)
+        let result = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
+            self.paste_payloads_nonempty(clip, payloads, &params)
         });
         if let Err(e) = result {
             eprintln!("daemon: permanent hotkey paste failed: {}", e.message);
@@ -7240,8 +7268,8 @@ impl DaemonState {
             return;
         }
         let params = serde_json::json!({"target": pid, "picked_ms": now_ms()});
-        let result = self.execute_permanent_with(id, Some(chord), |payloads| {
-            self.paste_payloads_nonempty(clipmonger_platform::types::ClipRef(id), payloads, &params)
+        let result = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
+            self.paste_payloads_nonempty(clip, payloads, &params)
         });
         if let Err(e) = result {
             eprintln!("daemon: permanent hotkey paste failed: {}", e.message);
@@ -7258,6 +7286,9 @@ impl DaemonState {
     ) {
         if id == IGNORE_NEXT_ID {
             self.arm_ignore_next(Some(chord));
+            return;
+        }
+        if id == PASTE_QUEUE_ID && !self.paste_queue_ready() {
             return;
         }
         #[cfg(macos_backend)]
@@ -7299,12 +7330,8 @@ impl DaemonState {
                     {
                         return;
                     }
-                    let _ = self.execute_permanent_with(id, Some(chord), |payloads| {
-                        self.paste_payloads_nonempty(
-                            clipmonger_platform::types::ClipRef(id),
-                            payloads,
-                            &params,
-                        )
+                    let _ = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
+                        self.paste_payloads_nonempty(clip, payloads, &params)
                     });
                 }
             },
@@ -7316,10 +7343,17 @@ impl DaemonState {
                     || clipmonger_backend_x11::X11Foreground::connect(None)?.capture_target(),
                     &mut **pause.borrow_mut(),
                     || {
-                        clipmonger_backend_x11::paste::wait_modifiers_released(
-                            None,
-                            std::time::Duration::from_millis(750),
-                        )
+                        use clipmonger_backend_x11::paste;
+                        // The queue chord stays grabbed, and X sends typed
+                        // input to the grab until the key itself is up.
+                        if id == PASTE_QUEUE_ID {
+                            paste::wait_keys_released(None, std::time::Duration::from_secs(5))
+                        } else {
+                            paste::wait_modifiers_released(
+                                None,
+                                std::time::Duration::from_millis(750),
+                            )
+                        }
                     },
                     |target| {
                         clipmonger_backend_x11::X11Foreground::connect(None)
@@ -7332,9 +7366,9 @@ impl DaemonState {
                                 .is_ok()
                             })
                     },
-                    |target, payloads| {
+                    |clip, target, payloads| {
                         self.deliver_x11_resolved_with_factory(
-                            id,
+                            clip.0,
                             target,
                             payloads,
                             self.x11_paste_method(target),
@@ -7446,6 +7480,7 @@ impl DaemonState {
         wait: impl FnOnce() -> clipmonger_platform::types::Result<()>,
         focused: impl FnOnce(&clipmonger_platform::types::PasteTarget) -> bool,
         deliver: impl FnOnce(
+            clipmonger_platform::types::ClipRef,
             &clipmonger_platform::types::PasteTarget,
             &[(String, Vec<u8>)],
         ) -> clipmonger_platform::types::Result<()>,
@@ -7465,8 +7500,14 @@ impl DaemonState {
         if !self.consume_gesture_token(gesture, now_ms(), Some(*window)) {
             return;
         }
-        let _ = self.execute_permanent_with(id, Some(chord), |payloads| {
-            deliver(&target, payloads).map_err(|e| IpcError::new("unavailable", e.to_string()))
+        let _ = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
+            deliver(clip, &target, payloads)
+                .map_err(|e| IpcError::new("unavailable", e.to_string()))?;
+            // A queued clip moves up as any pasted one; other ids match none.
+            if let Some(store) = self.store_read()?.as_ref() {
+                let _ = store.bump_clip(clip.0, recency_ms());
+            }
+            Ok(())
         });
     }
 
@@ -8188,6 +8229,7 @@ impl DaemonState {
             "version": DAEMON_VERSION,
             "monitoring_paused": self.paused(),
             "skip_next": self.skip_next_armed(),
+            "paste_queue": self.refresh_paste_queue(now_ms()),
             "last_skip": self.last_skip.lock().ok().and_then(|slot| {
                 slot.map(|(reason, at_ms)| serde_json::json!({"reason": reason, "at_ms": at_ms}))
             }),
@@ -8209,8 +8251,9 @@ impl DaemonState {
             "caps.get" | "caps.refresh" => Ok(self.caps_snapshot()),
             "ping" => Ok(serde_json::json!({"pong": true})),
             "paste.execute" => self.handle_paste_execute(params),
+            "paste.queue_start" | "paste.queue_cancel" => self.handle_paste_queue(method, params),
             "history.add" => self.handle_history_add(params),
-            method if method.starts_with("history.") => self.handle_history(method, params),
+            method if method.starts_with("history.") => self.handle_queued_history(method, params),
             method if method.starts_with("permanent.") => {
                 let result = self.handle_permanent(method, params);
                 if result.is_ok()
@@ -13113,7 +13156,7 @@ mod tests {
                     pause,
                     || Ok(()),
                     |_| true,
-                    |target, payloads| {
+                    |_, target, payloads| {
                         state.deliver_x11_with_factory(id, target, payloads, || {
                             let identity = constructions.fetch_add(1, Ordering::SeqCst) + 1;
                             Ok(Box::new(Engine {
@@ -13924,7 +13967,7 @@ mod tests {
                     &mut || true,
                     || Ok(()),
                     |_| true,
-                    |actual, payloads| {
+                    |_, actual, payloads| {
                         assert_eq!(actual, &target);
                         assert_eq!(
                             payloads,
@@ -13955,7 +13998,7 @@ mod tests {
                 Ok(())
             },
             |_| focus.get(),
-            |_, _| {
+            |_, _, _| {
                 delivered.set(true);
                 Ok(())
             },
@@ -13971,7 +14014,7 @@ mod tests {
             &mut || true,
             || Err(clipmonger_platform::types::Error::Denied("held".into())),
             |_| true,
-            |_, _| {
+            |_, _, _| {
                 delivered.set(true);
                 Ok(())
             },
@@ -13987,7 +14030,7 @@ mod tests {
             &mut || false,
             || panic!("wait after failed pause"),
             |_| true,
-            |_, _| {
+            |_, _, _| {
                 delivered.set(true);
                 Ok(())
             },
@@ -14010,7 +14053,7 @@ mod tests {
             &mut || true,
             || Ok(()),
             |_| true,
-            |_, _| {
+            |_, _, _| {
                 delivered.set(true);
                 Ok(())
             },
