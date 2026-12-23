@@ -127,7 +127,7 @@ pub fn make_search_text(
 }
 
 /// True for native passthrough formats excluded from the canonical hash.
-fn is_native(mime: &str) -> bool {
+pub(crate) fn is_native(mime: &str) -> bool {
     mime.starts_with("x-os/") || mime.starts_with("x-os:")
 }
 
