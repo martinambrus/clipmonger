@@ -22,6 +22,11 @@ const ENTRIES: &[(&str, &str)] = &[
     ("popup.size_kilobytes", "{size} KB"),
     ("popup.size_megabytes", "{size} MB"),
     ("popup.fact_formats", "Formats: {formats}"),
+    ("popup.format_text", "Text"),
+    ("popup.format_html", "Formatted text (HTML)"),
+    ("popup.format_rtf", "Formatted text (RTF)"),
+    ("popup.format_png", "Picture (PNG)"),
+    ("popup.format_files", "Files"),
     ("popup.fact_copied", "Copied {age}"),
     ("popup.fact_last_used", "Last used {age}"),
     ("popup.fact_source", "From {program}"),
@@ -790,7 +795,14 @@ pub fn clip_facts(facts: &ClipFacts, last_used_ms: i64, now_ms: i64) -> String {
         lines.push(text("popup.fact_size").replace("{size}", &size(bytes)));
     }
     if !facts.formats.is_empty() {
-        lines.push(text("popup.fact_formats").replace("{formats}", &facts.formats.join(", ")));
+        let mut names: Vec<&str> = Vec::new();
+        for mime in &facts.formats {
+            let name = format_name(mime);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        lines.push(text("popup.fact_formats").replace("{formats}", &names.join(", ")));
     }
     if let Some(created) = facts.created_ms {
         lines.push(text("popup.fact_copied").replace("{age}", &age(created, now_ms)));
@@ -807,6 +819,20 @@ pub fn clip_facts(facts: &ClipFacts, last_used_ms: i64, now_ms: i64) -> String {
         );
     }
     lines.join("\n")
+}
+
+/// The plain words for a stored format, or its own name for one without.
+/// Text may carry any charset, and Linux programs have older names for it.
+fn format_name(mime: &str) -> &str {
+    let id = match mime.split(';').next().unwrap_or(mime).trim() {
+        "text/plain" | "UTF8_STRING" | "STRING" | "TEXT" => "popup.format_text",
+        "text/html" => "popup.format_html",
+        "text/rtf" | "application/rtf" => "popup.format_rtf",
+        "image/png" => "popup.format_png",
+        "text/uri-list" | "x-special/gnome-copied-files" => "popup.format_files",
+        _ => return mime,
+    };
+    text(id)
 }
 
 /// A size in B, KB or MB of 1024, with one decimal above bytes.
@@ -889,6 +915,34 @@ mod tests {
         for (bytes, shown) in [(1023, "1023 B"), (1024, "1.0 KB"), (1_048_576, "1.0 MB")] {
             assert_eq!(super::size(bytes), shown);
         }
+    }
+
+    #[test]
+    fn clip_facts_name_the_formats_in_plain_words_once() {
+        let formats = [
+            "text/plain;charset=utf-8",
+            "text/plain",
+            "text/plain;charset=UTF-16LE",
+            "UTF8_STRING",
+            "STRING",
+            "TEXT",
+            "text/html",
+            "text/rtf",
+            "application/rtf",
+            "image/png",
+            "text/uri-list",
+            "x-special/gnome-copied-files",
+            "x-os/FooBar",
+        ];
+        let facts = super::ClipFacts {
+            formats: formats.iter().map(ToString::to_string).collect(),
+            ..super::ClipFacts::default()
+        };
+        assert_eq!(
+            super::clip_facts(&facts, 0, 0),
+            "Formats: Text, Formatted text (HTML), Formatted text (RTF), Picture (PNG), \
+             Files, x-os/FooBar\nLast used just now"
+        );
     }
 
     #[test]
