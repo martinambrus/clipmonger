@@ -547,3 +547,50 @@ fn a_restored_clip_is_emptied_when_removed_later() {
     assert_eq!(reply["clipboard"], "emptied", "{reply}");
     assert_eq!(desk.reader.read(TEXT, 64).unwrap(), b"");
 }
+
+fn put_back(desk: &Desk) {
+    let mut config = clipmonger_core::Config::default();
+    config.popup.put_back_after_delete = true;
+    desk.state.set_config(config);
+}
+
+#[test]
+fn deleting_the_newest_clip_puts_the_next_one_back() {
+    let Some(mut desk) = desk("live-put-back") else {
+        return;
+    };
+    put_back(&desk);
+    let oldest = desk.copy(&text("oldest"));
+    let next = desk.copy(&rich("next"));
+    let newest = desk.copy(&text("newest"));
+    desk.state
+        .handle("monitor.set", &json!({"skip_next": true}))
+        .unwrap();
+    let reply = desk.delete(newest);
+    assert_eq!(reply["clipboard"], "put_back", "{reply}");
+    assert_eq!(desk.holds_text(), "next");
+    assert!(desk.formats().contains(&"text/html".to_string()));
+    assert!(!desk.pump(), "our own write is not stored again");
+    assert_eq!(desk.ids(), [next, oldest]);
+    assert!(desk.state.last_skip.lock().unwrap().is_none());
+    assert!(desk.state.skip_next_armed());
+    // The clip put back is recognised when it is deleted in turn.
+    let reply = desk.delete(next);
+    assert_eq!(reply["clipboard"], "put_back", "{reply}");
+    assert_eq!(desk.holds_text(), "oldest");
+    let reply = desk.delete(oldest);
+    desk.assert_emptied(&reply);
+}
+
+#[test]
+fn deleting_an_older_clip_on_the_clipboard_only_empties_it() {
+    let Some(mut desk) = desk("live-put-back-older") else {
+        return;
+    };
+    put_back(&desk);
+    let older = desk.copy(&text("older"));
+    desk.copy(&text("newest"));
+    desk.put(&text("older"));
+    let reply = desk.delete(older);
+    desk.assert_emptied(&reply);
+}

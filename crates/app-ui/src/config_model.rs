@@ -339,6 +339,12 @@ pub const ROWS: &[Row] = &[
         label: "config.popup_restore_clipboard",
     },
     Row {
+        key: "popup.put_back_after_delete",
+        tab: Tab::Popup,
+        kind: Kind::Bool,
+        label: "config.popup_put_back_after_delete",
+    },
+    Row {
         key: "popup.paste_separator",
         tab: Tab::Popup,
         kind: Kind::Enum,
