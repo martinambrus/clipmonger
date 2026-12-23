@@ -48,9 +48,9 @@ fn show_popup_push_maps_to_a_shell_event() {
     );
     assert_eq!(
         push_event("config.changed", json!({})),
-        None,
-        "other topics"
+        Some(UiEvent::ConfigChanged)
     );
+    assert_eq!(push_event("cli.paste", json!({})), None, "other topics");
     assert_eq!(
         push_event(SHOW_POPUP_TOPIC, json!({"source": 5})),
         None,
@@ -195,6 +195,7 @@ async fn a_subscription_asks_for_the_permanents_again() {
             HISTORY_CHANGED_TOPIC,
             CAPS_CHANGED_TOPIC,
             PERMANENTS_CHANGED_TOPIC,
+            clipmonger_ipc::proto::methods::CONFIG_CHANGED_TOPIC,
         ]
         .into_iter()
         .map(|topic| TopicRule {
@@ -252,4 +253,91 @@ fn listener_calls_restart_while_no_daemon_answers() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+// The daemon publishes `config.changed` for every `config set`, so a running
+// popup reads the configuration again, also after it subscribes anew.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_change_outside_the_popup_is_read_again() {
+    use std::sync::{mpsc, Arc};
+
+    use clipmonger_app_ui::app::{AppParts, PopupApp};
+    use clipmonger_app_ui::push::spawn_listener;
+    use clipmonger_app_ui::runner::{App, WindowKind};
+    use clipmonger_ipc::client::Client;
+    use clipmonger_ipc::proto::methods::{CONFIG_CHANGED_TOPIC, PERMANENTS_CHANGED_TOPIC};
+    use clipmonger_ipc::server::{EventHub, Handler, ServeOptions, Server, TopicRule};
+    const TOKEN: &str = "ui-push-token";
+    let dir = temp_dir("config");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let sock = dir.join("u.sock");
+    let hub = EventHub::new(
+        [
+            SHOW_POPUP_TOPIC,
+            HISTORY_CHANGED_TOPIC,
+            CAPS_CHANGED_TOPIC,
+            PERMANENTS_CHANGED_TOPIC,
+            CONFIG_CHANGED_TOPIC,
+        ]
+        .into_iter()
+        .map(|topic| TopicRule {
+            topic: topic.to_string(),
+            exclusive: topic == SHOW_POPUP_TOPIC,
+        })
+        .collect(),
+    );
+    let handler: Handler = Arc::new(|_, _| Ok(json!({})));
+    let options = ServeOptions {
+        hub: Some(hub.clone()),
+        ..ServeOptions::default()
+    };
+    let server = Server::bind_with(&sock, TOKEN.to_string(), handler, options)
+        .await
+        .expect("bind");
+    std::mem::forget(server);
+
+    let (tx, events) = mpsc::channel();
+    let (cmds, sent) = mpsc::channel();
+    let mut app = PopupApp::new(AppParts {
+        profile: dir.0.clone(),
+        cmds,
+        events,
+        tray: Box::new(|_, _| Vec::new()),
+        hold: None,
+        open: false,
+        status_period: Duration::from_secs(3600),
+        trace: None,
+        allow_foreground: Box::new(|| {}),
+    });
+    let ctx = egui::Context::default();
+    let mut read_again = move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.logic(ui.ctx(), WindowKind::Popup);
+            });
+            output.textures_delta.clear();
+            if sent.try_iter().any(|cmd| cmd == UiCmd::ConfigGet) {
+                return true;
+            }
+            if std::time::Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // The requests of the start.
+    assert!(read_again());
+
+    spawn_listener(
+        move || Client::connect(&sock, TOKEN).ok(),
+        || {},
+        json!({}),
+        tx,
+        Arc::new(|| {}),
+    );
+    assert!(read_again(), "read again once subscribed");
+    assert_eq!(hub.publish(CONFIG_CHANGED_TOPIC, json!({})), 1);
+    assert!(read_again(), "read again on config.changed");
 }

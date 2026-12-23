@@ -1,5 +1,5 @@
 //! Daemon pushes for the UI (seg-02 §9): a dedicated connection subscribed
-//! to `ui.show_popup` and `history.changed`, reconnecting with backoff while
+//! to `ui.show_popup` and the change topics, reconnecting with backoff while
 //! the daemon is away and restarting a daemon that crashed.
 
 use std::sync::mpsc::Sender;
@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use clipmonger_ipc::client::Client;
 use clipmonger_ipc::proto::methods::{
-    ShowPopupEvent, CAPS_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC, PERMANENTS_CHANGED_TOPIC,
-    SHOW_POPUP_TOPIC,
+    ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
+    PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
 };
 use serde_json::Value;
 
@@ -25,6 +25,7 @@ const TOPICS: &[&str] = &[
     HISTORY_CHANGED_TOPIC,
     CAPS_CHANGED_TOPIC,
     PERMANENTS_CHANGED_TOPIC,
+    CONFIG_CHANGED_TOPIC,
 ];
 
 /// The shell event for one pushed frame, if the UI handles that topic.
@@ -37,6 +38,7 @@ pub fn push_event(topic: &str, params: Value) -> Option<UiEvent> {
         HISTORY_CHANGED_TOPIC => Some(UiEvent::HistoryChanged),
         CAPS_CHANGED_TOPIC => Some(UiEvent::CapsChanged),
         PERMANENTS_CHANGED_TOPIC => Some(UiEvent::PermanentsChanged),
+        CONFIG_CHANGED_TOPIC => Some(UiEvent::ConfigChanged),
         _ => None,
     }
 }
@@ -66,11 +68,15 @@ pub fn spawn_listener(
                 Ok(mut stream) => {
                     attempt = 0;
                     // Changes made while nothing listened were not pushed.
-                    if topics.contains(&PERMANENTS_CHANGED_TOPIC) {
-                        if events.send(UiEvent::PermanentsChanged).is_err() {
-                            return;
+                    // The configuration file may have been edited while the
+                    // daemon was away.
+                    if topics.len() > 1 {
+                        for event in [UiEvent::PermanentsChanged, UiEvent::ConfigChanged] {
+                            if events.send(event).is_err() {
+                                return;
+                            }
+                            wake();
                         }
-                        wake();
                     }
                     while let Ok((topic, params)) = stream.next_event() {
                         if let Some(event) = push_event(&topic, params) {
