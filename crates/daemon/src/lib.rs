@@ -4689,7 +4689,19 @@ impl DaemonState {
                 *last = None;
             }
         }
-        self.clear_skip();
+        self.clear_skip_of(primary);
+    }
+
+    /// [`Self::clear_skip`] for a stored copy that may be a mouse selection,
+    /// which leaves the note and the offer about the clipboard alone.
+    fn clear_skip_of(&self, primary: bool) {
+        if !primary {
+            self.clear_skip();
+        } else if let Ok(mut slot) = self.last_skip.lock() {
+            if slot.is_some_and(|note| note.selection) {
+                *slot = None;
+            }
+        }
     }
 
     fn store_capture_pair(
@@ -5797,7 +5809,7 @@ impl DaemonState {
             .enforce_retention(&retention_limits(&cfg))
             .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
         if capture {
-            self.clear_skip();
+            self.clear_skip_of(primary);
         }
         self.notify_history_changed();
         Ok(IngestOutcome::Stored(id))
@@ -10912,7 +10924,7 @@ mod tests {
             }
             state.note_skip("blank");
             capture_text(&state, &selection_event(Primary, None), "selected");
-            assert!(state.status_reply()["last_skip"].is_null(), "{between}");
+            assert_eq!(state.status_reply()["last_skip"]["reason"], "blank");
         }
         arm_ignore_next(&state);
         assert!(
@@ -10936,7 +10948,7 @@ mod tests {
             &selection_event(Primary, None),
             "selected"
         ));
-        assert!(state.status_reply()["last_skip"].is_null());
+        assert_eq!(state.status_reply()["last_skip"]["reason"], "blank");
         assert_eq!(history_texts(&state), ["selected"]);
     }
 
@@ -15298,3 +15310,6 @@ mod startup_tests;
 
 #[cfg(test)]
 mod capture_minors_tests;
+
+#[cfg(test)]
+mod status_note_tests;
