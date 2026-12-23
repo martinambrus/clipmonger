@@ -529,10 +529,22 @@ pub(super) fn setting_name(key: &str) -> &str {
         .map_or(key, |row| strings::text(row.label))
 }
 
-fn shown(value: &Value) -> String {
+/// The value of the setting `key` as its page would word it.
+fn shown(key: &str, value: &Value) -> String {
+    let plain = |value: &Value| match value {
+        Value::String(text) if !text.is_empty() => text.clone(),
+        other => other.to_string(),
+    };
     let text = match value {
         Value::Null => return strings::text("transfer.not_set").to_string(),
-        Value::String(text) if !text.is_empty() => text.clone(),
+        Value::String(choice) if !choice.is_empty() => {
+            settings_ui::choice_label(key, choice).to_string()
+        }
+        Value::Object(fields) if !fields.is_empty() => fields
+            .iter()
+            .map(|(name, value)| format!("{name} {}", plain(value)))
+            .collect::<Vec<_>>()
+            .join(", "),
         other => other.to_string(),
     };
     if text.chars().count() > VALUE_SHOWN {
@@ -566,8 +578,8 @@ pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
                 let line = format!(
                     "{}: {} → {}",
                     setting_name(&key),
-                    shown(&change["old"]),
-                    shown(&change["new"])
+                    shown(&key, &change["old"]),
+                    shown(&key, &change["new"])
                 );
                 if change["weakens"] == true {
                     let mark = strings::text("transfer.weakens");

@@ -159,7 +159,7 @@ const SETTINGS_TABS: &[(config_model::Tab, &str)] = &[
 ];
 
 /// The text shown for one choice of an enum setting.
-fn choice_label<'a>(key: &str, choice: &'a str) -> &'a str {
+pub(super) fn choice_label<'a>(key: &str, choice: &'a str) -> &'a str {
     let id = match (key, choice) {
         ("popup.search_mode", "substring") => "search_mode.substring",
         ("popup.search_mode", "words") => "search_mode.words",
