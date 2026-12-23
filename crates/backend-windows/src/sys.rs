@@ -1386,39 +1386,6 @@ pub(crate) fn clipboard_owner_pid() -> Option<u32> {
     window_pid(hwnd)
 }
 
-/// Tells later whether the process `pid` names now is still running. The
-/// handle is held until the check is dropped, so a reused id is not mistaken
-/// for it. A process that cannot be opened counts as ended.
-#[cfg(windows)]
-pub(crate) fn process_watch(pid: u32) -> Box<dyn Fn() -> bool + Send> {
-    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
-    struct Process(usize);
-    impl Process {
-        fn running(&self) -> bool {
-            const STILL_ACTIVE: u32 = 259;
-            let mut code = 0;
-            // Safety: the handle stays open while self lives; code is a valid out pointer.
-            let ok = unsafe { GetExitCodeProcess(self.0 as _, &raw mut code) };
-            ok != 0 && code == STILL_ACTIVE
-        }
-    }
-    impl Drop for Process {
-        fn drop(&mut self) {
-            // Safety: opened below and closed only here.
-            unsafe {
-                CloseHandle(self.0 as _);
-            }
-        }
-    }
-    // Safety: OpenProcess with a query flag; the handle is owned by Process.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        return Box::new(|| false);
-    }
-    let process = Process(handle as usize);
-    Box::new(move || process.running())
-}
-
 /// Current physical Scroll Lock key state.
 #[must_use]
 #[cfg(windows)]

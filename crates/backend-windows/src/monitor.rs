@@ -15,7 +15,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(any(windows, test))]
-use crate::capture_policy::{Ownerless, Refusal, RefusedCopy};
+use crate::capture_policy::{Refusal, RefusedCopy};
 use clipmonger_platform::traits::ClipboardMonitor;
 #[cfg(any(windows, test))]
 use clipmonger_platform::types::CaptureOrigin;
@@ -370,10 +370,6 @@ trait Clip {
     fn owner_pid(&self) -> Option<u32>;
     /// Ids of the formats on offer; asking renders and reads nothing.
     fn formats(&self) -> Vec<u32>;
-    /// Whether OLE put the copy there.
-    fn by_ole(&self) -> bool;
-    /// Tells later whether the process `pid` names now is still running.
-    fn watch(&self, pid: u32) -> Box<dyn Fn() -> bool + Send>;
     /// Whether a privacy marker is offered.
     fn marked(&self) -> bool;
     /// The offers and the values of the privacy markers.
@@ -397,13 +393,6 @@ impl Clip for NativeClip {
     fn formats(&self) -> Vec<u32> {
         clipboard_win::raw::EnumFormats::new().collect()
     }
-    fn by_ole(&self) -> bool {
-        clipboard_win::raw::register_format("Ole Private Data")
-            .is_some_and(|id| NativeMarkerSource.is_avail(id.get()))
-    }
-    fn watch(&self, pid: u32) -> Box<dyn Fn() -> bool + Send> {
-        crate::sys::process_watch(pid)
-    }
     fn marked(&self) -> bool {
         PRIVACY_MARKERS.iter().any(|name| {
             clipboard_win::raw::register_format(name)
@@ -425,15 +414,7 @@ fn read_event(
     let sequence = clip.sequence();
     let owner = clip.owner();
     if let Some(number) = sequence {
-        let ownerless = owner.is_none().then(|| (clip.owner_pid(), clip.formats()));
-        let still = refused.still(
-            number,
-            ownerless.as_ref().map(|(owner_pid, formats)| Ownerless {
-                owner_pid: *owner_pid,
-                formats,
-                from_ole: clip.by_ole(),
-            }),
-        );
+        let still = refused.still(number, &clip.formats(), owner.is_some(), clip.owner_pid());
         if let Some(ignored_app) = still {
             let mut event = denied_event(sequence, false, false);
             event.ignored_app = ignored_app;
@@ -444,7 +425,7 @@ fn read_event(
         if let Some(sequence) = sequence {
             refused.refuse(Refusal {
                 sequence,
-                owner: clip.owner_pid().map(|pid| (pid, clip.watch(pid))),
+                owner_pid: clip.owner_pid(),
                 formats: clip.formats(),
                 ignored_app: event.ignored_app,
             });
@@ -628,9 +609,6 @@ impl PollState {
         if let Some(error) = self.pending_error.take() {
             return Err(error);
         }
-        // Before and after the wait, so that a flush is judged by how lately
-        // the refused program ran.
-        self.refused.check();
         let deadline = Instant::now() + timeout;
         let mut events = Vec::new();
         let mut deferred: Option<Error> = None;
@@ -727,7 +705,6 @@ impl PollState {
                 }
             }
         }
-        self.refused.check();
         if let Some(err) = deferred {
             self.pending_error = Some(err);
         }
@@ -1415,11 +1392,21 @@ mod tests {
         assert_eq!(state.last_seq, Some(11));
     }
 
-    use crate::capture_policy::EXIT_WINDOW;
-
     const UNICODETEXT: u32 = 13;
     const DIB: u32 = 8;
     const OLE: u32 = 0xc009;
+    /// What Notepad's copy of a word lists, synthesised formats included.
+    const TEXT: [u32; 4] = [UNICODETEXT, 16, 1, 7];
+
+    /// `count` formats as a program writing through OLE lists them.
+    fn listed(count: usize) -> Vec<u32> {
+        [OLE, UNICODETEXT]
+            .into_iter()
+            .chain(0xc100..)
+            .take(count)
+            .collect()
+    }
+
     const NOTEPAD: &str = r"C:\Windows\notepad.exe";
 
     /// A clipboard as Windows reports it, and the denylist in force.
@@ -1428,7 +1415,6 @@ mod tests {
         owner: std::cell::Cell<Option<(u32, &'static str)>>,
         formats: std::cell::RefCell<Vec<u32>>,
         entries: std::cell::RefCell<Vec<String>>,
-        running: std::sync::Arc<std::sync::atomic::AtomicBool>,
         content_reads: std::cell::Cell<usize>,
     }
 
@@ -1445,13 +1431,6 @@ mod tests {
         fn formats(&self) -> Vec<u32> {
             self.formats.borrow().clone()
         }
-        fn by_ole(&self) -> bool {
-            self.formats.borrow().contains(&OLE)
-        }
-        fn watch(&self, _pid: u32) -> Box<dyn Fn() -> bool + Send> {
-            let running = std::sync::Arc::clone(&self.running);
-            Box::new(move || running.load(std::sync::atomic::Ordering::SeqCst))
-        }
         fn marked(&self) -> bool {
             false
         }
@@ -1464,16 +1443,20 @@ mod tests {
     impl Board {
         /// Notepad, which is on the list, has just copied.
         fn refused_copy(formats: &[u32]) -> (Self, super::PollState) {
+            Self::refused_copy_after(1, formats)
+        }
+
+        /// The same, on a clipboard that was at number `start`.
+        fn refused_copy_after(start: u32, formats: &[u32]) -> (Self, super::PollState) {
             let board = Self {
-                sequence: std::cell::Cell::new(1),
+                sequence: std::cell::Cell::new(start),
                 owner: std::cell::Cell::new(None),
                 formats: std::cell::RefCell::new(Vec::new()),
                 entries: std::cell::RefCell::new(vec!["notepad.exe".to_string()]),
-                running: std::sync::Arc::new(true.into()),
                 content_reads: std::cell::Cell::new(0),
             };
             let mut state = super::PollState {
-                last_seq: Some(1),
+                last_seq: Some(start),
                 ..super::PollState::default()
             };
             board.copy(Some((100, NOTEPAD)), formats);
@@ -1483,16 +1466,26 @@ mod tests {
             (board, state)
         }
 
+        /// A new copy moves the number once for emptying the clipboard and
+        /// once for each format.
         fn copy(&self, owner: Option<(u32, &'static str)>, formats: &[u32]) {
-            self.sequence.set(self.sequence.get() + 1);
+            let step = u32::try_from(formats.len()).unwrap() + 1;
+            self.change(step, owner, formats);
+        }
+
+        /// Formats rendered into the copy already there: nothing is emptied.
+        fn flush(&self, owner: Option<(u32, &'static str)>, formats: &[u32]) {
+            self.change(2, owner, formats);
+        }
+
+        fn change(&self, step: u32, owner: Option<(u32, &'static str)>, formats: &[u32]) {
+            self.sequence.set(self.sequence.get().wrapping_add(step));
             self.owner.set(owner);
             *self.formats.borrow_mut() = formats.to_vec();
         }
 
         /// The program ends, taking its window with it.
         fn exit(&self) {
-            self.running
-                .store(false, std::sync::atomic::Ordering::SeqCst);
             self.owner.set(None);
         }
 
@@ -1566,7 +1559,7 @@ mod tests {
     fn a_refused_copy_flushed_on_exit_stays_refused() {
         // The flush is first seen with the owner still there, then without.
         let (board, mut state) = Board::refused_copy(&[UNICODETEXT, DIB, OLE]);
-        board.copy(Some((100, NOTEPAD)), &[UNICODETEXT, DIB, OLE]);
+        board.flush(Some((100, NOTEPAD)), &[UNICODETEXT, DIB, OLE]);
         assert_eq!(stored(&board.wake(&mut state)), 0);
         board.exit();
         assert_eq!(board.idle(&mut state), Vec::new());
@@ -1581,7 +1574,7 @@ mod tests {
             if ended {
                 board.exit();
             }
-            board.copy(None, &[UNICODETEXT, OLE]);
+            board.flush(None, &[UNICODETEXT, OLE]);
             let events = board.wake(&mut state);
             assert_eq!(stored(&events), 0, "ended: {ended}");
             assert!(events[0].ignored_app);
@@ -1604,32 +1597,105 @@ mod tests {
     }
 
     #[test]
-    fn an_ole_copy_long_after_the_refused_program_ended_is_stored() {
+    fn an_ole_copy_right_after_the_refused_program_ended_is_stored() {
         let (board, mut state) = Board::refused_copy(&[UNICODETEXT, OLE]);
         board.exit();
-        state.refused.age(EXIT_WINDOW * 2);
-        board.copy(None, &[UNICODETEXT, OLE]);
+        for _ in 0..2 {
+            board.copy(None, &[UNICODETEXT, OLE]);
+            assert_eq!(stored(&board.wake(&mut state)), 1);
+        }
+    }
+
+    // Measured on Windows 10: a new copy of 4, 4, 7, 6 and 24 listed formats
+    // moved the number by one more than that.
+    #[test]
+    fn each_measured_new_copy_is_stored() {
+        for formats in [
+            TEXT.to_vec(), // Notepad, clip.exe
+            listed(7),     // .NET text and HTML
+            listed(6),     // .NET picture
+            listed(24),    // LibreOffice Calc
+        ] {
+            let (board, mut state) = Board::refused_copy(&formats);
+            board.exit();
+            board.copy(None, &formats);
+            assert_eq!(stored(&board.wake(&mut state)), 1, "{}", formats.len());
+        }
+    }
+
+    // Measured on Windows 10: OleFlushClipboard while closing moved the number
+    // by 2; closing after an earlier flush did not move it.
+    #[test]
+    fn each_measured_flush_is_the_refused_copy() {
+        for count in [7, 6, 24] {
+            for owner in [None, Some((100, NOTEPAD))] {
+                let formats = listed(count);
+                let (board, mut state) = Board::refused_copy(&formats);
+                board.entries.borrow_mut().clear();
+                board.flush(owner, &formats);
+                let named = owner.is_some();
+                assert_eq!(stored(&board.wake(&mut state)), 0, "{count}, {named}");
+                board.exit();
+                assert_eq!(board.wake(&mut state), Vec::new());
+                assert_eq!(board.idle(&mut state), Vec::new());
+                assert_eq!(board.content_reads.get(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn several_flushes_in_a_row_are_the_refused_copy() {
+        let (board, mut state) = Board::refused_copy(&TEXT);
+        board.exit();
+        // The last one renders every listed format.
+        for step in [2, 2, 4] {
+            board.change(step, None, &TEXT);
+            assert_eq!(stored(&board.wake(&mut state)), 0, "step: {step}");
+        }
+        assert_eq!(board.content_reads.get(), 0);
+        board.copy(None, &TEXT);
         assert_eq!(stored(&board.wake(&mut state)), 1);
     }
 
     #[test]
-    fn a_flush_is_allowed_for_once_per_refused_copy() {
-        let (board, mut state) = Board::refused_copy(&[UNICODETEXT, OLE]);
-        board.copy(None, &[UNICODETEXT, OLE]);
-        assert_eq!(stored(&board.wake(&mut state)), 0);
+    fn a_flush_is_recognised_across_the_wrap_of_the_number() {
+        // The refused copy takes the last number there is.
+        let (board, mut state) = Board::refused_copy_after(u32::MAX - 5, &TEXT);
+        assert_eq!(board.sequence.get(), u32::MAX);
         board.exit();
-        board.copy(None, &[UNICODETEXT, OLE]);
+        board.flush(None, &TEXT);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        board.copy(None, &TEXT);
         assert_eq!(stored(&board.wake(&mut state)), 1);
     }
 
-    // The idle polls see the program running, however long ago it copied.
+    #[test]
+    fn a_small_step_that_brings_another_format_is_a_new_copy() {
+        let (board, mut state) = Board::refused_copy(&TEXT);
+        board.exit();
+        board.flush(None, &[UNICODETEXT, DIB]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    #[test]
+    fn a_new_copy_by_the_refused_program_gone_before_the_read_is_refused() {
+        let (board, mut state) = Board::refused_copy(&TEXT);
+        board.copy(None, &[UNICODETEXT, DIB, OLE]);
+        state.refused.note_owner(board.sequence.get(), 100);
+        board.exit();
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        // It is now the copy that is remembered.
+        board.flush(None, &[UNICODETEXT, DIB, OLE]);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        assert_eq!(board.content_reads.get(), 0);
+    }
+
     #[test]
     fn a_flush_long_after_the_refused_copy_is_refused() {
         let (board, mut state) = Board::refused_copy(&[UNICODETEXT, OLE]);
-        state.refused.age(EXIT_WINDOW * 2);
         assert_eq!(board.idle(&mut state), Vec::new());
         board.exit();
-        board.copy(None, &[UNICODETEXT, OLE]);
+        board.flush(None, &[UNICODETEXT, OLE]);
         assert_eq!(stored(&board.wake(&mut state)), 0);
         assert_eq!(board.content_reads.get(), 0);
     }
@@ -1648,7 +1714,6 @@ mod tests {
         board.copy(None, &[UNICODETEXT]);
         state.refused.note_owner(board.sequence.get(), 100);
         board.exit();
-        state.refused.age(EXIT_WINDOW * 2);
         assert_eq!(stored(&board.wake(&mut state)), 0);
         assert_eq!(board.content_reads.get(), 0);
     }
@@ -1656,7 +1721,7 @@ mod tests {
     #[test]
     fn an_owner_of_unreadable_path_is_still_the_refused_process() {
         let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
-        board.sequence.set(board.sequence.get() + 1);
+        board.copy(Some((100, NOTEPAD)), &[UNICODETEXT]);
         let clip = NoPath(&board);
         let event =
             super::read_event(&clip, Some(&board.entries.borrow()), &state.refused).unwrap();
@@ -1679,12 +1744,6 @@ mod tests {
         }
         fn formats(&self) -> Vec<u32> {
             self.0.formats()
-        }
-        fn by_ole(&self) -> bool {
-            self.0.by_ole()
-        }
-        fn watch(&self, pid: u32) -> Box<dyn Fn() -> bool + Send> {
-            self.0.watch(pid)
         }
         fn marked(&self) -> bool {
             false
