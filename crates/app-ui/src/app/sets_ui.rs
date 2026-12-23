@@ -29,6 +29,8 @@ pub(super) struct SetsClicks {
     pub pin: Option<(Uuid, bool)>,
     /// Delete a clip.
     pub delete: Option<Uuid>,
+    /// Open the editor for a clip.
+    pub edit: Option<Uuid>,
     /// Copy a clip into a permanent group.
     pub make_permanent: Option<Uuid>,
     /// Show the text fetched for the context menu.
@@ -249,7 +251,14 @@ impl PopupApp {
                 self.vm.query.push(c);
                 return popup::VmEffect::None;
             }
-            Action::Edit | Action::None => return popup::VmEffect::None,
+            Action::Edit => {
+                return self
+                    .sets
+                    .selected_clip()
+                    .filter(|id| self.sets_history_row(*id).is_some())
+                    .map_or(popup::VmEffect::None, popup::VmEffect::Edit);
+            }
+            Action::None => return popup::VmEffect::None,
         }
         self.sets_reveal = true;
         popup::VmEffect::None
@@ -449,6 +458,10 @@ impl PopupApp {
                     clicks.pin = Some((row.id, !row.pinned));
                     ui.close();
                 }
+                if ui.button(strings::text("popup.edit")).clicked() {
+                    clicks.edit = Some(row.id);
+                    ui.close();
+                }
                 if ui.button(strings::text("popup.make_permanent")).clicked() {
                     clicks.make_permanent = Some(row.id);
                     ui.close();
@@ -493,6 +506,9 @@ impl PopupApp {
         if let Some(id) = clicks.make_permanent {
             self.open_make_permanent(id);
         }
+        if let Some(id) = clicks.edit {
+            self.open_editor(id);
+        }
     }
 }
 
@@ -513,21 +529,20 @@ pub(super) struct MakePermanent {
 const DEFAULT_NAME_CHARS: usize = 40;
 
 impl PopupApp {
-    /// Open the form for `clip`: the name defaults to the preview's first
-    /// line, the group to the first permanent group.
+    /// Open the form for `clip`: the name defaults to the title or the
+    /// preview's first line, the group to the first permanent group.
     pub(super) fn open_make_permanent(&mut self, clip: Uuid) {
         let preview = self
             .sets
             .rows()
             .iter()
             .find(|row| row.id == clip)
-            .map(|row| row.preview.clone())
             .or_else(|| {
                 self.vm
                     .compact_rows()
                     .and_then(|rows| rows.iter().find(|row| row.id == clip))
-                    .map(|row| row.preview.clone())
             })
+            .map(|row| row.title.clone().unwrap_or_else(|| row.preview.clone()))
             .unwrap_or_default();
         let name: String = preview
             .lines()

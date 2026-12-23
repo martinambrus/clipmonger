@@ -4,6 +4,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use clipmonger_core::model::PermanentClip;
+use clipmonger_core::store::MAX_EDIT_TEXT_BYTES;
 use clipmonger_ipc::proto::methods::{
     HistoryCompactCancelParams, HistoryCompactParams, PermanentCreateParams,
 };
@@ -85,6 +86,16 @@ pub enum UiCmd {
     HistoryGet(Uuid),
     /// Fetch full plain text for a QR menu, with a request generation.
     QrText(Uuid, u64),
+    /// Fetch one clip for the editor, with the editor's generation.
+    EditLoad(Uuid, u64),
+    /// Save the editor's changes; `None` leaves that part as it is.
+    EditSave {
+        tag: u64,
+        clip: Uuid,
+        title: Option<String>,
+        text: Option<String>,
+        expected_hash: String,
+    },
     /// Purge removed clips.
     PurgeRemoved,
     /// Delete every clip that is not pinned.
@@ -165,6 +176,10 @@ pub enum UiEvent {
     HistoryClip(Value),
     /// QR text lookup, correlated independently of the current clip.
     QrText(Uuid, u64, Result<Value, IpcError>),
+    /// The editor's clip lookup, with its generation.
+    EditLoaded(u64, Result<Value, IpcError>),
+    /// The editor's save was answered.
+    EditSaved(u64, Result<(), IpcError>),
     /// Monitoring paused flag after a toggle.
     MonitorPaused(bool),
     /// Removed clips purged.
@@ -358,7 +373,8 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::ConfigSet(_, _) => "config.set",
         UiCmd::CapsGet => "caps.get",
         UiCmd::MonitorToggle | UiCmd::SkipNextCopy => "monitor.set",
-        UiCmd::HistoryGet(_) | UiCmd::QrText(..) => "history.get",
+        UiCmd::HistoryGet(_) | UiCmd::QrText(..) | UiCmd::EditLoad(..) => "history.get",
+        UiCmd::EditSave { .. } => "history.update",
         UiCmd::PurgeRemoved => "history.purge_removed",
         UiCmd::ClearHistory => "history.clear",
         UiCmd::ListPermanents => "permanent.list",
@@ -407,6 +423,26 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::HistoryGet(id) => serde_json::json!({ "clip": id.to_string() }),
         UiCmd::QrText(id, _) => {
             serde_json::json!({ "clip": id.to_string(), "plain_text": true, "plain_text_max_bytes": QR_MAX_BYTES })
+        }
+        UiCmd::EditLoad(id, _) => {
+            serde_json::json!({ "clip": id.to_string(), "plain_text": true, "plain_text_max_bytes": MAX_EDIT_TEXT_BYTES })
+        }
+        UiCmd::EditSave {
+            clip,
+            title,
+            text,
+            expected_hash,
+            ..
+        } => {
+            let mut params =
+                serde_json::json!({ "clip": clip.to_string(), "expected_hash": expected_hash });
+            if let Some(title) = title {
+                params["title"] = Value::from(title.as_str());
+            }
+            if let Some(text) = text {
+                params["text"] = Value::from(text.as_str());
+            }
+            params
         }
         UiCmd::DeleteClip(id) => {
             serde_json::json!({ "clip": id.to_string() })
@@ -528,6 +564,8 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::CapsGet, Ok(body)) => UiEvent::Caps(body),
         (UiCmd::HistoryGet(_), Ok(body)) => UiEvent::HistoryClip(body),
         (UiCmd::QrText(id, tag), outcome) => UiEvent::QrText(id, tag, outcome),
+        (UiCmd::EditLoad(_, tag), outcome) => UiEvent::EditLoaded(tag, outcome),
+        (UiCmd::EditSave { tag, .. }, outcome) => UiEvent::EditSaved(tag, outcome.map(|_| ())),
         (UiCmd::ConfigSet(key, _), Ok(body)) => {
             if body.get("ok").and_then(Value::as_bool) == Some(true) {
                 UiEvent::ConfigApplied(key)

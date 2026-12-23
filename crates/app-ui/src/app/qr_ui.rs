@@ -103,6 +103,11 @@ impl QrState {
         false
     }
 
+    /// Another view closed on Escape: ignore its repeats too.
+    pub(super) fn hold_escape(&mut self) {
+        self.escape_closed = true;
+    }
+
     pub(super) fn begin_frame(&mut self) {
         if !self.menu_seen && !self.visible() {
             self.lookup = None;

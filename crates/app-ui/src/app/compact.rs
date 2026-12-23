@@ -714,6 +714,7 @@ mod tests {
             preview_truncated: false,
             kind: clipmonger_core::store::CompactKind::Text,
             thumbnail_hash: None,
+            title: None,
             group: Some("Group".into()),
         }
     }

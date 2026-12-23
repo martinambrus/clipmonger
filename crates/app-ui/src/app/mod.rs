@@ -4,6 +4,7 @@
 
 mod colour_ui;
 mod compact;
+mod edit_ui;
 mod paste_as_ui;
 mod paste_methods_ui;
 mod popup_keys_ui;
@@ -235,6 +236,9 @@ pub struct PopupApp {
     sets_reveal: bool,
     /// The open "Make permanent…" form.
     make_permanent: Option<sets_ui::MakePermanent>,
+    /// The open "Edit clip" editor, and the generation of the last one.
+    edit: Option<edit_ui::Editor>,
+    edit_tag: u64,
     /// A click waiting to see whether it is half of a double click.
     pending_click: Option<popup_ui::PendingClick>,
     qr: qr_ui::QrState,
@@ -317,6 +321,8 @@ impl PopupApp {
             sets_layout: true,
             sets_reveal: false,
             make_permanent: None,
+            edit: None,
+            edit_tag: 0,
             pending_click: None,
             qr: qr_ui::QrState::default(),
             layout_pin: None,
@@ -478,6 +484,7 @@ impl PopupApp {
             }
             self.invalidate_current();
             self.make_permanent = None;
+            self.edit = None;
             self.qr.clear();
             self.hide_unconfirmed = true;
             self.focus.reset();
@@ -935,6 +942,8 @@ impl PopupApp {
                 }
             }
             UiEvent::QrText(id, tag, outcome) => self.qr.reply(id, tag, outcome),
+            UiEvent::EditLoaded(tag, outcome) => self.editor_loaded(tag, outcome),
+            UiEvent::EditSaved(tag, outcome) => self.editor_saved(tag, outcome),
             UiEvent::HistoryClip(body) => {
                 let clip = body.get("clip").and_then(|value| {
                     serde_json::from_value::<clipmonger_core::model::Clip>(value.clone()).ok()
@@ -1340,7 +1349,8 @@ impl PopupApp {
                 .and_then(|info| info.focused)
         });
         self.popup_focused = open && focused == Some(true);
-        if self.focus.observe(open, focused, self.millis()) {
+        // Unsaved typing must survive a look at another window.
+        if self.focus.observe(open, focused, self.millis()) && self.edit.is_none() {
             self.feed(Event::FocusLost);
         }
     }
@@ -1354,6 +1364,7 @@ impl PopupApp {
             && self.shell.desired().popup_open
             && self.popup_focused
             && !self.permanent_view()
+            && self.edit.is_none()
     }
 
     /// Note a hotkey push at `now`: `true` when it follows the last one
@@ -1408,7 +1419,11 @@ impl PopupApp {
         let HotkeyCycle::Armed { seen_held } = self.cycle else {
             return;
         };
-        if !self.shell.desired().popup_open || !self.popup_focused || self.qr.visible() {
+        if !self.shell.desired().popup_open
+            || !self.popup_focused
+            || self.qr.visible()
+            || self.edit.is_some()
+        {
             self.cycle = HotkeyCycle::Off;
             return;
         }
@@ -1650,16 +1665,10 @@ impl PopupApp {
         // A Wayland window is new at every show, and winit drops a size
         // requested before its first configure: `grow_popup` sizes it once
         // it paints.
-        if let (Some(fit), Some(work), true) = (
-            self.qr.fit(ppp).or(self.popup_fit),
-            work,
-            desktop.supports_global_position,
-        ) {
-            desktop.popup_physical_size = if self.qr.visible() {
-                qr_ui::popup_size(work, scale, fit)
-            } else {
-                PopupFrame::size_for(work, scale, top, fit)
-            };
+        if let (Some(fit), Some(work), true) =
+            (self.wanted_fit(ppp), work, desktop.supports_global_position)
+        {
+            desktop.popup_physical_size = self.wanted_size(work, scale, top, fit);
             let (w, h) = desktop.popup_physical_size;
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                 w as f32 / scale,
@@ -1694,6 +1703,34 @@ impl PopupApp {
         });
     }
 
+    /// The size in points the popup's current contents ask for.
+    fn wanted_fit(&self, ppp: f32) -> Option<(f32, f32)> {
+        self.qr
+            .fit(ppp)
+            .or(self.popup_fit)
+            .or_else(|| self.edit.is_some().then_some(edit_ui::MIN_SIZE))
+    }
+
+    /// Physical popup size for `fit`: the QR view and the editor may pass the
+    /// list's share of the monitor, up to the work area.
+    fn wanted_size(
+        &self,
+        work: placement::Rect,
+        scale: f32,
+        top: Option<i32>,
+        fit: (f32, f32),
+    ) -> (i32, i32) {
+        if self.qr.visible() {
+            return qr_ui::popup_size(work, scale, fit);
+        }
+        let (width, height) = PopupFrame::size_for(work, scale, top, fit);
+        if self.edit.is_none() {
+            return (width, height);
+        }
+        let least = qr_ui::popup_size(work, scale, edit_ui::MIN_SIZE);
+        (width.max(least.0), height.max(least.1))
+    }
+
     /// Grow the open popup when its unfiltered clips need more room than it
     /// has, up to the work-area cap; it shrinks only at the next show.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
@@ -1701,8 +1738,18 @@ impl PopupApp {
         if self.placement_pending || self.pending_desktop.is_some() {
             return;
         }
-        let fit = self.qr.fit(ctx.pixels_per_point()).or(self.popup_fit);
-        let (Some(fit), Some(frame)) = (fit, self.popup_frame.as_mut()) else {
+        let Some(fit) = self.wanted_fit(ctx.pixels_per_point()) else {
+            return;
+        };
+        let Some((work, scale, top)) = self
+            .popup_frame
+            .as_ref()
+            .map(|frame| (frame.work, frame.scale, frame.top))
+        else {
+            return;
+        };
+        let (width, height) = self.wanted_size(work, scale, top, fit);
+        let Some(frame) = self.popup_frame.as_mut() else {
             return;
         };
         let viewport = ctx.viewport_rect().size() * frame.scale;
@@ -1713,11 +1760,6 @@ impl PopupApp {
         if undone {
             frame.regrows_left -= 1;
         }
-        let (width, height) = if self.qr.visible() {
-            qr_ui::popup_size(frame.work, frame.scale, fit)
-        } else {
-            PopupFrame::size_for(frame.work, frame.scale, frame.top, fit)
-        };
         let grows =
             width > frame.size.0.saturating_add(2) || height > frame.size.1.saturating_add(2);
         if !grows && !undone {
@@ -2198,6 +2240,7 @@ mod tests {
                     preview_truncated: false,
                     kind: clipmonger_core::store::CompactKind::Text,
                     thumbnail_hash: None,
+                    title: None,
                     group: None,
                 })
                 .collect(),
