@@ -109,11 +109,26 @@ fn written_ms(path: &Path) -> i64 {
         })
 }
 
+/// Said when a `-wal` file holds rows: only the database itself is read.
+fn say_wal(each: &mut Each<'_>) -> Result<(), TransferError> {
+    let message = "ArsClip may still be open: clips waiting in its -wal file are not imported; \
+                   close ArsClip and check again"
+        .to_string();
+    let digest = digest(&[b"message", message.as_bytes()]);
+    each(digest, Item::Message(message))
+}
+
 /// Read the database file at `path`.
 pub(super) fn read_file(path: &Path, each: &mut Each<'_>) -> Result<(), TransferError> {
     let scratch = Scratch::new()?;
     let copy = scratch.copy(File::open(path)?, MAX_ENTRY_BYTES)?;
-    read_database(&copy, written_ms(path), each)
+    read_database(&copy, written_ms(path), each)?;
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    if std::fs::metadata(wal).is_ok_and(|m| m.len() > 0) {
+        say_wal(each)?;
+    }
+    Ok(())
 }
 
 /// Whether a file of this name is the database `ArsClip` uses, rather than
@@ -191,6 +206,7 @@ pub(super) fn read_zip<R: Read + Seek>(
     }
     let mut total = 0;
     let mut found = Vec::new();
+    let mut wals = Vec::new();
     for index in 0..zip.len() {
         let entry = zip.by_index(index).map_err(|_| BROKEN)?;
         check_zip_entry(&entry, &mut total)?;
@@ -198,6 +214,9 @@ pub(super) fn read_zip<R: Read + Seek>(
             continue;
         }
         let name = entry.name().map_err(|_| BROKEN)?.into_owned();
+        if entry.size() > 0 && name.to_ascii_lowercase().ends_with("-wal") {
+            wals.push(name.to_ascii_lowercase());
+        }
         if has_header(entry) {
             found.push((name, index));
         }
@@ -207,10 +226,14 @@ pub(super) fn read_zip<R: Read + Seek>(
     };
     let scratch = Scratch::new()?;
     let entry = zip.by_index(index).map_err(|_| BROKEN)?;
+    let wal = format!("{}-wal", entry.name().map_err(|_| BROKEN)?).to_ascii_lowercase();
     // The declared size was checked above; hold the content to it.
     let declared = entry.size();
     let copy = scratch.copy(entry, declared)?;
     read_database(&copy, written_ms(path), each)?;
+    if wals.contains(&wal) {
+        say_wal(each)?;
+    }
     Ok(true)
 }
 
