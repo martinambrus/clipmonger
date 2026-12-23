@@ -138,7 +138,7 @@ fn picture_skipped(reason: &'static str) {
 }
 
 pub(super) struct StoredPicture {
-    id: uuid::Uuid,
+    pub(super) id: uuid::Uuid,
     previous: Option<clipmonger_core::model::Clip>,
     inserted: bool,
 }

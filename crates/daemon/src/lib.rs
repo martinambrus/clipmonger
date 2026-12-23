@@ -24,6 +24,11 @@ mod config_safety;
 mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
 mod cli_copy;
+mod live_clipboard;
+#[cfg(test)]
+mod live_clipboard_marker_tests;
+#[cfg(all(test, linux_x11))]
+mod live_clipboard_tests;
 mod paste_many;
 #[cfg(test)]
 mod paste_many_tests;
@@ -1448,7 +1453,6 @@ fn matches_startup_stub(
         .map_err(|error| IpcError::new(error.code(), error.to_string()))
 }
 
-#[cfg(any(linux_wayland, linux_x11, macos_backend))]
 fn capture_write_payloads(
     items: &[(String, Vec<u8>)],
     cfg: &clipmonger_core::Config,
@@ -1754,6 +1758,15 @@ fn wanted_capture_mime(mime: &str, cfg: &clipmonger_core::Config) -> bool {
 /// Klipper marks the copy it puts on an empty clipboard (after the owning
 /// app quit or the screen unlocked) with this type.
 const KLIPPER_REFILL_MIME: &str = "application/x-kde-onlyReplaceEmpty";
+
+/// The empty text a removed clip was replaced with ([`live_clipboard`]).
+fn cleared_clipboard(event: &clipmonger_platform::types::CaptureEvent) -> bool {
+    use clipmonger_platform::live::CLEARED_MARKER;
+    event
+        .offers
+        .iter()
+        .any(|offer| offer.mime.strip_prefix("x-os/").unwrap_or(&offer.mime) == CLEARED_MARKER)
+}
 
 /// Klipper refilling an empty clipboard with an older item: not a new copy.
 /// Capturing it would move that item back to the top of the history.
@@ -3095,6 +3108,8 @@ pub struct DaemonState {
     /// Serialize profile operations (backup.create, backup.restore, config.set)
     profile_op: Mutex<()>,
     capture_ingest: Mutex<()>,
+    /// Emptying the clipboard of removed clips (see [`live_clipboard`]).
+    live: live_clipboard::Live,
     /// Replies survive reconnects so a lost response cannot repeat a copy.
     capture_reports: Mutex<VecDeque<CaptureReportReply>>,
     capture_skips: Mutex<capture_skips::CaptureSkips>,
@@ -3459,6 +3474,7 @@ impl DaemonState {
             config_backup: Mutex::new(config_safety::ConfigBackup::Pending),
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
+            live: live_clipboard::Live::default(),
             capture_reports: Mutex::new(VecDeque::new()),
             capture_skips: Mutex::new(capture_skips::CaptureSkips::default()),
             #[cfg(test)]
@@ -3652,10 +3668,11 @@ impl DaemonState {
             .ok_or_else(|| {
                 IpcError::new("unavailable", "plain paste: no text to paste".to_string())
             })?;
-        Ok(vec![(
-            "text/plain;charset=utf-8".to_string(),
-            text.into_bytes(),
-        )])
+        let payloads = vec![("text/plain;charset=utf-8".to_string(), text.into_bytes())];
+        if let Some(clip) = newest.first() {
+            self.remember_written(&[clip.id], &payloads);
+        }
+        Ok(payloads)
     }
 
     /// Install one immutable autostart service before serving requests.
@@ -4551,6 +4568,9 @@ impl DaemonState {
             Self::store_office_picture(store, origin, extras.picture, extras.source_app, cfg);
         let outcome =
             self.store_capture_payloads(store, origin, sensitive, payloads, capture, primary);
+        if let (Ok(IngestOutcome::Stored(_)), Some(picture)) = (&outcome, &picture) {
+            self.live.note_companion(picture.id);
+        }
         if !matches!(outcome, Ok(IngestOutcome::Stored(_))) {
             if let Some(picture) = picture {
                 if let Err(error) = Self::rollback_office_picture(store, &picture) {
@@ -4880,6 +4900,23 @@ impl DaemonState {
         transfer: &T,
         log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
+        self.live.forget_note();
+        let stored = self.capture_event_read(origin, event, transfer, log);
+        if matches!(stored, Ok(true))
+            && event.origin == clipmonger_platform::types::CaptureOrigin::Clipboard
+        {
+            self.remember_capture(event.selection_indicator.clone());
+        }
+        stored
+    }
+
+    fn capture_event_read<T: clipmonger_platform::traits::ClipboardTransfer>(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        transfer: &T,
+        log: impl FnMut(&str),
+    ) -> Result<bool, IpcError> {
         let Some(plan) = self.capture_read_plan(origin, event, transfer, None)? else {
             return Ok(false);
         };
@@ -5023,6 +5060,9 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         extras: CaptureExtras<'_>,
     ) -> Result<bool, IpcError> {
+        if !extras.primary {
+            self.live.note_content(payloads);
+        }
         self.ingest_capture_with(origin, false, payloads, true, extras)
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
             // The copy is lost, so a Klipper refill of it must be read.
@@ -5058,7 +5098,8 @@ impl DaemonState {
         transfer: &T,
         previous_read: Option<bool>,
     ) -> Result<Option<bool>, IpcError> {
-        if self.primary_capture_suppressed(event.origin) {
+        // Our own emptied clipboard: not a copy, so nothing is read or noted.
+        if cleared_clipboard(event) || self.primary_capture_suppressed(event.origin) {
             return Ok(None);
         }
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
@@ -5725,19 +5766,20 @@ impl DaemonState {
 
     /// `history.clear`: delete every clip that is not pinned.
     fn handle_history_clear(&self) -> Result<Value, IpcError> {
-        let cleared = self
-            .store_read()?
-            .as_ref()
-            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-            .clear_history()
-            .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        let (cleared, clipboard) = self.removing(None, || {
+            self.store_read()?
+                .as_ref()
+                .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
+                .clear_history()
+                .map_err(|e| IpcError::new(e.code(), e.to_string()))
+        })?;
         daemon_runtime_emit(
             clipmonger_core::runtime_log::Severity::Info,
             "history.cleared",
             &[("count", &cleared.to_string())],
         );
         self.notify_history_changed();
-        Ok(serde_json::json!({"cleared": cleared}))
+        Ok(serde_json::json!({"cleared": cleared, "clipboard": clipboard}))
     }
 
     /// Read metadata and optional plain text derived from the stored payloads.
@@ -5888,13 +5930,18 @@ impl DaemonState {
                 self.delete_clips(&params["clips"])
             }
             "history.delete" => match self.requested_clip(params)? {
-                Some(found) => self
-                    .store_read()?
-                    .as_ref()
-                    .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-                    .soft_delete(found)
-                    .map_err(|e| IpcError::new("backend", e.to_string()))
-                    .map(|()| serde_json::json!({"deleted": true})),
+                Some(found) => {
+                    let ((), clipboard) = self.removing(Some(&[found]), || {
+                        self.store_read()?
+                            .as_ref()
+                            .ok_or_else(|| {
+                                IpcError::new("unavailable", "store unavailable".to_string())
+                            })?
+                            .soft_delete(found)
+                            .map_err(|e| IpcError::new("backend", e.to_string()))
+                    })?;
+                    Ok(serde_json::json!({"deleted": true, "clipboard": clipboard}))
+                }
                 None => Ok(serde_json::json!({"deleted": false})),
             },
             "history.pin" => {
@@ -7438,19 +7485,34 @@ impl DaemonState {
             return result;
         }
         let mut primary_window = None;
+        // The second write to a selection is the restore.
+        let mut written = [false; 2];
         engine.deliver_with(
             target,
             id,
             payloads,
             restore,
             &mut |primary, payload, write| {
-                if primary {
-                    let projected = Self::x11_projection(payload);
-                    self.primary_write_window(&mut primary_window, || {
-                        self.self_write_with(&projected, Some(payload), "x11-primary", write)
-                    })
+                let restoring = std::mem::replace(&mut written[usize::from(primary)], true);
+                let write = &mut || {
+                    if primary {
+                        let projected = Self::x11_projection(payload);
+                        self.primary_write_window(&mut primary_window, || {
+                            self.self_write_with(
+                                &projected,
+                                Some(payload),
+                                "x11-primary",
+                                &mut *write,
+                            )
+                        })
+                    } else {
+                        self.x11_self_write(payload, &mut *write)
+                    }
+                };
+                if restoring {
+                    self.restore_write(payload, write)
                 } else {
-                    self.x11_self_write(payload, write)
+                    write()
                 }
             },
         )
@@ -7558,10 +7620,12 @@ impl DaemonState {
     ) -> Result<Value, IpcError> {
         if let Some(ids) = params.get("clips") {
             // No single clip to move to the top: the nil id matches none.
-            return deliver(
-                clipmonger_platform::types::ClipRef(uuid::Uuid::nil()),
-                &self.joined_payloads(ids)?,
-            );
+            return deliver(clipmonger_platform::types::ClipRef(uuid::Uuid::nil()), &{
+                let joined = self.joined_payloads(ids)?;
+                let ids: Vec<_> = self.requested_clips(ids)?.into_iter().flatten().collect();
+                self.remember_written(&ids, &joined);
+                joined
+            });
         }
         let unknown = || IpcError::new("backend", "paste.execute: unknown clip".to_string());
         let found = self.requested_clip(params)?.ok_or_else(unknown)?;
@@ -7575,6 +7639,7 @@ impl DaemonState {
             .ok_or_else(unknown)?;
         with_pasteable_payloads(&payloads, || {
             let payloads = paste_transforms::transform_payloads(&payloads, params)?;
+            self.remember_written(&[found], &payloads);
             deliver(clipmonger_platform::types::ClipRef(found), &payloads)
         })
     }

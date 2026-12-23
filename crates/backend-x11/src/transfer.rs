@@ -412,6 +412,29 @@ impl X11Transfer {
         Ok(())
     }
 
+    /// [`Self::write`] claimed as of server time `time`: `false`, with
+    /// nothing changed, when the selection changed hands since.
+    pub(crate) fn write_at(&self, time: u32, payload: &[(String, Vec<u8>)]) -> Result<bool> {
+        let conn = self
+            .serving
+            .conn
+            .lock()
+            .map_err(|e| Error::Io(format!("transfer conn lock failed: {e}")))?;
+        let mut shared = self
+            .shared
+            .lock()
+            .map_err(|e| Error::Io(format!("transfer state lock failed: {e}")))?;
+        let selection = self.selection(&self.serving.atoms);
+        if !session::claim_selection_at(&conn, self.win, selection, time)? {
+            return Ok(false);
+        }
+        shared.server.store.payloads = payload.to_vec();
+        shared.serial += 1;
+        shared.last_owner = Some(self.win);
+        shared.indicator = Some(format!("owner:{}-ts:{}", self.win, shared.serial));
+        Ok(true)
+    }
+
     fn selection(&self, atoms: &Atoms) -> u32 {
         if self.primary {
             atoms.primary

@@ -542,6 +542,7 @@ fn setup_x11_backend(
 
     let mut denylist = config.monitor.ignores.clone();
     denylist.extend(config.privacy.denylist.iter().cloned());
+    state.use_x11_live_clipboard(denylist.clone());
     let monitor_opts = MonitorOpts {
         capture_primary: config.monitor.capture_primary,
         debounce_ms: config.monitor.primary_debounce_ms,
@@ -880,6 +881,7 @@ fn setup_macos_backend(
     };
     let mut denylist = config.monitor.ignores.clone();
     denylist.extend(config.privacy.denylist.iter().cloned());
+    state.use_x11_live_clipboard(denylist.clone());
     let monitor_opts = MonitorOpts {
         poll_ms: config.monitor.poll_ms,
         denylist,

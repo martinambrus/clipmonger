@@ -1,0 +1,549 @@
+//! Removing clips empties the clipboard that holds them. Uses only a private
+//! Xvfb display and a temporary daemon profile.
+use super::tests::fresh_state;
+use super::*;
+use clipmonger_backend_x11::{MonitorOpts, X11Live, X11Monitor, X11Transfer};
+use clipmonger_platform::live::{LiveClipboard, LiveSelection, Replaced, Replacement};
+use clipmonger_platform::traits::{ClipboardMonitor, ClipboardTransfer};
+use clipmonger_platform::types::{CaptureEvent, SubscribeKind};
+use serde_json::{json, Value};
+use std::io::BufRead as _;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+
+const TEXT: &str = "text/plain;charset=utf-8";
+const CLEARED: &str = "x-os/application/x-clipmonger-cleared";
+
+type Payloads = Vec<(String, Vec<u8>)>;
+
+struct Display(Child, String);
+impl Drop for Display {
+    fn drop(&mut self) {
+        // SIGTERM lets Xvfb remove its own lock and socket.
+        let _ = Command::new("kill").arg(self.0.id().to_string()).status();
+        let _ = self.0.wait();
+    }
+}
+
+fn display() -> Option<Display> {
+    let child = Command::new("Xvfb")
+        .args(["-displayfd", "1", "-screen", "0", "800x600x24"])
+        .args(["-nolisten", "tcp"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(mut child) = child {
+        let mut number = String::new();
+        let out = child.stdout.take().unwrap();
+        std::io::BufReader::new(out).read_line(&mut number).unwrap();
+        if !number.trim().is_empty() {
+            return Some(Display(child, format!(":{}", number.trim())));
+        }
+    }
+    assert!(
+        std::env::var_os("CLIPMONGER_XVFB_REQUIRED").is_none(),
+        "required private Xvfb unavailable"
+    );
+    None
+}
+
+/// Counts replacements and lets a test act just before one.
+#[derive(Default)]
+struct Probe {
+    replaced: AtomicUsize,
+    before_replace: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+struct Watched {
+    inner: X11Live,
+    probe: Arc<Probe>,
+}
+
+struct WatchedSelection<'a>(Box<dyn LiveSelection + 'a>, &'a Probe);
+
+impl LiveClipboard for Watched {
+    fn open(
+        &self,
+        deadline: Instant,
+    ) -> clipmonger_platform::types::Result<Option<Box<dyn LiveSelection + '_>>> {
+        Ok(self.inner.open(deadline)?.map(|inner| {
+            Box::new(WatchedSelection(inner, &self.probe)) as Box<dyn LiveSelection + '_>
+        }))
+    }
+}
+
+impl LiveSelection for WatchedSelection<'_> {
+    fn event(&self) -> &CaptureEvent {
+        self.0.event()
+    }
+    fn read(&mut self, mime: &str, max: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+        self.0.read(mime, max)
+    }
+    fn recall(&mut self, token: &str) -> bool {
+        self.0.recall(token)
+    }
+    fn replace_if_unchanged(self: Box<Self>, with: Replacement<'_>) -> Replaced {
+        self.1.replaced.fetch_add(1, Ordering::SeqCst);
+        let hook = self.1.before_replace.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.0.replace_if_unchanged(with)
+    }
+}
+
+struct Desk {
+    state: DaemonState,
+    probe: Arc<Probe>,
+    /// Another program's clipboard.
+    app: Arc<X11Transfer>,
+    reader: X11Transfer,
+    monitor: X11Monitor,
+    display: Display,
+    // Dropped last: the store above holds files open.
+    _dir: super::test_dir::TestDir,
+}
+
+fn desk(name: &str) -> Option<Desk> {
+    let display = display()?;
+    let (dir, state) = fresh_state(name);
+    let probe = Arc::new(Probe::default());
+    state.set_live_clipboard(
+        "x11",
+        Arc::new(Watched {
+            inner: X11Live::new(Some(&display.1), Vec::new()),
+            probe: Arc::clone(&probe),
+        }),
+    );
+    let mut monitor = X11Monitor::connect(
+        Some(&display.1),
+        MonitorOpts {
+            capture_primary: false,
+            debounce_ms: 0,
+            denylist: vec![],
+            max_bytes: 16 << 20,
+        },
+    )
+    .unwrap();
+    monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
+    let _ = monitor.poll(Duration::from_millis(100)).unwrap();
+    Some(Desk {
+        state,
+        probe,
+        app: Arc::new(X11Transfer::connect(Some(&display.1)).unwrap()),
+        reader: X11Transfer::connect(Some(&display.1)).unwrap(),
+        monitor,
+        display,
+        _dir: dir,
+    })
+}
+
+fn text(value: &str) -> Payloads {
+    vec![(TEXT.to_string(), value.as_bytes().to_vec())]
+}
+
+fn rich(value: &str) -> Payloads {
+    let mut payloads = text(value);
+    payloads.push((
+        "text/html".to_string(),
+        format!("<b>{value}</b>").into_bytes(),
+    ));
+    payloads
+}
+
+impl Desk {
+    /// Feed every pending clipboard change to the daemon; `true` if one was
+    /// stored.
+    fn pump(&mut self) -> bool {
+        let mut stored = false;
+        let mut seen = false;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let events = self.monitor.poll(Duration::from_millis(100)).unwrap();
+            if events.is_empty() && seen {
+                return stored;
+            }
+            for event in events {
+                seen = true;
+                stored |= self
+                    .state
+                    .capture_event("x11", &event, &self.reader, |_| {})
+                    .unwrap();
+            }
+        }
+        stored
+    }
+
+    /// Another program copies `payloads` and the daemon captures them.
+    fn copy(&mut self, payloads: &Payloads) -> uuid::Uuid {
+        self.app.write(payloads).unwrap();
+        assert!(self.pump(), "the copy is stored");
+        // Not the listing: it leaves a very large clip out.
+        self.state.last_captured.lock().unwrap().as_ref().unwrap().0
+    }
+
+    /// The same without the daemon seeing it, so only content can match.
+    fn put(&mut self, payloads: &Payloads) {
+        self.app.write(payloads).unwrap();
+        let _ = self.monitor.poll(Duration::from_millis(100)).unwrap();
+    }
+
+    fn ids(&self) -> Vec<uuid::Uuid> {
+        let listed = self.state.handle("history.list", &json!({})).unwrap();
+        listed["clips"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|clip| clip["id"].as_str().unwrap().parse().unwrap())
+            .collect()
+    }
+
+    fn delete(&self, id: uuid::Uuid) -> Value {
+        self.state
+            .handle("history.delete", &json!({ "clip": id }))
+            .unwrap()
+    }
+
+    fn clear(&self) -> Value {
+        self.state.handle("history.clear", &json!({})).unwrap()
+    }
+
+    fn formats(&self) -> Vec<String> {
+        let mut formats = self.reader.formats().unwrap();
+        formats.sort();
+        formats
+    }
+
+    fn holds_text(&self) -> String {
+        String::from_utf8(self.reader.read(TEXT, 1 << 24).unwrap()).unwrap()
+    }
+
+    fn assert_emptied(&self, reply: &Value) {
+        assert_eq!(reply["clipboard"], "emptied", "{reply}");
+        assert_eq!(self.holds_text(), "");
+        assert!(
+            self.formats().contains(&CLEARED.to_string()),
+            "{:?}",
+            self.formats()
+        );
+    }
+
+    fn assert_kept(&self, reply: &Value, expected: &str) {
+        assert_eq!(reply["clipboard"], "kept", "{reply}");
+        assert_eq!(self.holds_text(), expected);
+    }
+}
+
+#[test]
+fn delete_empties_the_clipboard_holding_the_clip() {
+    let Some(mut desk) = desk("live-delete") else {
+        return;
+    };
+    let id = desk.copy(&rich("secret"));
+    let reply = desk.delete(id);
+    assert_eq!(reply["deleted"], true);
+    desk.assert_emptied(&reply);
+}
+
+#[test]
+fn delete_empties_a_clip_only_its_content_identifies() {
+    let Some(mut desk) = desk("live-content") else {
+        return;
+    };
+    let id = desk.copy(&rich("secret"));
+    desk.copy(&text("other"));
+    desk.put(&rich("secret"));
+    let reply = desk.delete(id);
+    desk.assert_emptied(&reply);
+}
+
+#[test]
+fn clear_empties_without_a_new_clip_skip_or_spent_ignore() {
+    let Some(mut desk) = desk("live-clear") else {
+        return;
+    };
+    desk.copy(&text("secret"));
+    desk.state
+        .handle("monitor.set", &json!({"skip_next": true}))
+        .unwrap();
+    let reply = desk.clear();
+    assert_eq!(reply["cleared"], 1);
+    desk.assert_emptied(&reply);
+    assert!(!desk.pump(), "the emptied clipboard is not a copy");
+    assert_eq!(desk.ids(), Vec::<uuid::Uuid>::new());
+    assert!(desk.state.last_skip.lock().unwrap().is_none());
+    assert!(desk.state.skip_next_armed());
+}
+
+#[test]
+fn clear_leaves_a_pinned_clip_on_the_clipboard() {
+    let Some(mut desk) = desk("live-pinned") else {
+        return;
+    };
+    desk.copy(&text("unpinned"));
+    let pinned = desk.copy(&text("pinned"));
+    desk.state
+        .handle("history.pin", &json!({"clip": pinned, "pinned": true}))
+        .unwrap();
+    let reply = desk.clear();
+    desk.assert_kept(&reply, "pinned");
+}
+
+#[test]
+fn unrelated_content_stays() {
+    let Some(mut desk) = desk("live-unrelated") else {
+        return;
+    };
+    let id = desk.copy(&text("secret"));
+    desk.put(&text("unrelated"));
+    let reply = desk.delete(id);
+    desk.assert_kept(&reply, "unrelated");
+}
+
+#[test]
+fn the_same_text_with_fewer_formats_stays() {
+    let Some(mut desk) = desk("live-fewer") else {
+        return;
+    };
+    let id = desk.copy(&rich("secret"));
+    desk.put(&text("secret"));
+    let reply = desk.delete(id);
+    desk.assert_kept(&reply, "secret");
+}
+
+#[test]
+fn a_password_manager_copy_is_never_read_or_emptied() {
+    let Some(mut desk) = desk("live-sensitive") else {
+        return;
+    };
+    let id = desk.copy(&text("secret"));
+    let mut hinted = text("secret");
+    hinted.push((
+        clipmonger_platform::types::PASSWORD_HINT.to_string(),
+        b"secret".to_vec(),
+    ));
+    desk.put(&hinted);
+    let reply = desk.delete(id);
+    desk.assert_kept(&reply, "secret");
+}
+
+#[test]
+fn a_copy_made_between_the_check_and_the_write_survives() {
+    for captured in [true, false] {
+        let Some(mut desk) = desk("live-race") else {
+            return;
+        };
+        let id = desk.copy(&text("secret"));
+        let second;
+        if !captured {
+            desk.copy(&text("other"));
+            second = X11Transfer::connect(Some(&desk.display.1)).unwrap();
+            second.write(&text("secret")).unwrap();
+        }
+        let app = Arc::clone(&desk.app);
+        *desk.probe.before_replace.lock().unwrap() = Some(Box::new(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            app.write(&text("newer")).unwrap();
+        }));
+        let reply = desk.delete(id);
+        desk.assert_kept(&reply, "newer");
+    }
+}
+
+#[test]
+fn an_owner_that_never_answers_is_left_alone() {
+    let Some(mut desk) = desk("live-silent") else {
+        return;
+    };
+    let id = desk.copy(&text("secret"));
+    desk.copy(&text("other"));
+    let (conn, screen) = x11rb::connect(Some(&desk.display.1)).unwrap();
+    let window = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let clipboard = conn
+        .intern_atom(false, b"CLIPBOARD")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    let started = Instant::now();
+    let reply = desk.delete(id);
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(reply["deleted"], true);
+    assert_eq!(reply["clipboard"], "unknown", "{reply}");
+    let owner = conn
+        .get_selection_owner(clipboard)
+        .unwrap()
+        .reply()
+        .unwrap();
+    assert_eq!(owner.owner, window);
+}
+
+#[test]
+fn a_clip_above_the_incr_threshold_is_recognised() {
+    let Some(mut desk) = desk("live-incr") else {
+        return;
+    };
+    let big = text(&"x".repeat(3 << 20));
+    let id = desk.copy(&big);
+    desk.copy(&text("other"));
+    desk.put(&big);
+    let reply = desk.delete(id);
+    desk.assert_emptied(&reply);
+}
+
+#[test]
+fn a_multi_delete_writes_the_clipboard_once() {
+    let Some(mut desk) = desk("live-multi") else {
+        return;
+    };
+    let first = desk.copy(&text("first"));
+    let second = desk.copy(&text("second"));
+    let third = desk.copy(&text("third"));
+    let reply = desk
+        .state
+        .handle("history.delete", &json!({"clips": [third, first, second]}))
+        .unwrap();
+    desk.assert_emptied(&reply);
+    assert_eq!(desk.probe.replaced.load(Ordering::SeqCst), 1);
+}
+
+type EngineRun = Box<
+    dyn Fn(&mut clipmonger_backend_x11::paste::ClipboardWriteHook<'_>) -> Result<(), ()> + Send,
+>;
+
+struct Engine(EngineRun);
+
+impl PermanentX11Engine for Engine {
+    fn serving_health(&self) -> clipmonger_platform::types::Result<bool> {
+        Ok(true)
+    }
+    fn deliver(
+        &self,
+        _: &clipmonger_platform::types::PasteTarget,
+        _: uuid::Uuid,
+        _: &[(String, Vec<u8>)],
+    ) -> clipmonger_platform::types::Result<()> {
+        unreachable!("deliver_with carries the restore flag")
+    }
+    fn deliver_with(
+        &self,
+        _: &clipmonger_platform::types::PasteTarget,
+        _: uuid::Uuid,
+        _: &[(String, Vec<u8>)],
+        _: bool,
+        write: &mut clipmonger_backend_x11::paste::ClipboardWriteHook<'_>,
+    ) -> clipmonger_platform::types::Result<()> {
+        (self.0)(write).unwrap();
+        Ok(())
+    }
+}
+
+/// A paste of `pasted` that puts `saved` back afterwards, with `during` run
+/// while the restore is pending.
+fn paste_and_restore(
+    state: &Arc<DaemonState>,
+    app: &Arc<X11Transfer>,
+    pasted: Payloads,
+    saved: Payloads,
+    during: impl Fn() + Send + 'static,
+) {
+    use clipmonger_platform::types::{AppId, PasteTarget, PlatformHandle};
+    let app = Arc::clone(app);
+    let engine = Engine(Box::new(move |write| {
+        let first = pasted.clone();
+        write(false, &first, &mut || app.write(&first)).unwrap();
+        during();
+        let second = saved.clone();
+        write(false, &second, &mut || app.write(&second)).unwrap();
+        Ok(())
+    }));
+    let target = PasteTarget {
+        app: AppId {
+            exe: "editor".into(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: PlatformHandle::X11Window(42),
+        captured_ms: now_ms(),
+    };
+    state
+        .deliver_x11_with_factory(uuid::Uuid::now_v7(), &target, &[], move || {
+            Ok(Box::new(engine))
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_pending_paste_restore_does_not_bring_a_removed_clip_back() {
+    let Some(mut desk) = desk("live-restore-pending") else {
+        return;
+    };
+    let mut config = clipmonger_core::Config::default();
+    config.popup.restore_clipboard = true;
+    desk.state.set_config(config);
+    desk.copy(&text("pasted"));
+    let removed = desk.copy(&rich("secret"));
+    let state = Arc::new(desk.state);
+    let during = Arc::clone(&state);
+    paste_and_restore(
+        &state,
+        &desk.app,
+        text("pasted"),
+        text("secret"),
+        move || {
+            during
+                .handle("history.delete", &json!({ "clip": removed }))
+                .unwrap();
+        },
+    );
+    let held = desk.reader.read(TEXT, 64).unwrap();
+    assert_eq!(held, b"pasted");
+}
+
+#[test]
+fn a_restored_clip_is_emptied_when_removed_later() {
+    let Some(mut desk) = desk("live-restored") else {
+        return;
+    };
+    let mut config = clipmonger_core::Config::default();
+    config.popup.restore_clipboard = true;
+    desk.state.set_config(config);
+    desk.copy(&text("pasted"));
+    let removed = desk.copy(&rich("secret"));
+    let state = Arc::new(desk.state);
+    paste_and_restore(&state, &desk.app, text("pasted"), text("secret"), || {});
+    let reply = state
+        .handle("history.delete", &json!({ "clip": removed }))
+        .unwrap();
+    assert_eq!(reply["clipboard"], "emptied", "{reply}");
+    assert_eq!(desk.reader.read(TEXT, 64).unwrap(), b"");
+}
