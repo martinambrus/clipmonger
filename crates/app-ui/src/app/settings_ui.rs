@@ -571,7 +571,10 @@ pub fn render_config_viewport(
                         if let Some(heading) = heading {
                             ui.heading(strings::text(heading));
                         }
-                        ui.label(label);
+                        // The key list is a section headed by its label.
+                        if *kind != config_model::Kind::ChordMap {
+                            ui.label(label);
+                        }
                         if *kind == config_model::Kind::Bool {
                             let mut flag = current == "true";
                             let portable = key == "autostart.enabled" && config.autostart_portable;
@@ -598,9 +601,17 @@ pub fn render_config_viewport(
                                 .as_ref()
                                 .map(super::popup_keys_ui::saved_keys)
                                 .unwrap_or_default();
-                            if let Some(value) = config.key_editor.show(ui, &keys) {
-                                stage_edits.push((key.clone(), value));
-                            }
+                            super::popup_keys_ui::broken_notice(ui, &keys);
+                            // A filter has its own open state, so that the
+                            // section closes again with the filter.
+                            egui::CollapsingHeader::new(label.as_str())
+                                .id_salt(("popup_keys", filtering))
+                                .open(filtering.then_some(true))
+                                .show(ui, |ui| {
+                                    if let Some(value) = config.key_editor.show(ui, &keys) {
+                                        stage_edits.push((key.clone(), value));
+                                    }
+                                });
                         } else if *kind == config_model::Kind::PasteChords {
                             let draft = config
                                 .edits

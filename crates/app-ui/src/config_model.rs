@@ -600,9 +600,17 @@ pub fn filter_rows(query: &str) -> Vec<usize> {
         .filter(|(_, row)| {
             row.key.to_lowercase().contains(&q)
                 || strings::text(row.label).to_lowercase().contains(&q)
+                || row.kind == Kind::ChordMap && names_a_popup_action(&q)
         })
         .map(|(index, _)| index)
         .collect()
+}
+
+/// Whether `q`, in lower case, is part of the name of a popup action.
+fn names_a_popup_action(q: &str) -> bool {
+    crate::keymap::CONFIG_ACTIONS.iter().any(|(name, _)| {
+        name.contains(q) || strings::popup_action(name).to_lowercase().contains(q)
+    })
 }
 
 /// Text form of a config value for an edit field; `parse_edit` reads it
