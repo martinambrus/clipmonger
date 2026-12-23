@@ -671,18 +671,29 @@ impl DaemonState {
         } else {
             None
         };
-        let summary = self.with_store(|store| {
-            let staged = self
-                .with_import_policy(|policy, _| {
-                    import::stage(store, source, digest, policy, progress)
-                })?
-                .map_err(transfer_error)?;
-            // Captures wait for the commit, which decides again by what the
-            // store and the settings hold by now.
-            let _ingest = self.lock_capture_ingest();
-            self.with_import_policy(|policy, _| staged.commit(policy, progress))?
-                .map_err(transfer_error)
-        })?;
+        let summary = self
+            .with_store(|store| {
+                let staged = self
+                    .with_import_policy(|policy, _| {
+                        import::stage(store, source, digest, policy, progress)
+                    })?
+                    .map_err(transfer_error)?;
+                // Captures wait for the commit, which decides again by what
+                // the store and the settings hold by now.
+                let _ingest = self.lock_capture_ingest();
+                self.with_import_policy(|policy, _| staged.commit(policy, progress))?
+                    .map_err(transfer_error)
+            })
+            .map_err(|mut error| {
+                // The settings stay in force, so the user has to know.
+                if applied.is_some() {
+                    error.message = format!(
+                        "the settings were applied, but no clips were imported: {}",
+                        error.message
+                    );
+                }
+                error
+            })?;
         if summary.history.new > 0 {
             self.notify_history_changed();
         }
