@@ -26,7 +26,8 @@ impl PopupApp {
         id: Uuid,
     ) -> Option<(Uuid, TextTransform)> {
         let mut picked = None;
-        ui.add_enabled_ui(self.qr.text_available(id) && self.vm.target_valid(), |ui| {
+        let enabled = self.qr.text_available(id) && self.vm.target_valid();
+        let menu = ui.add_enabled_ui(enabled, |ui| {
             ui.menu_button(strings::text("popup.paste_as"), |ui| {
                 for &(transform, label) in ACTIONS {
                     if ui.button(strings::text(label)).clicked() {
@@ -34,8 +35,13 @@ impl PopupApp {
                         ui.close();
                     }
                 }
-            });
+            })
         });
+        if let Some(reason) = self.qr.paste_refusal(id) {
+            menu.inner
+                .response
+                .on_disabled_hover_text(strings::text(reason));
+        }
         picked
     }
 

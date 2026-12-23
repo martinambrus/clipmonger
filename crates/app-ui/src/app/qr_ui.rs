@@ -25,8 +25,30 @@ struct Lookup {
 
 enum Text {
     Missing,
+    /// The running service predates plain-text lookups.
+    DaemonOld,
     TooLong,
     Ready(String),
+}
+
+impl Text {
+    fn from_reply(body: &Value) -> Self {
+        if body
+            .get("plain_text_len")
+            .and_then(Value::as_u64)
+            .is_some_and(|len| len > qr::MAX_BYTES as u64)
+        {
+            return Self::TooLong;
+        }
+        match body.get("plain_text") {
+            Some(text) => text
+                .as_str()
+                .map_or(Self::Missing, |text| Self::Ready(text.to_string())),
+            // A current service always answers for a clip it still has.
+            None if body.get("clip").is_some_and(|clip| !clip.is_null()) => Self::DaemonOld,
+            None => Self::Missing,
+        }
+    }
 }
 
 struct View {
@@ -45,6 +67,11 @@ impl QrState {
                     _ => false,
                 }
         })
+    }
+
+    /// Why Paste as is unavailable for `id`, from the same lookup.
+    pub(super) fn paste_refusal(&self, id: Uuid) -> Option<&'static str> {
+        (!self.text_available(id)).then(|| self.refusal()).flatten()
     }
 
     pub(super) fn visible(&self) -> bool {
@@ -86,20 +113,26 @@ impl QrState {
     pub(super) fn reply(&mut self, id: Uuid, tag: u64, outcome: Result<Value, IpcError>) {
         if let Some(lookup) = &mut self.lookup {
             if lookup.id == id && lookup.tag == tag {
-                lookup.text = Some(outcome.map(|body| {
-                    if body
-                        .get("plain_text_len")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|len| len > qr::MAX_BYTES as u64)
-                    {
-                        Text::TooLong
-                    } else {
-                        body.get("plain_text")
-                            .and_then(Value::as_str)
-                            .map_or(Text::Missing, |text| Text::Ready(text.to_string()))
-                    }
-                }));
+                lookup.text = Some(match outcome {
+                    // Only text too large to send overflows a reply frame.
+                    Err(error) if error.code == "oversize" => Ok(Text::TooLong),
+                    outcome => outcome.map(|body| Text::from_reply(&body)),
+                });
             }
+        }
+    }
+
+    /// Why the lookup for the open menu offers no QR code.
+    fn refusal(&self) -> Option<&'static str> {
+        match self.lookup.as_ref().and_then(|lookup| lookup.text.as_ref()) {
+            None => Some("popup.qr_loading"),
+            Some(Err(_)) => Some("popup.qr_error"),
+            Some(Ok(Text::Missing)) => Some("popup.qr_no_text"),
+            Some(Ok(Text::DaemonOld)) => Some("popup.qr_daemon_old"),
+            Some(Ok(Text::TooLong)) => Some("popup.qr_too_long"),
+            Some(Ok(Text::Ready(text))) if text.is_empty() => Some("popup.qr_no_text"),
+            Some(Ok(Text::Ready(text))) if text.len() > qr::MAX_BYTES => Some("popup.qr_too_long"),
+            Some(Ok(Text::Ready(_))) => None,
         }
     }
 
@@ -156,20 +189,7 @@ impl PopupApp {
                 self.send(UiCmd::QrText(id, tag));
             }
         }
-        let reason = match self
-            .qr
-            .lookup
-            .as_ref()
-            .and_then(|lookup| lookup.text.as_ref())
-        {
-            None => Some("popup.qr_loading"),
-            Some(Err(_)) => Some("popup.qr_error"),
-            Some(Ok(Text::Missing)) => Some("popup.qr_no_text"),
-            Some(Ok(Text::TooLong)) => Some("popup.qr_too_long"),
-            Some(Ok(Text::Ready(text))) if text.is_empty() => Some("popup.qr_no_text"),
-            Some(Ok(Text::Ready(text))) if text.len() > qr::MAX_BYTES => Some("popup.qr_too_long"),
-            Some(Ok(Text::Ready(_))) => None,
-        };
+        let reason = self.qr.refusal();
         let button = ui.add_enabled(
             reason.is_none(),
             egui::Button::new(strings::text("popup.show_qr")),
