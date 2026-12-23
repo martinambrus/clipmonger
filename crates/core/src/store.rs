@@ -2748,6 +2748,25 @@ impl Store {
     /// Returns [`CoreError::Corrupt`] when an external blob is missing or
     /// fails verification, or a backend error when the read fails.
     pub fn get_clip(&self, id: Uuid) -> Result<Option<(Clip, ClipPayloads)>, CoreError> {
+        self.load_clip(id, false)
+    }
+
+    /// Like [`Self::get_clip`] for a plain-text reader: `formats` names every
+    /// payload, but only the text and file-list ones are read and returned,
+    /// so a large or damaged picture does not matter.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_clip`], for the payloads that are read.
+    pub fn get_clip_text(&self, id: Uuid) -> Result<Option<(Clip, ClipPayloads)>, CoreError> {
+        self.load_clip(id, true)
+    }
+
+    fn load_clip(
+        &self,
+        id: Uuid,
+        text_only: bool,
+    ) -> Result<Option<(Clip, ClipPayloads)>, CoreError> {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(&format!("SELECT {CLIP_COLS} FROM clips WHERE id=?1"))
@@ -2764,12 +2783,14 @@ impl Store {
         };
         let mut stmt = conn
             .prepare(
-                "SELECT p.mime, p.external, p.data, p.blob_key, b.sha256, b.bytes FROM clip_payloads p \
+                "SELECT p.mime, p.external, \
+                CASE WHEN ?2=0 OR p.mime LIKE '%text/plain%' OR p.mime LIKE '%text/uri-list%' \
+                THEN p.data END, p.blob_key, b.sha256, b.bytes FROM clip_payloads p \
                 LEFT JOIN clip_blobs b ON b.blob_key=p.blob_key WHERE p.clip_id=?1 ORDER BY p.rowid",
             )
             .map_err(|e| db_err(&e))?;
         let mapped = stmt
-            .query_map(params![id.to_string()], |r| {
+            .query_map(params![id.to_string(), text_only], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
@@ -2780,15 +2801,18 @@ impl Store {
                 ))
             })
             .map_err(|e| db_err(&e))?;
-        let rows: Vec<VerifiedPayload> =
+        let mut rows: Vec<VerifiedPayload> =
             mapped
                 .collect::<Result<_, _>>()
                 .map_err(|_| CoreError::Corrupt {
                     message: "invalid payload types".to_string(),
                 })?;
         drop(stmt);
+        clip.formats = rows.iter().map(|row| row.0.clone()).collect();
+        if text_only {
+            rows.retain(|row| crate::plain_text::reads(&row.0));
+        }
         let out = load_payload_rows(&self.blobs, rows)?;
-        clip.formats = out.iter().map(|(m, _)| m.clone()).collect();
         Ok(Some((clip.clone(), out)))
     }
 

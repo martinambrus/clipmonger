@@ -5,18 +5,25 @@
 /// Largest text this produces (bytes), so a stray huge payload is refused.
 pub const PLAIN_TEXT_LIMIT: usize = 16 * 1024 * 1024;
 
+/// A MIME type without its parameters, in lower case.
+fn base(mime: &str) -> String {
+    mime.split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// Whether [`plain_text`] looks at payloads of this MIME type.
+pub(crate) fn reads(mime: &str) -> bool {
+    matches!(base(mime).as_str(), "text/plain" | "text/uri-list")
+}
+
 /// The plain text of `payloads` (`(mime, bytes)` pairs), or `None` when
 /// they hold no text and no file list. A UTF-8 `text/plain` payload wins;
 /// a `text/uri-list` gives its entries, `file:` URIs as local paths.
 #[must_use]
 pub fn plain_text(payloads: &[(String, Vec<u8>)]) -> Option<String> {
-    let base = |mime: &str| {
-        mime.split(';')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
-    };
     let text = payloads
         .iter()
         .filter(|(mime, bytes)| base(mime) == "text/plain" && bytes.len() <= PLAIN_TEXT_LIMIT)

@@ -1,11 +1,12 @@
 //! The QR menu's asynchronous lookup and the popup's QR panel.
 
+use clipmonger_core::store::CompactKind;
 use clipmonger_ipc::proto::IpcError;
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::{HotkeyCycle, PopupApp};
-use crate::{ipc_bridge::UiCmd, placement, qr, strings};
+use crate::{ipc_bridge::UiCmd, placement, popup, qr, strings};
 
 #[derive(Default)]
 pub(super) struct QrState {
@@ -112,6 +113,20 @@ impl QrState {
     }
 }
 
+/// Whether a history row's formats rule out any text to fetch.
+pub(super) fn formats_lack_text(formats: &[String]) -> bool {
+    !formats.is_empty()
+        && !formats
+            .iter()
+            .any(|mime| mime.trim().to_ascii_lowercase().starts_with("text/"))
+}
+
+/// A compact row carries no formats: a picture with no preview holds neither
+/// text nor file names.
+pub(super) fn picture_only(row: &popup::CompactRow) -> bool {
+    row.kind == CompactKind::Image && row.preview.is_empty()
+}
+
 /// The QR panel may need more width than the list's monitor-share cap.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 pub(super) fn popup_size(work: placement::Rect, scale: f32, fit: (f32, f32)) -> (i32, i32) {
@@ -123,12 +138,7 @@ pub(super) fn popup_size(work: placement::Rect, scale: f32, fit: (f32, f32)) -> 
 
 impl PopupApp {
     /// A menu fetches once and keeps the button disabled until its answer.
-    pub(super) fn qr_menu_item(
-        &mut self,
-        ui: &mut egui::Ui,
-        id: Uuid,
-        formats: Option<&[String]>,
-    ) -> bool {
+    pub(super) fn qr_menu_item(&mut self, ui: &mut egui::Ui, id: Uuid, no_text: bool) -> bool {
         self.qr.menu_seen = true;
         if self.qr.lookup.as_ref().is_none_or(|lookup| lookup.id != id) {
             self.qr.generation = self.qr.generation.wrapping_add(1);
@@ -137,12 +147,6 @@ impl PopupApp {
                 id,
                 tag,
                 text: None,
-            });
-            let no_text = formats.is_some_and(|formats| {
-                !formats.is_empty()
-                    && !formats
-                        .iter()
-                        .any(|mime| mime.trim().to_ascii_lowercase().starts_with("text/"))
             });
             if no_text {
                 if let Some(lookup) = &mut self.qr.lookup {

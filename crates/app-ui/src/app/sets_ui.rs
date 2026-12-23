@@ -410,7 +410,7 @@ impl PopupApp {
                     clicks.make_permanent = Some(row.id);
                     ui.close();
                 }
-                clicks.show_qr |= self.qr_menu_item(ui, row.id, None);
+                clicks.show_qr |= self.qr_menu_item(ui, row.id, super::qr_ui::picture_only(row));
                 clicks.paste_as = self.paste_as_menu(ui, row.id).or(clicks.paste_as);
                 if ui.button(strings::text("popup.delete")).clicked() {
                     clicks.delete = Some(row.id);

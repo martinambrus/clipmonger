@@ -5604,14 +5604,18 @@ impl DaemonState {
         let store = guard
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
-        let Some((mut clip, payloads)) = store
-            .get_clip(found)
+        let plain_text = params.get("plain_text").and_then(Value::as_bool) == Some(true);
+        let fetched = if plain_text {
+            store.get_clip_text(found)
+        } else {
+            store.get_clip(found)
+        };
+        let Some((mut clip, payloads)) = fetched
             .map_err(|e| IpcError::new("backend", e.to_string()))?
             .filter(|(clip, _)| !clip.removed)
         else {
             return Ok(serde_json::json!({"clip": null}));
         };
-        let plain_text = params.get("plain_text").and_then(Value::as_bool) == Some(true);
         let cap = params.get("plain_text_max_bytes").and_then(Value::as_u64);
         if plain_text && cap.is_some() {
             // Search text can exceed the IPC frame limit on its own. A capped
@@ -11445,6 +11449,42 @@ mod tests {
                 .unwrap()
                 .contains_key("plain_text"));
         }
+    }
+
+    #[test]
+    fn history_get_plain_text_does_not_read_picture_payloads() {
+        let (dir, state) = fresh_state("qr-history-picture");
+        let payloads = [
+            ("image/png".to_string(), vec![7_u8; 512 * 1024]),
+            ("text/plain".to_string(), b"caption".to_vec()),
+        ];
+        assert!(state
+            .ingest_capture_checked("x11", false, &payloads)
+            .unwrap());
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        let id = &listed["clips"][0]["id"];
+        let mut removed = 0;
+        for blob in std::fs::read_dir(dir.0.join("blobs")).unwrap() {
+            let path = blob.unwrap().path();
+            if std::fs::metadata(&path).unwrap().len() == 512 * 1024 {
+                std::fs::remove_file(path).unwrap();
+                removed += 1;
+            }
+        }
+        assert_eq!(removed, 1, "the picture is stored outside the database");
+        let reply = state
+            .handle(
+                "history.get",
+                &serde_json::json!({"clip": id, "plain_text": true}),
+            )
+            .unwrap();
+        assert_eq!(reply["plain_text"], "caption");
+        assert_eq!(
+            reply["clip"]["formats"],
+            serde_json::json!(["image/png", "text/plain"])
+        );
     }
 
     #[test]
