@@ -59,6 +59,10 @@ const ENTRIES: &[(&str, &str)] = &[
     ("popup.clip_set", "Clip set ({first}–{last})"),
     ("popup.show_qr", "Show QR code"),
     ("popup.paste_as", "Paste as"),
+    (
+        "popup.paste_as_daemon_old",
+        "Restart Clipmonger to use Paste as: the running service is older.",
+    ),
     ("popup.transform_plain", "Plain text"),
     ("popup.transform_trim", "Trimmed"),
     ("popup.transform_upper", "UPPERCASE"),
@@ -364,6 +368,7 @@ pub const IDS: &[&str] = &[
     "popup.clip_set",
     "popup.show_qr",
     "popup.paste_as",
+    "popup.paste_as_daemon_old",
     "popup.transform_plain",
     "popup.transform_trim",
     "popup.transform_upper",

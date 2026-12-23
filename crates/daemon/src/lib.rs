@@ -7957,6 +7957,7 @@ impl DaemonState {
             }),
             "suppressed_self_writes": self.self_writes.lock().ok().map(|registry| registry.suppressed_count()),
             "autostart_portable": self.autostart_is_portable(),
+            "paste_params": clipmonger_ipc::proto::methods::PASTE_EXTRA_PARAMS,
         })
     }
 
@@ -11449,6 +11450,13 @@ mod tests {
                 .unwrap()
                 .contains_key("plain_text"));
         }
+    }
+
+    #[test]
+    fn status_lists_the_newer_paste_params() {
+        let (_dir, state) = fresh_state("status-paste-params");
+        let status = state.handle("status", &serde_json::json!({})).unwrap();
+        assert_eq!(status["paste_params"], serde_json::json!(["transform"]));
     }
 
     #[test]
