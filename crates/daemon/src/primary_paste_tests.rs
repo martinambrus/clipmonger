@@ -570,6 +570,14 @@ fn restoring_a_refused_clipboard_stores_nothing_more() {
     let text = "text/plain;charset=utf-8";
     let rich: &[(&str, &[u8])] = &[(text, b"secret"), ("text/html", b"<b>secret</b>")];
     let picture: &[(&str, &[u8])] = &[("image/png", b"\x89PNG\r\n\x1a\nxxxx")];
+    // An office copy, its text too large to be remembered as refused text.
+    let big = vec![b'x'; (1 << 20) + 1];
+    let office: &[(&str, &[u8])] = &[
+        (text, &big),
+        ("text/html", b"<b>x</b>"),
+        ("image/png", b"\x89PNG\r\n\x1a\nxxxx"),
+        ("x-os/Embed Source", b"document"),
+    ];
     // Each rule with the formats copied and the rows the copy itself leaves.
     for (rule, formats, kept) in [
         (serde_json::json!({"app": "vault", "store": false}), rich, 0),
@@ -587,6 +595,11 @@ fn restoring_a_refused_clipboard_stores_nothing_more() {
             serde_json::json!({"app": "vault", "skip": ["html"]}),
             rich,
             1,
+        ),
+        (
+            serde_json::json!({"app": "vault", "store": false}),
+            office,
+            0,
         ),
     ] {
         let owner = X11Transfer::connect(Some(&display)).unwrap();
