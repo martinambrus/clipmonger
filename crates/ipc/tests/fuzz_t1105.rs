@@ -210,8 +210,6 @@ fn typed_params(params: &Value) {
         HistoryDeleteParams,
         HistoryPinParams,
         HistoryUpdateParams,
-        HistoryEditParams,
-        HistoryDuplicateParams,
         PasteExecuteParams,
         MonitorSetParams,
         HotkeyRegisterParams,
