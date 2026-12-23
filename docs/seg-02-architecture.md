@@ -362,8 +362,8 @@ threading: affinity violations are a code-review blocker.
   `popup.open` returns `{delivered}` and never mints a gesture;
   `hotkey.fired` takes the popup trigger path (ignored on Windows).
   v2 adds: `history.update` (title and text), `config.export/import/reset`,
-  `transfer.*` (export and import as one background job: start, status,
-  cancel), paged `permanent.list`, `macro.run/test`, `permanent.create/update/delete/move`,
+  `transfer.*` (export and import as one background job: `export`, `plan`,
+  `apply`, `status`, `cancel`), paged `permanent.list`, `macro.run/test`, `permanent.create/update/delete/move`,
   `group.*`, `autoswitch.state`, `bar.*`,
   `plugin.list/install/remove/enable/disable`, `plugin.permissions`
   (management; ADR-001). Third-party plugins speak a GATED SUBSET only

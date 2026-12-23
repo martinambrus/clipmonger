@@ -244,7 +244,13 @@ reserved for the release that passes all seg-11 §5 gates.
 - **Rules per program** that skip pictures skip every picture format.
 
 - Settings shows its choices in words, such as **At the mouse pointer** instead
-  of `cursor`. Popup keys that edit the search field cannot be chosen.
+  of `cursor`. Popup keys that edit the search field or move its cursor cannot be
+  chosen.
+
+- On Linux and macOS, a backup file is readable by your user only. An older
+  backup is replaced only once the new one is complete.
+
+- The background service also shuts down cleanly when the system ends it.
 
 - **Windows: the ignore list.** A copy from an ignored program was left out
   only until that program closed or was taken off the list, and then stored.

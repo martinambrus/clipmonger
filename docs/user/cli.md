@@ -207,6 +207,9 @@ A script can import plain lines like this one:
 echo '{"text":"hello"}' | clipmonger-cli --profile-dir ~/.local/share/clipmonger import - --yes
 ```
 
+Ctrl+C cancels a running export or import, removes its temporary files and
+exits with code 130. Press it again to end at once.
+
 `config export` and `config import` do the same for the settings alone. `config
 import` lists each change and marks those that weaken privacy; `--yes` applies
 them.
@@ -255,6 +258,7 @@ Successful commands print the result as one line of JSON on standard output.
 | `0` | Success. `stop` also returns 0 when the service exits before it answers. |
 | `1` | The background service is not running or cannot be reached (standard error: `daemon not running`), or it refused the request (standard error: the reason). `uninstall` also returns 1 when it cannot remove a file. |
 | `2` | Wrong arguments (for example a missing `--profile-dir`), a command that needs `--yes`, or `uninstall` on a system other than macOS. |
+| `130` | An export or import was cancelled with Ctrl+C. |
 
 `daemon not running` also appears when `--profile-dir` points to the wrong
 folder, because the CLI finds the service through files in that folder.

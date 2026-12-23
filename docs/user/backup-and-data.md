@@ -155,7 +155,11 @@ checksums. It does not contain logs, the connection token or locks.
 1. Open Settings and go to the **Databases** tab.
 2. In **Backup file path**, keep the default (`backup.zip` in the profile
    folder) or type another path. Missing folders are created.
-3. Click **Create backup**. Settings shows "Backup saved:" and the path.
+3. Click **Create backup**. Settings shows "Backup saved:" and the path. An
+   older backup at that path is replaced only once the new one is complete.
+
+A backup is not encrypted. On Linux and macOS it is readable by your user only,
+until you copy it elsewhere.
 
 The backup is taken from the running database, so you do not need to quit
 Clipmonger. A backup in the profile folder is lost if you delete the
