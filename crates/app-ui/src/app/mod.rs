@@ -413,9 +413,9 @@ impl PopupApp {
             // Pending placement for closed-to-open transition; not for raise while open.
             self.placement_pending = true;
             self.placement_waiting_for_geometry = false;
-            // A hidden window gets no frames on Wayland, so the periodic
-            // status poll did not run while closed: an early "offline" (the
-            // daemon still starting) would show until the next period.
+            // The last status reply can be almost a period old: an early
+            // "offline" (the daemon still starting) would show until the next
+            // poll.
             if self.shell.offline() {
                 self.last_poll = Instant::now();
                 self.send(UiCmd::Status);
@@ -1535,42 +1535,39 @@ impl PopupApp {
         true
     }
 
-    /// Ask the runner for one pass at the earliest deadline: the status
-    /// poll (`last_poll + status_period`), the pause deadline while paused, and
-    /// `Shell::next_deadline()` (shell clock, origin `start`). One
-    /// `ctx.request_repaint_after(delay)`; clamp elapsed deadlines to 1 ms so
-    /// a deadline that passed after tick is still served. No fixed heartbeat;
-    /// a zero status period arms no timer (manual per-pass polling).
-    fn schedule_wake(&self, ctx: &egui::Context) {
-        let now = Instant::now();
-        // A zero poll period is a manual per-pass mode and arms no timer.
-        let mut deadlines = vec![(!self.status_period.is_zero())
+    /// The earliest time at which `logic` has timed work: the status poll
+    /// (`last_poll + status_period`; a zero period is a manual per-pass mode
+    /// without a timer), the pause deadline while paused,
+    /// `Shell::next_deadline()` and a pending focus loss (both on the shell
+    /// clock, origin `start`). Each is consumed by the pass that finds it
+    /// elapsed, so the runner cannot spin on one.
+    fn next_wake(&self) -> Option<Instant> {
+        let poll = (!self.status_period.is_zero())
             .then(|| self.last_poll.checked_add(self.status_period))
-            .flatten()];
-        if self.paused {
-            deadlines.push(self.pause_deadline);
-        }
-        deadlines.push(
-            self.shell
-                .next_deadline()
-                .and_then(|ms| self.start.checked_add(Duration::from_millis(ms))),
-        );
-        deadlines.push(
-            self.focus
-                .deadline()
-                .and_then(|ms| self.start.checked_add(Duration::from_millis(ms))),
-        );
-        let next = deadlines
-            .into_iter()
-            .flatten()
-            .map(|deadline| {
+            .flatten();
+        let pause = self.pause_deadline.filter(|_| self.paused);
+        let shell_clock = |ms| self.start.checked_add(Duration::from_millis(ms));
+        [
+            poll,
+            pause,
+            self.shell.next_deadline().and_then(shell_clock),
+            self.focus.deadline().and_then(shell_clock),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Ask the runner for one pass at [`Self::next_wake`] with one
+    /// `ctx.request_repaint_after(delay)`; clamp elapsed deadlines to 1 ms so
+    /// a deadline that passed after tick is still served. No fixed heartbeat.
+    fn schedule_wake(&self, ctx: &egui::Context) {
+        if let Some(deadline) = self.next_wake() {
+            ctx.request_repaint_after(
                 deadline
-                    .saturating_duration_since(now)
-                    .max(Duration::from_millis(1))
-            })
-            .min();
-        if let Some(delay) = next {
-            ctx.request_repaint_after(delay);
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1)),
+            );
         }
     }
 
@@ -1835,9 +1832,7 @@ impl runner::App for PopupApp {
         if kind != WindowKind::Popup {
             return None;
         }
-        self.focus
-            .deadline()
-            .and_then(|ms| self.start.checked_add(Duration::from_millis(ms)))
+        self.next_wake()
     }
 
     /// Popup: the contents while the shell is open, an empty panel while it is

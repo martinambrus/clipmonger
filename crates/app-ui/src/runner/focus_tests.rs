@@ -1,8 +1,9 @@
 //! Covered Wayland controls: real app logic and runner scheduling, no compositor.
 
 use super::*;
-use crate::app::{AppParts, PopupApp, FOCUS_LOSS_GRACE_MS};
+use crate::app::{AppParts, PopupApp, FOCUS_LOSS_GRACE_MS, PAUSE_PERIOD};
 use crate::ipc_bridge::{UiCmd, UiEvent};
+use crate::shell::QUIT_TIMEOUT_MS;
 use crate::tray_logic::TrayAction;
 use std::path::PathBuf;
 use std::sync::{mpsc, Mutex};
@@ -55,8 +56,8 @@ struct Rig {
     awaiting_frame: bool,
     redraw_after_frame: bool,
     focus: Focus,
-    _events: mpsc::Sender<UiEvent>,
-    _commands: mpsc::Receiver<UiCmd>,
+    events: mpsc::Sender<UiEvent>,
+    commands: mpsc::Receiver<UiCmd>,
     // Last, so that it drops after the app.
     _profile: TestDir,
 }
@@ -121,8 +122,8 @@ impl Rig {
             awaiting_frame: false,
             redraw_after_frame: false,
             focus: Focus::Focused,
-            _events: events,
-            _commands: commands,
+            events,
+            commands,
             _profile: guard,
         };
         // Withhold the callback of the initial popup frame.
@@ -195,6 +196,21 @@ impl Rig {
         std::thread::sleep(Duration::from_millis(FOCUS_LOSS_GRACE_MS + 40));
         // No frame callback or unrelated wake.
         self.tick(focused);
+    }
+
+    /// The armed deadline, which must lie in the future and within `limit`.
+    fn armed_within(&self, limit: Duration) {
+        let now = Instant::now();
+        let at = self.slot.deadline.next().expect("no deadline armed");
+        assert!(at > now, "an elapsed deadline would busy-loop the runner");
+        assert!(at <= now + limit, "armed too late: {:?}", at - now);
+    }
+
+    fn status_polls(&self) -> usize {
+        self.commands
+            .try_iter()
+            .filter(|cmd| matches!(cmd, UiCmd::Status))
+            .count()
     }
 }
 
@@ -275,4 +291,48 @@ fn painted_focus_loss_hides_without_a_frame_callback() {
         "popup stayed open after the grace; deadline={:?}",
         rig.slot.deadline.next()
     );
+}
+
+#[test]
+fn covered_status_poll_keeps_running() {
+    let period = Duration::from_millis(200);
+    let mut rig = Rig::with(period, Vec::new());
+    // egui answers the event with an immediate repaint request, which swallows
+    // the delayed one of the same pass.
+    rig.focused(true);
+    rig.armed_within(period);
+    rig.status_polls();
+    for round in 0..3 {
+        std::thread::sleep(period + Duration::from_millis(40));
+        rig.tick(true);
+        assert_eq!(rig.status_polls(), 1, "round {round}");
+        rig.armed_within(period);
+    }
+}
+
+#[test]
+fn covered_pause_resume_stays_armed() {
+    let mut rig = Rig::with(Duration::ZERO, vec![TrayAction::PauseFor1h]);
+    rig.events.send(UiEvent::MonitorPaused(true)).unwrap();
+    rig.focused(true);
+    rig.armed_within(PAUSE_PERIOD);
+    assert!(rig.slot.deadline.next() > Some(Instant::now() + PAUSE_PERIOD / 2));
+}
+
+#[test]
+fn covered_quit_timeout_stays_armed() {
+    let mut rig = Rig::with(Duration::ZERO, vec![TrayAction::Quit]);
+    rig.focused(true);
+    rig.armed_within(Duration::from_millis(QUIT_TIMEOUT_MS));
+}
+
+#[test]
+fn covered_pass_with_nothing_pending_arms_nothing_elapsed() {
+    let mut rig = Rig::with(Duration::ZERO, Vec::new());
+    rig.focused(true);
+    assert!(rig
+        .slot
+        .deadline
+        .next()
+        .is_none_or(|at| at > Instant::now()));
 }
