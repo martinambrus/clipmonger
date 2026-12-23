@@ -142,3 +142,24 @@ fn an_import_lists_every_hotkey_it_adds_and_words_why_one_is_left_out() {
         assert!(stdout.contains(line), "{line:?} in {stdout}");
     }
 }
+
+#[test]
+fn an_import_speaks_of_refused_records_not_lines() {
+    let result = json!({"digest": "abc", "lines_refused": {"over_cap_line": 2}});
+    let (output, _) = support::run(
+        &["import", "/tmp/clips.dat"],
+        &[],
+        vec![
+            ("transfer.plan", json!({"job": 1})),
+            (
+                "transfer.status",
+                json!({"state": "done", "result": result}),
+            ),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("records refused, over cap line: 2\n"),
+        "{stdout}"
+    );
+}

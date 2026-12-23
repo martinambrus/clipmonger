@@ -274,7 +274,7 @@ fn print_summary(plan: &Value, settings: bool) {
         }
     }
     for (why, count) in reasons(&plan["lines_refused"]) {
-        println!("lines refused, {why}: {count}");
+        println!("records refused, {why}: {count}");
     }
     let more = |list: &str| {
         let count = plan[list]["count"].as_u64().unwrap_or(0);
