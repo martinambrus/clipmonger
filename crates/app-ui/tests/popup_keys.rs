@@ -775,3 +775,94 @@ fn an_override_onto_the_key_of_a_skipped_action_is_skipped_too() {
     rig.down(egui::Key::Enter, egui::Modifiers::NONE);
     assert_eq!(pasted(&rig.sent()), id(1));
 }
+
+/// Type into the focused search field and answer the search with `count` rows.
+fn search(rig: &mut Rig, text: &str, count: u128) {
+    rig.input.push(egui::Event::Text(text.to_string()));
+    rig.show();
+    rig.history = rig.cmds().into_iter().rev().find_map(|cmd| match cmd {
+        UiCmd::CompactHistory(tag) => Some(tag),
+        _ => None,
+    });
+    rig.rows(&(1..=count).map(row).collect::<Vec<_>>());
+}
+
+fn tap(rig: &mut Rig, key: egui::Key) {
+    rig.down(key, egui::Modifiers::NONE);
+    rig.up(key);
+}
+
+const NOTHING: [Uuid; 0] = [];
+
+fn deleted(commands: &[UiCmd]) -> Vec<Uuid> {
+    commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            UiCmd::DeleteClip(clip) => Some(*clip),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn delete_on_a_freshly_opened_popup_removes_the_selected_clip() {
+    for sets in [true, false] {
+        let mut rig = Rig::with_rows(sets, 2);
+        rig.down(egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(deleted(&rig.cmds()), [id(1)], "sets={sets}");
+    }
+}
+
+#[test]
+fn delete_behind_the_search_text_removes_the_selected_clip() {
+    for sets in [true, false] {
+        let mut rig = Rig::with_rows(sets, 2);
+        search(&mut rig, "clip", 2);
+        rig.down(egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(deleted(&rig.cmds()), [id(1)], "sets={sets}");
+        assert_eq!(rig.app.vm().query, "clip");
+    }
+}
+
+#[test]
+fn delete_inside_the_search_text_only_edits_it() {
+    let mut rig = Rig::with_rows(true, 2);
+    search(&mut rig, "clip", 2);
+    tap(&mut rig, egui::Key::ArrowLeft);
+    let _ = rig.cmds();
+    // This press leaves the caret at the end, and still only edits.
+    rig.down(egui::Key::Delete, egui::Modifiers::NONE);
+    let commands = rig.cmds();
+    assert_eq!(rig.app.vm().query, "cli");
+    assert_eq!(deleted(&commands), NOTHING);
+    // Held down, it goes on editing and never reaches the list.
+    rig.history = commands.into_iter().rev().find_map(|cmd| match cmd {
+        UiCmd::CompactHistory(tag) => Some(tag),
+        _ => None,
+    });
+    rig.rows(&[row(1), row(2)]);
+    rig.down(egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(deleted(&rig.cmds()), NOTHING);
+}
+
+#[test]
+fn delete_with_a_selection_or_after_a_caret_move_only_edits() {
+    let mut rig = Rig::with_rows(true, 2);
+    search(&mut rig, "clip", 2);
+    // Both presses arrive in one pass: the caret is no longer at the end.
+    for key in [egui::Key::ArrowLeft, egui::Key::Delete] {
+        rig.event(key, key, true, egui::Modifiers::NONE);
+    }
+    rig.show();
+    assert_eq!(deleted(&rig.cmds()), NOTHING);
+    assert_eq!(rig.app.vm().query, "cli");
+
+    let mut rig = Rig::with_rows(true, 2);
+    search(&mut rig, "clip", 2);
+    rig.down(egui::Key::A, CTRL);
+    rig.up(egui::Key::A);
+    let _ = rig.cmds();
+    rig.down(egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(deleted(&rig.cmds()), NOTHING);
+    assert_eq!(rig.app.vm().query, "");
+}
