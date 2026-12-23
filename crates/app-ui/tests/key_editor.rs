@@ -542,7 +542,9 @@ fn the_key_list_starts_closed_and_leaves_the_settings_below_in_reach() {
             .rect
             .top()
     };
-    assert!(top("Popup paste delivery") < 900.0);
+    // From the list itself: how many settings stand above it differs by system.
+    let below = top("Popup paste delivery") - top(SECTION);
+    assert!((0.0..500.0).contains(&below), "{below}");
 }
 
 #[test]
