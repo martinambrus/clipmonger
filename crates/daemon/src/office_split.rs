@@ -21,6 +21,8 @@ pub(super) struct CaptureExtras<'a> {
     pub source_app: Option<&'a str>,
     pub source_apps: Vec<&'a str>,
     pub picture: OfficePicture,
+    /// What the per-program rules take away from this copy.
+    pub rules: super::capture_rules::CaptureDecision,
     pub deferred:
         Option<Box<dyn FnOnce() -> clipmonger_platform::types::Result<OfficePicture> + 'a>>,
 }

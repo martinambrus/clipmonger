@@ -1,5 +1,6 @@
 //! Clipmonger platform: backend traits, shared types, fakes. No OS code.
 
+pub mod capture_rules;
 pub mod chord;
 pub mod fakes;
 pub mod live;

@@ -84,6 +84,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("skip.short", "last copy not stored: shorter than the minimum length"),
     ("skip.app", "last copy not stored: copied from an ignored app"),
     ("skip.skip_next", "last copy not stored: Ignore next copy"),
+    ("skip.rule", "last copy not stored: blocked by a rule for this program"),
     ("popup.degraded", "Some features limited"),
     ("popup.offline", "Connection lost. Reconnecting."),
     (

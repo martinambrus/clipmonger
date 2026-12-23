@@ -44,8 +44,10 @@ struct Known {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Refused {
     token: Option<String>,
-    /// Without a token: the identity of the marked text.
+    /// Without a token: the identity of the refused text.
     text: Option<String>,
+    /// The text is that of a copy carrying a password mark.
+    marked: bool,
 }
 
 /// What the capture being handled read.
@@ -139,6 +141,13 @@ impl Live {
     }
 }
 
+#[cfg(test)]
+impl Live {
+    pub(super) fn forget_known(&self) {
+        lock(&self.known).clear();
+    }
+}
+
 impl DaemonState {
     /// The clipboard to empty when a removed clip is still on it, and the
     /// capture origin our own writes to it are reported under.
@@ -187,6 +196,27 @@ impl DaemonState {
         origin: &str,
         event: &clipmonger_platform::types::CaptureEvent,
     ) {
+        let text = lock(&self.sensitive_text).private[0].clone();
+        self.offer_clear(origin, event, text.filter(|_| !event.ignored_app), true);
+    }
+
+    /// [`Self::note_refused`] for a copy that a rule refused.
+    pub(super) fn note_ruled_out(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+    ) {
+        let text = lock(&self.sensitive_text).ruled[0].clone();
+        self.offer_clear(origin, event, text, false);
+    }
+
+    fn offer_clear(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        text: Option<String>,
+        marked: bool,
+    ) {
         let route = self
             .live
             .route
@@ -196,17 +226,20 @@ impl DaemonState {
         if route != Some(origin) {
             return;
         }
-        // Wayland names no content: only its password mark can be checked.
+        // Wayland names no content: only the text itself can be checked.
         let (token, text) = if origin == "wayland" {
-            let marked = lock(&self.sensitive_text).clone();
-            (None, marked.filter(|_| !event.ignored_app))
+            (None, text)
         } else {
             // Time 0 names no particular X11 copy.
             let token = super::event_token(event).filter(|token| !token.ends_with("-ts:0"));
             (token, None)
         };
         if token.is_some() || text.is_some() {
-            self.set_refused(Some(Refused { token, text }));
+            self.set_refused(Some(Refused {
+                token,
+                text,
+                marked,
+            }));
         }
     }
 
@@ -219,6 +252,7 @@ impl DaemonState {
             self.set_refused(Some(Refused {
                 token: Some(token.to_string()),
                 text: None,
+                marked: false,
             }));
         }
     }
@@ -270,7 +304,7 @@ impl DaemonState {
             let mime = ["text/plain;charset=utf-8", "text/plain"]
                 .into_iter()
                 .find(|mime| event.offers.iter().any(|offer| offer.mime == *mime));
-            let Some(mime) = mime.filter(|_| event.sensitive) else {
+            let Some(mime) = mime.filter(|_| event.sensitive || !refused.marked) else {
                 return Ok(Replaced::Changed);
             };
             let bytes = selection.read(mime, super::SENSITIVE_TEXT_MAX)?;
