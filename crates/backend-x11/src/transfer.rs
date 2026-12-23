@@ -122,6 +122,7 @@ impl CaptureWatch {
         expected: Option<&str>,
         snapshot: Option<(String, u64, u64)>,
     ) -> Result<Option<String>> {
+        let snapshot_missing = snapshot.is_none();
         if let Some((token, revision, generation)) = snapshot {
             let changed = expected.is_some_and(|expected| {
                 let (expected, seen) = expected
@@ -150,7 +151,11 @@ impl CaptureWatch {
                 return Ok(Some(format!("{token}-seen:{generation}:{revision}")));
             }
         }
-        if !self.guard_unavailable_logged.swap(true, Ordering::Relaxed) {
+        // Warn once, and only for a watch that should have answered.
+        if snapshot_missing
+            && self.needed()
+            && !self.guard_unavailable_logged.swap(true, Ordering::Relaxed)
+        {
             let _ = clipmonger_core::runtime_log::global_emit(
                 clipmonger_core::runtime_log::Role::Daemon,
                 clipmonger_core::runtime_log::Severity::Warn,
@@ -770,6 +775,32 @@ mod serving_health_tests {
 #[cfg(test)]
 mod capture_guard_tests {
     use super::*;
+
+    #[test]
+    fn the_guard_warning_is_kept_for_a_needed_watch_without_a_snapshot() {
+        let watch = |needed: bool| CaptureWatch {
+            display: None,
+            enabled: Arc::new(move || needed),
+            active: AtomicBool::new(true),
+            guard_unavailable_logged: AtomicBool::new(false),
+            state: Mutex::new(Some(WatchState::default())),
+        };
+        let warned = |watch: &CaptureWatch| watch.guard_unavailable_logged.load(Ordering::Relaxed);
+
+        // The copy present at startup or after a reconnect has no time yet.
+        let seeded = watch(true);
+        let snapshot = Some(("owner:10-ts:0".into(), 0, 1));
+        assert!(matches!(seeded.guard_snapshot(None, snapshot), Ok(None)));
+        assert!(!warned(&seeded));
+
+        let unwanted = watch(false);
+        assert!(matches!(unwanted.guard_snapshot(None, None), Ok(None)));
+        assert!(!warned(&unwanted));
+
+        let broken = watch(true);
+        assert!(matches!(broken.guard_snapshot(None, None), Ok(None)));
+        assert!(warned(&broken));
+    }
 
     #[test]
     fn owner_changes_observed_between_matching_snapshots_discard_the_read() {
