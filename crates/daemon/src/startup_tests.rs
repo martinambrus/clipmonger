@@ -117,6 +117,7 @@ fn oversize_observation(state: &DaemonState, origin: &str, initial: bool, mode: 
             .capture_event(
                 origin,
                 &CaptureEvent {
+                    ignored_app: false,
                     source_apps: Vec::new(),
                     native_sequence: None,
                     initial,
@@ -272,6 +273,7 @@ fn x11_observation(state: &DaemonState) -> bool {
         .capture_event(
             "x11",
             &CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
@@ -356,6 +358,7 @@ fn observe_payloads_with_hints(
         .capture_event(
             origin,
             &CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial,
@@ -1099,6 +1102,7 @@ fn t15_same_origin_oversize_copy_identifiers_reuse_the_metadata_stub() {
                 .capture_event(
                     origin,
                     &CaptureEvent {
+                        ignored_app: false,
                         source_apps: Vec::new(),
                         native_sequence: (origin != "x11").then_some(copy),
                         selection_indicator: (origin == "x11").then(|| format!("selection-{copy}")),
@@ -1186,6 +1190,7 @@ fn identified_oversize_observation(
         .capture_event(
             origin,
             &CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: if origin == "x11" { None } else { copy },
                 selection_indicator: if origin == "x11" {
@@ -1330,6 +1335,7 @@ fn t15_read_time_excluded_windows_preserves_initial_state_and_discards_prior_rea
                 .capture_event(
                     "windows",
                     &CaptureEvent {
+                        ignored_app: false,
                         source_apps: Vec::new(),
                         native_sequence: Some(1),
                         selection_indicator: None,

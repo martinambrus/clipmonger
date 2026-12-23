@@ -1443,6 +1443,7 @@ fn capture_write_payloads(
 ) -> Vec<(String, Vec<u8>)> {
     use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
     let event = CaptureEvent {
+        ignored_app: false,
         origin: CaptureOrigin::Clipboard,
         sensitive: false,
         initial: false,
@@ -4128,14 +4129,26 @@ impl DaemonState {
         initial: bool,
         primary: bool,
     ) -> Option<Result<bool, IpcError>> {
+        self.mirror_or_refused(origin, sensitive.then_some("private"), initial, primary)
+    }
+
+    /// [`Self::mirror_or_sensitive`] with the reason a refused copy is
+    /// reported under.
+    fn mirror_or_refused(
+        &self,
+        origin: &str,
+        refusal: Option<&'static str>,
+        initial: bool,
+        primary: bool,
+    ) -> Option<Result<bool, IpcError>> {
         if self.xwayland_mirror(origin) {
             return Some(Ok(false));
         }
-        sensitive.then(|| {
+        refusal.map(|reason| {
             if initial {
                 return Ok(false);
             }
-            self.record_private_skip(false, primary)
+            self.record_private_skip(reason, false, primary)
         })
     }
 
@@ -4331,7 +4344,7 @@ impl DaemonState {
                 match read() {
                     Ok(picture) => extras.picture = picture,
                     Err(clipmonger_platform::types::Error::CaptureExcluded) => {
-                        self.record_private_skip(extras.initial, extras.primary)?;
+                        self.record_private_skip("private", extras.initial, extras.primary)?;
                         return Ok(IngestOutcome::Skipped("private"));
                     }
                     Err(clipmonger_platform::types::Error::Timeout(_)) if origin == "wayland" => {
@@ -4760,19 +4773,25 @@ impl DaemonState {
     ) -> Result<bool, IpcError> {
         // Other refusals cannot tell a new copy from the desktop's keeper
         // re-offering an old one, so they must not spend Ignore next on it.
-        if reason == "private" && capture && !initial {
+        if matches!(reason, "private" | "app") && capture && !initial {
             self.disarm_ignore_next();
         }
         self.count_privacy_skip(reason, capture, initial)
     }
 
     /// A private mouse selection is counted like a private copy, but it is
-    /// not the copy "ignore next copy" waits for.
-    fn record_private_skip(&self, initial: bool, primary: bool) -> Result<bool, IpcError> {
+    /// not the copy "ignore next copy" waits for. `reason` is "private", or
+    /// "app" for a copy refused only by the denylist.
+    fn record_private_skip(
+        &self,
+        reason: &'static str,
+        initial: bool,
+        primary: bool,
+    ) -> Result<bool, IpcError> {
         if primary {
-            self.count_privacy_skip("private", true, initial)
+            self.count_privacy_skip(reason, true, initial)
         } else {
-            self.record_privacy_skip("private", true, initial)
+            self.record_privacy_skip(reason, true, initial)
         }
     }
 
@@ -5029,9 +5048,9 @@ impl DaemonState {
             self.remember_sensitive_selection(transfer, event.origin);
         }
         let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
-        if let Some(skipped) =
-            self.mirror_or_sensitive(origin, event.sensitive, event.initial, primary)
-        {
+        let reason = if event.ignored_app { "app" } else { "private" };
+        let refusal = event.sensitive.then_some(reason);
+        if let Some(skipped) = self.mirror_or_refused(origin, refusal, event.initial, primary) {
             // A Klipper refill of a private copy must never stand in for it,
             // even when the earlier copy went unread.
             if event.sensitive
@@ -8561,6 +8580,7 @@ mod tests {
         names.extend(texts.map(str::to_string));
         assert_eq!(names.len(), 40);
         let event = clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -8639,6 +8659,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -8709,6 +8730,7 @@ mod tests {
         let mut data = payloads;
         data.push(("text/html".into(), b"<b>temporary value</b>".to_vec()));
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -8762,6 +8784,7 @@ mod tests {
         }
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: sequence,
             initial: false,
@@ -8851,6 +8874,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: vec![],
             native_sequence: None,
             initial: false,
@@ -8894,6 +8918,7 @@ mod tests {
         use clipmonger_platform::fakes::FakeTransfer;
         use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -8998,6 +9023,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -9030,6 +9056,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -9216,6 +9243,7 @@ mod tests {
                     None,
                 );
                 let event = CaptureEvent {
+                    ignored_app: false,
                     source_apps: Vec::new(),
                     native_sequence: None,
                     initial: false,
@@ -9323,6 +9351,7 @@ mod tests {
             bytes_hint: None,
         };
         let refill = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -9338,6 +9367,7 @@ mod tests {
             .capture_event("wayland", &refill, &transfer, |_| {})
             .unwrap());
         let copy = CaptureEvent {
+            ignored_app: false,
             offers: vec![offer("text/plain")],
             ..refill.clone()
         };
@@ -9345,6 +9375,7 @@ mod tests {
             .capture_event("wayland", &copy, &transfer, |_| {})
             .unwrap());
         let x11_refill = CaptureEvent {
+            ignored_app: false,
             offers: vec![
                 offer("text/plain"),
                 offer("x-os/application/x-kde-onlyReplaceEmpty"),
@@ -9365,6 +9396,7 @@ mod tests {
             None,
         );
         let lost = CaptureEvent {
+            ignored_app: false,
             offers: vec![offer("image/png")],
             ..refill.clone()
         };
@@ -9399,6 +9431,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -9441,6 +9474,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -9476,6 +9510,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -9512,6 +9547,7 @@ mod tests {
                 None,
             );
             let event = CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
@@ -9557,6 +9593,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -9609,6 +9646,7 @@ mod tests {
         assert_eq!(data.len(), 1);
         let transfer = FakeTransfer::new(data.keys().cloned().collect(), data, None);
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -9659,6 +9697,7 @@ mod tests {
                 clipmonger_core::hash::content_hash(&x11)
             );
             let make_event = |items: &[(String, Vec<u8>)]| CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
@@ -9719,6 +9758,7 @@ mod tests {
                 ("application/pdf".to_string(), b"%PDF".to_vec()),
             ];
             let event = CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
@@ -9779,6 +9819,7 @@ mod tests {
                 None,
             );
             let event = CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,
@@ -9831,6 +9872,7 @@ mod tests {
             None,
         );
         let mut event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: Some(41),
             initial: false,
@@ -9869,6 +9911,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: Some(42),
             initial: false,
@@ -9917,6 +9960,7 @@ mod tests {
             None,
         );
         let mut event = CaptureEvent {
+            ignored_app: false,
             native_sequence: None,
             offers: vec![FormatOffer {
                 mime: "text/plain".into(),
@@ -9974,6 +10018,7 @@ mod tests {
             None,
         );
         let mut event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -10006,6 +10051,7 @@ mod tests {
         bytes_hint: Option<u64>,
     ) -> clipmonger_platform::types::CaptureEvent {
         clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -10040,6 +10086,61 @@ mod tests {
         state
             .handle("monitor.set", &serde_json::json!({"skip_next": true}))
             .unwrap();
+    }
+
+    #[test]
+    fn a_denylisted_program_is_reported_as_an_ignored_app() {
+        use clipmonger_platform::types::CaptureOrigin;
+        let (dir, state) = fresh_state("ignored-app-reason");
+        state.set_profile_dir(&dir);
+        state
+            .handle(
+                "config.set",
+                &serde_json::json!({"key": "popup.plain_paste_hotkey", "value": "ctrl+alt+v"}),
+            )
+            .expect("set chord");
+        let privacy_skips = || -> String {
+            rusqlite::Connection::open(dir.join("clipstore.sqlite3"))
+                .unwrap()
+                .query_row("SELECT v FROM meta WHERE k='privacy_skips'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+        };
+        let reason = || state.status_reply()["last_skip"]["reason"].clone();
+
+        for (ignored_app, origin, initial, expected) in [
+            (true, CaptureOrigin::Clipboard, false, "app"),
+            (false, CaptureOrigin::Clipboard, false, "private"),
+            (true, CaptureOrigin::Primary, false, "app"),
+        ] {
+            state.clear_skip();
+            arm_ignore_next(&state);
+            let mut event = selection_event(origin, None);
+            event.sensitive = true;
+            event.ignored_app = ignored_app;
+            event.initial = initial;
+            assert!(!capture_text(&state, &event, "refused"));
+            assert_eq!(reason(), expected, "{ignored_app} {origin:?}");
+            assert_eq!(
+                state.skip_next_armed(),
+                origin == CaptureOrigin::Primary,
+                "{ignored_app} {origin:?}: a refused copy uses up Ignore next"
+            );
+            let refused = state
+                .permanent_payloads(crate::PLAIN_PASTE_ID, None)
+                .expect_err("the copy was not stored");
+            assert!(refused.message.contains("not stored"));
+        }
+        assert_eq!(privacy_skips(), "3");
+
+        state.clear_skip();
+        let mut event = selection_event(CaptureOrigin::Clipboard, None);
+        event.sensitive = true;
+        event.ignored_app = true;
+        event.initial = true;
+        assert!(!capture_text(&state, &event, "refused"));
+        assert_eq!(reason(), serde_json::Value::Null, "a startup observation");
     }
 
     fn oversize_report(
@@ -10571,6 +10672,7 @@ mod tests {
                                 subscribed: false,
                                 polls: VecDeque::from([
                                     Ok(vec![CaptureEvent {
+                                        ignored_app: false,
                                         source_apps: Vec::new(),
                                         native_sequence: None,
                                         initial: false,
@@ -10734,6 +10836,7 @@ mod tests {
             None,
         );
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -10845,6 +10948,7 @@ mod tests {
                 None,
             );
             let event = CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,

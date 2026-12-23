@@ -222,6 +222,7 @@ impl ClipboardMonitor for WlMonitor {
                 if fire {
                     if let Some(pending) = shared.pending_primary.take() {
                         out.push(CaptureEvent {
+                            ignored_app: false,
                             source_apps: Vec::new(),
                             native_sequence: None,
                             initial: pending.initial,
@@ -350,6 +351,7 @@ fn regular_selection(
         return;
     }
     let event = CaptureEvent {
+        ignored_app: false,
         source_apps: Vec::new(),
         native_sequence: None,
         initial,
@@ -484,6 +486,7 @@ fn primary_selection(
         }
         if guard.debouncer.offer(len, now_ms()) {
             guard.queue.push(CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: initial_observation,
@@ -947,6 +950,7 @@ mod lifecycle_tests {
         for panic in [false, true] {
             let shared = Arc::new(Mutex::new(MonitorShared {
                 queue: vec![CaptureEvent {
+                    ignored_app: false,
                     source_apps: Vec::new(),
                     native_sequence: None,
                     initial: false,
@@ -981,6 +985,7 @@ mod lifecycle_tests {
         let handle = finish_worker(move || {
             let mut queue = producer.lock().unwrap();
             queue.queue.push(CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,

@@ -102,6 +102,9 @@ pub struct CaptureEvent {
     pub origin: CaptureOrigin,
     /// Honor-and-drop when true (F-104).
     pub sensitive: bool,
+    /// The refusal is only because the program is on the denylist: no
+    /// password hint or opt-out marker. Changes the reported reason alone.
+    pub ignored_app: bool,
 }
 
 /// Multi-format clipboard payload: `(mime, bytes)` pairs.

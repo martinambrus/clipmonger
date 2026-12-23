@@ -209,6 +209,7 @@ fn native_copy(
         Some("stable".into()),
     );
     let event = CaptureEvent {
+        ignored_app: false,
         source_apps: program.into_iter().map(str::to_string).collect(),
         native_sequence: None,
         initial: false,
@@ -535,6 +536,7 @@ fn office_split_native_reuses_ignore_substrings_for_real_office_identities() {
             Some("stable".into()),
         );
         let event = clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             source_apps: vec!["other".into(), identity.into()],
             native_sequence: None,
             initial: false,

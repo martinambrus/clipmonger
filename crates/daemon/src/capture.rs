@@ -238,6 +238,7 @@ mod tests {
 
     fn event(sensitive: bool) -> CaptureEvent {
         CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,

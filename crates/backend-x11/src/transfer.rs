@@ -829,6 +829,7 @@ mod capture_guard_tests {
             state: Mutex::new(Some(WatchState::default())),
         };
         let event = clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             origin: CaptureOrigin::Clipboard,
             sensitive: false,
             native_sequence: None,
@@ -884,6 +885,7 @@ mod capture_guard_tests {
                 state: Mutex::new(Some(WatchState::default())),
             };
             let event = clipmonger_platform::types::CaptureEvent {
+                ignored_app: false,
                 origin: CaptureOrigin::Clipboard,
                 sensitive: false,
                 native_sequence: None,
