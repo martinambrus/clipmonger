@@ -15,7 +15,7 @@ use clipmonger_platform::types::{
 };
 
 use crate::caps::PasteboardAccess;
-use crate::foreground::RunningApp;
+use crate::foreground::{MacForeground, RunningApp};
 use crate::mime::{self, TypeNames};
 use crate::os;
 use crate::transfer::sequence_of;
@@ -193,7 +193,7 @@ fn run_worker(
             access_at = Instant::now();
         }
         let types = os::types().unwrap_or_default();
-        let front = os::frontmost();
+        let front = MacForeground::frontmost_app();
         let Some(event) = observe(
             count,
             access,
