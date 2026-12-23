@@ -486,9 +486,131 @@ pub struct PrivacyConfig {
     /// ([`crate::ignore_patterns`]).
     #[serde(default)]
     pub ignore_patterns: Vec<String>,
+    /// Rules per program, `[[privacy.rules]]`, kept as written so that a
+    /// broken entry survives a save. Read them with [`Self::program_rules`].
+    // Left out while empty: an empty `rules = []` in the file would make a
+    // `[[privacy.rules]]` added by hand invalid TOML.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<toml::Value>,
+    /// Store copies only from programs that have a rule of their own.
+    #[serde(default)]
+    pub only_listed_programs: bool,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
+}
+
+/// One usable `[[privacy.rules]]` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramRule {
+    /// A program name, or `*` for every program.
+    pub app: String,
+    /// `false` stores nothing this program copies.
+    pub store: bool,
+    /// Format classes ([`format_class`]) that are never stored.
+    pub skip: Vec<&'static str>,
+    /// Never-store patterns for this program only.
+    pub ignore_patterns: Vec<String>,
+}
+
+impl PrivacyConfig {
+    /// The usable rules, in list order.
+    #[must_use]
+    pub fn program_rules(&self) -> Vec<ProgramRule> {
+        parse_program_rules(&self.rules).0
+    }
+}
+
+/// Format classes a rule may leave out; plain text is the copy itself.
+const SKIPPABLE_CLASSES: [&str; 4] = ["html", "rtf", "image", "files"];
+
+/// A list setting given as one value is a list of that value.
+fn as_list(value: &toml::Value) -> &[toml::Value] {
+    value
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
+}
+
+/// Read what can be read of each entry. A broken part must never make more
+/// get stored: a rule whose program is readable and whose `store` is not
+/// stores nothing.
+fn parse_program_rules(entries: &[toml::Value]) -> (Vec<ProgramRule>, Vec<ConfigLoadProblem>) {
+    let mut rules = Vec::new();
+    let mut problems = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let mut problem = |part: String, reason: &str| {
+            problems.push(ConfigLoadProblem {
+                key: format!("privacy.rules[{index}]{part}"),
+                reason: reason.into(),
+            });
+        };
+        let Some(app) = entry
+            .get("app")
+            .and_then(toml::Value::as_str)
+            .filter(|app| !app.trim().is_empty())
+        else {
+            problem(".app".into(), "no program name; the rule is ignored");
+            continue;
+        };
+        let store = entry.get("store").is_none_or(|value| {
+            value.as_bool().unwrap_or_else(|| {
+                problem(
+                    ".store".into(),
+                    "not true or false; nothing is stored for this program",
+                );
+                false
+            })
+        });
+        let mut skip = Vec::new();
+        for (n, class) in entry
+            .get("skip")
+            .map(as_list)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            match SKIPPABLE_CLASSES
+                .iter()
+                .find(|known| class.as_str() == Some(known))
+            {
+                Some(known) => skip.push(*known),
+                None => problem(
+                    if entry["skip"].is_array() {
+                        format!(".skip[{n}]")
+                    } else {
+                        ".skip".into()
+                    },
+                    "expected html, rtf, image or files",
+                ),
+            }
+        }
+        let mut ignore_patterns = Vec::new();
+        let listed = entry.get("ignore_patterns").map(as_list);
+        for (n, pattern) in listed.into_iter().flatten().enumerate() {
+            match pattern.as_str() {
+                Some(_) if ignore_patterns.len() >= crate::ignore_patterns::MAX_PATTERNS => {
+                    problem(format!(".ignore_patterns[{n}]"), "too many patterns");
+                }
+                Some(pattern) if crate::ignore_patterns::validate(pattern).is_ok() => {
+                    ignore_patterns.push(pattern.to_string());
+                }
+                _ => problem(format!(".ignore_patterns[{n}]"), "invalid pattern"),
+            }
+        }
+        if crate::ignore_patterns::validate_all(&ignore_patterns).is_err() {
+            problem(
+                ".ignore_patterns".into(),
+                "combined pattern set exceeds limits",
+            );
+        }
+        rules.push(ProgramRule {
+            app: app.to_string(),
+            store,
+            skip,
+            ignore_patterns,
+        });
+    }
+    (rules, problems)
 }
 
 /// `[autostart]` section (autostart.enabled, General tab, v1, default false).
@@ -897,6 +1019,18 @@ fn sanitize_table(
     problems: &mut Vec<ConfigLoadProblem>,
 ) {
     table.retain(|key, value| {
+        // Not in the defaults, because an empty list is not written.
+        if path == ["privacy"] && key == "rules" {
+            // Every entry is kept, broken ones too: they are reported here
+            // and judged when read.
+            if !value.is_array() {
+                *value = toml::Value::Array(vec![value.clone()]);
+            }
+            if let Some(entries) = value.as_array() {
+                problems.extend(parse_program_rules(entries).1);
+            }
+            return true;
+        }
         let Some(default) = defaults.get(key) else {
             return true;
         };
@@ -956,7 +1090,9 @@ fn sanitize_table(
 
 fn safer_fallback(path: &str) -> Option<toml::Value> {
     let (key, enabled) = match path {
-        "privacy.strict" | "popup.hide_from_capture" => return Some(toml::Value::Boolean(true)),
+        "privacy.strict" | "privacy.only_listed_programs" | "popup.hide_from_capture" => {
+            return Some(toml::Value::Boolean(true))
+        }
         "updates.check" => return Some(toml::Value::Boolean(false)),
         "privacy" => ("strict", true),
         "popup" => ("hide_from_capture", true),
