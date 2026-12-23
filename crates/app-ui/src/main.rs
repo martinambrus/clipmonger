@@ -5,7 +5,11 @@
 use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(any(windows, test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+#[cfg(any(windows, test))]
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clipmonger_app_ui::runner;
@@ -206,13 +210,70 @@ fn default_profile() -> PathBuf {
     Config::resolve_paths(portable, &dir).data_dir
 }
 
+/// Shows the current state (pause/resume label) and drains the actions
+/// clicked since the last call.
+type TrayPoll = Box<dyn FnMut(tray_logic::TrayInputs) -> Vec<TrayAction>>;
+
 /// What the platform tray gives the app.
 struct TrayParts {
-    /// Shows the current state (pause/resume label) and drains the actions
-    /// clicked since the last call.
-    poll: Box<dyn FnMut(tray_logic::TrayInputs) -> Vec<TrayAction>>,
+    poll: TrayPoll,
     /// Kept alive for the life of the app.
     hold: Option<Box<dyn Any>>,
+}
+
+/// Name of the event `cleanup.ps1` sets to ask the UI with `pid` to quit.
+#[cfg(any(windows, test))]
+fn quit_event_name(pid: u32) -> String {
+    format!("Local\\ClipmongerQuit-{pid}")
+}
+
+/// `poll`, which also yields one Quit after `asked` is set.
+#[cfg(any(windows, test))]
+fn quit_when_asked(mut poll: TrayPoll, asked: Arc<AtomicBool>) -> TrayPoll {
+    Box::new(move |now| {
+        let mut actions = poll(now);
+        if asked.swap(false, Ordering::SeqCst) {
+            actions.push(TrayAction::Quit);
+        }
+        actions
+    })
+}
+
+/// Listen for the installer asking this UI to quit, waking the runner when it
+/// does. Without the event the app still runs; the installer ends the process.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn watch_quit_event(wake: push::Wake) -> Arc<AtomicBool> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+    let asked = Arc::new(AtomicBool::new(false));
+    let name = HSTRING::from(quit_event_name(std::process::id()));
+    // SAFETY: name is a terminated string that outlives the call.
+    match unsafe { CreateEventW(None, true, false, &name) } {
+        Ok(event) => {
+            let flag = asked.clone();
+            // HANDLE is not Send, so the thread gets its value.
+            let event = event.0 as usize;
+            std::thread::spawn(move || {
+                let event = HANDLE(event as *mut std::ffi::c_void);
+                // SAFETY: the handle is never closed, so it stays valid.
+                if unsafe { WaitForSingleObject(event, INFINITE) } == WAIT_OBJECT_0 {
+                    flag.store(true, Ordering::SeqCst);
+                    wake();
+                }
+            });
+        }
+        Err(_) => {
+            let _ = clipmonger_core::runtime_log::global_emit(
+                clipmonger_core::runtime_log::Role::Ui,
+                clipmonger_core::runtime_log::Severity::Warn,
+                "ui.quit_event_unavailable",
+                &[("class", "io")],
+            );
+        }
+    }
+    asked
 }
 
 /// Real OS tray (Windows/macOS via tray-icon); left click toggles the popup, a
@@ -410,7 +471,14 @@ fn build_app(
     start_push_listener(profile.clone(), extra, push_events, wake.clone());
     let worker =
         clipmonger_app_ui::thumbnail_worker::Worker::start(profile.clone(), wake.clone()).ok();
+    #[cfg(windows)]
+    let quit_asked = watch_quit_event(wake.clone());
     let tray = create_tray(wake, online);
+    #[cfg(windows)]
+    let tray = TrayParts {
+        poll: quit_when_asked(tray.poll, quit_asked),
+        hold: tray.hold,
+    };
     let mut app = app::PopupApp::new(app::AppParts {
         profile,
         cmds,
@@ -481,6 +549,43 @@ fn main() -> ExitCode {
             eprintln!("shell failed: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod quit_request_tests {
+    use super::*;
+
+    const INPUTS: tray_logic::TrayInputs = tray_logic::TrayInputs {
+        paused: false,
+        degraded: false,
+        attached: true,
+    };
+
+    #[test]
+    fn quit_event_is_named_after_the_process() {
+        assert_eq!(quit_event_name(4321), r"Local\ClipmongerQuit-4321");
+    }
+
+    #[test]
+    fn installer_script_opens_the_event_the_ui_creates() {
+        let script = include_str!("../../../packaging/windows/cleanup.ps1");
+        let name = quit_event_name(7);
+        let prefix = name
+            .strip_suffix('7')
+            .expect("name ends with the process id");
+        assert_ne!(prefix, "");
+        assert!(script.contains(&format!("\"{prefix}$($process.Id)\"")));
+    }
+
+    #[test]
+    fn a_quit_request_adds_one_quit_after_the_clicked_actions() {
+        let asked = Arc::new(AtomicBool::new(false));
+        let mut poll = quit_when_asked(Box::new(|_| vec![TrayAction::About]), asked.clone());
+        assert_eq!(poll(INPUTS), vec![TrayAction::About]);
+        asked.store(true, Ordering::SeqCst);
+        assert_eq!(poll(INPUTS), vec![TrayAction::About, TrayAction::Quit]);
+        assert_eq!(poll(INPUTS), vec![TrayAction::About]);
     }
 }
 
