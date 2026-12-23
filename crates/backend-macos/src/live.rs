@@ -54,15 +54,20 @@ struct Selection {
     deadline: Instant,
 }
 
-/// Run `write` only while the pasteboard is still at `expected`.
-fn replace_at(
+/// Run `write` only while the pasteboard is still at `expected`. The plan is
+/// built first, so nothing slow sits between the check and the write.
+fn replace_at<P>(
     expected: u32,
-    current: &Result<isize>,
-    write: impl FnOnce() -> Result<()>,
+    plan: impl FnOnce() -> Result<P>,
+    current: impl FnOnce() -> Result<isize>,
+    write: impl FnOnce(P) -> Result<()>,
 ) -> Replaced {
-    match current {
-        Ok(count) if sequence_of(*count) == expected => {
-            write().map_or(Replaced::Unknown, |()| Replaced::Done)
+    let Ok(plan) = plan() else {
+        return Replaced::Unknown;
+    };
+    match current() {
+        Ok(count) if sequence_of(count) == expected => {
+            write(plan).map_or(Replaced::Unknown, |()| Replaced::Done)
         }
         Ok(_) => Replaced::Changed,
         Err(_) => Replaced::Unknown,
@@ -89,10 +94,18 @@ impl LiveSelection for Selection {
     }
 
     fn replace_if_unchanged(self: Box<Self>, with: Replacement<'_>) -> Replaced {
-        replace_at(self.sequence, &os::change_count(), || match with {
-            Replacement::Empty => os::clear(),
-            Replacement::Content(payloads) => self.transfer.write_counted(payloads).map(drop),
-        })
+        let expected = self.sequence;
+        match with {
+            Replacement::Empty => {
+                replace_at(expected, || Ok(()), os::change_count, |()| os::clear())
+            }
+            Replacement::Content(payloads) => replace_at(
+                expected,
+                || self.transfer.plan(payloads),
+                os::change_count,
+                |plan| os::write(&plan).map(drop),
+            ),
+        }
     }
 }
 
@@ -103,17 +116,42 @@ mod tests {
     #[test]
     fn only_an_unchanged_count_is_written_over() {
         let writes = std::cell::Cell::new(0);
-        let write = || {
+        let write = |()| {
             writes.set(writes.get() + 1);
             Ok(())
         };
-        assert_eq!(replace_at(7, &Ok(8), write), Replaced::Changed);
+        let replace = |count: Result<isize>| replace_at(7, || Ok(()), || count, write);
+        assert_eq!(replace(Ok(8)), Replaced::Changed);
         assert_eq!(
-            replace_at(7, &Err(Error::Unavailable("gone".into())), write),
+            replace(Err(Error::Unavailable("gone".into()))),
             Replaced::Unknown
         );
         assert_eq!(writes.get(), 0);
-        assert_eq!(replace_at(7, &Ok(7), write), Replaced::Done);
+        assert_eq!(replace(Ok(7)), Replaced::Done);
         assert_eq!(writes.get(), 1);
+    }
+
+    /// Planning can convert a picture, long enough for another copy to land.
+    #[test]
+    fn the_count_is_checked_after_the_plan_is_built() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        let step = |name| steps.borrow_mut().push(name);
+        let replaced = replace_at(
+            7,
+            || {
+                step("plan");
+                Ok(())
+            },
+            || {
+                step("count");
+                Ok(7)
+            },
+            |()| {
+                step("write");
+                Ok(())
+            },
+        );
+        assert_eq!(replaced, Replaced::Done);
+        assert_eq!(*steps.borrow(), ["plan", "count", "write"]);
     }
 }

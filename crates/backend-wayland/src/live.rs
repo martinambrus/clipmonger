@@ -153,6 +153,7 @@ impl LiveSelection for Selection {
         if roundtrip(&self.conn, &mut self.queue, &mut self.state, self.deadline).is_err() {
             return Replaced::Unknown;
         }
+        // Wayland has no compare-and-write: a copy made from here on is replaced.
         if self.state.selections != self.seen {
             return Replaced::Changed;
         }
