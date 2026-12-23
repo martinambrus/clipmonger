@@ -60,6 +60,20 @@ fn daemon_bin() -> &'static str {
     env!("CARGO_BIN_EXE_clipmonger-daemon")
 }
 
+/// The daemon, kept off the desktop of whoever runs the tests.
+fn daemon_command() -> Command {
+    let mut command = Command::new(daemon_bin());
+    for name in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "WAYLAND_SOCKET",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
 fn profile_arg(profile: &Path) -> String {
     profile.to_string_lossy().into_owned()
 }
@@ -154,12 +168,11 @@ impl Drop for Serving {
 /// appears. Total budget 10 s; a child that exits early moves to the
 /// next flag set immediately (no dead waiting).
 fn spawn_serving(profile: &Path) -> Result<Serving, String> {
-    let bin = daemon_bin();
     let arg = profile_arg(profile);
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last = String::from("no spawn attempted");
     for extra in [&[] as &[&str], &["--headless"]] {
-        let mut child = Command::new(bin)
+        let mut child = daemon_command()
             .arg("--profile-dir")
             .arg(&arg)
             .args(extra)
@@ -234,7 +247,7 @@ fn sigterm_ends_the_daemon_and_removes_the_rendezvous() {
 fn t202_lock_second_daemon_exits_already_running() {
     let profile = fresh_profile("lock");
     let _first = spawn_serving(&profile).expect("first daemon must serve");
-    let mut second = Command::new(daemon_bin())
+    let mut second = daemon_command()
         .arg("--profile-dir")
         .arg(profile_arg(&profile))
         .stdin(Stdio::null())
@@ -369,7 +382,7 @@ fn t209_headless_script_replays_two_lines_to_reports() {
     let line1 = r#"{"offers":[],"origin":"Clipboard","sensitive":false}"#;
     let line2 = r#"{"offers":[],"origin":"Clipboard","sensitive":true}"#;
     std::fs::write(&script, format!("{line1}\n{line2}\n")).expect("script must be writable");
-    let output = Command::new(daemon_bin())
+    let output = daemon_command()
         .arg("--profile-dir")
         .arg(profile_arg(&profile))
         .arg("--headless")

@@ -76,6 +76,20 @@ fn daemon_missing() -> bool {
     missing
 }
 
+/// The daemon, kept off the desktop of whoever runs the tests.
+fn daemon_command() -> Command {
+    let mut command = Command::new(daemon_bin());
+    for name in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "WAYLAND_SOCKET",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
 fn run_cli(profile: &Path, args: &[&str]) -> Output {
     Command::new(cli_bin())
         .arg("--profile-dir")
@@ -128,11 +142,10 @@ fn wait_cli_up(daemon: &mut Child, profile: &Path) -> Result<(), String> {
 /// Spawn a serving daemon the CLI can talk to: `--profile-dir P` first,
 /// then `--profile-dir P --headless` (A1). Total budget 10 s.
 fn spawn_serving(profile: &Path) -> Result<Serving, String> {
-    let bin = daemon_bin();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last = String::from("no spawn attempted");
     for extra in [&[] as &[&str], &["--headless"]] {
-        let mut child = Command::new(&bin)
+        let mut child = daemon_command()
             .arg("--profile-dir")
             .arg(profile)
             .args(extra)

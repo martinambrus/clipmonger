@@ -28,6 +28,39 @@ impl Drop for Daemon {
     }
 }
 
+/// The daemon, kept off the desktop of whoever runs the tests.
+fn daemon_command() -> Command {
+    let mut command = Command::new(sibling("clipmonger-daemon"));
+    for name in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "WAYLAND_SOCKET",
+        "DBUS_SESSION_BUS_ADDRESS",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// The daemon is another package's binary, which `cargo test -p` of this one
+/// does not build. CI builds the whole workspace, so there it must exist.
+fn daemon_missing() -> bool {
+    let daemon = sibling("clipmonger-daemon");
+    let missing = !daemon.exists();
+    if missing {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "no daemon binary at {}",
+            daemon.display()
+        );
+        eprintln!(
+            "SKIP: no daemon binary at {}; run `cargo build -p clipmonger-daemon` first",
+            daemon.display()
+        );
+    }
+    missing
+}
+
 fn cli(profile: &Path, args: &[&str]) -> std::process::Output {
     Command::new(sibling("clipmonger-cli"))
         .arg("--profile-dir")
@@ -40,12 +73,15 @@ fn cli(profile: &Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn show_popup_opens_via_the_daemon() {
+    if daemon_missing() {
+        return;
+    }
     let profile =
         TestDir(std::env::temp_dir().join(format!("cm-cli-popup-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&profile);
     std::fs::create_dir_all(&profile).expect("profile dir");
     let daemon = Daemon(
-        Command::new(sibling("clipmonger-daemon"))
+        daemon_command()
             .arg("--profile-dir")
             .arg(&*profile)
             .env("CLIPMONGER_NO_UI_SPAWN", "1")
