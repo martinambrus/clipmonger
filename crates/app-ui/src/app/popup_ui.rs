@@ -563,7 +563,10 @@ impl PopupApp {
             if repeat
                 && matches!(
                     action,
-                    keymap::Action::Paste | keymap::Action::PasteInto | keymap::Action::Row(_)
+                    keymap::Action::Paste
+                        | keymap::Action::PasteInto
+                        | keymap::Action::Row(_)
+                        | keymap::Action::Select
                 )
             {
                 continue;
@@ -578,8 +581,12 @@ impl PopupApp {
                     | keymap::Action::End
             );
             let query_changed = matches!(action, keymap::Action::TypeChar(_));
-            let effect = self.layout_action(action, permanent);
+            let effect = self.key_effect(action, permanent);
             self.apply_effect(effect);
+            // The question takes the keys that follow.
+            if self.marks.asking() {
+                break;
+            }
             // The editor takes the keys that follow.
             if self.edit.is_some() {
                 break;
@@ -596,6 +603,19 @@ impl PopupApp {
         if !self.shell.desired().popup_open {
             ctx.input_mut(|input| input.keys_down.clear());
         }
+    }
+
+    /// What the key for `action` does: the marked clips come first.
+    fn key_effect(&mut self, action: keymap::Action, permanent: bool) -> popup::VmEffect {
+        if let Some(effect) = self.marked_key(action) {
+            return effect;
+        }
+        let effect = self.layout_action(action, permanent);
+        // A row key acts on its own row alone.
+        if matches!(action, keymap::Action::Row(_)) && effect != popup::VmEffect::None {
+            self.drop_marks();
+        }
+        effect
     }
 
     /// Run what a click on a clip row asks for. `select` makes that row the
@@ -619,13 +639,26 @@ impl PopupApp {
         if click == Click::Middle && click_action(&middle).is_none() {
             return;
         }
+        // Ctrl marks one row, Shift a range; neither pastes.
+        let held = ctx.input(|input| input.modifiers);
+        let marking =
+            matches!(click, Click::Primary { .. } | Click::Triple) && (held.command || held.shift);
         // A double-click action can move another row under the pointer.
-        if click == Click::Triple && double != "paste" {
+        if !marking && click == Click::Triple && double != "paste" {
             return;
         }
         let reveal = self.sets_reveal;
         select(self);
         let permanent = self.permanent_view();
+        if marking {
+            self.sets_reveal = reveal;
+            self.last_reveal = self.compute_reveal_key();
+            self.mark_click(held.shift);
+            return;
+        }
+        if click != Click::Middle || click_action(&middle).is_some() {
+            self.drop_marks();
+        }
         if click == Click::Middle {
             self.pending_click = None;
             if let Some(action) = click_action(&middle) {
@@ -734,7 +767,7 @@ impl PopupApp {
             Action::Refresh => return popup::VmEffect::Refresh,
             Action::GroupTab(n) => return popup::VmEffect::GroupTab(n),
             Action::TypeChar(c) => self.vm.query.push(c),
-            Action::Remove | Action::Pin | Action::Edit | Action::None => {}
+            Action::Remove | Action::Pin | Action::Edit | Action::Select | Action::None => {}
         }
         popup::VmEffect::None
     }
@@ -777,6 +810,11 @@ impl PopupApp {
             .filter(|_| !self.compact.query_is_empty(&self.vm.query))
         {
             ui.label(message);
+        }
+        if !self.marks.is_empty() {
+            ui.label(
+                strings::text("popup.selected").replace("{count}", &self.marks.len().to_string()),
+            );
         }
         ui.label(self.vm.status_line());
         footer.settings = ui.button(strings::text("config.open_config")).clicked();
@@ -830,6 +868,9 @@ impl PopupApp {
         let editing = self.edit.is_some();
         // The Escape that closes this form must not also close the popup.
         let making_permanent = self.make_permanent.is_some();
+        let deleting = self.marks.asking();
+        let mut paste_together = false;
+        let mut delete_marked = false;
         let mut query = self.vm.query.clone();
         let mut clicked_row: Option<(usize, Click)> = Option::None;
         let mut clicked_perm_row: Option<(usize, Click)> = Option::None;
@@ -923,6 +964,8 @@ impl PopupApp {
             if editing {
                 let height = (content_bottom - ui.cursor().top()).max(0.0);
                 self.render_editor(ui, height);
+            } else if self.marks.asking() {
+                self.render_delete_marked(ui);
             } else if self.make_permanent.is_some() {
                 self.render_make_permanent(ui);
             } else if self.sets_layout {
@@ -1150,6 +1193,7 @@ impl PopupApp {
                                 };
                                 let selected = self.vm.selected == row;
                                 let (truncated, cut) = label;
+                                let number = self.marks.number(clip_id);
                                 let swatch = compact.as_ref().map_or_else(
                                     || legacy.as_ref().and_then(super::colour_ui::legacy_colour),
                                     super::colour_ui::compact_colour,
@@ -1157,6 +1201,7 @@ impl PopupApp {
                                 let hint = self.vm.row_key_hint(row);
                                 let response =
                                     hinted_row(ui, selected, hint.as_deref(), |ui, color| {
+                                        super::marks_ui::mark_number(ui, number, color);
                                         if let Some(row) = &compact {
                                             if row.kind
                                                 == clipmonger_core::store::CompactKind::Image
@@ -1236,7 +1281,16 @@ impl PopupApp {
                                 if permanent_result {
                                     continue;
                                 }
+                                let together = number.is_some() && self.marks.len() > 1;
                                 response.container_context_menu(|ui| {
+                                    if together {
+                                        super::marks_ui::marked_menu(
+                                            ui,
+                                            &mut paste_together,
+                                            &mut delete_marked,
+                                        );
+                                        return;
+                                    }
                                     let pin_label = if pinned {
                                         strings::text("popup.unpin")
                                     } else {
@@ -1431,7 +1485,15 @@ impl PopupApp {
         if let Some((row, click)) = clicked_row {
             self.click_row(ui.ctx(), click, |app| app.vm.selected = row);
         }
+        paste_together |= sets_clicks.paste_together;
+        delete_marked |= sets_clicks.delete_marked;
         self.apply_sets_clicks(ui.ctx(), sets_clicks);
+        if paste_together {
+            self.paste_marked();
+        }
+        if delete_marked {
+            self.ask_delete_marked();
+        }
         if let Some(id) = make_permanent_row {
             self.open_make_permanent(id);
         }
@@ -1449,7 +1511,14 @@ impl PopupApp {
         }
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.
-        if !editing && !making_permanent && self.make_permanent.is_none() && !self.qr.visible() {
+        // Also the pass that closes a form keeps its keys from the list.
+        if !editing
+            && !making_permanent
+            && !deleting
+            && !self.marks.asking()
+            && self.make_permanent.is_none()
+            && !self.qr.visible()
+        {
             self.handle_keys(ui.ctx(), search_focused, delete_free, &events);
         }
         self.last_query.clone_from(&self.vm.query);

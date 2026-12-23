@@ -5,6 +5,7 @@
 mod colour_ui;
 mod compact;
 mod edit_ui;
+mod marks_ui;
 mod paste_as_ui;
 mod paste_methods_ui;
 mod popup_keys_ui;
@@ -242,6 +243,8 @@ pub struct PopupApp {
     sets_reveal: bool,
     /// The open "Make permanent…" form.
     make_permanent: Option<sets_ui::MakePermanent>,
+    /// History clips marked to be pasted or deleted together.
+    marks: marks_ui::Marks,
     /// The open "Edit clip" editor, and the generation of the last one.
     edit: Option<edit_ui::Editor>,
     edit_tag: u64,
@@ -328,6 +331,7 @@ impl PopupApp {
             sets_layout: true,
             sets_reveal: false,
             make_permanent: None,
+            marks: marks_ui::Marks::default(),
             edit: None,
             edit_tag: 0,
             pending_click: None,
@@ -490,6 +494,7 @@ impl PopupApp {
                 self.send(cancel);
             }
             self.invalidate_current();
+            self.marks.clear();
             self.make_permanent = None;
             self.edit = None;
             self.qr.clear();
@@ -515,7 +520,9 @@ impl PopupApp {
         #[cfg(target_os = "macos")]
         let paste_target = effects.iter().find_map(|effect| match effect {
             Effect::Send(
-                UiCmd::PasteClipTo(_, target, _, _) | UiCmd::PasteClipAs(_, target, _, _, _),
+                UiCmd::PasteClipTo(_, target, _, _)
+                | UiCmd::PasteClipsTo(_, target, _, _)
+                | UiCmd::PasteClipAs(_, target, _, _, _),
             ) => *target,
             _ => None,
         });
@@ -524,6 +531,7 @@ impl PopupApp {
                 Effect::Send(cmd) => {
                     match &cmd {
                         UiCmd::PasteClipTo(_, target, _, _)
+                        | UiCmd::PasteClipsTo(_, target, _, _)
                         | UiCmd::PasteClipAs(_, target, _, _, _) => {
                             self.record(&TraceEvent::Paste {
                                 target: target.is_some(),
@@ -553,6 +561,7 @@ impl PopupApp {
                 Effect::Hide => self.pending_activation = false,
                 Effect::Raise => self.pending_activation = true,
                 Effect::ClearSearch => {
+                    self.marks.clear();
                     self.vm.query.clear();
                     self.vm.selected = 0;
                 }
@@ -605,6 +614,7 @@ impl PopupApp {
     fn reset_compact(&mut self, restore: bool) {
         if restore {
             self.vm.set_current(None);
+            self.marks.clear();
         }
         if let Some(thumbs) = &mut self.thumbnails {
             thumbs.revoke_visibility();
@@ -875,20 +885,8 @@ impl PopupApp {
                 }
                 self.feed(Event::Bridge(UiEvent::History(body)));
             }
-            UiEvent::Deleted(id) => {
-                if let Some(thumbs) = &mut self.thumbnails {
-                    thumbs.reset();
-                }
-                self.vm.remove_clip(id);
-                self.sets.remove(id);
-                self.compact.forget_result(id);
-                if self.compact.searching() {
-                    self.vm.set_result_total(self.compact.results_total());
-                }
-                if self.vm.current().is_some_and(|clip| clip.id == id) {
-                    self.vm.set_current(None);
-                }
-            }
+            UiEvent::Deleted(id) => self.forget_deleted(&[id]),
+            UiEvent::DeletedMany(ids) => self.forget_deleted(&ids),
             UiEvent::Pinned(id, pinned) => {
                 self.vm.apply_pin(id, pinned);
                 self.sets.apply_pin(id, pinned);
@@ -1323,6 +1321,25 @@ impl PopupApp {
         }
     }
 
+    /// Take deleted clips out of every list that may hold them.
+    fn forget_deleted(&mut self, ids: &[uuid::Uuid]) {
+        if let Some(thumbs) = &mut self.thumbnails {
+            thumbs.reset();
+        }
+        for &id in ids {
+            self.marks.remove(id);
+            self.vm.remove_clip(id);
+            self.sets.remove(id);
+            self.compact.forget_result(id);
+            if self.vm.current().is_some_and(|clip| clip.id == id) {
+                self.vm.set_current(None);
+            }
+        }
+        if self.compact.searching() {
+            self.vm.set_result_total(self.compact.results_total());
+        }
+    }
+
     fn refresh_tray_permanents(&mut self) {
         if let Ok(config) = self.config.lock() {
             self.tray_permanents =
@@ -1474,7 +1491,9 @@ impl PopupApp {
         let HotkeyCycle::Armed { seen_held } = self.cycle else {
             return;
         };
-        if !self.shell.desired().popup_open
+        // With clips marked, a release must not paste the highlighted one.
+        if !self.marks.is_empty()
+            || !self.shell.desired().popup_open
             || !self.popup_focused
             || self.qr.visible()
             || self.edit.is_some()
@@ -2341,6 +2360,36 @@ mod tests {
         // Shown, the popup's logic runs inside `run_ui`, where input is fresh.
         let mut output = ctx.run_ui(raw, |ui| app.watch_cycle_release(ui.ctx()));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn releasing_ctrl_after_marking_a_row_does_not_paste() {
+        let mut app = cycle_rig();
+        let ctx = egui::Context::default();
+        app.on_bridge(UiEvent::ShowPopup(hotkey_push()));
+        pass(&mut app, &ctx, true);
+        assert_eq!(app.cycle, HotkeyCycle::Armed { seen_held: true });
+        let held = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..egui::Modifiers::default()
+        };
+        let raw = egui::RawInput {
+            events: vec![egui::Event::ModifiersChanged(held)],
+            ..egui::RawInput::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            app.click_row(
+                ui.ctx(),
+                super::popup_ui::Click::Primary { double: false },
+                |app| {
+                    app.vm.selected = 2;
+                },
+            );
+        });
+        output.textures_delta.clear();
+        pass(&mut app, &ctx, false);
+        assert!(app.shell.desired().popup_open, "the release must not paste");
     }
 
     #[test]

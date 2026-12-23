@@ -225,7 +225,7 @@ fn every_action_is_listed_under_a_heading_with_its_key() {
     ] {
         assert!(editor.shows(name, key), "{name}: {key}");
     }
-    assert_eq!(texts.iter().filter(|t| *t == "Change…").count(), 32);
+    assert_eq!(texts.iter().filter(|t| *t == "Change…").count(), 33);
 }
 
 #[test]
