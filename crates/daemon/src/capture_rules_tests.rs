@@ -516,3 +516,40 @@ fn saving_another_setting_keeps_broken_rules_as_written() {
     assert!(!copy_text(&state, &["vault"], "pw"));
     assert_eq!(reason(&state), "rule");
 }
+
+#[test]
+fn a_text_refused_by_a_rule_pattern_stays_out_when_offered_again() {
+    // A clipboard keeper offers the copy again and names no program.
+    let rules = json!([{"app": "vault", "skip": ["html"], "ignore_patterns": ["tok-"]}]);
+    let plain: &[(&str, &[u8])] = &[(TEXT, b"tok-123")];
+    let in_html: &[(&str, &[u8])] = &[(TEXT, b"link"), ("text/html", b"<a href=tok-1>link</a>")];
+    for (n, formats) in [plain, in_html].into_iter().enumerate() {
+        for route in ["native", "gnome"] {
+            let (_dir, state) = state(&format!("rule-keeper-{route}-{n}"), rules.clone());
+            for apps in [&["vault"][..], &[]] {
+                if route == "native" {
+                    copy(&state, apps, formats);
+                } else {
+                    report(&state, &gnome(apps, formats));
+                }
+            }
+            assert!(rows(&state).is_empty(), "{route} {n}");
+        }
+    }
+}
+
+#[test]
+fn unreadable_source_windows_do_not_lift_a_rule() {
+    let junk = [
+        json!([[1]]),
+        json!([[]]),
+        json!([[null]]),
+        json!([["a\u{1}"]]),
+    ];
+    for (n, windows) in junk.into_iter().enumerate() {
+        let (_dir, state) = state(&format!("junk-windows-{n}"), store_nothing("vault"));
+        let mut params = gnome(&["vault"], &[(TEXT, b"pw")]);
+        params["event"]["source_windows"] = windows.clone();
+        assert!(!report(&state, &params), "source_windows={windows}");
+    }
+}
