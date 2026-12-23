@@ -39,6 +39,8 @@ affiliated with ArsClip or its author.
   safely (oversized captures become visible stubs instead of failing).
 - Stores history in a local SQLite database with integrity checks, plus
   backup and restore.
+- Exports history, permanent clips and settings, imports them after showing
+  what would change, and imports clips from ArsClip.
 - Coexists with other clipboard managers and clipboard sync tools: it listens
   passively and does not take over the clipboard. On X11 desktops without a
   clipboard manager it keeps the last copy when a program closes, so you can

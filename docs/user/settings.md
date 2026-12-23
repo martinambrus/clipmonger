@@ -74,9 +74,9 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | Label | What it does | Default | Valid values | Platform notes |
 |---|---|---|---|---|
 | **Popup hotkey** | Global hotkey that opens the popup. | `ctrl+alt+h` (Ctrl+Option+H on macOS) | A chord | See the notes below the table. |
-| **Popup layout** | `sets`: pinned clips on top, the history in clip sets with one open at a time, then the permanent groups as sections, as in ArsClip. `tabs`: permanent groups as tabs, the history in pages (Clipmonger 0.5 and earlier). | `sets` | `sets`, `tabs` | See [The popup](popup.md). |
+| **Popup layout** | `sets`: pinned clips on top, the history in clip sets with one open at a time, then the permanent groups as sections, as in ArsClip. `tabs`: permanent groups as tabs, the history in pages (Clipmonger 0.5 and earlier). | **Clip sets** (`sets`) | **Clip sets** (`sets`), **Tabs** (`tabs`) | See [The popup](popup.md). |
 | **Clips per history set** | How many clips one clip set holds in the `sets` layout. | `15` | 5 to 45 | |
-| **Popup placement** | Where the popup opens: at the mouse pointer (`cursor`) or centred on the monitor under the pointer (`center`). | `cursor` | `cursor`, `center` | The popup is always kept inside the monitor. Where the desktop does not let apps position their windows (most Wayland sessions), the desktop decides. |
+| **Popup placement** | Where the popup opens: at the mouse pointer (`cursor`) or centred on the monitor under the pointer (`center`). | **At the mouse pointer** (`cursor`) | **At the mouse pointer** (`cursor`), **Middle of the screen** (`center`) | The popup is always kept inside the monitor. Where the desktop does not let apps position their windows (most Wayland sessions), the desktop decides. |
 | **Popup preview width** | Width of the entry previews, in characters. | `80` | 1 or more | The popup is never wider than 30% of the monitor's work area. |
 | **Popup preview lines** | Number of text lines shown per entry. | `3` | 1 or more | |
 | **Dismiss popup on focus loss** | Closes the popup when you click another window. | On | On or off | |
@@ -84,7 +84,7 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | **Middle click on a clip** | What a middle click on a history clip does. | Do nothing | Do nothing, Paste, Paste as plain text, Pin or unpin, Edit, Delete | |
 | **Double click on a clip** | What a double click on a history clip does. With anything but **Paste**, a single click pastes after a short pause. | Paste | As above | |
 | **Paste method per program** | How the paste is sent to each program: Ctrl+V, Shift+Insert, Ctrl+Shift+V, Type text or Clipboard only. See [Paste modes](paste-modes.md#per-program-paste-methods). | One row: `*` with Ctrl+V | Rows of a program name (or `*`) and a method | In the config file this is `popup.paste_chords`, a JSON list of `{"app": ..., "chord": ...}` where chord is `ctrl+v`, `shift+insert`, `ctrl+shift+v`, `type` or `none`. |
-| **Popup paste delivery** | How a picked clip is delivered: `clipboard_restore` writes the clip to the clipboard and presses Ctrl+V (Cmd+V on macOS); `unicode_inject` types the text as keystrokes. | `clipboard_restore` | `clipboard_restore`, `unicode_inject` | `unicode_inject` is used on Windows and macOS for plain text only; images, files and text over **Popup unicode limit** still use the clipboard. <!-- TODO verify: whether any Linux backend honours unicode_inject (X11 engine appears to use the clipboard route only) --> |
+| **Popup paste delivery** | How a picked clip is delivered: `clipboard_restore` writes the clip to the clipboard and presses Ctrl+V (Cmd+V on macOS); `unicode_inject` types the text as keystrokes. | **Through the clipboard** (`clipboard_restore`) | **Through the clipboard** (`clipboard_restore`), **Type the text** (`unicode_inject`) | `unicode_inject` is used on Windows and macOS for plain text only; images, files and text over **Popup unicode limit** still use the clipboard. <!-- TODO verify: whether any Linux backend honours unicode_inject (X11 engine appears to use the clipboard route only) --> |
 | **Restore clipboard after paste** | Puts your previous clipboard content back after the paste. It is only restored if nothing else was copied in the meantime. | Off | On or off | |
 | **Paste as plain text hotkey** | Global hotkey that pastes the newest clip as plain text, without opening the popup. A file list pastes as its paths, one per line. Nothing is pasted when the latest copy was not stored (the clipboard then holds something else) or when the newest clip has no text. | Empty (off) | A chord, or empty | Works wherever per-clip hotkeys work: Windows, macOS, X11, GNOME with the Clipmonger extension, and desktops with a shortcut service such as KDE Plasma on Wayland. |
 | **Ignore next copy hotkey** | Global hotkey for **Ignore next copy** (see [Privacy](privacy.md#pausing-monitoring)). | Empty (off) | A chord, or empty | As for the plain text hotkey. |
@@ -163,9 +163,15 @@ See [Privacy](privacy.md) for what these options protect against.
 |---|---|---|---|---|
 | **Monitor poll interval** | How often, in milliseconds, the capture loop wakes up. On macOS it is how often the clipboard is checked for changes. | `500` | 1 or more; the daemon uses at least 50 and at most 5000 | |
 | **Primary debounce interval** | How long, in milliseconds, a primary selection must stay unchanged before it is stored, so dragging a selection does not store every step. | `500` | 0 or more | Linux only, with **Capture primary selection** on. |
-| **Popup unicode limit** | Longest text that **unicode_inject** types as keystrokes. Longer text is pasted through the clipboard. | `65536` | 1 or more | Windows and macOS. Counted in characters. |
+| **Popup unicode limit** | Longest text that **Type the text** types as keystrokes. Longer text is pasted through the clipboard. | `65536` | 1 or more | Windows and macOS. Counted in characters. |
 | **Popup delivery dwell** | With **Restore clipboard after paste** on, how long, in milliseconds, the clip stays on the clipboard before the previous content is restored. | `1000` | 0 or more | Windows. |
-| **Logging level** | Intended log detail level. | Not set | `trace`, `debug`, `info`, `warn`, `error` | As of 0.5.0, the value is saved but not used. |
+| **Logging level** | Intended log detail level. | Not set | **Everything** (`trace`), **Debugging details** (`debug`), **Normal** (`info`), **Warnings and errors** (`warn`), **Errors only** (`error`) | As of 0.5.0, the value is saved but not used. |
+
+**Reset to defaults** resets one page, or every page with **Reset everything…**.
+Clipmonger first lists each setting with its old and new value and asks. No clip
+is removed: a history limit that would remove clips keeps its value. Your privacy
+lists (never-store patterns, ignore lists and rules per program) are kept unless
+you tick **Also reset my privacy lists**.
 
 **Capture primary selection**, **Primary debounce interval** and **Monitor
 poll interval** are read when Clipmonger starts. After changing one, quit
@@ -215,6 +221,8 @@ Profile, database and backup actions. These act at once; **Apply** is not used.
 | **Backup file path** | Path of the backup file to create or restore. Default: `backup.zip` in the profile folder. |
 | **Create backup** | Writes a backup of history, permanent clips and settings to **Backup file path**. On success: "Backup saved:" and the path. |
 | **Restore backup** | Replaces history, permanent clips and settings with the backup at **Backup file path**. On success: "Backup restored." |
+| **Export** | Writes the history, permanent clips and settings you choose to a file that is not encrypted. **Export settings…** writes the settings alone. |
+| **Import** | **Check file** lists what a Clipmonger export, a settings file or ArsClip's data would add or change. Nothing is changed until you click **Import**. |
 
 See [Data, backup and restore](backup-and-data.md) for details.
 

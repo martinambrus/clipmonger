@@ -342,7 +342,7 @@ threading: affinity violations are a code-review blocker.
   struct pairs in `ipc::proto` + roundtrip vectors in T-210):
   v1 core: `status`, `caps.get`, `caps.refresh`, `history.list{query?,
   filters?}`, `history.get`, `history.delete`, `history.pin`,
-  `history.edit`, `history.duplicate`, `paste.execute`,
+  `paste.execute`,
   `monitor.set{on|paused_until}`, `hotkey.register/unregister`,
   `config.get/set`, `backup.create/restore`, `logs.tail`,
   `daemon.stop`, `events.subscribe`.
@@ -361,7 +361,9 @@ threading: affinity violations are a code-review blocker.
   its subscription ends with the connection (no idle eviction).
   `popup.open` returns `{delivered}` and never mints a gesture;
   `hotkey.fired` takes the popup trigger path (ignored on Windows).
-  v2 adds: `macro.run/test`, `permanent.create/update/delete/move`,
+  v2 adds: `history.update` (title and text), `config.export/import/reset`,
+  `transfer.*` (export and import as one background job: start, status,
+  cancel), paged `permanent.list`, `macro.run/test`, `permanent.create/update/delete/move`,
   `group.*`, `autoswitch.state`, `bar.*`,
   `plugin.list/install/remove/enable/disable`, `plugin.permissions`
   (management; ADR-001). Third-party plugins speak a GATED SUBSET only

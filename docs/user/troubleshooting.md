@@ -146,7 +146,7 @@ it automatically for common terminals (GNOME Terminal, Console, Ptyxis,
 Konsole, Xfce Terminal, Tilix, Terminator, Alacritty, kitty, foot,
 WezTerm, Guake, Tilda, Terminology, st, COSMIC Terminal). In another
 terminal the paste may do nothing; press Ctrl+Shift+V yourself (the clip is
-on the clipboard), or try **Popup paste delivery** `unicode_inject` where
+on the clipboard), or try **Popup paste delivery** **Type the text** where
 it is supported. See [Paste modes](paste-modes.md).
 
 **"Copied to clipboard. Press Ctrl+V to paste."** Clipmonger could not press
@@ -200,9 +200,9 @@ start it once, then go to System Settings, Privacy & Security, and click
 
 ## The popup opens on the wrong monitor
 
-- With **Popup placement** `cursor` (the default), the popup opens at the
+- With **Popup placement** **At the mouse pointer** (the default), the popup opens at the
   mouse pointer, on the monitor under the pointer, and is moved so it fits
-  on that monitor. With `center`, it is centred on the monitor under the
+  on that monitor. With **Middle of the screen**, it is centred on the monitor under the
   pointer. Move the pointer to the monitor you want before pressing the
   hotkey.
 - If Clipmonger cannot read the pointer position, it centres the popup on

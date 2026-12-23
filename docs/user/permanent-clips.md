@@ -66,6 +66,13 @@ disabled.
 1. Select the empty group.
 2. Click **Delete group**.
 
+### Share a group
+
+Right-click a group in the popup, or select it here, and choose **Export this
+group…**. The other person adds the file with **Import** on the **Databases** tab
+and sees every hotkey it would add first. The file is not encrypted. See
+[Export and import](backup-and-data.md#export-and-import).
+
 ## Using permanent clips in the popup
 
 In the default **sets** layout, each group is a section below the history,

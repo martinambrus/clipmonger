@@ -73,6 +73,9 @@ Windows Command Prompt:
 | `permanent-delete <ID>` | Deletes a permanent clip by id. Its hotkey is released. |
 | `purge-removed` | Forgets the fingerprints of the history entries you deleted in the popup. Their content is erased when you delete them. |
 | `clear-history --yes` | Deletes every history entry except pinned clips. Permanent clips are kept. Without `--yes` it refuses and exits with code 2. |
+| `export <FILE>` | Writes history, permanent clips and settings to a file. See [export and import](#export-and-import). |
+| `import <FILE> [--settings] [--yes]` | Lists what a file would add; with `--yes`, adds it. |
+| `config export <FILE>`, `config import <FILE> [--yes]` | The same for the settings alone, as a `.toml` file. |
 | `db-info [--check]` | Prints the database size, schema version and clip counts as JSON; `--check` also runs the full integrity check (`health`: `ok` or `corrupt`). |
 | `db-compact` | Compacts the database and prints its size before and after. |
 | `stop` | Stops the background service. |
@@ -173,6 +176,41 @@ to a desktop keyboard shortcut to skip a copy without reaching for the
 mouse. `clear-history --yes` is the same as **Clear history…** on the
 Databases tab of Settings, and cannot be undone.
 
+### export and import
+
+```sh
+clipmonger-cli --profile-dir ~/.local/share/clipmonger export ~/clips.zip
+clipmonger-cli --profile-dir ~/.local/share/clipmonger export ~/work.zip --group Work
+clipmonger-cli --profile-dir ~/.local/share/clipmonger import ~/clips.zip
+clipmonger-cli --profile-dir ~/.local/share/clipmonger import ~/clips.zip --yes
+```
+
+| Option of `export` | Description |
+|---|---|
+| `--history`, `--permanent`, `--settings` | Export only these parts. With none of them and no `--group`, all three are exported. |
+| `--group <NAME>` | Export the permanent clips of this group only. Can be repeated. |
+| `--sources` | Include the program each history clip came from. |
+| `--overwrite` | Replace an existing file. |
+| `--format <zip\|jsonl>` | `jsonl` writes one clip per line as JSON, without settings. It is the default for `-` (standard output) and for names ending in `.jsonl`; otherwise `zip` is. |
+
+The file is not encrypted: anyone who gets it can read everything in it.
+
+`import` without `--yes` changes nothing: it prints what the file would do and
+exits with code 2. `--settings` also applies the settings the file holds. The
+file can be an export, `-` for JSON lines on standard input, or ArsClip's
+folder, a ZIP of it, or its `clips*.dat` file. The rules are described in
+[Data, backup and restore](backup-and-data.md#import).
+
+A script can import plain lines like this one:
+
+```sh
+echo '{"text":"hello"}' | clipmonger-cli --profile-dir ~/.local/share/clipmonger import - --yes
+```
+
+`config export` and `config import` do the same for the settings alone. `config
+import` lists each change and marks those that weaken privacy; `--yes` applies
+them.
+
 ### db-info and db-compact
 
 ```sh
@@ -216,7 +254,7 @@ Successful commands print the result as one line of JSON on standard output.
 |---|---|
 | `0` | Success. `stop` also returns 0 when the service exits before it answers. |
 | `1` | The background service is not running or cannot be reached (standard error: `daemon not running`), or it refused the request (standard error: the reason). `uninstall` also returns 1 when it cannot remove a file. |
-| `2` | Wrong arguments (for example a missing `--profile-dir`), or `uninstall` on a system other than macOS. |
+| `2` | Wrong arguments (for example a missing `--profile-dir`), a command that needs `--yes`, or `uninstall` on a system other than macOS. |
 
 `daemon not running` also appears when `--profile-dir` points to the wrong
 folder, because the CLI finds the service through files in that folder.

@@ -35,8 +35,8 @@ The **Popup placement** setting (Settings, Popup tab) has two values:
 
 | Value | Where the popup opens |
 |---|---|
-| `cursor` (default) | At the mouse pointer, kept inside the monitor the pointer is on. |
-| `center` | Centred on the monitor the pointer is on. |
+| **At the mouse pointer** (`cursor`, default) | At the mouse pointer, kept inside the monitor the pointer is on. |
+| **Middle of the screen** (`center`) | Centred on the monitor the pointer is on. |
 
 On GNOME the Clipmonger extension places the popup. On other Wayland desktops
 the compositor decides where windows go, so the popup may not follow this

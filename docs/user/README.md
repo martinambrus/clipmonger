@@ -26,7 +26,7 @@ Install Clipmonger and get it running on your system:
 
 - [Settings](settings.md): every option in the Settings window.
 - [Data, backup and restore](backup-and-data.md): where your history
-  lives, backups and moving to a new computer.
+  lives, backups, export and import, and moving to a new computer.
 - [Command line](cli.md): `clipmonger-cli` and the program's start options.
 - [Troubleshooting](troubleshooting.md): common problems and how to report
   a bug.

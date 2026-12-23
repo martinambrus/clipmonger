@@ -1,7 +1,8 @@
 # Data, backup and restore
 
 This page explains where Clipmonger keeps your history and settings, how
-history is limited, and how to back it up, move it and delete it.
+history is limited, and how to back it up, export and import it, move it and
+delete it.
 
 ## The profile folder
 
@@ -160,7 +161,9 @@ The backup is taken from the running database, so you do not need to quit
 Clipmonger. A backup in the profile folder is lost if you delete the
 profile, so copy it somewhere else for safekeeping.
 
-`clipmonger-cli` has no backup or restore command as of 0.5.0; use Settings.
+`clipmonger-cli` has no backup or restore command; use Settings. To move only
+some of your data, or to add it to what another computer already has, use
+[export and import](#export-and-import) instead.
 
 ## Restore
 
@@ -205,6 +208,76 @@ and Settings shows one of:
 - "Starting automatically may not have been applied."
 
 Check **Start on login** on the Startup tab afterwards.
+
+## Export and import
+
+A backup replaces everything when you restore it. An export holds only what you
+choose, and an import **adds** it to what is already there.
+
+### Export
+
+1. Open Settings and go to the **Databases** tab, section **Export**.
+2. Choose what to export: **History**, **Permanent clips** (all groups or the
+   ones you pick) and **Settings**.
+3. **Include the program each clip came from** is off by default, so the file
+   does not say which programs you use.
+4. Check **Export file path** and click **Export**. An existing file is replaced
+   only after you confirm it. **Cancel** stops a long export and leaves no file.
+
+**The file is not encrypted: anyone who gets it can read everything in it.** On
+Linux and macOS it is readable by your user only, until you copy it elsewhere.
+
+To share one group of permanent clips, right-click the group in the popup, or
+select it on the **Permanent Clips** tab, and choose **Export this group…**.
+
+**Export settings…** writes only the settings, as a readable `.toml` file.
+Settings that belong to one computer, such as **Start on login**, are left out.
+
+Clips whose content was never stored (the "Too large" entries) are not
+exported.
+
+### Import
+
+1. In the **Import** section, type the path of an export, of a settings file
+   (`.toml`), or of ArsClip's folder or database (see below).
+2. Click **Check file**. Nothing is changed yet. Clipmonger lists what the
+   import would do: how many clips are new or already there, what is refused and
+   why, new groups, and every hotkey that would work afterwards.
+3. If the file holds settings, tick **Also import the settings** to apply them
+   too. Each change is listed with its old and new value, and changes that
+   weaken your privacy settings are marked. If a new limit would remove clips,
+   the list says how many.
+4. Click **Import**. If it fails or you cancel it, no clip is imported. Settings
+   that were already applied stay, and Clipmonger says so.
+
+What an import does with your clips:
+
+- A clip you already have is skipped. Imported clips never become the newest
+  entry, so the next paste still uses your last copy.
+- A clip you deleted in the last 7 days stays deleted. Cleared history and
+  deleted permanent clips are not remembered, so an import brings them back.
+- Your privacy settings apply: never-store patterns always, and the ignore list
+  and the rules per program when the file says which program a clip came from.
+- The history limits apply. When there is not enough room, the newest clips of
+  the file are taken and none of yours are removed.
+- A permanent clip with the same name but other text is added as "Name (2)".
+- A hotkey is left out if it is already in use, or if it would take over a key
+  you type or paste with, such as a single letter or Ctrl+V.
+
+A damaged or unsafe file is refused as a whole.
+
+### Import from ArsClip
+
+Give the path of ArsClip's program folder, of a ZIP file of that folder, or of
+one of its `clips*.dat` databases. Clipmonger only reads the files. It imports
+text clips from the history and the permanent groups; the summary counts what it
+leaves out. Quit ArsClip first, so that its latest clips are in the file.
+
+### From the command line
+
+`clipmonger-cli export` and `import` do the same, and can also write and read
+one clip per line as JSON (`.jsonl`) for scripts. See
+[Command line](cli.md#export-and-import).
 
 ## Moving history to a new computer
 
