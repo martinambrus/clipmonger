@@ -21,6 +21,7 @@ pub(super) struct Hotkeys {
     popup: Option<Chord>,
     plain_paste: Option<Chord>,
     ignore_next: Option<Chord>,
+    queue: Option<Chord>,
 }
 
 impl Hotkeys {
@@ -33,6 +34,7 @@ impl Hotkeys {
             popup: chord("popup.hotkey"),
             plain_paste: chord("popup.plain_paste_hotkey"),
             ignore_next: chord("popup.ignore_next_hotkey"),
+            queue: chord("popup.queue_hotkey"),
         }
     }
 }
@@ -170,6 +172,9 @@ fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os)
     }
     if hotkeys.ignore_next == Some(event.chord()) {
         return Some(say("keys.ignore_next_hotkey"));
+    }
+    if hotkeys.queue == Some(event.chord()) {
+        return Some(say("keys.queue_hotkey"));
     }
     used_by(keys, name, event)
 }

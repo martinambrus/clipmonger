@@ -185,6 +185,8 @@ pub struct PopupApp {
     last_poll: Instant,
     pause_deadline: Option<Instant>,
     paused: bool,
+    /// Clips waiting in the paste queue, as the service last said.
+    queue_left: usize,
     /// The shell closed since the last `Hidden`: confirm it at the next pass.
     hide_unconfirmed: bool,
     /// Popup focus since it opened, and a pending focus loss.
@@ -296,6 +298,7 @@ impl PopupApp {
             last_poll: now,
             pause_deadline: None,
             paused: false,
+            queue_left: 0,
             hide_unconfirmed: false,
             focus: FocusTracker::default(),
             popup_focused: false,
@@ -460,12 +463,10 @@ impl PopupApp {
             self.placement_pending = true;
             self.placement_waiting_for_geometry = false;
             // The last status reply can be almost a period old: an early
-            // "offline" (the daemon still starting) would show until the next
-            // poll.
-            if self.shell.offline() {
-                self.last_poll = Instant::now();
-                self.send(UiCmd::Status);
-            }
+            // "offline" (the daemon still starting) or a stale paste queue
+            // count would show until the next poll.
+            self.last_poll = Instant::now();
+            self.send(UiCmd::Status);
         } else if was_open && !is_open {
             self.pending_desktop = None;
             self.popup_frame = None;
@@ -768,6 +769,11 @@ impl PopupApp {
                     .unwrap_or(false);
                 self.paused = paused;
                 self.vm.set_paused(paused);
+                self.queue_left = body
+                    .get("paste_queue")
+                    .and_then(Value::as_u64)
+                    .and_then(|left| usize::try_from(left).ok())
+                    .unwrap_or(0);
                 self.vm.set_capture_notes(
                     body.get("skip_next")
                         .and_then(Value::as_bool)
@@ -1288,6 +1294,11 @@ impl PopupApp {
                     self.feed(Event::Bridge(UiEvent::Error(message)));
                 }
             }
+            UiEvent::QueueStarted => {
+                self.marks.clear();
+                self.feed(Event::Dismiss);
+            }
+            UiEvent::QueueCancelled => self.queue_left = 0,
             UiEvent::CapsChanged => {
                 self.send(UiCmd::Status);
                 self.send(UiCmd::CapsGet);
@@ -1385,6 +1396,7 @@ impl PopupApp {
             TrayAction::OpenConfig => self.open_settings(None),
             TrayAction::About => self.open_settings(Some("about")),
             TrayAction::CopyPermanent(id) => self.send(UiCmd::CopyPermanent(*id)),
+            TrayAction::CancelQueue => self.send(UiCmd::QueueCancel),
             TrayAction::Quit => self.feed(Event::Quit),
         }
     }
@@ -1975,6 +1987,12 @@ impl runner::App for PopupApp {
                     paused: self.paused,
                     degraded: false,
                     attached: !self.shell.offline(),
+                    // A service that is gone took its queue with it.
+                    queued: if self.shell.offline() {
+                        0
+                    } else {
+                        self.queue_left
+                    },
                 };
                 for action in (self.tray)(tray_inputs, &self.tray_permanents) {
                     self.on_tray(&action);

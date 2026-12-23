@@ -4,8 +4,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use clipmonger_app_ui::app::{AppParts, PopupApp};
 use clipmonger_app_ui::ipc_bridge::{Bridge, Transport, UiCmd, UiEvent};
-use clipmonger_app_ui::linux_tray::{linux_menu, linux_menu_with, LinuxMenuRow};
+use clipmonger_app_ui::linux_tray::{action_for_id, linux_menu, linux_menu_with, LinuxMenuRow};
+use clipmonger_app_ui::runner::{App, WindowKind};
 use clipmonger_app_ui::strings;
 use clipmonger_app_ui::tray_logic::{
     escape_mnemonic, menu_id_action, permanents_menu, PermanentsMenu, TrayAction, TrayInputs,
@@ -188,4 +190,70 @@ fn a_service_that_would_paste_instead_is_never_asked() {
     };
     assert_eq!(error.message, strings::text("tray.copy_daemon_old"));
     assert_eq!(methods, ["status"], "no request that could paste");
+}
+
+#[test]
+fn a_waiting_paste_queue_adds_a_cancel_entry_with_the_count() {
+    let idle = TrayInputs::default();
+    let queued = TrayInputs { queued: 3, ..idle };
+    let labelled = |inputs: &TrayInputs| {
+        linux_menu(inputs).into_iter().find_map(|row| match row {
+            LinuxMenuRow::Item(item) if item.id == "tray.cancel_queue" => Some(item),
+            _ => None,
+        })
+    };
+    assert!(labelled(&idle).is_none());
+    let entry = labelled(&queued).expect("a cancel entry");
+    assert_eq!(entry.label, "Cancel paste queue (3 left)");
+    assert_eq!(entry.action, TrayAction::CancelQueue);
+    assert_eq!(action_for_id("tray.cancel_queue"), TrayAction::CancelQueue);
+    assert_eq!(
+        menu_id_action("tray.cancel_queue"),
+        Some(TrayAction::CancelQueue)
+    );
+}
+
+#[test]
+fn the_tray_hears_the_count_while_the_popup_is_hidden_and_can_cancel() {
+    let (cmd_tx, cmds) = std::sync::mpsc::channel();
+    let (events, event_rx) = std::sync::mpsc::channel();
+    let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let cancel = Arc::new(Mutex::new(false));
+    let (tray_seen, tray_cancel) = (seen.clone(), cancel.clone());
+    let mut app = PopupApp::new(AppParts {
+        profile: std::path::PathBuf::from("tray-queue-rig"),
+        cmds: cmd_tx,
+        events: event_rx,
+        tray: Box::new(move |inputs, _| {
+            tray_seen.lock().unwrap().push(inputs.queued);
+            if std::mem::take(&mut *tray_cancel.lock().unwrap()) {
+                vec![TrayAction::CancelQueue]
+            } else {
+                Vec::new()
+            }
+        }),
+        hold: None,
+        open: false,
+        status_period: Duration::from_secs(3600),
+        trace: None,
+        allow_foreground: Box::new(|| {}),
+    });
+    let ctx = egui::Context::default();
+    let mut frame = || {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.logic(ui.ctx(), WindowKind::Popup);
+        });
+        output.textures_delta.clear();
+    };
+    events
+        .send(UiEvent::Status(json!({"paste_queue": 2})))
+        .unwrap();
+    frame();
+    assert_eq!(seen.lock().unwrap().last(), Some(&2));
+    *cancel.lock().unwrap() = true;
+    frame();
+    assert!(cmds.try_iter().any(|cmd| matches!(cmd, UiCmd::QueueCancel)));
+    events.send(UiEvent::QueueCancelled).unwrap();
+    frame();
+    assert_eq!(seen.lock().unwrap().last(), Some(&0));
 }

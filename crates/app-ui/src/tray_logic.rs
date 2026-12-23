@@ -103,6 +103,8 @@ pub enum TrayAction {
     About,
     /// Copy one permanent clip to the clipboard; the tray has no paste target.
     CopyPermanent(uuid::Uuid),
+    /// Empty the paste queue.
+    CancelQueue,
     /// Stop the daemon and exit.
     Quit,
 }
@@ -122,6 +124,7 @@ impl Default for TrayInputs {
             paused: false,
             degraded: false,
             attached: true,
+            queued: 0,
         }
     }
 }
@@ -134,7 +137,7 @@ pub fn menu_entries(inputs: &TrayInputs) -> Vec<MenuEntry> {
     } else {
         "tray.pause"
     };
-    vec![
+    let mut entries = vec![
         MenuEntry::Item("tray.show"),
         MenuEntry::Separator,
         MenuEntry::Item(pause),
@@ -145,7 +148,36 @@ pub fn menu_entries(inputs: &TrayInputs) -> Vec<MenuEntry> {
         MenuEntry::Separator,
         MenuEntry::Item("tray.about"),
         MenuEntry::Item("tray.quit"),
-    ]
+    ];
+    if inputs.queued > 0 {
+        let after = entries
+            .iter()
+            .position(|entry| *entry == MenuEntry::Item("tray.skip_next"))
+            .map_or(entries.len(), |at| at + 1);
+        entries.insert(after, MenuEntry::Item("tray.cancel_queue"));
+    }
+    entries
+}
+
+/// The label of one menu entry; the queue's carries its count, as not every
+/// tray has a tooltip.
+#[must_use]
+pub fn entry_label(id: &str, inputs: &TrayInputs) -> String {
+    strings::text(id).replace("{count}", &inputs.queued.to_string())
+}
+
+/// What the tooltip says besides the program's name: paused, and the queue.
+#[must_use]
+pub fn status_tip(inputs: &TrayInputs) -> String {
+    let paused = inputs
+        .paused
+        .then(|| strings::text("tray.paused_tip").to_string());
+    let queued = (inputs.queued > 0).then(|| entry_label("popup.queue_left", inputs));
+    [paused, queued]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Most groups the "Permanent clips" submenu lists.
@@ -253,6 +285,7 @@ pub fn menu_id_action(id: &str) -> Option<TrayAction> {
         "tray.pause" | "tray.resume" => TrayAction::TogglePause,
         "tray.pause_1h" => TrayAction::PauseFor1h,
         "tray.skip_next" => TrayAction::SkipNextCopy,
+        "tray.cancel_queue" => TrayAction::CancelQueue,
         "tray.config" => TrayAction::OpenConfig,
         "tray.about" => TrayAction::About,
         "tray.quit" => TrayAction::Quit,
@@ -269,6 +302,8 @@ pub struct TrayInputs {
     pub degraded: bool,
     /// Daemon link up flag.
     pub attached: bool,
+    /// Clips waiting in the paste queue.
+    pub queued: usize,
 }
 
 /// Menu labels for the current inputs, all from the string catalog.
@@ -277,7 +312,7 @@ pub fn menu_model(inputs: &TrayInputs) -> Vec<String> {
     menu_entries(inputs)
         .iter()
         .filter_map(|entry| match entry {
-            MenuEntry::Item(id) => Some(strings::text(id).to_string()),
+            MenuEntry::Item(id) => Some(entry_label(id, inputs)),
             MenuEntry::Separator => None,
         })
         .collect()
@@ -341,6 +376,11 @@ impl TrayLogic {
                         TrayAction::PauseFor1h
                     } else if label == strings::text("tray.skip_next") {
                         TrayAction::SkipNextCopy
+                    } else if strings::text("tray.cancel_queue")
+                        .split_once("{count}")
+                        .is_some_and(|(start, _)| label.starts_with(start))
+                    {
+                        TrayAction::CancelQueue
                     } else if label == strings::text("tray.config") {
                         TrayAction::OpenConfig
                     } else if label == strings::text("tray.about") {

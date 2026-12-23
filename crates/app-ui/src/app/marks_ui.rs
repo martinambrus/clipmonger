@@ -91,10 +91,29 @@ pub(super) fn mark_number(ui: &mut egui::Ui, number: Option<usize>, color: egui:
     }
 }
 
-/// The context menu of a marked row when several are marked.
-pub(super) fn marked_menu(ui: &mut egui::Ui, paste: &mut bool, delete: &mut bool) {
+/// The context menu of a marked row when several are marked. Without a paste
+/// queue hotkey nothing could paste the queue, so that entry says so.
+pub(super) fn marked_menu(
+    ui: &mut egui::Ui,
+    queue_key: bool,
+    paste: &mut bool,
+    queue: &mut bool,
+    delete: &mut bool,
+) {
     if ui.button(strings::text("popup.paste_together")).clicked() {
         *paste = true;
+        ui.close();
+    }
+    let label = strings::text(if queue_key {
+        "popup.paste_queue"
+    } else {
+        "popup.paste_queue_unset"
+    });
+    if ui
+        .add_enabled(queue_key, egui::Button::new(label))
+        .clicked()
+    {
+        *queue = true;
         ui.close();
     }
     if ui.button(strings::text("popup.delete_selected")).clicked() {
@@ -235,6 +254,24 @@ impl PopupApp {
             ids: self.marks.ids(),
             picked_ms: now_ms(),
         });
+    }
+
+    /// Whether the saved configuration has a paste queue hotkey.
+    pub(super) fn queue_key_set(&self) -> bool {
+        self.config.lock().is_ok_and(|config| {
+            config
+                .doc
+                .as_ref()
+                .and_then(|doc| doc.get("popup.queue_hotkey"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|chord| !chord.trim().is_empty())
+        })
+    }
+
+    /// Queue the marked clips. The popup closes once the service has them.
+    pub(super) fn queue_marked(&mut self) {
+        self.pending_click = None;
+        self.send(UiCmd::QueueStart(self.marks.ids()));
     }
 
     pub(super) fn ask_delete_marked(&mut self) {

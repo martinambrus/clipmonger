@@ -607,6 +607,9 @@ fn status(paused: bool, version: &str) -> UiEvent {
 
 /// The commands a closed-to-open transition sends.
 fn assert_open_commands(commands: &[UiCmd]) {
+    let [UiCmd::Status, commands @ ..] = commands else {
+        panic!("an open asks for the status first: {commands:?}");
+    };
     assert!(
         matches!(commands, [UiCmd::CompactHistory(tag), UiCmd::CompactCurrent(_), UiCmd::ListPermanents, UiCmd::PermGroups] | [UiCmd::CompactHistory(tag), UiCmd::ListPermanents, UiCmd::PermGroups] if tag.params.query.is_empty() && tag.params.cursor.is_none() && tag.page == 0),
         "open commands: {commands:?}"

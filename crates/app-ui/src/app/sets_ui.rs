@@ -22,9 +22,12 @@ fn is_clip_line(item: Item) -> bool {
 
 /// What one pass of the `sets` list asked for.
 #[derive(Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // One flag per marked-row menu entry.
 pub(super) struct SetsClicks {
-    /// "Paste together" and "Delete selected" of a marked row's menu.
+    /// "Paste together", "Paste one by one" and "Delete selected" of a
+    /// marked row's menu.
     pub(super) paste_together: bool,
+    pub(super) queue_marked: bool,
     pub(super) delete_marked: bool,
     /// A line was clicked: its index in the items, and how.
     pub activate: Option<(usize, Click)>,
@@ -441,11 +444,14 @@ impl PopupApp {
         );
         if row.group.is_none() {
             let together = number.is_some() && self.marks.len() > 1;
+            let queue_key = together && self.queue_key_set();
             response.container_context_menu(|ui| {
                 if together {
                     super::marks_ui::marked_menu(
                         ui,
+                        queue_key,
                         &mut clicks.paste_together,
+                        &mut clicks.queue_marked,
                         &mut clicks.delete_marked,
                     );
                     return;

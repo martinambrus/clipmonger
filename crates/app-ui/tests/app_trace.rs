@@ -1232,7 +1232,7 @@ fn rule_app_without_a_trace_works() {
     rig.push(request());
     rig.tick();
     assert!(rig.is_open());
-    assert_eq!(rig.cmds().len(), 3, "the three open commands");
+    assert_eq!(rig.cmds().len(), 4, "status and the three open commands");
     assert_eq!(rig.bytes(), Vec::<u8>::new());
 }
 
@@ -1249,7 +1249,7 @@ fn rule_app_survives_a_broken_sink() {
     rig.push(request());
     rig.tick();
     assert!(rig.is_open());
-    assert_eq!(rig.cmds().len(), 3, "the three open commands");
+    assert_eq!(rig.cmds().len(), 4, "status and the three open commands");
     assert!(calls.load(Ordering::SeqCst) > 0, "the sink was written to");
 }
 
@@ -1408,7 +1408,7 @@ fn permanent_failure_reopens(failure: UiEvent, message: &str) {
     assert_eq!(rig.app.shell().error(), Some(message));
     let commands = rig.cmds();
     assert!(
-        matches!(commands.as_slice(), [UiCmd::CompactHistory(tag), UiCmd::ListPermanents, UiCmd::PermGroups] if tag.params.cursor.is_none())
+        matches!(commands.as_slice(), [UiCmd::Status, UiCmd::CompactHistory(tag), UiCmd::ListPermanents, UiCmd::PermGroups] if tag.params.cursor.is_none())
     );
     rig.show().centre_of(message);
     let expected = vec![
@@ -1642,7 +1642,7 @@ fn fix_c3_clip_failure_does_not_hide_a_later_exec_failure() {
             let commands = rig.cmds();
             assert_eq!(
                 commands,
-                vec![UiCmd::ListPermanents, UiCmd::PermGroups],
+                vec![UiCmd::Status, UiCmd::ListPermanents, UiCmd::PermGroups],
                 "the in-flight history request is coalesced"
             );
             rig.show().centre_of(message);
