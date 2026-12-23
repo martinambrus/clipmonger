@@ -2,7 +2,7 @@
 
 use clipmonger_core::model::Clip;
 use clipmonger_core::policy::is_blank_character;
-use clipmonger_core::store::{CompactHit, CompactKind};
+use clipmonger_core::store::{ClipFacts, CompactHit, CompactKind};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -228,6 +228,10 @@ pub struct CompactRow {
     pub thumbnail_hash: Option<String>,
     /// The title the user gave a history clip.
     pub title: Option<String>,
+    /// When a history clip was last copied or pasted.
+    pub last_used_ms: i64,
+    /// What the tooltip and icon of a history clip tell.
+    pub facts: ClipFacts,
     /// Permanent group of a search result that is a permanent clip.
     pub group: Option<String>,
 }
@@ -267,6 +271,8 @@ impl CompactRow {
             kind: CompactKind::Text,
             thumbnail_hash: None,
             title: None,
+            last_used_ms: 0,
+            facts: ClipFacts::default(),
             group: Some(clip.group.clone()),
         }
     }
@@ -296,6 +302,8 @@ impl TryFrom<CompactHit> for CompactRow {
             title: hit
                 .title
                 .filter(|title| !title.chars().all(is_blank_character)),
+            last_used_ms: hit.last_used_ms,
+            facts: hit.facts,
             group: None,
         })
     }
@@ -771,6 +779,8 @@ mod compact_row_tests {
             kind: CompactKind::Text,
             thumbnail_hash: None,
             title: None,
+            last_used_ms: 0,
+            facts: ClipFacts::default(),
             group: None,
         }]);
         assert_eq!(vm.visible(), vec![0]);
@@ -796,6 +806,8 @@ mod compact_row_tests {
             kind: CompactKind::Text,
             thumbnail_hash: None,
             title: None,
+            last_used_ms: 0,
+            facts: clipmonger_core::store::ClipFacts::default(),
             group: Some("Brand".into()),
         }]);
         assert_eq!(
@@ -993,6 +1005,8 @@ mod whitespace_row_tests {
             kind: clipmonger_core::store::CompactKind::Text,
             thumbnail_hash: None,
             title: None,
+            last_used_ms: 0,
+            facts: clipmonger_core::store::ClipFacts::default(),
             group: Some("Group".into()),
         };
         assert_eq!(

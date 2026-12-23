@@ -416,37 +416,24 @@ impl PopupApp {
             } else if let Some(rgba) = swatch {
                 super::colour_ui::swatch(ui, rgba, color);
             }
+            super::popup_ui::file_icon(ui, row, color);
             if !truncated.is_empty() {
                 row_text(ui, &truncated, color);
             }
         });
-        let response = match (
-            image,
-            row.thumbnail_hash.as_deref(),
-            &mut self.thumbnails,
-            swatch,
-        ) {
-            (true, Some(hash), Some(thumbs), _) => {
-                let window = ui.ctx().content_rect();
-                let rect = response.rect;
-                let text = if cut { 40.0 } else { 0.0 };
-                let room = egui::vec2(
-                    window.width() - 24.0,
-                    (rect.top() - window.top()).max(window.bottom() - rect.bottom()) - 24.0 - text,
-                );
-                response.on_hover_ui(|ui| {
-                    thumbs.preview(ui, row.id, Some(hash), room, demand);
-                    if cut {
-                        ui.label(&preview);
-                    }
-                })
-            }
-            (_, _, _, Some(rgba)) => {
-                response.on_hover_text(strings::colour_tooltip(rgba, &preview, cut))
-            }
-            _ if cut => response.on_hover_text(&preview),
-            _ => response,
-        };
+        let response = self.row_tooltip(
+            ui,
+            response,
+            super::popup_ui::RowTip {
+                id: row.id,
+                preview: &preview,
+                cut,
+                image: row.thumbnail_hash.as_deref().filter(|_| image),
+                swatch,
+                row: Some(row),
+            },
+            demand,
+        );
         if row.group.is_none() {
             response.container_context_menu(|ui| {
                 let pin_label = strings::text(if row.pinned {

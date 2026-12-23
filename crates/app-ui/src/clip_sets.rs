@@ -502,6 +502,8 @@ mod tests {
             kind: CompactKind::Text,
             thumbnail_hash: None,
             title: None,
+            last_used_ms: 0,
+            facts: clipmonger_core::store::ClipFacts::default(),
             group: None,
         }
     }

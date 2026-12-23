@@ -532,6 +532,8 @@ mod tests {
                 kind: clipmonger_core::store::CompactKind::Image,
                 thumbnail_hash: Some(red.content_hash.clone()),
                 title: None,
+                last_used_ms: 0,
+                facts: clipmonger_core::store::ClipFacts::default(),
                 group: None,
             },
             crate::popup::CompactRow {
@@ -543,6 +545,8 @@ mod tests {
                 kind: clipmonger_core::store::CompactKind::Text,
                 thumbnail_hash: None,
                 title: None,
+                last_used_ms: 0,
+                facts: clipmonger_core::store::ClipFacts::default(),
                 group: None,
             },
         ]);
@@ -707,6 +711,8 @@ mod tests {
                 kind: clipmonger_core::store::CompactKind::Image,
                 thumbnail_hash: Some(original.content_hash.clone()),
                 title: None,
+                last_used_ms: 0,
+                facts: clipmonger_core::store::ClipFacts::default(),
                 group: None,
             }]);
         app.vm_mut().set_current(Some(original.clone()));

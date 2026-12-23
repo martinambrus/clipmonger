@@ -19,6 +19,7 @@ use serde_json::Value;
 pub mod autostart;
 pub mod capture;
 mod capture_skips;
+mod clip_files;
 mod config_safety;
 mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
@@ -2560,6 +2561,9 @@ fn store_payloads_from(
                 }
                 InsertOutcome::MovedToTop(id) => StoreDecision::MovedToTop(id),
             };
+            if let StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) = decision {
+                clip_files::record(store, id, payloads);
+            }
             (decision, None)
         }
         Err(e) => (
@@ -14356,6 +14360,9 @@ mod thumbnail_endpoint_unit;
 
 #[cfg(test)]
 mod cli_add_tests;
+
+#[cfg(test)]
+mod clip_facts_tests;
 
 mod cli_add;
 

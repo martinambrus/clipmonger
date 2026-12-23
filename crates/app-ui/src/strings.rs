@@ -1,5 +1,7 @@
 //! Frozen v1 string catalog with a locale fallback rule.
 
+use clipmonger_core::store::ClipFacts;
+
 const ENTRIES: &[(&str, &str)] = &[
     ("paste.manual", "Copied — paste it yourself"),
     ("config.paste_program", "Program"),
@@ -15,6 +17,26 @@ const ENTRIES: &[(&str, &str)] = &[
 
     ("popup.colour_opaque", "#{hex} · rgb({r}, {g}, {b})"),
     ("popup.colour_alpha", "#{hex} · rgba({r}, {g}, {b}, {a})"),
+    ("popup.fact_size", "Size: {size}"),
+    ("popup.size_bytes", "{size} B"),
+    ("popup.size_kilobytes", "{size} KB"),
+    ("popup.size_megabytes", "{size} MB"),
+    ("popup.fact_formats", "Formats: {formats}"),
+    ("popup.fact_copied", "Copied {age}"),
+    ("popup.fact_last_used", "Last used {age}"),
+    ("popup.fact_source", "From {program}"),
+    ("popup.fact_text", "{characters}, {lines}"),
+    ("popup.characters", "{count} characters"),
+    ("popup.characters_one", "{count} character"),
+    ("popup.lines", "{count} lines"),
+    ("popup.lines_one", "{count} line"),
+    ("popup.age_now", "just now"),
+    ("popup.age_minutes", "{count} min ago"),
+    ("popup.age_minutes_one", "{count} min ago"),
+    ("popup.age_hours", "{count} h ago"),
+    ("popup.age_hours_one", "{count} h ago"),
+    ("popup.age_days", "{count} days ago"),
+    ("popup.age_days_one", "{count} day ago"),
     ("popup.search_hint", "Search history and permanents"),
     ("popup.empty", "Nothing here yet"),
     ("popup.loading", "Loading history…"),
@@ -368,6 +390,26 @@ const ENTRIES: &[(&str, &str)] = &[
 pub const IDS: &[&str] = &[
     "popup.colour_opaque",
     "popup.colour_alpha",
+    "popup.fact_size",
+    "popup.size_bytes",
+    "popup.size_kilobytes",
+    "popup.size_megabytes",
+    "popup.fact_formats",
+    "popup.fact_copied",
+    "popup.fact_last_used",
+    "popup.fact_source",
+    "popup.fact_text",
+    "popup.characters",
+    "popup.characters_one",
+    "popup.lines",
+    "popup.lines_one",
+    "popup.age_now",
+    "popup.age_minutes",
+    "popup.age_minutes_one",
+    "popup.age_hours",
+    "popup.age_hours_one",
+    "popup.age_days",
+    "popup.age_days_one",
     "popup.search_hint",
     "popup.searching",
     "popup.fuzzy_fallback",
@@ -719,6 +761,61 @@ pub fn colour_tooltip(rgba: [u8; 4], preview: &str, cut: bool) -> String {
     }
 }
 
+/// The lines of a history row's tooltip, for what is known about the clip.
+#[must_use]
+pub fn clip_facts(facts: &ClipFacts, last_used_ms: i64, now_ms: i64) -> String {
+    let mut lines = Vec::new();
+    if let Some(bytes) = facts.bytes {
+        lines.push(text("popup.fact_size").replace("{size}", &size(bytes)));
+    }
+    if !facts.formats.is_empty() {
+        lines.push(text("popup.fact_formats").replace("{formats}", &facts.formats.join(", ")));
+    }
+    if let Some(created) = facts.created_ms {
+        lines.push(text("popup.fact_copied").replace("{age}", &age(created, now_ms)));
+    }
+    lines.push(text("popup.fact_last_used").replace("{age}", &age(last_used_ms, now_ms)));
+    if let Some(program) = &facts.source_app {
+        lines.push(text("popup.fact_source").replace("{program}", program));
+    }
+    if let (Some(chars), Some(count)) = (facts.chars, facts.lines) {
+        lines.push(
+            text("popup.fact_text")
+                .replace("{characters}", &counted("popup.characters", chars))
+                .replace("{lines}", &counted("popup.lines", count)),
+        );
+    }
+    lines.join("\n")
+}
+
+/// A size in B, KB or MB of 1024, with one decimal above bytes.
+#[allow(clippy::cast_precision_loss)] // One decimal is shown.
+fn size(bytes: u64) -> String {
+    let (id, size) = if bytes < 1024 {
+        ("popup.size_bytes", bytes.to_string())
+    } else if bytes < 1024 * 1024 {
+        (
+            "popup.size_kilobytes",
+            format!("{:.1}", bytes as f64 / 1024.0),
+        )
+    } else {
+        let megabytes = bytes as f64 / (1024.0 * 1024.0);
+        ("popup.size_megabytes", format!("{megabytes:.1}"))
+    };
+    text(id).replace("{size}", &size)
+}
+
+/// How long before `now_ms` the time `then_ms` was, in whole units.
+fn age(then_ms: i64, now_ms: i64) -> String {
+    let minutes = now_ms.saturating_sub(then_ms).max(0) / 60_000;
+    match minutes {
+        0 => text("popup.age_now").to_string(),
+        1..60 => counted("popup.age_minutes", minutes),
+        60..1440 => counted("popup.age_hours", minutes / 60),
+        _ => counted("popup.age_days", minutes / 1440),
+    }
+}
+
 /// Look up the English text for an id, echoing unknown ids back.
 #[must_use]
 pub fn text(id: &str) -> &str {
@@ -744,6 +841,35 @@ pub fn counted<N: std::fmt::Display>(id: &str, count: N) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clip_facts_use_whole_ages_and_singular_forms() {
+        let facts = super::ClipFacts {
+            bytes: Some(3 * 1024 * 1024 / 2),
+            created_ms: Some(0),
+            chars: Some(1),
+            lines: Some(2),
+            ..super::ClipFacts::default()
+        };
+        assert_eq!(
+            super::clip_facts(&facts, 86_400_000 - 1, 86_400_000),
+            "Size: 1.5 MB\nCopied 1 day ago\nLast used just now\n1 character, 2 lines"
+        );
+        for (ago, age) in [
+            (-5, "just now"),
+            (59_999, "just now"),
+            (60_000, "1 min ago"),
+            (3_599_999, "59 min ago"),
+            (3_600_000, "1 h ago"),
+            (86_399_999, "23 h ago"),
+            (2 * 86_400_000, "2 days ago"),
+        ] {
+            assert_eq!(super::age(0, ago), age, "{ago}");
+        }
+        for (bytes, shown) in [(1023, "1023 B"), (1024, "1.0 KB"), (1_048_576, "1.0 MB")] {
+            assert_eq!(super::size(bytes), shown);
+        }
+    }
+
     #[test]
     fn office_picture_split_help_names_the_gnome_window_class_and_program_file() {
         let message = super::text("config.monitor_office_picture_split_help");

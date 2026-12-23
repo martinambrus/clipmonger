@@ -27,6 +27,10 @@ const MAX_HASH_BYTES: usize = 128;
 /// The most bytes a title of the longest accepted length takes.
 const TITLE_BYTES: i64 = 4 * 200;
 const _: () = assert!(super::MAX_TITLE_CHARS == 200);
+/// A longer source program name is left out; a shorter one is cut.
+const SOURCE_BYTES: i64 = 4096;
+const SOURCE_CHARS: usize = 128;
+const MAX_FORMATS: usize = 16;
 
 #[derive(Debug)]
 pub enum ScanError {
@@ -72,6 +76,34 @@ pub enum CompactKind {
     Other,
 }
 
+/// What a row's tooltip and icon tell about a clip; only what is known.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ClipFacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    /// When the clip was first copied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_ms: Option<i64>,
+    /// At most 128 characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_app: Option<String>,
+    /// MIME types without parameters, each once, at most 16.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formats: Vec<String>,
+    /// Characters and lines of a text or HTML clip's text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chars: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<u64>,
+    /// Entries of a file clip's list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<u32>,
+    /// The list is a single folder.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder: bool,
+}
+
 /// Bounded metadata from one pinned history snapshot.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CompactHit {
@@ -88,6 +120,8 @@ pub struct CompactHit {
     /// The title the user gave the clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default)]
+    pub facts: ClipFacts,
 }
 pub struct ScanChunk {
     pub rows: Vec<CompactHit>,
@@ -124,6 +158,25 @@ struct PartialRow {
     parts: PartMatches,
     uri_label: bool,
     match_preview: bool,
+    text: TextCounts,
+}
+/// Characters and lines of the search text, counted as it streams past.
+#[derive(Default)]
+struct TextCounts {
+    chars: u64,
+    newlines: u64,
+    open_line: bool,
+}
+impl TextCounts {
+    fn feed(&mut self, c: char) {
+        self.chars += 1;
+        self.open_line = c != '\n';
+        self.newlines += u64::from(c == '\n');
+    }
+
+    fn lines(&self) -> u64 {
+        self.newlines + u64::from(self.open_line)
+    }
 }
 impl PartialRow {
     fn finish_part(&mut self, pattern: &SearchPattern) {
@@ -339,7 +392,8 @@ impl Store {
     /// Budgets count raw text bytes, touched candidates (including a resumed
     /// row), and returned rows. Empty chunks with continuation are progress.
     /// Metadata is separately limited per matching candidate to 32 MIME rows
-    /// of 256 stored bytes and one 128-byte hash. Up to 266,240 raw metadata
+    /// of 256 stored bytes and one 128-byte hash, plus a source program of at
+    /// most 4096 bytes and the small file record. Up to 266,240 raw metadata
     /// bytes and 1,056 MIME index entries may be inspected per step; they are
     /// not included in `bytes_read`. SQLite page and OS I/O are not bounded.
     ///
@@ -403,6 +457,7 @@ impl ScanState {
             chunk.rows.push(hit);
         }
         let titled = super::has_extras(conn)?;
+        let listed = super::has_table(conn, "clip_files")?;
         while chunk.rows.len() < row_limit
             && chunk.candidates < candidates
             && chunk.bytes_read < bytes
@@ -437,6 +492,7 @@ impl ScanState {
                     parts: PartMatches::default(),
                     uri_label: false,
                     match_preview: false,
+                    text: TextCounts::default(),
                 });
             }
             chunk.candidates += 1;
@@ -458,7 +514,10 @@ impl ScanState {
                                         invalid_id = true;
                                     }
                                 }
-                                Phase::Search => row.matcher.feed(c),
+                                Phase::Search => {
+                                    row.matcher.feed(c);
+                                    row.text.feed(c);
+                                }
                                 Phase::Preview => {
                                     if self.mode == SearchMode::Substring {
                                         row.matcher.feed(c);
@@ -583,7 +642,24 @@ impl ScanState {
                 row.parts.finish()
             };
             if let Some(match_tier) = matched {
-                let (kind, thumbnail_hash) = project_metadata(conn, row.rowid, &row.id)?;
+                let (kind, thumbnail_hash, formats) = project_metadata(conn, row.rowid, &row.id)?;
+                let mut facts = clip_row_facts(conn, row.rowid)?;
+                facts.formats = formats;
+                if matches!(kind, CompactKind::Text | CompactKind::Html) && row.text.chars > 0 {
+                    facts.chars = Some(row.text.chars);
+                    facts.lines = Some(row.text.lines());
+                }
+                if kind == CompactKind::File {
+                    let record = if listed {
+                        file_record(conn, &row.id)?
+                    } else {
+                        None
+                    };
+                    (facts.files, facts.folder) = match record {
+                        Some((files, folder)) => (Some(files), folder),
+                        None => (preview_files(&row.preview), false),
+                    };
+                }
                 let hit = CompactHit {
                     id: row.id,
                     pinned: row.pinned,
@@ -594,6 +670,7 @@ impl ScanState {
                     kind,
                     thumbnail_hash,
                     title,
+                    facts,
                 };
                 chunk.rows.push(hit);
                 if serde_json::to_vec(&chunk.rows)?.len() > MAX_OUTPUT {
@@ -606,6 +683,51 @@ impl ScanState {
     }
 }
 
+/// The facts kept in the clip's own row.
+fn clip_row_facts(conn: &rusqlite::Connection, rowid: i64) -> Result<ClipFacts, ScanError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT CASE WHEN typeof(bytes_total)='integer' THEN bytes_total END, \
+         CASE WHEN typeof(created_ms)='integer' THEN created_ms END, \
+         CASE WHEN typeof(source_app)='text' AND length(CAST(source_app AS BLOB))<=?2 \
+         THEN source_app END FROM main.clips WHERE rowid=?1",
+    )?;
+    Ok(stmt.query_row(params![rowid, SOURCE_BYTES], |r| {
+        let bytes: Option<i64> = r.get(0)?;
+        // A name that is not valid text is no reason to lose the history.
+        let source: Option<String> = r.get(2).unwrap_or(None);
+        Ok(ClipFacts {
+            bytes: bytes.and_then(|b| u64::try_from(b).ok()).filter(|b| *b > 0),
+            created_ms: r.get(1)?,
+            source_app: source
+                .filter(|name| !name.is_empty())
+                .map(|name| name.chars().take(SOURCE_CHARS).collect()),
+            ..ClipFacts::default()
+        })
+    })?)
+}
+
+/// What capture recorded about a file list: its entries and "one folder".
+fn file_record(conn: &rusqlite::Connection, id: &str) -> Result<Option<(u32, bool)>, ScanError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT files, folder FROM clip_files WHERE clip_id=?1 AND typeof(files)='integer' \
+         AND files BETWEEN 1 AND 4294967295",
+    )?;
+    Ok(stmt
+        .query_row([id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))
+        .optional()?)
+}
+
+/// For a clip captured without a record: the names its preview lists, which
+/// is a lower bound when the preview is cut. Links are not files.
+fn preview_files(preview: &str) -> Option<u32> {
+    let mut lines = preview.lines().map(str::trim).filter(|l| !l.is_empty());
+    let count = lines.try_fold(0_u32, |count, line| {
+        let link = line.contains("://") && !line.starts_with("file:");
+        (!link).then(|| count.saturating_add(1))
+    })?;
+    (count > 0).then_some(count)
+}
+
 /// Read only bounded metadata. The indexed `clip_id` prefix and LIMIT cap the
 /// number of visited MIME records; blob lengths are obtained without a SQL
 /// length/substring or UTF conversion of an unrestricted stored value.
@@ -613,7 +735,7 @@ fn project_metadata(
     conn: &rusqlite::Connection,
     rowid: i64,
     id: &str,
-) -> Result<(CompactKind, Option<String>), ScanError> {
+) -> Result<(CompactKind, Option<String>, Vec<String>), ScanError> {
     let mut stmt =
         conn.prepare("SELECT rowid FROM main.clip_payloads INDEXED BY idx_compact_payload_clip WHERE clip_id=?1 LIMIT 33")?;
     let ids = stmt
@@ -627,6 +749,7 @@ fn project_metadata(
     let mut file = false;
     let mut text = ids.is_empty();
     let mut png = false;
+    let mut formats: Vec<String> = Vec::new();
     for mime_id in ids {
         let mut cursor = TextCursor::new(conn, mime_id, TextColumn::Mime)?;
         if cursor.len() > MAX_MIME_BYTES {
@@ -644,6 +767,10 @@ fn project_metadata(
             .next()
             .is_some_and(|base| base.trim().starts_with("text/"));
         png |= mime == "image/png";
+        let base = mime.split(';').next().unwrap_or_default().trim();
+        if !base.is_empty() && formats.len() < MAX_FORMATS && !formats.iter().any(|f| f == base) {
+            formats.push(base.to_string());
+        }
     }
     let kind = if image {
         CompactKind::Image
@@ -674,7 +801,7 @@ fn project_metadata(
     } else {
         None
     };
-    Ok((kind, hash))
+    Ok((kind, hash, formats))
 }
 
 #[cfg(test)]
