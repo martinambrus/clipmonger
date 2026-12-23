@@ -13,7 +13,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::push::Wake;
-use crate::transfer_panel;
+use crate::{reset_panel, transfer_panel};
 
 /// Blocking IPC call used by the bridge thread.
 pub trait Transport: Send {
@@ -146,6 +146,8 @@ pub enum UiCmd {
     LogsTailSource { lines: u64, source: String },
     /// Export or import, from the Databases tab.
     Transfer(transfer_panel::Request),
+    /// List or do a reset of settings.
+    ConfigReset(reset_panel::Request),
 }
 
 /// Event delivered from the bridge thread to the shell.
@@ -277,6 +279,8 @@ pub enum UiEvent {
     PermanentCopyFailed(IpcError),
     /// An export or import call was answered.
     Transfer(transfer_panel::Request, Result<Value, IpcError>),
+    /// A reset call was answered.
+    ConfigReset(reset_panel::Request, Result<Value, IpcError>),
 }
 
 /// Bridge handle spawner; the thread owns the transport alone.
@@ -472,6 +476,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::BackupRestore(_) => "backup.restore",
         UiCmd::LogsTail(_) | UiCmd::LogsTailSource { .. } => "logs.tail",
         UiCmd::Transfer(request) => request.method(),
+        UiCmd::ConfigReset(_) => "config.reset",
     }
 }
 
@@ -588,6 +593,7 @@ pub fn params_for(cmd: &UiCmd) -> Value {
             serde_json::json!({ "clip": id.to_string(), "pinned": pinned })
         }
         UiCmd::Transfer(request) => request.params(),
+        UiCmd::ConfigReset(request) => request.params(),
     }
 }
 
@@ -604,6 +610,7 @@ pub(crate) fn is_transport_error(error: &IpcError) -> bool {
 fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
     match (cmd, outcome) {
         (UiCmd::Transfer(request), outcome) => UiEvent::Transfer(request, outcome),
+        (UiCmd::ConfigReset(request), outcome) => UiEvent::ConfigReset(request, outcome),
         (UiCmd::Status, Ok(body)) => UiEvent::Status(body),
         (UiCmd::ListHistory, Ok(body)) => UiEvent::History(body),
         (UiCmd::CompactHistory(request), outcome) => UiEvent::CompactHistory(request, outcome),

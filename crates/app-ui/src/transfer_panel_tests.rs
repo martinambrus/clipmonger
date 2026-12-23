@@ -327,4 +327,19 @@ fn every_call_reaches_the_service_and_comes_back_as_its_own_event() {
             Some((method.to_string(), params))
         );
     }
+    let reset = crate::reset_panel::Request {
+        keys: Some(vec!["popup.layout".to_string()]),
+        privacy_lists: false,
+        dry_run: true,
+    };
+    cmds.send(UiCmd::ConfigReset(reset.clone())).unwrap();
+    let event = events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(&event, UiEvent::ConfigReset(sent, Err(_)) if *sent == reset));
+    assert_eq!(
+        calls.lock().unwrap().pop(),
+        Some((
+            "config.reset".to_string(),
+            json!({"keys": ["popup.layout"], "privacy_lists": false, "dry_run": true})
+        ))
+    );
 }

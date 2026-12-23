@@ -70,6 +70,8 @@ pub struct ConfigWindowState {
     pub(super) rule_focus: Option<String>,
     /// Export and import on the Databases tab.
     pub transfer: crate::transfer_panel::Panel,
+    /// The reset confirmation on the Advanced tab.
+    pub reset: crate::reset_panel::Panel,
 }
 
 impl ConfigWindowState {
@@ -125,6 +127,7 @@ impl ConfigWindowState {
             rules: super::rules_ui::RulesEditor::default(),
             rule_focus: None,
             transfer: crate::transfer_panel::Panel::default(),
+            reset: crate::reset_panel::Panel::default(),
         }
     }
 }
@@ -770,6 +773,14 @@ pub fn render_config_viewport(
                                 manual_hotkey_hint(ui, "config.hotkey_manual", &command);
                             }
                         }
+                    }
+                    if config.tab == "Advanced" && !filtering {
+                        super::reset_ui::show(
+                            ui,
+                            &mut config.reset,
+                            SETTINGS_TABS,
+                            &mut panel_cmds,
+                        );
                     }
                 });
             let mut actions =

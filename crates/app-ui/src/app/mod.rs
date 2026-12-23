@@ -14,6 +14,7 @@ mod paste_methods_ui;
 mod popup_keys_ui;
 mod popup_ui;
 mod qr_ui;
+mod reset_ui;
 #[cfg(test)]
 mod rules_menu_tests;
 #[cfg(test)]
@@ -1068,6 +1069,7 @@ impl PopupApp {
             }
             UiEvent::ConfigChanged => self.send(UiCmd::ConfigGet),
             UiEvent::Transfer(request, outcome) => self.on_transfer(&request, outcome),
+            UiEvent::ConfigReset(request, outcome) => self.on_reset(&request, outcome),
             UiEvent::PermanentsChanged => {
                 self.send(UiCmd::ListPermanents);
                 self.send(UiCmd::PermGroups);
