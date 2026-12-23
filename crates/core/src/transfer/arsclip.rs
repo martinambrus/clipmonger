@@ -747,7 +747,7 @@ fn report(db: &Connection, tally: &Tally, each: &mut Each<'_>) -> Result<(), Tra
     }
     for (count, what) in [
         (removed, "removed in ArsClip and not imported"),
-        (tally.skipped + unknown, "not text, RTF or HTML and skipped"),
+        (tally.skipped, "not text, RTF or HTML and skipped"),
         (
             tally.tagged,
             "permanent clips with [tags], imported unchanged and pasted as plain text until \
@@ -757,6 +757,10 @@ fn report(db: &Connection, tally: &Tally, each: &mut Each<'_>) -> Result<(), Tra
         if count > 0 {
             messages.push(format!("{what}: {count}"));
         }
+    }
+    if unknown > 0 {
+        let digest = digest(&[b"unknown", &unknown.to_le_bytes()]);
+        each(digest, Item::UnknownRecords(unknown))?;
     }
     if has_hotkeys(db)? {
         messages.push("ArsClip hotkeys are not imported".to_string());

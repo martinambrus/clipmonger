@@ -34,6 +34,11 @@ pub enum Item {
     UnknownFields(Vec<String>),
     /// Something to tell the user about the source. It holds no clip content.
     Message(String),
+    /// So many records of a kind this version does not know.
+    UnknownRecords(u64),
+    /// Nothing: a place where the import can be cancelled. Its digest does
+    /// not count.
+    Blank,
 }
 
 /// What an import reads from. It is read more than once: every read must give
@@ -54,7 +59,7 @@ pub trait ImportSource {
 /// Most entries an export ZIP may have.
 const MAX_ENTRIES: usize = 8;
 /// Most blank lines a file may have, all entries together. They are no
-/// records, so the record cap and the progress reports pass them by.
+/// records, so the record cap passes them by.
 const MAX_BLANK_LINES: u32 = 10_000;
 /// The keys of [`super::archive::Manifest`].
 const MANIFEST_KEYS: [&str; 9] = [
@@ -308,6 +313,8 @@ fn read_lines(
             if *blank > MAX_BLANK_LINES {
                 return Err(TransferError::BadFile("too many blank lines"));
             }
+            // A run of them can take long, each being as long as a record.
+            each(read.digest, Item::Blank)?;
             continue;
         }
         if std::mem::take(&mut first_record)
