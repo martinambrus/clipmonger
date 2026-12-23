@@ -7822,3 +7822,58 @@ fn update_notice_error_survives_the_other_notice_key_being_applied() {
         assert!(!rig.show().painted(message));
     }
 }
+
+#[test]
+fn qr_close_restores_the_size_and_position_the_popup_had() {
+    for sets in [false, true] {
+        for escape in [false, true] {
+            let mut rig = qr_rig(sets);
+            deliver(&mut rig, desktop(Some((-1700, 100))));
+            let placed = rig.show();
+            let position = placed.positions()[0];
+            let size = placed.sizes()[0];
+            let (id, tag) = qr_menu(&mut rig);
+            rig.push(UiEvent::QrText(
+                id,
+                tag,
+                Ok(json!({"plain_text":"x".repeat(2953)})),
+            ));
+            rig.show();
+            let button = popup_widget(&mut rig, "Show QR code").rect.center();
+            click_popup_at(&mut rig, button);
+            let grown = rig.show();
+            let close = popup_widget(&mut rig, "Close").rect.center();
+            let pass = if escape {
+                rig.key(egui::Key::Escape);
+                rig.show()
+            } else {
+                rig.input(egui::Event::PointerMoved(close));
+                rig.show();
+                let mut commands = Vec::new();
+                let mut last = None;
+                for pressed in [true, false] {
+                    rig.input(egui::Event::PointerButton {
+                        pos: close,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                    let mut pass = rig.show();
+                    commands.append(&mut pass.commands);
+                    last = Some(pass);
+                }
+                let mut pass = last.expect("two passes");
+                pass.commands = commands;
+                pass
+            };
+            assert_eq!(
+                pass.sizes(),
+                vec![size],
+                "sets={sets}, escape={escape}, grown={:?}",
+                grown.sizes()
+            );
+            assert_eq!(pass.positions(), vec![position]);
+            assert_none(&rig.show().sizes(), "idle sizes");
+        }
+    }
+}

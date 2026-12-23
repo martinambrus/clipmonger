@@ -216,6 +216,7 @@ impl PopupApp {
         }
         if close {
             self.qr.clear();
+            self.restore_popup(ui.ctx());
             self.qr.escape_closed = escape;
             self.focus_search = true;
         }
