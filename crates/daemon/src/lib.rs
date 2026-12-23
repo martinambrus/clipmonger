@@ -4082,6 +4082,7 @@ impl DaemonState {
         origin: &str,
         sensitive: bool,
         initial: bool,
+        primary: bool,
     ) -> Option<Result<bool, IpcError>> {
         if self.xwayland_mirror(origin) {
             return Some(Ok(false));
@@ -4090,7 +4091,7 @@ impl DaemonState {
             if initial {
                 return Ok(false);
             }
-            self.record_capture_privacy_skip("private")
+            self.record_private_skip(false, primary)
         })
     }
 
@@ -4219,7 +4220,7 @@ impl DaemonState {
         mut extras: CaptureExtras<'_>,
     ) -> Result<IngestOutcome, IpcError> {
         if let Some(skipped) = capture
-            .then(|| self.mirror_or_sensitive(origin, sensitive, extras.initial))
+            .then(|| self.mirror_or_sensitive(origin, sensitive, extras.initial, extras.primary))
             .flatten()
         {
             return skipped
@@ -4265,7 +4266,7 @@ impl DaemonState {
             return Ok(IngestOutcome::Skipped("initial observation"));
         }
         if compare && !ignored_by_pattern && self.owner_exit_capture(payloads) {
-            self.clear_capture_skip();
+            self.clear_capture_skip(extras.primary);
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
         if ignored_by_pattern {
@@ -4277,7 +4278,7 @@ impl DaemonState {
         // asking an application for an Office picture we will discard.
         if !extras.initial
             && origin != "windows"
-            && self.ignore_capture_once(origin, capture, payloads)
+            && self.ignore_capture_once(origin, capture, payloads, extras.primary)
         {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
@@ -4286,7 +4287,7 @@ impl DaemonState {
                 match read() {
                     Ok(picture) => extras.picture = picture,
                     Err(clipmonger_platform::types::Error::CaptureExcluded) => {
-                        self.record_privacy_skip("private", true, extras.initial)?;
+                        self.record_private_skip(extras.initial, extras.primary)?;
                         return Ok(IngestOutcome::Skipped("private"));
                     }
                     Err(clipmonger_platform::types::Error::Timeout(_)) if origin == "wayland" => {
@@ -4301,7 +4302,7 @@ impl DaemonState {
         }
         // Companion reads can discover a privacy exclusion after text. Only
         // a fully checked, storable copy may consume Ignore next.
-        if self.ignore_capture_once(origin, capture, payloads) {
+        if self.ignore_capture_once(origin, capture, payloads, extras.primary) {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         if self.capture_merged(origin, sensitive, payloads, capture) {
@@ -4352,8 +4353,15 @@ impl DaemonState {
             .contains(hash, std::time::Instant::now())
     }
 
-    fn skip_capture_identity(&self, hash: String) -> bool {
-        if !self.take_skip_next() {
+    /// Skip a capture under "ignore next copy". A mouse selection is not a
+    /// copy: it is skipped too, but the flag stays armed for the next one.
+    fn skip_capture_identity(&self, hash: String, primary: bool) -> bool {
+        let skip = if primary {
+            self.skip_next_armed()
+        } else {
+            self.take_skip_next()
+        };
+        if !skip {
             return false;
         }
         // Skipped secrets must leave no digest on disk. A daemon restart
@@ -4362,7 +4370,9 @@ impl DaemonState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remember(hash, std::time::Instant::now());
-        self.note_skip("skip_next");
+        if !primary {
+            self.note_skip("skip_next");
+        }
         true
     }
 
@@ -4426,9 +4436,12 @@ impl DaemonState {
         self.set_last_capture(None);
     }
 
-    fn clear_capture_skip(&self) {
-        if let Ok(mut last) = self.last_stub.lock() {
-            *last = None;
+    fn clear_capture_skip(&self, primary: bool) {
+        // A selection between the two reports of a copy must not forget it.
+        if !primary {
+            if let Ok(mut last) = self.last_stub.lock() {
+                *last = None;
+            }
         }
         self.clear_skip();
     }
@@ -4577,7 +4590,7 @@ impl DaemonState {
         }
         if stored {
             if capture {
-                self.clear_capture_skip();
+                self.clear_capture_skip(primary);
                 if let StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) = decision {
                     if !primary {
                         let formats = payloads.iter().map(|(mime, _)| mime.clone()).collect();
@@ -4706,6 +4719,26 @@ impl DaemonState {
         if reason == "private" && capture && !initial {
             self.disarm_ignore_next();
         }
+        self.count_privacy_skip(reason, capture, initial)
+    }
+
+    /// A private mouse selection is counted like a private copy, but it is
+    /// not the copy "ignore next copy" waits for.
+    fn record_private_skip(&self, initial: bool, primary: bool) -> Result<bool, IpcError> {
+        if primary {
+            self.count_privacy_skip("private", true, initial)
+        } else {
+            self.record_privacy_skip("private", true, initial)
+        }
+    }
+
+    /// Record a privacy refusal and leave "ignore next copy" as it is.
+    fn count_privacy_skip(
+        &self,
+        reason: &'static str,
+        capture: bool,
+        initial: bool,
+    ) -> Result<bool, IpcError> {
         if initial {
             return Ok(false);
         }
@@ -4951,7 +4984,10 @@ impl DaemonState {
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
             self.remember_sensitive_selection(transfer, event.origin);
         }
-        if let Some(skipped) = self.mirror_or_sensitive(origin, event.sensitive, event.initial) {
+        let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
+        if let Some(skipped) =
+            self.mirror_or_sensitive(origin, event.sensitive, event.initial, primary)
+        {
             // A Klipper refill of a private copy must never stand in for it,
             // even when the earlier copy went unread.
             if event.sensitive
@@ -5331,9 +5367,11 @@ impl DaemonState {
         {
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
-        if capture && self.skip_capture_identity(identity) {
+        if capture && self.skip_capture_identity(identity, primary) {
             // The other path may still report the skipped copy.
-            self.remember_stub(seen);
+            if !primary {
+                self.remember_stub(seen);
+            }
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         drop(gate);
@@ -5348,12 +5386,10 @@ impl DaemonState {
         )?;
         // Script input is not a clipboard bridge observation and must not
         // suppress a later real copy with the same format metadata.
-        if capture {
+        if capture && !primary {
             self.remember_stub(seen);
-            if !primary {
-                // A stub keeps no formats, so no later copy matches it.
-                self.set_last_capture(Some((id, Vec::new())));
-            }
+            // A stub keeps no formats, so no later copy matches it.
+            self.set_last_capture(Some((id, Vec::new())));
         }
         store
             .enforce_retention(&retention_limits(&cfg))
@@ -5398,16 +5434,19 @@ impl DaemonState {
         origin: &str,
         capture: bool,
         payloads: &[(String, Vec<u8>)],
+        primary: bool,
     ) -> bool {
         if !capture || !self.skip_next_armed() {
             return false;
         }
         if self.merge_duplicate(origin, false, payloads, capture)
-            || !self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads))
+            || !self.skip_capture_identity(clipmonger_core::hash::content_hash(payloads), primary)
         {
             return false;
         }
-        self.hold_merged(origin, payloads);
+        if !primary {
+            self.hold_merged(origin, payloads);
+        }
         true
     }
 
@@ -9825,6 +9864,203 @@ mod tests {
             .capture_event("x11", &event, &transfer, |_| {})
             .unwrap());
         assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
+    }
+
+    fn selection_event(
+        origin: clipmonger_platform::types::CaptureOrigin,
+        bytes_hint: Option<u64>,
+    ) -> clipmonger_platform::types::CaptureEvent {
+        clipmonger_platform::types::CaptureEvent {
+            source_apps: Vec::new(),
+            native_sequence: None,
+            initial: false,
+            selection_indicator: None,
+            offers: vec![clipmonger_platform::types::FormatOffer {
+                mime: "text/plain".into(),
+                bytes_hint,
+            }],
+            origin,
+            sensitive: false,
+        }
+    }
+
+    fn capture_text(
+        state: &DaemonState,
+        event: &clipmonger_platform::types::CaptureEvent,
+        text: &str,
+    ) -> bool {
+        let transfer = clipmonger_platform::fakes::FakeTransfer::new(
+            vec!["text/plain".into()],
+            [("text/plain".into(), text.as_bytes().to_vec())]
+                .into_iter()
+                .collect(),
+            None,
+        );
+        state
+            .capture_event("x11", event, &transfer, |_| {})
+            .unwrap()
+    }
+
+    fn arm_ignore_next(state: &DaemonState) {
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": true}))
+            .unwrap();
+    }
+
+    fn oversize_report(
+        state: &DaemonState,
+        origin: &str,
+        now: i64,
+        primary: bool,
+    ) -> super::IngestOutcome {
+        // A selection in another format cannot pass for the clipboard stub.
+        let mime = if primary { "text/html" } else { "text/plain" };
+        state
+            .ingest_oversize_observed_id(
+                origin,
+                &[super::OversizeEntry {
+                    mime: mime.into(),
+                    bytes_hint: Some(1 << 40),
+                }],
+                now,
+                clipmonger_core::entropy::random_u64,
+                true,
+                super::OversizeObservation {
+                    primary,
+                    ..super::OversizeObservation::default()
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn ignore_next_waits_for_the_clipboard_copy_after_a_selection() {
+        use clipmonger_platform::types::CaptureOrigin::{Clipboard, Primary};
+        let (_dir, state) = fresh_state("ignore-next-selection");
+        arm_ignore_next(&state);
+        let mut selection = selection_event(Primary, None);
+        assert!(!capture_text(&state, &selection, "selected"));
+        assert!(state.skip_next_armed(), "a selection is not a copy");
+        assert!(state.status_reply()["last_skip"].is_null());
+        assert!(!capture_text(
+            &state,
+            &selection_event(Clipboard, None),
+            "selected"
+        ));
+        assert!(!state.skip_next_armed());
+        assert_eq!(state.status_reply()["last_skip"]["reason"], "skip_next");
+        selection.initial = true;
+        assert!(!capture_text(&state, &selection, "selected"));
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_selection_skipped_under_ignore_next_stays_skipped_after_reconnect() {
+        use clipmonger_platform::types::CaptureOrigin::Primary;
+        let (_dir, state) = fresh_state("ignore-next-selection-reconnect");
+        arm_ignore_next(&state);
+        let mut selection = selection_event(Primary, None);
+        assert!(!capture_text(&state, &selection, "only selected"));
+        state
+            .handle("monitor.set", &serde_json::json!({"skip_next": false}))
+            .unwrap();
+        selection.initial = true;
+        assert!(!capture_text(&state, &selection, "only selected"));
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_oversized_selection_leaves_ignore_next_for_the_clipboard_copy() {
+        use clipmonger_platform::types::CaptureOrigin::{Clipboard, Primary};
+        let (_dir, state) = fresh_state("ignore-next-oversize-selection");
+        arm_ignore_next(&state);
+        let huge = Some(1 << 40);
+        assert!(!capture_text(&state, &selection_event(Primary, huge), ""));
+        assert!(state.skip_next_armed(), "a selection is not a copy");
+        assert!(state.status_reply()["last_skip"].is_null());
+        assert!(state.last_stub.lock().unwrap().is_none());
+        assert!(!capture_text(&state, &selection_event(Clipboard, huge), ""));
+        assert!(!state.skip_next_armed());
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_sensitive_selection_leaves_ignore_next_armed() {
+        use clipmonger_platform::types::CaptureOrigin::{Clipboard, Primary};
+        let (_dir, state) = fresh_state("ignore-next-sensitive-selection");
+        arm_ignore_next(&state);
+        let mut selection = selection_event(Primary, None);
+        selection.sensitive = true;
+        assert!(!capture_text(&state, &selection, "secret"));
+        assert!(state.skip_next_armed(), "a selection is not a copy");
+        assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+        assert!(!capture_text(
+            &state,
+            &selection_event(Clipboard, None),
+            "next copy"
+        ));
+        assert_eq!(history_texts(&state), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_stored_selection_keeps_the_oversize_repeat_record() {
+        assert_selection_keeps_stub_record("stored");
+    }
+
+    #[test]
+    fn a_selection_of_the_newest_clip_keeps_the_oversize_repeat_record() {
+        assert_selection_keeps_stub_record("newest");
+    }
+
+    #[test]
+    fn an_oversized_selection_keeps_the_oversize_repeat_record() {
+        assert_selection_keeps_stub_record("oversized");
+    }
+
+    fn assert_selection_keeps_stub_record(between: &str) {
+        use clipmonger_platform::types::CaptureOrigin::Primary;
+        let (_dir, state) = fresh_state(&format!("stub-repeat-{between}"));
+        assert!(matches!(
+            oversize_report(&state, "x11", 1_000, false),
+            super::IngestOutcome::Stored(_)
+        ));
+        if between == "oversized" {
+            oversize_report(&state, "x11", 1_050, true);
+        } else {
+            if between == "newest" {
+                let payloads = [("text/plain".into(), b"selected".to_vec())];
+                state
+                    .ingest_capture_id("test", false, &payloads, false)
+                    .unwrap();
+            }
+            state.note_skip("blank");
+            capture_text(&state, &selection_event(Primary, None), "selected");
+            assert!(state.status_reply()["last_skip"].is_null(), "{between}");
+        }
+        arm_ignore_next(&state);
+        assert!(
+            matches!(
+                oversize_report(&state, "gnome", 1_150, false),
+                super::IngestOutcome::Skipped("duplicate monitor observation")
+            ),
+            "{between}"
+        );
+        assert!(state.skip_next_armed(), "{between}");
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn a_selection_is_captured_when_ignore_next_is_not_armed() {
+        use clipmonger_platform::types::CaptureOrigin::Primary;
+        let (_dir, state) = fresh_state("selection-unarmed");
+        state.note_skip("blank");
+        assert!(capture_text(
+            &state,
+            &selection_event(Primary, None),
+            "selected"
+        ));
+        assert!(state.status_reply()["last_skip"].is_null());
+        assert_eq!(history_texts(&state), ["selected"]);
     }
 
     #[test]
