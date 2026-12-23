@@ -14,6 +14,8 @@ use std::time::Duration;
 #[cfg(any(windows, test))]
 use std::time::Instant;
 
+#[cfg(any(windows, test))]
+use crate::capture_policy::{Ownerless, Refusal, RefusedCopy};
 use clipmonger_platform::traits::ClipboardMonitor;
 #[cfg(any(windows, test))]
 use clipmonger_platform::types::CaptureOrigin;
@@ -76,7 +78,10 @@ impl WinMonitor {
                 pump: Some(pump),
                 wakes: Some(rx),
                 subscribed_clipboard: false,
-                poll_state: PollState::default(),
+                poll_state: PollState {
+                    refused: RefusedCopy::shared(),
+                    ..PollState::default()
+                },
                 policy,
                 self_writes: None,
             })
@@ -353,40 +358,128 @@ fn enumerate_with_source(marker_source: &dyn MarkerSource) -> Offers {
     (offers, probe)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 type Offers = (Vec<FormatOffer>, Vec<(String, MarkerValue)>);
+
+/// What a capture looks at, under one open clipboard.
+#[cfg(any(windows, test))]
+trait Clip {
+    fn sequence(&self) -> Option<u32>;
+    /// Executable of the owner window's process.
+    fn owner(&self) -> Option<String>;
+    fn owner_pid(&self) -> Option<u32>;
+    /// Ids of the formats on offer; asking renders and reads nothing.
+    fn formats(&self) -> Vec<u32>;
+    /// Whether OLE put the copy there.
+    fn by_ole(&self) -> bool;
+    /// Tells later whether the process `pid` names now is still running.
+    fn watch(&self, pid: u32) -> Box<dyn Fn() -> bool + Send>;
+    /// Whether a privacy marker is offered.
+    fn marked(&self) -> bool;
+    /// The offers and the values of the privacy markers.
+    fn offers(&self) -> Offers;
+}
+
+#[cfg(windows)]
+struct NativeClip;
+
+#[cfg(windows)]
+impl Clip for NativeClip {
+    fn sequence(&self) -> Option<u32> {
+        current_seq()
+    }
+    fn owner(&self) -> Option<String> {
+        crate::sys::clipboard_owner_executable()
+    }
+    fn owner_pid(&self) -> Option<u32> {
+        crate::sys::clipboard_owner_pid()
+    }
+    fn formats(&self) -> Vec<u32> {
+        clipboard_win::raw::EnumFormats::new().collect()
+    }
+    fn by_ole(&self) -> bool {
+        clipboard_win::raw::register_format("Ole Private Data")
+            .is_some_and(|id| NativeMarkerSource.is_avail(id.get()))
+    }
+    fn watch(&self, pid: u32) -> Box<dyn Fn() -> bool + Send> {
+        crate::sys::process_watch(pid)
+    }
+    fn marked(&self) -> bool {
+        PRIVACY_MARKERS.iter().any(|name| {
+            clipboard_win::raw::register_format(name)
+                .is_some_and(|id| NativeMarkerSource.is_avail(id.get()))
+        })
+    }
+    fn offers(&self) -> Offers {
+        enumerate_with_source(&NativeMarkerSource)
+    }
+}
+
+/// The event for what `clip` holds. A refused copy is never read.
+#[cfg(any(windows, test))]
+fn read_event(
+    clip: &impl Clip,
+    entries: Option<&[String]>,
+    refused: &RefusedCopy,
+) -> Result<CaptureEvent> {
+    let sequence = clip.sequence();
+    let owner = clip.owner();
+    if let Some(number) = sequence {
+        let ownerless = owner.is_none().then(|| (clip.owner_pid(), clip.formats()));
+        let still = refused.still(
+            number,
+            ownerless.as_ref().map(|(owner_pid, formats)| Ownerless {
+                owner_pid: *owner_pid,
+                formats,
+                from_ole: clip.by_ole(),
+            }),
+        );
+        if let Some(ignored_app) = still {
+            let mut event = denied_event(sequence, false, false);
+            event.ignored_app = ignored_app;
+            return Ok(event);
+        }
+    }
+    let remember = |event: &CaptureEvent| {
+        if let Some(sequence) = sequence {
+            refused.refuse(Refusal {
+                sequence,
+                owner: clip.owner_pid().map(|pid| (pid, clip.watch(pid))),
+                formats: clip.formats(),
+                ignored_app: event.ignored_app,
+            });
+        }
+    };
+    match crate::capture_policy::admission(sequence, sequence, owner.as_deref(), entries) {
+        crate::capture_policy::Admission::Stale => {
+            return Err(Error::Timeout("clipboard sequence unavailable".into()))
+        }
+        crate::capture_policy::Admission::OwnerDenied => {
+            // Presence alone: a refused owner's markers are not read.
+            let event = denied_event(sequence, entries.is_some(), clip.marked());
+            remember(&event);
+            return Ok(event);
+        }
+        crate::capture_policy::Admission::Allow => {}
+    }
+    let (offers, probe) = clip.offers();
+    let mut event = capture_event_from_offers(offers, probe);
+    event.native_sequence = sequence;
+    event.source_apps = owner.into_iter().collect();
+    if event.sensitive {
+        remember(&event);
+    }
+    Ok(event)
+}
 
 /// Build the capture event for the current clipboard content.
 #[cfg(windows)]
-pub(crate) fn current_event(policy: &crate::capture_policy::CapturePolicy) -> Result<CaptureEvent> {
+pub(crate) fn current_event(
+    policy: &crate::capture_policy::CapturePolicy,
+    refused: &RefusedCopy,
+) -> Result<CaptureEvent> {
     crate::transfer::imp::with_open("enumerate", || {
-        let sequence = current_seq();
-        let entries = policy();
-        let owner = crate::sys::clipboard_owner_executable();
-        match crate::capture_policy::admission(
-            sequence,
-            sequence,
-            owner.as_deref(),
-            entries.as_deref(),
-        ) {
-            crate::capture_policy::Admission::Stale => {
-                return Err(Error::Timeout("clipboard sequence unavailable".into()))
-            }
-            crate::capture_policy::Admission::OwnerDenied => {
-                // Presence alone: a refused owner's markers are not read.
-                let marked = PRIVACY_MARKERS.iter().any(|name| {
-                    clipboard_win::raw::register_format(name)
-                        .is_some_and(|id| NativeMarkerSource.is_avail(id.get()))
-                });
-                return Ok(denied_event(sequence, entries.is_some(), marked));
-            }
-            crate::capture_policy::Admission::Allow => {}
-        }
-        let (offers, probe) = enumerate_with_source(&NativeMarkerSource);
-        let mut event = capture_event_from_offers(offers, probe);
-        event.native_sequence = sequence;
-        event.source_apps = owner.into_iter().collect();
-        Ok(event)
+        read_event(&NativeClip, policy().as_deref(), refused)
     })
 }
 
@@ -459,12 +552,13 @@ impl ClipboardMonitor for WinMonitor {
                 .as_ref()
                 .ok_or_else(|| Error::Unavailable("monitor pump is not running".to_string()))?;
             let self_writes = self.self_writes.clone();
+            let refused = self.poll_state.refused.clone();
             self.poll_state.poll(
                 rx,
                 timeout,
                 current_seq,
                 |seq| self_writes.as_ref().is_some_and(|probe| probe(seq)),
-                || current_event(&self.policy),
+                || current_event(&self.policy, &refused),
                 |event| content_fingerprint(event, &self.policy),
                 std::thread::sleep,
             )
@@ -488,6 +582,8 @@ struct PollState {
     pending_error: Option<Error>,
     /// A self-write sequence and the instant its read becomes allowed.
     self_write: Option<(u32, Instant)>,
+    /// The refused copy, filled in by whoever reads the clipboard.
+    refused: RefusedCopy,
 }
 
 #[cfg(any(windows, test))]
@@ -503,6 +599,8 @@ impl PollState {
             Some((deferred, until)) if deferred == seq => Instant::now() < until,
             _ if is_self_write(seq) => {
                 self.self_write = Some((seq, Instant::now() + SELF_WRITE_DEFER));
+                // A copy of our own, though it has no owner either.
+                self.refused.forget();
                 true
             }
             _ => false,
@@ -608,7 +706,10 @@ impl PollState {
                     }
                 }
             }
-            if events.is_empty() {
+            // A refused copy that was reported is left alone.
+            let settled =
+                seq.is_some_and(|seq| self.last_seq == Some(seq) && self.refused.holds(seq));
+            if events.is_empty() && !settled {
                 if let Ok(mut event) = current_event() {
                     event.initial = self.last_hash.is_none()
                         && event.native_sequence.is_some()
@@ -1308,5 +1409,298 @@ mod tests {
             .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(state.last_seq, Some(11));
+    }
+
+    const UNICODETEXT: u32 = 13;
+    const DIB: u32 = 8;
+    const OLE: u32 = 0xc009;
+    const NOTEPAD: &str = r"C:\Windows\notepad.exe";
+
+    /// A clipboard as Windows reports it, and the denylist in force.
+    struct Board {
+        sequence: std::cell::Cell<u32>,
+        owner: std::cell::Cell<Option<(u32, &'static str)>>,
+        formats: std::cell::RefCell<Vec<u32>>,
+        entries: std::cell::RefCell<Vec<String>>,
+        running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        content_reads: std::cell::Cell<usize>,
+    }
+
+    impl super::Clip for Board {
+        fn sequence(&self) -> Option<u32> {
+            Some(self.sequence.get())
+        }
+        fn owner(&self) -> Option<String> {
+            self.owner.get().map(|(_, path)| path.to_string())
+        }
+        fn owner_pid(&self) -> Option<u32> {
+            self.owner.get().map(|(pid, _)| pid)
+        }
+        fn formats(&self) -> Vec<u32> {
+            self.formats.borrow().clone()
+        }
+        fn by_ole(&self) -> bool {
+            self.formats.borrow().contains(&OLE)
+        }
+        fn watch(&self, _pid: u32) -> Box<dyn Fn() -> bool + Send> {
+            let running = std::sync::Arc::clone(&self.running);
+            Box::new(move || running.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        fn marked(&self) -> bool {
+            false
+        }
+        fn offers(&self) -> super::Offers {
+            self.content_reads.set(self.content_reads.get() + 1);
+            (vec![offer("text/plain")], Vec::new())
+        }
+    }
+
+    impl Board {
+        /// Notepad, which is on the list, has just copied.
+        fn refused_copy(formats: &[u32]) -> (Self, super::PollState) {
+            let board = Self {
+                sequence: std::cell::Cell::new(1),
+                owner: std::cell::Cell::new(None),
+                formats: std::cell::RefCell::new(Vec::new()),
+                entries: std::cell::RefCell::new(vec!["notepad.exe".to_string()]),
+                running: std::sync::Arc::new(true.into()),
+                content_reads: std::cell::Cell::new(0),
+            };
+            let mut state = super::PollState {
+                last_seq: Some(1),
+                ..super::PollState::default()
+            };
+            board.copy(Some((100, NOTEPAD)), formats);
+            let events = board.wake(&mut state);
+            assert_eq!(events.len(), 1);
+            assert!(events[0].sensitive);
+            (board, state)
+        }
+
+        fn copy(&self, owner: Option<(u32, &'static str)>, formats: &[u32]) {
+            self.sequence.set(self.sequence.get() + 1);
+            self.owner.set(owner);
+            *self.formats.borrow_mut() = formats.to_vec();
+        }
+
+        /// The program ends, taking its window with it.
+        fn exit(&self) {
+            self.running
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            self.owner.set(None);
+        }
+
+        fn poll(
+            &self,
+            state: &mut super::PollState,
+            wake: bool,
+        ) -> Vec<clipmonger_platform::types::CaptureEvent> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            if wake {
+                tx.send(()).unwrap();
+            }
+            let refused = state.refused.clone();
+            state
+                .poll(
+                    &rx,
+                    std::time::Duration::from_millis(2),
+                    || Some(self.sequence.get()),
+                    |_| false,
+                    || super::read_event(self, Some(&self.entries.borrow()), &refused),
+                    // As in the real one, a refused copy is told by its offers.
+                    |event| {
+                        if event.sensitive {
+                            fingerprint_parts(None, &event.offers)
+                        } else {
+                            fingerprint_parts(Some(b"copied"), &event.offers)
+                        }
+                    },
+                    |_| {},
+                )
+                .unwrap()
+        }
+
+        fn wake(
+            &self,
+            state: &mut super::PollState,
+        ) -> Vec<clipmonger_platform::types::CaptureEvent> {
+            self.poll(state, true)
+        }
+
+        fn idle(
+            &self,
+            state: &mut super::PollState,
+        ) -> Vec<clipmonger_platform::types::CaptureEvent> {
+            self.poll(state, false)
+        }
+    }
+
+    fn stored(events: &[clipmonger_platform::types::CaptureEvent]) -> usize {
+        events.iter().filter(|event| !event.sensitive).count()
+    }
+
+    #[test]
+    fn a_refused_copy_stays_refused_when_its_program_closes() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.exit();
+        assert_eq!(board.idle(&mut state), Vec::new());
+        assert_eq!(board.wake(&mut state), Vec::new());
+        assert_eq!(board.content_reads.get(), 0);
+    }
+
+    #[test]
+    fn a_refused_copy_stays_refused_when_its_entry_is_removed() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.entries.borrow_mut().clear();
+        assert_eq!(board.idle(&mut state), Vec::new());
+        assert_eq!(board.content_reads.get(), 0);
+    }
+
+    #[test]
+    fn a_refused_copy_flushed_on_exit_stays_refused() {
+        // The flush is first seen with the owner still there, then without.
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT, DIB, OLE]);
+        board.copy(Some((100, NOTEPAD)), &[UNICODETEXT, DIB, OLE]);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        board.exit();
+        assert_eq!(board.idle(&mut state), Vec::new());
+        assert_eq!(board.content_reads.get(), 0);
+    }
+
+    #[test]
+    fn a_flush_seen_only_after_its_owner_is_gone_is_refused() {
+        // Once while the program still runs (OLE), once after it ended (not).
+        for (formats, ended) in [(&[UNICODETEXT, OLE][..], false), (&[UNICODETEXT][..], true)] {
+            let (board, mut state) = Board::refused_copy(&[UNICODETEXT, DIB, OLE]);
+            if ended {
+                board.exit();
+            }
+            board.copy(None, formats);
+            let events = board.wake(&mut state);
+            assert_eq!(stored(&events), 0, "ended: {ended}");
+            assert!(events[0].ignored_app);
+            board.exit();
+            board.entries.borrow_mut().clear();
+            assert_eq!(board.idle(&mut state), Vec::new());
+            assert_eq!(board.content_reads.get(), 0);
+        }
+    }
+
+    #[test]
+    fn an_owner_of_unreadable_path_is_still_the_refused_process() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.sequence.set(board.sequence.get() + 1);
+        let clip = NoPath(&board);
+        let event =
+            super::read_event(&clip, Some(&board.entries.borrow()), &state.refused).unwrap();
+        assert!(event.sensitive);
+        assert_eq!(board.idle(&mut state).len(), 1);
+    }
+
+    /// The owner window is there, its program's path is not.
+    struct NoPath<'a>(&'a Board);
+
+    impl super::Clip for NoPath<'_> {
+        fn sequence(&self) -> Option<u32> {
+            self.0.sequence()
+        }
+        fn owner(&self) -> Option<String> {
+            None
+        }
+        fn owner_pid(&self) -> Option<u32> {
+            self.0.owner_pid()
+        }
+        fn formats(&self) -> Vec<u32> {
+            self.0.formats()
+        }
+        fn by_ole(&self) -> bool {
+            self.0.by_ole()
+        }
+        fn watch(&self, pid: u32) -> Box<dyn Fn() -> bool + Send> {
+            self.0.watch(pid)
+        }
+        fn marked(&self) -> bool {
+            false
+        }
+        fn offers(&self) -> super::Offers {
+            self.0.offers()
+        }
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn an_ownerless_copy_while_the_refused_program_runs_is_stored() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT, DIB]);
+        board.copy(None, &[UNICODETEXT]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn an_ownerless_copy_with_another_format_is_stored_and_ends_the_memory() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.exit();
+        board.copy(None, &[UNICODETEXT, DIB]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+        board.copy(None, &[UNICODETEXT]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn the_same_text_copied_again_by_an_allowed_program_is_stored() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.exit();
+        board.copy(Some((200, r"C:\Apps\editor.exe")), &[UNICODETEXT]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+        // The other owner ended the memory.
+        board.copy(None, &[UNICODETEXT]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn a_new_copy_after_the_entry_is_removed_is_stored() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.entries.borrow_mut().clear();
+        board.copy(Some((100, NOTEPAD)), &[UNICODETEXT]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn the_copy_present_at_start_is_captured_as_initial() {
+        let (board, _) = Board::refused_copy(&[UNICODETEXT]);
+        board.copy(None, &[UNICODETEXT]);
+        let mut state = super::PollState {
+            last_seq: Some(board.sequence.get()),
+            ..super::PollState::default()
+        };
+        let events = board.idle(&mut state);
+        assert_eq!(stored(&events), 1);
+        assert!(events[0].initial);
+    }
+
+    // A write of our own has no owner and may offer what a refused copy did.
+    #[test]
+    fn a_self_write_ends_the_memory() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.exit();
+        board.copy(None, &[UNICODETEXT]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(()).unwrap();
+        let refused = state.refused.clone();
+        let events = state
+            .poll(
+                &rx,
+                super::SELF_WRITE_DEFER * 3,
+                || Some(board.sequence.get()),
+                |_| true,
+                || super::read_event(&board, Some(&board.entries.borrow()), &refused),
+                |_| "hash".into(),
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(stored(&events), 1, "the capture boundary suppresses it");
     }
 }

@@ -1,11 +1,99 @@
 //! Capture-only owner and sequence checks. No policy applies to clipboard restore.
 use std::sync::Arc;
+#[cfg(any(windows, test))]
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(any(windows, test))]
 use clipmonger_platform::types::Error;
 
 /// Live denylist, or None when configuration could not be read.
 pub type CapturePolicy = Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
+
+/// The copy that was last refused. It stays refused until somebody copies
+/// again: its program closing or leaving the denylist does not change that.
+#[cfg(any(windows, test))]
+#[derive(Clone, Default)]
+pub(crate) struct RefusedCopy(Arc<Mutex<Option<Refusal>>>);
+
+#[cfg(any(windows, test))]
+pub(crate) struct Refusal {
+    pub sequence: u32,
+    /// The owner's process id and whether that process is still running.
+    pub owner: Option<(u32, Box<dyn Fn() -> bool + Send>)>,
+    /// Ids of the formats it offered.
+    pub formats: Vec<u32>,
+    pub ignored_app: bool,
+}
+
+/// A clipboard without a readable owner, possibly the refused program's last
+/// write.
+#[cfg(any(windows, test))]
+pub(crate) struct Ownerless<'a> {
+    pub owner_pid: Option<u32>,
+    pub formats: &'a [u32],
+    pub from_ole: bool,
+}
+
+#[cfg(any(windows, test))]
+impl RefusedCopy {
+    /// The one the monitor and the live clipboard of this process share.
+    #[cfg(windows)]
+    pub(crate) fn shared() -> Self {
+        static SHARED: std::sync::OnceLock<RefusedCopy> = std::sync::OnceLock::new();
+        SHARED.get_or_init(Self::default).clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Refusal>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn refuse(&self, refusal: Refusal) {
+        *self.lock() = Some(refusal);
+    }
+
+    pub(crate) fn forget(&self) {
+        *self.lock() = None;
+    }
+
+    /// Whether the copy numbered `sequence` is the refused one.
+    pub(crate) fn holds(&self, sequence: u32) -> bool {
+        self.lock()
+            .as_ref()
+            .is_some_and(|refusal| refusal.sequence == sequence)
+    }
+
+    /// `ignored_app` of the refused copy when the clipboard still is that
+    /// copy. `ownerless` is `None` when the owner can be named.
+    ///
+    /// A new number without an owner is the refused program writing its copy
+    /// out as it closes when it offers nothing new and either the process has
+    /// ended, the window is still that process's, or OLE wrote it (a flush;
+    /// the program may not have ended yet). Anything else is a new copy and
+    /// ends the memory.
+    pub(crate) fn still(&self, sequence: u32, ownerless: Option<Ownerless<'_>>) -> Option<bool> {
+        let mut memory = self.lock();
+        let refusal = memory.as_mut()?;
+        if refusal.sequence == sequence {
+            return Some(refusal.ignored_app);
+        }
+        if let Some(copy) = ownerless {
+            // Emptied: nothing to store, and a flush may still follow.
+            if copy.formats.is_empty() {
+                return None;
+            }
+            let offers_nothing_new = copy.formats.iter().all(|id| refusal.formats.contains(id));
+            let by_the_refused = refusal.owner.as_ref().is_some_and(|(pid, running)| {
+                copy.owner_pid == Some(*pid) || copy.from_ole || !running()
+            });
+            if offers_nothing_new && by_the_refused {
+                refusal.sequence = sequence;
+                return Some(refusal.ignored_app);
+            }
+        }
+        *memory = None;
+        None
+    }
+}
 
 #[cfg(any(windows, test))]
 #[derive(Debug, PartialEq, Eq)]
