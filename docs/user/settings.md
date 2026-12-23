@@ -80,11 +80,19 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | **Popup preview width** | Width of the entry previews, in characters. | `80` | 1 or more | The popup is never wider than 30% of the monitor's work area. |
 | **Popup preview lines** | Number of text lines shown per entry. | `3` | 1 or more | |
 | **Dismiss popup on focus loss** | Closes the popup when you click another window. | On | On or off | |
-| **Popup key bindings** | Overrides the popup's keyboard shortcuts. | `{}` (built-in keys) | JSON object, see below | |
+| **Popup key bindings** | The popup's keyboard shortcuts. Click the heading to open the list, **Change…** to press a new key and **Reset** to go back to the built-in one. | Built-in keys | See below | |
+| **Middle click on a clip** | What a middle click on a history clip does. | Do nothing | Do nothing, Paste, Paste as plain text, Pin or unpin, Edit, Delete | |
+| **Double click on a clip** | What a double click on a history clip does. With anything but **Paste**, a single click pastes after a short pause. | Paste | As above | |
 | **Paste method per program** | How the paste is sent to each program: Ctrl+V, Shift+Insert, Ctrl+Shift+V, Type text or Clipboard only. See [Paste modes](paste-modes.md#per-program-paste-methods). | One row: `*` with Ctrl+V | Rows of a program name (or `*`) and a method | In the config file this is `popup.paste_chords`, a JSON list of `{"app": ..., "chord": ...}` where chord is `ctrl+v`, `shift+insert`, `ctrl+shift+v`, `type` or `none`. |
 | **Popup paste delivery** | How a picked clip is delivered: `clipboard_restore` writes the clip to the clipboard and presses Ctrl+V (Cmd+V on macOS); `unicode_inject` types the text as keystrokes. | `clipboard_restore` | `clipboard_restore`, `unicode_inject` | `unicode_inject` is used on Windows and macOS for plain text only; images, files and text over **Popup unicode limit** still use the clipboard. <!-- TODO verify: whether any Linux backend honours unicode_inject (X11 engine appears to use the clipboard route only) --> |
 | **Restore clipboard after paste** | Puts your previous clipboard content back after the paste. It is only restored if nothing else was copied in the meantime. | Off | On or off | |
 | **Paste as plain text hotkey** | Global hotkey that pastes the newest clip as plain text, without opening the popup. A file list pastes as its paths, one per line. Nothing is pasted when the latest copy was not stored (the clipboard then holds something else) or when the newest clip has no text. | Empty (off) | A chord, or empty | Works wherever per-clip hotkeys work: Windows, macOS, X11, GNOME with the Clipmonger extension, and desktops with a shortcut service such as KDE Plasma on Wayland. |
+| **Ignore next copy hotkey** | Global hotkey for **Ignore next copy** (see [Privacy](privacy.md#pausing-monitoring)). | Empty (off) | A chord, or empty | As for the plain text hotkey. |
+| **Paste one by one hotkey** | Global hotkey that pastes the next clip of the ones you chose with **Paste one by one** (see [The popup](popup.md#several-clips-at-once)). | Empty (off) | A chord, or empty | As for the plain text hotkey. |
+| **Between clips pasted together** | What **Paste together** puts between the clips. | New line | New line, Blank line, Space, Tab, Comma, Nothing | |
+| **Put the next clip back after deleting the newest** | When you delete the clip that is on the clipboard and it is the newest, the next clip takes its place. Off: the clipboard is emptied. | Off | On or off | |
+| **Select what was pasted** | Selects pasted plain text afterwards, up to 2000 characters. See [Paste modes](paste-modes.md#selecting-what-was-pasted) for a warning. | Off | On or off | Not on Wayland, and not in terminals. |
+| **Open on the permanent group last used with the program in front** | The popup opens on the permanent group you last pasted from into this program. | Off | On or off | Not on desktops that do not say which program is in front; Settings says so. On GNOME it needs the extension supplied with this version. |
 | **Hide the popup from screenshots and screen sharing** | Keeps the popup out of screenshots, screen recordings and screen sharing. Off by default, because it would also hide the popup from anyone watching your screen on purpose, for example in a recording or a remote session. | Off | On or off | Windows and macOS only; not shown on Linux. Never applied inside a Windows remote desktop session, where the popup would otherwise be invisible to you. Takes effect the next time the popup opens. |
 
 **Popup hotkey notes:**
@@ -101,12 +109,15 @@ How the popup opens, looks and pastes. For using the popup itself, see
 - If another program already holds the hotkey, the popup shows "Popup
   shortcut ... is already in use. Reassign it in Settings."
 
-**Popup key bindings** takes a JSON object that maps an action to a chord,
-for example `{"paste": "ctrl+j", "dismiss": "ctrl+q"}`. A binding replaces
-the built-in key for that action. The actions are `paste`, `paste_into`,
-`dismiss`, `remove`, `edit`, `pin`, `refresh`, `navigate_up`,
-`navigate_down`, `page_up`, `page_down`, `home` and `end`. The built-in keys
-are listed in [The popup](popup.md#keyboard-shortcuts).
+**Popup key bindings** refuses a key that another action, the search field or
+a global hotkey already uses, and says which. In the config file the setting is
+`popup.keys`, which maps an action to a chord, for example
+`{"paste": "ctrl+j", "dismiss": "ctrl+q"}`. The actions are `paste`,
+`paste_into` (paste as plain text), `dismiss`, `remove`, `edit`, `pin`,
+`select`, `refresh`, `navigate_up`, `navigate_down`, `page_up`, `page_down`,
+`home`, `end`, `row_1` to `row_10` and `group_1` to `group_9`. An entry that
+cannot be used keeps its built-in key; the others still apply. The built-in
+keys are listed in [The popup](popup.md#keyboard-shortcuts).
 
 ## Tray
 
@@ -141,9 +152,10 @@ See [Privacy](privacy.md) for what these options protect against.
 |---|---|---|---|---|
 | **Privacy strict mode** | Stores plain text only (copies that offer no plain text are skipped) and halves **History maximum items**, **History maximum store bytes** and **History retention days**. | Off | On or off | |
 | **Never store copies matching** | Regular expressions, one per line. A copy whose text matches any of them is not stored. `^` and `$` match the start and end of the whole copy. | Empty | Up to 100 valid regular expressions, each up to 1000 characters | See [Privacy](privacy.md). |
-| **Privacy denylist** | Applications whose copies are never stored. Combined with **Monitor ignored apps**. | Empty | Comma-separated app names | Names are matched without regard to case: against the executable on Windows, the window class on X11, the bundle id or app name on macOS, and the app id on GNOME. |
-
-<!-- TODO verify: on Wayland without the GNOME extension (KDE, Sway, Hyprland) the data-control capture path reports no source app, so the denylist likely cannot match there. -->
+| **Privacy denylist** | Applications whose copies are never stored. Combined with **Monitor ignored apps**. | Empty | Comma-separated app names | Names are matched without regard to case: against the executable on Windows, the window class on X11, the bundle id or app name on macOS, and the app id on GNOME. Other Wayland desktops do not say which program copied, so it cannot apply there; Settings says so. |
+| **Skip copies whose type GNOME doesn't report** | Leaves out copies whose formats GNOME does not list, because one could be a password marked as private. Off: Clipmonger asks for the mark by name and stores the copy if there is none. | Off | On or off | GNOME with the extension supplied with this version. |
+| **Rules per program** | What to leave out from each program: everything, some formats, or copies matching a pattern. The first rule that matches counts. | None | Rows of a program name (or `*`) and what to leave out | See [Privacy](privacy.md#rules-per-program). In the config file this is `[[privacy.rules]]` with `app`, `store`, `skip` (`html`, `rtf`, `image`, `files`) and `ignore_patterns`. |
+| **Store copies only from listed programs** | Stores nothing from programs without a rule of their own, or whose program is unknown. | Off | On or off | On Wayland desktops other than GNOME nothing is stored with this on. |
 
 ## Advanced
 
@@ -155,11 +167,11 @@ See [Privacy](privacy.md) for what these options protect against.
 | **Popup delivery dwell** | With **Restore clipboard after paste** on, how long, in milliseconds, the clip stays on the clipboard before the previous content is restored. | `1000` | 0 or more | Windows. |
 | **Logging level** | Intended log detail level. | Not set | `trace`, `debug`, `info`, `warn`, `error` | As of 0.5.0, the value is saved but not used. |
 
-Capture settings (**Monitor ignored apps**, **Privacy denylist**, **Capture
-primary selection**, **Primary debounce interval**, **Monitor poll
-interval**) are read by the capture backend when Clipmonger starts. To be
-sure a change applies everywhere, quit Clipmonger (tray, **Quit**) and start
-it again. <!-- TODO verify: which of these the daemon re-reads live per platform (Windows reads the denylist live; X11 and macOS pass it to the monitor once at start). -->
+**Capture primary selection**, **Primary debounce interval** and **Monitor
+poll interval** are read when Clipmonger starts. After changing one, quit
+Clipmonger (tray, **Quit**) and start it again. The GNOME extension follows
+**Monitor poll interval** at once. Everything on the Privacy tab and **Monitor
+ignored apps** apply to the next copy.
 
 ## Permanent Clips
 
@@ -262,8 +274,11 @@ Hand-editing is possible, with these rules:
    list of one); a number or table in place of the whole list empties it.
    Ignore patterns that are not valid or go past the limit of 100 are dropped
    too, and if the patterns together are too large to use, none of them
-   apply. A wrong value for `privacy.strict` or `popup.hide_from_capture`, or
-   a wrong `[privacy]` or `[popup]` section, turns that protection on; a wrong
+   apply. A broken entry in `privacy.rules` is kept in the file and shown in
+   Settings; if its `store` value cannot be read, nothing is stored for that
+   program. A wrong value for `privacy.strict`, `privacy.only_listed_programs`,
+   `privacy.skip_unlisted_types` or `popup.hide_from_capture`, or a wrong
+   `[privacy]` or `[popup]` section, turns that protection on; a wrong
    `updates.check` or `[updates]` section turns update checks off. Other
    settings, such as size limits and how long history is kept, fall back to
    their defaults. Settings shows which settings were not valid, and the
@@ -271,7 +286,8 @@ Hand-editing is possible, with these rules:
    `popup.paste_chords` with an unknown paste method logs
    `paste.method_invalid`), with the setting's name only, never its value.
 4. A file that is not valid TOML, or cannot be read, is not used: Clipmonger
-   starts with the default settings and Settings says so. Changes in Settings
+   starts with the default settings, **without your ignore list and rules**, and
+   Settings says so. Changes in Settings
    are refused, and the file is left alone, while `config.toml` cannot be
    read, is a link to another file, is not a normal file (for example a
    folder), or cannot be written (because of its permissions, or, mostly on

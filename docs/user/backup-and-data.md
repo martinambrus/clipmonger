@@ -80,7 +80,8 @@ Settings:
 
 Deleting an entry in the popup erases its content at once: its text,
 pictures, file names, preview and search words. A deleted entry cannot be
-brought back.
+brought back. If it is still on the clipboard, the clipboard is emptied too;
+something you copied since then stays. Clearing the history does the same.
 
 Clipmonger keeps only a fingerprint of the entry (a hash, not its content)
 for up to 7 days, so that the same content is not saved again when Clipmonger

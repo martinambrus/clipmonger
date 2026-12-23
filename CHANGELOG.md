@@ -7,6 +7,44 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Select several clips in the popup with Ctrl+click, Shift+click or
+  Ctrl+Space, then paste them together in that order, paste them one by one
+  with a new hotkey, or delete them at once. **Between clips pasted together**
+  sets what goes between them.
+
+- Settings › Privacy › **Rules per program**: store nothing from a program,
+  skip its HTML, RTF, pictures or files, or never store copies that match a
+  pattern. **Store copies only from listed programs** leaves out every other
+  program. **Rules for <program>…** on a clip opens its rule. Rules cannot
+  apply on Wayland desktops other than GNOME, which do not say which program
+  copied.
+
+- Popup rows have keys, Ctrl+1 to Ctrl+0. Settings › Popup lets you change
+  every popup key by pressing the new one, and gives middle click and double
+  click an action.
+
+- Edit a clip's title and text with Ctrl+E or **Edit…**. The search finds
+  titles.
+
+- A clip's tooltip shows its size, formats, times and program. File clips have
+  icons.
+
+- The tray menu copies permanent clips.
+
+- **Open on the permanent group last used with the program in front**
+  (Settings › Popup, off by default).
+
+- **Select what was pasted** (Settings › Popup, off by default, not on
+  Wayland).
+
+- A hotkey for **Ignore next copy**.
+
+- A copy that was refused as private or blocked can be removed from the
+  clipboard with **Clear clipboard** in the popup.
+
+- **Skip copies whose type GNOME doesn't report** (Settings › Privacy, off by
+  default).
+
 - Settings › History › **Office picture split programs**: a copy from a listed
   program that holds both a picture and visible text, such as cells from Excel
   or LibreOffice Calc, is stored as two entries: the picture first, the text
@@ -137,6 +175,26 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
+- Deleting a clip or clearing the history also empties the clipboard when it
+  still holds that clip. **Put the next clip back after deleting the newest**
+  puts the next clip there instead.
+
+- Ctrl+Enter pastes as plain text. Holding a key down pastes once.
+
+- Changes to ignored apps and the privacy denylist apply to the next copy,
+  without a restart.
+
+- On GNOME, a copy whose formats are never listed is now stored, unless it is
+  marked as private. Until now it was skipped.
+
+- Clips record the program they came from, except in strict privacy mode.
+
+- On X11, **Restore clipboard after paste** brings back every format instead of
+  only the text, and no longer puts back a copy marked as private.
+
+- Pressing the popup hotkey again also steps through an open permanent group in
+  the sets layout.
+
 - Deleting a clip now erases its content at once: text, pictures, file names,
   preview and search words, also from the database's free space and write log.
   Until now the content stayed on disk until **Purge removed clips**. A
@@ -168,6 +226,25 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- One popup key that cannot be used no longer drops all the others, and
+  punctuation keys and Insert can be used.
+
+- Delete works on the selected clip from the search field when there is nothing
+  after the cursor. Esc in the **Make permanent…** form closes only the form.
+
+- The popup reads its settings again after it reconnects to the background
+  service, and an open popup follows deleted clips and changes of the "last
+  copy not stored" note.
+
+- The "last copy not stored" note names an ignored app as the reason on Windows
+  and GNOME, and text selected with the mouse no longer changes it.
+
+- On X11, accented text from old programs is stored correctly, and Clipmonger no
+  longer hangs while it connects to an X server that does not answer.
+
+- The GNOME extension follows **Monitor poll interval** and gives up on a text
+  that cannot be converted.
 
 - On X11 desktops without a clipboard manager, what you copied stays available
   after you close the program. Clipmonger offered this before, but programs

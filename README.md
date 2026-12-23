@@ -53,6 +53,8 @@ affiliated with ArsClip or its author.
 - Opens on a global hotkey (default **Ctrl+Alt+H**), from the tray icon, or
   with `clipmonger-cli show-popup`.
 - Fully keyboard-driven: type to search, arrow keys to move, Enter to paste.
+- Select several clips to paste them together, one by one, or delete them.
+- Edit a clip's title and text, and paste any clip with one key.
 - Multi-line previews with a tooltip for the full text; the popup sizes itself
   to its content and the monitor.
 - Pastes into the window that was active when you pressed the hotkey.
@@ -78,7 +80,8 @@ affiliated with ArsClip or its author.
 
 - Honours operating-system privacy signals (for example password managers
   marking a clip as sensitive), where the OS exposes them.
-- Denylist of applications whose clips are never stored.
+- Denylist of applications whose clips are never stored, and rules per program
+  for what to leave out.
 - Strict privacy mode with reduced retention.
 
 ### Settings and tooling

@@ -82,7 +82,15 @@ appears as a tab next to **History** instead, shown only when at least one
 group exists; click a tab or press **Alt+1** to **Alt+9**.
 
 To save a history clip as a permanent clip, right-click it in the popup and
-choose **Make permanent…** (see [The popup](popup.md)).
+choose **Make permanent…** (see [The popup](popup.md)). **Esc** closes that
+form and leaves the popup open.
+
+With **Open on the permanent group last used with the program in front** on
+(Settings, Popup tab), the popup opens on the group you last pasted from into
+that program.
+
+The tray menu lists your groups under **Permanent clips**. Choosing a clip
+there copies it to the clipboard; paste it yourself.
 
 An empty group shows **Nothing here yet**.
 
