@@ -27,7 +27,7 @@ pub use compact_index::IndexStatus as CompactIndexStatus;
 #[path = "compact_scan.rs"]
 mod compact_scan;
 pub use crate::sql_text_stream::TextStreamError;
-pub use compact_scan::{CompactHit, CompactKind, ScanChunk, ScanError};
+pub use compact_scan::{ClipFacts, CompactHit, CompactKind, ScanChunk, ScanError};
 #[path = "compact_registry.rs"]
 mod compact_registry;
 pub use compact_registry::{SnapshotError, SnapshotToken};
@@ -118,6 +118,8 @@ const SCHEMA_STATEMENTS: &[&str] = &[
   rev_ms INTEGER NOT NULL, rev_dev TEXT NOT NULL, rev_ctr INTEGER NOT NULL DEFAULT 0);",
     // Beside `clips`, not in it, so that older versions still open the store.
     "CREATE TABLE IF NOT EXISTS clip_extras(clip_id TEXT PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT '');",
+    // What capture learnt about a file list.
+    "CREATE TABLE IF NOT EXISTS clip_files(clip_id TEXT PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, files INTEGER NOT NULL, folder INTEGER NOT NULL);",
 ];
 
 /// Counter for unique scratch directory names.
@@ -2777,6 +2779,26 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Record what a live clip's file list names: its entries and whether it
+    /// is a single folder.
+    ///
+    /// # Errors
+    /// Returns error if store is read-only or SQLite fails.
+    pub fn set_clip_files(&self, id: Uuid, files: u32, folder: bool) -> Result<(), CoreError> {
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        self.lock()
+            .execute(
+                "INSERT INTO clip_files(clip_id, files, folder) \
+                 SELECT id, ?2, ?3 FROM clips WHERE id=?1 AND removed=0 \
+                 ON CONFLICT(clip_id) DO UPDATE SET files=excluded.files, folder=excluded.folder",
+                params![id.to_string(), files, folder],
+            )
+            .map_err(|e| db_err(&e))?;
+        Ok(())
+    }
+
     /// Fetch one clip with its payloads (external blobs verified).
     ///
     /// # Errors
@@ -4094,7 +4116,13 @@ impl Store {
         load_erase_ids(conn, ids)?;
         let thorough = ids.len() >= BULK_ERASE || is_small(conn);
         self.erase_from_index(conn, thorough, || {
-            for table in ["clip_payloads", "uri_search", "clips_fts", "clip_extras"] {
+            for table in [
+                "clip_payloads",
+                "uri_search",
+                "clips_fts",
+                "clip_extras",
+                "clip_files",
+            ] {
                 conn.execute(
                     &format!(
                         "DELETE FROM {table} WHERE clip_id IN (SELECT id FROM temp.erase_ids)"
@@ -4153,23 +4181,28 @@ impl Store {
         Ok(count)
     }
 
-    /// Delete the titles of removed clips: a version that does not know
-    /// `clip_extras` erases a clip without its title.
-    fn erase_removed_titles(&self) -> Result<(), CoreError> {
+    /// Delete the titles and file records of removed clips: a version that
+    /// does not know these tables erases a clip without them.
+    fn erase_removed_extras(&self) -> Result<(), CoreError> {
         const REMOVED: &str = "clip_id IN (SELECT id FROM clips WHERE removed=1)";
         let conn = self.lock();
         // Looked up first: with nothing to do there is no write lock.
         let stale: bool = conn
             .query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM clip_extras WHERE {REMOVED})"),
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM clip_extras WHERE {REMOVED}) \
+                     OR EXISTS(SELECT 1 FROM clip_files WHERE {REMOVED})"
+                ),
                 [],
                 |r| r.get(0),
             )
             .map_err(|e| db_err(&e))?;
         if stale {
             let tx = conn.unchecked_transaction().map_err(|e| db_err(&e))?;
-            tx.execute(&format!("DELETE FROM clip_extras WHERE {REMOVED}"), [])
-                .map_err(|e| db_err(&e))?;
+            for table in ["clip_extras", "clip_files"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE {REMOVED}"), [])
+                    .map_err(|e| db_err(&e))?;
+            }
             owe_scrub(&tx, true)?;
             tx.commit().map_err(|e| db_err(&e))?;
             self.note_erase();
@@ -4184,7 +4217,7 @@ impl Store {
             return;
         }
         let erased = self.erase_untombstoned().unwrap_or(0);
-        let _ = self.erase_removed_titles();
+        let _ = self.erase_removed_extras();
         let unreferenced = {
             let conn = self.lock();
             if self.fts5_index(&conn) {
@@ -5129,9 +5162,13 @@ fn clean_text(text: &str) -> Result<&str, EditError> {
 /// Whether there is a `clip_extras` table: a recovery handle on a store from
 /// an older version has none.
 fn has_extras(conn: &Connection) -> rusqlite::Result<bool> {
+    has_table(conn, "clip_extras")
+}
+
+fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='clip_extras')",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
         |r| r.get(0),
     )
 }

@@ -196,12 +196,134 @@ pub(super) fn key_event(
     })
 }
 
+/// The icon leading a file row, drawn in the row's text colour: a page, a
+/// folder or a stack of pages. The default fonts have no such glyphs.
+pub(super) fn file_icon(ui: &mut egui::Ui, row: &popup::CompactRow, color: egui::Color32) {
+    let Some(files) = row
+        .facts
+        .files
+        .filter(|_| row.kind == clipmonger_core::store::CompactKind::File)
+    else {
+        return;
+    };
+    let side = ui
+        .text_style_height(&egui::TextStyle::Body)
+        .min(ui.spacing().interact_size.y);
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let stroke = egui::Stroke::new(1.0, color);
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * side;
+    let line = |points: &[egui::Pos2]| {
+        ui.painter().add(egui::Shape::line(points.to_vec(), stroke));
+    };
+    let outline = |points: &[egui::Pos2]| {
+        ui.painter()
+            .add(egui::Shape::closed_line(points.to_vec(), stroke));
+    };
+    // A page with a folded corner, its left and top edges at `x` and `y`.
+    let page = |x: f32, y: f32| {
+        let (right, bottom, fold) = (x + 0.6, y + 0.75, 0.22);
+        outline(&[
+            at(x, y),
+            at(right - fold, y),
+            at(right, y + fold),
+            at(right, bottom),
+            at(x, bottom),
+        ]);
+        line(&[
+            at(right - fold, y),
+            at(right - fold, y + fold),
+            at(right, y + fold),
+        ]);
+    };
+    if files > 1 {
+        page(0.1, 0.22);
+        line(&[at(0.28, 0.06), at(0.86, 0.06), at(0.86, 0.8)]);
+    } else if row.facts.folder {
+        outline(&[
+            at(0.06, 0.16),
+            at(0.4, 0.16),
+            at(0.52, 0.3),
+            at(0.94, 0.3),
+            at(0.94, 0.84),
+            at(0.06, 0.84),
+        ]);
+    } else {
+        page(0.2, 0.12);
+    }
+}
+
 /// The non-interactive text of a list row, so clicks reach the row.
 pub(super) fn row_text(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     ui.add(egui::Label::new(egui::RichText::new(text).color(color)).selectable(false));
 }
 
+/// What a history row's tooltip can show.
+#[derive(Clone, Copy)]
+pub(super) struct RowTip<'a> {
+    pub id: uuid::Uuid,
+    pub preview: &'a str,
+    /// Whether the row cuts the preview.
+    pub cut: bool,
+    /// The stored picture's hash, for an image row that has one.
+    pub image: Option<&'a str>,
+    pub swatch: Option<[u8; 4]>,
+    /// The compact row of a history clip, for its facts.
+    pub row: Option<&'a popup::CompactRow>,
+}
+
 impl PopupApp {
+    /// The row's tooltip: the picture, colour value or cut preview, then the
+    /// facts about a history clip.
+    pub(super) fn row_tooltip(
+        &mut self,
+        ui: &egui::Ui,
+        response: egui::Response,
+        tip: RowTip<'_>,
+        demand: &mut Vec<crate::thumbnail_worker::Key>,
+    ) -> egui::Response {
+        let facts = tip
+            .row
+            .filter(|row| row.group.is_none())
+            .map(|row| strings::clip_facts(&row.facts, row.last_used_ms, now_ms()));
+        let picture = tip.image.zip(self.thumbnails.as_mut());
+        let content = match tip.swatch {
+            _ if picture.is_some() => tip.cut.then(|| tip.preview.to_string()),
+            Some(rgba) => Some(strings::colour_tooltip(rgba, tip.preview, tip.cut)),
+            None => tip.cut.then(|| tip.preview.to_string()),
+        };
+        if picture.is_none() && content.is_none() && facts.is_none() {
+            return response;
+        }
+        // The tooltip opens above or below the row, inside the popup window:
+        // fit a picture, with the text under it, into the larger side.
+        let window = ui.ctx().content_rect();
+        let rect = response.rect;
+        let text = if tip.cut { 40.0 } else { 0.0 }
+            + facts.as_ref().map_or(0.0, |facts| {
+                #[allow(clippy::cast_precision_loss)] // A handful of lines.
+                let lines = facts.lines().count() as f32;
+                lines * ui.text_style_height(&egui::TextStyle::Body)
+            });
+        let room = egui::vec2(
+            window.width() - 24.0,
+            (rect.top() - window.top()).max(window.bottom() - rect.bottom()) - 24.0 - text,
+        );
+        response.on_hover_ui(|ui| {
+            if let Some((hash, thumbs)) = picture {
+                thumbs.preview(ui, tip.id, Some(hash), room, demand);
+            }
+            if let Some(content) = content {
+                ui.label(content);
+            }
+            if let Some(facts) = facts {
+                ui.label(facts);
+            }
+        })
+    }
+
     /// Apply one view-model effect: shell events for the keys that pick,
     /// dismiss or refresh, bridge commands for the rest.
     pub(super) fn apply_effect(&mut self, effect: popup::VmEffect) {
@@ -1009,6 +1131,9 @@ impl PopupApp {
                                         if let Some(rgba) = swatch {
                                             super::colour_ui::swatch(ui, rgba, color);
                                         }
+                                        if let Some(row) = &compact {
+                                            file_icon(ui, row, color);
+                                        }
                                         // Image rows without text show only the thumbnail.
                                         if !truncated.is_empty() {
                                             row_text(ui, &truncated, color);
@@ -1033,41 +1158,19 @@ impl PopupApp {
                                     }
                                     _ => None,
                                 };
-                                let response = match (image_hash, &mut self.thumbnails, swatch) {
-                                    // An image row shows the image enlarged, and
-                                    // its full text when the row cuts it.
-                                    (Some(Some(hash)), Some(thumbs), _) => {
-                                        // The tooltip opens above or below the row,
-                                        // inside the popup window: fit the larger side.
-                                        let window = ui.ctx().content_rect();
-                                        let row = response.rect;
-                                        let text = if cut { 40.0 } else { 0.0 };
-                                        let room = egui::vec2(
-                                            window.width() - 24.0,
-                                            (row.top() - window.top())
-                                                .max(window.bottom() - row.bottom())
-                                                - 24.0
-                                                - text,
-                                        );
-                                        response.on_hover_ui(|ui| {
-                                            thumbs.preview(
-                                                ui,
-                                                clip_id,
-                                                Some(&hash),
-                                                room,
-                                                &mut thumbnail_demand,
-                                            );
-                                            if cut {
-                                                ui.label(&preview);
-                                            }
-                                        })
-                                    }
-                                    (_, _, Some(rgba)) => response.on_hover_text(
-                                        strings::colour_tooltip(rgba, &preview, cut),
-                                    ),
-                                    _ if cut => response.on_hover_text(&preview),
-                                    _ => response,
-                                };
+                                let response = self.row_tooltip(
+                                    ui,
+                                    response,
+                                    RowTip {
+                                        id: clip_id,
+                                        preview: &preview,
+                                        cut,
+                                        image: image_hash.as_ref().and_then(Option::as_deref),
+                                        swatch,
+                                        row: compact.as_ref(),
+                                    },
+                                    &mut thumbnail_demand,
+                                );
                                 if selected
                                     && pending.as_ref().is_some_and(
                                         |(source, selected, selected_id)| {
