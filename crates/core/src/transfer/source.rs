@@ -12,7 +12,7 @@ use super::archive::{
 };
 use super::arsclip;
 use super::record::{
-    DecodeError, Decoded, Record, MAX_LINE_BYTES, MAX_SETTINGS_BYTES, MAX_TOTAL_BYTES,
+    note_unknown, DecodeError, Decoded, Record, MAX_LINE_BYTES, MAX_SETTINGS_BYTES, MAX_TOTAL_BYTES,
 };
 use super::TransferError;
 use crate::store::check_zip_entry;
@@ -29,6 +29,9 @@ pub enum Item {
     Refused(DecodeError),
     /// The settings file's text.
     Settings(String),
+    /// Names, cleaned and shortened, of ignored fields that belong to no
+    /// record.
+    UnknownFields(Vec<String>),
     /// Something to tell the user about the source. It holds no clip content.
     Message(String),
 }
@@ -53,6 +56,18 @@ const MAX_ENTRIES: usize = 8;
 /// Most blank lines a file may have, all entries together. They are no
 /// records, so the record cap and the progress reports pass them by.
 const MAX_BLANK_LINES: u32 = 10_000;
+/// The keys of [`super::archive::Manifest`].
+const MANIFEST_KEYS: [&str; 9] = [
+    "format",
+    "format_version",
+    "app_version",
+    "created_ms",
+    "history",
+    "permanents",
+    "groups",
+    "settings",
+    "sources",
+];
 /// Largest manifest: it names every group.
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 /// The database entry only a backup has.
@@ -136,7 +151,11 @@ fn read_zip(
     }
     let manifest = read_text(&mut zip, MANIFEST_ENTRY, MAX_MANIFEST_BYTES)?
         .ok_or(TransferError::NotAnExport)?;
-    check_manifest(&manifest)?;
+    let unknown = check_manifest(&manifest)?;
+    if !unknown.is_empty() {
+        let digest = Sha256::digest(unknown.join("\n").as_bytes()).into();
+        each(digest, Item::UnknownFields(unknown))?;
+    }
     let mut unpacked = manifest.len() as u64;
     let mut blank = 0;
     // Permanent clips first, as they are written.
@@ -182,7 +201,9 @@ fn read_text(
         .map_err(|_| TransferError::BadFile("an entry is not UTF-8"))
 }
 
-fn check_manifest(text: &str) -> Result<(), TransferError> {
+/// Whether `text` is the manifest of a readable export; the names of the keys
+/// no export writes.
+fn check_manifest(text: &str) -> Result<Vec<String>, TransferError> {
     let manifest: toml::Table = toml::from_str(text).map_err(|_| TransferError::NotAnExport)?;
     if manifest.get("format").and_then(toml::Value::as_str) != Some(FORMAT_NAME) {
         return Err(TransferError::NotAnExport);
@@ -193,7 +214,13 @@ fn check_manifest(text: &str) -> Result<(), TransferError> {
     if version != Some(i64::from(FORMAT_VERSION)) {
         return Err(TransferError::NewerFormat);
     }
-    Ok(())
+    let mut unknown = Vec::new();
+    for key in manifest.keys() {
+        if !MANIFEST_KEYS.contains(&key.as_str()) {
+            note_unknown(&mut unknown, key);
+        }
+    }
+    Ok(unknown)
 }
 
 /// One line read by [`next_line`].

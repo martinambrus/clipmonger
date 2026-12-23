@@ -288,7 +288,7 @@ fn read(
         }
         whole.update(digest);
         incoming.digests.push(digest);
-        if !matches!(item, Item::Settings(_) | Item::Message(_)) {
+        if matches!(item, Item::Record(_) | Item::Refused(_)) {
             records += 1;
             if records > MAX_RECORDS {
                 return Err(TransferError::BadFile("too many records"));
@@ -316,6 +316,7 @@ fn read(
                 *incoming.summary.lines_refused.entry(why).or_default() += 1;
             }
             Item::Settings(text) => incoming.summary.settings = Some(text),
+            Item::UnknownFields(names) => unknown.extend(names),
             Item::Message(text) => incoming.summary.messages.push(text),
         }
         Ok(())

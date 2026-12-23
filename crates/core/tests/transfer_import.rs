@@ -478,7 +478,7 @@ fn settings_are_returned_and_unknown_things_named() {
     );
     let summary = rules().import(&to, &file);
     assert_eq!(summary.history.new, 1);
-    assert_eq!(summary.unknown_fields, ["colour"]);
+    assert_eq!(summary.unknown_fields, ["colour", "later"]);
     assert_eq!(summary.unknown_types, 1);
     assert_eq!(
         summary.settings.as_deref(),
@@ -961,4 +961,25 @@ fn a_file_with_too_many_blank_lines_is_refused() {
         ("history.jsonl", &half),
     ]);
     assert!(refused("over.zip", zip));
+}
+
+#[test]
+fn unknown_keys_of_the_manifest_are_named() {
+    let to = profile("manifest");
+    let manifest = format!(
+        "{MANIFEST}app_version='1'\ncreated_ms=1\nhistory=1\npermanents=0\ngroups=[]\n\
+         settings=false\nsources=false\nlater='SECRET'\n\"a\\nb\"=1\n{}=1\n[more]\nx='SECRET'\n",
+        "k".repeat(500)
+    );
+    let zip = zip_of(&[
+        ("manifest.toml", &manifest),
+        ("history.jsonl", "{\"text\":\"a\",\"colour\":1}\n"),
+    ]);
+    let summary = rules().import(&to, &to.file("in.zip", zip));
+    assert_eq!(
+        summary.unknown_fields,
+        ["a b", "colour", &"k".repeat(40), "later", "more"]
+    );
+    assert_eq!(summary.history.new, 1);
+    assert!(!format!("{summary:?}").contains("SECRET"));
 }
