@@ -3,6 +3,7 @@ Unicode true
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "WordFunc.nsh"
 
 Var ProfileSnapshot
 Var ProfilePath
@@ -89,6 +90,20 @@ check_empty:
   ${Loop}
   FindClose $0
 init_done:
+  ${If} $UpgradeMode == 1
+    ClearErrors
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "DisplayVersion"
+    ${IfNot} ${Errors}
+    ${AndIf} $0 != ""
+      # 1 means the first version is the newer one.
+      ${VersionCompare} "$0" "${APP_VERSION}" $1
+      ${If} $1 == 1
+        # A silent install continues: a package manager may downgrade on purpose.
+        MessageBox MB_ICONQUESTION|MB_YESNO|MB_DEFBUTTON2 "Clipmonger $0 is installed, which is newer than version ${APP_VERSION} in this installer.$\r$\n$\r$\nReplace it with the older version?" /SD IDYES IDYES +2
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
   ClearErrors
 FunctionEnd
 
