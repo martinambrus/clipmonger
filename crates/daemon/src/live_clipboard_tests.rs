@@ -532,6 +532,49 @@ fn a_pending_paste_restore_does_not_bring_a_removed_clip_back() {
 }
 
 #[test]
+fn a_pending_paste_restore_does_not_bring_a_removed_picture_back() {
+    for copied_again in [false, true] {
+        let Some(mut desk) = desk("live-restore-picture") else {
+            return;
+        };
+        let mut config = clipmonger_core::Config::default();
+        config.popup.restore_clipboard = true;
+        desk.state.set_config(config);
+        // A one-pixel PNG.
+        let picture = vec![(
+            "image/png".to_string(),
+            b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\x54\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82".to_vec(),
+        )];
+        desk.copy(&text("pasted"));
+        let removed = desk.copy(&picture);
+        if copied_again {
+            desk.delete(removed);
+            assert!(!desk.pump(), "the emptied clipboard is not a copy");
+            // Sooner, the same content counts as one observation.
+            std::thread::sleep(Duration::from_millis(2100));
+            assert_ne!(desk.copy(&picture), removed, "a new clip");
+        }
+        let state = Arc::new(desk.state);
+        let during = Arc::clone(&state);
+        paste_and_restore(
+            &state,
+            &desk.app,
+            text("pasted"),
+            picture.clone(),
+            move || {
+                if !copied_again {
+                    during
+                        .handle("history.delete", &json!({ "clip": removed }))
+                        .unwrap();
+                }
+            },
+        );
+        let restored = desk.reader.formats().unwrap().contains(&"image/png".into());
+        assert_eq!(restored, copied_again);
+    }
+}
+
+#[test]
 fn a_restored_clip_is_emptied_when_removed_later() {
     let Some(mut desk) = desk("live-restored") else {
         return;
