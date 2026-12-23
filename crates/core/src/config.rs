@@ -393,6 +393,10 @@ pub struct PopupConfig {
     pub delivery: PasteDelivery,
     #[serde(default)]
     pub restore_clipboard: bool,
+    /// After deleting the newest clip while it is on the clipboard, put the
+    /// next one there instead of leaving it empty.
+    #[serde(default)]
+    pub put_back_after_delete: bool,
     /// Separator of the clips pasted together (default a new line).
     #[serde(default)]
     pub paste_separator: PasteSeparator,
@@ -451,6 +455,7 @@ impl Default for PopupConfig {
             delivery_dwell_ms: default_delivery_dwell_ms(),
             delivery: PasteDelivery::default(),
             restore_clipboard: false,
+            put_back_after_delete: false,
             paste_separator: PasteSeparator::default(),
             hide_from_capture: false,
             plain_paste_hotkey: String::new(),

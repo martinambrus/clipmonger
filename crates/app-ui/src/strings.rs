@@ -251,6 +251,10 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.popup_delivery", "Popup paste delivery"),
     ("config.popup_restore_clipboard", "Restore clipboard after paste"),
     (
+        "config.popup_put_back_after_delete",
+        "Put the next clip back after deleting the newest",
+    ),
+    (
         "config.popup_paste_separator",
         "Between clips pasted together",
     ),
@@ -641,6 +645,7 @@ pub const IDS: &[&str] = &[
     "config.logging_level",
     "config.popup_delivery",
     "config.popup_restore_clipboard",
+    "config.popup_put_back_after_delete",
     "config.popup_paste_separator",
     "separator.newline",
     "separator.blank_line",

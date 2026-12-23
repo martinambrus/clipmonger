@@ -47,11 +47,18 @@ struct Note {
     companion: Option<uuid::Uuid>,
 }
 
+/// A clip and its formats.
+type Stored = (uuid::Uuid, Vec<(String, Vec<u8>)>);
+
 /// The clips a removal takes away.
 #[derive(Default)]
 struct Doomed {
     ids: Vec<uuid::Uuid>,
-    hashes: HashSet<String>,
+    /// Content identities, each with its clip.
+    hashes: Vec<(uuid::Uuid, String)>,
+    /// The newest clip of the history, when it goes and the next one is to be
+    /// put back for it.
+    newest: Option<uuid::Uuid>,
     texts: HashSet<String>,
 }
 
@@ -212,8 +219,9 @@ impl DaemonState {
     }
 
     /// Run `remove` for the clips `only` (every unpinned one for `None`),
-    /// then empty the clipboard if it holds one of them. The second value is
-    /// `emptied`, `kept` or `unknown`.
+    /// then empty the clipboard if it holds one of them, or put the next clip
+    /// there (`popup.put_back_after_delete`). The second value is `emptied`,
+    /// `put_back`, `kept` or `unknown`.
     pub(super) fn removing<T>(
         &self,
         only: Option<&[uuid::Uuid]>,
@@ -232,7 +240,11 @@ impl DaemonState {
     }
 
     fn doomed(&self, only: Option<&[uuid::Uuid]>) -> Option<Doomed> {
-        let restoring = self.config.lock().ok()?.popup.restore_clipboard;
+        let (restoring, put_back) = self
+            .config
+            .lock()
+            .ok()
+            .map(|cfg| (cfg.popup.restore_clipboard, cfg.popup.put_back_after_delete))?;
         let guard = self.store_read().ok()?;
         let store = guard.as_ref()?;
         let mut doomed = Doomed::default();
@@ -240,7 +252,7 @@ impl DaemonState {
             doomed.ids.push(id);
             let canonical = clipmonger_core::hash::is_canonical_hash(&hash);
             if canonical {
-                doomed.hashes.insert(hash);
+                doomed.hashes.push((id, hash));
             }
             // An older identity is made comparable, and a pending paste
             // restore needs the text.
@@ -256,10 +268,18 @@ impl DaemonState {
                 if !canonical && !payloads.is_empty() {
                     doomed
                         .hashes
-                        .insert(clipmonger_core::hash::content_hash(&payloads));
+                        .push((id, clipmonger_core::hash::content_hash(&payloads)));
                 }
                 doomed.texts.extend(text_identity(&payloads));
             }
+        }
+        if put_back {
+            doomed.newest = store
+                .list_history(1, 0, false)
+                .ok()?
+                .first()
+                .map(|clip| clip.id)
+                .filter(|id| doomed.ids.contains(id));
         }
         lock(&self.live.removed_texts).extend(doomed.texts.iter().cloned());
         Some(doomed)
@@ -273,67 +293,151 @@ impl DaemonState {
         let _step = lock(&self.live.step);
         let deadline = Instant::now() + STEP_DEADLINE;
         match self.replace_removed(origin, clipboard.as_ref(), doomed, deadline) {
-            Ok(Replaced::Done) => {
-                self.forget_last_capture();
-                "emptied"
+            Ok((Replaced::Done, put_back)) => {
+                if put_back {
+                    "put_back"
+                } else {
+                    self.forget_last_capture();
+                    "emptied"
+                }
             }
-            Ok(Replaced::Changed) => "kept",
-            Ok(Replaced::Unknown) | Err(_) => "unknown",
+            Ok((Replaced::Changed, _)) => "kept",
+            Ok((Replaced::Unknown, _)) | Err(_) => "unknown",
         }
     }
 
-    /// [`Replaced::Changed`] stands for every reason to leave it alone.
+    /// [`Replaced::Changed`] stands for every reason to leave it alone; the
+    /// flag says that a clip was put back.
     fn replace_removed(
         &self,
         origin: &str,
         clipboard: &dyn LiveClipboard,
         doomed: &Doomed,
         deadline: Instant,
-    ) -> Result<Replaced, Error> {
+    ) -> Result<(Replaced, bool), Error> {
+        const KEPT: (Replaced, bool) = (Replaced::Changed, false);
         let removed = |ids: &[uuid::Uuid]| ids.iter().any(|id| doomed.ids.contains(id));
-        let tokens: Vec<String> = lock(&self.live.known)
+        let tokens: Vec<(Vec<uuid::Uuid>, String)> = lock(&self.live.known)
             .iter()
             .filter(|known| removed(&known.ids))
-            .filter_map(|known| known.token.clone())
+            .filter_map(|known| Some((known.ids.clone(), known.token.clone()?)))
             .collect();
-        for token in tokens {
+        for (ids, token) in tokens {
             let Some(mut selection) = clipboard.open(deadline)? else {
-                return Ok(Replaced::Changed);
+                return Ok(KEPT);
             };
             if selection.recall(&token) {
-                match selection.replace_if_unchanged(Replacement::Empty) {
-                    Replaced::Changed => break,
+                match self.replace(origin, selection, doomed, &ids) {
+                    (Replaced::Changed, _) => break,
                     done => return Ok(done),
                 }
             }
         }
         let Some(mut selection) = clipboard.open(deadline)? else {
-            return Ok(Replaced::Changed);
+            return Ok(KEPT);
         };
         let Some(hash) = self.live_identity(origin, selection.as_mut())? else {
-            return Ok(Replaced::Changed);
+            return Ok(KEPT);
         };
         let survives = self
             .store_read()
             .ok()
             .and_then(|guard| guard.as_ref()?.has_live_content(&hash).ok());
         if survives != Some(false) {
-            return Ok(Replaced::Changed);
+            return Ok(KEPT);
         }
-        let held = doomed.hashes.contains(&hash)
-            || lock(&self.live.known).iter().any(|known| {
-                known.hashes.contains(&hash)
-                    && (removed(&known.ids)
-                        || (known.restored
-                            && known
-                                .text
-                                .as_ref()
-                                .is_some_and(|text| doomed.texts.contains(text))))
-            });
-        if !held {
-            return Ok(Replaced::Changed);
+        // The removed clips this content is.
+        let mut held: Vec<uuid::Uuid> = doomed
+            .hashes
+            .iter()
+            .filter(|(_, stored)| *stored == hash)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut restored = false;
+        for known in lock(&self.live.known)
+            .iter()
+            .filter(|known| known.hashes.contains(&hash))
+        {
+            if removed(&known.ids) {
+                held.extend(&known.ids);
+            }
+            restored |= known.restored
+                && known
+                    .text
+                    .as_ref()
+                    .is_some_and(|text| doomed.texts.contains(text));
         }
-        Ok(selection.replace_if_unchanged(Replacement::Empty))
+        if held.is_empty() && !restored {
+            return Ok(KEPT);
+        }
+        Ok(self.replace(origin, selection, doomed, &held))
+    }
+
+    /// Empty `selection`, which holds the removed clips `held`, or put the
+    /// next clip there when the newest was among them.
+    fn replace(
+        &self,
+        origin: &str,
+        selection: Box<dyn LiveSelection + '_>,
+        doomed: &Doomed,
+        held: &[uuid::Uuid],
+    ) -> (Replaced, bool) {
+        let next = doomed
+            .newest
+            .filter(|newest| held.contains(newest))
+            .and_then(|_| self.next_clip());
+        match next {
+            Some((id, payloads)) => {
+                let outcome = self.write_back(origin, &payloads, || {
+                    selection.replace_if_unchanged(Replacement::Content(&payloads))
+                });
+                if outcome == Replaced::Done {
+                    self.remember_written(&[id], &payloads);
+                }
+                (outcome, true)
+            }
+            None => (selection.replace_if_unchanged(Replacement::Empty), false),
+        }
+    }
+
+    /// The newest clip left, unless its content was not kept.
+    fn next_clip(&self) -> Option<Stored> {
+        let guard = self.store_read().ok()?;
+        let store = guard.as_ref()?;
+        let id = store.list_history(1, 0, false).ok()?.first()?.id;
+        let (_, payloads) = store.get_clip(id).ok()??;
+        (!payloads.is_empty()).then_some((id, payloads))
+    }
+
+    /// Run `write` as our own: its capture is not stored, counted or moved.
+    #[cfg_attr(
+        not(any(linux_x11, linux_wayland, macos_backend)),
+        allow(unused_variables, clippy::unused_self)
+    )]
+    fn write_back(
+        &self,
+        origin: &str,
+        payloads: &[(String, Vec<u8>)],
+        write: impl FnOnce() -> Replaced,
+    ) -> Replaced {
+        let write = || match write() {
+            Replaced::Done => Ok(()),
+            other => Err(other),
+        };
+        #[cfg(linux_wayland)]
+        if origin == "wayland" {
+            let offered = clipmonger_backend_wayland::transfer::with_text_twin(payloads);
+            return self
+                .wayland_self_write(&offered, write)
+                .map_or_else(|other| other, |()| Replaced::Done);
+        }
+        #[cfg(linux_x11)]
+        let written = self.x11_self_write(payloads, write);
+        #[cfg(all(not(linux_x11), any(linux_wayland, macos_backend)))]
+        let written = self.self_write_with(payloads, None, origin, write);
+        #[cfg(not(any(linux_x11, linux_wayland, macos_backend)))]
+        let written = write();
+        written.map_or_else(|other| other, |()| Replaced::Done)
     }
 
     /// The content identity a capture of `selection` would store; `None` for
