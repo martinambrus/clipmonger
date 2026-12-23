@@ -34,8 +34,8 @@ use clipmonger_platform::traits::{
     AutostartManager, ClipboardMonitor, ClipboardTransfer, HotkeyManager, PasteEngine,
 };
 use clipmonger_platform::types::{
-    AppId, CaptureOrigin, ClipRef, HotkeyId, PasteStrategy, PasteTarget, PlatformHandle,
-    SubscribeKind,
+    AppId, CaptureEvent, CaptureOrigin, ClipRef, HotkeyId, PasteStrategy, PasteTarget,
+    PlatformHandle, SubscribeKind,
 };
 use x11rb::connection::Connection as _;
 use x11rb::protocol::xproto::{
@@ -4266,7 +4266,7 @@ struct HandoffOwner {
 }
 
 fn start_handoff_owner(display: &str, offered: &[&str], hold: bool) -> HandoffOwner {
-    start_handoff_owner_that(display, offered, hold, false, None)
+    start_handoff_owner_that(display, offered, hold, false, None, "CLIPBOARD")
 }
 
 fn set_wm_class(conn: &impl x11rb::connection::Connection, win: Window, class: &[u8]) {
@@ -4291,13 +4291,14 @@ fn start_handoff_owner_that(
     hold: bool,
     leaves: bool,
     wm_class: Option<&[u8]>,
+    selection: &str,
 ) -> HandoffOwner {
     let (conn, win) = make_scratch(display).expect("owner window");
     // Named before it owns, so a monitor judges the copy by this class.
     if let Some(class) = wm_class {
         set_wm_class(&conn, win, class);
     }
-    let clipboard = intern(&conn, b"CLIPBOARD");
+    let clipboard = intern(&conn, selection.as_bytes());
     let targets = intern(&conn, b"TARGETS");
     let utf8 = intern(&conn, b"UTF8_STRING");
     let save_targets = intern(&conn, b"SAVE_TARGETS");
@@ -4578,7 +4579,14 @@ fn save_targets_conversion_takes_over_from_an_owner_that_left() {
         .expect("monitor subscribe");
     let (conn, win) = make_scratch(&display).expect("requestor window");
     let manager_win = wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
-    let owner = start_handoff_owner_that(&display, &["TARGETS", "UTF8_STRING"], false, true, None);
+    let owner = start_handoff_owner_that(
+        &display,
+        &["TARGETS", "UTF8_STRING"],
+        false,
+        true,
+        None,
+        "CLIPBOARD",
+    );
 
     ask_handoff(Handoff::Conversion, &conn, win, manager_win);
     assert_ne!(
@@ -4630,7 +4638,14 @@ fn denylisted_copy_is_ignored_app(test: &str, offered: &[&str]) -> Option<bool> 
     monitor
         .subscribe(&[SubscribeKind::Clipboard])
         .expect("monitor subscribe");
-    let owner = start_handoff_owner_that(&display, offered, false, false, Some(DENIED_CLASS));
+    let owner = start_handoff_owner_that(
+        &display,
+        offered,
+        false,
+        false,
+        Some(DENIED_CLASS),
+        "CLIPBOARD",
+    );
     let event = poll_until(Duration::from_secs(5), || {
         monitor
             .poll(Duration::from_millis(100))
@@ -4698,4 +4713,50 @@ fn save_targets_message_refuses_a_denylisted_owner() {
         PLAIN,
         Some(DENIED_CLASS),
     );
+}
+
+/// The next capture of a copy that `class` makes on `selection`.
+fn event_of_a_copy_by(
+    display: &str,
+    monitor: &mut X11Monitor,
+    offered: &[&str],
+    class: &[u8],
+    selection: &str,
+) -> CaptureEvent {
+    let owner = start_handoff_owner_that(display, offered, false, false, Some(class), selection);
+    let event = monitor
+        .poll(Duration::from_secs(5))
+        .expect("poll")
+        .pop()
+        .expect("capture");
+    stop_owner(&owner.stop, owner.handle);
+    event
+}
+
+#[test]
+fn a_capture_names_the_program_it_came_from() {
+    let Some((_guard, xvfb)) = fixture("a_capture_names_the_program_it_came_from") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(true, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard, SubscribeKind::Primary])
+        .expect("monitor subscribe");
+    let _ = monitor.poll(Duration::from_millis(200)).expect("drain");
+    let class = b"editor\0Editor\0";
+
+    for (selection, origin) in [
+        ("CLIPBOARD", CaptureOrigin::Clipboard),
+        ("PRIMARY", CaptureOrigin::Primary),
+    ] {
+        let offered = ["TARGETS", "UTF8_STRING"];
+        let event = event_of_a_copy_by(&display, &mut monitor, &offered, class, selection);
+        assert_eq!(event.origin, origin);
+        assert_eq!(event.source_apps, ["editor", "Editor"], "{selection}");
+        let hinted = event_of_a_copy_by(&display, &mut monitor, HINTED, class, selection);
+        assert!(hinted.sensitive, "{selection}");
+        assert_eq!(hinted.source_apps, Vec::<String>::new(), "{selection}");
+    }
 }

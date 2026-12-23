@@ -219,23 +219,28 @@ impl Selection<'_> {
             .flatten()
             .collect();
         let hinted = names.iter().any(|name| name == PASSWORD_HINT);
-        let ignored = !hinted && !self.live.denylist.is_empty() && {
-            crate::source_identity::owner_identities(
-                &self.conn,
-                &self.atoms,
-                self.owner,
-                self.deadline,
+        let mut ids = Vec::new();
+        if !hinted {
+            session::bounded(&self.conn, self.deadline, || {
+                ids = crate::source_identity::owner_identities(
+                    &self.conn,
+                    &self.atoms,
+                    self.owner,
+                    self.deadline,
+                );
+            });
+        }
+        let ignored = ids.iter().any(|id| {
+            clipmonger_platform::paste_policy::program_matches(
+                &[&id.to_lowercase()],
+                &self.live.denylist,
             )
-            .iter()
-            .any(|id| {
-                clipmonger_platform::paste_policy::program_matches(
-                    &[&id.to_lowercase()],
-                    &self.live.denylist,
-                )
-            })
-        };
+        });
         self.event.sensitive = hinted || ignored;
         self.event.ignored_app = ignored;
+        if !ignored {
+            self.event.source_apps = ids;
+        }
         self.event.offers = crate::monitor::format_offers(&names);
         Ok(())
     }

@@ -89,19 +89,7 @@ impl X11Monitor {
     /// Returns [`Error::Unavailable`] without an X session, or while too many
     /// earlier workers are still stuck on a silent server.
     pub fn connect(display: Option<&str>, opts: MonitorOpts) -> Result<Self> {
-        Self::connect_with_source_policy(display, opts, Arc::new(|| false))
-    }
-
-    /// Connect with a live policy deciding whether capture needs source identities.
-    ///
-    /// # Errors
-    /// Returns [`Error::Unavailable`] without an X session.
-    pub fn connect_with_source_policy(
-        display: Option<&str>,
-        opts: MonitorOpts,
-        source_policy: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Result<Self> {
-        Self::connect_with_capture_snapshot(display, opts, source_policy, Arc::new(|_| None))
+        Self::connect_with_capture_snapshot(display, opts, Arc::new(|_| None))
     }
 
     /// Connect with the transfer's snapshot for newly subscribed copies.
@@ -111,12 +99,11 @@ impl X11Monitor {
     pub fn connect_with_capture_snapshot(
         display: Option<&str>,
         opts: MonitorOpts,
-        source_policy: Arc<dyn Fn() -> bool + Send + Sync>,
         snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
     ) -> Result<Self> {
         #[cfg(not(unix))]
         {
-            let _ = (display, opts, source_policy);
+            let _ = (display, opts, snapshot_policy);
             return Err(Error::Unavailable(
                 "x11 monitor needs a Unix X11 session".to_string(),
             ));
@@ -134,7 +121,6 @@ impl X11Monitor {
                 run_worker(
                     worker_display.as_deref(),
                     opts,
-                    source_policy,
                     snapshot_policy,
                     worker_shared,
                     worker_stop,
@@ -292,7 +278,6 @@ struct Worker {
     win: Window,
     atoms: Atoms,
     opts: MonitorOpts,
-    source_policy: Arc<dyn Fn() -> bool + Send + Sync>,
     snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
@@ -314,7 +299,6 @@ struct Worker {
 fn run_worker(
     display: Option<&str>,
     opts: MonitorOpts,
-    source_policy: Arc<dyn Fn() -> bool + Send + Sync>,
     snapshot_policy: Arc<dyn Fn(Window) -> Option<String> + Send + Sync>,
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
@@ -354,7 +338,6 @@ fn run_worker(
         win,
         atoms,
         opts,
-        source_policy,
         snapshot_policy,
         shared,
         stop,
@@ -654,12 +637,10 @@ impl Worker {
         let Some(names) = self.selection_offers(self.atoms.clipboard)? else {
             return Ok(());
         };
-        let (sensitive, ignored_app, source_apps) = classify_owner(
-            &names,
-            &self.opts.denylist,
-            || (self.source_policy)(),
-            || self.owner_class(self.atoms.clipboard),
-        );
+        let (sensitive, ignored_app, source_apps) =
+            classify_owner(&names, &self.opts.denylist, true, || {
+                self.owner_class(self.atoms.clipboard)
+            });
         let offers = format_offers(&names);
         push_event(
             &self.shared,
@@ -731,19 +712,16 @@ impl Worker {
             .selection_offers(self.atoms.primary)?
             .unwrap_or_default();
         self.deferred.check_terminal()?;
-        // PRIMARY captures carry no source identities.
-        let (sensitive, ignored_app, _) = classify_owner(
-            &names,
-            &self.opts.denylist,
-            || false,
-            || self.owner_class(self.atoms.primary),
-        );
+        let (sensitive, ignored_app, source_apps) =
+            classify_owner(&names, &self.opts.denylist, true, || {
+                self.owner_class(self.atoms.primary)
+            });
         let offers = format_offers(&names);
         push_event(
             &self.shared,
             CaptureEvent {
                 ignored_app,
-                source_apps: Vec::new(),
+                source_apps,
                 native_sequence: None,
                 initial: self.primary_initial,
                 selection_indicator: None,
@@ -817,12 +795,9 @@ impl Worker {
             .into_iter()
             .flatten()
             .collect();
-        let (sensitive, ..) = classify_owner(
-            &names,
-            &self.opts.denylist,
-            || false,
-            || self.owner_class(self.atoms.clipboard),
-        );
+        let (sensitive, ..) = classify_owner(&names, &self.opts.denylist, false, || {
+            self.owner_class(self.atoms.clipboard)
+        });
         Ok((!sensitive).then_some(targets))
     }
 
@@ -1098,11 +1073,12 @@ fn capture_event_token(event: &xfixes::SelectionNotifyEvent) -> String {
 
 /// Whether a capture is sensitive (password-manager hint or denylisted owner),
 /// whether only the denylist makes it so, and the source identities it
-/// carries, resolving the owner at most once.
+/// carries if `identify` is set, resolving the owner at most once. A
+/// sensitive copy is never named.
 fn classify_owner(
     names: &[String],
     denylist: &[String],
-    split: impl FnOnce() -> bool,
+    identify: bool,
     resolve: impl FnOnce() -> String,
 ) -> (bool, bool, Vec<String>) {
     let class = std::cell::LazyCell::new(resolve);
@@ -1112,19 +1088,16 @@ fn classify_owner(
         !class.is_empty() && clipmonger_platform::paste_policy::program_matches(&[&class], denylist)
     };
     let sensitive = hinted || ignored_app;
-    let source_apps = capture_source_apps(!sensitive && split(), || class.clone());
+    let source_apps = if identify && !sensitive {
+        class
+            .split('\0')
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
     (sensitive, ignored_app, source_apps)
-}
-
-fn capture_source_apps(split: bool, read: impl FnOnce() -> String) -> Vec<String> {
-    if !split {
-        return Vec::new();
-    }
-    read()
-        .split('\0')
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 #[cfg(test)]
@@ -1146,11 +1119,11 @@ mod capture_token_tests {
 }
 
 #[cfg(test)]
-mod source_policy_tests {
+mod source_identity_tests {
     #[test]
     fn an_owner_is_resolved_at_most_once_per_copy() {
         let hint = vec![super::PASSWORD_HINT.to_string()];
-        for (names, denylist, split, expected) in [
+        for (names, denylist, identify, expected) in [
             (vec![], vec!["keepass".to_string()], true, 1),
             (vec![], vec![], true, 1),
             (vec![], vec!["keepass".to_string()], false, 1),
@@ -1158,16 +1131,11 @@ mod source_policy_tests {
             (hint, vec!["keepass".to_string()], true, 0),
         ] {
             let queries = std::cell::Cell::new(0);
-            super::classify_owner(
-                &names,
-                &denylist,
-                || split,
-                || {
-                    queries.set(queries.get() + 1);
-                    "libreoffice\0".into()
-                },
-            );
-            assert_eq!(queries.get(), expected, "{names:?} {denylist:?} {split}");
+            super::classify_owner(&names, &denylist, identify, || {
+                queries.set(queries.get() + 1);
+                "libreoffice\0".into()
+            });
+            assert_eq!(queries.get(), expected, "{names:?} {denylist:?} {identify}");
         }
     }
 
@@ -1176,22 +1144,9 @@ mod source_policy_tests {
         let hint = vec![super::PASSWORD_HINT.to_string()];
         for (names, denylist) in [(hint, vec![]), (vec![], vec!["keepass".to_string()])] {
             let (sensitive, _, source_apps) =
-                super::classify_owner(&names, &denylist, || true, || "keepassxc\0".into());
+                super::classify_owner(&names, &denylist, true, || "keepassxc\0".into());
             assert!(sensitive, "{names:?} {denylist:?}");
             assert_eq!(source_apps, Vec::<String>::new(), "{names:?} {denylist:?}");
-        }
-    }
-
-    #[test]
-    fn office_split_queries_owner_class_only_when_needed() {
-        for split in [false, true] {
-            let queries = std::cell::Cell::new(0);
-            let ids = super::capture_source_apps(split, || {
-                queries.set(queries.get() + 1);
-                "libreoffice\0libreoffice-writer\0".into()
-            });
-            assert_eq!(queries.get(), usize::from(split));
-            assert_eq!(ids.len(), if split { 2 } else { 0 });
         }
     }
 }
@@ -1335,7 +1290,6 @@ mod lifecycle_tests {
                     denylist: Vec::new(),
                     max_bytes: 64,
                 },
-                source_policy: Arc::new(|| false),
                 snapshot_policy: Arc::new(|_| None),
                 shared: Arc::default(),
                 stop: Arc::default(),
