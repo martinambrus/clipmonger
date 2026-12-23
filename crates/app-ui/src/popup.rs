@@ -575,18 +575,13 @@ impl PopupVm {
             return strings::text("popup.paused").to_string();
         }
         let count = if let Some(total) = self.result_total {
-            strings::text("popup.results").replace("{count}", &total.to_string())
-        } else if let Some(total) = self.history_total {
-            strings::text("popup.count").replace("{count}", &total.to_string())
+            strings::counted("popup.results", total)
         } else {
-            strings::text("popup.count").replace(
-                "{count}",
-                &self
-                    .compact_rows
-                    .as_ref()
-                    .map_or(self.clips.len(), Vec::len)
-                    .to_string(),
-            )
+            let total = self
+                .history_total
+                .or_else(|| self.compact_rows.as_ref().map(Vec::len))
+                .unwrap_or(self.clips.len());
+            strings::counted("popup.count", total)
         };
         match self.capture_note {
             Some(id) => format!("{count} · {}", strings::text(id)),
@@ -692,6 +687,15 @@ impl PopupVm {
 #[cfg(test)]
 mod compact_row_tests {
     use super::*;
+
+    #[test]
+    fn status_line_counts_one_in_the_singular() {
+        let mut vm = PopupVm::new();
+        vm.set_history_total(Some(1));
+        assert_eq!(vm.status_line(), "1 item");
+        vm.set_result_total(Some(1));
+        assert_eq!(vm.status_line(), "1 result");
+    }
 
     #[test]
     fn status_line_carries_the_capture_note() {
