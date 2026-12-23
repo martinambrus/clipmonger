@@ -2235,9 +2235,9 @@ mod native_input_tests {
         app.logic(&ctx, WindowKind::Popup);
         let picked = commands.try_iter().collect::<Vec<_>>();
         if permanent {
-            assert_eq!(
-                picked,
-                vec![UiCmd::ExecPermanent(uuid::Uuid::from_u128(1002))]
+            assert!(
+                matches!(picked.as_slice(),[UiCmd::ExecPermanent(id,..)] if *id == uuid::Uuid::from_u128(1002)),
+                "{picked:?}"
             );
         } else {
             assert!(

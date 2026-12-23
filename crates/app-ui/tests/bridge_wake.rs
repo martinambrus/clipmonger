@@ -484,7 +484,7 @@ fn clipboard_only_paste_reply_produces_the_manual_paste_notice() {
     let (tx, rx) = Bridge::spawn(Box::new(CopyTransport));
     for cmd in [
         UiCmd::PasteClipTo(uuid::Uuid::nil(), None, 0, None),
-        UiCmd::ExecPermanent(uuid::Uuid::nil()),
+        UiCmd::ExecPermanent(uuid::Uuid::nil(), None, 0, None),
     ] {
         tx.send(cmd).unwrap();
         assert!(

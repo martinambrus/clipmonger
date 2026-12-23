@@ -464,7 +464,7 @@ impl Rig {
     fn cmds(&self) -> Vec<UiCmd> {
         let mut all = std::mem::take(&mut *self.backlog.lock().expect("backlog"));
         all.extend(self.cmds.lock().expect("commands").try_iter());
-        all
+        all.into_iter().map(timeless).collect()
     }
 
     fn desired(&self) -> Desired {
@@ -677,6 +677,16 @@ fn still_young(started: Instant, limit_ms: u64) -> bool {
 // ---------------------------------------------------------------------------
 // 1. Start
 // ---------------------------------------------------------------------------
+
+/// `cmd` without the wall-clock pick time, which no expectation can name.
+fn timeless(cmd: UiCmd) -> UiCmd {
+    match cmd {
+        UiCmd::ExecPermanent(id, target, _, gesture) => {
+            UiCmd::ExecPermanent(id, target, 0, gesture)
+        }
+        other => other,
+    }
+}
 
 // rule 1: new sends exactly the start commands, in order, and nothing else
 #[test]
@@ -5265,7 +5275,10 @@ fn rule_list_rows_are_hovered_and_picked_across_their_width() {
         finish_popup_pick(&mut rig);
         let commands = rig.cmds();
         if permanent {
-            assert_eq!(commands, vec![UiCmd::ExecPermanent(id(1002))]);
+            assert_eq!(
+                commands,
+                vec![UiCmd::ExecPermanent(id(1002), None, 0, None)]
+            );
         } else {
             assert!(
                 matches!(commands.as_slice(), [UiCmd::PasteClipTo(picked, ..)] if *picked == id(2)),
@@ -5446,7 +5459,10 @@ fn active_list_permanent_navigation_and_history_actions_are_isolated() {
     rig.key(egui::Key::Enter);
     rig.show();
     finish_popup_pick(&mut rig);
-    assert_eq!(rig.cmds(), vec![UiCmd::ExecPermanent(id(1003))]);
+    assert_eq!(
+        rig.cmds(),
+        vec![UiCmd::ExecPermanent(id(1003), None, 0, None)]
+    );
 }
 
 fn filtered_permanent_pick(mouse: bool) {
@@ -5465,7 +5481,10 @@ fn filtered_permanent_pick(mouse: bool) {
         rig.show();
     }
     finish_popup_pick(&mut rig);
-    assert_eq!(rig.cmds(), vec![UiCmd::ExecPermanent(id(1002))]);
+    assert_eq!(
+        rig.cmds(),
+        vec![UiCmd::ExecPermanent(id(1002), None, 0, None)]
+    );
 }
 
 #[test]
@@ -5536,7 +5555,10 @@ fn active_list_configured_chords_use_each_event_modifiers() {
     rig.key(egui::Key::F24);
     rig.show();
     finish_popup_pick(&mut rig);
-    assert_eq!(rig.cmds(), vec![UiCmd::ExecPermanent(id(1001))]);
+    assert_eq!(
+        rig.cmds(),
+        vec![UiCmd::ExecPermanent(id(1001), None, 0, None)]
+    );
 }
 
 fn scroll_controls(permanent: bool) {
@@ -5592,7 +5614,10 @@ fn scroll_controls(permanent: bool) {
     finish_popup_pick(&mut rig);
     let commands = rig.cmds();
     if permanent {
-        assert_eq!(commands, vec![UiCmd::ExecPermanent(id(1060))]);
+        assert_eq!(
+            commands,
+            vec![UiCmd::ExecPermanent(id(1060), None, 0, None)]
+        );
     } else {
         assert!(
             commands
@@ -5682,7 +5707,7 @@ fn active_list_search_editing_and_focused_widget_activation_stay_separate() {
     assert!(!rig
         .cmds()
         .iter()
-        .any(|c| matches!(c, UiCmd::ExecPermanent(_) | UiCmd::PasteClipTo(..))));
+        .any(|c| matches!(c, UiCmd::ExecPermanent(..) | UiCmd::PasteClipTo(..))));
 }
 
 #[test]
@@ -5790,7 +5815,10 @@ fn query_edit_then_navigation_pick(permanent: bool) {
     finish_popup_pick(&mut rig);
     let commands = rig.cmds();
     if permanent {
-        assert_eq!(commands, vec![UiCmd::ExecPermanent(id(1002))]);
+        assert_eq!(
+            commands,
+            vec![UiCmd::ExecPermanent(id(1002), None, 0, None)]
+        );
     } else {
         assert!(
             matches!(commands.as_slice(), [UiCmd::PasteClipTo(picked,..)] if *picked == id(2)),

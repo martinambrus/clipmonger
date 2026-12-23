@@ -369,7 +369,10 @@ impl PopupApp {
                     config.perm_source = Some(config.perm_vm.active_group);
                 }
             }
-            popup::VmEffect::ExecPermanent(id) => self.feed(Event::PickPermanent { id }),
+            popup::VmEffect::ExecPermanent(id) => self.feed(Event::PickPermanent {
+                id,
+                picked_ms: now_ms(),
+            }),
             popup::VmEffect::Edit(id) => self.open_editor(id),
         }
     }

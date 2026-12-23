@@ -89,6 +89,8 @@ pub enum Event {
     PickPermanent {
         /// The picked permanent.
         id: Uuid,
+        /// Wall-clock unix time of the pick, in milliseconds.
+        picked_ms: i64,
     },
     /// The host confirms the popup window is hidden now.
     Hidden,
@@ -151,6 +153,14 @@ enum Picked {
     Many(Vec<Uuid>),
 }
 
+/// A picked permanent that waits for the popup to be hidden.
+#[derive(Clone, Copy, Debug)]
+struct PendingExec {
+    id: Uuid,
+    picked_ms: i64,
+    context: Context,
+}
+
 /// The shell state machine.
 #[derive(Clone, Debug)]
 pub struct Shell {
@@ -162,7 +172,7 @@ pub struct Shell {
     focus_hide_at: Option<Millis>,
     hidden_at: Option<Millis>,
     pending_paste: Option<PendingPaste>,
-    pending_exec: Option<Uuid>,
+    pending_exec: Option<PendingExec>,
     quit_at: Option<Millis>,
 }
 
@@ -416,13 +426,18 @@ impl Shell {
 
     /// Hide the popup and execute the picked permanent once the popup is
     /// confirmed hidden (see [`Shell::tick`]).
-    fn on_pick_permanent(&mut self, id: Uuid) -> Vec<Effect> {
+    fn on_pick_permanent(&mut self, id: Uuid, picked_ms: i64) -> Vec<Effect> {
         if !self.want.popup_open {
             return Vec::new();
         }
+        let context = self.context;
         let mut effects = vec![Effect::AllowForeground];
         effects.extend(self.hide(None));
-        self.pending_exec = Some(id);
+        self.pending_exec = Some(PendingExec {
+            id,
+            picked_ms,
+            context,
+        });
         effects
     }
 
@@ -523,11 +538,13 @@ impl Shell {
     ///   immediately with a target or from [`Shell::tick`] without one.
     /// - `PickMany { ids, picked_ms }`: follows `Pick`, sending
     ///   `PasteClipsTo`.
-    /// - `PickPermanent { id }`: only while open. The effects `AllowForeground`,
-    ///   `Hide` (a hide as above), nothing more now, whatever the context holds:
-    ///   the exec waits as pending and [`Shell::tick`] sends `ExecPermanent(id)`
-    ///   (it has no target, the daemon pastes into the foreground window). Any
-    ///   open drops it, like a pending paste.
+    /// - `PickPermanent { id, picked_ms }`: only while open. The context is
+    ///   captured, then the effects `AllowForeground` and `Hide` (a hide as
+    ///   above), nothing more now, also with a target: the exec waits as
+    ///   pending and [`Shell::tick`] sends
+    ///   `ExecPermanent(id, target, picked_ms, gesture)` (without a target the
+    ///   daemon pastes into the foreground window). Any open drops it, like a
+    ///   pending paste.
     /// - `Hidden`: only while closed; stores `now` as the confirmed-hidden time
     ///   unless one is stored already (the first confirmation counts).
     /// - `Key`: clears the error line.
@@ -550,7 +567,7 @@ impl Shell {
                 transform,
             } => self.on_pick(Picked::One(id, Some(transform)), picked_ms),
             Event::PickMany { ids, picked_ms } => self.on_pick(Picked::Many(ids), picked_ms),
-            Event::PickPermanent { id } => self.on_pick_permanent(id),
+            Event::PickPermanent { id, picked_ms } => self.on_pick_permanent(id, picked_ms),
             Event::Hidden => self.on_hidden(now),
             Event::Key => self.on_key(),
             Event::Refresh => Self::on_refresh(),
@@ -565,7 +582,7 @@ impl Shell {
     /// `Send(PasteClipTo(id, None, picked_ms, gesture))` once the popup is
     /// closed, a confirmed-hidden time is stored and
     /// `now >= hidden_at + PASTE_DELAY_MS`; a pending permanent exec is
-    /// released as `Send(ExecPermanent(id))` under the same condition. Exit is
+    /// released as `Send(ExecPermanent(..))` under the same condition. Exit is
     /// set once a Quit is stored and `now >= quit + QUIT_TIMEOUT_MS`; it stays
     /// set.
     /// For a pending `PickAs`, the released command is `Send(PasteClipAs)`
@@ -586,11 +603,16 @@ impl Shell {
                 }
             }
         }
-        if let Some(id) = self.pending_exec {
+        if let Some(pending) = self.pending_exec {
             if let Some(hidden_at) = self.hidden_at {
                 if !self.want.popup_open && now >= hidden_at.saturating_add(PASTE_DELAY_MS) {
                     self.pending_exec = None;
-                    effects.push(Effect::Send(UiCmd::ExecPermanent(id)));
+                    effects.push(Effect::Send(UiCmd::ExecPermanent(
+                        pending.id,
+                        pending.context.target,
+                        pending.picked_ms,
+                        pending.context.gesture,
+                    )));
                 }
             }
         }

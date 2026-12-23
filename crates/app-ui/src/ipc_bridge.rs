@@ -128,8 +128,8 @@ pub enum UiCmd {
     PermGroupCreate(String),
     /// Delete one permanent group.
     PermGroupDelete(String),
-    /// Execute one permanent.
-    ExecPermanent(Uuid),
+    /// Execute one permanent: id, target window, pick time, gesture.
+    ExecPermanent(Uuid, Option<u64>, i64, Option<u64>),
     /// Put one permanent on the clipboard without pasting it (the tray menu).
     CopyPermanent(Uuid),
     /// Fetch database diagnostics; `true` also runs the integrity check.
@@ -400,7 +400,11 @@ fn params_supported(
         "paste.execute" => (PASTE_BASE_PARAMS, "popup.paste_as_daemon_old"),
         // An older service ignores the list and deletes nothing.
         "history.delete" => (&["clip"], "popup.several_daemon_old"),
-        "permanent.exec" => (&["id", "notify"], "tray.copy_daemon_old"),
+        // A service that ignores where to paste still pastes into the front.
+        "permanent.exec" => (
+            &["id", "notify", "picked_ms", "target_hwnd", "gesture"],
+            "tray.copy_daemon_old",
+        ),
         _ => return Ok(()),
     };
     let extra: Vec<&str> = params
@@ -469,7 +473,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::PermGroups => "permanent.groups",
         UiCmd::PermGroupCreate(_) => "permanent.group_create",
         UiCmd::PermGroupDelete(_) => "permanent.group_delete",
-        UiCmd::ExecPermanent(_) | UiCmd::CopyPermanent(_) => "permanent.exec",
+        UiCmd::ExecPermanent(..) | UiCmd::CopyPermanent(_) => "permanent.exec",
         UiCmd::DbInfo(_) => "db.info",
         UiCmd::DbCompact => "db.compact",
         UiCmd::BackupCreate(_) => "backup.create",
@@ -567,8 +571,12 @@ pub fn params_for(cmd: &UiCmd) -> Value {
             let clips = serde_json::json!({ "clips": ids });
             paste_params(clips, *target, *picked_ms, *gesture)
         }
-        UiCmd::PermDelete(id) | UiCmd::ExecPermanent(id) => {
+        UiCmd::PermDelete(id) => {
             serde_json::json!({ "id": id.to_string() })
+        }
+        UiCmd::ExecPermanent(id, target, picked_ms, gesture) => {
+            let permanent = serde_json::json!({ "id": id.to_string() });
+            paste_params(permanent, *target, *picked_ms, *gesture)
         }
         UiCmd::CopyPermanent(id) => {
             serde_json::json!({ "id": id.to_string(), "deliver": "clipboard", "notify": true })
@@ -684,7 +692,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             }
         }
         (
-            UiCmd::ExecPermanent(_)
+            UiCmd::ExecPermanent(..)
             | UiCmd::PasteClipTo(..)
             | UiCmd::PasteClipsTo(..)
             | UiCmd::PasteClipAs(..),
@@ -692,7 +700,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         ) if body.get("toast").and_then(Value::as_str) == Some("paste.manual") => {
             UiEvent::PasteNotice(crate::strings::text("paste.manual").into())
         }
-        (UiCmd::ExecPermanent(id), Ok(_)) => UiEvent::PasteDone(id),
+        (UiCmd::ExecPermanent(id, ..), Ok(_)) => UiEvent::PasteDone(id),
         (UiCmd::CopyPermanent(_), Ok(_)) => UiEvent::PermanentCopied,
         (UiCmd::PasteClipTo(id, ..) | UiCmd::PasteClipAs(id, ..), Ok(_)) => UiEvent::PasteDone(id),
         // No single clip was pasted.
@@ -816,7 +824,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::PasteClipTo(..) | UiCmd::PasteClipsTo(..) | UiCmd::PasteClipAs(..), Err(error)) => {
             UiEvent::PasteFailed(error.message)
         }
-        (UiCmd::ExecPermanent(id), Err(error)) => UiEvent::ExecFailed(id, error),
+        (UiCmd::ExecPermanent(id, ..), Err(error)) => UiEvent::ExecFailed(id, error),
         (UiCmd::CopyPermanent(_), Err(error)) => UiEvent::PermanentCopyFailed(error),
     }
 }

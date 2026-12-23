@@ -162,7 +162,7 @@ impl Rig {
     }
 
     fn cmds(&self) -> Vec<UiCmd> {
-        self.cmds.try_iter().collect()
+        self.cmds.try_iter().map(timeless).collect()
     }
 
     fn show(&mut self) -> Vec<Painted> {
@@ -227,7 +227,7 @@ impl Rig {
                 also(cmd)
                     || matches!(
                         cmd,
-                        UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..) | UiCmd::ExecPermanent(_)
+                        UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..) | UiCmd::ExecPermanent(..)
                     )
             })
             .collect()
@@ -246,6 +246,16 @@ fn pasted(commands: &[UiCmd]) -> Uuid {
     match commands {
         [UiCmd::PasteClipTo(clip, ..)] => *clip,
         other => panic!("expected one normal paste: {other:?}"),
+    }
+}
+
+/// `cmd` without the wall-clock pick time, which no expectation can name.
+fn timeless(cmd: UiCmd) -> UiCmd {
+    match cmd {
+        UiCmd::ExecPermanent(id, target, _, gesture) => {
+            UiCmd::ExecPermanent(id, target, 0, gesture)
+        }
+        other => other,
     }
 }
 
@@ -288,7 +298,10 @@ fn ctrl_1_runs_the_first_permanent_clip_of_a_group_tab() {
     rig.app.config().lock().expect("config").perm_source = Some(0);
     rig.show();
     rig.down(egui::Key::Num2, CTRL);
-    assert_eq!(rig.sent(), vec![UiCmd::ExecPermanent(id(1002))]);
+    assert_eq!(
+        rig.sent(),
+        vec![UiCmd::ExecPermanent(id(1002), Some(7), 0, None)]
+    );
 }
 
 #[test]
@@ -299,7 +312,10 @@ fn row_keys_count_permanent_clips_of_the_open_group_in_the_sets_layout() {
     rig.down(egui::Key::Num1, egui::Modifiers::ALT);
     rig.up(egui::Key::Num1);
     rig.down(egui::Key::Num4, CTRL);
-    assert_eq!(rig.sent(), vec![UiCmd::ExecPermanent(id(1002))]);
+    assert_eq!(
+        rig.sent(),
+        vec![UiCmd::ExecPermanent(id(1002), Some(7), 0, None)]
+    );
 }
 
 #[test]
@@ -627,8 +643,14 @@ fn a_configured_middle_click_acts_on_its_row() {
 #[test]
 fn a_middle_click_runs_a_permanent_clip_but_never_deletes_it() {
     for (action, expected) in [
-        ("paste", vec![UiCmd::ExecPermanent(id(1002))]),
-        ("paste_plain", vec![UiCmd::ExecPermanent(id(1002))]),
+        (
+            "paste",
+            vec![UiCmd::ExecPermanent(id(1002), Some(7), 0, None)],
+        ),
+        (
+            "paste_plain",
+            vec![UiCmd::ExecPermanent(id(1002), Some(7), 0, None)],
+        ),
         ("remove", vec![]),
         ("pin", vec![]),
     ] {

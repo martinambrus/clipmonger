@@ -20,7 +20,8 @@
 //!   `popup::VmEffect::GroupTab(u8)` and `VmEffect::ExecPermanent(Uuid)`.
 //!   `ipc_bridge::UiCmd::{ListPermanents, PermCreate(PermanentCreateParams),
 //!     PermUpdate(PermanentClip), PermDelete(Uuid), PermGroups,
-//!     PermGroupCreate(String), PermGroupDelete(String), ExecPermanent(Uuid)}`
+//!     PermGroupCreate(String), PermGroupDelete(String),
+//!     ExecPermanent(Uuid, Option<u64>, i64, Option<u64>)}`
 //!   `ipc_bridge::UiEvent::{Permanents(Value), PermanentSaved,
 //!     PermanentDeleted(Uuid), PermGroups(Value), PermGroupsChanged}`
 //!     with `permanent.*` wire params using `{"id": ..}`, never `{"clip": ..}`.
@@ -118,16 +119,16 @@ fn u1_vm_list_and_groups() {
 fn u2_bridge_wire_shapes() {
     let id = Uuid::parse_str(ID_B).unwrap();
     assert_eq!(
-        ipc_bridge::method_for(&UiCmd::ExecPermanent(id)),
+        ipc_bridge::method_for(&UiCmd::ExecPermanent(id, None, 0, None)),
         "permanent.exec"
     );
-    let params = ipc_bridge::params_for(&UiCmd::ExecPermanent(id));
-    assert_eq!(params, json!({ "id": id.to_string() }));
+    let params = ipc_bridge::params_for(&UiCmd::ExecPermanent(id, None, 0, None));
+    assert_eq!(params, json!({ "id": id.to_string(), "picked_ms": 0 }));
     assert!(
         params.get("clip").is_none(),
         "exec must not send clip: {params}"
     );
-    // The typed exec params agree with the bridge shape.
+    // The typed exec params name the clip as the bridge does.
     assert_eq!(
         serde_json::to_value(PermanentExecParams { id, deliver: None }).unwrap(),
         json!({ "id": id.to_string() })
@@ -278,7 +279,8 @@ fn u4_exec_result_mapping() {
     let id = Uuid::parse_str(ID_B).unwrap();
     for code in ["unavailable", "denied"] {
         let (tx, rx, _s) = spawn_canned(Err(IpcError::new(code, "no paste".to_string())));
-        tx.send(UiCmd::ExecPermanent(id)).expect("send exec");
+        tx.send(UiCmd::ExecPermanent(id, None, 0, None))
+            .expect("send exec");
         assert!(
             matches!(recv(&rx), UiEvent::ExecFailed(got, error)
                 if got == id && error == IpcError::new(code, "no paste".to_string())),
@@ -286,14 +288,16 @@ fn u4_exec_result_mapping() {
         );
     }
     let (tx, rx, _s) = spawn_canned(Err(IpcError::new("backend", "boom".to_string())));
-    tx.send(UiCmd::ExecPermanent(id)).expect("send exec");
+    tx.send(UiCmd::ExecPermanent(id, None, 0, None))
+        .expect("send exec");
     assert!(
         matches!(recv(&rx), UiEvent::ExecFailed(got, error)
             if got == id && error == IpcError::new("backend", "boom".to_string())),
         "backend error must map to ExecFailed"
     );
     let (tx, rx, seen) = spawn_canned(Ok(json!({ "ok": true })));
-    tx.send(UiCmd::ExecPermanent(id)).expect("send exec");
+    tx.send(UiCmd::ExecPermanent(id, None, 0, None))
+        .expect("send exec");
     match recv(&rx) {
         UiEvent::PasteDone(got) => assert_eq!(got, id),
         other => panic!("exec Ok must map to PasteDone, got {other:?}"),
@@ -302,7 +306,7 @@ fn u4_exec_result_mapping() {
         seen.lock().unwrap().clone(),
         vec![(
             "permanent.exec".to_string(),
-            json!({ "id": id.to_string() })
+            json!({ "id": id.to_string(), "picked_ms": 0 })
         )]
     );
 }
