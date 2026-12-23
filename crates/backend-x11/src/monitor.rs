@@ -51,6 +51,7 @@ pub struct X11Monitor {
     shared: Arc<Shared>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    display: Option<String>,
 }
 
 /// The worker's event queue and the condition the poller waits on, so a
@@ -85,7 +86,8 @@ impl X11Monitor {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unavailable`] without an X session.
+    /// Returns [`Error::Unavailable`] without an X session, or while too many
+    /// earlier workers are still stuck on a silent server.
     pub fn connect(display: Option<&str>, opts: MonitorOpts) -> Result<Self> {
         Self::connect_with_source_policy(display, opts, Arc::new(|| false))
     }
@@ -122,13 +124,15 @@ impl X11Monitor {
         #[cfg(unix)]
         {
             let display_name = session::display_name(display);
+            crate::abandoned::admit(display_name.as_deref())?;
             let shared = Arc::new(Shared::new(MonitorShared::default()));
             let stop = Arc::new(AtomicBool::new(false));
             let worker_shared = Arc::clone(&shared);
             let worker_stop = Arc::clone(&stop);
+            let worker_display = display_name.clone();
             let worker = std::thread::spawn(move || {
                 run_worker(
-                    display_name.as_deref(),
+                    worker_display.as_deref(),
                     opts,
                     source_policy,
                     snapshot_policy,
@@ -140,6 +144,7 @@ impl X11Monitor {
                 shared,
                 stop,
                 worker: Some(worker),
+                display: display_name,
             })
         }
     }
@@ -157,6 +162,8 @@ impl Drop for X11Monitor {
             // hold up the caller for as long as it stays stuck.
             if worker.is_finished() {
                 let _ = worker.join();
+            } else {
+                crate::abandoned::abandon(self.display.take(), worker);
             }
         }
     }
@@ -1208,6 +1215,38 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn workers_left_on_a_silent_server_are_limited() {
+        let server = crate::session::silent_server::SilentDisplay::new();
+        let connect = || {
+            let opts = MonitorOpts {
+                capture_primary: false,
+                debounce_ms: 0,
+                denylist: Vec::new(),
+                max_bytes: 1 << 20,
+            };
+            X11Monitor::connect(Some(&server.name), opts)
+        };
+        let monitors: Vec<_> = (0..4).map(|_| connect().expect("connect")).collect();
+        std::thread::scope(|scope| {
+            for monitor in monitors {
+                scope.spawn(move || drop(monitor));
+            }
+        });
+        let refused = connect().map(drop).map_err(|error| error.to_string());
+        assert!(
+            matches!(&refused, Err(why) if why.contains("too many")),
+            "{refused:?}"
+        );
+
+        server.hang_up();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while connect().is_err() {
+            assert!(Instant::now() < deadline, "no place was freed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
     fn exited_or_panicked_worker_delivers_queue_then_unavailable() {
         for panic in [false, true] {
             let shared = Arc::new(Shared::new(MonitorShared {
@@ -1228,6 +1267,7 @@ mod lifecycle_tests {
                 shared,
                 stop,
                 worker: Some(handle),
+                display: None,
             };
             let events = monitor.poll(Duration::ZERO).unwrap();
             assert_eq!(events.len(), 1);
@@ -1248,6 +1288,7 @@ mod lifecycle_tests {
             worker: Some(std::thread::spawn(move || {
                 let _ = stuck.recv();
             })),
+            display: None,
         };
         let (done, dropped) = mpsc::channel();
         std::thread::spawn(move || {
@@ -1315,6 +1356,7 @@ mod lifecycle_tests {
             shared,
             stop: Arc::new(AtomicBool::new(false)),
             worker: Some(handle),
+            display: None,
         };
         assert_eq!(monitor.poll(Duration::ZERO).unwrap().len(), 1);
         assert!(matches!(
@@ -1335,6 +1377,7 @@ mod lifecycle_tests {
             shared,
             stop: Arc::clone(&stop),
             worker: Some(handle),
+            display: None,
         };
         assert_eq!(monitor.poll(Duration::ZERO).unwrap(), []);
         stop.store(true, Ordering::Relaxed);

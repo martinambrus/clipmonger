@@ -3,12 +3,52 @@ use std::io::Read;
 use std::os::fd::{AsFd, AsRawFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use clipmonger_platform::types::{Error, Result};
 
 // Match X11's transfer deadline so an unresponsive source cannot stall capture.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// New workers are refused while this many are still blocked.
+const MAX_ABANDONED: usize = 4;
+
+/// Workers given up on inside a compositor round trip, which nothing can
+/// interrupt, so their number is limited instead.
+pub(crate) struct Abandoned(Mutex<Vec<JoinHandle<()>>>);
+
+impl Abandoned {
+    pub(crate) const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    fn workers(&self) -> std::sync::MutexGuard<'_, Vec<JoinHandle<()>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether another worker may be started.
+    pub(crate) fn admit(&self) -> Result<()> {
+        let mut workers = self.workers();
+        workers.retain(|worker| !worker.is_finished());
+        if workers.len() < MAX_ABANDONED {
+            Ok(())
+        } else {
+            Err(Error::Unavailable(
+                "wayland compositor not answering: too many workers still waiting".into(),
+            ))
+        }
+    }
+
+    /// Count `worker`, which its caller no longer waits for, until it
+    /// finishes.
+    pub(crate) fn park(&self, worker: JoinHandle<()>) {
+        self.workers().push(worker);
+    }
+}
+
+static ABANDONED: Abandoned = Abandoned::new();
 
 pub(crate) fn receive<T>(receiver: &Receiver<Result<T>>, deadline: Instant) -> Result<T> {
     receiver
@@ -29,17 +69,22 @@ pub(crate) fn run<T: Send + 'static>(
     deadline_after: Duration,
     operation: impl FnOnce(Instant) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    ABANDONED.admit()?;
     let deadline = Instant::now() + deadline_after;
     let (send, receive_result) = std::sync::mpsc::channel();
     // Setup can block inside the protocol library before a pipe is available.
     // Detaching here keeps that handshake within the caller's deadline too.
-    std::thread::Builder::new()
+    let worker = std::thread::Builder::new()
         .name("wayland-read".into())
         .spawn(move || {
             let _ = send.send(operation(deadline));
         })
         .map_err(|error| Error::Unavailable(format!("wayland read worker: {error}")))?;
-    receive(&receive_result, deadline)
+    let outcome = receive(&receive_result, deadline);
+    if outcome.is_err() && !worker.is_finished() {
+        ABANDONED.park(worker);
+    }
+    outcome
 }
 
 pub(crate) fn read_pipe(

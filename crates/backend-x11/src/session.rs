@@ -1789,6 +1789,42 @@ pub(crate) mod silent_server {
         bytes
     }
 
+    /// A display whose server accepts clients and says nothing until
+    /// [`Self::hang_up`].
+    pub(crate) struct SilentDisplay {
+        pub(crate) name: String,
+        held: std::sync::Arc<std::sync::Mutex<Option<Vec<std::net::TcpStream>>>>,
+    }
+
+    impl SilentDisplay {
+        pub(crate) fn new() -> Self {
+            let (listener, number) = (200..300u16)
+                .find_map(|number| {
+                    let port = ("127.0.0.1", 6000 + number);
+                    Some((std::net::TcpListener::bind(port).ok()?, number))
+                })
+                .expect("a free TCP display port");
+            let held = std::sync::Arc::new(std::sync::Mutex::new(Some(Vec::new())));
+            let server = std::sync::Arc::clone(&held);
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    if let Some(held) = server.lock().unwrap().as_mut() {
+                        held.push(stream);
+                    }
+                }
+            });
+            Self {
+                name: format!("127.0.0.1:{number}"),
+                held,
+            }
+        }
+
+        /// Drop the clients waiting, and every later one at once.
+        pub(crate) fn hang_up(&self) {
+            self.held.lock().unwrap().take();
+        }
+    }
+
     /// `work`'s result, or `None` when it is still waiting after the deadline
     /// a bounded request has.
     pub(crate) fn finishes<T: Send + 'static>(

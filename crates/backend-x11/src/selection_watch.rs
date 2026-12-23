@@ -69,30 +69,51 @@ impl SelectionWatch {
     /// Set the watch up on a helper thread: a server that stops answering
     /// must not hold the serving loop.
     pub(crate) fn connect(display: Option<&str>) -> Result<Self> {
-        let display = display.map(str::to_string);
+        crate::abandoned::admit(display)?;
+        let name = display.map(str::to_string);
         let (send, receive) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("x11-watch-setup".into())
             .spawn(move || {
-                let _ = send.send(Self::set_up(display.as_deref()));
+                let _ = send.send(Self::set_up(name.as_deref()));
             })
             .map_err(session_error)?;
-        receive
-            .recv_timeout(session::TRANSFER_TIMEOUT)
-            .map_err(session_error)?
+        match receive.recv_timeout(session::TRANSFER_TIMEOUT) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if !worker.is_finished() {
+                    crate::abandoned::abandon(display.map(str::to_string), worker);
+                }
+                Err(session_error(error))
+            }
+        }
     }
 
     fn set_up(display: Option<&str>) -> Result<Self> {
         let (conn, screen) = session::connect(display)?;
-        let win = session::create_window(&conn, screen)?;
-        let atoms = Atoms::intern(&conn)?;
-        xfixes::query_version(&conn, 5, 0)
+        let deadline = std::time::Instant::now() + session::TRANSFER_TIMEOUT;
+        let atoms = session::bounded(&conn, deadline, || Self::select_changes(&conn, screen))
+            .ok_or_else(|| session_error("setup got no answer"))??;
+        Ok(Self {
+            conn,
+            clipboard: atoms.clipboard,
+            primary: atoms.primary,
+            state: SelectionState::default(),
+            failed: false,
+        })
+    }
+
+    /// Ask for the ownership changes of both selections.
+    fn select_changes(conn: &RustConnection, screen: usize) -> Result<Atoms> {
+        let win = session::create_window(conn, screen)?;
+        let atoms = Atoms::intern(conn)?;
+        xfixes::query_version(conn, 5, 0)
             .map_err(session_error)?
             .reply()
             .map_err(session_error)?;
         for selection in [atoms.clipboard, atoms.primary] {
             xfixes::select_selection_input(
-                &conn,
+                conn,
                 win,
                 selection,
                 xfixes::SelectionEventMask::SET_SELECTION_OWNER
@@ -103,13 +124,7 @@ impl SelectionWatch {
             .check()
             .map_err(session_error)?;
         }
-        Ok(Self {
-            conn,
-            clipboard: atoms.clipboard,
-            primary: atoms.primary,
-            state: SelectionState::default(),
-            failed: false,
-        })
+        Ok(atoms)
     }
 
     pub(crate) fn snapshot(
@@ -231,6 +246,40 @@ mod tests {
         });
         let outcome = result.recv_timeout(std::time::Duration::from_secs(8));
         assert!(matches!(outcome, Ok(Err(_))), "{outcome:?}");
+    }
+
+    #[test]
+    fn setups_left_on_a_silent_server_are_limited() {
+        use std::time::{Duration, Instant};
+        let server = crate::session::silent_server::SilentDisplay::new();
+        let connect = || {
+            SelectionWatch::connect(Some(&server.name))
+                .map(drop)
+                .map_err(|error| error.to_string())
+        };
+        std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..4).map(|_| scope.spawn(connect)).collect();
+            for call in calls {
+                assert!(call.join().unwrap().is_err());
+            }
+        });
+        let started = Instant::now();
+        let refused = connect().unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(refused.contains("too many"), "{refused}");
+
+        server.hang_up();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut outcome = connect().unwrap_err();
+        while outcome.contains("too many") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            outcome = connect().unwrap_err();
+        }
+        assert!(!outcome.contains("too many"), "{outcome}");
     }
 
     #[test]
