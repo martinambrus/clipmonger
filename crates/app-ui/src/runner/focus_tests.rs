@@ -3,29 +3,71 @@
 use super::*;
 use crate::app::{AppParts, PopupApp, FOCUS_LOSS_GRACE_MS};
 use crate::ipc_bridge::{UiCmd, UiEvent};
+use crate::tray_logic::TrayAction;
 use std::path::PathBuf;
 use std::sync::{mpsc, Mutex};
 
-struct Rig {
+/// The real popup app, counting the frames the runner asks it to draw.
+struct Counted {
     app: PopupApp,
+    frames: usize,
+    /// Ask for an immediate repaint in every `logic`: egui then drops the
+    /// app's own delayed request.
+    busy: bool,
+}
+
+impl App for Counted {
+    fn logic(&mut self, ctx: &egui::Context, kind: WindowKind) {
+        if self.busy {
+            ctx.request_repaint();
+        }
+        self.app.logic(ctx, kind);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, kind: WindowKind) {
+        self.frames += 1;
+        self.app.ui(ui, kind);
+    }
+
+    fn desired(&self) -> Desired {
+        self.app.desired()
+    }
+
+    fn logic_deadline(&self, kind: WindowKind) -> Option<Instant> {
+        self.app.logic_deadline(kind)
+    }
+}
+
+struct TestDir(PathBuf);
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        // A panic here during unwinding would abort the whole test run.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Rig {
+    app: Counted,
     slot: Slot,
     requests: Arc<Mutex<Vec<(Duration, u64)>>>,
     frame_throttle: bool,
     awaiting_frame: bool,
     redraw_after_frame: bool,
     focus: Focus,
-    presents: usize,
-    profile: PathBuf,
     _events: mpsc::Sender<UiEvent>,
     _commands: mpsc::Receiver<UiCmd>,
+    // Last, so that it drops after the app.
+    _profile: TestDir,
 }
 
 impl Rig {
     fn new() -> Self {
-        Self::with_settings(false)
+        Self::with(Duration::from_secs(3600), Vec::new())
     }
 
-    fn with_settings(mut open_settings: bool) -> Self {
+    /// `tray` is delivered to the app on its first pass.
+    fn with(status_period: Duration, mut tray: Vec<TrayAction>) -> Self {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -35,22 +77,17 @@ impl Rig {
             std::process::id()
         ));
         std::fs::create_dir(&profile).unwrap();
+        let guard = TestDir(profile.clone());
         let (cmds, commands) = mpsc::channel();
         let (events, event_rx) = mpsc::channel();
         let app = PopupApp::new(AppParts {
-            profile: profile.clone(),
+            profile,
             cmds,
             events: event_rx,
-            tray: Box::new(move |_| {
-                if std::mem::take(&mut open_settings) {
-                    vec![crate::tray_logic::TrayAction::OpenConfig]
-                } else {
-                    Vec::new()
-                }
-            }),
+            tray: Box::new(move |_| std::mem::take(&mut tray)),
             hold: None,
             open: true,
-            status_period: Duration::from_secs(3600),
+            status_period,
             trace: None,
             allow_foreground: Box::new(|| {}),
         })
@@ -65,7 +102,11 @@ impl Rig {
                 .push((info.delay, info.current_cumulative_pass_nr));
         });
         let mut rig = Self {
-            app,
+            app: Counted {
+                app,
+                frames: 0,
+                busy: false,
+            },
             slot: Slot {
                 kind: WindowKind::Popup,
                 ctx,
@@ -80,14 +121,12 @@ impl Rig {
             awaiting_frame: false,
             redraw_after_frame: false,
             focus: Focus::Focused,
-            presents: 0,
-            profile,
             _events: events,
             _commands: commands,
+            _profile: guard,
         };
         // Withhold the callback of the initial popup frame.
         rig.pass(true);
-        rig.awaiting_frame = true;
         rig.slot.deadline.clear();
         rig
     }
@@ -109,7 +148,7 @@ impl Rig {
 
     fn pass(&mut self, focused: bool) {
         self.slot.deadline.clear();
-        let mut raw = std::mem::take(&mut self.slot.pending_raw);
+        // What egui-winit would take from the window.
         let mut fresh = RawInput {
             focused,
             screen_rect: Some(egui::Rect::from_min_size(
@@ -119,21 +158,17 @@ impl Rig {
             ..RawInput::default()
         };
         fresh.viewports.get_mut(&ViewportId::ROOT).unwrap().focused = Some(focused);
-        raw.append(fresh);
-        if self
+        self.slot.pending_raw.append(fresh);
+        let paintable = self
             .focus
-            .paintable(self.frame_throttle, self.awaiting_frame)
-        {
-            let app = &mut self.app;
-            let mut output = self.slot.ctx.run_ui(raw, |ui| {
-                app.logic(ui.ctx(), WindowKind::Popup);
-                app.ui(ui, WindowKind::Popup);
-            });
-            output.textures_delta.clear();
-            self.slot.schedule_logic(&self.app);
-            self.presents += 1;
-        } else {
-            let _ = self.slot.run_logic(&mut self.app, raw);
+            .paintable(self.frame_throttle, self.awaiting_frame);
+        let frames = self.app.frames;
+        run_slot_pass(&mut self.app, &mut self.slot, WindowKind::Popup, paintable);
+        if self.app.frames > frames {
+            if self.frame_throttle {
+                frame_sent(&mut self.awaiting_frame, &mut self.focus);
+            }
+        } else if self.awaiting_frame {
             self.redraw_after_frame = true;
         }
         // Deliver exactly the repaint events produced by the real egui pass.
@@ -149,18 +184,17 @@ impl Rig {
         }
     }
 
-    fn outlast_grace(&mut self, focused: bool) {
-        std::thread::sleep(Duration::from_millis(FOCUS_LOSS_GRACE_MS + 40));
-        // tick runs only due deadlines; no frame callback or unrelated wake.
-        if self.slot.deadline.is_due(Instant::now()) {
+    /// What the runner does when it wakes: run only a due deadline.
+    fn tick(&mut self, focused: bool) {
+        if self.slot.take_due(Instant::now()) {
             self.pass(focused);
         }
     }
-}
 
-impl Drop for Rig {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.profile).unwrap();
+    fn outlast_grace(&mut self, focused: bool) {
+        std::thread::sleep(Duration::from_millis(FOCUS_LOSS_GRACE_MS + 40));
+        // No frame callback or unrelated wake.
+        self.tick(focused);
     }
 }
 
@@ -199,22 +233,46 @@ fn covered_focus_return_within_grace_keeps_popup_open() {
 #[test]
 fn covered_focus_loss_never_presents_while_awaiting_frame() {
     let mut rig = Rig::new();
-    let presents = rig.presents;
+    let frames = rig.app.frames;
     rig.focused(false);
     rig.outlast_grace(false);
     assert!(rig.awaiting_frame, "no frame callback was delivered");
-    assert_eq!(rig.presents, presents, "covered surface must not present");
+    assert_eq!(rig.app.frames, frames, "covered surface must not present");
     assert!(!Focus::Lost { paints: 1 }.paintable(true, false));
     assert!(Focus::Lost { paints: 1 }.paintable(false, false));
 }
 
 #[test]
 fn covered_settings_focus_loss_does_not_close_windows() {
-    let mut rig = Rig::with_settings(true);
+    let mut rig = Rig::with(Duration::from_secs(3600), vec![TrayAction::OpenConfig]);
     rig.slot.kind = WindowKind::Settings;
     rig.focused(false);
-    rig.outlast_grace(false);
+    std::thread::sleep(Duration::from_millis(FOCUS_LOSS_GRACE_MS + 40));
+    // The rig has no window, so `tick` would treat Settings as closed.
+    if rig.slot.deadline.is_due(Instant::now()) {
+        rig.pass(false);
+    }
     assert!(rig.app.desired().popup_open);
     assert!(rig.app.desired().settings_open);
     assert!(rig.app.logic_deadline(WindowKind::Settings).is_none());
+}
+
+#[test]
+fn painted_focus_loss_hides_without_a_frame_callback() {
+    let mut rig = Rig::new();
+    // The first frame's callback arrives: nothing is outstanding.
+    rig.awaiting_frame = false;
+    rig.app.busy = true;
+    let frames = rig.app.frames;
+    rig.focused(false);
+    assert_eq!(rig.app.frames, frames + 1, "the loss paints once");
+    assert!(rig.awaiting_frame);
+    assert!(rig.focus == Focus::Lost { paints: 1 });
+    rig.outlast_grace(false);
+    assert_eq!(rig.app.frames, frames + 1);
+    assert!(
+        !rig.app.desired().popup_open,
+        "popup stayed open after the grace; deadline={:?}",
+        rig.slot.deadline.next()
+    );
 }
