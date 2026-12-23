@@ -1503,6 +1503,8 @@ async fn async_main(args: Vec<String>) {
         eprintln!("daemon: bind failed: {e}");
         std::process::exit(1);
     }
+    // Before the rendezvous file invites anyone to stop the daemon.
+    let signalled = end_signal();
     if let Err(e) = write_rendezvous(&profile, &socket) {
         let _ = clipmonger_core::runtime_log::global_emit(
             clipmonger_core::runtime_log::Role::Daemon,
@@ -1527,13 +1529,7 @@ async fn async_main(args: Vec<String>) {
 
     tokio::select! {
         () = stop.notified() => {}
-        () = async {
-            // A windowless daemon may have no console to take Ctrl+C from;
-            // then only `daemon.stop` ends it.
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        } => {}
+        () = signalled => {}
     }
     let cleanup_ok = shutdown_thumbnails(&state).await;
     let _ = fs::remove_file(profile.join("rendezvous.json"));
@@ -1542,6 +1538,34 @@ async fn async_main(args: Vec<String>) {
     if !cleanup_ok {
         eprintln!("daemon: thumbnail cleanup task failed");
         std::process::exit(1);
+    }
+}
+
+/// Ends on Ctrl+C and, on Unix, on SIGTERM, so that the daemon stops in order
+/// and removes the temporary copies it made. SIGTERM is taken from this call
+/// on, not from the first wait.
+// Only Unix does work before the future, which an `async fn` cannot.
+#[cfg_attr(not(unix), allow(clippy::manual_async_fn))]
+fn end_signal() -> impl std::future::Future<Output = ()> {
+    #[cfg(unix)]
+    let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    async move {
+        // A windowless daemon may have no console to take Ctrl+C from; then
+        // only `daemon.stop` ends it.
+        let interrupt = async {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        #[cfg(unix)]
+        if let Ok(mut terminate) = terminate {
+            tokio::select! {
+                () = interrupt => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+        interrupt.await;
     }
 }
 

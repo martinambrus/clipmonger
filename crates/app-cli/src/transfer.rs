@@ -12,6 +12,7 @@ use clipmonger_ipc::{client::Client, proto::IpcError};
 use serde_json::{json, Value};
 
 use super::config::{absolute, print_plan, printable, reason_words, rows};
+use super::interrupt;
 
 #[derive(clap::Args)]
 #[allow(clippy::struct_excessive_bools)] // one per command-line switch
@@ -83,8 +84,13 @@ impl PrivateDir {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&path).map_err(|e| local("temp", e))?;
-        let mut input = std::io::stdin().lock().take(MAX_TOTAL_BYTES + 1);
-        let copied = std::io::copy(&mut input, &mut file).map_err(|e| local("stdin_failed", e))?;
+        // Made here, so that no file appears once the folder is being removed.
+        let copied = interrupt::unless_asked(move || {
+            let mut input = std::io::stdin().lock().take(MAX_TOTAL_BYTES + 1);
+            std::io::copy(&mut input, &mut file)
+        })
+        .ok_or_else(stopped)?
+        .map_err(|e| local("stdin_failed", e))?;
         if copied > MAX_TOTAL_BYTES {
             return Err(local("stdin_failed", "the input is too large"));
         }
@@ -98,12 +104,39 @@ impl Drop for PrivateDir {
     }
 }
 
-/// Start a job and wait for its result, showing progress on stderr.
+/// The error of a command that Ctrl+C stopped, worded as the daemon words it.
+fn stopped() -> IpcError {
+    local("cancelled", "cancelled")
+}
+
+/// The end of a command that may have been asked to stop. What it did all the
+/// same, or left undone, has been said by then or is in the error.
+fn stoppable(result: Result<ExitCode, IpcError>) -> Result<ExitCode, IpcError> {
+    if !interrupt::asked() {
+        return result;
+    }
+    if let Some(error) = result.err().filter(|error| error.message != "cancelled") {
+        eprintln!("{error}");
+    }
+    eprintln!("interrupted");
+    Ok(ExitCode::from(interrupt::EXIT_CODE))
+}
+
+/// Start a job and wait for its result, showing progress on stderr. Ctrl+C
+/// cancels the job; its end is still waited for, as it may hold our files.
 fn run_job(client: &Client, method: &str, params: Value, doing: &str) -> Result<Value, IpcError> {
+    if interrupt::asked() {
+        return Err(stopped());
+    }
     let job = client.call(method, params)?["job"].clone();
+    let mut cancelled = false;
     let terminal = std::io::stderr().is_terminal();
     let mut shown = Instant::now();
     loop {
+        if interrupt::asked() && !cancelled {
+            client.call("transfer.cancel", json!({"job": job}))?;
+            cancelled = true;
+        }
         let status = client.call("transfer.status", json!({"job": job}))?;
         let running = status["state"] == "running";
         let done = status["done"].as_u64().unwrap_or(0);
@@ -135,6 +168,11 @@ fn run_job(client: &Client, method: &str, params: Value, doing: &str) -> Result<
 }
 
 pub(super) fn export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> {
+    interrupt::watch();
+    stoppable(run_export(client, args))
+}
+
+fn run_export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> {
     let stdout = args.file.as_os_str() == "-";
     let format = args.format.as_deref().unwrap_or_else(|| {
         let jsonl = args
@@ -179,10 +217,17 @@ pub(super) fn export(client: &Client, args: &ExportArgs) -> Result<ExitCode, Ipc
         error
     })?;
     if private.is_some() {
+        if interrupt::asked() {
+            return Err(stopped());
+        }
         let mut file = std::fs::File::open(&path).map_err(|e| local("read", e))?;
-        let mut out = std::io::stdout().lock();
-        std::io::copy(&mut file, &mut out).map_err(|e| local("write", e))?;
-        out.flush().map_err(|e| local("write", e))?;
+        interrupt::unless_asked(move || {
+            let mut out = std::io::stdout().lock();
+            std::io::copy(&mut file, &mut out)?;
+            out.flush()
+        })
+        .ok_or_else(stopped)?
+        .map_err(|e| local("write", e))?;
     }
     let number = |value: &Value| value.as_u64().unwrap_or(0);
     let settings = if result["settings"] == true {
@@ -212,6 +257,11 @@ pub(super) fn export(client: &Client, args: &ExportArgs) -> Result<ExitCode, Ipc
 }
 
 pub(super) fn import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> {
+    interrupt::watch();
+    stoppable(run_import(client, args))
+}
+
+fn run_import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> {
     let private = (args.file.as_os_str() == "-")
         .then(PrivateDir::new)
         .transpose()?;

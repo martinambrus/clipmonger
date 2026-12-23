@@ -11,6 +11,7 @@ use serde_json::Value;
 
 mod add;
 mod config;
+mod interrupt;
 mod transfer;
 
 #[derive(Parser)]
