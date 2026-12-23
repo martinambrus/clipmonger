@@ -19,6 +19,7 @@ use crate::error::{BackendKind, CoreError};
 use crate::hash::spelling_hashes;
 use crate::model::{Clip, PermanentClip, PermanentKind, Rev};
 use crate::policy::Limits;
+use crate::transfer::TransferError;
 
 #[path = "compact_index.rs"]
 mod compact_index;
@@ -4738,36 +4739,43 @@ impl Store {
             );
         }
         fs::write(tmp.join("manifest.toml"), manifest).map_err(CoreError::Io)?;
-        let file = fs::File::create(dest).map_err(CoreError::Io)?;
-        let mut zip = zip::ZipWriter::new(file);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
-            .unix_permissions(0o600);
-        zip.start_file("manifest.toml", opts)
-            .map_err(|e| zip_err(&e))?;
-        zip.write_all(
-            fs::read(tmp.join("manifest.toml"))
-                .map_err(CoreError::Io)?
-                .as_slice(),
-        )
-        .map_err(CoreError::Io)?;
-        zip.start_file("clipstore.sqlite3", opts)
-            .map_err(|e| zip_err(&e))?;
-        zip.write_all(&db_bytes).map_err(CoreError::Io)?;
-        if let Some((cfg_bytes, _, _)) = &config_data {
-            zip.start_file("config.toml", opts)
+        // It holds every clip: private from the start, and an older backup
+        // of that name stays until this one is whole.
+        crate::transfer::atomic::write_file(dest, true, |file| {
+            let mut zip = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .unix_permissions(0o600);
+            zip.start_file("manifest.toml", opts)
                 .map_err(|e| zip_err(&e))?;
-            zip.write_all(cfg_bytes).map_err(CoreError::Io)?;
-        }
-        for key in &referenced {
-            let path = tmp_blobs.join(key);
-            zip.start_file(format!("blobs/{key}"), opts)
+            zip.write_all(
+                fs::read(tmp.join("manifest.toml"))
+                    .map_err(CoreError::Io)?
+                    .as_slice(),
+            )
+            .map_err(CoreError::Io)?;
+            zip.start_file("clipstore.sqlite3", opts)
                 .map_err(|e| zip_err(&e))?;
-            zip.write_all(fs::read(&path).map_err(CoreError::Io)?.as_slice())
-                .map_err(CoreError::Io)?;
-        }
-        zip.finish().map_err(|e| zip_err(&e))?;
-        Ok(())
+            zip.write_all(&db_bytes).map_err(CoreError::Io)?;
+            if let Some((cfg_bytes, _, _)) = &config_data {
+                zip.start_file("config.toml", opts)
+                    .map_err(|e| zip_err(&e))?;
+                zip.write_all(cfg_bytes).map_err(CoreError::Io)?;
+            }
+            for key in &referenced {
+                let path = tmp_blobs.join(key);
+                zip.start_file(format!("blobs/{key}"), opts)
+                    .map_err(|e| zip_err(&e))?;
+                zip.write_all(fs::read(&path).map_err(CoreError::Io)?.as_slice())
+                    .map_err(CoreError::Io)?;
+            }
+            zip.finish().map_err(|e| zip_err(&e))?;
+            Ok(())
+        })
+        .map_err(|error| match error {
+            TransferError::Core(core) => core,
+            other => CoreError::Io(std::io::Error::other(other.to_string())),
+        })
     }
 
     /// Transactionally restore a ZIP backup over `profile`.
@@ -8668,6 +8676,31 @@ mod tests {
     }
 
     /// Backup roundtrip with an external blob; source untouched.
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_is_private_and_replaces_the_old_file_only_when_whole() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt as _;
+        struct TestDir(PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TestDir(std::env::temp_dir().join(format!("cm-bk-mode-{}", std::process::id())));
+        fs::create_dir_all(&dir.0).unwrap();
+        let store = Store::open(&dir.0.join("profile")).unwrap();
+        let target = dir.0.join("backup.zip");
+        fs::write(&target, "old").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        // A second name of the old file shows whether it was written over.
+        fs::hard_link(&target, dir.0.join("old")).unwrap();
+        store.backup_zip(&target).unwrap();
+        assert_eq!(fs::read_to_string(dir.0.join("old")).unwrap(), "old");
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     #[test]
     fn self_backup_restore_roundtrip() {
         const KIB256: usize = 256 * 1024;
