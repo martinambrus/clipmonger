@@ -202,7 +202,9 @@ fn a_reset_sends_nothing_that_writes_until_its_list_is_confirmed() {
         preview,
         Ok(json!({"changes": [{"key": "popup.layout", "old": "tabs", "new": "sets"}]})),
     );
-    assert!(window.shows("tabs → sets"));
+    let word = crate::strings::text;
+    let layout = format!("{} → {}", word("layout.tabs"), word("layout.sets"));
+    assert!(window.shows(&layout));
     window.click("Cancel", 0);
     assert_eq!(window.sent.try_iter().count(), 0);
     assert_eq!(window.state.lock().unwrap().reset.scope, None);
@@ -268,4 +270,29 @@ fn every_hotkey_an_import_would_bind_is_listed_before_the_yes() {
         "all of them"
     );
     assert!(window.shows("would take a typing or clipboard key"));
+}
+
+#[test]
+fn a_list_of_setting_changes_uses_the_words_of_the_settings() {
+    let window = window("Advanced");
+    window.click("Reset everything…", 0);
+    let sent: Vec<UiCmd> = window.sent.try_iter().collect();
+    let [UiCmd::ConfigReset(preview)] = sent.as_slice() else {
+        panic!("{sent:?}");
+    };
+    window.state.lock().unwrap().reset.reply(
+        preview,
+        Ok(json!({"changes": [
+            {"key": "popup.delivery", "old": "unicode_inject", "new": "clipboard_restore"},
+            {"key": "ui.theme", "old": {"font_scale": 1.5, "mode": "light"}, "new": null},
+        ]})),
+    );
+    let word = crate::strings::text;
+    let delivery = format!("{} → {}", word("delivery.type"), word("delivery.clipboard"));
+    assert!(window.shows(&delivery), "{:#?}", window.texts());
+    assert!(
+        window.shows("font_scale 1.5, mode light → "),
+        "{:#?}",
+        window.texts()
+    );
 }
