@@ -5,6 +5,7 @@
 //! the threading policy (the monitor serves from its worker thread, the
 //! transfer reads over short-lived per-call connections).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -125,6 +126,10 @@ impl DeferredQueue {
         }
         self.events.push_back(event);
         Ok(())
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&Event) -> bool) {
+        self.events.retain(keep);
     }
 
     pub(crate) fn pop_front(&mut self) -> Option<Event> {
@@ -322,6 +327,41 @@ pub(crate) fn window_alive(conn: &RustConnection, win: Window) -> bool {
         .is_some()
 }
 
+/// Mark `win` as one of our own readers. An owner of ours answers its `STRING`
+/// requests with the stored bytes: converted to Latin-1, our capture of our
+/// own write would differ from what was written and be stored again.
+pub(crate) fn mark_reader(conn: &RustConnection, atoms: &Atoms, win: Window) {
+    let _ = xproto::change_property(
+        conn,
+        PropMode::REPLACE,
+        win,
+        atoms.reader,
+        AtomEnum::CARDINAL,
+        32,
+        1,
+        &1u32.to_ne_bytes(),
+    );
+}
+
+fn is_reader(conn: &RustConnection, atoms: &Atoms, win: Window) -> bool {
+    xproto::get_property(conn, false, win, atoms.reader, AtomEnum::CARDINAL, 0, 1)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .is_some_and(|reply| reply.value_len != 0)
+}
+
+/// `bytes` as ICCCM `STRING`, which is Latin-1; `None` when a character has
+/// no Latin-1 form. Bytes that are not UTF-8 are taken to be Latin-1 already.
+fn latin1(bytes: &[u8]) -> Option<Cow<'_, [u8]>> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Some(Cow::Borrowed(bytes));
+    };
+    text.chars()
+        .map(|c| u8::try_from(c).ok())
+        .collect::<Option<Vec<u8>>>()
+        .map(Cow::Owned)
+}
+
 /// Interned atoms used by the backend (one batch at connect time).
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct Atoms {
@@ -348,6 +388,8 @@ pub(crate) struct Atoms {
     pub wm_client_leader: Atom,
     pub wm_client_machine: Atom,
     pub gtk_application_id: Atom,
+    /// Set on the windows we read selections into; see [`mark_reader`].
+    pub reader: Atom,
 }
 
 impl Atoms {
@@ -384,6 +426,7 @@ impl Atoms {
             wm_client_leader: atom(b"WM_CLIENT_LEADER")?,
             wm_client_machine: atom(b"WM_CLIENT_MACHINE")?,
             gtk_application_id: atom(b"_GTK_APPLICATION_ID")?,
+            reader: atom(b"_CLIPMONGER_READER")?,
         })
     }
 
@@ -926,11 +969,20 @@ fn answer_selection_request(
     let served = (req.selection != atoms.manager)
         .then(|| state.store.for_target(&name))
         .flatten();
-    let Some((_mime, bytes)) = served else {
+    let string_for_others = name == "STRING" && !is_reader(conn, atoms, req.requestor);
+    let served = served.and_then(|(_mime, bytes)| {
+        if string_for_others {
+            latin1(bytes)
+        } else {
+            Some(Cow::Borrowed(bytes))
+        }
+    });
+    let Some(bytes) = served else {
         let _ = send_selection_notify(conn, req.time, req.requestor, req.selection, req.target, 0);
         return;
     };
     let reply_type = match name.as_str() {
+        "STRING" if string_for_others => atoms.string_atom,
         "UTF8_STRING" | "STRING" | "TEXT" => atoms.utf8,
         "text/html" => atoms.html,
         "text/rtf" => atoms.rtf,
