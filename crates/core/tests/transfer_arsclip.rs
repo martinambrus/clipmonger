@@ -314,7 +314,9 @@ fn content_decides_what_a_registered_format_is() {
     assert_eq!((done.history.new, done.permanents.new), (3, 2), "{done:?}");
     // The row with neither content nor text holds nothing to store.
     assert_eq!(done.history.refused[&Refusal::NotAllowed], 1);
-    assert_eq!(done.messages, ["not text, RTF or HTML and skipped: 3"]);
+    // The last row is of no kind ArsClip is known to write.
+    assert_eq!(done.messages, ["not text, RTF or HTML and skipped: 2"]);
+    assert_eq!(done.unknown_types, 1);
     let mut found = stored(&to);
     assert_eq!(found.remove(2), [text("é\u{1}")]);
     assert_eq!(

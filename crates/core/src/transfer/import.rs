@@ -248,6 +248,9 @@ fn replay(
     let mut ord = 0;
     source.read(&mut |digest, item| {
         step(ord)?;
+        if matches!(item, Item::Blank) {
+            return Ok(());
+        }
         if digests.get(ord) != Some(&digest) {
             return Err(TransferError::Changed);
         }
@@ -286,6 +289,9 @@ fn read(
         if !progress(ord as u64, 0) {
             return Err(TransferError::Cancelled);
         }
+        if matches!(item, Item::Blank) {
+            return Ok(());
+        }
         whole.update(digest);
         incoming.digests.push(digest);
         if matches!(item, Item::Record(_) | Item::Refused(_)) {
@@ -318,6 +324,8 @@ fn read(
             Item::Settings(text) => incoming.summary.settings = Some(text),
             Item::UnknownFields(names) => unknown.extend(names),
             Item::Message(text) => incoming.summary.messages.push(text),
+            Item::UnknownRecords(count) => incoming.summary.unknown_types += count,
+            Item::Blank => {}
         }
         Ok(())
     })?;

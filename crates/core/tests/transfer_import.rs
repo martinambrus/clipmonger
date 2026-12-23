@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use clipmonger_core::store::Store;
 use clipmonger_core::transfer::export::{export, ExportOptions, Permanents};
-use clipmonger_core::transfer::import::{apply, stage, HotkeyProblem, Refusal};
+use clipmonger_core::transfer::import::{apply, plan, stage, HotkeyProblem, Refusal};
 use clipmonger_core::transfer::record::{base64_encode, Cap};
 use clipmonger_core::transfer::source::FileSource;
 use clipmonger_core::transfer::TransferError;
@@ -334,6 +334,48 @@ fn imports_are_never_newer_than_the_newest_local_clip() {
     let file = empty.file("in.jsonl", lines(&[line("a", t - 5), line("b", t - 5)]));
     rules().import(&empty, &file);
     assert!(empty.clips().iter().all(|c| c.last_used_ms == t - 5));
+}
+
+#[test]
+fn times_ahead_of_the_clock_keep_their_order() {
+    let t = now();
+    let ahead = lines(&[
+        line("far", t + 100 * DAY),
+        line("near", t + DAY),
+        line("past", t - 500),
+    ]);
+    for local in [false, true] {
+        let to = profile("ahead");
+        if local {
+            to.text(t + 200 * DAY, "local");
+        }
+        rules().import(&to, &to.file("in.jsonl", &ahead));
+        let skip = usize::from(local);
+        assert_eq!(to.texts()[skip..], ["far", "near", "past"], "{local}");
+        let clips = to.clips();
+        assert!(clips[skip..].iter().all(|c| c.last_used_ms <= now()));
+        assert_eq!(clips[skip + 2].last_used_ms, t - 500);
+    }
+}
+
+#[test]
+fn a_run_of_blank_lines_can_be_cancelled() {
+    let to = profile("blank-cancel");
+    let file = to.file(
+        "in.jsonl",
+        format!("{{\"text\":\"a\"}}\n{}", " \n".repeat(5_000)),
+    );
+    let mut asked = 0;
+    let result = rules().with(|policy| {
+        plan(&to.store, &FileSource::new(&file), policy, &mut |_, _| {
+            asked += 1;
+            asked < 100
+        })
+    });
+    assert!(
+        matches!(result, Err(TransferError::Cancelled)),
+        "{result:?}"
+    );
 }
 
 #[test]

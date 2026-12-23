@@ -158,7 +158,9 @@ fn history_candidate(
         ord,
         hashes,
         created_ms: created.unwrap_or(now).clamp(0, now),
-        used_ms: used.clamp(0, now),
+        // Still ahead of the clock if the file says so: `stored_times` brings
+        // it back without losing the order.
+        used_ms: used.max(0),
         pinned: record.pinned,
         picture: payloads.iter().all(|(mime, _)| mime.starts_with("image/")),
         bytes: payloads.iter().map(|(_, bytes)| bytes.len() as u64).sum(),
@@ -251,11 +253,11 @@ fn permanent_item(ord: usize, record: &PermanentRecord) -> Result<PermItem, Refu
 }
 
 /// The times imported clips are stored as used: below the newest local clip,
-/// so that plain paste stays local, and in the order they had.
-fn stored_times(newest_first: &[&HistoryCandidate], newest_ms: Option<i64>) -> Vec<i64> {
-    let Some(newest) = newest_ms else {
-        return newest_first.iter().map(|c| c.used_ms).collect();
-    };
+/// so that plain paste stays local, not ahead of `now`, and in the order they
+/// had.
+fn stored_times(newest_first: &[&HistoryCandidate], newest_ms: Option<i64>, now: i64) -> Vec<i64> {
+    let after_now = now.saturating_add(1);
+    let newest = newest_ms.map_or(after_now, |newest| newest.min(after_now));
     let mut last: Option<(i64, i64)> = None;
     newest_first
         .iter()
@@ -297,7 +299,7 @@ fn merge_history(
         }
     }
     wanted.sort_by_key(|c| (std::cmp::Reverse(c.used_ms), c.ord));
-    let times = stored_times(&wanted, snapshot.newest_ms);
+    let times = stored_times(&wanted, snapshot.newest_ms, now);
     let mut order: Vec<(&HistoryCandidate, i64)> = wanted.into_iter().zip(times).collect();
     // Pinned clips are asked for, so they get the room first.
     order.sort_by_key(|(c, _)| !c.pinned);
