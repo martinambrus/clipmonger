@@ -133,6 +133,8 @@ enum Work {
         path: PathBuf,
         digest: String,
         settings: bool,
+        /// What the plan listed about the settings.
+        settings_digest: Option<String>,
     },
 }
 
@@ -382,6 +384,10 @@ impl DaemonState {
                     path: path_param(params)?,
                     digest: text(params, "digest")?.to_string(),
                     settings: flag(params, "settings"),
+                    settings_digest: params
+                        .get("settings_digest")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 };
                 self.start_job(|| Ok(work))
             }
@@ -591,7 +597,14 @@ impl DaemonState {
                 path,
                 digest,
                 settings,
-            } => self.run_apply(&FileSource::new(&path), &digest, settings, progress),
+                settings_digest,
+            } => self.run_apply(
+                &FileSource::new(&path),
+                &digest,
+                settings,
+                settings_digest.as_deref(),
+                progress,
+            ),
         }
     }
 
@@ -678,11 +691,13 @@ impl DaemonState {
     }
 
     /// Apply the settings `source` holds, once it is seen to be the file
-    /// `digest` names. Returns the reply about them, if it holds any.
+    /// `digest` names and they still change what the plan's `listed` says.
+    /// Returns the reply about them, if it holds any.
     fn apply_file_settings(
         &self,
         source: &FileSource,
         digest: &str,
+        listed: Option<&str>,
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<Option<Value>, IpcError> {
         let (summary, _) = self.plan_now(source, progress)?;
@@ -697,19 +712,15 @@ impl DaemonState {
         if !progress(read, 0) {
             return Err(transfer_error(TransferError::Cancelled));
         }
-        self.import_settings_text(
-            &text,
-            false,
-            Some(&settings_transfer::digest(text.as_bytes())),
-        )
-        .map(Some)
-        .map_err(|mut error| {
-            error.message = format!(
-                "nothing was imported; the settings could not be applied: {}",
-                error.message
-            );
-            error
-        })
+        self.import_settings_text(&text, false, listed)
+            .map(Some)
+            .map_err(|mut error| {
+                error.message = format!(
+                    "nothing was imported; the settings could not be applied: {}",
+                    error.message
+                );
+                error
+            })
     }
 
     fn run_apply(
@@ -717,12 +728,13 @@ impl DaemonState {
         source: &FileSource,
         digest: &str,
         settings: bool,
+        listed: Option<&str>,
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<Value, IpcError> {
         // Before the clips: they are admitted and kept by these settings.
         // Outside the ingest lock, which applying them must not hold.
         let applied = if settings {
-            self.apply_file_settings(source, digest, progress)?
+            self.apply_file_settings(source, digest, listed, progress)?
         } else {
             None
         };

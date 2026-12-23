@@ -155,7 +155,7 @@ fn import_is_offered_only_for_the_summary_on_screen() {
     assert_eq!(import.method(), "transfer.apply");
     assert_eq!(
         import.params(),
-        json!({"path": "/f.zip", "digest": "abc", "settings": false})
+        json!({"path": "/f.zip", "digest": "abc", "settings": false, "settings_digest": null})
     );
     // Another path, or the box ticked and not yet checked again.
     panel.import_path = "/g.zip".to_string();
@@ -292,9 +292,10 @@ fn every_call_reaches_the_service_and_comes_back_as_its_own_event() {
                 path: path(),
                 digest: digest(),
                 settings: true,
+                settings_digest: Some("s".to_string()),
             },
             "transfer.apply",
-            json!({"path": "/p", "digest": "d", "settings": true}),
+            json!({"path": "/p", "digest": "d", "settings": true, "settings_digest": "s"}),
         ),
         (
             Request::Plan {
@@ -331,6 +332,7 @@ fn every_call_reaches_the_service_and_comes_back_as_its_own_event() {
         keys: Some(vec!["popup.layout".to_string()]),
         privacy_lists: false,
         dry_run: true,
+        digest: None,
     };
     cmds.send(UiCmd::ConfigReset(reset.clone())).unwrap();
     let event = events.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -341,5 +343,20 @@ fn every_call_reaches_the_service_and_comes_back_as_its_own_event() {
             "config.reset".to_string(),
             json!({"keys": ["popup.layout"], "privacy_lists": false, "dry_run": true})
         ))
+    );
+}
+
+#[test]
+fn an_import_with_settings_names_the_list_it_confirms() {
+    let mut panel = panel();
+    checked(&mut panel, "/f.zip", plan_reply(1, false));
+    panel.apply_settings = true;
+    let again = panel.recheck_request().unwrap();
+    let mut reply = plan_reply(1, true);
+    reply["settings"]["digest"] = json!("file.plan");
+    run_job(&mut panel, again, done(reply));
+    assert_eq!(
+        panel.import_request().unwrap().params()["settings_digest"],
+        json!("file.plan")
     );
 }

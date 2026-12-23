@@ -283,7 +283,12 @@ fn run_import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> 
     let applied = run_job(
         client,
         "transfer.apply",
-        json!({"path": path, "digest": plan["digest"], "settings": args.settings}),
+        json!({
+            "path": path,
+            "digest": plan["digest"],
+            "settings": args.settings,
+            "settings_digest": plan["settings"]["digest"],
+        }),
         "importing",
     )?;
     println!(

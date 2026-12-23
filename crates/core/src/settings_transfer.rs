@@ -279,6 +279,14 @@ pub fn digest(bytes: &[u8]) -> String {
     hex
 }
 
+/// Fingerprint of what a check listed, so that a yes covers only that: the
+/// changes from the values they replace, and how many clips they remove.
+#[must_use]
+pub fn plan_digest(changes: &[Change], removes_clips: u64) -> String {
+    let listed = serde_json::to_vec(&(changes, removes_clips)).unwrap_or_default();
+    digest(&listed)
+}
+
 fn json(config: &Config) -> Value {
     serde_json::to_value(config).unwrap_or(Value::Null)
 }

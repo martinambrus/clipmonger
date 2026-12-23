@@ -54,6 +54,14 @@ fn shorten(value: &mut Value) {
     }
 }
 
+/// What was confirmed is not what would be done any more.
+fn settings_changed() -> IpcError {
+    IpcError::new(
+        "settings_changed",
+        "the settings changed since the check, check again".into(),
+    )
+}
+
 fn failed(message: impl std::fmt::Display) -> IpcError {
     IpcError::new("backend", message.to_string())
 }
@@ -247,7 +255,8 @@ impl DaemonState {
     }
 
     /// `config.import {path, dry_run?, digest?}`; a dry run unless `dry_run`
-    /// is `false`, which needs the digest the dry run returned.
+    /// is `false`, which needs the digest the dry run returned. That names
+    /// the file and, after a dot, what the dry run listed.
     pub(super) fn handle_config_import(&self, params: &Value) -> Result<Value, IpcError> {
         let path = params
             .get("path")
@@ -268,8 +277,8 @@ impl DaemonState {
         dry_run: bool,
         digest: Option<&str>,
     ) -> Result<Value, IpcError> {
-        let checked = settings::digest(text.as_bytes());
-        if !dry_run && digest != Some(checked.as_str()) {
+        let file = settings::digest(text.as_bytes());
+        if !dry_run && digest.and_then(|d| d.split('.').next()) != Some(file.as_str()) {
             return Err(IpcError::new(
                 "changed",
                 "the file changed since it was checked".into(),
@@ -285,7 +294,14 @@ impl DaemonState {
         if limits != retention_limits(&current) {
             out.removes_clips = self.clips_removed_by(&limits)?;
         }
+        let checked = format!(
+            "{file}.{}",
+            settings::plan_digest(&out.changes, out.removes_clips)
+        );
         if !dry_run {
+            if digest != Some(checked.as_str()) {
+                return Err(settings_changed());
+            }
             let retain = self.apply_settings(&current, candidate, &out.changes)?;
             if retain {
                 self.retain_after_config_set();
@@ -296,9 +312,10 @@ impl DaemonState {
         Ok(reply)
     }
 
-    /// `config.reset {keys | all, privacy_lists?, dry_run?}`: defaults for the
-    /// chosen settings; a dry run unless `dry_run` is `false`. No clip is
-    /// removed: a history limit that would remove some is kept.
+    /// `config.reset {keys | all, privacy_lists?, dry_run?, digest?}`: defaults
+    /// for the chosen settings; a dry run unless `dry_run` is `false`, which
+    /// needs the digest the dry run returned. No clip is removed: a history
+    /// limit that would remove some is kept.
     pub(super) fn handle_config_reset(&self, params: &Value) -> Result<Value, IpcError> {
         let flag = |name: &str| params.get(name).and_then(Value::as_bool);
         let keys: Option<Vec<String>> = match params.get("keys").and_then(Value::as_array) {
@@ -355,11 +372,17 @@ impl DaemonState {
         }
         self.keep_history_limits(&file, &mut candidate, &reset, &mut out.kept)?;
         out.changes = settings::diff(&file, &candidate, &reset);
+        let checked = settings::plan_digest(&out.changes, out.removes_clips);
         if flag("dry_run") == Some(false) {
+            if params.get("digest").and_then(Value::as_str) != Some(checked.as_str()) {
+                return Err(settings_changed());
+            }
             // No retention run: whatever the limits now allow can wait.
             self.apply_settings(&current, candidate, &out.changes)?;
         }
-        Ok(out.reply())
+        let mut reply = out.reply();
+        reply["digest"] = Value::from(checked);
+        Ok(reply)
     }
 
     /// Put back the history limits in `candidate` whose new values would have

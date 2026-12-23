@@ -49,6 +49,8 @@ pub enum Request {
         path: String,
         digest: String,
         settings: bool,
+        /// What the check listed about the settings.
+        settings_digest: Option<String>,
     },
     /// Check what a settings file would change.
     CheckSettings {
@@ -109,7 +111,13 @@ impl Request {
                 path,
                 digest,
                 settings,
-            } => json!({"path": path, "digest": digest, "settings": settings}),
+                settings_digest,
+            } => json!({
+                "path": path,
+                "digest": digest,
+                "settings": settings,
+                "settings_digest": settings_digest,
+            }),
             Self::CheckSettings { path } => json!({"path": path, "dry_run": true}),
             Self::ApplySettings { path, digest } => {
                 json!({"path": path, "digest": digest, "dry_run": false})
@@ -422,6 +430,11 @@ impl Panel {
                     path: path.clone(),
                     digest,
                     settings: *settings,
+                    settings_digest: checked
+                        .settings()
+                        .and_then(|reply| reply.get("digest"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 })
             }
             Request::CheckSettings { path } if path == self.import_path.trim() => {

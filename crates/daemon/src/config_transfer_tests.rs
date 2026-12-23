@@ -88,6 +88,15 @@ fn import(state: &DaemonState, dir: &TestDir, text: &str) -> (Value, Value) {
     (checked, applied)
 }
 
+/// List a reset, then apply that list.
+fn reset(state: &DaemonState, params: &Value) -> Value {
+    let checked = call(state, "config.reset", params);
+    let mut apply = params.clone();
+    apply["dry_run"] = Value::Bool(false);
+    apply["digest"] = checked["digest"].clone();
+    call(state, "config.reset", &apply)
+}
+
 fn keys(reply: &Value, list: &str) -> Vec<String> {
     reply[list]
         .as_array()
@@ -104,13 +113,17 @@ fn keys(reply: &Value, list: &str) -> Vec<String> {
 }
 
 fn add_clips(state: &DaemonState, count: i64) {
+    add_clips_named(state, "clip", count);
+}
+
+fn add_clips_named(state: &DaemonState, name: &str, count: i64) {
     let guard = state.store_read().unwrap();
     let store = guard.as_ref().unwrap();
     let now = recency_ms();
     for n in 0..count {
         let payloads = vec![(
             "text/plain;charset=utf-8".to_string(),
-            format!("clip {n}").into_bytes(),
+            format!("{name} {n}").into_bytes(),
         )];
         store_payloads(store, "test", false, &payloads, now - count + n);
     }
@@ -293,11 +306,7 @@ fn reset_restores_the_chosen_keys_and_keeps_privacy_lists() {
     );
     assert_eq!(keys(&dry, "changes"), ["popup.hotkey", "ui.theme"]);
     assert_eq!(current(&state).popup.hotkey, "ctrl+alt+k");
-    call(
-        &state,
-        "config.reset",
-        &json!({"keys": ["popup.hotkey", "ui.theme"], "dry_run": false}),
-    );
+    reset(&state, &json!({"keys": ["popup.hotkey", "ui.theme"]}));
     let config = current(&state);
     assert_eq!(config.popup.hotkey, "ctrl+alt+h");
     assert!(!config.extra.contains_key("ui"));
@@ -308,11 +317,7 @@ fn reset_restores_the_chosen_keys_and_keeps_privacy_lists() {
     let saved = std::fs::read_to_string(dir.0.join("config.toml")).unwrap();
     assert!(!saved.contains("[ui"), "{saved}");
 
-    let all = call(
-        &state,
-        "config.reset",
-        &json!({"all": true, "dry_run": false}),
-    );
+    let all = reset(&state, &json!({"all": true}));
     assert_eq!(
         keys(&all, "kept"),
         [
@@ -330,11 +335,7 @@ fn reset_restores_the_chosen_keys_and_keeps_privacy_lists() {
     assert_eq!(config.history.max_age_days, 0);
     assert_eq!(config.extra.len(), 0);
 
-    let lists = call(
-        &state,
-        "config.reset",
-        &json!({"all": true, "privacy_lists": true, "dry_run": false}),
-    );
+    let lists = reset(&state, &json!({"all": true, "privacy_lists": true}));
     assert_eq!(lists["kept"], json!([]));
     assert!(lists["changes"]
         .as_array()
@@ -351,11 +352,7 @@ fn reset_restores_the_chosen_keys_and_keeps_privacy_lists() {
 fn reset_keeps_a_history_limit_that_would_remove_clips() {
     let (_dir, state) = daemon("kept", "[history]\nmax_items = 2000\nmax_age_days = 9\n");
     add_clips(&state, 760);
-    let reply = call(
-        &state,
-        "config.reset",
-        &json!({"all": true, "dry_run": false}),
-    );
+    let reply = reset(&state, &json!({"all": true}));
     assert_eq!(
         reply["kept"],
         json!([{"key": "history.max_items", "reason": "history_limit", "removes": 10}])
@@ -372,11 +369,7 @@ fn reset_keeps_a_history_limit_that_would_remove_clips() {
 fn reset_lowers_a_history_limit_that_removes_nothing() {
     let (_dir, state) = daemon("lowered", "[history]\nmax_items = 2000\n");
     add_clips(&state, 3);
-    let reply = call(
-        &state,
-        "config.reset",
-        &json!({"keys": ["history.max_items"], "dry_run": false}),
-    );
+    let reply = reset(&state, &json!({"keys": ["history.max_items"]}));
     assert_eq!(reply["kept"], json!([]));
     assert_eq!(current(&state).history.max_items, 750);
     assert_eq!(clips(&state), 3);
@@ -416,4 +409,77 @@ fn an_import_sets_no_hotkey_that_takes_a_typing_or_clipboard_key() {
     );
     let (checked, _) = import(&state, &dir, "[popup]\nhotkey = 'ctrl+alt+j'\n");
     assert_eq!(keys(&checked, "changes"), ["popup.hotkey"]);
+}
+
+/// What the check did not list must not be applied: a change the user made
+/// after it would be undone unseen.
+#[test]
+fn a_setting_changed_since_the_check_refuses_the_apply() {
+    let (dir, state) = daemon("stale", "");
+    let path = dir.0.join("import.toml");
+    std::fs::write(
+        &path,
+        "[privacy]\nstrict = false\n[popup]\npreview_width = 40\n",
+    )
+    .unwrap();
+    let checked = call(&state, "config.import", &json!({"path": path}));
+    assert_eq!(keys(&checked, "changes"), ["popup.preview_width"]);
+    call(
+        &state,
+        "config.set",
+        &json!({"key": "privacy.strict", "value": true}),
+    );
+    let before = current(&state);
+    let error = state
+        .handle(
+            "config.import",
+            &json!({"path": path, "dry_run": false, "digest": checked["digest"]}),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "settings_changed", "{}", error.message);
+    assert_eq!(current(&state), before);
+}
+
+#[test]
+fn an_apply_that_would_remove_other_clips_than_listed_is_refused() {
+    let (dir, state) = daemon("stale-removes", "");
+    add_clips(&state, 2);
+    let path = dir.0.join("import.toml");
+    std::fs::write(&path, "[history]\nmax_items = 2\n").unwrap();
+    let checked = call(&state, "config.import", &json!({"path": path}));
+    assert_eq!(checked["removes_clips"], 0);
+    add_clips_named(&state, "later", 3);
+    let error = state
+        .handle(
+            "config.import",
+            &json!({"path": path, "dry_run": false, "digest": checked["digest"]}),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "settings_changed", "{}", error.message);
+    assert_eq!(clips(&state), 5);
+}
+
+#[test]
+fn a_reset_applies_only_the_list_that_was_confirmed() {
+    let (_dir, state) = daemon("stale-reset", "[popup]\npreview_width = 40\n");
+    let params = json!({"all": true});
+    let checked = call(&state, "config.reset", &params);
+    call(
+        &state,
+        "config.set",
+        &json!({"key": "privacy.strict", "value": true}),
+    );
+    let before = current(&state);
+    for digest in [checked["digest"].clone(), Value::Null] {
+        let error = state
+            .handle(
+                "config.reset",
+                &json!({"all": true, "dry_run": false, "digest": digest}),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "settings_changed", "{}", error.message);
+    }
+    assert_eq!(current(&state), before);
+    reset(&state, &params);
+    assert!(!current(&state).privacy.strict);
 }

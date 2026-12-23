@@ -15,12 +15,17 @@ pub struct Request {
     pub keys: Option<Vec<String>>,
     pub privacy_lists: bool,
     pub dry_run: bool,
+    /// The list that was confirmed.
+    pub digest: Option<String>,
 }
 
 impl Request {
     #[must_use]
     pub fn params(&self) -> Value {
         let mut params = json!({"privacy_lists": self.privacy_lists, "dry_run": self.dry_run});
+        if let Some(digest) = &self.digest {
+            params["digest"] = json!(digest);
+        }
         match &self.keys {
             Some(keys) => params["keys"] = json!(keys),
             None => params["all"] = Value::Bool(true),
@@ -80,6 +85,7 @@ impl Panel {
             keys,
             privacy_lists: self.privacy_lists,
             dry_run,
+            digest: None,
         })
     }
 
@@ -111,9 +117,12 @@ impl Panel {
     pub fn confirm_request(&self) -> Option<Request> {
         let (asked, reply) = self.preview.as_ref()?;
         let current = self.pending.is_none() && self.request(true).is_some_and(|now| now == *asked);
-        (current && !changed_keys(Some(reply)).is_empty())
-            .then(|| self.request(false))
-            .flatten()
+        let mut request = self.request(false)?;
+        request.digest = reply
+            .get("digest")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        (current && !changed_keys(Some(reply)).is_empty()).then_some(request)
     }
 
     pub fn confirm(&mut self) -> Option<Request> {
@@ -161,7 +170,7 @@ mod tests {
 
     fn listed(keys: &[&str]) -> Value {
         let changes: Vec<Value> = keys.iter().map(|key| json!({"key": key})).collect();
-        json!({"changes": changes})
+        json!({"changes": changes, "digest": "d"})
     }
 
     #[test]
@@ -211,7 +220,7 @@ mod tests {
         let confirm = panel.confirm().unwrap();
         assert_eq!(
             confirm.params(),
-            json!({"all": true, "privacy_lists": true, "dry_run": false})
+            json!({"all": true, "privacy_lists": true, "dry_run": false, "digest": "d"})
         );
         assert_eq!(panel.confirm(), None, "sent once");
         let changed = panel.reply(&confirm, Ok(listed(&["popup.layout"])));

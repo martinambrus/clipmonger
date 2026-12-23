@@ -120,12 +120,22 @@ fn lines(dir: &TestDir, records: &[Value]) -> PathBuf {
     path
 }
 
+/// What a client sends to import what `plan` summed up.
+fn apply_params(path: &Path, plan: &Value, settings: bool) -> Value {
+    json!({
+        "path": path,
+        "digest": plan["digest"],
+        "settings": settings,
+        "settings_digest": plan["settings"]["digest"],
+    })
+}
+
 fn plan_and_apply(state: &DaemonState, path: &Path, settings: bool) -> (Value, Value) {
     let plan = run(state, "transfer.plan", &json!({"path": path}));
     let applied = run(
         state,
         "transfer.apply",
-        &json!({"path": path, "digest": plan["digest"], "settings": settings}),
+        &apply_params(path, &plan, settings),
     );
     (plan, applied)
 }
@@ -172,11 +182,7 @@ fn export_plan_and_apply_move_clips_permanents_and_settings() {
     assert_eq!(listed["permanents"][0]["hotkey"], "ctrl+alt+s", "{listed}");
     assert_ne!(to.config.lock().unwrap().history.max_items, 900);
 
-    let applied = run(
-        &to,
-        "transfer.apply",
-        &json!({"path": file, "digest": plan["digest"], "settings": true}),
-    );
+    let applied = run(&to, "transfer.apply", &apply_params(&file, &plan, true));
     assert_eq!(applied["history"]["duplicate"], 2, "{applied}");
     assert_eq!(applied["settings"]["changes"][0]["new"], 900);
     assert_eq!(to.config.lock().unwrap().history.max_items, 900);
@@ -608,11 +614,7 @@ fn plan_and_apply_settings(state: &DaemonState, path: &Path) -> (Value, Value) {
         "transfer.plan",
         &json!({"path": path, "settings": true}),
     );
-    let applied = run(
-        state,
-        "transfer.apply",
-        &json!({"path": path, "digest": plan["digest"], "settings": true}),
-    );
+    let applied = run(state, "transfer.apply", &apply_params(path, &plan, true));
     (plan, applied)
 }
 
@@ -702,11 +704,7 @@ fn settings_that_cannot_be_applied_import_nothing() {
         "transfer.plan",
         &json!({"path": file, "settings": true}),
     );
-    let job = call(
-        &to,
-        "transfer.apply",
-        &json!({"path": file, "digest": plan["digest"], "settings": true}),
-    );
+    let job = call(&to, "transfer.apply", &apply_params(&file, &plan, true));
     let status = finish(&to, &job);
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(previews(&to), [""; 0]);
@@ -725,11 +723,7 @@ fn a_changed_file_applies_neither_settings_nor_clips() {
         &json!({"path": file, "settings": true}),
     );
     exported(&out, "[history]\nmax_items = 200\n", &["y"]);
-    let job = call(
-        &to,
-        "transfer.apply",
-        &json!({"path": file, "digest": plan["digest"], "settings": true}),
-    );
+    let job = call(&to, "transfer.apply", &apply_params(&file, &plan, true));
     let status = finish(&to, &job);
     assert_eq!(status["error"]["code"], "changed", "{status}");
     assert_eq!(previews(&to), [""; 0]);
@@ -745,11 +739,7 @@ fn failed_apply(state: &Arc<DaemonState>, file: &Path, before: impl FnOnce()) ->
         &json!({"path": file, "settings": true}),
     );
     before();
-    let job = call(
-        state,
-        "transfer.apply",
-        &json!({"path": file, "digest": plan["digest"], "settings": true}),
-    );
+    let job = call(state, "transfer.apply", &apply_params(file, &plan, true));
     let status = finish(state, &job);
     assert_eq!(previews(state), [""; 0], "{status}");
     assert_eq!(max_items(state), 100, "{status}");
@@ -916,4 +906,31 @@ fn every_added_hotkey_is_listed_and_the_reply_fits_one_line() {
     );
     let line = plan.to_string().len();
     assert!(line < 900 * 1024, "{line}");
+}
+
+#[test]
+fn a_zips_settings_are_not_applied_over_a_change_made_since_the_plan() {
+    let out = outside("stale");
+    let file = exported(
+        &out,
+        "[history]\nmax_items = 100\n[privacy]\nstrict = false\n",
+        &["x"],
+    );
+    let (_dir, to, _jobs) = daemon("stale", "");
+    let plan = run(
+        &to,
+        "transfer.plan",
+        &json!({"path": file, "settings": true}),
+    );
+    call(
+        &to,
+        "config.set",
+        &json!({"key": "privacy.strict", "value": true}),
+    );
+    let job = call(&to, "transfer.apply", &apply_params(&file, &plan, true));
+    let status = finish(&to, &job);
+    assert_eq!(status["error"]["code"], "settings_changed", "{status}");
+    assert!(to.config.lock().unwrap().privacy.strict, "{status}");
+    assert_eq!(max_items(&to), 750);
+    assert_eq!(previews(&to), [""; 0]);
 }
