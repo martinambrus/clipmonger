@@ -475,6 +475,10 @@ pub fn render_config_viewport(
                                 perm_send.push(ipc_bridge::UiCmd::PermGroupDelete(name));
                             }
                         }
+                        let oversized = config.perm_vm.oversized;
+                        if oversized > 0 {
+                            ui.label(strings::counted("perm.oversized", oversized));
+                        }
                         let visible_rows: Vec<(uuid::Uuid, String, String)> = config
                             .perm_vm
                             .visible("")

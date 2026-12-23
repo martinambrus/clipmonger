@@ -33,6 +33,8 @@ pub struct PermanentsVm {
     pub selected: usize,
     /// Editor working copy, when editing.
     pub draft: Option<PermanentDraft>,
+    /// Clips the service left out of the list: too large for one reply.
+    pub oversized: u64,
     groups: Vec<PermanentGroupInfo>,
 }
 
@@ -63,6 +65,7 @@ impl PermanentsVm {
             return false;
         };
         self.permanents = list;
+        self.oversized = body.get("oversized").and_then(Value::as_u64).unwrap_or(0);
         self.clamp();
         true
     }
