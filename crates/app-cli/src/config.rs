@@ -245,10 +245,13 @@ fn warn(reply: &Value) {
             continue;
         };
         if key == "config.toml" {
-            eprintln!(
-                "warning: config.toml could not be loaded ({reason}); \
-                 all settings use their defaults"
-            );
+            let effect = match reply["file_fallback"].as_str() {
+                Some("last_good") => "the last readable settings are in use",
+                Some("nothing") => "no copies are stored until it is fixed",
+                _ => "all settings use their defaults",
+            };
+            let path = text(reply, "config_path").unwrap_or_else(|| "config.toml".into());
+            eprintln!("warning: {path} could not be loaded ({reason}); {effect}");
         } else {
             eprintln!("warning: config.toml setting {key}: {reason}");
         }

@@ -131,3 +131,28 @@ fn config_get_warns_about_load_problems_on_stderr() {
         assert!(stderr.contains(part), "{state}: {stderr}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn config_get_says_what_stands_in_for_an_unreadable_file() {
+    use serde_json::json;
+    for (using, effect) in [
+        ("last_good", "the last readable settings are in use"),
+        ("nothing", "no copies are stored until it is fixed"),
+    ] {
+        let reply = json!({
+            "config": {},
+            "load_problems": [{"key": "config.toml", "reason": "invalid TOML"}],
+            "file_fallback": using,
+            "config_path": "/p/config.toml",
+        });
+        let (output, _) = support::run(&["config", "get"], &[], vec![("config.get", reply)]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "warning: /p/config.toml could not be loaded (invalid TOML); {effect}"
+            )),
+            "{stderr}"
+        );
+    }
+}

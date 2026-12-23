@@ -817,6 +817,11 @@ impl PopupApp {
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                 );
+                self.vm.set_settings_file(
+                    body["settings_file"]["path"]
+                        .as_str()
+                        .zip(body["settings_file"]["using"].as_str()),
+                );
                 self.vm.set_hotkey_conflict(
                     body.pointer("/caps/popup_hotkey_conflict")
                         .and_then(Value::as_str),
@@ -1260,6 +1265,13 @@ impl PopupApp {
             }
             UiEvent::Config(body) => {
                 self.config_loaded = true;
+                // Also here: a recovery is announced as a config change, and
+                // the next status poll can be half a minute away.
+                self.vm.set_settings_file(
+                    body["config_path"]
+                        .as_str()
+                        .zip(body["file_fallback"].as_str()),
+                );
                 if self
                     .config
                     .lock()
@@ -2510,6 +2522,19 @@ mod tests {
             serde_json::json!({"popup":{"search_mode":"words"}}),
         ));
         assert!(app.compact.query_is_empty(" "));
+    }
+
+    #[test]
+    fn status_shows_an_unreadable_settings_file_until_the_config_reply_is_clean() {
+        let mut app = cycle_rig();
+        app.on_bridge(UiEvent::Status(serde_json::json!({
+            "settings_file": {"path": "/p/config.toml", "using": "nothing"}
+        })));
+        assert!(app.vm.banner().contains("/p/config.toml"));
+        app.on_bridge(UiEvent::Config(
+            serde_json::json!({"config": {}, "file_fallback": null}),
+        ));
+        assert_eq!(app.vm.banner(), "");
     }
 
     #[test]

@@ -779,6 +779,26 @@ config_env_overrides! {
     autostart.enabled: bool = env_str("CLIPMONGER_AUTOSTART_ENABLED").and_then(|v| v.parse().ok());
 }
 
+/// What the daemon runs on while config.toml cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileFallback {
+    /// The copy of the last readable config.toml.
+    LastGood,
+    /// No such copy, so the privacy settings are unknown.
+    Nothing,
+}
+
+impl FileFallback {
+    /// The name used in IPC replies.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LastGood => "last_good",
+            Self::Nothing => "nothing",
+        }
+    }
+}
+
 /// Top-level config. Unknown root keys (e.g. future `[tray]`, `[ui]`
 /// sections) survive in `extra`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -808,6 +828,9 @@ pub struct Config {
     /// Problems from the original file, retained for the daemon's status channel.
     #[serde(skip)]
     pub load_problems: Vec<ConfigLoadProblem>,
+    /// Set while these settings stand in for an unreadable file.
+    #[serde(skip)]
+    pub file_fallback: Option<FileFallback>,
     /// File settings as loaded, before process-local environment overrides.
     /// Only the overridden keys are kept current here; other fields can be
     /// stale after in-place edits, so read the file view through
@@ -837,6 +860,7 @@ impl Default for Config {
             extra: BTreeMap::new(),
             warned_newer_version: false,
             load_problems: Vec::new(),
+            file_fallback: None,
             env_source: None,
             env_overrides: ConfigEnvOverrides::default(),
         }
@@ -906,6 +930,12 @@ impl Config {
             }
         }
         Ok(cfg)
+    }
+
+    /// Whether `bytes` would load as a file, without loading or logging.
+    #[must_use]
+    pub fn is_toml_table(bytes: &[u8]) -> bool {
+        std::str::from_utf8(bytes).is_ok_and(|text| text.parse::<toml::Table>().is_ok())
     }
 
     fn load_bytes(bytes: &[u8], problems: &mut Vec<ConfigLoadProblem>) -> Result<Self, CoreError> {

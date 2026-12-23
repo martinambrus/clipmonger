@@ -2,11 +2,12 @@
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use clipmonger_core::{
+    config::{ConfigLoadProblem, FileFallback},
     config_stage::ConfigStage,
     runtime_log::{core_class, core_code, global_emit, Role, Severity},
     Config,
@@ -16,6 +17,9 @@ use serde_json::{json, Value};
 
 use super::DaemonState;
 
+const CONFIG_FILE: &str = "config.toml";
+const LAST_GOOD_FILE: &str = "config.toml.last-good";
+
 const PRESERVE_FAILED: &str =
     "config: could not preserve the original file; the configuration was not changed";
 
@@ -24,7 +28,133 @@ pub(super) enum ConfigBackup {
     Done(Option<String>),
 }
 
+/// A config.toml a poll could end a fallback with.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum ConfigSeen {
+    Removed,
+    Readable(Vec<u8>),
+}
+
 impl DaemonState {
+    /// The settings a daemon runs on for `profile`: config.toml, or while
+    /// that cannot be read the last readable copy of it, so that the privacy
+    /// settings never get weaker by accident.
+    #[must_use]
+    pub fn load_profile_config(profile: &Path) -> Config {
+        let problem = match Config::load(&profile.join(CONFIG_FILE)) {
+            Ok(config) => {
+                let Some(problem) = file_problem(&config).cloned() else {
+                    return config;
+                };
+                problem
+            }
+            Err(error) => {
+                let _ = global_emit(
+                    Role::Daemon,
+                    Severity::Warn,
+                    "startup.config_failed",
+                    &[("class", core_class(&error))],
+                );
+                ConfigLoadProblem {
+                    key: CONFIG_FILE.into(),
+                    reason: "unreadable".into(),
+                }
+            }
+        };
+        let (mut config, fallback) = if let Some(kept) = last_good(&profile.join(LAST_GOOD_FILE)) {
+            (kept, FileFallback::LastGood)
+        } else {
+            let mut config = Config::default();
+            config.apply_env();
+            (config, FileFallback::Nothing)
+        };
+        config.load_problems.push(problem);
+        config.file_fallback = Some(fallback);
+        config
+    }
+
+    /// Copy a readable config.toml aside for [`Self::load_profile_config`].
+    pub(super) fn keep_last_good_config(&self) {
+        let Some(profile) = self.config_profile() else {
+            return;
+        };
+        let Ok(bytes) = fs::read(profile.join(CONFIG_FILE)) else {
+            return;
+        };
+        let target = profile.join(LAST_GOOD_FILE);
+        if !Config::is_toml_table(&bytes) || fs::read(&target).is_ok_and(|kept| kept == bytes) {
+            return;
+        }
+        if let Err(error) = ConfigStage::create(&target, &bytes).and_then(ConfigStage::commit) {
+            let error = clipmonger_core::CoreError::Io(error);
+            let _ = global_emit(
+                Role::Daemon,
+                Severity::Warn,
+                "config.last_good_failed",
+                &[("class", core_class(&error)), ("code", &core_code(&error))],
+            );
+        }
+    }
+
+    /// Leave a fallback once config.toml is readable again or gone. Acts only
+    /// when two polls in a row see the same, so that a file still being
+    /// written is not taken. Returns the autostart wish of settings it
+    /// published.
+    pub fn poll_config_file(&self) -> Option<bool> {
+        self.file_fallback()?;
+        let profile = self.config_profile()?;
+        let file = profile.join(CONFIG_FILE);
+        // `None` is a file that cannot be used yet.
+        let look = || match fs::read(&file) {
+            Ok(bytes) if Config::is_toml_table(&bytes) => Some(ConfigSeen::Readable(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(ConfigSeen::Removed),
+            _ => None,
+        };
+        let seen = look();
+        let previous = std::mem::replace(&mut *self.config_poll.lock().ok()?, seen.clone());
+        if seen.is_none() || seen != previous {
+            return None;
+        }
+        let _op = self.profile_op.lock().ok()?;
+        // A config.set may have ended the fallback while we waited.
+        self.file_fallback()?;
+        let config = Self::load_profile_config(&profile);
+        if config.file_fallback.is_some() || look() != seen {
+            return None;
+        }
+        if !config.load_problems.is_empty() {
+            // The new file needs its own original copy before any edit.
+            *self.config_backup.lock().ok()? = ConfigBackup::Pending;
+        }
+        let autostart = config.autostart.enabled;
+        self.publish_config(config);
+        // The user's limits are known again; a failure is logged and retried hourly.
+        let _ = self.enforce_retention_locked("config_recovered");
+        Some(autostart)
+    }
+
+    pub(super) fn file_fallback(&self) -> Option<FileFallback> {
+        self.config.lock().ok()?.file_fallback
+    }
+
+    fn config_profile(&self) -> Option<PathBuf> {
+        let profile = self.profile_dir.lock().ok()?.clone();
+        (!profile.as_os_str().is_empty()).then_some(profile)
+    }
+
+    fn config_path_text(&self) -> Option<String> {
+        self.config_profile()
+            .map(|profile| profile.join(CONFIG_FILE).display().to_string())
+    }
+
+    /// The `settings_file` field of `status`: null unless falling back.
+    pub(super) fn settings_file_status(&self) -> Value {
+        match (self.file_fallback(), self.config_path_text()) {
+            (Some(fallback), Some(path)) => json!({"path": path, "using": fallback.as_str()}),
+            _ => Value::Null,
+        }
+    }
+
     pub(super) fn config_load_status(&self) -> Value {
         let Ok(config) = self.config.lock().map(|config| config.clone()) else {
             return Value::Null;
@@ -43,6 +173,8 @@ impl DaemonState {
             "broken_backup": backup,
             "save_blocked": save_blocked,
             "warned_newer_version": config.warned_newer_version,
+            "file_fallback": config.file_fallback.map(FileFallback::as_str),
+            "config_path": self.config_path_text(),
         })
     }
 
@@ -145,6 +277,23 @@ impl DaemonState {
         }
         Ok(())
     }
+}
+
+fn file_problem(config: &Config) -> Option<&ConfigLoadProblem> {
+    config
+        .load_problems
+        .iter()
+        .find(|problem| problem.key == CONFIG_FILE)
+}
+
+fn last_good(path: &Path) -> Option<Config> {
+    // `Config::load` takes a missing file for clean defaults.
+    if !fs::read(path).is_ok_and(|bytes| Config::is_toml_table(&bytes)) {
+        return None;
+    }
+    Config::load(path)
+        .ok()
+        .filter(|config| file_problem(config).is_none())
 }
 
 fn backup_original(target: &Path) -> std::io::Result<Option<String>> {

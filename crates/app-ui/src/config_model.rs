@@ -730,6 +730,18 @@ pub fn parse_edit(kind: Kind, text: &str) -> Option<Value> {
     }
 }
 
+/// The warning for an unreadable config.toml; `using` is what the daemon
+/// runs on instead, as named in its replies.
+#[must_use]
+pub fn settings_file_warning(path: &str, using: &str) -> Option<String> {
+    let id = match using {
+        "last_good" => "settings_file.last_good",
+        "nothing" => "settings_file.nothing",
+        _ => return None,
+    };
+    Some(strings::text(id).replace("{path}", path))
+}
+
 /// Settings notice from the daemon's existing full config reply.
 #[must_use]
 pub fn config_load_notice(snapshot: &Value) -> Option<String> {
@@ -741,6 +753,25 @@ pub fn config_load_notice(snapshot: &Value) -> Option<String> {
         Some("unreadable") => Some(strings::text("config.load_unreadable_permissions")),
         _ => None,
     };
+    let using = snapshot["file_fallback"].as_str().unwrap_or_default();
+    let path = snapshot["config_path"].as_str().unwrap_or_default();
+    if let Some(mut notice) = settings_file_warning(path, using) {
+        let backup = snapshot["broken_backup"].as_str().map_or_else(
+            || {
+                blocked
+                    .is_none()
+                    .then(|| strings::text("config.load_backup_pending").to_string())
+            },
+            |name| Some(strings::text("config.load_backup_saved").replace("{name}", name)),
+        );
+        let replace = (blocked.is_none() && using == "nothing")
+            .then(|| strings::text("settings_file.replace"));
+        for part in [blocked, backup.as_deref(), replace].into_iter().flatten() {
+            notice.push(' ');
+            notice.push_str(part);
+        }
+        return Some(notice);
+    }
     let keys = snapshot
         .get("load_problems")?
         .as_array()?
@@ -1030,5 +1061,47 @@ mod hotkey_note_tests {
         assert!(!needs(&x11));
         assert!(!needs(&windows));
         assert!(!needs(&json!({})), "unknown caps: no note");
+    }
+}
+
+#[cfg(test)]
+mod settings_file_tests {
+    use super::config_load_notice;
+    use serde_json::json;
+
+    fn snapshot(using: &str) -> serde_json::Value {
+        json!({
+            "file_fallback": using,
+            "config_path": "/p/config.toml",
+            "load_problems": [{"key": "config.toml", "reason": "invalid TOML"}],
+            "broken_backup": null,
+            "save_blocked": null,
+        })
+    }
+
+    #[test]
+    fn notice_says_the_last_readable_settings_are_in_use() {
+        assert_eq!(
+            config_load_notice(&snapshot("last_good")).unwrap(),
+            "Clipmonger cannot read /p/config.toml. It uses your last readable settings until \
+             the file is fixed. A copy of the original file will be saved before it is changed."
+        );
+    }
+
+    #[test]
+    fn notice_says_nothing_is_stored_and_what_a_change_does() {
+        assert_eq!(
+            config_load_notice(&snapshot("nothing")).unwrap(),
+            "Clipmonger cannot read /p/config.toml. No copies are stored until the file is \
+             fixed. A copy of the original file will be saved before it is changed. Changing a \
+             setting here replaces the file and starts storing copies again."
+        );
+        let mut blocked = snapshot("nothing");
+        blocked["save_blocked"] = json!("unreadable");
+        assert_eq!(
+            config_load_notice(&blocked).unwrap(),
+            "Clipmonger cannot read /p/config.toml. No copies are stored until the file is \
+             fixed. Changes are not saved until the file can be read; check its permissions."
+        );
     }
 }
