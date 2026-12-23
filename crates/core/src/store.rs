@@ -5873,6 +5873,37 @@ fn unsupported(msg: &str) -> CoreError {
     }
 }
 
+/// The checks every ZIP entry passes before it is read, whoever reads the
+/// archive: a relative name that stays inside, not a symlink, and, for a
+/// file, sizes within the caps. `total` sums the declared sizes so far.
+pub(crate) fn check_zip_entry<R: std::io::Read + std::io::Seek>(
+    e: &zip::read::ZipFile<'_, R>,
+    total: &mut u64,
+) -> Result<(), CoreError> {
+    let name = e.name().map_err(|e| zip_err(&e))?;
+    let bytes = name.as_bytes();
+    if name.starts_with(['/', '\\'])
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+    {
+        return Err(unsupported("zip absolute or drive-prefixed entry rejected"));
+    }
+    e.enclosed_name()
+        .ok_or_else(|| unsupported("zip entry escapes target directory"))?;
+    if is_symlink_entry(e) {
+        return Err(unsupported("zip symlink entry rejected"));
+    }
+    if !e.is_dir() {
+        if e.size() > RESTORE_MAX_ENTRY {
+            return Err(unsupported("zip entry exceeds size cap"));
+        }
+        *total = total.saturating_add(e.size());
+        if *total > RESTORE_MAX_TOTAL {
+            return Err(unsupported("zip archive exceeds size cap"));
+        }
+    }
+    Ok(())
+}
+
 /// Validate every ZIP name, then extract into `tmp` (profile untouched).
 fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
     let file = fs::File::open(src).map_err(CoreError::Io)?;
@@ -5881,29 +5912,11 @@ fn extract_zip(src: &Path, tmp: &Path) -> Result<(), CoreError> {
     let mut total = 0_u64;
     for i in 0..zip.len() {
         let e = zip.by_index(i).map_err(|e| zip_err(&e))?;
-        let name = e.name().map_err(|e| zip_err(&e))?;
-        let bytes = name.as_bytes();
-        if name.starts_with(['/', '\\'])
-            || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
-        {
-            return Err(unsupported("zip absolute or drive-prefixed entry rejected"));
-        }
-        e.enclosed_name()
-            .ok_or_else(|| unsupported("zip entry escapes target directory"))?;
-        if is_symlink_entry(&e) {
-            return Err(unsupported("zip symlink entry rejected"));
-        }
+        check_zip_entry(&e, &mut total)?;
         if e.is_dir() && e.enclosed_name().as_deref() == Some(Path::new("config.toml")) {
             return Err(unsupported("config archive entry is a directory"));
         }
         if !e.is_dir() {
-            if e.size() > RESTORE_MAX_ENTRY {
-                return Err(unsupported("zip entry exceeds size cap"));
-            }
-            total = total.saturating_add(e.size());
-            if total > RESTORE_MAX_TOTAL {
-                return Err(unsupported("zip archive exceeds size cap"));
-            }
             indices.push(i);
         }
     }
