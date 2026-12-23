@@ -6,11 +6,19 @@ use uuid::Uuid;
 use crate::clip_sets::{Activation, Item};
 use crate::{ipc_bridge, keymap, popup, strings};
 
-use super::popup_ui::{list_row, row_text};
+use super::popup_ui::{hinted_row, list_row, row_text};
 use super::PopupApp;
 
 /// Width of the open/closed triangle in front of a header.
 const ARROW_SLOT: f32 = 14.0;
+
+/// Whether a line holds a clip, the lines the row keys count.
+fn is_clip_line(item: Item) -> bool {
+    matches!(
+        item,
+        Item::Pinned(_) | Item::Clip(_) | Item::Permanent { .. }
+    )
+}
 
 /// What one pass of the `sets` list asked for.
 #[derive(Clone, Copy, Default)]
@@ -192,9 +200,29 @@ impl PopupApp {
             Action::PageDown => self.sets.turn_set(true),
             Action::Home => self.sets.select_end(false),
             Action::End => self.sets.select_end(true),
-            Action::Paste | Action::PasteInto => {
+            Action::Paste => {
                 self.sets_reveal = true;
                 return self.sets_paste_effect();
+            }
+            Action::PasteInto => {
+                return match self.sets_action(Action::Paste) {
+                    popup::VmEffect::Paste(id) => popup::VmEffect::PastePlain(id),
+                    effect => effect,
+                };
+            }
+            Action::Row(n) => {
+                let items = self.sets.items();
+                let line = items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| is_clip_line(**item))
+                    .nth(usize::from(n.saturating_sub(1)));
+                let Some((index, _)) = line else {
+                    return popup::VmEffect::None;
+                };
+                self.sets_reveal = true;
+                let activation = self.sets.activate(&items, index);
+                return self.activation_effect(activation);
             }
             Action::Dismiss => return popup::VmEffect::Dismiss,
             Action::Refresh => return popup::VmEffect::Refresh,
@@ -261,8 +289,15 @@ impl PopupApp {
             .max_height(list_height)
             .id_salt("popup_sets")
             .show(ui, |ui| {
+                let mut clip_lines = 0;
                 for (index, item) in items.iter().copied().enumerate() {
                     let is_selected = selected == Some(index);
+                    let hint = if is_clip_line(item) {
+                        clip_lines += 1;
+                        self.vm.row_key_hint(clip_lines - 1)
+                    } else {
+                        None
+                    };
                     let response = match item {
                         Item::Pinned(row) | Item::Clip(row) => {
                             let Some(row) = self.sets.rows().get(row).cloned() else {
@@ -270,7 +305,15 @@ impl PopupApp {
                             };
                             // Clips of a set sit under its header's text.
                             let indent = matches!(item, Item::Clip(_));
-                            self.paint_set_clip(ui, &row, indent, is_selected, demand, clicks)
+                            self.paint_set_clip(
+                                ui,
+                                &row,
+                                indent,
+                                is_selected,
+                                hint.as_deref(),
+                                demand,
+                                clicks,
+                            )
                         }
                         Item::SetHeader(set) => {
                             let open = set == self.sets.open_set();
@@ -319,7 +362,7 @@ impl PopupApp {
                             else {
                                 continue;
                             };
-                            list_row(ui, is_selected, |ui, color| {
+                            hinted_row(ui, is_selected, hint.as_deref(), |ui, color| {
                                 ui.add_space(ARROW_SLOT);
                                 row_text(ui, &name, color);
                             })
@@ -337,12 +380,14 @@ impl PopupApp {
     }
 
     /// One history clip line: thumbnail, cut preview, hover and menu.
+    #[allow(clippy::too_many_arguments)] // One line's state and its outputs.
     fn paint_set_clip(
         &mut self,
         ui: &mut egui::Ui,
         row: &popup::CompactRow,
         indent: bool,
         selected: bool,
+        hint: Option<&str>,
         demand: &mut Vec<crate::thumbnail_worker::Key>,
         clicks: &mut SetsClicks,
     ) -> egui::Response {
@@ -353,7 +398,7 @@ impl PopupApp {
         let (truncated, cut) = row.display_label(self.preview_width, self.preview_lines);
         let image = row.kind == clipmonger_core::store::CompactKind::Image;
         let swatch = super::colour_ui::compact_colour(row);
-        let response = list_row(ui, selected, |ui, color| {
+        let response = hinted_row(ui, selected, hint, |ui, color| {
             if indent {
                 ui.add_space(ARROW_SLOT);
             }

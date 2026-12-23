@@ -15,6 +15,8 @@ pub enum VmEffect {
     None,
     /// Paste this clip through the validated target.
     Paste(Uuid),
+    /// Paste this history clip as plain text.
+    PastePlain(Uuid),
     /// Close the popup without acting.
     Dismiss,
     /// Ask the daemon to delete this clip.
@@ -457,6 +459,14 @@ impl PopupVm {
         self.keymap.action_for(event)
     }
 
+    /// The text shown beside clip line `line` (zero-based) for its row key.
+    pub(crate) fn row_key_hint(&self, line: usize) -> Option<String> {
+        let n = u8::try_from(line.checked_add(1)?).ok()?;
+        self.keymap
+            .chord_for(keymap::Action::Row(n))
+            .map(|chord| crate::chord::display_chord(&chord))
+    }
+
     /// Mark monitoring paused or running for the status line.
     pub fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
@@ -661,11 +671,23 @@ impl PopupVm {
                 self.clamp_selection();
                 VmEffect::None
             }
-            keymap::Action::Paste | keymap::Action::PasteInto => {
+            keymap::Action::Paste => {
                 if let Some(id) = self.selected_permanent() {
                     return VmEffect::ExecPermanent(id);
                 }
                 self.selected_id().map_or(VmEffect::None, VmEffect::Paste)
+            }
+            keymap::Action::PasteInto => match self.on_action(keymap::Action::Paste) {
+                VmEffect::Paste(id) => VmEffect::PastePlain(id),
+                effect => effect,
+            },
+            keymap::Action::Row(n) => {
+                let row = usize::from(n.saturating_sub(1));
+                if row >= self.visible().len() {
+                    return VmEffect::None;
+                }
+                self.selected = row;
+                self.on_action(keymap::Action::Paste)
             }
             keymap::Action::Dismiss => VmEffect::Dismiss,
             keymap::Action::Remove if self.selected_permanent().is_none() => {

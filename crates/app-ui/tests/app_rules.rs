@@ -5011,7 +5011,14 @@ fn popup_widget(rig: &mut Rig, label: &str) -> egui::Response {
         clip.contains_rect(text),
         "{label:?} text {text:?} outside scroll clip {clip:?}"
     );
-    // Row text is clipped 6 points inside the row's sides (its padding).
+    // Row text is clipped 6 points inside the row's sides (its padding), and
+    // on a line with a row key it stops short of that hint.
+    let mut clip = *clip;
+    if let Some((_, hint, _)) = pass.bounds.iter().find(|(hint, rect, _)| {
+        hint.starts_with("Ctrl+") && (rect.center().y - text.center().y).abs() < rect.height()
+    }) {
+        clip.max.x = hint.right();
+    }
     let clip = clip.expand2(egui::vec2(6.0, 0.0));
     assert!(rig.popup.ctx.viewport_rect().contains_rect(text));
     rig.input(egui::Event::PointerMoved(text.center()));
