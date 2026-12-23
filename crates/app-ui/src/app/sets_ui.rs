@@ -1439,4 +1439,130 @@ mod tests {
         assert_eq!(listed[app.vm.selected].id, id(3), "the same clip");
         assert!(app.vm.status_line().starts_with("3 "));
     }
+
+    /// The next page of the running scan, asked for and not yet answered.
+    fn next_request(app: &mut PopupApp) -> CompactRequest {
+        app.compact.next_page();
+        match app.compact.command() {
+            Some(UiCmd::CompactHistory(tag)) => tag,
+            _ => panic!("a next page is asked for"),
+        }
+    }
+
+    fn loaded(app: &PopupApp) -> Vec<uuid::Uuid> {
+        app.sets.rows().iter().map(|row| row.id).collect()
+    }
+
+    fn listed(app: &PopupApp) -> Vec<uuid::Uuid> {
+        let rows = app.vm.compact_rows().expect("rows are listed");
+        rows.iter().map(|row| row.id).collect()
+    }
+
+    #[test]
+    fn a_page_asked_for_before_a_delete_does_not_bring_the_clip_back() {
+        let (mut app, _rx) = browsing();
+        let page = next_request(&mut app);
+        app.on_bridge(UiEvent::Deleted(id(25)));
+        let rows: Vec<_> = (22..=31).map(|n| row(n, false)).collect();
+        app.on_bridge(reply(&page, &rows, false, None));
+        assert!(!loaded(&app).contains(&id(25)));
+        assert!(loaded(&app).contains(&id(26)));
+        assert!(app.vm.status_line().starts_with("40 "));
+        assert_eq!(selected_row(&app), id(19));
+        // The scan's snapshot keeps the clip for every later page as well.
+        let page = next_request(&mut app);
+        app.on_bridge(reply(&page, &[row(25, false), row(32, false)], true, None));
+        assert!(!loaded(&app).contains(&id(25)));
+        assert!(app.vm.status_line().starts_with("40 "));
+    }
+
+    #[test]
+    fn a_first_page_asked_for_before_a_delete_is_listed_again_with_a_true_count() {
+        let (mut app, rx) = rig();
+        let first = compact_request(&rx);
+        app.on_bridge(pushed(&[id(30)]));
+        // The answer to the old request still counts the clip.
+        app.on_bridge(reply(&first, &[row(2, false)], false, Some(40)));
+        let again = app.compact.command();
+        let again = match again {
+            Some(UiCmd::CompactHistory(tag)) => tag,
+            _ => compact_request(&rx),
+        };
+        app.on_bridge(reply(&again, &[row(2, false)], false, Some(39)));
+        assert_eq!(loaded(&app), [id(2)]);
+        assert!(
+            app.vm.status_line().starts_with("39 "),
+            "{}",
+            app.vm.status_line()
+        );
+    }
+
+    #[test]
+    fn a_history_page_in_the_tabs_layout_leaves_a_deleted_clip_out() {
+        let (app, rx) = rig();
+        let mut app = app.with_tabs_layout();
+        let first = compact_request(&rx);
+        app.on_bridge(reply(&first, &[row(1, false), row(2, false)], false, None));
+        let page = next_request(&mut app);
+        app.on_bridge(UiEvent::DeletedMany(vec![id(3)]));
+        app.on_bridge(reply(&page, &[row(3, false), row(4, false)], true, None));
+        assert_eq!(listed(&app), [id(4)]);
+    }
+
+    #[test]
+    fn a_search_chunk_asked_for_before_a_delete_leaves_the_clip_out() {
+        for tabs in [false, true] {
+            let (mut app, rx) = rig();
+            if tabs {
+                app = app.with_tabs_layout();
+            }
+            let first = compact_request(&rx);
+            app.on_bridge(reply(&first, &[row(9, false)], true, Some(1)));
+            app.vm.query = "clip".into();
+            app.reset_compact(false);
+            let search = compact_request(&rx);
+            app.on_bridge(pushed(&[id(2)]));
+            app.on_bridge(reply(&search, &[row(1, false), row(2, false)], true, None));
+            assert_eq!(listed(&app), [id(1)], "tabs {tabs}");
+            assert!(app.vm.status_line().starts_with("1 "), "tabs {tabs}");
+        }
+    }
+
+    #[test]
+    fn a_deleted_clip_that_comes_back_is_shown_again() {
+        for restored in [false, true] {
+            let (mut app, rx) = browsing();
+            app.on_bridge(UiEvent::Deleted(id(19)));
+            // Nothing is in flight, so the next listing is all newer.
+            if restored {
+                app.on_bridge(UiEvent::RestoreDone { warning: None });
+            } else {
+                app.reset_compact(false);
+            }
+            let again = compact_request(&rx);
+            app.on_bridge(reply(&again, &[row(19, false)], true, Some(1)));
+            assert_eq!(loaded(&app), [id(19)], "restored {restored}");
+        }
+    }
+
+    #[test]
+    fn a_current_clip_asked_for_before_a_delete_is_asked_for_again() {
+        // Opening the popup asked for the current clip.
+        let (mut app, rx) = rig();
+        let asked = |rx: &mpsc::Receiver<UiCmd>| {
+            rx.try_iter()
+                .filter_map(|cmd| match cmd {
+                    UiCmd::CompactCurrent(tag) => Some(tag),
+                    _ => None,
+                })
+                .last()
+        };
+        let old = asked(&rx).expect("the current clip is asked for");
+        app.on_bridge(UiEvent::Deleted(id(7)));
+        app.on_bridge(UiEvent::CompactCurrent(
+            old,
+            Ok(serde_json::json!({ "clips": [] })),
+        ));
+        assert!(asked(&rx).is_some_and(|new| new != old));
+    }
 }

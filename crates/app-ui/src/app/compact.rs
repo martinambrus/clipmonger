@@ -34,8 +34,8 @@ pub(super) struct Compact {
     pinned_first: bool,
     /// Unpinned history clips, from the first step of a pinned-first scan.
     unpinned_total: Option<u64>,
-    /// Deleted clips already taken out of `unpinned_total`.
-    forgotten: std::collections::HashSet<uuid::Uuid>,
+    /// Deleted clips, kept out of replies that may be older than the delete.
+    deleted: std::collections::HashSet<uuid::Uuid>,
     pub loading: bool,
     pub done: bool,
     pub error: bool,
@@ -63,7 +63,7 @@ impl Compact {
             results: Vec::new(),
             pinned_first: false,
             unpinned_total: None,
-            forgotten: std::collections::HashSet::new(),
+            deleted: std::collections::HashSet::new(),
             loading: false,
             done: false,
             error: false,
@@ -107,7 +107,11 @@ impl Compact {
         self.page = 0;
         self.results.clear();
         self.unpinned_total = None;
-        self.forgotten.clear();
+        // A request still out may be older than a delete. After a restore its
+        // reply is dropped, and a restored clip has to show.
+        if restore || self.pending.is_none() {
+            self.deleted.clear();
+        }
         self.done = false;
         self.error = next.is_none()
             || restore_next.is_none()
@@ -242,14 +246,25 @@ impl Compact {
     pub fn forget_result(&mut self, id: uuid::Uuid) {
         self.results.retain(|row| row.id != id);
     }
+    /// Whether the running scan has yet to report `unpinned_total`.
+    pub fn awaiting_total(&self) -> bool {
+        self.pinned_first
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|tag| tag.params.cursor.is_none() && self.matches(tag))
+            && self.query.is_empty()
+    }
     /// Count a deleted clip out of the history. `loose` says whether a loaded
     /// row was one that is not pinned; `None` for a clip not loaded, which
     /// can only be one of those while more rows are to come. A clip told of
-    /// twice (the reply and the push) counts once.
-    pub fn forget_history(&mut self, id: uuid::Uuid, loose: Option<bool>) {
-        if self.forgotten.insert(id) && loose.unwrap_or(!self.done) {
+    /// twice (the reply and the push) counts once, and `true` the first time.
+    pub fn forget_history(&mut self, id: uuid::Uuid, loose: Option<bool>) -> bool {
+        let first = self.deleted.insert(id);
+        if first && loose.unwrap_or(!self.done) {
             self.unpinned_total = self.unpinned_total.map(|total| total.saturating_sub(1));
         }
+        first
     }
     pub fn pin_result(&mut self, id: uuid::Uuid, pinned: bool) {
         if let Some(row) = self.results.iter_mut().find(|row| row.id == id) {
@@ -369,7 +384,7 @@ impl Compact {
             return (None, cancel);
         };
         let rows: Result<Vec<_>, _> = parsed.rows.into_iter().map(CompactRow::try_from).collect();
-        let Ok(rows) = rows else {
+        let Ok(mut rows) = rows else {
             self.error = true;
             self.loading = false;
             return (
@@ -379,6 +394,8 @@ impl Compact {
                 }),
             );
         };
+        // The scan reads a snapshot, so even a later page can hold them.
+        rows.retain(|row| !self.deleted.contains(&row.id));
         self.cursor = parsed.cursor;
         if parsed.unpinned_total.is_some() {
             self.unpinned_total = parsed.unpinned_total;
