@@ -126,10 +126,30 @@ $ui = Join-Path $root 'clipmonger.exe'
 $daemon = Join-Path $root 'clipmonger-daemon.exe'
 $cli = Join-Path $root 'clipmonger-cli.exe'
 
+# Ask each installed UI to quit as its tray Quit does, so it stops its daemon
+# cleanly. The stop passes end whatever stays, such as a version without the event.
+function Request-InstalledUiQuit {
+    foreach ($process in Get-Process -Name 'clipmonger' -ErrorAction SilentlyContinue) {
+        try {
+            if (-not [ClipmongerCleanup]::IsInstalledRunning([uint32]$process.Id, $ui, $daemon, $cli)) { continue }
+            $quit = $null
+            if ([System.Threading.EventWaitHandle]::TryOpenExisting("Local\ClipmongerQuit-$($process.Id)", [System.Security.AccessControl.EventWaitHandleRights]::Modify, [ref]$quit)) {
+                try {
+                    [void]$quit.Set()
+                    [void]$process.WaitForExit(10000)
+                } finally { $quit.Dispose() }
+            }
+        } catch {
+            # Asking is optional: the stop passes still end this process.
+        }
+    }
+}
+
 # Stop the UI before its daemon so it cannot restart the daemon while closing.
 # Fresh snapshots catch a helper or CLI that appeared during the previous pass.
 function Stop-InstalledProcesses {
     $names = 'clipmonger','clipmonger-daemon','clipmonger-cli'
+    Request-InstalledUiQuit
     for ($pass = 0; $pass -lt 5; $pass++) {
         foreach ($name in $names) {
             foreach ($process in Get-Process -Name $name -ErrorAction SilentlyContinue) {
