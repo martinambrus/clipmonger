@@ -1,0 +1,627 @@
+//! `transfer.*`: export and import, run one at a time on a thread of their
+//! own, so that a client can watch and cancel them. Replies name clips by
+//! count only; logs never carry content.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::thread::JoinHandle;
+
+use clipmonger_core::ignore_patterns::IgnorePatterns;
+use clipmonger_core::settings_transfer;
+use clipmonger_core::transfer::export::{self, ExportOptions, Format, Permanents};
+use clipmonger_core::transfer::import::{self, Counts, Policy, Refusal, Summary};
+use clipmonger_core::transfer::source::FileSource;
+use clipmonger_core::transfer::TransferError;
+use clipmonger_core::Config;
+use clipmonger_ipc::proto::IpcError;
+use clipmonger_platform::capture_rules::decide;
+use clipmonger_platform::chord;
+use clipmonger_platform::paste_policy::{desktop_program_matches, program_matches};
+use serde_json::{json, Value};
+
+use super::{excluded_programs, retention_limits, wanted_capture_mime, DaemonState};
+
+/// Most group names a reply lists.
+const GROUPS_SHOWN: usize = 100;
+
+#[cfg(test)]
+type Hook = Box<dyn FnMut(u64, u64) + Send>;
+
+/// The one transfer job a daemon runs or last ran.
+#[derive(Default)]
+pub(super) struct Jobs {
+    /// The state a job thread works on, set by [`TransferJobs::start`].
+    owner: OnceLock<Weak<DaemonState>>,
+    slot: Mutex<Slot>,
+    /// Called on every progress report of the next job.
+    #[cfg(test)]
+    pub(super) hook: Mutex<Option<Hook>>,
+}
+
+#[derive(Default)]
+struct Slot {
+    last_id: u64,
+    /// The daemon is stopping.
+    closed: bool,
+    job: Option<Job>,
+}
+
+struct Job {
+    id: u64,
+    control: Arc<Control>,
+    worker: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Control {
+    cancel: AtomicBool,
+    done: AtomicU64,
+    total: AtomicU64,
+    /// Set last: the job no longer holds anything.
+    end: Mutex<Option<Result<Value, IpcError>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Jobs {
+    pub(super) fn running(&self) -> bool {
+        lock(&self.slot)
+            .job
+            .as_ref()
+            .is_some_and(|job| lock(&job.control.end).is_none())
+    }
+}
+
+/// Lets the daemon run transfer jobs; dropping it cancels and joins the one
+/// that runs.
+pub struct TransferJobs {
+    state: Weak<DaemonState>,
+}
+
+impl TransferJobs {
+    #[must_use]
+    pub fn start(state: &Arc<DaemonState>) -> Self {
+        let weak = Arc::downgrade(state);
+        let _ = state.transfer.owner.set(weak.clone());
+        Self { state: weak }
+    }
+}
+
+impl Drop for TransferJobs {
+    fn drop(&mut self) {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let worker = {
+            let mut slot = lock(&state.transfer.slot);
+            slot.closed = true;
+            slot.job.as_mut().and_then(|job| {
+                job.control.cancel.store(true, Ordering::Relaxed);
+                job.worker.take()
+            })
+        };
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// What one job does.
+enum Work {
+    Export {
+        target: PathBuf,
+        options: ExportOptions,
+    },
+    Plan {
+        path: PathBuf,
+    },
+    Apply {
+        path: PathBuf,
+        digest: String,
+        settings: bool,
+    },
+}
+
+fn invalid(message: &str) -> IpcError {
+    IpcError::new("invalid_params", message.to_string())
+}
+
+#[allow(clippy::needless_pass_by_value)] // passed to `map_err`
+fn transfer_error(error: TransferError) -> IpcError {
+    let code = match &error {
+        TransferError::TargetExists => "target_exists",
+        TransferError::Cancelled => "cancelled",
+        TransferError::SettingsNeedZip => "invalid_params",
+        TransferError::SettingsTooLarge => "too_large",
+        TransferError::UnknownGroup(_) => "unknown_group",
+        TransferError::NotAnExport => "not_an_export",
+        TransferError::IsBackup => "is_backup",
+        TransferError::NewerFormat => "newer_format",
+        TransferError::BadFile(_) => "bad_file",
+        TransferError::Changed => "changed",
+        TransferError::BlobLock => "blob_lock",
+        TransferError::Core(core) => core.code(),
+    };
+    IpcError::new(code, error.to_string())
+}
+
+fn text<'a>(params: &'a Value, name: &str) -> Result<&'a str, IpcError> {
+    params
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(&format!("{name} required")))
+}
+
+/// The `path` parameter; a relative one would depend on where the daemon runs.
+fn path_param(params: &Value) -> Result<PathBuf, IpcError> {
+    let path = PathBuf::from(text(params, "path")?);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err(invalid("an absolute path is required"))
+    }
+}
+
+fn flag(params: &Value, name: &str) -> bool {
+    params.get(name).and_then(Value::as_bool) == Some(true)
+}
+
+/// A chord in one spelling, whatever order its modifiers were written in.
+fn normal_chord(raw: &str) -> Option<String> {
+    let mut chord = chord::parse(raw).ok()?;
+    chord.mods.sort();
+    Some(chord.to_string())
+}
+
+/// What capture would refuse of a record from the program `app`.
+struct Admission {
+    excluded: Vec<String>,
+    rules: Vec<clipmonger_core::config::ProgramRule>,
+    patterns: Vec<IgnorePatterns>,
+}
+
+impl Admission {
+    fn new(config: &Config) -> Self {
+        let rules = config.privacy.program_rules();
+        let patterns = rules
+            .iter()
+            .filter(|rule| !rule.ignore_patterns.is_empty())
+            .map(|rule| IgnorePatterns::compile(&rule.ignore_patterns))
+            .collect();
+        Self {
+            excluded: excluded_programs(config),
+            rules,
+            patterns,
+        }
+    }
+
+    fn admit(
+        &self,
+        app: Option<&str>,
+        payloads: &mut Vec<(String, Vec<u8>)>,
+    ) -> Result<(), &'static str> {
+        let ids: Vec<&str> = app.filter(|app| !app.is_empty()).into_iter().collect();
+        // The platforms match their ids differently and the file does not say
+        // which one wrote it.
+        if program_matches(&ids, &self.excluded) || desktop_program_matches(&ids, &self.excluded) {
+            return Err("excluded_app");
+        }
+        // No program is an unknown one, which only `*` rules match.
+        let decision = decide(&self.rules, false, &[ids]);
+        if decision.refusal.is_some() {
+            return Err("program_rule");
+        }
+        if decision.patterns.iter().any(|list| {
+            self.patterns
+                .iter()
+                .any(|p| p.compiled_from(list) && p.matches(payloads))
+        }) {
+            return Err("rule_pattern");
+        }
+        let had = !payloads.is_empty();
+        payloads.retain(|(mime, _)| !decision.skips(mime));
+        if had && payloads.is_empty() {
+            return Err("program_rule");
+        }
+        Ok(())
+    }
+}
+
+fn refusals(refused: &std::collections::BTreeMap<Refusal, u64>) -> Value {
+    let mut out = serde_json::Map::new();
+    for (why, count) in refused {
+        let name = match why {
+            Refusal::NotAllowed => "not_allowed".to_string(),
+            Refusal::IgnorePattern => "ignore_pattern".to_string(),
+            Refusal::Rule(reason) => (*reason).to_string(),
+            Refusal::HistoryLimit => "history_limit".to_string(),
+            Refusal::OverCap(cap) => format!("over_cap_{}", format!("{cap:?}").to_lowercase()),
+            Refusal::Invalid => "invalid".to_string(),
+        };
+        out.insert(name, Value::from(*count));
+    }
+    Value::Object(out)
+}
+
+fn counts(counts: &Counts) -> Value {
+    json!({
+        "new": counts.new,
+        "duplicate": counts.duplicate,
+        "deleted": counts.deleted,
+        "refused": refusals(&counts.refused),
+    })
+}
+
+fn summary_reply(summary: &Summary) -> Value {
+    let renamed: Vec<Value> = summary
+        .renamed
+        .items
+        .iter()
+        .map(|r| json!({"group": r.group, "from": r.from, "to": r.to}))
+        .collect();
+    let dropped: Vec<Value> = summary
+        .hotkeys_dropped
+        .items
+        .iter()
+        .map(|d| {
+            let why = match d.why {
+                import::HotkeyProblem::Invalid => "invalid",
+                import::HotkeyProblem::InUse => "in_use",
+            };
+            json!({"group": d.group, "name": d.name, "hotkey": d.hotkey, "why": why})
+        })
+        .collect();
+    json!({
+        "history": counts(&summary.history),
+        "permanents": counts(&summary.permanents),
+        "lines_refused": refusals(&summary.lines_refused),
+        "renamed": {"items": renamed, "count": summary.renamed.count},
+        "hotkeys_dropped": {"items": dropped, "count": summary.hotkeys_dropped.count},
+        "new_groups": {"items": summary.new_groups.items, "count": summary.new_groups.count},
+        "unknown_fields": summary.unknown_fields,
+        "unknown_types": summary.unknown_types,
+        "digest": summary.digest,
+    })
+}
+
+impl DaemonState {
+    /// Run `with` under the policy the settings give an import right now.
+    fn with_import_policy<T>(
+        &self,
+        with: impl FnOnce(&Policy<'_>, &Config) -> T,
+    ) -> Result<T, IpcError> {
+        let config = self
+            .config
+            .lock()
+            .map_err(|_| IpcError::new("internal", "config state poisoned".into()))?
+            .clone();
+        let admission = Admission::new(&config);
+        let reserved: Vec<String> = self
+            .reserved_hotkeys()
+            .into_iter()
+            .map(|(_, chord)| chord)
+            .chain(Some(config.popup.hotkey.clone()).filter(|chord| !chord.is_empty()))
+            .collect();
+        let wants = |mime: &str| wanted_capture_mime(mime, &config);
+        let admit = |app: Option<&str>, payloads: &mut Vec<(String, Vec<u8>)>| {
+            admission.admit(app, payloads)
+        };
+        let policy = Policy {
+            limits: retention_limits(&config),
+            monitor: &config.monitor,
+            ignore_patterns: &config.privacy.ignore_patterns,
+            wants: &wants,
+            admit: &admit,
+            chord: &normal_chord,
+            reserved_chords: &reserved,
+            drop_source: config.privacy.strict,
+        };
+        Ok(with(&policy, &config))
+    }
+
+    pub(super) fn handle_transfer(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
+        match method {
+            "transfer.export" => self.start_export(params),
+            "transfer.plan" => {
+                let path = path_param(params)?;
+                self.start_job(|| Ok(Work::Plan { path }))
+            }
+            "transfer.apply" => {
+                let work = Work::Apply {
+                    path: path_param(params)?,
+                    digest: text(params, "digest")?.to_string(),
+                    settings: flag(params, "settings"),
+                };
+                self.start_job(|| Ok(work))
+            }
+            "transfer.status" => self.job_status(params),
+            "transfer.cancel" => self.cancel_job(params),
+            other => Err(IpcError::new(
+                "unknown_method",
+                format!("unknown method: {other}"),
+            )),
+        }
+    }
+
+    fn start_export(&self, params: &Value) -> Result<Value, IpcError> {
+        let target = path_param(params)?;
+        let permanents = match params.get("permanents") {
+            None | Some(Value::Null | Value::Bool(false)) => Permanents::None,
+            Some(Value::Bool(true)) => Permanents::All,
+            Some(Value::Array(names)) => Permanents::Groups(
+                names
+                    .iter()
+                    .map(|name| name.as_str().map(str::to_string))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| invalid("group names must be text"))?,
+            ),
+            Some(_) => return Err(invalid("permanents must be true, false or group names")),
+        };
+        let format = match params.get("format").and_then(Value::as_str) {
+            None | Some("zip") => Format::Zip,
+            Some("jsonl") => Format::Jsonl,
+            Some(_) => return Err(invalid("format must be zip or jsonl")),
+        };
+        let history = flag(params, "history");
+        let settings = flag(params, "settings");
+        if !history && !settings && permanents == Permanents::None {
+            return Err(invalid("nothing chosen to export"));
+        }
+        let mut options = ExportOptions {
+            history,
+            permanents,
+            settings: None,
+            sources: flag(params, "sources"),
+            format,
+            overwrite: flag(params, "overwrite"),
+        };
+        self.start_job(|| {
+            self.refuse_in_profile(&target)?;
+            if settings {
+                let config = self
+                    .config
+                    .lock()
+                    .map_err(|_| IpcError::new("internal", "config state poisoned".into()))?
+                    .clone();
+                options.settings = Some(
+                    settings_transfer::export_toml(&config)
+                        .map_err(|e| IpcError::new("backend", e.to_string()))?,
+                );
+            }
+            Ok(Work::Export { target, options })
+        })
+    }
+
+    /// Start the job `prepare` returns, unless one is running. `prepare`
+    /// runs under `profile_op`, which is what `backup.restore` checks under.
+    fn start_job(
+        &self,
+        prepare: impl FnOnce() -> Result<Work, IpcError>,
+    ) -> Result<Value, IpcError> {
+        let _op = self
+            .profile_op
+            .lock()
+            .map_err(|_| IpcError::new("internal", "profile op poisoned".into()))?;
+        let unavailable = || IpcError::new("unavailable", "transfers are not available".into());
+        let state = self
+            .transfer
+            .owner
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(unavailable)?;
+        if self.transfer.running() {
+            return Err(busy());
+        }
+        let work = prepare()?;
+        let mut slot = lock(&self.transfer.slot);
+        if slot.closed {
+            return Err(unavailable());
+        }
+        if let Some(worker) = slot.job.take().and_then(|job| job.worker) {
+            let _ = worker.join();
+        }
+        slot.last_id += 1;
+        let id = slot.last_id;
+        let control = Arc::new(Control::default());
+        let shared = Arc::clone(&control);
+        #[cfg(test)]
+        let hook = lock(&self.transfer.hook).take();
+        let worker = std::thread::Builder::new()
+            .name("transfer".into())
+            .spawn(move || {
+                #[cfg(test)]
+                let mut hook = hook;
+                let mut progress = |done: u64, total: u64| {
+                    shared.done.store(done, Ordering::Relaxed);
+                    shared.total.store(total, Ordering::Relaxed);
+                    #[cfg(test)]
+                    if let Some(hook) = hook.as_mut() {
+                        hook(done, total);
+                    }
+                    !shared.cancel.load(Ordering::Relaxed)
+                };
+                // A panic must end the job, not leave it running for ever.
+                let end = catch_unwind(AssertUnwindSafe(|| state.run_job(work, &mut progress)))
+                    .unwrap_or_else(|_| {
+                        Err(IpcError::new("internal", "the transfer failed".into()))
+                    });
+                if let Err(error) = &end {
+                    super::daemon_runtime_emit(
+                        clipmonger_core::runtime_log::Severity::Warn,
+                        "transfer.ended",
+                        &[("code", &error.code)],
+                    );
+                }
+                *lock(&shared.end) = Some(end);
+            })
+            .map_err(|e| IpcError::new("internal", format!("cannot start the job: {e}")))?;
+        slot.job = Some(Job {
+            id,
+            control,
+            worker: Some(worker),
+        });
+        Ok(json!({"job": id}))
+    }
+
+    fn job_control(&self, params: &Value) -> Result<Arc<Control>, IpcError> {
+        let id = params
+            .get("job")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| invalid("job required"))?;
+        lock(&self.transfer.slot)
+            .job
+            .as_ref()
+            .filter(|job| job.id == id)
+            .map(|job| Arc::clone(&job.control))
+            .ok_or_else(|| IpcError::new("not_found", "no such job".into()))
+    }
+
+    fn job_status(&self, params: &Value) -> Result<Value, IpcError> {
+        let control = self.job_control(params)?;
+        let end = lock(&control.end).clone();
+        let (state, result, error) = match end {
+            None => ("running", Value::Null, Value::Null),
+            Some(Ok(result)) => ("done", result, Value::Null),
+            Some(Err(error)) => {
+                let state = if error.code == "cancelled" {
+                    "cancelled"
+                } else {
+                    "failed"
+                };
+                let error = json!({"code": error.code, "message": error.message});
+                (state, Value::Null, error)
+            }
+        };
+        Ok(json!({
+            "state": state,
+            "done": control.done.load(Ordering::Relaxed),
+            "total": control.total.load(Ordering::Relaxed),
+            "result": result,
+            "error": error,
+        }))
+    }
+
+    fn cancel_job(&self, params: &Value) -> Result<Value, IpcError> {
+        let control = self.job_control(params)?;
+        let running = lock(&control.end).is_none();
+        control.cancel.store(true, Ordering::Relaxed);
+        Ok(json!({"cancelled": running}))
+    }
+
+    fn run_job(
+        &self,
+        work: Work,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<Value, IpcError> {
+        match work {
+            Work::Export { target, options } => self.run_export(&target, &options, progress),
+            Work::Plan { path } => self.run_plan(&FileSource::new(&path), progress),
+            Work::Apply {
+                path,
+                digest,
+                settings,
+            } => self.run_apply(&FileSource::new(&path), &digest, settings, progress),
+        }
+    }
+
+    fn run_export(
+        &self,
+        target: &std::path::Path,
+        options: &ExportOptions,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<Value, IpcError> {
+        let done = self.with_store(|store| {
+            export::export(store, target, options, progress).map_err(transfer_error)
+        })?;
+        let shown = &done.groups[..done.groups.len().min(GROUPS_SHOWN)];
+        Ok(json!({
+            "history": done.history,
+            "permanents": done.permanents,
+            "groups": {"items": shown, "count": done.groups.len()},
+            "settings": done.settings,
+            "skipped": {
+                "deleted": done.skipped.deleted,
+                "unreadable": done.skipped.unreadable,
+                "without_content": done.skipped.without_content,
+                "over_limit": done.skipped.over_limit,
+                "not_paste": done.skipped.not_paste,
+            },
+        }))
+    }
+
+    fn run_plan(
+        &self,
+        source: &FileSource,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<Value, IpcError> {
+        let (summary, only_listed) = self.with_store(|store| {
+            self.with_import_policy(|policy, config| {
+                import::plan(store, source, policy, progress)
+                    .map(|summary| (summary, config.privacy.only_listed_programs))
+            })?
+            .map_err(transfer_error)
+        })?;
+        let mut reply = summary_reply(&summary);
+        // Imports come from no program, so the list cannot be applied to them.
+        reply["only_listed_programs_not_applied"] = Value::from(only_listed);
+        if let Some(text) = &summary.settings {
+            match self.import_settings_text(text, true, None) {
+                Ok(settings) => reply["settings"] = settings,
+                Err(error) => reply["settings_error"] = error_value(&error),
+            }
+        }
+        Ok(reply)
+    }
+
+    fn run_apply(
+        &self,
+        source: &FileSource,
+        digest: &str,
+        settings: bool,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<Value, IpcError> {
+        let summary = self.with_store(|store| {
+            let staged = self
+                .with_import_policy(|policy, _| {
+                    import::stage(store, source, digest, policy, progress)
+                })?
+                .map_err(transfer_error)?;
+            // Captures wait for the commit, which decides again by what the
+            // store and the settings hold by now.
+            let _ingest = self.lock_capture_ingest();
+            self.with_import_policy(|policy, _| staged.commit(policy, progress))?
+                .map_err(transfer_error)
+        })?;
+        if summary.history.new > 0 {
+            self.notify_history_changed();
+        }
+        if summary.permanents.new > 0 || summary.new_groups.count > 0 {
+            self.notify_permanents_changed();
+        }
+        let mut reply = summary_reply(&summary);
+        if let Some(text) = summary.settings.as_ref().filter(|_| settings) {
+            // The clips are in; what happens to the settings is reported
+            // beside them.
+            let digest = settings_transfer::digest(text.as_bytes());
+            match self.import_settings_text(text, false, Some(&digest)) {
+                Ok(applied) => reply["settings"] = applied,
+                Err(error) => reply["settings_error"] = error_value(&error),
+            }
+        }
+        Ok(reply)
+    }
+}
+
+fn error_value(error: &IpcError) -> Value {
+    json!({"code": error.code, "message": error.message})
+}
+
+pub(super) fn busy() -> IpcError {
+    let mut error = IpcError::new("busy", "an export or import is running".into());
+    error.retryable = true;
+    error
+}

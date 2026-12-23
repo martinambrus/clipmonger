@@ -140,6 +140,23 @@ impl DaemonState {
         })
     }
 
+    /// Refuse to write a file into the profile folder, over the daemon's own.
+    pub(super) fn refuse_in_profile(&self, target: &Path) -> Result<(), IpcError> {
+        let folder = target
+            .parent()
+            .ok_or_else(|| failed("not a file path"))?
+            .canonicalize()
+            .map_err(|e| failed(format!("cannot write there: {e}")))?;
+        let profile = self.config_profile()?.canonicalize().map_err(failed)?;
+        if folder.starts_with(&profile) {
+            return Err(IpcError::new(
+                "refused_path",
+                "the file cannot be inside the profile folder".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// `config.export {path?, overwrite?}`: the file settings as TOML, in the
     /// reply or written to `path`.
     pub(super) fn handle_config_export(&self, params: &Value) -> Result<Value, IpcError> {
@@ -155,18 +172,7 @@ impl DaemonState {
             return Ok(json!({"toml": text}));
         };
         let target = absolute(path)?;
-        let folder = target
-            .parent()
-            .ok_or_else(|| failed("not a file path"))?
-            .canonicalize()
-            .map_err(|e| failed(format!("cannot write there: {e}")))?;
-        let profile = self.config_profile()?.canonicalize().map_err(failed)?;
-        if folder.starts_with(&profile) {
-            return Err(IpcError::new(
-                "refused_path",
-                "the file cannot be inside the profile folder".into(),
-            ));
-        }
+        self.refuse_in_profile(target)?;
         let overwrite = params.get("overwrite").and_then(Value::as_bool) == Some(true);
         atomic::write_file(target, overwrite, |file| {
             file.write_all(text.as_bytes())?;

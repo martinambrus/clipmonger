@@ -1,0 +1,511 @@
+//! `transfer.*` jobs over the handler.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use super::test_dir::TestDir;
+use super::tests::fresh_state;
+use super::*;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A daemon that runs jobs. Destructured in this order, the job is joined and
+/// the store closed before the profile is removed.
+fn daemon(name: &str, toml: &str) -> (TestDir, Arc<DaemonState>, TransferJobs) {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (dir, state) = fresh_state(&format!("jobs-{name}-{n}"));
+    let state = Arc::new(state);
+    state.set_profile_dir(&dir.0);
+    let start = dir.0.join("start.toml");
+    std::fs::write(&start, toml).unwrap();
+    let config = clipmonger_core::Config::load(&start).unwrap();
+    assert_eq!(config.load_problems, []);
+    state.set_config(config.without_env());
+    let jobs = TransferJobs::start(&state);
+    (dir, state, jobs)
+}
+
+/// A folder for export files, outside every profile.
+fn outside(name: &str) -> TestDir {
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("cm-jobs-out-{name}-{n}-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    TestDir(path)
+}
+
+fn call(state: &DaemonState, method: &str, params: &Value) -> Value {
+    state.handle(method, params).unwrap()
+}
+
+fn refused(state: &DaemonState, method: &str, params: &Value) -> String {
+    state.handle(method, params).unwrap_err().code
+}
+
+fn finish(state: &DaemonState, job: &Value) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let status = call(state, "transfer.status", &json!({"job": job["job"]}));
+        if status["state"] != "running" {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "the job hangs: {status}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Run a job to its successful end and return its result.
+fn run(state: &DaemonState, method: &str, params: &Value) -> Value {
+    let job = call(state, method, params);
+    let status = finish(state, &job);
+    assert_eq!(status["state"], "done", "{status}");
+    status["result"].clone()
+}
+
+/// Hold the next job at its first progress report until the sender is used
+/// or dropped.
+fn pause(state: &DaemonState) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (reached, waiting) = mpsc::channel();
+    let (go, released) = mpsc::channel::<()>();
+    let mut first = true;
+    *state.transfer.hook.lock().unwrap() = Some(Box::new(move |_, _| {
+        if std::mem::take(&mut first) {
+            reached.send(()).unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(60));
+        }
+    }));
+    (waiting, go)
+}
+
+fn copy(state: &DaemonState, text: &str) {
+    assert!(state.ingest_capture(
+        "x11",
+        false,
+        &[("text/plain;charset=utf-8".into(), text.into())]
+    ));
+}
+
+fn previews(state: &DaemonState) -> Vec<String> {
+    let listed = call(state, "history.list", &json!({}));
+    let mut previews: Vec<String> = listed["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|clip| clip["preview"].as_str().unwrap().to_string())
+        .collect();
+    previews.sort();
+    previews
+}
+
+fn permanent(state: &DaemonState, name: &str, body: &str, hotkey: Option<&str>) -> Value {
+    let mut params = json!({"group": "work", "name": name, "body": body});
+    if let Some(hotkey) = hotkey {
+        params["hotkey"] = Value::from(hotkey);
+    }
+    call(state, "permanent.create", &params)
+}
+
+fn lines(dir: &TestDir, records: &[Value]) -> PathBuf {
+    let path = dir.0.join("in.jsonl");
+    let mut text = String::new();
+    for record in records {
+        text += &record.to_string();
+        text.push('\n');
+    }
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn plan_and_apply(state: &DaemonState, path: &Path, settings: bool) -> (Value, Value) {
+    let plan = run(state, "transfer.plan", &json!({"path": path}));
+    let applied = run(
+        state,
+        "transfer.apply",
+        &json!({"path": path, "digest": plan["digest"], "settings": settings}),
+    );
+    (plan, applied)
+}
+
+#[test]
+fn export_plan_and_apply_move_clips_permanents_and_settings() {
+    let out = outside("round");
+    let file = out.0.join("all.zip");
+    let (_from_dir, from, _from_jobs) = daemon("from", "[history]\nmax_items = 900\n");
+    copy(&from, "first");
+    copy(&from, "second");
+    permanent(&from, "sig", "Regards", Some("ctrl+alt+s"));
+    let job = call(
+        &from,
+        "transfer.export",
+        &json!({"path": file, "history": true, "permanents": true, "settings": true}),
+    );
+    let status = finish(&from, &job);
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["total"], 3);
+    assert_eq!(status["done"], 3);
+    assert_eq!(status["error"], Value::Null);
+    assert_eq!(status["result"]["history"], 2);
+    assert_eq!(status["result"]["permanents"], 1);
+    assert_eq!(status["result"]["settings"], true);
+
+    let (_dir, to, _jobs) = daemon("to", "");
+    let plan = run(&to, "transfer.plan", &json!({"path": file}));
+    assert_eq!(plan["history"]["new"], 2, "{plan}");
+    assert_eq!(plan["permanents"]["new"], 1);
+    assert_eq!(plan["new_groups"]["items"], json!(["work"]));
+    assert_eq!(plan["settings"]["changes"][0]["key"], "history.max_items");
+    assert_eq!(previews(&to), [""; 0], "a plan writes nothing");
+
+    let applied = run(
+        &to,
+        "transfer.apply",
+        &json!({"path": file, "digest": plan["digest"]}),
+    );
+    assert_eq!(applied["history"]["new"], 2, "{applied}");
+    assert_eq!(applied.get("settings"), None);
+    assert_eq!(previews(&to), ["first", "second"]);
+    let listed = call(&to, "permanent.list", &json!({}));
+    assert_eq!(listed["permanents"][0]["hotkey"], "ctrl+alt+s", "{listed}");
+    assert_ne!(to.config.lock().unwrap().history.max_items, 900);
+
+    let applied = run(
+        &to,
+        "transfer.apply",
+        &json!({"path": file, "digest": plan["digest"], "settings": true}),
+    );
+    assert_eq!(applied["history"]["duplicate"], 2, "{applied}");
+    assert_eq!(applied["settings"]["changes"][0]["new"], 900);
+    assert_eq!(to.config.lock().unwrap().history.max_items, 900);
+}
+
+#[test]
+fn a_file_changed_since_the_plan_and_other_files_are_named() {
+    let out = outside("codes");
+    let (_dir, state, _jobs) = daemon("codes", "");
+    let file = lines(&out, &[json!({"text": "one"})]);
+    let plan = run(&state, "transfer.plan", &json!({"path": file}));
+    lines(&out, &[json!({"text": "two"})]);
+    let job = call(
+        &state,
+        "transfer.apply",
+        &json!({"path": file, "digest": plan["digest"]}),
+    );
+    let status = finish(&state, &job);
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["error"]["code"], "changed", "{status}");
+    assert_eq!(previews(&state), [""; 0]);
+
+    let other = out.0.join("other.txt");
+    std::fs::write(&other, "hello").unwrap();
+    let backup = out.0.join("backup.zip");
+    call(&state, "backup.create", &json!({"dest": backup}));
+    for (path, code) in [(&other, "not_an_export"), (&backup, "is_backup")] {
+        let job = call(&state, "transfer.plan", &json!({"path": path}));
+        assert_eq!(finish(&state, &job)["error"]["code"], code);
+    }
+    let job = call(
+        &state,
+        "transfer.export",
+        &json!({"path": other, "history": true}),
+    );
+    assert_eq!(finish(&state, &job)["error"]["code"], "target_exists");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "hello");
+    run(
+        &state,
+        "transfer.export",
+        &json!({"path": other, "history": true, "overwrite": true}),
+    );
+    assert_eq!(
+        refused(&state, "transfer.status", &json!({"job": 999})),
+        "not_found"
+    );
+    assert_eq!(
+        refused(&state, "transfer.plan", &json!({"path": "relative"})),
+        "invalid_params"
+    );
+    assert_eq!(
+        refused(&state, "transfer.export", &json!({"path": other})),
+        "invalid_params"
+    );
+}
+
+#[test]
+fn an_export_target_inside_the_profile_is_refused() {
+    let (dir, state, _jobs) = daemon("inside", "");
+    for path in [dir.0.join("clipstore.sqlite3"), dir.0.join("out.zip")] {
+        let params = json!({"path": path, "history": true, "overwrite": true});
+        assert_eq!(
+            refused(&state, "transfer.export", &params),
+            "refused_path",
+            "{}",
+            path.display()
+        );
+    }
+    assert!(!dir.0.join("out.zip").exists());
+}
+
+#[test]
+fn one_job_runs_at_a_time_and_restore_waits_for_it() {
+    let out = outside("busy");
+    let file = out.0.join("a.zip");
+    let (_dir, state, _jobs) = daemon("busy", "");
+    copy(&state, "kept");
+    let (reached, go) = pause(&state);
+    let params = json!({"path": file, "history": true});
+    let job = call(&state, "transfer.export", &params);
+    reached.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(refused(&state, "transfer.export", &params), "busy");
+    assert_eq!(
+        refused(&state, "transfer.plan", &json!({"path": file})),
+        "busy"
+    );
+    let restore = json!({"src": out.0.join("none.zip")});
+    assert_eq!(refused(&state, "backup.restore", &restore), "busy");
+    assert_eq!(previews(&state), ["kept"]);
+    go.send(()).unwrap();
+    assert_eq!(finish(&state, &job)["state"], "done");
+    assert_ne!(refused(&state, "backup.restore", &restore), "busy");
+}
+
+#[test]
+fn a_cancelled_job_leaves_no_file_and_no_clip() {
+    let out = outside("cancel");
+    let file = out.0.join("a.zip");
+    let (_dir, state, _jobs) = daemon("cancel", "");
+    copy(&state, "kept");
+
+    let (reached, go) = pause(&state);
+    let job = call(
+        &state,
+        "transfer.export",
+        &json!({"path": file, "history": true}),
+    );
+    reached.recv_timeout(Duration::from_secs(10)).unwrap();
+    let cancel = json!({"job": job["job"]});
+    assert_eq!(call(&state, "transfer.cancel", &cancel)["cancelled"], true);
+    go.send(()).unwrap();
+    let status = finish(&state, &job);
+    assert_eq!(status["state"], "cancelled", "{status}");
+    assert_eq!(status["error"]["code"], "cancelled");
+    assert_eq!(std::fs::read_dir(&out.0).unwrap().count(), 0);
+    assert_eq!(call(&state, "transfer.cancel", &cancel)["cancelled"], false);
+
+    let input = lines(&out, &[json!({"text": "new"})]);
+    let plan = run(&state, "transfer.plan", &json!({"path": input}));
+    let (reached, go) = pause(&state);
+    let job = call(
+        &state,
+        "transfer.apply",
+        &json!({"path": input, "digest": plan["digest"]}),
+    );
+    reached.recv_timeout(Duration::from_secs(10)).unwrap();
+    call(&state, "transfer.cancel", &json!({"job": job["job"]}));
+    go.send(()).unwrap();
+    assert_eq!(finish(&state, &job)["state"], "cancelled");
+    assert_eq!(previews(&state), ["kept"]);
+}
+
+#[test]
+fn stopping_the_daemon_cancels_and_joins_the_job() {
+    let out = outside("stop");
+    let file = out.0.join("a.zip");
+    let (_dir, state, jobs) = daemon("stop", "");
+    copy(&state, "kept");
+    let (reached, go) = pause(&state);
+    let params = json!({"path": file, "history": true});
+    let job = call(&state, "transfer.export", &params);
+    reached.recv_timeout(Duration::from_secs(10)).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        go.send(()).unwrap();
+    });
+    drop(jobs);
+    release.join().unwrap();
+    let status = call(&state, "transfer.status", &json!({"job": job["job"]}));
+    assert_eq!(status["state"], "cancelled", "joined before drop returned");
+    assert_eq!(refused(&state, "transfer.export", &params), "unavailable");
+}
+
+#[test]
+fn history_and_paste_answer_while_a_plan_runs() {
+    let out = outside("answer");
+    let (_dir, state, _jobs) = daemon("answer", "");
+    copy(&state, "kept");
+    let input = lines(&out, &[json!({"text": "new"})]);
+    let (reached, go) = pause(&state);
+    let job = call(&state, "transfer.plan", &json!({"path": input}));
+    reached.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(previews(&state), ["kept"]);
+    let listed = call(&state, "history.list", &json!({}));
+    // No backend pastes here; what matters is that the call returns.
+    let _ = state.handle("paste.execute", &json!({"clip": listed["clips"][0]["id"]}));
+    copy(&state, "copied meanwhile");
+    assert_eq!(
+        call(&state, "transfer.status", &json!({"job": job["job"]}))["state"],
+        "running"
+    );
+    go.send(()).unwrap();
+    assert_eq!(finish(&state, &job)["state"], "done");
+}
+
+#[test]
+fn an_import_refuses_what_capture_would() {
+    let out = outside("policy");
+    let (_dir, state, _jobs) = daemon(
+        "policy",
+        r#"
+[monitor]
+ignores = ["vault"]
+max_bytes = 100
+[popup]
+hotkey = "ctrl+alt+k"
+[privacy]
+denylist = ["keeper"]
+ignore_patterns = ['^secret']
+only_listed_programs = true
+rules = [{ app = "bank", store = false }, { app = "word", skip = ["html"] }, { app = "editor", ignore_patterns = ['^token'] }]
+"#,
+    );
+    // "<b>x</b>"
+    let html = "PGI+eDwvYj4=";
+    let input = lines(
+        &out,
+        &[
+            json!({"text": "plain ok"}),
+            json!({"text": "from the bank", "source_app": "bank"}),
+            json!({"text": "from a keeper", "source_app": "Keeper-App"}),
+            json!({"text": "from the vault", "source_app": "vault"}),
+            json!({"text": "secret 1"}),
+            json!({"text": "token=1", "source_app": "editor"}),
+            json!({"text": "token=2"}),
+            json!({"text": "word text", "source_app": "word", "formats": {"text/html": html}}),
+            json!({"formats": {"text/html": html}, "source_app": "word"}),
+            json!({"formats": {"application/x-other": html}}),
+            json!({"text": "x".repeat(101)}),
+            json!({"type": "permanent", "group": "g", "name": "a", "text": "a", "hotkey": "alt+ctrl+k"}),
+            json!({"type": "permanent", "group": "g", "name": "b", "text": "b", "hotkey": "nonsense"}),
+            json!({"type": "permanent", "group": "g", "name": "c", "text": "c", "hotkey": "ctrl+shift+c"}),
+            json!({"type": "permanent", "group": "g", "name": "d", "text": "d", "hotkey": "shift+ctrl+c"}),
+        ],
+    );
+    let (plan, applied) = plan_and_apply(&state, &input, false);
+    assert_eq!(plan["only_listed_programs_not_applied"], true);
+    for summary in [&plan, &applied] {
+        assert_eq!(summary["history"]["new"], 3, "{summary}");
+        assert_eq!(
+            summary["history"]["refused"],
+            json!({
+                "program_rule": 2,
+                "excluded_app": 2,
+                "ignore_pattern": 1,
+                "rule_pattern": 1,
+                "not_allowed": 2,
+            })
+        );
+        let dropped: Vec<(&str, &str)> = summary["hotkeys_dropped"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["name"].as_str().unwrap(), d["why"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            dropped,
+            [("a", "in_use"), ("b", "invalid"), ("d", "in_use")]
+        );
+    }
+    assert_eq!(previews(&state), ["plain ok", "token=2", "word text"]);
+    let listed = call(&state, "history.list", &json!({}));
+    let formats = listed.to_string();
+    assert!(!formats.contains("text/html"), "{formats}");
+}
+
+#[test]
+fn strict_mode_and_history_limits_hold_for_an_import() {
+    let out = outside("strict");
+    let (_dir, state, _jobs) = daemon(
+        "strict",
+        "[privacy]\nstrict = true\n[history]\nmax_items = 4\n",
+    );
+    let input = lines(
+        &out,
+        &[
+            json!({"text": "one", "source_app": "word", "formats": {"text/html": "PGI+eDwvYj4="}, "used_ms": 3}),
+            json!({"text": "two", "used_ms": 2}),
+            json!({"text": "three", "used_ms": 1}),
+        ],
+    );
+    let (_, applied) = plan_and_apply(&state, &input, false);
+    assert_eq!(applied["history"]["new"], 2, "halved: {applied}");
+    assert_eq!(applied["history"]["refused"], json!({"history_limit": 1}));
+    let listed = call(&state, "history.list", &json!({})).to_string();
+    assert!(!listed.contains("text/html"), "{listed}");
+    assert!(!listed.contains("\"word\""), "{listed}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_applied_import_tells_subscribers() {
+    use clipmonger_ipc::client::Client;
+    use clipmonger_ipc::server::{EventHub, ServeOptions, Server, TopicRule};
+
+    let out = outside("notify");
+    let (dir, state, _jobs) = daemon("notify", "");
+    let topics = ["history.changed", "permanents.changed"];
+    let hub = EventHub::new(
+        topics
+            .iter()
+            .map(|topic| TopicRule {
+                topic: (*topic).to_string(),
+                exclusive: false,
+            })
+            .collect(),
+    );
+    state.attach_event_hub(hub.clone());
+    let sock = dir.0.join("p.sock");
+    let handler_state = Arc::clone(&state);
+    let handler: clipmonger_ipc::server::Handler =
+        Arc::new(move |method, params| handler_state.handle(&method, &params));
+    let options = ServeOptions {
+        hub: Some(hub),
+        ..ServeOptions::default()
+    };
+    let _server = Server::bind_with(&sock, "token".to_string(), handler, options)
+        .await
+        .expect("bind");
+    let mut stream = Client::connect(&sock, "token")
+        .expect("connect")
+        .subscribe(&topics, json!({}))
+        .expect("subscribe");
+    let (events, received) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok((topic, _)) = stream.next_event() {
+            if events.send(topic).is_err() {
+                return;
+            }
+        }
+    });
+
+    let input = lines(
+        &out,
+        &[
+            json!({"text": "one"}),
+            json!({"type": "permanent", "group": "g", "name": "a", "text": "a"}),
+        ],
+    );
+    let plan = run(&state, "transfer.plan", &json!({"path": input}));
+    assert!(received.recv_timeout(Duration::from_millis(200)).is_err());
+    run(
+        &state,
+        "transfer.apply",
+        &json!({"path": input, "digest": plan["digest"]}),
+    );
+    let mut told: Vec<String> = (0..2)
+        .map(|_| received.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect();
+    told.sort();
+    assert_eq!(told, topics);
+}

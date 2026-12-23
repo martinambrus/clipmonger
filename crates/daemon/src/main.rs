@@ -1323,6 +1323,7 @@ async fn async_main(args: Vec<String>) {
 
     let state = Arc::new(DaemonState::new(store));
     let _compact_maintenance = clipmonger_daemon::CompactMaintenance::start(&state);
+    let _transfer_jobs = clipmonger_daemon::TransferJobs::start(&state);
     state.set_profile_dir(&profile);
     state.set_config(config.clone());
     state.set_paste_limits(config.popup.unicode_limit, config.popup.delivery_dwell_ms);
