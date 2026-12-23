@@ -61,7 +61,8 @@ pub enum Action {
     End,
     /// Paste the selected clip.
     Paste,
-    /// Paste the selected clip through the alternate route.
+    /// Paste the selected history clip as plain text; a permanent or
+    /// picture-only clip pastes as usual. Configured as `paste_into`.
     PasteInto,
     /// Close the popup without acting.
     Dismiss,
@@ -75,10 +76,54 @@ pub enum Action {
     Refresh,
     /// Switch to permanent group tab `1..=9`.
     GroupTab(u8),
+    /// Paste the `1..=10`th clip line of the list.
+    Row(u8),
     /// Search text typed by the user.
     TypeChar(char),
     /// No bound action.
     None,
+}
+
+/// Every action `popup.keys` can rebind, under its configuration name, in
+/// the order a settings editor lists them.
+pub const CONFIG_ACTIONS: &[(&str, Action)] = &[
+    ("paste", Action::Paste),
+    ("paste_into", Action::PasteInto),
+    ("dismiss", Action::Dismiss),
+    ("remove", Action::Remove),
+    ("edit", Action::Edit),
+    ("pin", Action::Pin),
+    ("refresh", Action::Refresh),
+    ("navigate_up", Action::NavigateUp),
+    ("navigate_down", Action::NavigateDown),
+    ("page_up", Action::PageUp),
+    ("page_down", Action::PageDown),
+    ("home", Action::Home),
+    ("end", Action::End),
+    ("row_1", Action::Row(1)),
+    ("row_2", Action::Row(2)),
+    ("row_3", Action::Row(3)),
+    ("row_4", Action::Row(4)),
+    ("row_5", Action::Row(5)),
+    ("row_6", Action::Row(6)),
+    ("row_7", Action::Row(7)),
+    ("row_8", Action::Row(8)),
+    ("row_9", Action::Row(9)),
+    ("row_10", Action::Row(10)),
+    ("group_1", Action::GroupTab(1)),
+    ("group_2", Action::GroupTab(2)),
+    ("group_3", Action::GroupTab(3)),
+    ("group_4", Action::GroupTab(4)),
+    ("group_5", Action::GroupTab(5)),
+    ("group_6", Action::GroupTab(6)),
+    ("group_7", Action::GroupTab(7)),
+    ("group_8", Action::GroupTab(8)),
+    ("group_9", Action::GroupTab(9)),
+];
+
+/// The default chord of row `n`: Ctrl+1 to Ctrl+9, then Ctrl+0.
+fn row_chord(n: u8) -> (String, bool, bool, bool, bool) {
+    ((n % 10).to_string(), true, false, false, false)
 }
 
 /// Binding table from canonical chords to actions.
@@ -124,6 +169,9 @@ impl Keymap {
                 Action::GroupTab(n),
             );
         }
+        for n in 1_u8..=10 {
+            map.bindings.insert(row_chord(n), Action::Row(n));
+        }
         map
     }
 
@@ -135,30 +183,51 @@ impl Keymap {
     pub fn from_config_keys(
         keys: &std::collections::BTreeMap<String, String>,
     ) -> Result<Self, String> {
-        let mut map = Self::defaults();
+        let mut overrides = Vec::with_capacity(keys.len());
         for (name, chord_text) in keys {
-            let action = match name.as_str() {
-                "paste" => Action::Paste,
-                "paste_into" => Action::PasteInto,
-                "dismiss" => Action::Dismiss,
-                "remove" => Action::Remove,
-                "edit" => Action::Edit,
-                "pin" => Action::Pin,
-                "refresh" => Action::Refresh,
-                "navigate_up" => Action::NavigateUp,
-                "navigate_down" => Action::NavigateDown,
-                "page_up" => Action::PageUp,
-                "page_down" => Action::PageDown,
-                "home" => Action::Home,
-                "end" => Action::End,
-                other => return Err(format!("unknown popup action {other}")),
-            };
+            let action = CONFIG_ACTIONS
+                .iter()
+                .find(|(known, _)| known == name)
+                .map(|(_, action)| *action)
+                .ok_or_else(|| format!("unknown popup action {name}"))?;
             let event = crate::chord::parse_chord(chord_text).map_err(|error| error.to_string())?;
-            // Replace any existing binding for this action, then bind.
-            map.bindings.retain(|_, bound| *bound != action);
+            overrides.push((action, event));
+        }
+        let mut map = Self::defaults();
+        // Free every overridden action first, so that overrides may trade
+        // chords in any order. Row keys come last: they give way to a
+        // configuration that already uses their chord.
+        map.bindings.retain(|_, bound| {
+            !matches!(bound, Action::Row(_)) && overrides.iter().all(|(action, _)| action != bound)
+        });
+        let overridden: Vec<Action> = overrides.iter().map(|(action, _)| *action).collect();
+        for (action, event) in overrides {
             map.bind(action, event)?;
         }
+        for n in 1_u8..=10 {
+            if !overridden.contains(&Action::Row(n)) {
+                map.bindings.entry(row_chord(n)).or_insert(Action::Row(n));
+            }
+        }
         Ok(map)
+    }
+
+    /// The chord bound to `action`, if any.
+    #[must_use]
+    pub fn chord_for(&self, action: Action) -> Option<KeyEvent> {
+        self.bindings
+            .iter()
+            .filter(|(_, bound)| **bound == action)
+            .map(|(chord, _)| chord)
+            // An action bound twice reports the same chord every time.
+            .min()
+            .map(|(key, ctrl, alt, shift, super_key)| KeyEvent {
+                key: key.clone(),
+                ctrl: *ctrl,
+                alt: *alt,
+                shift: *shift,
+                super_key: *super_key,
+            })
     }
 
     /// Whether this exact chord has a binding, without resolving its action.

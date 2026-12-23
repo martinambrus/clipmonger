@@ -1,7 +1,9 @@
 //! The popup window contents: rendering and key handling.
 
+use crate::runner::shortcut_key;
 use crate::shell::Event;
 use crate::{ipc_bridge, keymap, popup, strings};
+use clipmonger_core::text_transform::TextTransform;
 
 use super::{now_ms, PopupApp};
 
@@ -12,6 +14,9 @@ const FIT_MARGIN: f32 = 72.0 + 2.0 * ROW_PAD;
 /// Space between a row's rounded highlight and its contents, on each side.
 const ROW_PAD: f32 = 6.0;
 
+/// Space between a row's text and its key hint.
+const HINT_GAP: f32 = 8.0;
+
 /// One full-width popup list row. The whole row senses clicks and, like a
 /// selectable label, paints its hover or selection background across the
 /// full width and the height of its tallest item. `contents` adds the row's
@@ -21,6 +26,25 @@ pub(super) fn list_row(
     selected: bool,
     contents: impl FnOnce(&mut egui::Ui, egui::Color32),
 ) -> egui::Response {
+    hinted_row(ui, selected, None, contents)
+}
+
+/// The hint laid out as it is painted.
+fn hint_galley(ui: &egui::Ui, hint: &str) -> std::sync::Arc<egui::Galley> {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().weak_text_color();
+    ui.fonts_mut(|fonts| fonts.layout_no_wrap(hint.to_owned(), font, color))
+}
+
+/// A [`list_row`] with `hint` right-aligned in weak text; the row's text
+/// stops short of it.
+pub(super) fn hinted_row(
+    ui: &mut egui::Ui,
+    selected: bool,
+    hint: Option<&str>,
+    contents: impl FnOnce(&mut egui::Ui, egui::Color32),
+) -> egui::Response {
+    let hint = hint.map(|hint| hint_galley(ui, hint));
     // Register the row as clickable when its child UI is created.
     // Adding click sense afterward clears focus on the next pass.
     let row_rect = egui::Rect::from_min_size(
@@ -37,17 +61,30 @@ pub(super) fn list_row(
             let response = ui.response();
             let visuals = ui.style().interact_selectable(&response, selected);
             let background = ui.painter().add(egui::Shape::Noop);
+            // A long preview can widen the list beyond what is visible.
+            let right = row_rect.max.x.min(ui.clip_rect().max.x) - ROW_PAD;
+            let text_right = hint
+                .as_ref()
+                .map_or(right, |hint| right - hint.size().x - HINT_GAP);
             ui.add_space(ROW_PAD);
             ui.scope(|ui| {
                 // Long text stops short of the highlight's right edge.
                 // Clip only the sides: image rows grow taller than `row_rect`.
                 let mut clip = ui.clip_rect();
                 clip.min.x = clip.min.x.max(row_rect.min.x + ROW_PAD);
-                clip.max.x = clip.max.x.min(row_rect.max.x - ROW_PAD);
+                clip.max.x = clip.max.x.min(text_right);
                 ui.set_clip_rect(clip);
                 contents(ui, visuals.text_color());
             });
             ui.add_space(ROW_PAD);
+            if let Some(hint) = hint {
+                let pos = egui::pos2(
+                    right - hint.size().x,
+                    ui.min_rect().center().y - hint.size().y / 2.0,
+                );
+                ui.painter()
+                    .galley(pos, hint, ui.visuals().weak_text_color());
+            }
             if selected || response.hovered() || response.has_focus() {
                 ui.painter().set(
                     background,
@@ -97,6 +134,14 @@ impl PopupApp {
                 id,
                 picked_ms: now_ms(),
             }),
+            popup::VmEffect::PastePlain(id) => {
+                // A picture has no text to paste.
+                if self.holds_picture_only(id) {
+                    self.apply_effect(popup::VmEffect::Paste(id));
+                } else {
+                    self.pick_transformed(id, TextTransform::Plain);
+                }
+            }
             popup::VmEffect::Dismiss => self.feed(Event::Dismiss),
             popup::VmEffect::Remove(id) => self.send(ipc_bridge::UiCmd::DeleteClip(id)),
             popup::VmEffect::Pin(id) => {
@@ -114,6 +159,24 @@ impl PopupApp {
             }
             popup::VmEffect::ExecPermanent(id) => self.feed(Event::PickPermanent { id }),
         }
+    }
+
+    /// Whether the listed history clip `id` is a picture without text.
+    fn holds_picture_only(&self, id: uuid::Uuid) -> bool {
+        self.sets
+            .rows()
+            .iter()
+            .chain(self.vm.compact_rows().into_iter().flatten())
+            .find(|row| row.id == id)
+            .map_or_else(
+                || {
+                    self.vm
+                        .clips()
+                        .iter()
+                        .any(|clip| clip.id == id && super::qr_ui::formats_lack_text(&clip.formats))
+                },
+                super::qr_ui::picture_only,
+            )
     }
 
     pub(super) fn egui_key_to_chord_name(key: egui::Key) -> Option<String> {
@@ -206,7 +269,7 @@ impl PopupApp {
             self.feed(Event::Key);
         }
         let widget_focused = !search_focused && ctx.memory(|m| m.focused().is_some());
-        let pressed: Vec<(String, bool, bool, bool, bool)> = {
+        let pressed: Vec<(String, bool, bool, bool, bool, bool)> = {
             let mut out = Vec::new();
             for event in events {
                 if self.qr.ignore_escape_repeat(event) {
@@ -214,9 +277,10 @@ impl PopupApp {
                 }
                 if let egui::Event::Key {
                     key,
+                    physical_key,
                     pressed: true,
+                    repeat,
                     modifiers,
-                    ..
                 } = event
                 {
                     if ctx.text_edit_focused()
@@ -228,19 +292,20 @@ impl PopupApp {
                     if widget_focused && (*key == egui::Key::Enter || *key == egui::Key::Space) {
                         continue;
                     }
-                    let Some(name) = Self::egui_key_to_chord_name(*key) else {
+                    let key = shortcut_key(*key, *physical_key, *modifiers);
+                    let Some(name) = Self::egui_key_to_chord_name(key) else {
                         continue;
                     };
                     let ctrl = modifiers.ctrl;
                     let alt = modifiers.alt;
                     let shift = modifiers.shift;
                     let super_key = modifiers.mac_cmd;
-                    out.push((name, ctrl, alt, shift, super_key));
+                    out.push((name, ctrl, alt, shift, super_key, *repeat));
                 }
             }
             out
         };
-        for (name, ctrl, alt, shift, super_key) in pressed {
+        for (name, ctrl, alt, shift, super_key, repeat) in pressed {
             let editing = search_focused && !ctrl && !alt && !super_key;
             if editing && !popup::forwards_key_when_editing(&name) && !name.starts_with('F') {
                 continue;
@@ -262,6 +327,15 @@ impl PopupApp {
             let Some(action) = self.vm.action_for(&event) else {
                 continue;
             };
+            // A key held down must not paste again and again.
+            if repeat
+                && matches!(
+                    action,
+                    keymap::Action::Paste | keymap::Action::PasteInto | keymap::Action::Row(_)
+                )
+            {
+                continue;
+            }
             let navigation = matches!(
                 action,
                 keymap::Action::NavigateUp
@@ -272,14 +346,7 @@ impl PopupApp {
                     | keymap::Action::End
             );
             let query_changed = matches!(action, keymap::Action::TypeChar(_));
-            let effect = if self.sets_layout {
-                self.sets_action(action)
-            } else if permanent {
-                self.permanent_action(action)
-            } else {
-                self.vm.clamp_selection();
-                self.vm.on_action(action)
-            };
+            let effect = self.layout_action(action, permanent);
             self.apply_effect(effect);
             if query_changed {
                 self.reconcile_query();
@@ -287,6 +354,23 @@ impl PopupApp {
             if navigation || query_changed || matches!(action, keymap::Action::GroupTab(_)) {
                 self.request_reveal(ctx);
             }
+        }
+        // The release of the key that closed the popup goes to another
+        // window; without this its next press would count as held.
+        if !self.shell.desired().popup_open {
+            ctx.input_mut(|input| input.keys_down.clear());
+        }
+    }
+
+    /// Hand a key action to the list the popup is showing.
+    fn layout_action(&mut self, action: keymap::Action, permanent: bool) -> popup::VmEffect {
+        if self.sets_layout {
+            self.sets_action(action)
+        } else if permanent {
+            self.permanent_action(action)
+        } else {
+            self.vm.clamp_selection();
+            self.vm.on_action(action)
         }
     }
 
@@ -320,6 +404,15 @@ impl PopupApp {
                 return vm
                     .selected_id(query)
                     .map_or(popup::VmEffect::None, popup::VmEffect::ExecPermanent)
+            }
+            Action::Row(n) => {
+                let row = usize::from(n.saturating_sub(1));
+                if row < vm.visible(query).len() {
+                    vm.selected = row;
+                    return vm
+                        .selected_id(query)
+                        .map_or(popup::VmEffect::None, popup::VmEffect::ExecPermanent);
+                }
             }
             Action::Dismiss => return popup::VmEffect::Dismiss,
             Action::Refresh => return popup::VmEffect::Refresh,
@@ -574,9 +667,11 @@ impl PopupApp {
                         ))
                         .show(ui, |ui| {
                             for (row, name, selected, id) in &rows {
-                                let response = list_row(ui, *selected, |ui, color| {
-                                    row_text(ui, name, color);
-                                });
+                                let hint = self.vm.row_key_hint(*row);
+                                let response =
+                                    hinted_row(ui, *selected, hint.as_deref(), |ui, color| {
+                                        row_text(ui, name, color);
+                                    });
                                 if *selected
                                     && pending.as_ref().is_some_and(
                                         |(source, selected, selected_id)| {
@@ -728,28 +823,36 @@ impl PopupApp {
                                     || legacy.as_ref().and_then(super::colour_ui::legacy_colour),
                                     super::colour_ui::compact_colour,
                                 );
-                                let response = list_row(ui, selected, |ui, color| {
-                                    if let Some(row) = &compact {
-                                        if row.kind == clipmonger_core::store::CompactKind::Image {
-                                            self.compact_thumbnail_slot(
-                                                ui,
-                                                row,
-                                                &mut thumbnail_demand,
-                                            );
+                                let hint = self.vm.row_key_hint(row);
+                                let response =
+                                    hinted_row(ui, selected, hint.as_deref(), |ui, color| {
+                                        if let Some(row) = &compact {
+                                            if row.kind
+                                                == clipmonger_core::store::CompactKind::Image
+                                            {
+                                                self.compact_thumbnail_slot(
+                                                    ui,
+                                                    row,
+                                                    &mut thumbnail_demand,
+                                                );
+                                            }
+                                        } else if let Some(clip) = &legacy {
+                                            if popup::preview_kind(clip) == "popup.kind_image" {
+                                                self.thumbnail_slot(
+                                                    ui,
+                                                    clip,
+                                                    &mut thumbnail_demand,
+                                                );
+                                            }
                                         }
-                                    } else if let Some(clip) = &legacy {
-                                        if popup::preview_kind(clip) == "popup.kind_image" {
-                                            self.thumbnail_slot(ui, clip, &mut thumbnail_demand);
+                                        if let Some(rgba) = swatch {
+                                            super::colour_ui::swatch(ui, rgba, color);
                                         }
-                                    }
-                                    if let Some(rgba) = swatch {
-                                        super::colour_ui::swatch(ui, rgba, color);
-                                    }
-                                    // Image rows without text show only the thumbnail.
-                                    if !truncated.is_empty() {
-                                        row_text(ui, &truncated, color);
-                                    }
-                                });
+                                        // Image rows without text show only the thumbnail.
+                                        if !truncated.is_empty() {
+                                            row_text(ui, &truncated, color);
+                                        }
+                                    });
                                 let image_hash = match (&compact, &legacy) {
                                     (Some(row), _)
                                         if row.kind
@@ -894,7 +997,13 @@ impl PopupApp {
             let font = egui::TextStyle::Body.resolve(ui.style());
             let glyph = ui.fonts_mut(|fonts| fonts.glyph_width(&font, 'n'));
             #[allow(clippy::cast_precision_loss)]
-            let width = self.preview_width as f32 * glyph + FIT_MARGIN;
+            let mut width = self.preview_width as f32 * glyph + FIT_MARGIN;
+            // Room for the widest row key, so previews are not cut shorter.
+            let hint = (0..10)
+                .filter_map(|line| self.vm.row_key_hint(line))
+                .map(|hint| hint_galley(ui, &hint).size().x + HINT_GAP)
+                .fold(0.0, f32::max);
+            width += hint;
             let height = ui.ctx().viewport_rect().height() + overflow;
             self.popup_fit = Some((width, height));
             self.grow_popup(ui.ctx());

@@ -165,6 +165,34 @@ pub fn format_chord(event: &KeyEvent) -> String {
     parts.join("+")
 }
 
+/// A chord as a person reads it: `Ctrl+1`, `Alt+Shift+F2`, `Super+K`
+/// (`Cmd` for super on macOS).
+#[must_use]
+pub fn display_chord(event: &KeyEvent) -> String {
+    let logo = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Super"
+    };
+    let mut parts: Vec<String> = [
+        (event.ctrl, "Ctrl"),
+        (event.alt, "Alt"),
+        (event.shift, "Shift"),
+        (event.super_key, logo),
+    ]
+    .into_iter()
+    .filter(|(held, _)| *held)
+    .map(|(_, name)| name.to_string())
+    .collect();
+    let key = canonical_key(&event.key).unwrap_or_else(|| event.key.clone());
+    parts.push(if key.chars().count() == 1 {
+        key.to_uppercase()
+    } else {
+        key
+    });
+    parts.join("+")
+}
+
 /// Reason id when the chord is OS-reserved, else `None`.
 #[must_use]
 pub fn reserved_reason(event: &KeyEvent, os: Os) -> Option<&'static str> {

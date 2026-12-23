@@ -449,8 +449,11 @@ impl NativeInput {
         if self.modifiers.alt {
             return translated.iter().find_map(|event| match event {
                 egui::Event::Key {
-                    key, pressed: true, ..
-                } => Some(*key),
+                    key,
+                    physical_key,
+                    pressed: true,
+                    ..
+                } => Some(shortcut_key(*key, *physical_key, self.modifiers)),
                 _ => None,
             });
         }
@@ -499,6 +502,55 @@ impl NativeInput {
             }
         }
         input.events.extend(appended);
+    }
+}
+
+/// The key a shortcut names. Under Ctrl, Alt or Super the digit row
+/// goes by its position, whatever the layout types there (Czech,
+/// AZERTY); a keypad navigation key stays what it is.
+pub(crate) fn shortcut_key(
+    key: egui::Key,
+    physical_key: Option<egui::Key>,
+    modifiers: egui::Modifiers,
+) -> egui::Key {
+    use egui::Key;
+    let digit = |key: &Key| {
+        matches!(
+            key,
+            Key::Num0
+                | Key::Num1
+                | Key::Num2
+                | Key::Num3
+                | Key::Num4
+                | Key::Num5
+                | Key::Num6
+                | Key::Num7
+                | Key::Num8
+                | Key::Num9
+        )
+    };
+    let navigation = matches!(
+        key,
+        Key::ArrowUp
+            | Key::ArrowDown
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Insert
+            | Key::Delete
+    );
+    match physical_key {
+        Some(physical)
+            if (modifiers.ctrl || modifiers.alt || modifiers.mac_cmd)
+                && digit(&physical)
+                && !navigation =>
+        {
+            physical
+        }
+        _ => key,
     }
 }
 
