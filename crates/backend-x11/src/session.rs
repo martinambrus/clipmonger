@@ -295,10 +295,16 @@ pub(crate) fn create_window(conn: &RustConnection, screen: usize) -> Result<Wind
 
 /// Current owner of `selection` (`0` = none).
 pub(crate) fn selection_owner(conn: &RustConnection, selection: Atom) -> Window {
+    try_selection_owner(conn, selection).unwrap_or(0)
+}
+
+/// [`selection_owner`], telling an unanswered query from no owner.
+pub(crate) fn try_selection_owner(conn: &RustConnection, selection: Atom) -> Result<Window> {
     xproto::get_selection_owner(conn, selection)
         .ok()
         .and_then(|cookie| reply_before(conn, cookie, Instant::now() + TRANSFER_TIMEOUT))
-        .map_or(0, |reply| reply.owner)
+        .map(|reply| reply.owner)
+        .ok_or_else(|| Error::Unavailable("x11 selection owner query failed".to_string()))
 }
 
 /// Wait for the server to accept `cookie`'s request, within the transfer

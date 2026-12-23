@@ -515,7 +515,7 @@ impl X11Transfer {
             .lock()
             .map_err(|e| Error::Io(e.to_string()))?;
         let selection = self.selection(&self.serving.atoms);
-        if session::selection_owner(&conn, selection) == self.win {
+        if session::try_selection_owner(&conn, selection)? == self.win {
             session::claim_selection(&conn, 0, selection)?;
         }
         self.shared
@@ -981,5 +981,43 @@ mod capture_guard_tests {
             };
             assert!(matches!(watch.read_guard(&event), Ok(None)));
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod silent_server_tests {
+    use super::*;
+    use crate::session::silent_server::{connection, finishes};
+
+    /// A transfer whose serving connection gets no more answers.
+    fn stalled(conn: x11rb14::rust_connection::RustConnection) -> X11Transfer {
+        X11Transfer {
+            primary: true,
+            display: None,
+            win: 7,
+            serving: Arc::new(ServingConn {
+                conn: Mutex::new(conn),
+                atoms: Atoms::default(),
+            }),
+            shared: Arc::default(),
+            stop: Arc::default(),
+            health: Arc::default(),
+            worker: None,
+            selection_watch: Arc::new(CaptureWatch {
+                display: None,
+                enabled: Arc::new(|| false),
+                active: AtomicBool::new(false),
+                guard_unavailable_logged: AtomicBool::new(false),
+                state: Mutex::new(None),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_release_whose_owner_query_fails_is_an_error() {
+        let (conn, _server) = connection(&[]);
+        let transfer = stalled(conn);
+        let outcome = finishes(move || transfer.release());
+        assert!(matches!(outcome, Some(Err(_))), "{outcome:?}");
     }
 }
