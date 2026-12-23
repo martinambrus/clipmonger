@@ -219,8 +219,12 @@ fn receive_event(
             }
         }
         Event::SelectionRequest(req) => {
-            serve(OwnerEvent::Request(&req));
-            Ok(Incoming::Served)
+            if serve(OwnerEvent::Request(&req)) {
+                Ok(Incoming::Served)
+            } else {
+                deferred.try_push(Event::SelectionRequest(req))?;
+                Ok(Incoming::Deferred)
+            }
         }
         other => {
             deferred.try_push(other)?;
@@ -742,6 +746,11 @@ impl ServerState {
     }
 }
 
+/// Whether `req` asks the clipboard manager to save the clipboard.
+pub(crate) fn is_save_request(atoms: &Atoms, req: &xproto::SelectionRequestEvent) -> bool {
+    req.selection == atoms.manager && req.target == atoms.save_targets
+}
+
 /// Serve requests and acknowledgements that can progress without starting a
 /// nested selection conversion. Other deletes remain ordered in the FIFO.
 pub(crate) fn serve_owner_event(
@@ -751,6 +760,9 @@ pub(crate) fn serve_owner_event(
     event: OwnerEvent<'_>,
 ) -> bool {
     match event {
+        // Saving converts from another owner, which cannot start inside a
+        // conversion that is still waiting.
+        OwnerEvent::Request(req) if is_save_request(atoms, req) => false,
         OwnerEvent::Request(req) => {
             serve_selection_request(conn, atoms, req, state);
             true
@@ -777,18 +789,25 @@ pub(crate) fn serve_selection_request(
     }
     let name = atom_name(conn, req.target).unwrap_or_default();
     if req.target == atoms.targets {
-        let mimes: Vec<String> = state
-            .store
-            .payloads
-            .iter()
-            .map(|(mime, _)| mime.clone())
-            .collect();
-        let names = mime::targets_for(&mimes);
+        let names = if req.selection == atoms.manager {
+            ["TARGETS", "TIMESTAMP", "SAVE_TARGETS"]
+                .map(str::to_string)
+                .to_vec()
+        } else {
+            let mimes: Vec<String> = state
+                .store
+                .payloads
+                .iter()
+                .map(|(mime, _)| mime.clone())
+                .collect();
+            mime::targets_for(&mimes)
+        };
         let mut bytes = Vec::with_capacity(names.len() * 4);
         for target in &names {
             let atom = match target.as_str() {
                 "TARGETS" => atoms.targets,
                 "TIMESTAMP" => atoms.timestamp,
+                "SAVE_TARGETS" => atoms.save_targets,
                 _ => atoms.named(target),
             };
             let atom = if atom == 0 {
@@ -848,7 +867,11 @@ pub(crate) fn serve_selection_request(
         );
         return;
     }
-    let Some((_mime, bytes)) = state.store.for_target(&name) else {
+    // The saved clipboard is never readable through the manager selection.
+    let served = (req.selection != atoms.manager)
+        .then(|| state.store.for_target(&name))
+        .flatten();
+    let Some((_mime, bytes)) = served else {
         let _ = send_selection_notify(conn, req.time, req.requestor, req.selection, req.target, 0);
         return;
     };
@@ -1179,6 +1202,13 @@ mod deferred_tests {
         assert!(matches!(q.pop_front(), Some(Event::PropertyNotify(_))));
         drop(serve);
         assert_eq!(requests, 1);
+        // A request the pump cannot serve here waits for the outer loop.
+        let mut unhandled = |_: OwnerEvent<'_>| false;
+        assert!(matches!(
+            receive_event(request(), 1, 4, phase, &mut unhandled, &mut q).unwrap(),
+            Incoming::Deferred
+        ));
+        assert!(matches!(q.pop_front(), Some(Event::SelectionRequest(_))));
     }
 
     #[test]

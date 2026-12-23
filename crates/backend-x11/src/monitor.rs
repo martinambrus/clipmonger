@@ -426,6 +426,11 @@ impl Worker {
                         self.on_owner_change(event.selection, capture_event_token(&event))?;
                     }
                 }
+                Some(Event::SelectionRequest(req))
+                    if session::is_save_request(&self.atoms, &req) =>
+                {
+                    self.save_request(&req)?;
+                }
                 Some(Event::SelectionRequest(req)) => {
                     session::serve_selection_request(
                         &self.conn,
@@ -516,8 +521,8 @@ impl Worker {
         }
     }
 
-    /// Read TARGETS from `selection` and map to canonical offers.
-    fn selection_offers(&mut self, selection: Atom) -> Result<Option<Vec<String>>> {
+    /// Read the target atoms `selection` offers.
+    fn target_atoms(&mut self, selection: Atom) -> Result<Option<Vec<Atom>>> {
         let mut serve = |event: session::OwnerEvent<'_>| {
             session::serve_owner_event(&self.conn, &self.atoms, &mut self.server, event)
         };
@@ -531,7 +536,12 @@ impl Worker {
             &mut serve,
             &mut self.deferred,
         );
-        let Some(targets) = self.converted(result)? else {
+        self.converted(result)
+    }
+
+    /// Read TARGETS from `selection` and map to canonical offers.
+    fn selection_offers(&mut self, selection: Atom) -> Result<Option<Vec<String>>> {
+        let Some(targets) = self.target_atoms(selection)? else {
             return Ok(None);
         };
         let names = session::atom_names(&self.conn, &targets);
@@ -688,12 +698,155 @@ impl Worker {
         Ok(())
     }
 
-    /// Serve one dying-owner `SAVE_TARGETS` handoff (X-F5: notify only
-    /// after every transfer completes; refuse with `None` on deadline).
-    #[expect(
-        clippy::too_many_lines,
-        reason = "handoff ordering keeps conversion and final notification together"
-    )]
+    /// Answer a `SAVE_TARGETS` conversion of the manager selection (the
+    /// freedesktop `ClipboardManager` handoff). The requestor waits for the
+    /// reply before it exits, so it goes out only after every transfer.
+    fn save_request(&mut self, req: &xproto::SelectionRequestEvent) -> Result<()> {
+        let accepted = self.save_for(req)?;
+        // Obsolete requestors name no property (ICCCM 2.2).
+        let property = if req.property == 0 {
+            req.target
+        } else {
+            req.property
+        };
+        if accepted {
+            self.write_null(req.requestor, property);
+        }
+        let _ = session::send_selection_notify(
+            &self.conn,
+            req.time,
+            req.requestor,
+            req.selection,
+            req.target,
+            if accepted { property } else { 0 },
+        );
+        self.deferred.check_terminal()
+    }
+
+    /// Take over the clipboard for `req`; `false` refuses the request.
+    fn save_for(&mut self, req: &xproto::SelectionRequestEvent) -> Result<bool> {
+        self.deferred.check_terminal()?;
+        if self.role != ManagerState::Serving {
+            return Ok(false);
+        }
+        let owner = session::selection_owner(&self.conn, self.atoms.clipboard);
+        if owner == self.win {
+            return Ok(true);
+        }
+        if owner == 0 {
+            return Ok(false);
+        }
+        let targets = match self.listed_targets(req.requestor, req.property) {
+            Some(listed) => listed,
+            None => self.target_atoms(self.atoms.clipboard)?.unwrap_or_default(),
+        };
+        let saved = self.fetch_targets(&targets)?;
+        if saved.is_empty() {
+            return Ok(false);
+        }
+        self.server.store.payloads = saved;
+        Ok(session::claim_selection(&self.conn, self.win, self.atoms.clipboard).is_ok())
+    }
+
+    /// The targets a `SAVE_TARGETS` requestor listed in its property.
+    fn listed_targets(&self, requestor: Window, property: Atom) -> Option<Vec<Atom>> {
+        if property == 0 {
+            return None;
+        }
+        // The property stays: it belongs to the requestor.
+        let cookie = xproto::get_property(
+            &self.conn,
+            false,
+            requestor,
+            property,
+            xproto::AtomEnum::ATOM,
+            0,
+            1024,
+        )
+        .ok()?;
+        let reply = session::reply_before(&self.conn, cookie, Instant::now() + TRANSFER_TIMEOUT)?;
+        if reply.type_ != Atom::from(xproto::AtomEnum::ATOM) {
+            return None;
+        }
+        let listed = reply.value32()?.collect();
+        Some(listed)
+    }
+
+    /// Mark a target that only has a side effect as done (ICCCM 2.6.3).
+    fn write_null(&self, requestor: Window, property: Atom) {
+        session::bounded(&self.conn, Instant::now() + TRANSFER_TIMEOUT, || {
+            let null = xproto::intern_atom(&self.conn, false, b"NULL")
+                .ok()?
+                .reply()
+                .ok()?
+                .atom;
+            xproto::change_property(
+                &self.conn,
+                xproto::PropMode::REPLACE,
+                requestor,
+                property,
+                null,
+                32,
+                0,
+                &[],
+            )
+            .ok()?
+            .check()
+            .ok()
+        });
+    }
+
+    /// Read every data target in `atoms` from the clipboard owner. Empty
+    /// means there is nothing to take over.
+    fn fetch_targets(&mut self, atoms: &[Atom]) -> Result<Vec<(String, Vec<u8>)>> {
+        let offered: Vec<(Atom, String)> = atoms
+            .iter()
+            .copied()
+            .zip(session::atom_names(&self.conn, atoms))
+            .filter_map(|(atom, name)| Some((atom, name?)))
+            .filter(|(_, name)| !mime::is_meta_target(name))
+            .collect();
+        let names: Vec<String> = offered.iter().map(|(_, name)| name.clone()).collect();
+        let mut session_job = SaveSession::new(&names, 5000);
+        let mut saved: Vec<(String, Vec<u8>)> = Vec::new();
+        for (atom, name) in offered {
+            if self.stop.load(Ordering::Relaxed) {
+                return Ok(Vec::new());
+            }
+            self.deferred.check_terminal()?;
+            let mut serve = |event: session::OwnerEvent<'_>| {
+                session::serve_owner_event(&self.conn, &self.atoms, &mut self.server, event)
+            };
+            let result = session::convert_read(
+                &self.conn,
+                self.atoms.clipboard,
+                atom,
+                self.win,
+                self.prop,
+                self.opts.max_bytes,
+                TRANSFER_TIMEOUT,
+                &mut serve,
+                &mut self.deferred,
+            );
+            match self.converted(result)? {
+                Some((_, bytes)) => {
+                    if let Some(canonical) = mime::x11_to_canonical(&name) {
+                        saved.push((canonical, bytes));
+                    }
+                    session_job.add_target_result(&name, true);
+                }
+                None => session_job.add_target_result(&name, false),
+            }
+            self.deferred.check_terminal()?;
+        }
+        if !session_job.complete() {
+            saved.clear();
+        }
+        Ok(saved)
+    }
+
+    /// Serve one dying-owner `SAVE_TARGETS` `ClientMessage` handoff (X-F5:
+    /// notify only after every transfer completes).
     fn save_handoff(&mut self) -> Result<()> {
         self.deferred.check_terminal()?;
         if self.role != ManagerState::Serving {
@@ -728,74 +881,27 @@ impl Worker {
         let atoms: Vec<Atom> = chunks
             .iter()
             .map(|chunk| Atom::from_ne_bytes(*chunk))
-            .filter(|&atom| atom != self.atoms.targets && atom != self.atoms.timestamp)
             .collect();
-        let offered: Vec<(Atom, String)> = atoms
-            .iter()
-            .copied()
-            .zip(session::atom_names(&self.conn, &atoms))
-            .filter_map(|(atom, name)| Some((atom, name?)))
-            .collect();
-        let names: Vec<String> = offered.iter().map(|(_, name)| name.clone()).collect();
-        if names.is_empty() {
-            return Ok(());
-        }
-        let mut session_job = SaveSession::new(&names, 5000);
-        let mut saved: Vec<(String, Vec<u8>)> = Vec::new();
-        for (atom, name) in offered {
-            if self.stop.load(Ordering::Relaxed) {
-                return Ok(());
-            }
-            self.deferred.check_terminal()?;
-            let mut serve = |event: session::OwnerEvent<'_>| {
-                session::serve_owner_event(&self.conn, &self.atoms, &mut self.server, event)
-            };
-            let result = session::convert_read(
-                &self.conn,
-                self.atoms.clipboard,
-                atom,
-                self.win,
-                self.prop,
-                self.opts.max_bytes,
-                TRANSFER_TIMEOUT,
-                &mut serve,
-                &mut self.deferred,
-            );
-            match self.converted(result)? {
-                Some((_, bytes)) => {
-                    if let Some(canonical) = mime::x11_to_canonical(&name) {
-                        saved.push((canonical, bytes));
-                    }
-                    session_job.add_target_result(&name, true);
-                }
-                None => session_job.add_target_result(&name, false),
-            }
-            self.deferred.check_terminal()?;
-        }
-        self.deferred.check_terminal()?;
-        if session_job.complete() {
-            // Notify only after every transfer finished (X-F5), then take
-            // over CLIPBOARD so the persisted copy stays readable.
-            let _ = session::send_selection_notify(
-                &self.conn,
-                x11rb14::CURRENT_TIME,
-                owner,
-                self.atoms.manager,
-                self.atoms.save_targets,
-                self.atoms.save_targets,
-            );
+        let saved = self.fetch_targets(&atoms)?;
+        // Notify only after every transfer finished (X-F5), then take over
+        // CLIPBOARD so the persisted copy stays readable. A `None` property
+        // refuses.
+        let property = if saved.is_empty() {
+            0
+        } else {
+            self.atoms.save_targets
+        };
+        let _ = session::send_selection_notify(
+            &self.conn,
+            x11rb14::CURRENT_TIME,
+            owner,
+            self.atoms.manager,
+            self.atoms.save_targets,
+            property,
+        );
+        if !saved.is_empty() {
             self.server.store.payloads = saved;
             let _ = session::claim_selection(&self.conn, self.win, self.atoms.clipboard);
-        } else {
-            // Deadline path: refuse (`None` property), discard partials.
-            let _ = session::send_selection_notify(
-                &self.conn,
-                x11rb14::CURRENT_TIME,
-                owner,
-                self.atoms.manager,
-                self.atoms.save_targets,
-                0,
-            );
         }
         self.deferred.check_terminal()?;
         Ok(())
