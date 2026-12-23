@@ -149,7 +149,15 @@ impl Drop for X11Monitor {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            let deadline = Instant::now() + STOP_WAIT;
+            while !worker.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            // A worker stuck past the bound is left behind: joining it would
+            // hold up the caller for as long as it stays stuck.
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
         }
     }
 }
@@ -200,6 +208,10 @@ impl ClipboardMonitor for X11Monitor {
 /// Longest idle wait of the monitor worker: bounds how long `Drop` waits for
 /// it to see the stop flag.
 const IDLE_WAIT: Duration = Duration::from_millis(250);
+
+/// How long `Drop` waits for the worker: a transfer it is in may use its whole
+/// budget, and so may the server reply after it.
+const STOP_WAIT: Duration = TRANSFER_TIMEOUT.saturating_mul(2);
 
 /// How often the worker checks whether the clipboard-manager selection
 /// became free.
@@ -300,40 +312,29 @@ fn run_worker(
     let Ok((conn, screen)) = session::connect(display) else {
         return;
     };
-    let Ok(win) = session::create_window(&conn, screen) else {
+    let setup = session::bounded(&conn, Instant::now() + TRANSFER_TIMEOUT, || {
+        let win = session::create_window(&conn, screen).ok()?;
+        let atoms = Atoms::intern(&conn).ok()?;
+        let _ = xfixes::query_version(&conn, 5, 0)
+            .ok()
+            .and_then(|cookie| cookie.reply().ok());
+        // The manager selection only for the time we took it, which
+        // `TIMESTAMP` reports.
+        for selection in [atoms.clipboard, atoms.primary, atoms.manager] {
+            let _ = xfixes::select_selection_input(
+                &conn,
+                win,
+                selection,
+                SelectionEventMask::SET_SELECTION_OWNER,
+            )
+            .ok()
+            .and_then(|cookie| cookie.check().ok());
+        }
+        Some((win, atoms))
+    });
+    let Some(Some((win, atoms))) = setup else {
         return;
     };
-    let Ok(atoms) = Atoms::intern(&conn) else {
-        return;
-    };
-    let _ = xfixes::query_version(&conn, 5, 0)
-        .ok()
-        .and_then(|cookie| cookie.reply().ok());
-    let _ = xfixes::select_selection_input(
-        &conn,
-        win,
-        atoms.clipboard,
-        SelectionEventMask::SET_SELECTION_OWNER,
-    )
-    .ok()
-    .and_then(|cookie| cookie.check().ok());
-    let _ = xfixes::select_selection_input(
-        &conn,
-        win,
-        atoms.primary,
-        SelectionEventMask::SET_SELECTION_OWNER,
-    )
-    .ok()
-    .and_then(|cookie| cookie.check().ok());
-    // Only for the time we took it, which `TIMESTAMP` reports.
-    let _ = xfixes::select_selection_input(
-        &conn,
-        win,
-        atoms.manager,
-        SelectionEventMask::SET_SELECTION_OWNER,
-    )
-    .ok()
-    .and_then(|cookie| cookie.check().ok());
     let _ = conn.flush();
     let debounce_ms = opts.debounce_ms;
     let prop = atoms.tmp_prop;
@@ -402,9 +403,10 @@ impl Worker {
     fn retire_property(&mut self) {
         self.prop_generation = self.prop_generation.wrapping_add(1) % PROP_POOL;
         let name = property_name(self.prop_generation);
+        let deadline = Instant::now() + TRANSFER_TIMEOUT;
         let fresh = xproto::intern_atom(&self.conn, false, name.as_bytes())
             .ok()
-            .and_then(|cookie| cookie.reply().ok())
+            .and_then(|cookie| session::reply_before(&self.conn, cookie, deadline))
             .map(|reply| reply.atom);
         if let Some(fresh) = fresh {
             // A leftover from this name's previous turn must not leak in.
@@ -1100,6 +1102,60 @@ mod lifecycle_tests {
                 Err(Error::Unavailable(_))
             ));
         }
+    }
+
+    #[test]
+    fn dropping_a_monitor_does_not_wait_forever_for_a_stuck_worker() {
+        let (release, stuck) = mpsc::channel::<()>();
+        let monitor = X11Monitor {
+            shared: Arc::new(Shared::default()),
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: Some(std::thread::spawn(move || {
+                let _ = stuck.recv();
+            })),
+        };
+        let (done, dropped) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(monitor);
+            let _ = done.send(());
+        });
+        let outcome = dropped.recv_timeout(Duration::from_secs(20));
+        drop(release);
+        assert!(outcome.is_ok(), "drop waited for the stuck worker");
+    }
+
+    #[test]
+    fn retiring_a_read_property_gives_up_on_a_silent_server() {
+        use session::silent_server::{connection, finishes};
+        let (conn, _server) = connection(&[]);
+        let outcome = finishes(move || {
+            Worker {
+                conn,
+                win: 1,
+                atoms: Atoms::default(),
+                opts: MonitorOpts {
+                    capture_primary: false,
+                    debounce_ms: 0,
+                    denylist: Vec::new(),
+                    max_bytes: 64,
+                },
+                source_policy: Arc::new(|| false),
+                snapshot_policy: Arc::new(|_| None),
+                shared: Arc::default(),
+                stop: Arc::default(),
+                server: ServerState::new(),
+                role: ManagerState::CaptureOnly,
+                snapshotted_kinds: Vec::new(),
+                debouncer: PrimaryDebouncer::new(0, 0),
+                primary_armed: false,
+                primary_initial: false,
+                deferred: session::DeferredQueue::new(),
+                prop: 0,
+                prop_generation: 0,
+            }
+            .retire_property();
+        });
+        assert_eq!(outcome, Some(()));
     }
 
     #[test]
