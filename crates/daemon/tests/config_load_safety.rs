@@ -811,3 +811,37 @@ fn busy_config_reports_unwritable_on_windows() {
     assert!(error.message.contains("could not be opened for writing"));
     drop(held);
 }
+
+#[test]
+fn a_broken_rule_stays_reported_after_the_rules_are_saved() {
+    let profile = Profile::new(b"[[privacy.rules]]\nstore=false\n");
+    let problem = "privacy.rules[0].app";
+    assert_eq!(profile.status()["load_problems"][0]["key"], problem);
+    let kept = json!({"store": false});
+    for (key, value) in [
+        (
+            "privacy.rules",
+            json!([kept, {"app": "keepassxc", "store": false}]),
+        ),
+        (
+            "privacy",
+            json!({"rules": [kept], "only_listed_programs": false}),
+        ),
+    ] {
+        profile
+            .state
+            .handle("config.set", &json!({"key": key, "value": value}))
+            .unwrap();
+        let problems = profile.status()["load_problems"].clone();
+        assert_eq!(problems.as_array().unwrap().len(), 1, "after {key}");
+        assert_eq!(problems[0]["key"], problem, "after {key}");
+    }
+    profile
+        .state
+        .handle(
+            "config.set",
+            &json!({"key": "privacy.rules", "value": [{"app": "keepassxc", "store": false}]}),
+        )
+        .unwrap();
+    assert_eq!(profile.status()["load_problems"], json!([]));
+}
