@@ -628,6 +628,25 @@ fn a_permanent_clip_cannot_be_marked() {
 }
 
 #[test]
+fn keys_on_a_permanent_tab_act_on_the_permanent_clip_not_on_the_marks() {
+    let question = "Delete 2 selected entries?";
+    let mut rig = Rig::with_rows(false, 2);
+    rig.permanents(2);
+    rig.mark(&[1, 2]);
+    rig.click("Work", NONE, PRIMARY);
+    rig.press(egui::Key::Delete, NONE);
+    assert!(
+        rig.painted(question).is_none(),
+        "nothing marked is in sight"
+    );
+    rig.press(egui::Key::Enter, NONE);
+    let sent = rig.requests();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "permanent.exec");
+    assert_eq!(sent[0].1["id"], id(1001).to_string());
+}
+
+#[test]
 fn a_confirmed_delete_of_several_clips_takes_them_off_the_list_and_the_marks() {
     for sets in BOTH {
         let mut rig = Rig::with_rows(sets, 3);

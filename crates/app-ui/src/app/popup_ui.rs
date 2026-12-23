@@ -611,8 +611,12 @@ impl PopupApp {
             return effect;
         }
         let effect = self.layout_action(action, permanent);
-        // A row key acts on its own row alone.
-        if matches!(action, keymap::Action::Row(_)) && effect != popup::VmEffect::None {
+        // A row key, and a paste on a permanent tab, act on one row alone.
+        if matches!(
+            action,
+            keymap::Action::Row(_) | keymap::Action::Paste | keymap::Action::PasteInto
+        ) && effect != popup::VmEffect::None
+        {
             self.drop_marks();
         }
         effect
