@@ -7978,3 +7978,42 @@ fn paste_as_says_why_it_is_disabled() {
         }
     }
 }
+
+/// Pins today's behaviour: the picture does not stop Paste as, which pastes
+/// the text.
+#[test]
+fn paste_as_is_enabled_for_text_with_a_picture_in_both_layouts() {
+    for sets in [false, true] {
+        let mut rig = qr_rig(sets);
+        let mut row = clip(1, "QR preview");
+        row.formats = vec!["image/png".to_string(), "text/plain".to_string()];
+        if sets {
+            rig.push(UiEvent::HistoryChanged);
+            rig.show();
+            let commands = rig.cmds();
+            let tag = commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    UiCmd::CompactHistory(tag) => Some(tag),
+                    _ => None,
+                })
+                .expect("compact request");
+            let rows = json!([{"id":row.id,"pinned":false,"last_used_ms":row.last_used_ms,"preview":row.preview,"preview_truncated":false,"kind":"image","thumbnail_hash":null}]);
+            rig.push(UiEvent::CompactHistory(tag.clone(), Ok(json!({"owner":tag.params.owner,"generation":tag.params.generation,"rows":rows,"cursor":null,"done":true,"bytes_read":0,"candidates":1}))));
+        } else {
+            rig.push(history(&[row]));
+        }
+        rig.show();
+        let (id, tag) = qr_menu(&mut rig);
+        rig.push(UiEvent::QrText(
+            id,
+            tag,
+            Ok(json!({"plain_text":"caption"})),
+        ));
+        rig.show();
+        let submenu = popup_widget(&mut rig, "Paste as");
+        rig.input(egui::Event::PointerMoved(submenu.rect.center()));
+        rig.show();
+        assert!(rig.show().painted("UPPERCASE"), "sets={sets}");
+    }
+}
