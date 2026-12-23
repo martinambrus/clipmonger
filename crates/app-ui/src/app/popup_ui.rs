@@ -825,6 +825,8 @@ impl PopupApp {
         let events = ui.input(|input| input.events.clone());
         // Also the pass that closes the editor keeps its keys from the list.
         let editing = self.edit.is_some();
+        // The Escape that closes this form must not also close the popup.
+        let making_permanent = self.make_permanent.is_some();
         let mut query = self.vm.query.clone();
         let mut clicked_row: Option<(usize, Click)> = Option::None;
         let mut clicked_perm_row: Option<(usize, Click)> = Option::None;
@@ -1444,7 +1446,7 @@ impl PopupApp {
         }
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.
-        if !editing && self.make_permanent.is_none() && !self.qr.visible() {
+        if !editing && !making_permanent && self.make_permanent.is_none() && !self.qr.visible() {
             self.handle_keys(ui.ctx(), search_focused, delete_free, &events);
         }
         self.last_query.clone_from(&self.vm.query);
