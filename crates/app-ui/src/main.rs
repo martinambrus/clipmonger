@@ -343,21 +343,9 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
             wake();
         }
     }));
-    let built = native_tray_icon(tray_logic::icon_state(&inputs)).and_then(|icon| {
-        let builder = tray_icon::TrayIconBuilder::new();
-        #[cfg(windows)]
-        let builder = builder.with_guid(clipmonger_app_ui::windows_notice::tray_guid());
-        builder
-            .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
-            .with_icon(icon)
-            .with_tooltip(strings::text("tray.tooltip"))
-            .build()
-            .ok()
-    });
+    let built = native_tray_icon(tray_logic::icon_state(&inputs))
+        .and_then(|icon| build_native_tray(&icon, &menu));
     if let Some(tray) = built {
-        #[cfg(windows)]
-        clipmonger_app_ui::windows_notice::set_tray_window(tray.window_handle());
         TrayParts {
             poll: windows_tray_poll(inputs, pause_item, tray.clone(), rx),
             hold: Some(Box::new(tray)),
@@ -375,6 +363,56 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
             hold: Option::None,
         }
     }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn native_tray_builder(
+    icon: tray_icon::Icon,
+    menu: tray_icon::menu::Menu,
+) -> tray_icon::TrayIconBuilder {
+    tray_icon::TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_icon(icon)
+        .with_tooltip(strings::text("tray.tooltip"))
+}
+
+/// The icon under the GUID when no live process has it, else one without.
+#[cfg(windows)]
+fn build_native_tray(
+    icon: &tray_icon::Icon,
+    menu: &tray_icon::menu::Menu,
+) -> Option<tray_icon::TrayIcon> {
+    use clipmonger_app_ui::tray_identity::{self, Identity};
+    use clipmonger_app_ui::windows_notice;
+    let plan = tray_identity::plan(windows_notice::claim_tray_identity());
+    if plan.delete_stale {
+        windows_notice::delete_stale_icon();
+    }
+    let (identity, tray) = tray_identity::build_first(
+        plan.attempts,
+        |identity| {
+            let builder = native_tray_builder(icon.clone(), menu.clone());
+            let builder = match identity {
+                Identity::Guid => builder.with_guid(windows_notice::tray_guid()),
+                Identity::WindowAndId => builder,
+            };
+            builder.build().ok()
+        },
+        // `build` succeeds even when the shell refused the icon; changing it
+        // only succeeds for an icon the shell has.
+        |tray| tray.set_icon(Some(icon.clone())).is_ok(),
+    )?;
+    windows_notice::set_tray_window(tray.window_handle(), identity);
+    Some(tray)
+}
+
+#[cfg(target_os = "macos")]
+fn build_native_tray(
+    icon: &tray_icon::Icon,
+    menu: &tray_icon::menu::Menu,
+) -> Option<tray_icon::TrayIcon> {
+    native_tray_builder(icon.clone(), menu.clone()).build().ok()
 }
 
 /// The tray-icon image for `state`: the notification area's size on Windows;

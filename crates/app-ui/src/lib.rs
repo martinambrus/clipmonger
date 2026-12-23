@@ -32,6 +32,7 @@ mod test_dir;
 pub mod thumbnail_transport;
 #[cfg(feature = "gui")]
 pub mod thumbnail_worker;
+pub mod tray_identity;
 pub mod tray_logic;
 pub mod update_check;
 
