@@ -317,6 +317,15 @@ impl Focus {
     }
 }
 
+/// A throttled frame went out: hold further painting until its frame
+/// callback, and count it against a window that lost focus.
+fn frame_sent(awaiting_frame: &mut bool, focus: &mut Focus) {
+    *awaiting_frame = true;
+    if let Focus::Lost { paints } = focus {
+        *paints = paints.saturating_add(1);
+    }
+}
+
 /// Pending input can request an immediate repaint on every logic-only pass.
 /// Defer those requests until the compositor permits another frame.
 fn request_repaint(
@@ -368,11 +377,8 @@ impl Host {
         if self.frame_throttle && matches!(result, Ok(true)) {
             // winit answers with `RedrawRequested` once the frame callback
             // arrives.
-            self.awaiting_frame = true;
+            frame_sent(&mut self.awaiting_frame, &mut self.focus);
             self.window.request_redraw();
-            if let Focus::Lost { paints } = &mut self.focus {
-                *paints = paints.saturating_add(1);
-            }
         }
         if let Err(error) = result {
             if !self.present_error_logged {
@@ -580,11 +586,95 @@ impl Slot {
         }
     }
 
+    /// Whether a pass is to run now. Consumes a due deadline, and drops the
+    /// deadline of a slot that cannot run.
+    fn take_due(&mut self, now: Instant) -> bool {
+        let run = self.active() && self.deadline.is_due(now);
+        if run || !self.active() {
+            self.deadline.clear();
+        }
+        run
+    }
+
     /// Passes run for the popup always and for settings only while its window exists.
     fn active(&self) -> bool {
         match self.kind {
             WindowKind::Popup => true,
             WindowKind::Settings => self.host.is_some(),
+        }
+    }
+}
+
+/// Run one pass for a slot; `paintable` is [`Slot::paintable`].
+fn run_slot_pass<A: App>(app: &mut A, slot: &mut Slot, kind: WindowKind, paintable: bool) {
+    let ctx = slot.ctx.clone();
+    let mut raw = std::mem::take(&mut slot.pending_raw);
+    if let Some(host) = slot.host.as_mut() {
+        egui_winit::update_viewport_info(&mut host.info, &ctx, &host.window, false);
+        let mut fresh = host.state.take_egui_input(&host.window);
+        fresh.viewports = std::iter::once((ViewportId::ROOT, host.info.clone())).collect();
+        host.info.events.clear();
+        raw.append(fresh);
+    }
+    let commands = if paintable {
+        let output = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx(), kind);
+            app.ui(ui, kind);
+        });
+        slot.schedule_logic(app);
+        let egui::FullOutput {
+            platform_output,
+            textures_delta,
+            shapes,
+            pixels_per_point,
+            mut viewport_output,
+        } = output;
+        slot.rasterizer.hold(textures_delta);
+        if let Some(host) = slot.host.as_mut() {
+            host.state
+                .handle_platform_output(&host.window, platform_output);
+        }
+        let primitives = ctx.tessellate(shapes, pixels_per_point);
+        let clear = ctx.global_style().visuals.panel_fill;
+        if let Some(host) = slot.host.as_mut() {
+            let size = host.window.inner_size();
+            host.present(
+                &mut slot.rasterizer,
+                size,
+                pixels_per_point,
+                clear,
+                &primitives,
+            );
+        }
+        viewport_output
+            .remove(&ViewportId::ROOT)
+            .map(|viewport| viewport.commands)
+    } else {
+        let mut output = slot.run_logic(app, raw);
+        if let Some(host) = slot.host.as_mut() {
+            if host.awaiting_frame {
+                host.redraw_after_frame = true;
+            }
+            host.state
+                .handle_platform_output(&host.window, output.platform_output);
+        }
+        output.viewport_commands.remove(&ViewportId::ROOT)
+    };
+    let allowed: Vec<_> = commands
+        .unwrap_or_default()
+        .into_iter()
+        .filter(window::allows)
+        .collect();
+    if !allowed.is_empty() {
+        if let Some(host) = slot.host.as_mut() {
+            release_size_hints(host, &allowed);
+            egui_winit::process_viewport_commands(
+                &ctx,
+                &mut host.info,
+                allowed,
+                &host.window,
+                &mut Vec::new(),
+            );
         }
     }
 }
@@ -907,18 +997,7 @@ impl<A: App> Runner<A> {
         }
         let now = Instant::now();
         for kind in [WindowKind::Popup, WindowKind::Settings] {
-            let should_run = {
-                if let Some(slot) = self.slot_mut(kind) {
-                    let run = slot.active() && slot.deadline.is_due(now);
-                    if run || !slot.active() {
-                        slot.deadline.clear();
-                    }
-                    run
-                } else {
-                    false
-                }
-            };
-            if should_run {
+            if self.slot_mut(kind).is_some_and(|slot| slot.take_due(now)) {
                 self.run_pass(kind);
             }
         }
@@ -928,79 +1007,6 @@ impl<A: App> Runner<A> {
 
     /// Run one pass for a window.
     fn run_pass(&mut self, kind: WindowKind) {
-        fn inner<A: App>(app: &mut A, slot: &mut Slot, kind: WindowKind) {
-            let ctx = slot.ctx.clone();
-            let paintable = slot.paintable();
-            let mut raw = std::mem::take(&mut slot.pending_raw);
-            if let Some(host) = slot.host.as_mut() {
-                egui_winit::update_viewport_info(&mut host.info, &ctx, &host.window, false);
-                let mut fresh = host.state.take_egui_input(&host.window);
-                fresh.viewports = std::iter::once((ViewportId::ROOT, host.info.clone())).collect();
-                host.info.events.clear();
-                raw.append(fresh);
-            }
-            let commands = if paintable {
-                let output = ctx.run_ui(raw, |ui| {
-                    app.logic(ui.ctx(), kind);
-                    app.ui(ui, kind);
-                });
-                slot.schedule_logic(app);
-                let egui::FullOutput {
-                    platform_output,
-                    textures_delta,
-                    shapes,
-                    pixels_per_point,
-                    mut viewport_output,
-                } = output;
-                slot.rasterizer.hold(textures_delta);
-                if let Some(host) = slot.host.as_mut() {
-                    host.state
-                        .handle_platform_output(&host.window, platform_output);
-                }
-                let primitives = ctx.tessellate(shapes, pixels_per_point);
-                let clear = ctx.global_style().visuals.panel_fill;
-                if let Some(host) = slot.host.as_mut() {
-                    let size = host.window.inner_size();
-                    host.present(
-                        &mut slot.rasterizer,
-                        size,
-                        pixels_per_point,
-                        clear,
-                        &primitives,
-                    );
-                }
-                viewport_output
-                    .remove(&ViewportId::ROOT)
-                    .map(|viewport| viewport.commands)
-            } else {
-                let mut output = slot.run_logic(app, raw);
-                if let Some(host) = slot.host.as_mut() {
-                    if host.awaiting_frame {
-                        host.redraw_after_frame = true;
-                    }
-                    host.state
-                        .handle_platform_output(&host.window, output.platform_output);
-                }
-                output.viewport_commands.remove(&ViewportId::ROOT)
-            };
-            let allowed: Vec<_> = commands
-                .unwrap_or_default()
-                .into_iter()
-                .filter(window::allows)
-                .collect();
-            if !allowed.is_empty() {
-                if let Some(host) = slot.host.as_mut() {
-                    release_size_hints(host, &allowed);
-                    egui_winit::process_viewport_commands(
-                        &ctx,
-                        &mut host.info,
-                        allowed,
-                        &host.window,
-                        &mut Vec::new(),
-                    );
-                }
-            }
-        }
         match kind {
             WindowKind::Popup => {
                 let Self {
@@ -1011,7 +1017,8 @@ impl<A: App> Runner<A> {
                 let Some(app) = app_opt.as_mut() else {
                     return;
                 };
-                inner(app, slot, kind);
+                let paintable = slot.paintable();
+                run_slot_pass(app, slot, kind, paintable);
             }
             WindowKind::Settings => {
                 let Self {
@@ -1025,7 +1032,8 @@ impl<A: App> Runner<A> {
                 let Some(slot) = settings.as_mut() else {
                     return;
                 };
-                inner(app, slot, kind);
+                let paintable = slot.paintable();
+                run_slot_pass(app, slot, kind, paintable);
             }
         }
     }
