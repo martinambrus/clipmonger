@@ -50,6 +50,9 @@ pub trait ImportSource {
 
 /// Most entries an export ZIP may have.
 const MAX_ENTRIES: usize = 8;
+/// Most blank lines a file may have, all entries together. They are no
+/// records, so the record cap and the progress reports pass them by.
+const MAX_BLANK_LINES: u32 = 10_000;
 /// Largest manifest: it names every group.
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 /// The database entry only a backup has.
@@ -93,7 +96,7 @@ impl ImportSource for FileSource {
         } else if start.starts_with(b"PK") {
             read_zip(file, &self.path, each)
         } else {
-            read_lines(&mut file, MAX_TOTAL_BYTES, true, each)?;
+            read_lines(&mut file, MAX_TOTAL_BYTES, true, &mut 0, each)?;
             Ok(())
         }
     }
@@ -135,6 +138,7 @@ fn read_zip(
         .ok_or(TransferError::NotAnExport)?;
     check_manifest(&manifest)?;
     let mut unpacked = manifest.len() as u64;
+    let mut blank = 0;
     // Permanent clips first, as they are written.
     for name in [PERMANENTS_ENTRY, HISTORY_ENTRY] {
         let Some(index) = zip.index_for_name(name) else {
@@ -145,7 +149,7 @@ fn read_zip(
         let declared = entry.size();
         let left = MAX_TOTAL_BYTES.saturating_sub(unpacked);
         let mut lines = BufReader::new(entry);
-        unpacked += read_lines(&mut lines, declared.min(left), false, each)?;
+        unpacked += read_lines(&mut lines, declared.min(left), false, &mut blank, each)?;
     }
     if let Some(settings) = read_text(&mut zip, SETTINGS_ENTRY, MAX_SETTINGS_BYTES)? {
         let digest = Sha256::digest(settings.as_bytes()).into();
@@ -245,11 +249,13 @@ fn next_line(
 
 /// Decode every line of `input`, at most `total` bytes of it, and return how
 /// many bytes there were. `whole_file` is a file of its own rather than an
-/// archive entry: it must start like JSON Lines.
+/// archive entry: it must start like JSON Lines. `blank` counts the blank
+/// lines of the whole source.
 fn read_lines(
     input: &mut impl BufRead,
     total: u64,
     whole_file: bool,
+    blank: &mut u32,
     each: &mut dyn FnMut(ItemDigest, Item) -> Result<(), TransferError>,
 ) -> Result<u64, TransferError> {
     let mut line = Vec::new();
@@ -271,6 +277,10 @@ fn read_lines(
         }
         let text = text.strip_suffix(b"\r").unwrap_or(text);
         if !read.too_long && text.iter().all(u8::is_ascii_whitespace) {
+            *blank += 1;
+            if *blank > MAX_BLANK_LINES {
+                return Err(TransferError::BadFile("too many blank lines"));
+            }
             continue;
         }
         if std::mem::take(&mut first_record)
