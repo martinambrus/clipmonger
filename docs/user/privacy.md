@@ -69,7 +69,9 @@ GNOME sometimes does not tell Clipmonger which formats a copy has, so its mark
 cannot be seen in the usual way. Clipmonger then waits a moment, asks for the
 mark by name and stores the copy if there is none. To leave such copies out
 altogether, turn on **Skip copies whose type GNOME doesn't report** in
-Settings, **Privacy** tab.
+Settings, **Privacy** tab. Turn it on if you use a password manager built with
+GTK 4: when GNOME does not list the formats, such a program does not answer the
+question for its mark, and its copy is stored. KeePassXC does answer.
 
 On GNOME, Clipmonger also remembers a marked copy without storing it. When the
 password manager closes and another program (such as a clipboard manager)
@@ -105,7 +107,7 @@ How an entry is matched depends on the platform:
 |---|---|---|
 | Windows | The executable of the program that owns the clipboard | Case-insensitive, entry may be part of the name (`keepass` matches `KeePass.exe`) |
 | macOS | The frontmost app's bundle id or name | Case-insensitive, entry may be part of it (`1password` matches `com.1password.1password`) |
-| X11 desktops | The window class or application id of the window that owns the clipboard. For a helper window without one (LibreOffice uses one), its main window's, else the process name when the program runs on this computer | Case-insensitive, entry may be part of it |
+| X11 desktops | The window class or application id of the window that owns the clipboard. For a helper window without one (LibreOffice uses one), its main window's, else the process name when the program runs on this computer (programs built with Qt, such as Kate) | Case-insensitive, entry may be part of it |
 | GNOME (extension) | The focused app's id, window class or executable | Whole id, case-insensitive; a `.desktop` suffix is ignored (`org.keepassxc.KeePassXC`) |
 
 On GNOME, the program is the one that was focused when the copy was made.
