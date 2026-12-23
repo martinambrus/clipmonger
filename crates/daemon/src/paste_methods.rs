@@ -515,6 +515,35 @@ fn warn_primary_unsupported_once(
     }
 }
 
+/// Publish PRIMARY when the paste needs it. A paste that goes on without it
+/// also gets the log class saying why.
+#[cfg(linux_wayland)]
+fn begin_wayland_primary<P>(
+    method: PasteMethod,
+    supported: bool,
+    begin: impl FnOnce() -> Result<P, String>,
+) -> (Option<P>, Option<&'static str>) {
+    if method != PasteMethod::ShiftInsert {
+        return (None, None);
+    }
+    if !supported {
+        return (None, Some("unsupported"));
+    }
+    begin().map_or((None, Some("write")), |primary| (Some(primary), None))
+}
+
+#[cfg(linux_wayland)]
+fn warn_primary_write_failed() {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        super::daemon_runtime_emit(
+            clipmonger_core::runtime_log::Severity::Warn,
+            "paste.primary_unsupported",
+            &[("operation", "primary_write"), ("class", "write")],
+        );
+    });
+}
+
 #[cfg(all(test, linux_wayland))]
 mod primary_routes {
     use super::*;
@@ -605,6 +634,27 @@ mod wayland_delivery_tests {
     }
 
     #[test]
+    fn a_failed_primary_publish_is_not_logged_as_unsupported() {
+        let failed = || Err::<(), _>("PRIMARY begin failed".to_string());
+        assert_eq!(
+            begin_wayland_primary(PasteMethod::ShiftInsert, true, failed),
+            (None, Some("write"))
+        );
+        assert_eq!(
+            begin_wayland_primary(PasteMethod::ShiftInsert, false, failed),
+            (None, Some("unsupported"))
+        );
+        assert_eq!(
+            begin_wayland_primary(PasteMethod::ShiftInsert, true, || Ok(())),
+            (Some(()), None)
+        );
+        assert_eq!(
+            begin_wayland_primary(PasteMethod::CtrlV, true, failed),
+            (None, None)
+        );
+    }
+
+    #[test]
     fn ctrl_v_never_begins_primary_and_injection_precedes_restore() {
         for (method, injection) in [
             (PasteMethod::CtrlV, Ok(true)),
@@ -687,18 +737,13 @@ pub(super) fn with_wayland_primary<P>(
     inject: impl FnOnce(PasteMethod) -> Result<bool, String>,
     finish: impl FnOnce(P, bool) -> Result<(), String>,
 ) -> Result<bool, String> {
-    let primary = if method == PasteMethod::ShiftInsert && supported {
-        if let Ok(primary) = begin() {
-            Some(primary)
-        } else {
-            warn_primary_unsupported(method, false);
-            None
-        }
-    } else {
-        None
-    };
+    let (primary, failure) = begin_wayland_primary(method, supported, begin);
+    match failure {
+        Some("write") => warn_primary_write_failed(),
+        Some(_) => warn_primary_unsupported(method, false),
+        None => {}
+    }
     let effective = if method == PasteMethod::ShiftInsert && primary.is_none() {
-        warn_primary_unsupported(method, false);
         fallback
     } else {
         method
