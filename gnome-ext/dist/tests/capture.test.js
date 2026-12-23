@@ -9448,6 +9448,30 @@ t26Test('t33 the token follows the kept copy of a closed program, also unread', 
     t26Copy([T26_TEXT]);
     assert.equal(f.relay.holds(token), false);
 });
+t26Test('t33 the token follows a clipboard manager that takes the same copy over', async (f) => {
+    await t26Reported(f, [T26_TEXT]);
+    const token = t33Token(f.frames[0]);
+    const value = text;
+    for (let owner = 0; owner < 2; owner++) {
+        t26Emit({});
+        await f.poll();
+    }
+    assert.equal(f.frames.length, 1, 'the same copy is not reported again');
+    assert.equal(f.relay.holds(token), true);
+    text = `${value} and more`;
+    t26Emit({});
+    await f.poll();
+    assert.equal(f.relay.holds(token), false, 'other content is another copy');
+});
+t26Test('t33 other formats beside the same text are not the same copy', async (f) => {
+    await t26Reported(f, [T26_TEXT]);
+    const token = t33Token(f.frames[0]);
+    mimeRead = () => [T26_TEXT, 'text/html'];
+    contentRead = (_mime, done) => done({ get_data: () => new TextEncoder().encode('<b>x</b>') });
+    t26Emit({});
+    await f.poll();
+    assert.equal(f.relay.holds(token), false);
+});
 t26Test('t33 a refused copy is named too, and its kept copy follows', async (f) => {
     t26Copy([T26_TEXT, PASSWORD_HINT_MIME]);
     await f.poll();

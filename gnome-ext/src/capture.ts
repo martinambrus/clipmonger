@@ -501,7 +501,8 @@ export interface CapturePrivacyMemory {
   /** The last copy that was captured or refused. */
   handled: { generation: number; mimes: string[]; seen: SeenContent } | null;
   refusedSource: { generation: number; selection: any; mimes: string | null } | null;
-  /** The newest kept copy and the generation whose content it holds. */
+  /** The newest copy that another owner offered again, and the generation whose
+   * content it is. */
   lineage?: { generation: number; origin: number };
   sensitiveTexts: Array<{ hash: string; bound: number; expiresAt: number; startedAt: number }>;
   uncertainTextExpiresAt: number;
@@ -802,6 +803,18 @@ export class CaptureRelay {
     if (this.lostOwner === null) return;
     GLib.source_remove(this.lostOwner.idle);
     this.lostOwner = null;
+  }
+
+  /** A clipboard manager took over the copy that was handled `before`: what the
+   * daemon knows it by must go on naming it. */
+  private followSameCopy(before: CapturePrivacyMemory['handled']): void {
+    const now = this.privacyMemory.handled;
+    if (!before?.seen || !now?.seen || now === before || now.generation !== this.ownerGeneration) return;
+    const hashes = Object.entries(now.seen);
+    if (hashes.length === 0 || hashes.some(([family, hash]) => before.seen![family] !== hash)) return;
+    const earlier = this.privacyMemory.lineage;
+    this.privacyMemory.lineage = { generation: now.generation,
+      origin: earlier?.generation === before.generation ? earlier.origin : before.generation };
   }
 
   /** Match a kept copy to the copy it came from, once that one was handled. */
@@ -1440,7 +1453,9 @@ export class CaptureRelay {
         }
       } else if (decision.kind === 'Ignore' && decision.reason !== 'empty' && this.unansweredGeneration !== ownerGeneration
         && this.privacyMemory.handled?.generation !== ownerGeneration) {
+        const before = this.privacyMemory.handled;
         markFinished();
+        this.followSameCopy(before);
       }
       this.ipc.relay.recordSuccess();
     } catch (e) {

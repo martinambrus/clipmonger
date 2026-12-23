@@ -900,6 +900,19 @@ export class CaptureRelay {
         GLib.source_remove(this.lostOwner.idle);
         this.lostOwner = null;
     }
+    /** A clipboard manager took over the copy that was handled `before`: what the
+     * daemon knows it by must go on naming it. */
+    followSameCopy(before) {
+        const now = this.privacyMemory.handled;
+        if (!before?.seen || !now?.seen || now === before || now.generation !== this.ownerGeneration)
+            return;
+        const hashes = Object.entries(now.seen);
+        if (hashes.length === 0 || hashes.some(([family, hash]) => before.seen[family] !== hash))
+            return;
+        const earlier = this.privacyMemory.lineage;
+        this.privacyMemory.lineage = { generation: now.generation,
+            origin: earlier?.generation === before.generation ? earlier.origin : before.generation };
+    }
     /** Match a kept copy to the copy it came from, once that one was handled. */
     recogniseKeptCopy() {
         const source = this.privacyMemory.copySource;
@@ -1649,7 +1662,9 @@ export class CaptureRelay {
             }
             else if (decision.kind === 'Ignore' && decision.reason !== 'empty' && this.unansweredGeneration !== ownerGeneration
                 && this.privacyMemory.handled?.generation !== ownerGeneration) {
+                const before = this.privacyMemory.handled;
                 markFinished();
+                this.followSameCopy(before);
             }
             this.ipc.relay.recordSuccess();
         }
