@@ -765,6 +765,13 @@ impl PopupApp {
                 }
             }
             UiEvent::CompactHistory(tag, outcome) => {
+                // The daemon dropped the snapshot the cursor points into.
+                let expired = self.shell.desired().popup_open
+                    && self.compact.accepts(&tag)
+                    && tag.params.cursor.is_some()
+                    && outcome
+                        .as_ref()
+                        .is_err_and(|error| error.code == "stale_cursor");
                 let transport_error = self.shell.desired().popup_open
                     && self.compact.accepts(&tag)
                     && outcome
@@ -777,6 +784,10 @@ impl PopupApp {
                 }
                 if let Some(cancel) = cancel {
                     self.send(cancel);
+                }
+                if expired {
+                    self.reset_compact(false);
+                    rows = None;
                 }
                 if self.compact.needs_fuzzy_fallback()
                     && !self.compact.query_is_empty(&self.vm.query)

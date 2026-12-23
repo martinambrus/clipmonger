@@ -6517,6 +6517,45 @@ fn compact_backend_errors_do_not_mark_the_transport_offline() {
     }
 }
 
+// An expired search snapshot restarts the search instead of showing an error;
+// the restarted request has no cursor, so it cannot restart again.
+#[test]
+fn compact_stale_cursor_restarts_the_search() {
+    let scan = |commands: Vec<UiCmd>| {
+        commands.into_iter().find_map(|c| match c {
+            UiCmd::CompactHistory(t) => Some(t),
+            _ => None,
+        })
+    };
+    let stale = || {
+        Err(clipmonger_ipc::proto::IpcError::new(
+            "stale_cursor",
+            "backend".into(),
+        ))
+    };
+    let mut rig = Rig::opened();
+    rig.show();
+    let _ = rig.cmds();
+    rig.input(egui::Event::Text("abc".to_string()));
+    rig.show();
+    let first = scan(rig.cmds()).expect("search request");
+    rig.push(UiEvent::CompactHistory(first.clone(), Ok(json!({"owner":first.params.owner,"generation":first.params.generation,"rows":[],"cursor":"token","done":false,"bytes_read":0,"candidates":1}))));
+    rig.tick();
+    let next = scan(rig.cmds()).expect("continuation request");
+    assert_eq!(next.params.cursor.as_deref(), Some("token"));
+    rig.push(UiEvent::CompactHistory(next, stale()));
+    let pass = rig.show();
+    let restarted = scan(rig.cmds()).expect("the search starts again");
+    assert_eq!(restarted.params.query, "abc");
+    assert_eq!(restarted.params.cursor, None);
+    assert!(!pass.painted(strings::text("popup.history_error")));
+
+    rig.push(UiEvent::CompactHistory(restarted, stale()));
+    let pass = rig.show();
+    assert_eq!(scan(rig.cmds()), None, "a first request is not retried");
+    assert!(pass.painted(strings::text("popup.history_error")));
+}
+
 #[test]
 fn restored_missing_and_partial_theme_resets_previous_theme_defaults() {
     for (restored, expected_dark, expected_scale) in [
