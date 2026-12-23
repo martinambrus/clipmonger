@@ -1344,6 +1344,15 @@ fn plausible_payload(mime: &str, bytes: &[u8]) -> bool {
 /// dual-backend merge window, seg-06 S8).
 const STUB_REPEAT_MS: i64 = 2_000;
 
+/// Why the latest copy was not stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SkipNote {
+    reason: &'static str,
+    at_ms: i64,
+    /// About a mouse selection, not the clipboard.
+    selection: bool,
+}
+
 #[derive(Default)]
 struct OversizeObservation {
     initial: bool,
@@ -3106,7 +3115,7 @@ pub struct DaemonState {
     paste_queue: Mutex<paste_queue::PasteQueue>,
     /// Why the latest copy was not stored and when (unix ms); cleared when
     /// a copy is stored. Reported in `status` for the popup.
-    last_skip: Mutex<Option<(&'static str, i64)>>,
+    last_skip: Mutex<Option<SkipNote>>,
     /// One coherent paste snapshot: unicode limit, dwell, delivery and restore.
     paste_limits: Mutex<(u64, u64, clipmonger_core::PasteDelivery, bool)>,
     /// Profile dir for the audit log (set once at startup).
@@ -4301,6 +4310,7 @@ impl DaemonState {
         &self,
         payloads: &[(String, Vec<u8>)],
         capture: bool,
+        primary: bool,
     ) -> Result<bool, IpcError> {
         let enabled = self
             .config
@@ -4310,7 +4320,7 @@ impl DaemonState {
             .drop_blank;
         let blank = clipmonger_core::policy::should_drop_blank(enabled, payloads);
         if blank && capture {
-            self.note_skip("blank");
+            self.note_skip_of("blank", primary);
         }
         Ok(blank)
     }
@@ -4375,12 +4385,12 @@ impl DaemonState {
         }
         if trimmed.is_empty() && had_payloads {
             if capture && !extras.initial {
-                self.note_format_limit();
+                self.note_format_limit(extras.primary);
             }
             return Ok(IngestOutcome::Skipped("format_limit"));
         }
         let payloads: &[(String, Vec<u8>)] = &trimmed;
-        if self.blank_capture(payloads, capture && !extras.initial)? {
+        if self.blank_capture(payloads, capture && !extras.initial, extras.primary)? {
             return Ok(IngestOutcome::Skipped("blank"));
         }
         // Privacy refusals leave Ignore next armed for a storable copy.
@@ -4401,7 +4411,7 @@ impl DaemonState {
         }
         if ignored_by_pattern {
             return self
-                .record_privacy_skip("pattern", capture, extras.initial)
+                .count_privacy_skip("pattern", capture, extras.initial, extras.primary)
                 .map(|_| IngestOutcome::Skipped("pattern"));
         }
         // Later copies retain the native text-only skip path, which avoids
@@ -4854,7 +4864,7 @@ impl DaemonState {
         if matches!(reason, "private" | "app") && capture && !initial {
             self.disarm_ignore_next();
         }
-        self.count_privacy_skip(reason, capture, initial)
+        self.count_privacy_skip(reason, capture, initial, false)
     }
 
     /// A private mouse selection is counted like a private copy, but it is
@@ -4867,7 +4877,7 @@ impl DaemonState {
         primary: bool,
     ) -> Result<bool, IpcError> {
         if primary {
-            self.count_privacy_skip(reason, true, initial)
+            self.count_privacy_skip(reason, true, initial, true)
         } else {
             self.record_privacy_skip(reason, true, initial)
         }
@@ -4879,12 +4889,13 @@ impl DaemonState {
         reason: &'static str,
         capture: bool,
         initial: bool,
+        primary: bool,
     ) -> Result<bool, IpcError> {
         if initial {
             return Ok(false);
         }
         if capture {
-            self.note_skip(reason);
+            self.note_skip_of(reason, primary);
         }
         self.with_store(|store| {
             store
@@ -4894,15 +4905,35 @@ impl DaemonState {
         Ok(false)
     }
 
-    fn note_format_limit(&self) {
-        self.note_skip("format_limit");
+    fn note_format_limit(&self, primary: bool) {
+        self.note_skip_of("format_limit", primary);
     }
 
     /// Remember why the latest copy was not stored (see `last_skip`).
     fn note_skip(&self, reason: &'static str) {
         self.set_refused(None);
         if let Ok(mut slot) = self.last_skip.lock() {
-            *slot = Some((reason, now_ms()));
+            *slot = Some(SkipNote {
+                reason,
+                at_ms: now_ms(),
+                selection: false,
+            });
+        }
+    }
+
+    /// [`Self::note_skip`] for a copy that may be a mouse selection, whose
+    /// refusal never replaces the note about the clipboard.
+    fn note_skip_of(&self, reason: &'static str, primary: bool) {
+        if !primary {
+            self.note_skip(reason);
+        } else if let Ok(mut slot) = self.last_skip.lock() {
+            if slot.is_none_or(|note| note.selection) {
+                *slot = Some(SkipNote {
+                    reason,
+                    at_ms: now_ms(),
+                    selection: true,
+                });
+            }
         }
     }
 
@@ -5157,12 +5188,8 @@ impl DaemonState {
         let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
         let reason = if event.ignored_app { "app" } else { "private" };
         let refusal = event.sensitive.then_some(reason);
-        // A private mouse selection says nothing about the clipboard.
-        let kept = primary.then(|| self.refusal());
         if let Some(skipped) = self.mirror_or_refused(origin, refusal, event.initial, primary) {
-            if let Some(kept) = kept {
-                self.set_refused(kept);
-            } else if event.sensitive && !event.initial && !self.xwayland_mirror(origin) {
+            if !primary && event.sensitive && !event.initial && !self.xwayland_mirror(origin) {
                 self.note_refused(origin, event);
             }
             // A Klipper refill of a private copy must never stand in for it,
@@ -5199,7 +5226,9 @@ impl DaemonState {
         if !short_windows_capture(origin, monitor.min_len, payloads) {
             return Ok(false);
         }
-        if !self.blank_capture(&trim_text_terminators(payloads), !event.initial)? && !event.initial
+        // Only the Windows clipboard, which has no selections, is cut here.
+        if !self.blank_capture(&trim_text_terminators(payloads), !event.initial, false)?
+            && !event.initial
         {
             self.note_skip("short");
         }
@@ -5219,8 +5248,9 @@ impl DaemonState {
             return Ok(None);
         }
         if strict_capture_requires_skip(event, &cfg) {
+            let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
             return self
-                .record_privacy_skip("strict", true, event.initial)
+                .count_privacy_skip("strict", true, event.initial, primary)
                 .map(|_| None);
         }
         let wanted = wanted_offers(event, &cfg);
@@ -5358,7 +5388,7 @@ impl DaemonState {
         } else {
             self.note_capture_unread(primary);
             if !event.initial {
-                self.note_format_limit();
+                self.note_format_limit(primary);
             }
         }
     }
@@ -5510,13 +5540,13 @@ impl DaemonState {
         let (bounded, drops) = bounded_oversize_entries(entries, &cfg);
         if bounded.is_empty() && drops.any {
             if capture && !initial {
-                self.note_format_limit();
+                self.note_format_limit(primary);
             }
             return Ok(IngestOutcome::Skipped("format_limit"));
         }
         if strict_oversize_requires_skip(entries, &cfg) {
             return self
-                .record_privacy_skip("strict", capture, initial)
+                .count_privacy_skip("strict", capture, initial, primary)
                 .map(|_| IngestOutcome::Skipped("strict"));
         }
         if entries.len() > MAX_CAPTURE_FORMATS || origin.len() > 16 || !origin.is_ascii() {
@@ -6370,7 +6400,7 @@ impl DaemonState {
                     wanted_capture_mime(mime, &cfg) && report_format_limited(&meta, mime, &cfg)
                 }))
         {
-            self.note_format_limit();
+            self.note_format_limit(false);
         }
         if payloads.is_empty() {
             return Ok(serde_json::json!({"accepted": false}));
@@ -8418,7 +8448,7 @@ impl DaemonState {
             "paste_queue": self.refresh_paste_queue(now_ms()),
             "clear_refused": self.refusal().is_some(),
             "last_skip": self.last_skip.lock().ok().and_then(|slot| {
-                slot.map(|(reason, at_ms)| serde_json::json!({"reason": reason, "at_ms": at_ms}))
+                slot.map(|note| serde_json::json!({"reason": note.reason, "at_ms": note.at_ms}))
             }),
             "suppressed_self_writes": self.self_writes.lock().ok().map(|registry| registry.suppressed_count()),
             "autostart_portable": self.autostart_is_portable(),
@@ -10594,6 +10624,40 @@ mod tests {
             .capture_event("x11", &selection_event(Primary, None), &unreadable, |_| {})
             .unwrap());
         assert!(flag(&state), "an unreadable selection");
+    }
+
+    #[test]
+    fn a_refused_selection_leaves_the_note_about_the_clipboard() {
+        use clipmonger_platform::types::CaptureOrigin::Primary;
+        let (dir, state) = fresh_state("selection-refusal-note");
+        state.set_profile_dir(&dir);
+        state
+            .handle(
+                "config.set",
+                &serde_json::json!({"key": "privacy.ignore_patterns", "value": ["hidden"]}),
+            )
+            .expect("patterns");
+        let reason = || state.status_reply()["last_skip"]["reason"].clone();
+        let mut private = selection_event(Primary, None);
+        private.sensitive = true;
+        let blank = selection_event(Primary, None);
+        let refused = [
+            (private, "secret", "private"),
+            (blank.clone(), "  ", "blank"),
+            (blank, "hidden", "pattern"),
+        ];
+        for (event, text, _) in &refused {
+            state.note_skip("skip_next");
+            assert!(!capture_text(&state, event, text), "{text}");
+            assert_eq!(reason(), "skip_next", "{text}");
+        }
+        // With no note about the clipboard, the latest refusal is reported.
+        state.clear_skip();
+        for (event, text, expected) in &refused {
+            assert!(!capture_text(&state, event, text), "{text}");
+            assert_eq!(reason(), *expected, "{text}");
+        }
+        assert_eq!(history_texts(&state), Vec::<String>::new());
     }
 
     #[test]

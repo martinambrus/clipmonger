@@ -212,7 +212,7 @@ fn owner_exit_subset_preserves_armed_ignore_next() {
     assert!(!state
         .skip_next_copy
         .load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "skip_next");
+    assert_eq!(state.last_skip.lock().unwrap().unwrap().reason, "skip_next");
 }
 
 fn privacy_skips(dir: &std::path::Path) -> i64 {
@@ -243,7 +243,7 @@ fn owner_exit_pattern_subset_records_skip_and_refuses_plain_paste() {
         .unwrap();
     assert!(matches!(outcome, IngestOutcome::Skipped("pattern")));
     assert_eq!(rows(&state), before);
-    assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "pattern");
+    assert_eq!(state.last_skip.lock().unwrap().unwrap().reason, "pattern");
     assert_eq!(
         state.plain_paste_payloads().unwrap_err().code,
         "unavailable"
@@ -267,7 +267,7 @@ fn owner_exit_pattern_subset_preserves_ignore_next() {
             .unwrap();
         assert!(matches!(outcome, IngestOutcome::Skipped("pattern")));
         assert!(state.skip_next_armed());
-        assert_eq!(state.last_skip.lock().unwrap().unwrap().0, "pattern");
+        assert_eq!(state.last_skip.lock().unwrap().unwrap().reason, "pattern");
     }
     assert_eq!(privacy_skips(&dir), 2);
     assert!(!state.ingest_capture("gnome", false, &[text("text/plain", "next real copy")]));
