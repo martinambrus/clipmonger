@@ -186,7 +186,7 @@ fn a_text_rows_tooltip_lists_its_facts() {
         let shown = rig.hover("hello");
         for expected in [
             "Size: 1.5 KB",
-            "Formats: text/plain, text/html",
+            "Formats: Text, Formatted text (HTML)",
             "Copied 3 h ago",
             "Last used 5 min ago",
             "From Editor",
