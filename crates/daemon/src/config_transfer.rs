@@ -106,6 +106,33 @@ fn set_value(candidate: &mut Config, key: &str, value: &Value) -> Result<(), Str
     Ok(())
 }
 
+/// What applying the settings in `text` to `current` would do, and the file
+/// settings it would leave.
+fn settings_candidate(current: &Config, text: &str) -> Result<(Config, Outcome), IpcError> {
+    let parsed = settings::parse(text).map_err(failed)?;
+    let file = current.without_env();
+    let overridden = current.env_overridden_keys();
+    let mut candidate = file.clone();
+    let mut out = Outcome {
+        ignored: parsed.ignored,
+        refused: parsed.refused,
+        ..Outcome::default()
+    };
+    let mut keys = Vec::new();
+    for (key, value) in parsed.entries {
+        if overridden.contains(&key) {
+            out.env_skipped.push(key);
+        } else if settings::value_of(&file, key) != value {
+            match set_value(&mut candidate, key, &value) {
+                Ok(()) => keys.push(key),
+                Err(reason) => out.refused.push(Note::new(key, &reason)),
+            }
+        }
+    }
+    out.changes = settings::diff(&file, &candidate, &keys);
+    Ok((candidate, out))
+}
+
 /// The retention caps `file` would have with the environment applied.
 fn limits_of(file: &Config) -> clipmonger_core::policy::Limits {
     let mut effective = file.clone();
@@ -119,6 +146,19 @@ impl DaemonState {
             .lock()
             .map(|config| config.clone())
             .map_err(|_| IpcError::new("internal", "config state poisoned".into()))
+    }
+
+    /// The configuration that applying the settings in `text` would put in
+    /// force, and whether that runs retention first.
+    pub(super) fn config_after_import(&self, text: &str) -> Result<(Config, bool), IpcError> {
+        let current = self.config_snapshot()?;
+        let (mut candidate, out) = settings_candidate(&current, text)?;
+        if out.changes.is_empty() {
+            return Ok((current, false));
+        }
+        candidate.apply_env();
+        let retains = retention_limits(&current) != retention_limits(&candidate);
+        Ok((candidate, retains))
     }
 
     fn config_profile(&self) -> Result<PathBuf, IpcError> {
@@ -214,32 +254,12 @@ impl DaemonState {
                 "the file changed since it was checked".into(),
             ));
         }
-        let parsed = settings::parse(text).map_err(failed)?;
         let _op = self
             .profile_op
             .lock()
             .map_err(|_| IpcError::new("internal", "profile op poisoned".into()))?;
         let current = self.config_snapshot()?;
-        let file = current.without_env();
-        let overridden = current.env_overridden_keys();
-        let mut candidate = file.clone();
-        let mut out = Outcome {
-            ignored: parsed.ignored,
-            refused: parsed.refused,
-            ..Outcome::default()
-        };
-        let mut keys = Vec::new();
-        for (key, value) in parsed.entries {
-            if overridden.contains(&key) {
-                out.env_skipped.push(key);
-            } else if settings::value_of(&file, key) != value {
-                match set_value(&mut candidate, key, &value) {
-                    Ok(()) => keys.push(key),
-                    Err(reason) => out.refused.push(Note::new(key, &reason)),
-                }
-            }
-        }
-        out.changes = settings::diff(&file, &candidate, &keys);
+        let (candidate, mut out) = settings_candidate(&current, text)?;
         let limits = limits_of(&candidate);
         if limits != retention_limits(&current) {
             out.removes_clips = self.clips_removed_by(&limits)?;

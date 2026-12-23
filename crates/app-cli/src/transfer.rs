@@ -216,7 +216,12 @@ pub(super) fn import(client: &Client, args: &ImportArgs) -> Result<ExitCode, Ipc
         Some(dir) => absolute(&dir.spool_stdin()?)?,
         None => absolute(&args.file)?,
     };
-    let plan = run_job(client, "transfer.plan", json!({"path": path}), "checking")?;
+    let plan = run_job(
+        client,
+        "transfer.plan",
+        json!({"path": path, "settings": args.settings}),
+        "checking",
+    )?;
     print_summary(&plan, args.settings);
     if !args.yes {
         eprintln!("nothing was imported; run with --yes to import");
@@ -237,13 +242,6 @@ pub(super) fn import(client: &Client, args: &ImportArgs) -> Result<ExitCode, Ipc
             "changed {} settings",
             rows(&applied["settings"], "changes").len()
         );
-    }
-    if let Some(error) = applied.get("settings_error") {
-        eprintln!(
-            "the clips were imported, but not the settings: {}",
-            printable(error["message"].as_str().unwrap_or_default())
-        );
-        return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
 }

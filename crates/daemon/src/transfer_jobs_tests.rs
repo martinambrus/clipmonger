@@ -557,3 +557,153 @@ fn a_permanent_set_over_one_line_lists_completely_by_pages() {
     listed.dedup();
     assert_eq!(listed.len(), 16);
 }
+
+/// An export of the settings in `toml` and one history clip per text.
+fn exported(dir: &TestDir, toml: &str, texts: &[&str]) -> PathBuf {
+    let (_dir, from, _jobs) = daemon("source", toml);
+    for text in texts {
+        copy(&from, text);
+    }
+    let file = dir.0.join("all.zip");
+    run(
+        &from,
+        "transfer.export",
+        &json!({"path": file, "history": true, "settings": true, "overwrite": true}),
+    );
+    file
+}
+
+/// Plan and apply, both with the file's settings.
+fn plan_and_apply_settings(state: &DaemonState, path: &Path) -> (Value, Value) {
+    let plan = run(
+        state,
+        "transfer.plan",
+        &json!({"path": path, "settings": true}),
+    );
+    let applied = run(
+        state,
+        "transfer.apply",
+        &json!({"path": path, "digest": plan["digest"], "settings": true}),
+    );
+    (plan, applied)
+}
+
+fn max_items(state: &DaemonState) -> u64 {
+    state.config.lock().unwrap().history.max_items
+}
+
+#[test]
+fn settings_that_raise_a_limit_apply_before_the_clips() {
+    let out = outside("raise");
+    let texts = ["a", "b", "c", "d", "e", "f"];
+    let file = exported(&out, "[history]\nmax_items = 100\n", &texts);
+    let (_dir, to, _jobs) = daemon("raise", "[history]\nmax_items = 3\n");
+    let (plan, applied) = plan_and_apply_settings(&to, &file);
+    assert_eq!(
+        (&plan["history"]["new"], &applied["history"]["new"]),
+        (&json!(6), &json!(6)),
+        "{plan} {applied}"
+    );
+    assert_eq!(previews(&to), texts);
+}
+
+#[test]
+fn settings_that_lower_a_limit_remove_what_the_plan_announced() {
+    let out = outside("lower");
+    let (_dir, to, _jobs) = daemon("lower", "");
+    let own = ["own 1", "own 2", "own 3", "own 4", "own 5"];
+    for text in own {
+        copy(&to, text);
+    }
+    std::thread::sleep(Duration::from_millis(5));
+    let file = exported(&out, "[history]\nmax_items = 3\n", &["x", "y"]);
+    let (plan, applied) = plan_and_apply_settings(&to, &file);
+    let left = previews(&to);
+    let removed = own.iter().filter(|o| !left.iter().any(|l| l == *o)).count();
+    assert_eq!(
+        (
+            &plan["settings"]["removes_clips"],
+            &applied["settings"]["removes_clips"],
+            removed
+        ),
+        (&json!(2), &json!(2), 2),
+        "{plan} {applied} {left:?}"
+    );
+    assert_eq!(plan["history"], applied["history"], "{plan} {applied}");
+}
+
+#[test]
+fn a_plan_counts_the_room_the_new_limits_free() {
+    let out = outside("freed");
+    let (_dir, to, _jobs) = daemon("freed", "[history]\nmax_items = 4\n");
+    {
+        let guard = to.store_read().unwrap();
+        let store = guard.as_ref().unwrap();
+        for n in 0..4 {
+            let payloads = vec![(
+                "text/plain;charset=utf-8".to_string(),
+                format!("old {n}").into_bytes(),
+            )];
+            // Used in 1970.
+            store_payloads(store, "test", false, &payloads, n + 1);
+        }
+    }
+    let file = exported(
+        &out,
+        "[history]\nmax_items = 4\nmax_age_days = 1\n",
+        &["x", "y"],
+    );
+    let (plan, applied) = plan_and_apply_settings(&to, &file);
+    assert_eq!(applied["settings"]["removes_clips"], 4, "{applied}");
+    assert_eq!(
+        (&plan["history"]["new"], &applied["history"]["new"]),
+        (&json!(2), &json!(2)),
+        "{plan} {applied}"
+    );
+    assert_eq!(previews(&to), ["x", "y"]);
+}
+
+#[test]
+fn settings_that_cannot_be_applied_import_nothing() {
+    let out = outside("unsaved");
+    let file = exported(&out, "[history]\nmax_items = 100\n", &["x"]);
+    let (dir, to, _jobs) = daemon("unsaved", "");
+    std::fs::create_dir(dir.0.join("config.toml")).unwrap();
+    let plan = run(
+        &to,
+        "transfer.plan",
+        &json!({"path": file, "settings": true}),
+    );
+    let job = call(
+        &to,
+        "transfer.apply",
+        &json!({"path": file, "digest": plan["digest"], "settings": true}),
+    );
+    let status = finish(&to, &job);
+    assert_eq!(status["state"], "failed", "{status}");
+    assert_eq!(previews(&to), [""; 0]);
+    assert_eq!(max_items(&to), 750);
+}
+
+/// Holds today's behaviour: the digest is checked before anything is written.
+#[test]
+fn a_changed_file_applies_neither_settings_nor_clips() {
+    let out = outside("swapped");
+    let file = exported(&out, "[history]\nmax_items = 100\n", &["x"]);
+    let (_dir, to, _jobs) = daemon("swapped", "");
+    let plan = run(
+        &to,
+        "transfer.plan",
+        &json!({"path": file, "settings": true}),
+    );
+    exported(&out, "[history]\nmax_items = 200\n", &["y"]);
+    let job = call(
+        &to,
+        "transfer.apply",
+        &json!({"path": file, "digest": plan["digest"], "settings": true}),
+    );
+    let status = finish(&to, &job);
+    assert_eq!(status["error"]["code"], "changed", "{status}");
+    assert_eq!(previews(&to), [""; 0]);
+    assert_eq!(max_items(&to), 750);
+}

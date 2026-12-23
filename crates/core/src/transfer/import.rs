@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use super::merge::{clean_name, kept_payloads, merge, HistoryCandidate, Incoming};
+use super::merge::{clean_name, kept_payloads, merge, HistoryCandidate, Incoming, Snapshot};
 use super::record::{Cap, DecodeError, Record, MAX_RECORDS};
 use super::source::{ImportSource, Item, ItemDigest};
 use super::TransferError;
@@ -329,16 +329,37 @@ pub fn plan(
 ) -> Result<Summary, TransferError> {
     let incoming = read(source, policy, progress)?;
     let snapshot = store.import_snapshot(&mut LegacyHashes::new())?;
-    let decisions = merge(
-        &incoming,
-        &snapshot,
+    Ok(planned(&incoming, &snapshot, policy))
+}
+
+/// [`plan`] for an import that retention under `policy.limits` runs ahead of,
+/// as when settings that change the limits are applied first.
+///
+/// # Errors
+///
+/// See [`TransferError`].
+pub fn plan_after_retention(
+    store: &Store,
+    source: &dyn ImportSource,
+    policy: &Policy<'_>,
+    progress: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<Summary, TransferError> {
+    let incoming = read(source, policy, progress)?;
+    let snapshot = store.import_snapshot_after(&policy.limits, &mut LegacyHashes::new())?;
+    Ok(planned(&incoming, &snapshot, policy))
+}
+
+fn planned(incoming: &Incoming, snapshot: &Snapshot, policy: &Policy<'_>) -> Summary {
+    merge(
+        incoming,
+        snapshot,
         &policy.limits,
         policy.chord,
         policy.reserved_chords,
         None,
         now_ms(),
-    );
-    Ok(decisions.summary)
+    )
+    .summary
 }
 
 /// The first half of an import, which can take its time: read and check the
