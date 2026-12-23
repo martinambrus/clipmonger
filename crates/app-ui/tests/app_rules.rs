@@ -6947,6 +6947,10 @@ fn qr_view_isolates_keys_and_escape_or_close_returns_without_paste() {
 }
 
 fn qr_disabled_reason(rig: &mut Rig, reason: &str) {
+    disabled_reason(rig, "Show QR code", reason);
+}
+
+fn disabled_reason(rig: &mut Rig, button: &str, reason: &str) {
     // The rig advances egui time by one predicted frame per pass.
     for _ in 0..10 {
         rig.show();
@@ -6959,7 +6963,7 @@ fn qr_disabled_reason(rig: &mut Rig, reason: &str) {
     let position = pass
         .bounds
         .iter()
-        .find(|(text, ..)| text == "Show QR code")
+        .find(|(text, ..)| text == button)
         .unwrap()
         .1
         .center();
@@ -7921,4 +7925,56 @@ fn qr_picture_only_compact_row_never_requests_text() {
         "{commands:?}"
     );
     qr_disabled_reason(&mut rig, "popup.qr_no_text");
+}
+
+/// Replies an older service gives, and the reason each button shows.
+fn unusable_replies() -> [(Result<Value, clipmonger_ipc::proto::IpcError>, &'static str); 2] {
+    [
+        (
+            Ok(json!({"clip": clip(1, "QR preview")})),
+            "popup.qr_daemon_old",
+        ),
+        (Ok(json!({"clip": null})), "popup.qr_no_text"),
+    ]
+}
+
+#[test]
+fn qr_menu_tells_an_older_service_from_a_clip_without_text() {
+    for sets in [false, true] {
+        let oversize = Err(clipmonger_ipc::proto::IpcError::new(
+            "oversize",
+            "frame too large".into(),
+        ));
+        for (outcome, reason) in unusable_replies()
+            .into_iter()
+            .chain([(oversize, "popup.qr_too_long")])
+        {
+            let mut rig = qr_rig(sets);
+            let (id, tag) = qr_menu(&mut rig);
+            rig.push(UiEvent::QrText(id, tag, outcome));
+            rig.show();
+            qr_disabled_reason(&mut rig, reason);
+        }
+    }
+}
+
+#[test]
+fn paste_as_says_why_it_is_disabled() {
+    for sets in [false, true] {
+        let error = Err(clipmonger_ipc::proto::IpcError::new(
+            "unavailable",
+            "gone".into(),
+        ));
+        for (outcome, reason) in unusable_replies()
+            .into_iter()
+            .chain([(error, "popup.qr_error")])
+        {
+            let mut rig = qr_rig(sets);
+            let (id, tag) = qr_menu(&mut rig);
+            disabled_reason(&mut rig, "Paste as", "popup.qr_loading");
+            rig.push(UiEvent::QrText(id, tag, outcome));
+            rig.show();
+            disabled_reason(&mut rig, "Paste as", reason);
+        }
+    }
 }

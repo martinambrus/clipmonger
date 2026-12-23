@@ -73,6 +73,10 @@ const ENTRIES: &[(&str, &str)] = &[
     ("popup.qr_no_text", "This clip has no plain text or file paths."),
     ("popup.qr_too_long", "QR codes support at most 2953 UTF-8 bytes."),
     ("popup.qr_error", "The clip's text is unavailable. Reopen the menu to try again."),
+    (
+        "popup.qr_daemon_old",
+        "Restart Clipmonger to use this: the running service is older.",
+    ),
     ("popup.qr_small", "There is not enough screen space for a readable QR code."),
     ("popup.make_permanent", "Make permanent…"),
     ("popup.make_permanent_title", "Make permanent"),
@@ -374,6 +378,7 @@ pub const IDS: &[&str] = &[
     "popup.qr_no_text",
     "popup.qr_too_long",
     "popup.qr_error",
+    "popup.qr_daemon_old",
     "popup.qr_small",
     "popup.make_permanent",
     "popup.make_permanent_title",
