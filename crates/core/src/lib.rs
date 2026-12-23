@@ -1,6 +1,7 @@
 //! Clipmonger core: clip model, store, config, search, history policy.
 //! No tokio in this crate (seg-02 S8).
 
+pub mod cf_html;
 pub mod config;
 pub mod config_stage;
 pub mod entropy;
