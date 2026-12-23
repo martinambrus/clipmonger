@@ -3173,6 +3173,7 @@ pub struct DaemonState {
     /// Why the latest copy was not stored and when (unix ms); cleared when
     /// a copy is stored. Reported in `status` for the popup.
     last_skip: Mutex<Option<SkipNote>>,
+    note_push: live_clipboard::NotePush,
     /// One coherent paste snapshot: unicode limit, dwell, delivery and restore.
     paste_limits: Mutex<(u64, u64, clipmonger_core::PasteDelivery, bool)>,
     /// Profile dir for the audit log (set once at startup).
@@ -3569,6 +3570,7 @@ impl DaemonState {
             skip_next_copy: std::sync::atomic::AtomicBool::new(false),
             paste_queue: Mutex::default(),
             last_skip: Mutex::new(None),
+            note_push: live_clipboard::NotePush::default(),
             autoswitch: Mutex::new(autoswitch),
             autoswitch_write: Mutex::default(),
             paste_limits: Mutex::new((
@@ -4695,12 +4697,15 @@ impl DaemonState {
     /// [`Self::clear_skip`] for a stored copy that may be a mouse selection,
     /// which leaves the note and the offer about the clipboard alone.
     fn clear_skip_of(&self, primary: bool) {
-        if !primary {
-            self.clear_skip();
-        } else if let Ok(mut slot) = self.last_skip.lock() {
-            if slot.is_some_and(|note| note.selection) {
-                *slot = None;
+        if primary {
+            let _push = self.hold_note_push();
+            if let Ok(mut slot) = self.last_skip.lock() {
+                if slot.is_some_and(|note| note.selection) {
+                    *slot = None;
+                }
             }
+        } else {
+            self.clear_skip();
         }
     }
 
@@ -5031,6 +5036,7 @@ impl DaemonState {
 
     /// Remember why the latest copy was not stored (see `last_skip`).
     fn note_skip(&self, reason: &'static str) {
+        let _push = self.hold_note_push();
         self.set_refused(None);
         if let Ok(mut slot) = self.last_skip.lock() {
             *slot = Some(SkipNote {
@@ -5046,7 +5052,10 @@ impl DaemonState {
     fn note_skip_of(&self, reason: &'static str, primary: bool) {
         if !primary {
             self.note_skip(reason);
-        } else if let Ok(mut slot) = self.last_skip.lock() {
+            return;
+        }
+        let _push = self.hold_note_push();
+        if let Ok(mut slot) = self.last_skip.lock() {
             if slot.is_none_or(|note| note.selection) {
                 *slot = Some(SkipNote {
                     reason,
@@ -5059,6 +5068,7 @@ impl DaemonState {
 
     /// The clipboard holds stored content, so the last skip note is stale.
     fn clear_skip(&self) {
+        let _push = self.hold_note_push();
         self.set_refused(None);
         if let Ok(mut slot) = self.last_skip.lock() {
             *slot = None;
@@ -5371,6 +5381,7 @@ impl DaemonState {
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
             self.remember_sensitive_selection(transfer, event.origin);
         }
+        let _push = self.hold_note_push();
         let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
         let reason = if event.ignored_app { "app" } else { "private" };
         let refusal = event.sensitive.then_some(reason);
@@ -6508,6 +6519,7 @@ impl DaemonState {
         if self.extension_report_redundant() {
             return Ok(serde_json::json!({"accepted": false}));
         }
+        let _push = self.hold_note_push();
         let event = params.get("event").unwrap_or(&Value::Null);
         let initial = event.get("initial").map_or(Ok(false), |value| {
             value.as_bool().ok_or_else(invalid_report_metadata)
@@ -8748,6 +8760,7 @@ impl DaemonState {
 
     /// A copy the extension's report names as one from an ignored app.
     fn skip_app_report(&self, params: &Value) {
+        let _push = self.hold_note_push();
         self.note_skip("app");
         self.disarm_ignore_next();
         self.note_refused_report(params);

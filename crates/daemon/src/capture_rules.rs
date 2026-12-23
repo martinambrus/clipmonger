@@ -239,6 +239,7 @@ impl DaemonState {
         transfer: &T,
         (refusal, named): (Refusal, bool),
     ) -> Result<(), IpcError> {
+        let _push = self.hold_note_push();
         // The Windows clipboard has no keepers that offer a copy again.
         if origin != "windows" {
             let text = ["text/plain;charset=utf-8", "text/plain"]
@@ -296,6 +297,7 @@ impl DaemonState {
         refusal: (Refusal, bool),
         initial: bool,
     ) -> Result<(), IpcError> {
+        let _push = self.hold_note_push();
         let clip = params["event"]["clip"].as_str().unwrap_or_default();
         // Read only for the hash and the paste check; a report that cannot
         // be decoded is refused all the same.
