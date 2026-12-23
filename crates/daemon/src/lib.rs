@@ -27,10 +27,12 @@ mod capture_skips;
 mod clip_files;
 mod config_safety;
 mod config_transfer;
+mod temp_sweep;
 mod transfer_jobs;
 #[cfg(test)]
 #[path = "transfer_jobs_tests.rs"]
 mod transfer_jobs_tests;
+pub use temp_sweep::sweep_leftover_copies;
 pub use transfer_jobs::TransferJobs;
 #[cfg(test)]
 mod config_transfer_tests;

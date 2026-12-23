@@ -1321,6 +1321,14 @@ async fn async_main(args: Vec<String>) {
         fallback
     });
 
+    // Plaintext copies a killed import left behind. Not waited for.
+    std::thread::spawn(|| {
+        clipmonger_daemon::sweep_leftover_copies(
+            &std::env::temp_dir(),
+            std::time::SystemTime::now(),
+        );
+    });
+
     let state = Arc::new(DaemonState::new(store));
     let _compact_maintenance = clipmonger_daemon::CompactMaintenance::start(&state);
     let _transfer_jobs = clipmonger_daemon::TransferJobs::start(&state);
