@@ -301,13 +301,7 @@ fn transformed_paste_none_child() {
         .iter()
         .map(|mime| (mime.clone(), reader.read(mime, 1024).unwrap()))
         .collect::<Vec<_>>();
-    assert_eq!(
-        captured,
-        [
-            ("text/plain;charset=utf-8".to_string(), bytes.clone()),
-            ("text/plain".to_string(), bytes),
-        ]
-    );
+    assert_eq!(captured, [("text/plain;charset=utf-8".to_string(), bytes)]);
     let hash = clipmonger_core::hash::content_hash(&captured);
     assert!(state.self_writes.lock().unwrap().should_suppress_from(
         &hash,

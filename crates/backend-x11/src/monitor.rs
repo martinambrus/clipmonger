@@ -597,16 +597,7 @@ impl Worker {
             || (self.source_policy)(),
             || self.owner_class(self.atoms.clipboard),
         );
-        let offers = names
-            .iter()
-            .filter(|name| name.as_str() != "TARGETS" && name.as_str() != "TIMESTAMP")
-            .filter_map(|name| {
-                mime::x11_to_canonical(name).map(|mime| FormatOffer {
-                    mime,
-                    bytes_hint: None,
-                })
-            })
-            .collect::<Vec<_>>();
+        let offers = format_offers(&names);
         push_event(
             &self.shared,
             CaptureEvent {
@@ -683,16 +674,7 @@ impl Worker {
             || false,
             || self.owner_class(self.atoms.primary),
         );
-        let offers = names
-            .iter()
-            .filter(|name| name.as_str() != "TARGETS" && name.as_str() != "TIMESTAMP")
-            .filter_map(|name| {
-                mime::x11_to_canonical(name).map(|mime| FormatOffer {
-                    mime,
-                    bytes_hint: None,
-                })
-            })
-            .collect::<Vec<_>>();
+        let offers = format_offers(&names);
         push_event(
             &self.shared,
             CaptureEvent {
@@ -916,6 +898,16 @@ impl Worker {
         self.deferred.check_terminal()?;
         Ok(())
     }
+}
+
+fn format_offers(targets: &[String]) -> Vec<FormatOffer> {
+    mime::offered_mimes(targets)
+        .into_iter()
+        .map(|mime| FormatOffer {
+            mime,
+            bytes_hint: None,
+        })
+        .collect()
 }
 
 fn capture_event_token(event: &xfixes::SelectionNotifyEvent) -> String {

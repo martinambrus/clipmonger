@@ -35,6 +35,28 @@ pub fn x11_to_canonical(name: &str) -> Option<String> {
     }
 }
 
+/// Canonical names of the formats behind an owner's target list, without
+/// repeats. `TEXT` is an alias that owners (we included) offer next to a real
+/// text target, so on its own it would add a second, plain-text format.
+#[must_use]
+pub fn offered_mimes(targets: &[String]) -> Vec<String> {
+    let has_text = targets
+        .iter()
+        .any(|name| name == "UTF8_STRING" || name == "STRING");
+    let mut out = Vec::new();
+    for name in targets {
+        if name == "TARGETS" || name == "TIMESTAMP" || (name == "TEXT" && has_text) {
+            continue;
+        }
+        if let Some(canonical) = x11_to_canonical(name) {
+            if !out.contains(&canonical) {
+                out.push(canonical);
+            }
+        }
+    }
+    out
+}
+
 /// Targets that describe or act on a selection instead of carrying its data.
 /// Converting one for its bytes is wrong: `DELETE` makes the owner delete
 /// the selected data.
@@ -220,6 +242,20 @@ mod tests {
     #[test]
     fn empty_payload_has_no_targets() {
         assert_eq!(targets_for(&[]), vec!["TARGETS", "TIMESTAMP"]);
+    }
+
+    #[test]
+    fn the_text_alias_adds_no_format_next_to_a_real_text_target() {
+        let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            offered_mimes(&names(&["TARGETS", "TIMESTAMP", "UTF8_STRING", "TEXT"])),
+            ["text/plain;charset=utf-8"]
+        );
+        assert_eq!(
+            offered_mimes(&names(&["TEXT", "STRING", "FooBar"])),
+            ["text/plain", "x-os/FooBar"]
+        );
+        assert_eq!(offered_mimes(&names(&["TEXT"])), ["text/plain"]);
     }
 
     #[test]
