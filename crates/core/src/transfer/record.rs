@@ -477,18 +477,23 @@ impl<'de> Visitor<'de> for BodyVisitor {
                 "name" if !history => once(&mut body.name, &mut map)?,
                 _ => {
                     map.next_value::<IgnoredAny>()?;
-                    let name: String = key
-                        .chars()
-                        .take(UNKNOWN_NAME_CHARS)
-                        .map(|c| if c.is_control() { ' ' } else { c })
-                        .collect();
-                    if body.unknown.len() < UNKNOWN_NAMES && !body.unknown.contains(&name) {
-                        body.unknown.push(name);
-                    }
+                    note_unknown(&mut body.unknown, &key);
                 }
             }
         }
         Ok(body)
+    }
+}
+
+/// Add `key`, cleaned and shortened, to the names of ignored fields.
+pub(super) fn note_unknown(names: &mut Vec<String>, key: &str) {
+    let name: String = key
+        .chars()
+        .take(UNKNOWN_NAME_CHARS)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if names.len() < UNKNOWN_NAMES && !names.contains(&name) {
+        names.push(name);
     }
 }
 
