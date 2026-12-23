@@ -11,6 +11,7 @@ use serde_json::Value;
 
 mod add;
 mod config;
+mod transfer;
 
 #[derive(Parser)]
 #[command(name = "clipmonger-cli")]
@@ -34,6 +35,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: config::ConfigCmd,
     },
+    /// Export history, permanent clips and settings to a file; with no
+    /// part named, all of them.
+    Export(transfer::ExportArgs),
+    /// List what a file would add; with --yes, import it.
+    Import(transfer::ImportArgs),
     /// Daemon status including capabilities.
     Status,
     /// Recent history as JSON.
@@ -216,8 +222,14 @@ fn main() -> ExitCode {
         return add::run(&profile, mime);
     }
     let client = connect(&profile);
-    if let Cmd::Config { cmd } = &cli.cmd {
-        return match config::run(&client, cmd) {
+    let own_output = match &cli.cmd {
+        Cmd::Config { cmd } => Some(config::run(&client, cmd)),
+        Cmd::Export(args) => Some(transfer::export(&client, args)),
+        Cmd::Import(args) => Some(transfer::import(&client, args)),
+        _ => None,
+    };
+    if let Some(result) = own_output {
+        return match result {
             Ok(code) => code,
             Err(error) => print_result(Err(error), false),
         };
@@ -268,9 +280,11 @@ fn main() -> ExitCode {
         Cmd::DbInfo { check } => ("db.info", serde_json::json!({"check": check}), false),
         Cmd::DbCompact => ("db.compact", serde_json::json!({}), false),
         Cmd::Stop => ("daemon.stop", serde_json::json!({}), true),
-        Cmd::Add { .. } | Cmd::Uninstall { .. } | Cmd::Config { .. } => {
-            unreachable!("handled before connecting")
-        }
+        Cmd::Add { .. }
+        | Cmd::Uninstall { .. }
+        | Cmd::Config { .. }
+        | Cmd::Export(_)
+        | Cmd::Import(_) => unreachable!("handled above"),
     };
 
     if params.get("deliver").is_some() {

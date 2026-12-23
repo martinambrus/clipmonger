@@ -302,3 +302,150 @@ fn cli_stop_stops_the_daemon() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+fn run_cli_with_input(profile: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(cli_bin())
+        .arg("--profile-dir")
+        .arg(profile)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("CLI must run");
+    std::io::Write::write_all(&mut child.stdin.take().expect("piped"), input).expect("stdin");
+    child.wait_with_output().expect("CLI must finish")
+}
+
+fn said(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn exits(output: &Output, code: i32) {
+    assert_eq!(output.status.code(), Some(code), "{}", said(output));
+}
+
+/// A profile with two history clips and one permanent clip.
+fn filled(profile: &Path) {
+    for text in [&b"first clip"[..], b"second clip"] {
+        exits(&run_cli_with_input(profile, &["add"], text), 0);
+    }
+    exits(
+        &run_cli(profile, &["permanent-create", "work", "sig", "Regards"]),
+        0,
+    );
+}
+
+fn holds_it_all(profile: &Path) {
+    let history = stdout_json(&run_cli(profile, &["list"]), "list").to_string();
+    for text in ["first clip", "second clip"] {
+        assert!(history.contains(text), "{history}");
+    }
+    let listed = stdout_json(&run_cli(profile, &["permanent-list"]), "permanent-list");
+    let names = listed["permanents"].as_array().expect("permanents");
+    assert!(names.iter().any(|p| p["name"] == "sig"), "{listed}");
+}
+
+/// Export to a ZIP and import it elsewhere: nothing changes before `--yes`,
+/// and an existing file is replaced only with `--overwrite`.
+#[test]
+fn cli_export_and_import_a_zip() {
+    if daemon_missing() {
+        return;
+    }
+    let from = fresh_profile("export-from");
+    let to = fresh_profile("export-to");
+    let out = fresh_profile("export-out");
+    let _from = spawn_serving(&from).expect("daemon must serve");
+    let _to = spawn_serving(&to).expect("daemon must serve");
+    filled(&from);
+    let file = out.0.join("all.zip");
+    let file = file.to_str().expect("temp path is text");
+
+    let exported = run_cli(&from, &["export", file]);
+    exits(&exported, 0);
+    let stderr = String::from_utf8_lossy(&exported.stderr);
+    assert!(stderr.contains("exporting: 3/3"), "{stderr}");
+    assert!(
+        stderr.contains("exported 2 history clips, 1 permanent clips and the settings"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("can read everything"), "{stderr}");
+
+    let refused = run_cli(&from, &["export", file]);
+    exits(&refused, 1);
+    assert!(said(&refused).contains("--overwrite"), "{}", said(&refused));
+    exits(&run_cli(&from, &["export", file, "--overwrite"]), 0);
+
+    let checked = run_cli(&to, &["import", file]);
+    exits(&checked, 2);
+    let stdout = String::from_utf8_lossy(&checked.stdout);
+    assert!(stdout.contains("history: 2 new"), "{stdout}");
+    assert!(stdout.contains("permanent clips: 1 new"), "{stdout}");
+    assert!(stdout.contains("--settings"), "{stdout}");
+    assert!(!said(&run_cli(&to, &["list"])).contains("first clip"));
+
+    let imported = run_cli(&to, &["import", file, "--yes", "--settings"]);
+    exits(&imported, 0);
+    let stdout = String::from_utf8_lossy(&imported.stdout);
+    assert!(
+        stdout.contains("imported 2 history clips, 1 permanent clips"),
+        "{stdout}"
+    );
+    holds_it_all(&to);
+}
+
+/// JSON Lines goes through stdout and stdin, and leaves no temporary file.
+#[test]
+fn cli_export_and_import_jsonl_through_pipes() {
+    if daemon_missing() {
+        return;
+    }
+    let from = fresh_profile("pipe-from");
+    let to = fresh_profile("pipe-to");
+    let _from = spawn_serving(&from).expect("daemon must serve");
+    let _to = spawn_serving(&to).expect("daemon must serve");
+    filled(&from);
+    let tmp = fresh_profile("pipe-tmp");
+    let piped = |profile: &Path, args: &[&str], input: &[u8]| {
+        let mut child = Command::new(cli_bin())
+            .arg("--profile-dir")
+            .arg(profile)
+            .args(args)
+            .env("TMPDIR", &tmp.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("CLI must run");
+        std::io::Write::write_all(&mut child.stdin.take().expect("piped"), input).expect("stdin");
+        child.wait_with_output().expect("CLI must finish")
+    };
+
+    let exported = piped(&from, &["export", "-"], b"");
+    exits(&exported, 0);
+    let lines = String::from_utf8(exported.stdout.clone()).expect("UTF-8");
+    assert!(
+        lines.lines().all(|line| line.starts_with('{')),
+        "only records on stdout: {lines}"
+    );
+    assert!(lines.contains("first clip"), "{lines}");
+    exits(&piped(&from, &["export", "-", "--format", "zip"], b""), 2);
+
+    exits(&piped(&to, &["import", "-"], &exported.stdout), 2);
+    exits(&piped(&to, &["import", "-", "--yes"], &exported.stdout), 0);
+    holds_it_all(&to);
+    let bad = piped(&to, &["import", "-", "--yes"], b"not an export");
+    exits(&bad, 1);
+    assert!(said(&bad).contains("not_an_export"), "{}", said(&bad));
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_dir(&tmp.0).expect("tmp").count(),
+        0,
+        "temporary files stay behind"
+    );
+}
