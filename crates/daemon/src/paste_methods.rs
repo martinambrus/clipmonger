@@ -1,5 +1,19 @@
 //! Per-program policy at target capture boundaries, before any focus or input.
-use super::{DaemonState, IpcError, Value};
+use super::DaemonState;
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    macos_backend
+))]
+use super::{IpcError, Value};
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    macos_backend,
+    test
+))]
 use clipmonger_platform::paste_policy::{resolve_paste_delivery, PasteMethod, PasteSelection};
 
 #[cfg(any(linux_x11, linux_wayland, test))]
@@ -85,6 +99,13 @@ impl DaemonState {
         }
     }
 
+    #[cfg(any(
+        all(windows, feature = "backend-windows"),
+        linux_x11,
+        linux_wayland,
+        macos_backend,
+        test
+    ))]
     pub(super) fn paste_selection(&self, ids: &[&str], macos: bool) -> PasteSelection {
         self.config.lock().map_or_else(
             |_| {
@@ -166,6 +187,7 @@ impl DaemonState {
         self.resolved_paste_method(&refs, false)
     }
 
+    #[cfg(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend))]
     pub(super) fn copy_for_paste(
         &self,
         clip: clipmonger_platform::types::ClipRef,
