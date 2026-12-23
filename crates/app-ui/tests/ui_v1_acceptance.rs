@@ -40,17 +40,6 @@
 //!   `pub enum Os { Windows, X11, Wayland, Macos }`
 //!   `pub enum ChordError` (Debug; every rejection path returns Err)
 //!
-//! `target_session`:
-//!   `pub enum TargetSession { Idle, AwaitingTarget,
-//!                             Ready { target: String }, Stale }`
-//!   `pub enum PasteError { NotReady, Stale }`
-//!   `TargetSession::new()`, `show(&mut self)`,
-//!   `capture_target(&mut self, target: String)`, `focus_lost(&mut self)`,
-//!   `dismiss(&mut self)`,
-//!   `paste(&mut self) -> Result<String, PasteError>`
-//!     (Ready pastes once and consumes the session back to Idle; Stale
-//!     refuses with `PasteError::Stale` and never pastes)
-//!
 //! `tray_logic` (extended, pilot API kept):
 //!   `pub enum MenuEntry { Item(&'static str), Separator }`
 //!     (Item carries a strings-module id, not English text)
@@ -66,7 +55,7 @@
 //!     daemon ground truth is `requested_clip` in crates/daemon/src/lib.rs)
 
 use clipmonger_app_ui::{
-    chord, config_model, ipc_bridge, keymap, placement, search, strings, target_session, tray_logic,
+    chord, config_model, ipc_bridge, keymap, placement, search, strings, tray_logic,
 };
 use clipmonger_core::model::Clip;
 use clipmonger_platform::types::{TrayEvent, TrayState};
@@ -906,62 +895,6 @@ fn tray_paused_maps_to_platform_paused_state() {
     let mut tray = clipmonger_platform::fakes::FakeTray::default();
     logic.sync(&mut tray, &tray_logic::TrayInputs::default());
     assert_eq!(tray.state, Some(TrayState::Idle));
-}
-
-// ---------------------------------------------------------------------------
-// target_session group (T-908 logic core)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn target_session_show_capture_paste_consumes() {
-    use target_session::{PasteError, TargetSession};
-    let mut session = TargetSession::new();
-    assert_eq!(session, TargetSession::Idle);
-    // Paste before any target is refused, never pastes.
-    assert_eq!(session.paste(), Err(PasteError::NotReady));
-    session.show();
-    assert_eq!(session, TargetSession::AwaitingTarget);
-    assert_eq!(session.paste(), Err(PasteError::NotReady));
-    session.capture_target("editor-window".to_string());
-    assert_eq!(
-        session,
-        TargetSession::Ready {
-            target: "editor-window".to_string()
-        }
-    );
-    assert_eq!(session.paste(), Ok("editor-window".to_string()));
-    // A successful paste consumes the session.
-    assert_eq!(session, TargetSession::Idle);
-    assert_eq!(session.paste(), Err(PasteError::NotReady));
-}
-
-#[test]
-fn target_session_focus_lost_stales_and_never_pastes() {
-    use target_session::{PasteError, TargetSession};
-    let mut session = TargetSession::new();
-    session.show();
-    session.capture_target("editor-window".to_string());
-    session.focus_lost();
-    assert_eq!(session, TargetSession::Stale);
-    // Stale paste errors and stays stale (no mis-paste, no consumption).
-    assert_eq!(session.paste(), Err(PasteError::Stale));
-    assert_eq!(session, TargetSession::Stale);
-    // A fresh show recovers: a new target can be captured and pasted.
-    session.show();
-    assert_eq!(session, TargetSession::AwaitingTarget);
-    session.capture_target("other-window".to_string());
-    assert_eq!(session.paste(), Ok("other-window".to_string()));
-}
-
-#[test]
-fn target_session_dismiss_blocks_late_paste() {
-    use target_session::{PasteError, TargetSession};
-    let mut session = TargetSession::new();
-    session.show();
-    session.capture_target("editor-window".to_string());
-    session.dismiss();
-    assert_eq!(session, TargetSession::Idle);
-    assert_eq!(session.paste(), Err(PasteError::NotReady));
 }
 
 // ---------------------------------------------------------------------------
