@@ -48,6 +48,8 @@ pub struct ConfigWindowState {
     pub autostart_portable: bool,
     /// The daemon cannot send the keys that select a paste on this desktop.
     pub paste_select_unavailable: bool,
+    /// The service cannot tell which program copied.
+    pub capture_program_unknown: bool,
     /// Command to bind in the desktop's own shortcut settings when the
     /// desktop does not let apps register global shortcuts (Sway,
     /// Hyprland, COSMIC): from the daemon's `caps.popup_hotkey_command`.
@@ -107,6 +109,7 @@ impl ConfigWindowState {
             clear_history_confirm: false,
             autostart_portable: false,
             paste_select_unavailable: false,
+            capture_program_unknown: false,
             hotkey_command: None,
             autostart_command: None,
             field_errors: std::collections::HashMap::new(),
@@ -647,6 +650,19 @@ pub fn render_config_viewport(
                         } else if *kind == config_model::Kind::Rules {
                             let list = serde_json::from_str(current)
                                 .unwrap_or_else(|_| Value::Array(Vec::new()));
+                            if config.capture_program_unknown {
+                                ui.label(strings::text("config.capture_program_unknown"));
+                                let only_listed = config.doc.as_ref().is_some_and(|doc| {
+                                    let key = "privacy.only_listed_programs";
+                                    doc.staged(key).or_else(|| doc.get(key))
+                                        == Some(&Value::Bool(true))
+                                });
+                                if only_listed {
+                                    ui.label(strings::text(
+                                        "config.capture_program_unknown_listed",
+                                    ));
+                                }
+                            }
                             config.rules.sync(&list);
                             match config.rules.show(ui) {
                                 Some(Ok(value)) => stage_edits.push((key.clone(), value)),
