@@ -769,7 +769,11 @@ impl DaemonState {
             .offers
             .iter()
             .any(|offer| offer.mime.ends_with(CLEARED_MARKER));
-        if event.sensitive || cleared {
+        // A refused copy stays unread, also when the clipboard looked at
+        // here does not say again that it is private.
+        let token = super::event_token(&event);
+        let refused = token.is_some() && self.refusal().is_some_and(|r| r.token == token);
+        if event.sensitive || cleared || refused {
             return Ok(None);
         }
         let cfg = self

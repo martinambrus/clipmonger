@@ -4,15 +4,27 @@
 
 use std::time::Instant;
 
+use clipmonger_platform::denylist::SharedDenylist;
 use clipmonger_platform::live::{LiveClipboard, LiveSelection, Replaced, Replacement};
 use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, Error, FormatOffer, Result};
 
+use crate::foreground::MacForeground;
 use crate::mime;
 use crate::os;
 use crate::transfer::{sequence_of, MacTransfer};
 
 /// macOS [`LiveClipboard`].
-pub struct MacLive;
+pub struct MacLive {
+    denylist: SharedDenylist,
+}
+
+impl MacLive {
+    /// Content is not to be read while a program on `denylist` is in front.
+    #[must_use]
+    pub fn new(denylist: SharedDenylist) -> Self {
+        Self { denylist }
+    }
+}
 
 impl LiveClipboard for MacLive {
     fn open(&self, deadline: Instant) -> Result<Option<Box<dyn LiveSelection + '_>>> {
@@ -22,6 +34,11 @@ impl LiveClipboard for MacLive {
         if types.is_empty() {
             return Ok(None);
         }
+        // The pasteboard does not name who copied. The program in front may
+        // have, and keeping its clipboard is the safe answer.
+        let denylist = self.denylist.get();
+        let ignored_app =
+            MacForeground::frontmost_app().is_some_and(|app| app.denylisted(&denylist));
         let event = CaptureEvent {
             source_apps: Vec::new(),
             native_sequence: Some(sequence),
@@ -35,8 +52,8 @@ impl LiveClipboard for MacLive {
                 })
                 .collect(),
             origin: CaptureOrigin::Clipboard,
-            sensitive: mime::is_sensitive(&types),
-            ignored_app: false,
+            sensitive: ignored_app || mime::is_sensitive(&types),
+            ignored_app,
         };
         Ok(Some(Box::new(Selection {
             transfer,
