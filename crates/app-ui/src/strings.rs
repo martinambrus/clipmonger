@@ -120,7 +120,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.monitor_min_len", "Monitor minimum length"),
     ("config.monitor_scroll_lock_toggle", "Toggle monitoring with Scroll Lock"),
     ("config.monitor_office_picture_split", "Office picture split programs"),
-    ("config.monitor_office_picture_split_help", "Keep an Office copy with visible text as two entries: picture first, text newest. Enter program names such as excel, powerpnt, winword or soffice (LibreOffice); on macOS enter the app name, such as Microsoft Excel or LibreOffice. Leave empty to turn this off. On GNOME, install and reload the extension supplied with this version, and enter the app's window class (for example libreoffice-calc) or program file (soffice.bin). The source program must be known; native Wayland capture cannot identify it."),
+    ("config.monitor_office_picture_split_help", "Keep an Office copy with visible text as two entries: picture first, text newest. Enter program names such as excel, powerpnt or winword; for LibreOffice enter soffice on Windows and X11 (soffice alone does not match on GNOME); on macOS enter the app name, such as Microsoft Excel or LibreOffice. Leave empty to turn this off. On GNOME, install and reload the extension supplied with this version, and enter the app's window class (for example libreoffice-calc) or program file (soffice.bin). The source program must be known; native Wayland capture cannot identify it."),
     ("config.monitor_ignores", "Monitor ignored apps"),
     ("config.monitor_poll_ms", "Monitor poll interval"),
     ("config.monitor_capture_primary", "Capture primary selection"),
@@ -652,6 +652,8 @@ mod tests {
         assert!(message.contains("window class"));
         assert!(message.contains("libreoffice-calc"));
         assert!(message.contains("soffice.bin"));
+        assert!(message.contains("soffice on Windows and X11"));
+        assert!(message.contains("soffice alone does not match on GNOME"));
         assert!(!message.contains("desktop id"));
     }
 
