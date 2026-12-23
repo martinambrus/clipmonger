@@ -28,6 +28,9 @@ pub const MAX_MIME_CHARS: usize = 200;
 pub const MAX_TITLE_CHARS: usize = crate::store::MAX_TITLE_CHARS;
 /// Longest group or permanent name, in characters.
 pub const MAX_NAME_CHARS: usize = 200;
+/// Most permanent groups an import leaves in the store: the group list has
+/// to fit one reply.
+pub const MAX_GROUPS: usize = 1000;
 /// Longest hotkey, in characters.
 pub const MAX_HOTKEY_CHARS: usize = 100;
 /// Longest `source_app` or `source_os`, in characters.
@@ -53,6 +56,8 @@ pub enum Cap {
     Hotkey,
     Source,
     Permanent,
+    /// A group more than [`MAX_GROUPS`].
+    Groups,
 }
 
 /// A history clip as it travels.

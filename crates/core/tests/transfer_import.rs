@@ -908,3 +908,30 @@ fn ten_thousand_clips() {
     }
     assert_eq!(to.clips().len(), 10_000);
 }
+
+/// The names of the store's permanent groups.
+fn groups(of: &Profile) -> Vec<String> {
+    let listed = of.store.list_perm_groups().unwrap();
+    listed.into_iter().map(|g| g.name).collect()
+}
+
+#[test]
+fn an_import_leaves_at_most_a_thousand_groups() {
+    let to = profile("groups");
+    to.store.create_permanent("Mine", "a", None, "one").unwrap();
+    let room = 1000 - groups(&to).len();
+    let mut list: Vec<String> = (0..room + 5)
+        .map(|i| format!(r#"{{"type":"group","name":"g{i}"}}"#))
+        .collect();
+    list.extend(
+        ["Extra", "Mine", "g0"]
+            .map(|g| format!(r#"{{"type":"permanent","group":"{g}","name":"n","text":"t"}}"#)),
+    );
+    let file = to.file("in.jsonl", lines(&list));
+    let done = rules().import(&to, &file);
+    assert_eq!(groups(&to).len(), 1000);
+    // Five group records and the clip for a sixth new group.
+    assert_eq!(done.permanents.refused.values().sum::<u64>(), 6, "{done:?}");
+    assert_eq!(done.permanents.new, 2, "existing groups still take clips");
+    assert_eq!(done.new_groups.count, room as u64);
+}

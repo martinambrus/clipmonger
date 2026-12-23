@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use sha2::{Digest, Sha256};
 
 use super::import::{DroppedHotkey, HotkeyProblem, Policy, Refusal, Renamed, Summary};
-use super::record::{HistoryRecord, PermanentRecord, Record, MAX_NAME_CHARS, MAX_PERMANENT_BYTES};
+use super::record::{
+    Cap, HistoryRecord, PermanentRecord, Record, MAX_GROUPS, MAX_NAME_CHARS, MAX_PERMANENT_BYTES,
+};
 use super::source::ItemDigest;
 use crate::config::{format_class, text_companion};
 use crate::hash::{is_native, spelling_hashes};
@@ -150,8 +152,8 @@ fn history_candidate(
     if payloads.iter().any(|(mime, _)| mime == "image/png") {
         hashes.extend(spelling_hashes(&payloads, false));
     }
-    let title = crate::store::clean_title(&record.title)
-        .map_err(|_| Refusal::OverCap(super::record::Cap::Title))?;
+    let title =
+        crate::store::clean_title(&record.title).map_err(|_| Refusal::OverCap(Cap::Title))?;
     Ok(HistoryCandidate {
         ord,
         hashes,
@@ -412,6 +414,12 @@ fn merge_permanents(
     let mut groups = snapshot.groups.clone();
     let summary = &mut decisions.summary;
     for item in &incoming.permanents {
+        let (PermItem::Group(group) | PermItem::Clip { group, .. }) = item;
+        if !groups.contains(group) && groups.len() >= MAX_GROUPS {
+            let refused = &mut summary.permanents.refused;
+            *refused.entry(Refusal::OverCap(Cap::Groups)).or_default() += 1;
+            continue;
+        }
         let group = match item {
             PermItem::Group(group) => group,
             PermItem::Clip {
