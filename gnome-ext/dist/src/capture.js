@@ -196,14 +196,11 @@ function readContent(reads, clipboard, mime) {
 const PROBE_BYTES = 64;
 /** A name no program offers. An owner that answers it answers everything. */
 const UNOFFERED_MIME = 'application/x-clipmonger-probe';
-/** How Mutter's X11 and kept-copy sources say they lack a format. A Wayland
- * client answers with no bytes instead, and every other error is a failure. */
+/** How Mutter's X11 and kept-copy sources say they lack a format. Every other
+ * error is a failure. */
 function lacksFormat(error) {
     return !!(error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)
         || (error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.FAILED) && error.message === 'Mimetype not in selection'));
-}
-function probeAnswer(bytes) {
-    return bytes.length === 0 ? 'absent' : bytes.subarray(0, PROBE_BYTES);
 }
 /** Ask the clipboard owner for `target` by name. At most 64 bytes are read
  * where the Shell can bound a transfer. */
@@ -231,7 +228,7 @@ function probeFormat(reads, clipboard, target) {
         }
         const content = (bytes) => {
             try {
-                finish(bytes ? probeAnswer(new Uint8Array(bytes.get_data?.() ?? bytes.toArray?.() ?? [])) : null);
+                finish(bytes ? new Uint8Array(bytes.get_data?.() ?? bytes.toArray?.() ?? []) : null);
             }
             catch {
                 finish(null);
@@ -248,12 +245,12 @@ function probeFormat(reads, clipboard, target) {
                         if (!ok)
                             finish(null);
                         else if (output.get_data_size() === 0)
-                            finish('absent');
+                            finish(new Uint8Array());
                         else
-                            finish(probeAnswer(output.steal_as_bytes().get_data() ?? new Uint8Array()));
+                            finish(output.steal_as_bytes().get_data() ?? new Uint8Array());
                     }
                     catch (error) {
-                        finish(lacksFormat(error) ? 'absent' : null);
+                        finish(lacksFormat(error) ? 'missing' : null);
                     }
                 });
             }
@@ -1047,14 +1044,16 @@ export class CaptureRelay {
         const mark = await probeFormat(reads, clipboard, PASSWORD_HINT_MIME);
         if (mark === null || stale())
             return null;
-        let marked = mark !== 'absent';
+        let marked = mark !== 'missing';
         let answersAll = false;
-        if (mark !== 'absent' && new TextDecoder().decode(mark).trim() !== 'secret') {
+        if (mark !== 'missing' && new TextDecoder().decode(mark).trim() !== 'secret') {
             const unoffered = await probeFormat(reads, clipboard, UNOFFERED_MIME);
             if (unoffered === null || stale())
                 return null;
-            answersAll = unoffered !== 'absent';
-            marked = !answersAll;
+            // An owner that says what it lacks does have the mark, even an empty one.
+            // Otherwise the mark counts when it is answered unlike a made-up name.
+            marked = unoffered === 'missing' || (mark.length > 0) !== (unoffered.length > 0);
+            answersAll = !marked && mark.length > 0;
         }
         // A denylisted program's copy is refused without looking any further.
         if (!marked && this.diff.preflight([], focusedAppIds) !== null)
@@ -1070,7 +1069,7 @@ export class CaptureRelay {
             // A marked copy is refused whether or not its text answers.
             if (stale() || (offered === null && !marked))
                 return null;
-            if (offered !== 'absent')
+            if (offered === null || (offered !== 'missing' && offered.length > 0))
                 found.push(target);
         }
         return copy.mimes = found;

@@ -164,22 +164,19 @@ function readContent(reads: ClipboardReads, clipboard: any, mime: string): Promi
   });
 }
 
-/** An answer to a format asked for by name: its first bytes, that the owner
- * does not have it, or null when that cannot be told. */
-type Probe = Uint8Array | 'absent' | null;
+/** An answer to a format asked for by name: its first bytes, 'missing' when
+ * the owner says it lacks the format, or null when the request failed. No
+ * bytes is also how a Wayland client answers a format it does not have. */
+type Probe = Uint8Array | 'missing' | null;
 const PROBE_BYTES = 64;
 /** A name no program offers. An owner that answers it answers everything. */
 const UNOFFERED_MIME = 'application/x-clipmonger-probe';
 
-/** How Mutter's X11 and kept-copy sources say they lack a format. A Wayland
- * client answers with no bytes instead, and every other error is a failure. */
+/** How Mutter's X11 and kept-copy sources say they lack a format. Every other
+ * error is a failure. */
 function lacksFormat(error: any): boolean {
   return !!(error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND)
     || (error?.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.FAILED) && error.message === 'Mimetype not in selection'));
-}
-
-function probeAnswer(bytes: Uint8Array): Probe {
-  return bytes.length === 0 ? 'absent' : bytes.subarray(0, PROBE_BYTES);
 }
 
 /** Ask the clipboard owner for `target` by name. At most 64 bytes are read
@@ -201,7 +198,7 @@ function probeFormat(reads: ClipboardReads, clipboard: any, target: string): Pro
       resolve(answer);
     }
     const content = (bytes: any) => {
-      try { finish(bytes ? probeAnswer(new Uint8Array(bytes.get_data?.() ?? bytes.toArray?.() ?? [])) : null); }
+      try { finish(bytes ? new Uint8Array(bytes.get_data?.() ?? bytes.toArray?.() ?? []) : null); }
       catch { finish(null); }
     };
     try {
@@ -214,9 +211,9 @@ function probeFormat(reads: ClipboardReads, clipboard: any, target: string): Pro
               const ok = selection.transfer_finish(result);
               output.close(null);
               if (!ok) finish(null);
-              else if (output.get_data_size() === 0) finish('absent');
-              else finish(probeAnswer(output.steal_as_bytes().get_data() ?? new Uint8Array()));
-            } catch (error) { finish(lacksFormat(error) ? 'absent' : null); }
+              else if (output.get_data_size() === 0) finish(new Uint8Array());
+              else finish(output.steal_as_bytes().get_data() ?? new Uint8Array());
+            } catch (error) { finish(lacksFormat(error) ? 'missing' : null); }
           });
       } else if (typeof clipboard.get_content === 'function') {
         const returned: unknown = clipboard.get_content(St.ClipboardType.CLIPBOARD, target, (_c: any, bytes: any) => content(bytes));
@@ -943,13 +940,15 @@ export class CaptureRelay {
     const stale = () => reads.cancelled || generation !== this.ownerGeneration;
     const mark = await probeFormat(reads, clipboard, PASSWORD_HINT_MIME);
     if (mark === null || stale()) return null;
-    let marked = mark !== 'absent';
+    let marked = mark !== 'missing';
     let answersAll = false;
-    if (mark !== 'absent' && new TextDecoder().decode(mark).trim() !== 'secret') {
+    if (mark !== 'missing' && new TextDecoder().decode(mark).trim() !== 'secret') {
       const unoffered = await probeFormat(reads, clipboard, UNOFFERED_MIME);
       if (unoffered === null || stale()) return null;
-      answersAll = unoffered !== 'absent';
-      marked = !answersAll;
+      // An owner that says what it lacks does have the mark, even an empty one.
+      // Otherwise the mark counts when it is answered unlike a made-up name.
+      marked = unoffered === 'missing' || (mark.length > 0) !== (unoffered.length > 0);
+      answersAll = !marked && mark.length > 0;
     }
     // A denylisted program's copy is refused without looking any further.
     if (!marked && this.diff.preflight([], focusedAppIds) !== null) return copy.mimes = ['text/plain'];
@@ -962,7 +961,7 @@ export class CaptureRelay {
       const offered = await probeFormat(reads, clipboard, target);
       // A marked copy is refused whether or not its text answers.
       if (stale() || (offered === null && !marked)) return null;
-      if (offered !== 'absent') found.push(target);
+      if (offered === null || (offered !== 'missing' && offered.length > 0)) found.push(target);
     }
     return copy.mimes = found;
   }
