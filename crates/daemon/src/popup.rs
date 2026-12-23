@@ -867,10 +867,12 @@ pub fn run_hotkeys_with_activation<H: HotkeyManager>(
     }
 }
 
-/// Whether the paste keystroke itself would fire `chord`: held grabbed, it
+/// Whether a paste keystroke itself would fire `chord`: held grabbed, it
 /// would swallow the paste.
 fn is_paste_chord(chord: &str) -> bool {
-    chord_key(chord).is_some_and(|(mods, key)| key == "v" && !mods.iter().any(|m| m == "alt"))
+    chord_key(chord).is_some_and(|(mods, key)| {
+        (key == "v" && !mods.iter().any(|m| m == "alt")) || (key == "Insert" && mods == ["shift"])
+    })
 }
 
 #[derive(Default)]
@@ -2537,6 +2539,21 @@ mod tests {
         assert_eq!(bound_id(&state, "ctrl+alt+m"), id, "a changed chord");
         set_ignore_next_chord(&state, "");
         assert_eq!(state.permanent_hotkeys().expect("hotkeys").len(), 1);
+    }
+
+    #[test]
+    fn a_chord_the_paste_itself_types_is_not_held_grabbed() {
+        for chord in ["ctrl+v", "ctrl+shift+v", "shift+insert"] {
+            assert!(super::is_paste_chord(chord), "{chord}");
+        }
+        for chord in [
+            "ctrl+alt+v",
+            "ctrl+alt+q",
+            "ctrl+insert",
+            "ctrl+shift+insert",
+        ] {
+            assert!(!super::is_paste_chord(chord), "{chord}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
