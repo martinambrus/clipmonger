@@ -3506,3 +3506,220 @@ fn office_split_monitor_event_and_transfer_guard_agree() {
         .any(|(_, note)| matches!(note, OwnerNote::Served { target } if target == "TIMESTAMP")));
     stop_owner(&stop, owner);
 }
+
+// ---------------------------------------------------------------------------
+// SAVE_TARGETS as a selection conversion (freedesktop ClipboardManager)
+// ---------------------------------------------------------------------------
+
+fn intern(conn: &RustConnection, name: &[u8]) -> Atom {
+    conn.intern_atom(false, name)
+        .expect("intern")
+        .reply()
+        .expect("intern reply")
+        .atom
+}
+
+/// Next `SelectionNotify` delivered to `conn` within five seconds.
+fn wait_notify(conn: &RustConnection) -> xproto::SelectionNotifyEvent {
+    poll_until(Duration::from_secs(5), || {
+        while let Some(event) = conn.poll_for_event().expect("poll") {
+            if let Event::SelectionNotify(notify) = event {
+                return Some(notify);
+            }
+        }
+        None
+    })
+    .expect("SelectionNotify for the conversion")
+}
+
+fn wait_owner(conn: &RustConnection, selection: Atom) -> Window {
+    poll_until(Duration::from_secs(5), || {
+        let owner = xproto::get_selection_owner(conn, selection)
+            .ok()?
+            .reply()
+            .ok()?
+            .owner;
+        (owner != 0).then_some(owner)
+    })
+    .expect("selection gets an owner")
+}
+
+/// Ask the manager to save the clipboard the way GTK and Qt do. `listed`
+/// names the targets through the request's property; `None` sends the
+/// request without a property.
+fn request_save(conn: &RustConnection, win: Window, listed: Option<&[Atom]>) -> Atom {
+    let manager = intern(conn, b"CLIPBOARD_MANAGER");
+    let save_targets = intern(conn, b"SAVE_TARGETS");
+    let property = listed.map_or(0, |targets| {
+        let property = intern(conn, b"SAVE_LIST");
+        xproto::change_property(
+            conn,
+            PropMode::REPLACE,
+            win,
+            property,
+            xproto::AtomEnum::ATOM,
+            32,
+            u32::try_from(targets.len()).expect("few targets"),
+            &atom_bytes(targets),
+        )
+        .expect("list targets")
+        .check()
+        .expect("list targets check");
+        property
+    });
+    conn.convert_selection(win, manager, save_targets, property, x11rb::CURRENT_TIME)
+        .expect("convert")
+        .check()
+        .expect("convert check");
+    conn.flush().expect("flush");
+    property
+}
+
+fn assert_saved(display: &str, stop: &Arc<AtomicBool>, owner: thread::JoinHandle<()>) {
+    stop_owner(stop, owner);
+    let transfer = X11Transfer::connect(Some(display)).expect("transfer connect");
+    assert_eq!(
+        transfer
+            .read("text/plain;charset=utf-8", 1 << 20)
+            .expect("saved text outlives its owner"),
+        b"kept text"
+    );
+    assert_eq!(
+        transfer
+            .read("text/html", 1 << 20)
+            .expect("saved html outlives its owner"),
+        b"<p>kept</p>"
+    );
+}
+
+fn save_targets_conversion(test: &str, with_property: bool) {
+    let Some((_guard, xvfb)) = fixture(test) else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
+    let (_behavior, stop, log, owner) =
+        start_owned_clipboard(&display, b"kept text".to_vec(), b"<p>kept</p>".to_vec());
+
+    let listed = [intern(&conn, b"UTF8_STRING"), intern(&conn, b"text/html")];
+    let property = request_save(&conn, win, with_property.then_some(&listed[..]));
+    let notify = wait_notify(&conn);
+    let expected = if with_property {
+        property
+    } else {
+        intern(&conn, b"SAVE_TARGETS")
+    };
+    assert_eq!(notify.property, expected, "the save must be accepted");
+    assert_eq!(notify.selection, intern(&conn, b"CLIPBOARD_MANAGER"));
+    assert_eq!(notify.target, intern(&conn, b"SAVE_TARGETS"));
+    let reply = xproto::get_property(&conn, false, win, expected, xproto::AtomEnum::ANY, 0, 16)
+        .expect("reply property")
+        .reply()
+        .expect("reply property value");
+    assert_eq!(
+        reply.type_,
+        intern(&conn, b"NULL"),
+        "ICCCM 2.6.3 reply type"
+    );
+    assert_eq!(reply.value, Vec::<u8>::new());
+    let saved_save_targets = log
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|(_, entry)| matches!(entry, OwnerNote::SaveTargetsConvert));
+    assert!(!saved_save_targets, "meta targets are never converted");
+    assert_saved(&display, &stop, owner);
+}
+
+#[test]
+fn save_targets_conversion_saves_the_listed_targets() {
+    save_targets_conversion("save_targets_conversion_saves_the_listed_targets", true);
+}
+
+#[test]
+fn save_targets_conversion_without_a_property_saves_the_offered_targets() {
+    save_targets_conversion(
+        "save_targets_conversion_without_a_property_saves_the_offered_targets",
+        false,
+    );
+}
+
+/// The request can arrive while the monitor waits on the same owner for its
+/// capture; it must be served afterwards instead of being refused.
+#[test]
+fn save_targets_conversion_during_a_capture_is_served_afterwards() {
+    let Some((_guard, xvfb)) = fixture("save_targets_conversion_during_a_capture") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
+    let (gate, sig_rx, rel_tx, _response_rx) = make_targets_gate();
+    let (_behavior, stop, _log, owner) = start_gated_clipboard(
+        &display,
+        b"kept text".to_vec(),
+        b"<p>kept</p>".to_vec(),
+        gate,
+    );
+    sig_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the capture asks for TARGETS");
+    let listed = [intern(&conn, b"UTF8_STRING"), intern(&conn, b"text/html")];
+    let property = request_save(&conn, win, Some(&listed));
+    // Give the monitor time to read the request inside its wait.
+    thread::sleep(Duration::from_millis(300));
+    rel_tx.send(()).expect("release the capture");
+    assert_eq!(wait_notify(&conn).property, property);
+    assert_saved(&display, &stop, owner);
+}
+
+#[test]
+fn manager_selection_offers_only_its_own_targets() {
+    let Some((_guard, xvfb)) = fixture("manager_selection_offers_only_its_own_targets") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    let manager = intern(&conn, b"CLIPBOARD_MANAGER");
+    wait_owner(&conn, manager);
+    let property = intern(&conn, b"MANAGER_PROBE");
+    let targets = intern(&conn, b"TARGETS");
+    conn.convert_selection(win, manager, targets, property, x11rb::CURRENT_TIME)
+        .expect("convert")
+        .check()
+        .expect("convert check");
+    conn.flush().expect("flush");
+    assert_eq!(wait_notify(&conn).property, property);
+    let offered: Vec<Atom> =
+        xproto::get_property(&conn, true, win, property, xproto::AtomEnum::ATOM, 0, 64)
+            .expect("targets")
+            .reply()
+            .expect("targets value")
+            .value32()
+            .expect("atom list")
+            .collect();
+    assert_eq!(
+        offered,
+        [
+            targets,
+            intern(&conn, b"TIMESTAMP"),
+            intern(&conn, b"SAVE_TARGETS")
+        ]
+    );
+}

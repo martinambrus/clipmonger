@@ -35,6 +35,23 @@ pub fn x11_to_canonical(name: &str) -> Option<String> {
     }
 }
 
+/// Targets that describe or act on a selection instead of carrying its data.
+/// Converting one for its bytes is wrong: `DELETE` makes the owner delete
+/// the selected data.
+#[must_use]
+pub fn is_meta_target(name: &str) -> bool {
+    matches!(
+        name,
+        "TARGETS"
+            | "TIMESTAMP"
+            | "MULTIPLE"
+            | "SAVE_TARGETS"
+            | "DELETE"
+            | "INSERT_SELECTION"
+            | "INSERT_PROPERTY"
+    )
+}
+
 /// Resolve bytes served for a target, including the advertised text alias.
 #[must_use]
 pub fn served_target<'a>(
