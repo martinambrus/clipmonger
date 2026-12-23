@@ -73,8 +73,9 @@ impl X11Hotkeys {
         {
             let (conn, screen) = session::connect(display)?;
             let root = conn.setup().roots[screen].root;
-            let locks = discover_locks(&conn);
-            let raw_ok = enable_raw_fallback(&conn, root);
+            let (locks, raw_ok) = session::answered(&conn, "hotkey setup", || {
+                (discover_locks(&conn), enable_raw_fallback(&conn, root))
+            })?;
             conn.flush()
                 .map_err(|e| Error::Io(format!("x11 flush failed: {e}")))?;
             Ok(Self {
@@ -98,6 +99,10 @@ impl X11Hotkeys {
     /// synthesis) with the live keymap as backup. Multi-device echoes
     /// share one timestamp, and a recent grab or raw fire suppresses.
     fn on_raw_press(&mut self, keycode: u8, time: u32, fired: &mut Vec<HotkeyEvent>) {
+        // Every key press arrives here; only a grabbed key is worth a query.
+        if !self.by_id.values().any(|grab| grab.keycode == keycode) {
+            return;
+        }
         let keymap = self.live_keymap();
         let matches: Vec<HotkeyId> = self
             .by_id
@@ -181,11 +186,10 @@ impl X11Hotkeys {
 
     /// Current 32-byte keymap (`None` when the server will not answer).
     fn live_keymap(&self) -> Option<[u8; 32]> {
-        self.conn
-            .as_ref()?
-            .query_keymap()
+        let conn = self.conn.as_ref()?;
+        let cookie = conn.query_keymap().ok()?;
+        session::answered(conn, "key state", || cookie.reply())
             .ok()?
-            .reply()
             .ok()
             .map(|reply| reply.keys)
     }
@@ -195,10 +199,10 @@ impl X11Hotkeys {
         let conn = self.conn.as_ref().ok_or_else(closed)?;
         let setup = conn.setup();
         let (min, max) = (setup.min_keycode, setup.max_keycode);
-        let reply = conn
+        let cookie = conn
             .get_keyboard_mapping(min, max - min + 1)
-            .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?
-            .reply()
+            .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?;
+        let reply = session::answered(conn, "keymap", || cookie.reply())?
             .map_err(|e| Error::Io(format!("x11 keymap reply failed: {e}")))?;
         let per = reply.keysyms_per_keycode as usize;
         for (index, chunk) in reply.keysyms.chunks(per).enumerate() {
@@ -300,20 +304,10 @@ impl HotkeyManager for X11Hotkeys {
                 GrabMode::ASYNC,
             )
             .map_err(|e| Error::Io(format!("hotkey grab failed ({chord_text}): {e}")))?;
-            match grab.check() {
+            match session::answered(conn, "grab_key", || grab.check())? {
                 Ok(()) => grabbed.push(*combo),
                 Err(e) => {
-                    for done in grabbed {
-                        let _ = xproto::ungrab_key(
-                            conn,
-                            keycode,
-                            self.root,
-                            ModMask::from((done & 0xffff) as u16),
-                        )
-                        .ok()
-                        .and_then(|cookie| cookie.check().ok());
-                    }
-                    let _ = conn.flush();
+                    release_grabs(conn, self.root, keycode, &grabbed);
                     let detail = e.to_string();
                     // A failed grab inside a live session is a conflict
                     // (`BadAccess`: another client holds the chord).
@@ -346,17 +340,7 @@ impl HotkeyManager for X11Hotkeys {
             return Ok(());
         };
         if let Some(conn) = self.conn.as_ref() {
-            for combo in grab.combos {
-                let _ = xproto::ungrab_key(
-                    conn,
-                    grab.keycode,
-                    self.root,
-                    ModMask::from((combo & 0xffff) as u16),
-                )
-                .ok()
-                .and_then(|cookie| cookie.check().ok());
-            }
-            let _ = conn.flush();
+            release_grabs(conn, self.root, grab.keycode, &grab.combos);
         }
         Ok(())
     }
@@ -430,6 +414,18 @@ impl HotkeyManager for X11Hotkeys {
         self.raw_down.clear();
         Ok(())
     }
+}
+
+/// Ungrab `keycode` under each of `combos`, best-effort.
+fn release_grabs(conn: &RustConnection, root: Window, keycode: u8, combos: &[u32]) {
+    let _ = session::answered(conn, "ungrab_key", || {
+        for combo in combos {
+            let _ = xproto::ungrab_key(conn, keycode, root, ModMask::from((combo & 0xffff) as u16))
+                .ok()
+                .and_then(|cookie| cookie.check().ok());
+        }
+        let _ = conn.flush();
+    });
 }
 
 /// Canonical modifier names to the X modifier mask.
@@ -673,5 +669,52 @@ mod tests {
         assert!(grab_matches(&alt, 24, 0x08));
         assert!(!grab_matches(&ctrl, 24, 0x08));
         assert!(!grab_matches(&ctrl, 25, 0x04));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod silent_server_tests {
+    use super::*;
+    use crate::session::silent_server::{connection, finishes, SilentDisplay};
+
+    /// Hotkeys holding one grab on a server that answers nothing.
+    fn stalled(conn: RustConnection) -> X11Hotkeys {
+        X11Hotkeys {
+            conn: Some(conn),
+            root: 1,
+            locks: vec![],
+            by_id: HashMap::from([(
+                HotkeyId(1),
+                Grab {
+                    keycode: 24,
+                    combos: vec![0x04],
+                    mods: vec!["ctrl".into()],
+                },
+            )]),
+            raw_ok: false,
+            last_grab: HashMap::new(),
+            last_raw: HashMap::new(),
+            last_raw_at: HashMap::new(),
+            raw_down: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn hotkey_requests_give_up_on_a_silent_server() {
+        let server = SilentDisplay::after_setup();
+        let connect = finishes(move || X11Hotkeys::connect(Some(&server.name)).is_err());
+        let (conn, _server) = connection(&[]);
+        let mut hotkeys = stalled(conn);
+        let register = finishes(move || hotkeys.register(HotkeyId(2), "ctrl+a").is_err());
+        let (conn, _server) = connection(&[]);
+        let mut hotkeys = stalled(conn);
+        let unregister = finishes(move || hotkeys.unregister(HotkeyId(1)).is_ok());
+        let (conn, _server) = connection(&[]);
+        let hotkeys = stalled(conn);
+        let keymap = finishes(move || hotkeys.live_keymap().is_none());
+        assert_eq!(
+            (connect, register, unregister, keymap),
+            (Some(true), Some(true), Some(true), Some(true))
+        );
     }
 }

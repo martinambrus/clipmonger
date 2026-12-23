@@ -29,25 +29,28 @@ impl X11Foreground {
         let Ok((conn, _)) = session::connect(self.display.as_deref()) else {
             return ids;
         };
-        for name in ["WM_CLASS", "_GTK_APPLICATION_ID"] {
-            let atom = xproto::intern_atom(&conn, false, name.as_bytes())
-                .ok()
-                .and_then(|c| c.reply().ok());
-            if let Some(atom) = atom {
-                if let Some(reply) =
-                    xproto::get_property(&conn, false, window, atom.atom, 0u32, 0, 256)
-                        .ok()
-                        .and_then(|c| c.reply().ok())
-                {
-                    ids.extend(
-                        String::from_utf8_lossy(&reply.value)
-                            .split('\0')
-                            .filter(|id| !id.is_empty())
-                            .map(str::to_string),
-                    );
+        // Identities read before a stalled reply are kept: one may match a rule.
+        let _ = session::answered(&conn, "window identity", || {
+            for name in ["WM_CLASS", "_GTK_APPLICATION_ID"] {
+                let atom = xproto::intern_atom(&conn, false, name.as_bytes())
+                    .ok()
+                    .and_then(|c| c.reply().ok());
+                if let Some(atom) = atom {
+                    if let Some(reply) =
+                        xproto::get_property(&conn, false, window, atom.atom, 0u32, 0, 256)
+                            .ok()
+                            .and_then(|c| c.reply().ok())
+                    {
+                        ids.extend(
+                            String::from_utf8_lossy(&reply.value)
+                                .split('\0')
+                                .filter(|id| !id.is_empty())
+                                .map(str::to_string),
+                        );
+                    }
                 }
             }
-        }
+        });
         ids
     }
 
@@ -77,9 +80,9 @@ impl X11Foreground {
         let (conn, screen) = session::connect(self.display.as_deref()).ok()?;
         let atoms = Atoms::intern(&conn).ok()?;
         let root = conn.setup().roots[screen].root;
-        let reply = xproto::get_property(&conn, false, root, atoms.net_active, 0u32, 0, 1)
+        let cookie = xproto::get_property(&conn, false, root, atoms.net_active, 0u32, 0, 1).ok()?;
+        let reply = session::answered(&conn, "active window", || cookie.reply())
             .ok()?
-            .reply()
             .ok()?;
         if reply.format != 32 || reply.value.len() < 4 {
             return None;
@@ -100,8 +103,19 @@ impl X11Foreground {
     fn app_id(&self, win: Window) -> Option<AppId> {
         let (conn, _) = session::connect(self.display.as_deref()).ok()?;
         let atoms = Atoms::intern(&conn).ok()?;
+        session::answered(&conn, "window identity", || {
+            Self::read_app_id(&conn, &atoms, win)
+        })
+        .ok()
+    }
+
+    fn read_app_id(
+        conn: &x11rb14::rust_connection::RustConnection,
+        atoms: &Atoms,
+        win: Window,
+    ) -> AppId {
         let mut exe: Option<String> =
-            xproto::get_property(&conn, false, win, atoms.net_wm_pid, 0u32, 0, 1)
+            xproto::get_property(conn, false, win, atoms.net_wm_pid, 0u32, 0, 1)
                 .ok()
                 .and_then(|cookie| cookie.reply().ok())
                 .filter(|reply| reply.format == 32 && reply.value.len() >= 4)
@@ -123,7 +137,7 @@ impl X11Foreground {
                         })
                 });
         if exe.is_none() {
-            exe = xproto::get_property(&conn, false, win, atoms.wm_class, 0u32, 0, 64)
+            exe = xproto::get_property(conn, false, win, atoms.wm_class, 0u32, 0, 64)
                 .ok()
                 .and_then(|cookie| cookie.reply().ok())
                 .and_then(|reply| {
@@ -135,14 +149,14 @@ impl X11Foreground {
                 });
         }
         let title: Vec<u8> =
-            xproto::get_property(&conn, false, win, atoms.net_wm_name, 0u32, 0, 256)
+            xproto::get_property(conn, false, win, atoms.net_wm_name, 0u32, 0, 256)
                 .ok()
                 .and_then(|cookie| cookie.reply().ok())
                 .map_or_else(Vec::new, |reply| reply.value);
-        Some(AppId {
+        AppId {
             exe: exe.unwrap_or_default(),
             title_hash: fnv1a(&title),
-        })
+        }
     }
 
     /// The paste target for `win` as it is now (the window a popup press
@@ -231,5 +245,37 @@ mod tests {
             fnv1a("café".as_bytes()),
             clipmonger_core::hash::fnv1a64("café".as_bytes())
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod silent_server_tests {
+    use super::*;
+    use crate::session::silent_server::{finishes, SilentDisplay};
+
+    #[test]
+    fn window_queries_give_up_on_a_silent_server() {
+        let server = SilentDisplay::after_setup();
+        let foreground = || X11Foreground::connect(Some(&server.name)).unwrap();
+        let query = foreground();
+        let active = finishes(move || query.capture_target().is_err());
+        let query = foreground();
+        let window = finishes(move || query.target_for_window(5).map(|t| t.app.exe).ok());
+        let query = foreground();
+        let identities = finishes(move || {
+            let target = PasteTarget {
+                app: AppId {
+                    exe: "editor".into(),
+                    title_hash: 0,
+                },
+                window_title_hash: 0,
+                handle: PlatformHandle::X11Window(5),
+                captured_ms: 0,
+            };
+            query.identities_for_target(&target)
+        });
+        assert_eq!(active, Some(true), "active window");
+        assert!(window.is_some(), "window identity");
+        assert_eq!(identities, Some(vec!["editor".to_string()]));
     }
 }

@@ -267,11 +267,14 @@ pub(crate) fn display_name(explicit: Option<&str>) -> Option<String> {
 
 /// Create a small input-only window on `screen`'s root.
 pub(crate) fn create_window(conn: &RustConnection, screen: usize) -> Result<Window> {
-    let root = conn.setup().roots[screen].root;
+    create_window_under(conn, conn.setup().roots[screen].root)
+}
+
+fn create_window_under(conn: &RustConnection, root: Window) -> Result<Window> {
     let win: Window = conn
         .generate_id()
         .map_err(|e| Error::Io(format!("x11 generate_id failed: {e}")))?;
-    xproto::create_window(
+    let cookie = xproto::create_window(
         conn,
         x11rb14::COPY_DEPTH_FROM_PARENT,
         win,
@@ -285,9 +288,8 @@ pub(crate) fn create_window(conn: &RustConnection, screen: usize) -> Result<Wind
         x11rb14::COPY_FROM_PARENT,
         &xproto::CreateWindowAux::new(),
     )
-    .map_err(|e| Error::Io(format!("x11 create_window failed: {e}")))?
-    .check()
-    .map_err(|e| Error::Io(format!("x11 create_window check failed: {e}")))?;
+    .map_err(|e| Error::Io(format!("x11 create_window failed: {e}")))?;
+    check_in_time(conn, cookie, "create_window")?;
     conn.flush()
         .map_err(|e| Error::Io(format!("x11 flush failed: {e}")))?;
     Ok(win)
@@ -314,9 +316,18 @@ fn check_in_time(
     cookie: x11rb14::cookie::VoidCookie<'_, RustConnection>,
     what: &str,
 ) -> Result<()> {
-    bounded(conn, Instant::now() + TRANSFER_TIMEOUT, || cookie.check())
-        .ok_or_else(|| Error::Timeout(format!("x11 {what} got no answer")))?
+    answered(conn, what, || cookie.check())?
         .map_err(|e| Error::Io(format!("x11 {what} check failed: {e}")))
+}
+
+/// [`bounded`] by the transfer budget, for requests named `what`.
+pub(crate) fn answered<T>(
+    conn: &RustConnection,
+    what: &str,
+    wait: impl FnOnce() -> T,
+) -> Result<T> {
+    bounded(conn, Instant::now() + TRANSFER_TIMEOUT, wait)
+        .ok_or_else(|| Error::Timeout(format!("x11 {what} got no answer")))
 }
 
 /// Claim `selection` for `win` (best-effort timestamp).
@@ -422,6 +433,10 @@ pub(crate) struct Atoms {
 impl Atoms {
     /// Intern every atom the backend names (creating when absent).
     pub(crate) fn intern(conn: &RustConnection) -> Result<Self> {
+        answered(conn, "intern_atom", || Self::intern_all(conn))?
+    }
+
+    fn intern_all(conn: &RustConnection) -> Result<Self> {
         let atom = |name: &[u8]| {
             xproto::intern_atom(conn, false, name)
                 .map_err(|e| Error::Io(format!("x11 intern_atom failed: {e}")))?
@@ -464,9 +479,9 @@ impl Atoms {
             return Ok(self.named(mapped));
         }
         let name = mime.strip_prefix("x-os/").unwrap_or(mime);
-        xproto::intern_atom(conn, false, name.as_bytes())
-            .map_err(|e| Error::Io(format!("x11 intern target failed: {e}")))?
-            .reply()
+        let cookie = xproto::intern_atom(conn, false, name.as_bytes())
+            .map_err(|e| Error::Io(format!("x11 intern target failed: {e}")))?;
+        answered(conn, "intern target", || cookie.reply())?
             .map(|reply| reply.atom)
             .map_err(|e| Error::Io(format!("x11 intern target reply failed: {e}")))
     }
@@ -1810,12 +1825,13 @@ mod incr_receive_tests {
 /// Connections to a server that stops answering.
 #[cfg(test)]
 pub(crate) mod silent_server {
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
-    use x11rb14::protocol::xproto::Setup;
+    use x11rb14::protocol::xproto::{Screen, Setup};
     use x11rb14::rust_connection::{DefaultStream, RustConnection};
+    use x11rb14::x11_utils::Serialize as _;
 
     /// A connection whose server sends `replies` and then nothing more. The
     /// returned stream is the server side: keep it open.
@@ -1851,6 +1867,16 @@ pub(crate) mod silent_server {
 
     impl SilentDisplay {
         pub(crate) fn new() -> Self {
+            Self::serve(None)
+        }
+
+        /// A server that completes the connection setup, so that the first
+        /// request is what goes unanswered.
+        pub(crate) fn after_setup() -> Self {
+            Self::serve(Some(setup_reply()))
+        }
+
+        fn serve(greeting: Option<Vec<u8>>) -> Self {
             let (listener, number) = (200..300u16)
                 .find_map(|number| {
                     let port = ("127.0.0.1", 6000 + number);
@@ -1860,7 +1886,12 @@ pub(crate) mod silent_server {
             let held = std::sync::Arc::new(std::sync::Mutex::new(Some(Vec::new())));
             let server = std::sync::Arc::clone(&held);
             std::thread::spawn(move || {
-                for stream in listener.incoming().flatten() {
+                for mut stream in listener.incoming().flatten() {
+                    if let Some(greeting) = &greeting {
+                        // The client sends its setup request before reading.
+                        let _ = stream.read(&mut [0; 1024]);
+                        let _ = stream.write_all(greeting);
+                    }
                     if let Some(held) = server.lock().unwrap().as_mut() {
                         held.push(stream);
                     }
@@ -1876,6 +1907,23 @@ pub(crate) mod silent_server {
         pub(crate) fn hang_up(&self) {
             self.held.lock().unwrap().take();
         }
+    }
+
+    fn setup_reply() -> Vec<u8> {
+        let mut setup = Setup {
+            status: 1,
+            protocol_major_version: 11,
+            resource_id_base: 0x20_0000,
+            resource_id_mask: 0x1f_ffff,
+            maximum_request_length: u16::MAX,
+            min_keycode: 8,
+            max_keycode: 255,
+            roots: vec![Screen::default()],
+            ..Setup::default()
+        };
+        let length = (setup.serialize().len() - 8) / 4;
+        setup.length = u16::try_from(length).unwrap();
+        setup.serialize()
     }
 
     /// `work`'s result, or `None` when it is still waiting after the deadline
@@ -1906,6 +1954,24 @@ mod silent_server_tests {
             matches!(outcome, Some(Err(Error::Timeout(_)))),
             "{outcome:?}"
         );
+    }
+
+    #[test]
+    fn connection_setup_requests_give_up_on_a_silent_server() {
+        let (conn, _server) = connection(&[]);
+        let window = finishes(move || create_window_on(&conn).is_err());
+        assert_eq!(window, Some(true), "create_window");
+        let (conn, _server) = connection(&[]);
+        let atoms = finishes(move || Atoms::intern(&conn).is_err());
+        assert_eq!(atoms, Some(true), "intern");
+        let (conn, _server) = connection(&[]);
+        let target = finishes(move || Atoms::default().atom_for_mime(&conn, "x-os/Other").is_err());
+        assert_eq!(target, Some(true), "atom_for_mime");
+    }
+
+    /// [`create_window`] for a setup that lists no screen.
+    fn create_window_on(conn: &RustConnection) -> Result<Window> {
+        create_window_under(conn, 1)
     }
 
     #[test]
