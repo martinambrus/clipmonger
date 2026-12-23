@@ -167,10 +167,8 @@ impl PopupApp {
                     .any(|row| row.id == id && row.group.is_some());
                 if permanent {
                     popup::VmEffect::ExecPermanent(id)
-                } else if self.vm.target_valid() {
-                    popup::VmEffect::Paste(id)
                 } else {
-                    popup::VmEffect::None
+                    popup::VmEffect::Paste(id)
                 }
             }
         }
