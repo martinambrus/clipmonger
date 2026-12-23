@@ -6487,7 +6487,11 @@ impl DaemonState {
         })?;
         match event.get("sensitive") {
             Some(Value::Bool(true)) => {
-                if !initial {
+                // The extension applies its denylist before reading, and
+                // says so with no program name and nothing of the copy.
+                if !initial && event.get("refused").and_then(Value::as_str) == Some("app") {
+                    self.skip_app_report(params);
+                } else if !initial {
                     self.record_capture_privacy_skip("private")?;
                     self.note_refused_report(params);
                 }

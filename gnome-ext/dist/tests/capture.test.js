@@ -343,6 +343,11 @@ function fixture(failedHook = false, diff = new PollDiff()) {
         reconnect: () => { connection.handleDisconnect(); clock.advance(1000); connection.handleConnected(); connection.handleHelloOk(); },
         poll: () => relay.pollOnce() };
 }
+/** The frames that are not the word about an ignored app's copy, which carries
+ * nothing from it. */
+function t34Sent(frames) {
+    return frames.filter(frame => frame.params?.event?.refused !== 'app');
+}
 function flags(frames) {
     return frames.filter(f => f.method === 'capture.report').map(f => f.params.event.initial);
 }
@@ -3596,7 +3601,7 @@ test('fix1 item3 excluded switch-in copy switch-out between polls stays private'
         focusWindow = { get_wm_class: () => 'allowed-editor' };
         for (let i = 0; i < 6; i++)
             await f.poll();
-        assert.equal(f.frames.length, 1);
+        assert.equal(t34Sent(f.frames).length, 1);
     }
     finally {
         f.relay.stop();
@@ -3785,11 +3790,11 @@ test('fix1 item7 M5 self-write clears refusal in the same raised owner generatio
         assert.equal(f.relay.refusedSource, null);
         assert.equal(f.relay.ownerGeneration, generation);
         await f.poll();
-        assert.equal(f.frames.length, 0);
+        assert.equal(t34Sent(f.frames).length, 0);
         text = 'ordinary same-owner follow-up';
         f.relay.ownerChanged = true;
         await f.poll();
-        assert.equal(f.frames.length, 1);
+        assert.equal(t34Sent(f.frames).length, 1);
     }
     finally {
         f.relay.stop();
@@ -3878,7 +3883,7 @@ for (const sensitive of [false, true]) {
         try {
             for (let i = 0; i < 5; i++)
                 await next.pollOnce();
-            assert.equal(f.frames.length, sensitive ? 1 : 0, 'unlock must not report the private clipboard initial');
+            assert.equal(t34Sent(f.frames).length, sensitive ? 1 : 0, 'unlock must not report the private clipboard initial');
             if (sensitive)
                 assert.ok((memory.sensitiveTexts.at(-1)?.hash ?? null));
             else
@@ -3886,8 +3891,8 @@ for (const sensitive of [false, true]) {
             text = 'new allowed copy after unlock';
             ownerChanged();
             await next.pollOnce();
-            assert.equal(f.frames.length, sensitive ? 2 : 1);
-            assert.equal(f.frames.at(-1).params.event.initial, false);
+            assert.equal(t34Sent(f.frames).length, sensitive ? 2 : 1);
+            assert.equal(t34Sent(f.frames).at(-1).params.event.initial, false);
         }
         finally {
             next.stop();
@@ -4523,12 +4528,12 @@ test('fix4 item2 M-K unknown poll focus keeps the last private window as its fal
         await f.poll();
         for (let i = 0; i < 5; i++)
             await f.poll();
-        assert.equal(f.frames.length, 1, 'unknown focus must use the last private window');
+        assert.equal(t34Sent(f.frames).length, 1, 'unknown focus must use the last private window');
         focusWindow = { get_wm_class: () => 'allowed-editor' };
         text = 'later allowed copy';
         ownerChanged();
         await f.poll();
-        assert.equal(f.frames.length, 2);
+        assert.equal(t34Sent(f.frames).length, 2);
     }
     finally {
         f.relay.stop();
@@ -4548,11 +4553,11 @@ test('fix4 item2 M-L failed owner lookup cannot reuse an earlier allowed owner f
         focusWindow = { get_wm_class: () => 'allowed-editor' };
         for (let i = 0; i < 5; i++)
             await f.poll();
-        assert.equal(f.frames.length, 1, 'poll-time private focus must replace the stale allowed owner sample');
+        assert.equal(t34Sent(f.frames).length, 1, 'poll-time private focus must replace the stale allowed owner sample');
         text = 'allowed copy after recovery';
         ownerChanged();
         await f.poll();
-        assert.equal(f.frames.length, 2);
+        assert.equal(t34Sent(f.frames).length, 2);
     }
     finally {
         f.relay.stop();
@@ -5225,7 +5230,8 @@ for (const shape of ['refused-before-lock', 'allowed-before-lock', 'popup-focus'
                 next.ipc.onConfig({ privacy: { denylist: [] } });
                 for (let i = 0; i < 5; i++)
                     await next.pollOnce();
-                assert.equal(f.frames.length, 0, 'either remembered or current denylisted focus refuses the startup copy');
+                assert.equal(t34Sent(f.frames).length, 0, 'either remembered or current denylisted focus refuses the startup copy');
+                assert.equal(f.frames.length, shape === 'refused-before-lock' || shape === 'two-locks' ? 1 : 0, 'a relay started after the lock does not report the copy again');
                 assert.equal(textReads, 0);
                 assert.deepEqual(contentReads, []);
             }
@@ -5233,8 +5239,8 @@ for (const shape of ['refused-before-lock', 'allowed-before-lock', 'popup-focus'
             text = 'new public copy after lock cycles';
             ownerChanged();
             await relays.at(-1).pollOnce();
-            assert.equal(f.frames.length, 1);
-            assert.equal(f.frames.at(-1).params.event.initial, false);
+            assert.equal(t34Sent(f.frames).length, 1);
+            assert.equal(t34Sent(f.frames).at(-1).params.event.initial, false);
         }
         finally {
             extension.disable();
@@ -8402,7 +8408,7 @@ t26Test('R7 the kept copy of a denylisted copy is not reported', async (f) => {
     t26Quit();
     await f.poll();
     await f.poll();
-    assert.equal(f.frames.length, 0);
+    assert.equal(t34Sent(f.frames).length, 0);
 }, () => new PollDiff({ denylist: ['private-editor'] }));
 t26Test('R8 a strict refusal is not reported again for the kept copy', async (f) => {
     await t26Reported(f, ['image/png']);
@@ -9283,15 +9289,15 @@ test('pin: with owner signals a denylisted window sends nothing and another wind
         text = 'synthetic private copy';
         ownerChanged();
         await f.poll();
-        assert.equal(f.frames.length, 0);
+        assert.equal(t34Sent(f.frames).length, 0);
         focus('other-editor');
         await f.poll();
-        assert.equal(f.frames.length, 0, 'the refused copy stays refused after the focus moves');
+        assert.equal(t34Sent(f.frames).length, 0, 'the refused copy stays refused after the focus moves');
         text = 'synthetic allowed copy';
         ownerChanged();
         await f.poll();
-        assert.equal(f.frames.length, 1);
-        const payloads = payloadMap(f.frames[0].params.payloads);
+        assert.equal(t34Sent(f.frames).length, 1);
+        const payloads = payloadMap(t34Sent(f.frames)[0].params.payloads);
         assert.equal(Buffer.from(payloads['text/plain'], 'base64').toString(), text);
     }
     finally {
@@ -9526,4 +9532,61 @@ test('t34 a copy made in the popup and seen in another window names both real wi
     finally {
         f.relay.stop();
     }
+});
+const t34Reports = (frames) => frames.filter(frame => frame.method === 'capture.report').map(frame => frame.params);
+function t34Denied(name, run) {
+    test(`t34 an ignored app: ${name}`, async () => {
+        const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
+        focusWindow = t34Window('private-editor');
+        try {
+            await run(f);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+t34Denied('each copy is reported once, with nothing from it', async (f) => {
+    ownerChanged();
+    await f.poll();
+    focusWindow = t34Window('allowed-editor');
+    await f.poll();
+    await f.poll();
+    const reports = t34Reports(f.frames);
+    assert.equal(reports.length, 1);
+    const { clip, ...event } = reports[0].event;
+    assert.deepEqual(event, { origin: 'Clipboard', source_app: null, sensitive: true, refused: 'app', offers: [], initial: false });
+    assert.deepEqual(reports[0].payloads, {});
+    assert.equal(reports[0].token, f.relay.clipboardToken());
+    assert.equal(textReads, 0);
+    assert.deepEqual(contentReads, []);
+    focusWindow = t34Window('private-editor');
+    ownerChanged();
+    await f.poll();
+    assert.equal(t34Reports(f.frames).length, 2);
+});
+t34Denied('the copy found at startup is not reported', async (f) => {
+    await f.poll();
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 0);
+});
+t34Denied('a report that could not be sent is sent again, once', async (f) => {
+    ownerChanged();
+    f.fail();
+    await f.poll();
+    f.recover();
+    f.reconnect();
+    await f.poll();
+    await f.poll();
+    const reports = t34Reports(f.frames);
+    assert.equal(reports.length, 2);
+    assert.equal(reports[0].report_key, reports[1].report_key);
+});
+t34Denied('our own paste into it is not reported', async (f) => {
+    ownerChanged();
+    f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+    await f.poll();
+    await f.poll();
+    assert.equal(f.frames.length, 0);
 });

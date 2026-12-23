@@ -540,6 +540,8 @@ export class CaptureRelay {
      * not per poll): set until the owner changes; the offered formats key it
      * when the owner-changed signal is missing. */
     sensitiveReported = null;
+    /** The owner generation whose denylist refusal needs no report any more. */
+    refusalReported = null;
     pendingSensitive = null;
     /** Native digests survive clipboard-manager re-offers, without retaining
      * secret bytes. Each copy keeps its original prefix bound and lifetime. */
@@ -610,6 +612,9 @@ export class CaptureRelay {
     markSelfWrite(offers) {
         const hashed = offers.map((offer) => (offer.hash || !offer.bytes ? offer : { ...offer, hash: nativeSha256(offer.bytes) }));
         this.refusedSource = null;
+        // Shell's write has already changed the owner. A paste into a denylisted
+        // program must not be reported as a copy it made.
+        this.refusalReported = this.ownerGeneration;
         this.diff.markSelfWrite(hashed, Date.now());
     }
     /** Names the content of the clipboard, or that of `generation`, so the
@@ -900,6 +905,20 @@ export class CaptureRelay {
             this.pendingReport = null;
         }
     }
+    /** Tell the daemon that a denylisted program's copy was left alone, so that
+     * the popup can say so and offer to empty the clipboard. Nothing of the
+     * copy is sent. A daemon that does not know `refused` notes it as private. */
+    async deliverAppRefusal(generation) {
+        const fingerprint = `app:${generation}`;
+        const report = this.beginReport(fingerprint, false, generation);
+        const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
+            clip: newClipId(), origin: 'Clipboard', source_app: null, sensitive: true, refused: 'app', offers: [], initial: false,
+        }, {}, report.reportKey, this.clipboardToken(generation))));
+        if (delivered) {
+            this.refusalReported = generation;
+            this.pendingReport = null;
+        }
+    }
     armUncertainText(generation, key = null) {
         // Several unread copies share one refusal. Recovering just one cannot
         // identify the others, so only a single arming owner can lift it early.
@@ -1184,6 +1203,11 @@ export class CaptureRelay {
             if (!readyAfterRead())
                 return;
             if (refused) {
+                // A copy found at startup may be long gone from the user's mind.
+                if (initial)
+                    this.refusalReported = ownerGeneration;
+                else if (this.refusalReported !== ownerGeneration && ownerGeneration === this.ownerGeneration)
+                    await this.deliverAppRefusal(ownerGeneration);
                 this.ipc.relay.recordSuccess();
                 return;
             }
