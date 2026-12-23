@@ -260,8 +260,10 @@ What an import does with your clips:
   entry, so the next paste still uses your last copy.
 - A clip you deleted in the last 7 days stays deleted. Cleared history and
   deleted permanent clips are not remembered, so an import brings them back.
-- Your privacy settings apply: never-store patterns always, and the ignore list
-  and the rules per program when the file says which program a clip came from.
+- Your privacy settings apply to the imported history: never-store patterns
+  always, and the ignore list and the rules per program when the file says which
+  program a clip came from. Permanent clips are not checked, just like the ones
+  you create yourself.
 - The history limits apply. When there is not enough room, the newest clips of
   the file are taken and none of yours are removed.
 - A permanent clip with the same name but other text is added as "Name (2)".
