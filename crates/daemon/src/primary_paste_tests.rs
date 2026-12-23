@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, WindowClass};
 
-struct Server(Child);
+pub(crate) struct Server(Child);
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -142,7 +142,7 @@ fn assert_capture_resumes(
     assert_eq!(history(), before + 1);
 }
 
-fn private_server() -> Option<(Server, String)> {
+pub(crate) fn private_server() -> Option<(Server, String)> {
     let child = match Command::new("Xvfb")
         .args([
             "-displayfd",
