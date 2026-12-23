@@ -20,6 +20,7 @@ pub mod profile_connection;
 pub mod push;
 #[cfg(feature = "gui")]
 pub mod qr;
+pub mod reset_panel;
 #[cfg(feature = "gui")]
 pub mod runner;
 pub mod search;
