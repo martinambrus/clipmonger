@@ -144,18 +144,6 @@ fn extend_bounded(bytes: &mut Vec<u8>, input: impl Read, limit: u64) -> Result<(
 }
 
 #[cfg(test)]
-fn read_bounded(
-    first: u8,
-    input: impl Read,
-    limit: u64,
-) -> Result<(Option<Vec<u8>>, u64), IpcError> {
-    let mut bytes = vec![first];
-    extend_bounded(&mut bytes, input, limit)?;
-    let size = bytes.len() as u64;
-    Ok(((size <= limit).then_some(bytes), size))
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -305,17 +293,17 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
+    fn extended(first: u8, input: impl Read, limit: u64) -> Vec<u8> {
+        let mut bytes = vec![first];
+        extend_bounded(&mut bytes, input, limit).unwrap();
+        bytes
+    }
+
     #[test]
     fn stdin_bound_preserves_binary_and_counts_oversize() {
-        assert_eq!(
-            read_bounded(0, &[255, 1, 2][..], 4).unwrap(),
-            (Some(vec![0, 255, 1, 2]), 4)
-        );
-        assert_eq!(
-            read_bounded(0, &[255, 1, 2, 3, 4][..], 4).unwrap(),
-            (None, 5)
-        );
-        assert_eq!(read_bounded(1, &[][..], 0).unwrap(), (None, 1));
+        assert_eq!(extended(0, &[255, 1, 2][..], 4), [0, 255, 1, 2]);
+        assert_eq!(extended(0, &[255, 1, 2, 3, 4][..], 4).len(), 5);
+        assert_eq!(extended(1, &[2][..], 0), [1]);
     }
     #[test]
     fn oversize_stdin_stops_on_an_endless_reader() {
@@ -330,7 +318,7 @@ mod tests {
             }
         }
         let mut input = Endless(0);
-        assert_eq!(read_bounded(b'x', &mut input, 4).unwrap(), (None, 5));
+        assert_eq!(extended(b'x', &mut input, 4).len(), 5);
         assert_eq!(input.0, 4);
     }
 }
