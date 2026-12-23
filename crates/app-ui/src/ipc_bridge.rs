@@ -330,8 +330,14 @@ impl Bridge {
             while let Ok(cmd) = cmd_rx.recv() {
                 let method = method_for(&cmd);
                 let params = params_for(&cmd);
-                let outcome = params_supported(transport.as_mut(), method, &params)
-                    .and_then(|()| transport.call(method, &params));
+                let outcome =
+                    params_supported(transport.as_mut(), method, &params).and_then(|()| {
+                        if cmd == UiCmd::ListPermanents {
+                            list_permanents(transport.as_mut())
+                        } else {
+                            transport.call(method, &params)
+                        }
+                    });
                 let _ = evt_tx.send(handle(cmd, outcome));
                 if let Some(wake) = &wake {
                     wake();
@@ -340,6 +346,26 @@ impl Bridge {
         });
         (cmd_tx, push_tx, evt_rx)
     }
+}
+
+/// Every permanent clip: `permanent.list` answers one page at a time.
+fn list_permanents(transport: &mut dyn Transport) -> Result<Value, IpcError> {
+    let mut reply = transport.call("permanent.list", &serde_json::json!({}))?;
+    let mut next = reply.get("next_offset").and_then(Value::as_u64);
+    let mut offset = 0;
+    // An offset that does not advance would ask for the same page for ever.
+    while let Some(wanted) = next.filter(|wanted| *wanted > offset) {
+        offset = wanted;
+        let mut page = transport.call("permanent.list", &serde_json::json!({"offset": offset}))?;
+        next = page.get("next_offset").and_then(Value::as_u64);
+        if let (Some(all), Some(more)) = (
+            reply.get_mut("permanents").and_then(Value::as_array_mut),
+            page.get_mut("permanents").and_then(Value::as_array_mut),
+        ) {
+            all.append(more);
+        }
+    }
+    Ok(reply)
 }
 
 /// The `paste.execute` params every service version takes.
@@ -810,6 +836,29 @@ fn log_reply(source: String, body: &Value) -> UiEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listing_permanents_reads_every_page() {
+        struct Pages(Vec<Value>);
+        impl Transport for Pages {
+            fn call(&mut self, method: &str, params: &Value) -> Result<Value, IpcError> {
+                assert_eq!(method, "permanent.list");
+                let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                let next = (offset < 2).then_some(offset + 1);
+                self.0.push(params.clone());
+                Ok(serde_json::json!({"permanents": [offset], "next_offset": next}))
+            }
+        }
+        let (cmd_tx, events) = Bridge::spawn(Box::new(Pages(Vec::new())));
+        cmd_tx.send(UiCmd::ListPermanents).unwrap();
+        let event = events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let UiEvent::Permanents(body) = event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(body["permanents"], serde_json::json!([0, 1, 2]));
+    }
 
     #[test]
     fn a_failed_purge_is_shown_like_a_failed_clear() {

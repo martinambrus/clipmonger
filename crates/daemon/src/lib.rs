@@ -128,6 +128,10 @@ fn runtime_origin(origin: &str) -> &'static str {
 /// for the envelope.
 const HISTORY_LIST_BUDGET: usize = 768 * 1024;
 
+/// Largest permanent clip a `permanent.list` page of its own can carry, with
+/// room left on the line for every hotkey.
+const PERMANENT_ROW_MAX: usize = 900 * 1024;
+
 /// The bytes `value` takes on the IPC line.
 fn wire_size(value: &impl serde::Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |v| v.len())
@@ -7460,18 +7464,65 @@ impl DaemonState {
             .collect()
     }
 
-    /// `permanent.list`: the permanent clips (of one group when given) and
-    /// the chords the GNOME extension binds with them.
+    /// `permanent.list {group?, offset?}`: one page of the permanent clips
+    /// and the chords the GNOME extension binds with them. The extension
+    /// reads the first page only, so that one carries every hotkey.
     fn handle_permanent_list(&self, params: &Value) -> Result<Value, IpcError> {
         let group = params.get("group").and_then(Value::as_str);
+        let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
+        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
         let permanents = self
             .store_read()?
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
             .list_permanents(group)
             .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
-        let extra = self.extra_hotkeys();
-        Ok(serde_json::json!({"permanents": permanents, "extra_hotkeys": extra}))
+        let mut extra = self.extra_hotkeys();
+        let hotkeys: Vec<(usize, Value)> = permanents
+            .iter()
+            .enumerate()
+            .filter(|_| offset == 0 && group.is_none())
+            .filter_map(|(index, p)| {
+                let chord = p.hotkey.as_deref().filter(|chord| !chord.is_empty())?;
+                Some((index, serde_json::json!({"id": p.id, "hotkey": chord})))
+            })
+            .collect();
+        let mut bytes = wire_size(&extra)
+            + hotkeys
+                .iter()
+                .map(|(_, entry)| wire_size(entry) + 1)
+                .sum::<usize>();
+        let mut page = Vec::new();
+        let mut next = offset.min(permanents.len());
+        let mut oversized = 0_u64;
+        for permanent in &permanents[next..] {
+            let size = wire_size(permanent) + 1;
+            // No page could carry it, and failing would hide all the others.
+            if size > PERMANENT_ROW_MAX {
+                oversized += 1;
+            } else if !page.is_empty() && bytes + size > HISTORY_LIST_BUDGET {
+                break;
+            } else {
+                bytes += size;
+                page.push((next, permanent));
+            }
+            next += 1;
+        }
+        extra.extend(
+            hotkeys
+                .into_iter()
+                .filter(|(index, _)| !page.iter().any(|(listed, _)| listed == index))
+                .map(|(_, entry)| entry),
+        );
+        let truncated = next < permanents.len();
+        let page: Vec<_> = page.into_iter().map(|(_, permanent)| permanent).collect();
+        Ok(serde_json::json!({
+            "permanents": page,
+            "extra_hotkeys": extra,
+            "truncated": truncated,
+            "next_offset": truncated.then_some(next),
+            "oversized": oversized,
+        }))
     }
 
     /// Dispatch one `permanent.*` method (perm.md §2).

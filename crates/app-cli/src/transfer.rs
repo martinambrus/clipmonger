@@ -1,5 +1,7 @@
-//! `export` and `import`, run by the daemon as jobs.
+//! `export` and `import`, run by the daemon as jobs, and `permanent-list`,
+//! which it answers in pages.
 
+use std::collections::HashSet;
 use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -322,4 +324,39 @@ fn print_summary(plan: &Value, settings: bool) {
             println!("the file holds settings; add --settings to apply them");
         }
     }
+}
+
+/// Every page of `permanent.list` as one reply.
+pub(super) fn permanent_list(client: &Client) -> Result<Value, IpcError> {
+    let mut reply = client.call("permanent.list", json!({}))?;
+    let mut next = reply["next_offset"].as_u64();
+    let mut offset = 0;
+    // An offset that does not advance would ask for the same page for ever.
+    while let Some(wanted) = next.filter(|wanted| *wanted > offset) {
+        offset = wanted;
+        let mut page = client.call("permanent.list", json!({"offset": offset}))?;
+        next = page["next_offset"].as_u64();
+        if let Some(more) = page["oversized"].as_u64().filter(|more| *more > 0) {
+            reply["oversized"] = Value::from(reply["oversized"].as_u64().unwrap_or(0) + more);
+        }
+        if let (Some(all), Some(more)) = (
+            reply["permanents"].as_array_mut(),
+            page["permanents"].as_array_mut(),
+        ) {
+            all.append(more);
+        }
+    }
+    let listed: HashSet<String> = rows(&reply, "permanents")
+        .iter()
+        .filter_map(|p| p["id"].as_str().map(str::to_string))
+        .collect();
+    // The first page repeated the hotkeys of the clips on later ones.
+    if let Some(extra) = reply.get_mut("extra_hotkeys").and_then(Value::as_array_mut) {
+        extra.retain(|entry| !entry["id"].as_str().is_some_and(|id| listed.contains(id)));
+    }
+    if reply.get("truncated").is_some() {
+        reply["truncated"] = Value::from(false);
+        reply["next_offset"] = Value::Null;
+    }
+    Ok(reply)
 }

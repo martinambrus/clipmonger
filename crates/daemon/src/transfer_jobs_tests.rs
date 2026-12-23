@@ -1,4 +1,4 @@
-//! `transfer.*` jobs over the handler.
+//! `transfer.*` jobs and `permanent.list` pages over the handler.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -508,4 +508,52 @@ async fn an_applied_import_tells_subscribers() {
         .collect();
     told.sort();
     assert_eq!(told, topics);
+}
+
+#[test]
+fn a_permanent_set_over_one_line_lists_completely_by_pages() {
+    let (_dir, state, _jobs) = daemon("pages", "");
+    let body = "x".repeat(100 * 1024);
+    let mut hotkeys = Vec::new();
+    for i in 0..16 {
+        let chord = format!("ctrl+alt+f{}", i + 1);
+        let hotkey = (i % 2 == 1).then_some(chord.as_str());
+        let made = permanent(&state, &format!("clip {i:02}"), &body, hotkey);
+        if hotkey.is_some() {
+            hotkeys.push(made["permanent"]["id"].as_str().unwrap().to_string());
+        }
+    }
+    let ids = |reply: &Value, list: &str| -> Vec<String> {
+        reply[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut offset = 0;
+    let mut listed = Vec::new();
+    let mut pages = 0;
+    loop {
+        let reply = call(&state, "permanent.list", &json!({"offset": offset}));
+        assert!(reply.to_string().len() < 1024 * 1024, "page {pages}");
+        if pages == 0 {
+            let mut bound = ids(&reply, "permanents");
+            bound.extend(ids(&reply, "extra_hotkeys"));
+            for id in &hotkeys {
+                assert_eq!(bound.iter().filter(|b| *b == id).count(), 1, "{id}");
+            }
+        }
+        listed.extend(ids(&reply, "permanents"));
+        pages += 1;
+        if reply["truncated"] == false {
+            assert_eq!(reply["next_offset"], Value::Null);
+            break;
+        }
+        offset = reply["next_offset"].as_u64().unwrap();
+    }
+    assert!(pages > 1);
+    listed.sort();
+    listed.dedup();
+    assert_eq!(listed.len(), 16);
 }
