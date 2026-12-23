@@ -628,6 +628,9 @@ impl PollState {
         if let Some(error) = self.pending_error.take() {
             return Err(error);
         }
+        // Before and after the wait, so that a flush is judged by how lately
+        // the refused program ran.
+        self.refused.check();
         let deadline = Instant::now() + timeout;
         let mut events = Vec::new();
         let mut deferred: Option<Error> = None;
@@ -724,6 +727,7 @@ impl PollState {
                 }
             }
         }
+        self.refused.check();
         if let Some(err) = deferred {
             self.pending_error = Some(err);
         }
@@ -1411,6 +1415,8 @@ mod tests {
         assert_eq!(state.last_seq, Some(11));
     }
 
+    use crate::capture_policy::EXIT_WINDOW;
+
     const UNICODETEXT: u32 = 13;
     const DIB: u32 = 8;
     const OLE: u32 = 0xc009;
@@ -1569,13 +1575,13 @@ mod tests {
 
     #[test]
     fn a_flush_seen_only_after_its_owner_is_gone_is_refused() {
-        // Once while the program still runs (OLE), once after it ended (not).
-        for (formats, ended) in [(&[UNICODETEXT, OLE][..], false), (&[UNICODETEXT][..], true)] {
+        // Once while the program still runs, once right after it ended.
+        for ended in [false, true] {
             let (board, mut state) = Board::refused_copy(&[UNICODETEXT, DIB, OLE]);
             if ended {
                 board.exit();
             }
-            board.copy(None, formats);
+            board.copy(None, &[UNICODETEXT, OLE]);
             let events = board.wake(&mut state);
             assert_eq!(stored(&events), 0, "ended: {ended}");
             assert!(events[0].ignored_app);
@@ -1584,6 +1590,67 @@ mod tests {
             assert_eq!(board.idle(&mut state), Vec::new());
             assert_eq!(board.content_reads.get(), 0);
         }
+    }
+
+    #[test]
+    fn an_ownerless_copy_after_the_refused_program_ended_is_stored() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.exit();
+        assert_eq!(board.idle(&mut state), Vec::new());
+        for _ in 0..2 {
+            board.copy(None, &[UNICODETEXT]);
+            assert_eq!(stored(&board.wake(&mut state)), 1);
+        }
+    }
+
+    #[test]
+    fn an_ole_copy_long_after_the_refused_program_ended_is_stored() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT, OLE]);
+        board.exit();
+        state.refused.age(EXIT_WINDOW * 2);
+        board.copy(None, &[UNICODETEXT, OLE]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    #[test]
+    fn a_flush_is_allowed_for_once_per_refused_copy() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT, OLE]);
+        board.copy(None, &[UNICODETEXT, OLE]);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        board.exit();
+        board.copy(None, &[UNICODETEXT, OLE]);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    // The idle polls see the program running, however long ago it copied.
+    #[test]
+    fn a_flush_long_after_the_refused_copy_is_refused() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT, OLE]);
+        state.refused.age(EXIT_WINDOW * 2);
+        assert_eq!(board.idle(&mut state), Vec::new());
+        board.exit();
+        board.copy(None, &[UNICODETEXT, OLE]);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        assert_eq!(board.content_reads.get(), 0);
+    }
+
+    #[test]
+    fn an_owner_noted_as_another_program_makes_it_a_new_copy() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT, OLE]);
+        board.copy(None, &[UNICODETEXT, OLE]);
+        state.refused.note_owner(board.sequence.get(), 200);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    #[test]
+    fn an_owner_noted_as_the_refused_program_keeps_the_copy_refused() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.copy(None, &[UNICODETEXT]);
+        state.refused.note_owner(board.sequence.get(), 100);
+        board.exit();
+        state.refused.age(EXIT_WINDOW * 2);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        assert_eq!(board.content_reads.get(), 0);
     }
 
     #[test]
