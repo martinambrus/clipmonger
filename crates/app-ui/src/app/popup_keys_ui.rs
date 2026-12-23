@@ -53,6 +53,21 @@ fn running_os() -> Os {
     }
 }
 
+fn is_modifier(key: egui::Key) -> bool {
+    use egui::Key;
+    matches!(
+        key,
+        Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::SuperLeft
+            | Key::SuperRight
+    )
+}
+
 fn action_name(name: &str) -> String {
     if let Some(n) = name.strip_prefix("row_") {
         strings::text("action.row").replace("{n}", n)
@@ -200,6 +215,9 @@ impl KeyEditor {
         // These three arrive instead of the Ctrl+C, X and V key presses.
         let clipboard = |key: &str| Some(KeyEvent::new(key.to_string(), true, false, false));
         let pressed = events.iter().find_map(|event| match event {
+            // A real keyboard sends the modifiers as key presses of their
+            // own, ahead of the key they modify.
+            egui::Event::Key { key, .. } if is_modifier(*key) => None,
             egui::Event::Key {
                 key,
                 physical_key,

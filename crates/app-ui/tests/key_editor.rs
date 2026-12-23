@@ -123,16 +123,32 @@ impl Editor {
 
     fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
         for pressed in [true, false] {
-            self.input.push(egui::Event::ModifiersChanged(modifiers));
-            self.input.push(egui::Event::Key {
-                key,
-                physical_key: Some(key),
-                pressed,
-                repeat: false,
-                modifiers,
-            });
+            self.stroke(key, pressed, modifiers);
             self.show();
         }
+    }
+
+    /// One half of a key stroke, queued for the next pass.
+    fn stroke(&mut self, key: egui::Key, pressed: bool, modifiers: egui::Modifiers) {
+        self.input.push(egui::Event::ModifiersChanged(modifiers));
+        self.input.push(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+    }
+
+    /// The events of a real keyboard: `held` is a key press of its own,
+    /// before `key` is pressed with the modifiers set.
+    fn chord(&mut self, held: egui::Key, key: egui::Key, modifiers: egui::Modifiers) {
+        for (stroked, pressed) in [(held, true), (key, true), (key, false)] {
+            self.stroke(stroked, pressed, modifiers);
+            self.show();
+        }
+        self.stroke(held, false, egui::Modifiers::NONE);
+        self.show();
     }
 
     fn capture(&mut self, name: &str, key: egui::Key, modifiers: egui::Modifiers) {
@@ -246,6 +262,61 @@ fn a_function_key_needs_no_modifier() {
     let mut editor = Editor::new(&json!({}));
     editor.capture("Pin or unpin", egui::Key::F2, egui::Modifiers::NONE);
     assert_eq!(editor.staged(), Some(json!({"pin": "F2"})));
+}
+
+#[test]
+fn a_modifier_pressed_before_the_key_is_part_of_the_chord() {
+    let alt = egui::Modifiers::ALT;
+    let shift = egui::Modifiers::SHIFT;
+    for (held, key, modifiers, chord) in [
+        (egui::Key::ControlLeft, egui::Key::K, CTRL, "ctrl+k"),
+        (egui::Key::AltLeft, egui::Key::K, alt, "alt+k"),
+        (egui::Key::ShiftLeft, egui::Key::F6, shift, "shift+F6"),
+        (egui::Key::ControlRight, egui::Key::K, CTRL, "ctrl+k"),
+    ] {
+        let mut editor = Editor::new(&json!({}));
+        editor.press("Pin or unpin", "Change…");
+        editor.chord(held, key, modifiers);
+        assert_eq!(
+            editor.staged(),
+            Some(json!({ "pin": chord })),
+            "{held:?}: {:?}",
+            editor.texts()
+        );
+        assert!(!editor.says(CAPTURE));
+    }
+}
+
+// A fast chord can put both presses into one pass.
+#[test]
+fn a_modifier_and_its_key_in_one_pass_are_captured() {
+    let mut editor = Editor::new(&json!({}));
+    editor.press("Pin or unpin", "Change…");
+    editor.stroke(egui::Key::ControlLeft, true, CTRL);
+    editor.stroke(egui::Key::K, true, CTRL);
+    editor.show();
+    assert_eq!(editor.staged(), Some(json!({"pin": "ctrl+k"})));
+}
+
+#[test]
+fn a_modifier_alone_leaves_the_capture_waiting() {
+    for held in [
+        egui::Key::ShiftLeft,
+        egui::Key::ShiftRight,
+        egui::Key::ControlLeft,
+        egui::Key::ControlRight,
+        egui::Key::AltLeft,
+        egui::Key::AltRight,
+        egui::Key::SuperLeft,
+        egui::Key::SuperRight,
+    ] {
+        let mut editor = Editor::new(&json!({}));
+        editor.press("Pin or unpin", "Change…");
+        editor.key(held, egui::Modifiers::NONE);
+        assert!(editor.says(CAPTURE), "{held:?}: {:?}", editor.texts());
+        assert!(!editor.says("That key cannot be used."), "{held:?}");
+        assert_eq!(editor.staged(), None, "{held:?}");
+    }
 }
 
 #[test]
