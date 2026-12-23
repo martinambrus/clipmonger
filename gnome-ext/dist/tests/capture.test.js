@@ -9352,3 +9352,50 @@ test('a changed poll interval restarts the running poll timer, within bounds', a
         f.relay.stop();
     }
 });
+for (const [charset, unit] of [['ascii', [255]], ['utf-16le', [0, 0xdc]]]) {
+    for (const limited of [false, true]) {
+        test(`oversize ${charset} text that fails to convert is never read unbounded, limited=${limited}`, async () => {
+            const f = fixture(false, new PollDiff({ maxBytes: limited ? 100 : 3, formatLimits: limited ? { text: 3 } : {} }));
+            mimeRead = () => ['text/plain', `text/plain;charset=${charset}`];
+            boundedTransfer = (_t, _m, bound, stream, _c, done) => {
+                stream.write(Uint8Array.from({ length: bound }, (_, i) => unit[i % unit.length]));
+                done(null, { ok: true });
+            };
+            try {
+                await f.poll();
+                assert.equal(textReads, 0);
+                assert.equal(f.frames.length, 1);
+                const params = f.frames[0].params;
+                assert.deepEqual(payloadMap(params.payloads), {});
+                assert.deepEqual(params.event.offers, [{ mime: 'text/plain', bytes_hint: limited ? 4 : null }]);
+                assert.deepEqual(params.event.truncated, limited ? [] : ['text/plain']);
+            }
+            finally {
+                f.relay.stop();
+            }
+        });
+    }
+}
+test('oversize text that fails to convert stays refused while a password may be re-offered', async () => {
+    const f = fixture();
+    mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+    text = 'private';
+    try {
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        const before = textReads;
+        boundedTransfer = (_t, _m, bound, stream, _c, done) => {
+            stream.write(new Uint8Array(bound).fill(255));
+            done(null, { ok: true });
+        };
+        mimeRead = () => ['text/plain', 'text/plain;charset=ascii'];
+        ownerChanged();
+        for (let poll = 0; poll < 5; poll++)
+            await f.poll();
+        assert.equal(textReads, before, 'no unbounded read');
+        assert.equal(f.frames.length, 1, 'an unidentified copy is not reported');
+    }
+    finally {
+        f.relay.stop();
+    }
+});
