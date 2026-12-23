@@ -319,6 +319,31 @@ fn a_modifier_alone_leaves_the_capture_waiting() {
     }
 }
 
+// XKB ctrl:nocaps: CapsLock acts as Ctrl, but can arrive under its own name.
+#[test]
+fn a_capslock_that_is_ctrl_is_part_of_the_chord() {
+    let mut editor = Editor::new(&json!({}));
+    editor.press("Pin or unpin", "Change…");
+    editor.chord(egui::Key::CapsLock, egui::Key::K, CTRL);
+    assert_eq!(
+        editor.staged(),
+        Some(json!({"pin": "ctrl+k"})),
+        "{:?}",
+        editor.texts()
+    );
+    assert!(!editor.says(CAPTURE));
+}
+
+#[test]
+fn capslock_alone_leaves_the_capture_waiting() {
+    let mut editor = Editor::new(&json!({}));
+    editor.press("Pin or unpin", "Change…");
+    editor.key(egui::Key::CapsLock, egui::Modifiers::NONE);
+    assert!(editor.says(CAPTURE), "{:?}", editor.texts());
+    assert!(!editor.says("That key cannot be used."));
+    assert_eq!(editor.staged(), None);
+}
+
 #[test]
 fn escape_cancels_the_capture() {
     let mut editor = Editor::new(&json!({}));
