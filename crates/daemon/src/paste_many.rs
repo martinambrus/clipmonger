@@ -81,15 +81,20 @@ impl DaemonState {
     pub(super) fn delete_clips(&self, ids: &Value) -> Result<Value, IpcError> {
         // All ids are checked before the first one is erased.
         let found = self.requested_clips(ids)?;
-        let store = self.store_read()?;
-        let store = store
-            .as_ref()
-            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
-        for id in found.into_iter().flatten() {
-            store
-                .soft_delete(id)
-                .map_err(|e| IpcError::new("backend", e.to_string()))?;
-        }
-        Ok(serde_json::json!({"deleted": true}))
+        let found: Vec<_> = found.into_iter().flatten().collect();
+        // One clipboard step for the whole list.
+        let ((), clipboard) = self.removing(Some(&found), || {
+            let store = self.store_read()?;
+            let store = store
+                .as_ref()
+                .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+            for id in &found {
+                store
+                    .soft_delete(*id)
+                    .map_err(|e| IpcError::new("backend", e.to_string()))?;
+            }
+            Ok(())
+        })?;
+        Ok(serde_json::json!({"deleted": true, "clipboard": clipboard}))
     }
 }

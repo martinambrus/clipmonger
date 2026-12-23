@@ -1427,7 +1427,7 @@ fn t25_deleted(name: &str) -> (TestDir, DaemonState, String) {
         state
             .handle("history.delete", &json!({"clip": id}))
             .unwrap(),
-        json!({"deleted": true})
+        json!({"deleted": true, "clipboard": "unknown"})
     );
     (path, state, id)
 }
@@ -1553,7 +1553,7 @@ fn t25_second_delete_keeps_the_first_deletion_time() {
         state
             .handle("history.delete", &json!({"clip": id}))
             .unwrap(),
-        json!({"deleted": true})
+        json!({"deleted": true, "clipboard": "kept"})
     );
     let stamp: i64 = conn
         .query_row(
@@ -1601,7 +1601,7 @@ fn t25_delete_under_a_live_search_cursor_erases_after_cancel() {
         state
             .handle("history.delete", &json!({"clip": id}))
             .unwrap(),
-        json!({"deleted": true})
+        json!({"deleted": true, "clipboard": "unknown"})
     );
     params["cursor"] = cursor.clone();
     params["byte_budget"] = json!(65536);

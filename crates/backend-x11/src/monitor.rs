@@ -1082,7 +1082,7 @@ struct SavedCopy {
     changes: usize,
 }
 
-fn format_offers(targets: &[String]) -> Vec<FormatOffer> {
+pub(crate) fn format_offers(targets: &[String]) -> Vec<FormatOffer> {
     mime::offered_mimes(targets)
         .into_iter()
         .map(|mime| FormatOffer {

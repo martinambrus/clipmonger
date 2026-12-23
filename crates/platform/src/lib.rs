@@ -2,6 +2,7 @@
 
 pub mod chord;
 pub mod fakes;
+pub mod live;
 pub mod paste_policy;
 pub mod process;
 pub mod traits;

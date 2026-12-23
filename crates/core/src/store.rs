@@ -2338,6 +2338,54 @@ impl Store {
         Ok(Some(parsed))
     }
 
+    /// Ids and content identities of live clips: those of `only`, or else
+    /// every one that is not pinned (what clearing the history removes).
+    ///
+    /// # Errors
+    /// Returns an error when the history query fails.
+    pub fn live_identities(&self, only: Option<&[Uuid]>) -> Result<Vec<(Uuid, String)>, CoreError> {
+        let conn = self.lock();
+        let filter = if only.is_some() { "id=?1" } else { "pinned=0" };
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, content_hash FROM clips WHERE removed=0 AND {filter}"
+            ))
+            .map_err(|error| db_err(&error))?;
+        let mut out = Vec::new();
+        let wanted: Vec<Option<String>> = only.map_or_else(
+            || vec![None],
+            |ids| ids.iter().map(|id| Some(id.to_string())).collect(),
+        );
+        for id in &wanted {
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(id.iter()), |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|error| db_err(&error))?;
+            for row in rows {
+                let (id, hash) = row.map_err(|error| db_err(&error))?;
+                if let Ok(id) = id.parse() {
+                    out.push((id, hash));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether a live clip has this content identity.
+    ///
+    /// # Errors
+    /// Returns an error when the history query fails.
+    pub fn has_live_content(&self, hash: &str) -> Result<bool, CoreError> {
+        self.lock()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clips WHERE content_hash=?1 AND removed=0)",
+                [hash],
+                |row| row.get(0),
+            )
+            .map_err(|error| db_err(&error))
+    }
+
     /// Whether these payloads already exist in history, including removed rows, at any age.
     /// Canonical identities match at any age, including removed rows. Legacy
     /// comparison covers only the newest 500 live rows, with a 150 ms deadline

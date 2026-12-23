@@ -190,7 +190,10 @@ impl DaemonState {
             .map_err(|e| IpcError::new("backend", e.to_string()))?
             .filter(|(clip, _)| !clip.removed)
             .ok_or_else(|| unavailable("the next clip no longer exists"))?;
-        let result = with_pasteable_payloads(&payloads, || deliver(ClipRef(id), &payloads))?;
+        let result = with_pasteable_payloads(&payloads, || {
+            self.remember_written(&[id], &payloads);
+            deliver(ClipRef(id), &payloads)
+        })?;
         {
             let mut queue = self.queue();
             if queue.started == started && queue.ids.front() == Some(&id) {

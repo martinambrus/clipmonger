@@ -7,6 +7,8 @@
 pub mod caps;
 pub mod desktop;
 pub mod incr;
+#[cfg(unix)]
+pub mod live;
 pub mod lockmods;
 pub mod manager_logic;
 pub mod mime;
@@ -41,6 +43,8 @@ pub use autostart::X11Autostart;
 pub use foreground::X11Foreground;
 #[cfg(unix)]
 pub use hotkeys::X11Hotkeys;
+#[cfg(unix)]
+pub use live::X11Live;
 #[cfg(unix)]
 pub use monitor::{MonitorOpts, X11Monitor};
 #[cfg(unix)]
