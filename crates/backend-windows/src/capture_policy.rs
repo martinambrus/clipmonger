@@ -30,6 +30,8 @@ pub(crate) struct Refusal {
     /// Ids of the formats it offered.
     pub formats: Vec<u32>,
     pub ignored_app: bool,
+    /// The ignore list refused it, not only a mark on that one copy.
+    pub by_list: bool,
 }
 
 #[cfg(any(windows, test))]
@@ -108,7 +110,7 @@ impl RefusedCopy {
                     .filter(|(number, _)| *number == sequence)
                     .map(|(_, pid)| pid)
             });
-            if owner_named || held.owner_pid.is_none() || seen != held.owner_pid {
+            if owner_named || !held.by_list || held.owner_pid.is_none() || seen != held.owner_pid {
                 *memory = None;
                 return None;
             }

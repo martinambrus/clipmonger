@@ -421,13 +421,14 @@ fn read_event(
             return Ok(event);
         }
     }
-    let remember = |event: &CaptureEvent| {
+    let remember = |event: &CaptureEvent, by_list: bool| {
         if let Some(sequence) = sequence {
             refused.refuse(Refusal {
                 sequence,
                 owner_pid: clip.owner_pid(),
                 formats: clip.formats(),
                 ignored_app: event.ignored_app,
+                by_list,
             });
         }
     };
@@ -438,7 +439,7 @@ fn read_event(
         crate::capture_policy::Admission::OwnerDenied => {
             // Presence alone: a refused owner's markers are not read.
             let event = denied_event(sequence, entries.is_some(), clip.marked());
-            remember(&event);
+            remember(&event, true);
             return Ok(event);
         }
         crate::capture_policy::Admission::Allow => {}
@@ -448,7 +449,7 @@ fn read_event(
     event.native_sequence = sequence;
     event.source_apps = owner.into_iter().collect();
     if event.sensitive {
-        remember(&event);
+        remember(&event, false);
     }
     Ok(event)
 }
@@ -1415,6 +1416,8 @@ mod tests {
         owner: std::cell::Cell<Option<(u32, &'static str)>>,
         formats: std::cell::RefCell<Vec<u32>>,
         entries: std::cell::RefCell<Vec<String>>,
+        /// Whether the copy offers a privacy marker.
+        marked: std::cell::Cell<bool>,
         content_reads: std::cell::Cell<usize>,
     }
 
@@ -1432,11 +1435,15 @@ mod tests {
             self.formats.borrow().clone()
         }
         fn marked(&self) -> bool {
-            false
+            self.marked.get()
         }
         fn offers(&self) -> super::Offers {
             self.content_reads.set(self.content_reads.get() + 1);
-            (vec![offer("text/plain")], Vec::new())
+            let probe = self.marked().then(|| {
+                let name = crate::optout::EXCLUDE_FORMAT.to_string();
+                (name, super::MarkerValue::Decoded(None))
+            });
+            (vec![offer("text/plain")], probe.into_iter().collect())
         }
     }
 
@@ -1453,6 +1460,7 @@ mod tests {
                 owner: std::cell::Cell::new(None),
                 formats: std::cell::RefCell::new(Vec::new()),
                 entries: std::cell::RefCell::new(vec!["notepad.exe".to_string()]),
+                marked: std::cell::Cell::new(false),
                 content_reads: std::cell::Cell::new(0),
             };
             let mut state = super::PollState {
@@ -1688,6 +1696,32 @@ mod tests {
         board.flush(None, &[UNICODETEXT, DIB, OLE]);
         assert_eq!(stored(&board.wake(&mut state)), 0);
         assert_eq!(board.content_reads.get(), 0);
+    }
+
+    /// A mark speaks for one copy, not for the program that made it.
+    #[test]
+    fn after_a_marked_copy_its_programs_next_copy_is_stored_though_gone() {
+        let (board, mut state) = Board::refused_copy(&TEXT);
+        board.entries.borrow_mut().clear();
+        board.marked.set(true);
+        board.copy(Some((100, NOTEPAD)), &[UNICODETEXT]);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        board.marked.set(false);
+        board.copy(None, &[UNICODETEXT, DIB, OLE]);
+        state.refused.note_owner(board.sequence.get(), 100);
+        assert_eq!(stored(&board.wake(&mut state)), 1);
+    }
+
+    #[test]
+    fn after_a_marked_copy_of_a_listed_program_its_gone_copy_is_refused() {
+        let (board, mut state) = Board::refused_copy(&TEXT);
+        board.marked.set(true);
+        board.copy(Some((100, NOTEPAD)), &[UNICODETEXT]);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
+        board.marked.set(false);
+        board.copy(None, &[UNICODETEXT, DIB, OLE]);
+        state.refused.note_owner(board.sequence.get(), 100);
+        assert_eq!(stored(&board.wake(&mut state)), 0);
     }
 
     #[test]
