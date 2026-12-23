@@ -52,13 +52,13 @@ const STARTUP_LEGACY_TIME: Duration = Duration::from_millis(150);
 /// Selected clip IDs per metadata query, below SQLite's minimum variable limit.
 const METADATA_BATCH_SIZE: usize = 128;
 /// Largest single ZIP entry accepted by restore.
-const RESTORE_MAX_ENTRY: u64 = 1024 * 1024 * 1024;
+pub(crate) const RESTORE_MAX_ENTRY: u64 = 1024 * 1024 * 1024;
 /// Largest total ZIP payload accepted by restore.
-const RESTORE_MAX_TOTAL: u64 = 4 * 1024 * 1024 * 1024;
+pub(crate) const RESTORE_MAX_TOTAL: u64 = 4 * 1024 * 1024 * 1024;
 /// Maximum raw `config.toml` bytes accepted for backup or restore.
 /// Documented reasonable bound: 1 MiB (typical config is < 10 KiB but allows
 /// extensive comments and future unknown fields; prevents unbounded allocation).
-const CONFIG_MAX_BYTES: u64 = 1024 * 1024;
+pub(crate) const CONFIG_MAX_BYTES: u64 = 1024 * 1024;
 /// Databases up to this size are cheap enough to rewrite on the spot.
 const SMALL_DB_BYTES: i64 = 4 * 1024 * 1024;
 /// From this many clips on, rewriting the search index once beats erasing
@@ -3713,6 +3713,27 @@ impl Store {
         drop(stmt);
         fill_formats(&conn, &mut clips)?;
         Ok(clips)
+    }
+
+    /// Identifiers of every live clip, newest first: what an export walks
+    /// without holding the clips themselves.
+    pub(crate) fn live_clip_ids(&self) -> Result<Vec<Uuid>, CoreError> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT id FROM clips WHERE removed=0 ORDER BY last_used_ms DESC, id DESC")
+            .map_err(|e| db_err(&e))?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .map_err(|e| db_err(&e))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| db_err(&e))?;
+        ids.iter()
+            .map(|id| {
+                Uuid::parse_str(id).map_err(|_| CoreError::Corrupt {
+                    message: "bad clip id".to_string(),
+                })
+            })
+            .collect()
     }
 
     /// Full-text search over `search_text` (FTS5, LIKE fallback).
