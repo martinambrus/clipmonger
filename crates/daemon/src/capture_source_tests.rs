@@ -1,4 +1,4 @@
-//! The source program kept with a clip.
+//! The source program kept with a clip, and whether captures carry one.
 use super::capture_rules_tests::*;
 use serde_json::json;
 
@@ -36,4 +36,20 @@ fn a_stored_clip_names_the_program_it_came_from() {
         );
         assert_eq!(sources(&state)[0], named("gimp"));
     }
+}
+
+#[test]
+fn status_says_whether_captures_carry_a_program() {
+    let (_dir, state) = state("capability", json!([]));
+    #[cfg(linux_x11)]
+    let state = {
+        let mut state = state;
+        state.x11_session = false;
+        state
+    };
+    assert_eq!(state.status_reply()["capture_program"], false);
+    state.set_extension_connected(true);
+    assert_eq!(state.status_reply()["capture_program"], true);
+    state.set_extension_connected(false);
+    assert_eq!(state.status_reply()["capture_program"], false);
 }
