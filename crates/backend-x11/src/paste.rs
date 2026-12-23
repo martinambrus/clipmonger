@@ -10,11 +10,11 @@ use clipmonger_platform::paste_policy::{
 use clipmonger_platform::select_back::select_back;
 use clipmonger_platform::traits::{ClipboardTransfer as _, PasteEngine};
 use clipmonger_platform::types::{
-    Affinity, ClipRef, Error, PasteStrategy, PasteTarget, PlatformHandle, Result,
+    Affinity, ClipRef, Error, PasteStrategy, PasteTarget, PlatformHandle, Result, PASSWORD_HINT,
 };
 
 use crate::foreground::X11Foreground;
-use crate::session;
+use crate::session::{self, TRANSFER_TIMEOUT};
 use crate::transfer::{window_exists, X11Transfer};
 use x11rb14::connection::Connection as _;
 use x11rb14::protocol::xproto::{self, ConnectionExt as _, EventMask};
@@ -32,6 +32,13 @@ const SELECT_READ_WAIT: Duration = Duration::from_millis(1000);
 const SELECT_SETTLE: Duration = Duration::from_millis(150);
 /// Canonical text MIME preferred for save/restore comparisons.
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
+/// Largest clipboard put back after a paste, all its formats together.
+const SAVE_MAX: u64 = 64 << 20;
+/// How long the owner may take to list its formats, and then to hand over
+/// those beside the text: a paste must not wait for a slow one.
+const SAVE_WAIT: Duration = Duration::from_millis(500);
+/// Most formats saved.
+const SAVE_FORMATS: usize = 64;
 
 /// Hook invoked before selection writes; the first argument is true for PRIMARY.
 pub type ClipboardWriteHook<'a> =
@@ -411,7 +418,7 @@ fn warn_primary_unavailable(class: &str) {
 struct SelectionPaste<'a> {
     transfer: &'a X11Transfer,
     primary: bool,
-    saved: Option<Vec<u8>>,
+    saved: Option<Vec<(String, Vec<u8>)>>,
     written: Vec<u8>,
     mime: String,
     indicator: Option<String>,
@@ -425,7 +432,11 @@ impl<'a> SelectionPaste<'a> {
         primary: bool,
     ) -> Self {
         let saved = restore
-            .then(|| transfer.read(TEXT_MIME, 64 << 20).ok())
+            .then(|| {
+                saved_payloads(transfer.formats_within(SAVE_WAIT), |mime, max, wait| {
+                    transfer.read_within(mime, max, wait)
+                })
+            })
             .flatten();
         let comparison = payloads
             .iter()
@@ -458,8 +469,7 @@ impl<'a> SelectionPaste<'a> {
         let same =
             self.indicator.is_some() && self.transfer.unchanged_indicator() == self.indicator;
         if guarded_restore_decision(same, current.as_deref() == Some(self.written.as_slice())) {
-            if let Some(bytes) = self.saved {
-                let payload = [(TEXT_MIME.to_string(), bytes)];
+            if let Some(payload) = self.saved {
                 write(self.primary, &payload, &mut || {
                     self.transfer.write(&payload)
                 })?;
@@ -469,6 +479,54 @@ impl<'a> SelectionPaste<'a> {
         }
         Ok(())
     }
+}
+
+/// What to put back after a paste, given the clipboard's `formats`: all of
+/// them, or only the text when one cannot be read in time and size. Nothing
+/// of a clipboard marked by a password manager is read.
+fn saved_payloads(
+    formats: Result<Vec<String>>,
+    mut read: impl FnMut(&str, u64, Duration) -> Result<Vec<u8>>,
+) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut formats = formats.unwrap_or_default();
+    if formats
+        .iter()
+        .any(|mime| mime.strip_prefix("x-os/") == Some(PASSWORD_HINT))
+    {
+        return None;
+    }
+    // These name an object of the program that owns them, not content.
+    formats.retain(|mime| {
+        !matches!(
+            mime.as_str(),
+            "x-os/PIXMAP" | "x-os/BITMAP" | "x-os/DRAWABLE" | "x-os/COLORMAP" | "x-os/PIXEL"
+        )
+    });
+    let text = read(TEXT_MIME, SAVE_MAX, TRANSFER_TIMEOUT).ok();
+    let text_only = || {
+        text.clone()
+            .map(|bytes| vec![(TEXT_MIME.to_string(), bytes)])
+    };
+    if formats.is_empty() || formats.len() > SAVE_FORMATS {
+        return text_only();
+    }
+    let deadline = Instant::now() + SAVE_WAIT;
+    let mut left = SAVE_MAX;
+    let mut saved = Vec::new();
+    for mime in formats {
+        let bytes = match &text {
+            Some(text) if mime == TEXT_MIME => Some(text.clone()),
+            _ => deadline
+                .checked_duration_since(Instant::now())
+                .and_then(|wait| read(&mime, left, wait).ok()),
+        };
+        let Some(bytes) = bytes.filter(|bytes| bytes.len() as u64 <= left) else {
+            return text_only();
+        };
+        left -= bytes.len() as u64;
+        saved.push((mime, bytes));
+    }
+    Some(saved)
 }
 
 impl PasteEngine for X11Paste {
@@ -959,5 +1017,63 @@ mod silent_server_tests {
             (modifiers, keys, chord, select, refocus),
             (Some(true), Some(true), Some(true), Some(true), Some(()))
         );
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    fn saved(
+        formats: &[&str],
+        mut read: impl FnMut(&str) -> Result<Vec<u8>>,
+    ) -> Option<Vec<(String, Vec<u8>)>> {
+        let formats = Ok(formats.iter().map(ToString::to_string).collect());
+        saved_payloads(formats, |mime, max, _| {
+            let bytes = read(mime)?;
+            if bytes.len() as u64 > max {
+                return Err(Error::ReadLimit("too large".into()));
+            }
+            Ok(bytes)
+        })
+    }
+
+    #[test]
+    fn a_format_that_cannot_be_saved_leaves_the_text() {
+        let text = vec![(TEXT_MIME.to_string(), b"plain".to_vec())];
+        let refused = saved(&["text/html", TEXT_MIME], |mime| {
+            if mime == TEXT_MIME {
+                Ok(b"plain".to_vec())
+            } else {
+                Err(Error::Timeout("no answer".into()))
+            }
+        });
+        assert_eq!(refused, Some(text.clone()));
+        let over = saved(&[TEXT_MIME, "image/png"], |mime| {
+            let len = if mime == TEXT_MIME { 5 } else { SAVE_MAX };
+            Ok(if len == 5 {
+                b"plain".to_vec()
+            } else {
+                vec![0; usize::try_from(len).unwrap()]
+            })
+        });
+        assert_eq!(over, Some(text.clone()));
+        let too_many: Vec<String> = (0..=SAVE_FORMATS).map(|n| format!("x-os/{n}")).collect();
+        let too_many: Vec<&str> = too_many.iter().map(String::as_str).collect();
+        assert_eq!(saved(&too_many, |_| Ok(b"plain".to_vec())), Some(text));
+    }
+
+    #[test]
+    fn a_marked_clipboard_is_not_read_and_references_are_left() {
+        let hint = format!("x-os/{PASSWORD_HINT}");
+        assert_eq!(
+            saved(&[TEXT_MIME, &hint], |_| panic!("nothing is read")),
+            None
+        );
+        let kept = saved(&[TEXT_MIME, "x-os/PIXMAP"], |mime| {
+            assert_eq!(mime, TEXT_MIME);
+            Ok(b"plain".to_vec())
+        });
+        assert_eq!(kept, Some(vec![(TEXT_MIME.to_string(), b"plain".to_vec())]));
     }
 }
