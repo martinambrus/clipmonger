@@ -6,7 +6,7 @@ use clipmonger_core::store::{CompactHit, CompactKind};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{keymap, search, strings, target_session};
+use crate::{keymap, search, strings};
 
 /// Effect the shell or bridge must execute for one key press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,7 +304,6 @@ pub struct PopupVm {
     history_total: Option<usize>,
     current: Option<Clip>,
     offline: bool,
-    target_valid: bool,
     paused: bool,
     /// String id of the capture note: "ignore next copy" armed, or why the
     /// latest copy was not stored, while recent.
@@ -312,8 +311,6 @@ pub struct PopupVm {
     /// Banner text for a popup chord another application holds.
     hotkey_conflict: String,
     keymap: keymap::Keymap,
-    /// Target session wired to the paste guard.
-    pub target_session: target_session::TargetSession,
 }
 
 /// String id for a daemon skip reason (`status.last_skip.reason`).
@@ -338,7 +335,7 @@ impl Default for PopupVm {
 }
 
 impl PopupVm {
-    /// Build an empty, online popup with valid target and defaults.
+    /// Build an empty, online popup with defaults.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -350,12 +347,10 @@ impl PopupVm {
             history_total: None,
             current: Option::None,
             offline: false,
-            target_valid: true,
             paused: false,
             capture_note: None,
             hotkey_conflict: String::new(),
             keymap: keymap::Keymap::defaults(),
-            target_session: target_session::TargetSession::new(),
         }
     }
 
@@ -433,22 +428,6 @@ impl PopupVm {
     }
 
     /// Mark the captured target stale or valid.
-    /// Whether a picked clip may be pasted into the target.
-    #[must_use]
-    pub fn target_valid(&self) -> bool {
-        self.target_valid
-    }
-
-    pub fn set_target_valid(&mut self, valid: bool) {
-        self.target_valid = valid;
-        if valid {
-            self.target_session
-                .capture_target("current-target".to_string());
-        } else {
-            self.target_session.focus_lost();
-        }
-    }
-
     /// Stored clips in list order.
     #[must_use]
     pub fn clips(&self) -> &[Clip] {
@@ -583,8 +562,6 @@ impl PopupVm {
             strings::text("popup.offline")
         } else if !self.hotkey_conflict.is_empty() {
             &self.hotkey_conflict
-        } else if !self.target_valid {
-            strings::text("popup.stale_target")
         } else {
             ""
         }
@@ -692,9 +669,6 @@ impl PopupVm {
             keymap::Action::Paste | keymap::Action::PasteInto => {
                 if let Some(id) = self.selected_permanent() {
                     return VmEffect::ExecPermanent(id);
-                }
-                if !self.target_valid {
-                    return VmEffect::None;
                 }
                 self.selected_id().map_or(VmEffect::None, VmEffect::Paste)
             }

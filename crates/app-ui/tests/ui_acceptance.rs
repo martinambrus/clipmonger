@@ -72,14 +72,13 @@ fn t901_unknown_id_echoes_never_panics_or_blank() {
 
 #[test]
 fn t901_view_keys_exist() {
-    // Keys the popup/lifecycle views need (offline + stale-target flows).
-    for id in ["popup.offline", "popup.stale_target"] {
-        assert!(
-            strings::IDS.contains(&id),
-            "IDS must contain view key {id:?}"
-        );
-        assert_ne!(strings::text(id), "");
-    }
+    // The key the popup/lifecycle views need for the offline flow.
+    let id = "popup.offline";
+    assert!(
+        strings::IDS.contains(&id),
+        "IDS must contain view key {id:?}"
+    );
+    assert_ne!(strings::text(id), "");
 }
 
 // ---------------------------------------------------------------------------
@@ -323,21 +322,6 @@ fn t904_popup_offline_banner() {
     assert_eq!(vm.banner(), strings::text("popup.offline"));
     vm.set_offline(false);
     assert_ne!(vm.banner(), strings::text("popup.offline"));
-}
-
-#[test]
-fn t904_popup_stale_target_blocks_paste() {
-    use popup::VmEffect;
-    let clips = popup_clips();
-    let mut vm = popup::PopupVm::new();
-    vm.set_clips(clips);
-    vm.set_target_valid(false);
-    let eff = vm.on_key(key("Enter", false, false, false));
-    assert!(
-        matches!(eff, VmEffect::None),
-        "stale target: Enter must yield None (never a mis-paste), got {eff:?}"
-    );
-    assert_eq!(vm.banner(), strings::text("popup.stale_target"));
 }
 
 #[test]

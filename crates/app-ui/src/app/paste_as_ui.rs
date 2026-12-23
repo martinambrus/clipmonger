@@ -26,7 +26,7 @@ impl PopupApp {
         id: Uuid,
     ) -> Option<(Uuid, TextTransform)> {
         let mut picked = None;
-        let enabled = self.qr.text_available(id) && self.vm.target_valid();
+        let enabled = self.qr.text_available(id);
         let menu = ui.add_enabled_ui(enabled, |ui| {
             ui.menu_button(strings::text("popup.paste_as"), |ui| {
                 for &(transform, label) in ACTIONS {
@@ -46,12 +46,10 @@ impl PopupApp {
     }
 
     pub(super) fn pick_transformed(&mut self, id: Uuid, transform: TextTransform) {
-        if self.vm.target_valid() {
-            self.feed(Event::PickAs {
-                id,
-                picked_ms: now_ms(),
-                transform,
-            });
-        }
+        self.feed(Event::PickAs {
+            id,
+            picked_ms: now_ms(),
+            transform,
+        });
     }
 }

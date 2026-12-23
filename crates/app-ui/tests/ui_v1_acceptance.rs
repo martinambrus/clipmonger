@@ -755,7 +755,6 @@ fn t910_tray_and_popup_model_ids_exist() {
     // Popup model ids used by the VM/banner/status paths.
     for id in [
         "popup.offline",
-        "popup.stale_target",
         "popup.count",
         "popup.paused",
         "popup.paste_blocked",
