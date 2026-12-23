@@ -20,7 +20,8 @@
 //!   window yields one clip, tagged `wayland`.
 //!
 //! SKIP contract: when Xvfb or sway is missing or does not come up, the
-//! test prints `SKIP ALL: <reason>` and passes. Every child (Xvfb, sway,
+//! test prints `SKIP ALL: <reason>` and passes; with
+//! `CLIPMONGER_XVFB_REQUIRED` set, a missing Xvfb fails it instead. Every child (Xvfb, sway,
 //! daemon) is killed and reaped on drop, also when an assertion fails.
 //! The daemon never sees the caller's session: its environment is cleared
 //! and rebuilt from the private display, compositor and temp dirs.
@@ -157,6 +158,21 @@ impl Drop for Xvfb {
         if ours {
             let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{}", self.display_no));
             let _ = std::fs::remove_file(lock);
+        }
+    }
+}
+
+/// A private display, or `None` to skip when the run does not require Xvfb.
+fn xvfb_or_skip() -> Option<Xvfb> {
+    match Xvfb::start() {
+        Ok(xvfb) => Some(xvfb),
+        Err(reason) => {
+            assert!(
+                std::env::var_os("CLIPMONGER_XVFB_REQUIRED").is_none(),
+                "required Xvfb unavailable: {reason}"
+            );
+            eprintln!("SKIP ALL: {reason}");
+            None
         }
     }
 }
@@ -641,12 +657,8 @@ fn t605_dual_backend_merge_xvfb_and_nested_sway() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Drop order (reverse of declaration): daemon, env, sway, Xvfb.
-    let xvfb = match Xvfb::start() {
-        Ok(xvfb) => xvfb,
-        Err(reason) => {
-            eprintln!("SKIP ALL: {reason}");
-            return;
-        }
+    let Some(xvfb) = xvfb_or_skip() else {
+        return;
     };
     let sway = match Sway::start() {
         Ok(sway) => sway,
@@ -757,12 +769,8 @@ fn t11_gnome_paused_route_drops_the_startup_x11_snapshot() {
     let _fixture = X11_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let xvfb = match Xvfb::start() {
-        Ok(xvfb) => xvfb,
-        Err(reason) => {
-            eprintln!("SKIP ALL: {reason}");
-            return;
-        }
+    let Some(xvfb) = xvfb_or_skip() else {
+        return;
     };
     let text = "t11 synthetic GNOME startup";
     let owner = X11Owner::copy(&xvfb.display, text).unwrap();
@@ -791,12 +799,8 @@ fn t11_gnome_connected_route_drops_startup_and_later_x11_mirrors() {
     let _fixture = X11_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let xvfb = match Xvfb::start() {
-        Ok(xvfb) => xvfb,
-        Err(reason) => {
-            eprintln!("SKIP ALL: {reason}");
-            return;
-        }
+    let Some(xvfb) = xvfb_or_skip() else {
+        return;
     };
     let text = "t11 synthetic extension startup";
     let owner = X11Owner::copy(&xvfb.display, text).unwrap();
