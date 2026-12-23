@@ -166,3 +166,37 @@ test('a missing PRIMARY selection is warned about once per Shell process', async
   await next.assist(request);
   assert.equal(warn.mock.callCount(), 1);
 });
+
+function clearing(holds: string) {
+  const h = harness();
+  const marked: unknown[] = [];
+  const capture = {
+    holds: (token: string) => token === holds,
+    clipboardToken: () => 'epoch:2',
+    emptyClipboard: (write: () => void) => write(),
+    markSelfWrite: (offers: unknown) => marked.push(offers),
+  };
+  return { ...h, assist: new h.Assist(capture), marked };
+}
+
+test('clear_if empties only the content its token names', () => {
+  const { assist, writes } = clearing('epoch:1');
+  assert.deepEqual(assist.replaceIf({ id: 3, token: 'other:1' }), { id: 3, result: 'changed' });
+  assert.deepEqual(writes, []);
+  assert.deepEqual(assist.replaceIf({ id: 4, token: 'epoch:1' }), { id: 4, result: 'done', token: 'epoch:2' });
+  assert.deepEqual(writes, [{ selection: 0, text: '' }]);
+});
+
+test('clear_if can put another clip there as our own write', () => {
+  const { assist, writes, marked } = clearing('epoch:1');
+  const done = assist.replaceIf({ id: 5, token: 'epoch:1', mime: 'text/plain', data_b64: 'bmV4dA==' });
+  assert.equal(done.result, 'done');
+  assert.deepEqual(writes, [{ selection: 0, text: 'next' }]);
+  assert.equal(marked.length, 1);
+});
+
+test('clear_if refuses a malformed request', () => {
+  const { assist, writes } = clearing('epoch:1');
+  assert.equal(assist.replaceIf({ id: 6 }).result, 'failed');
+  assert.deepEqual(writes, []);
+});

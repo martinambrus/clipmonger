@@ -42,8 +42,11 @@ impl LiveClipboard for WinLive {
         })))
     }
 
-    fn written_sequence(&self) -> Option<u32> {
-        *self.written.lock().unwrap_or_else(PoisonError::into_inner)
+    fn written_token(&self) -> Option<String> {
+        self.written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .map(|sequence| sequence.to_string())
     }
 }
 

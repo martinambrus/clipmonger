@@ -388,6 +388,12 @@ pub const CAPS_CHANGED_TOPIC: &str = "caps.changed";
 /// extension pulls with `paste.assist_chunk {id, seq}` (`{data_b64}`); the
 /// extension answers with `paste.assist_done {id, ok, injected, error?}`.
 pub const PASTE_ASSIST_TOPIC: &str = "paste.assist";
+/// Event topic the daemon pushes to the GNOME extension when a removed clip
+/// may still be on the clipboard: `{id, token}` empties it, with `mime` and
+/// `data_b64` puts that there instead, in both cases only while it holds what
+/// `token` names. The extension answers `clipboard.clear_done {id, result,
+/// token?}`, `result` being `done`, `changed` or `failed`.
+pub const CLIPBOARD_CLEAR_TOPIC: &str = "clipboard.clear_if";
 /// Event topic the daemon pushes after permanent clips or groups changed;
 /// the GNOME extension re-reads them to bind per-clip hotkeys on Wayland.
 pub const PERMANENTS_CHANGED_TOPIC: &str = "permanents.changed";

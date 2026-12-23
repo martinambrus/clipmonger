@@ -6,6 +6,8 @@
 use std::time::{Duration, Instant};
 
 #[cfg(linux_wayland)]
+use clipmonger_ipc::proto::methods::CLIPBOARD_CLEAR_TOPIC;
+#[cfg(linux_wayland)]
 use clipmonger_ipc::proto::methods::PASTE_ASSIST_TOPIC;
 use clipmonger_ipc::proto::methods::{
     ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
@@ -47,7 +49,7 @@ const ASSIST_WAIT: Duration = Duration::from_secs(3);
 /// Largest clip sent inline in the `paste.assist` push (base64 must fit
 /// one IPC frame); larger ones are pulled with `paste.assist_chunk`.
 #[cfg(linux_wayland)]
-const ASSIST_INLINE_BYTES: usize = 512 * 1024;
+pub(crate) const ASSIST_INLINE_BYTES: usize = 512 * 1024;
 /// Largest file list sent next to the payload (`files_b64`): with an
 /// inline payload at [`ASSIST_INLINE_BYTES`], both in base64 still fit one
 /// IPC line.
@@ -69,6 +71,8 @@ pub(crate) struct PopupTrigger {
     last_spawn: Option<Instant>,
     /// Extension pastes waiting for `paste.assist_done`, by request id.
     assists: std::collections::HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>,
+    /// Extension clipboard steps waiting for `clipboard.clear_done`.
+    clears: std::collections::HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>,
     /// Content hashes, as the extension reports them, of the last clip it
     /// pasted (the payload, and its file list when the extension may write
     /// that instead), and when: its capture of that write is not a new copy.
@@ -225,6 +229,9 @@ impl DaemonState {
                 format!("{operation}: {why}"),
             )));
         }
+        if let Some(token) = answer.get("token").and_then(serde_json::Value::as_str) {
+            self.name_written(&[(mime.to_string(), bytes.to_vec())], token);
+        }
         let files = files.filter(|_| answer["clipboard_only"] != true);
         let hashes = self.assist_capture_hashes(mime, bytes, files);
         self.warn_extension_outdated(&answer, &EXTENSION_WARNED);
@@ -353,6 +360,57 @@ impl DaemonState {
             .get("id")
             .and_then(serde_json::Value::as_u64)
             .and_then(|id| self.popup.lock().ok()?.assists.remove(&id));
+        let known = waiting.is_some_and(|tx| tx.send(params.clone()).is_ok());
+        serde_json::json!({"ok": known})
+    }
+
+    /// Whether an extension listens for `clipboard.clear_if`.
+    #[cfg(linux_wayland)]
+    pub(crate) fn extension_clears(&self) -> bool {
+        self.popup.lock().is_ok_and(|trigger| {
+            trigger
+                .hub
+                .as_ref()
+                .is_some_and(|hub| !hub.subscribers(CLIPBOARD_CLEAR_TOPIC).is_empty())
+        })
+    }
+
+    /// Push `params` on `clipboard.clear_if` and wait until `deadline` for
+    /// the answer.
+    #[cfg(linux_wayland)]
+    pub(crate) fn ask_extension_to_clear(
+        &self,
+        mut params: serde_json::Value,
+        deadline: Instant,
+    ) -> Option<serde_json::Value> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (hub, id) = {
+            let mut trigger = self.popup.lock().ok()?;
+            let hub = trigger.hub.clone()?;
+            trigger.next_assist = trigger.next_assist.wrapping_add(1);
+            let id = trigger.next_assist;
+            trigger.clears.insert(id, tx);
+            (hub, id)
+        };
+        params["id"] = serde_json::Value::from(id);
+        let answer = (hub.publish(CLIPBOARD_CLEAR_TOPIC, params) > 0)
+            .then(|| {
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .ok()
+            })
+            .flatten();
+        if let Ok(mut trigger) = self.popup.lock() {
+            trigger.clears.remove(&id);
+        }
+        answer
+    }
+
+    /// The extension's `clipboard.clear_done`.
+    pub(crate) fn clear_done(&self, params: &serde_json::Value) -> serde_json::Value {
+        let waiting = params
+            .get("id")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|id| self.popup.lock().ok()?.clears.remove(&id));
         let known = waiting.is_some_and(|tx| tx.send(params.clone()).is_ok());
         serde_json::json!({"ok": known})
     }
@@ -1290,6 +1348,10 @@ mod tests {
                 topic: PERMANENTS_CHANGED_TOPIC.to_string(),
                 exclusive: false,
             },
+            TopicRule {
+                topic: clipmonger_ipc::proto::methods::CLIPBOARD_CLEAR_TOPIC.to_string(),
+                exclusive: false,
+            },
         ]);
         state.attach_event_hub(hub.clone());
         let launches = Arc::new(AtomicUsize::new(0));
@@ -1459,6 +1521,127 @@ mod tests {
             }
         });
         seen_rx
+    }
+
+    /// A fake extension: answer every `clipboard.clear_if` with `result`.
+    #[cfg(linux_wayland)]
+    fn fake_clearer(
+        state: &DaemonState,
+        sock: &std::path::Path,
+        result: &'static str,
+    ) -> mpsc::Receiver<serde_json::Value> {
+        let mut stream = Client::connect(sock, TOKEN)
+            .expect("connect")
+            .subscribe(&["clipboard.clear_if"], json!({}))
+            .expect("clipboard.clear_if is not exclusive");
+        let replier = Client::connect(sock, TOKEN).expect("reply connect");
+        let (seen_tx, seen_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((_, params)) = stream.next_event() {
+                let _ = seen_tx.send(params.clone());
+                let _ = replier.call(
+                    "clipboard.clear_done",
+                    json!({"id":params["id"],"result":result,"token":"e:9"}),
+                );
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state
+            .popup
+            .lock()
+            .unwrap()
+            .hub
+            .as_ref()
+            .unwrap()
+            .subscribers("clipboard.clear_if")
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        seen_rx
+    }
+
+    /// The extension reports `text` under `token`; the new clip's id.
+    #[cfg(linux_wayland)]
+    fn report_text(state: &DaemonState, text: &str, token: &str) -> String {
+        let data = crate::encode_thumbnail_png(text.as_bytes());
+        let report =
+            json!({"event":{"sensitive":false},"payloads":{"text/plain":data},"token":token});
+        assert_eq!(
+            state.handle("capture.report", &report).unwrap()["accepted"],
+            true
+        );
+        let listed = state.handle("history.list", &json!({})).unwrap();
+        listed["clips"][0]["id"].as_str().unwrap().to_string()
+    }
+
+    #[cfg(linux_wayland)]
+    fn delete_clip(state: &DaemonState, id: &str) -> serde_json::Value {
+        state
+            .handle("history.delete", &json!({"clip": id}))
+            .unwrap()["clipboard"]
+            .clone()
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reported_clip_is_emptied_through_the_extension() {
+        for (answer, expected) in [("done", "emptied"), ("changed", "kept")] {
+            let (state, sock, _) = served("clear-if").await;
+            let seen = fake_clearer(&state, &sock, answer);
+            let id = report_text(&state, "reported", "e:4");
+            assert_eq!(delete_clip(&state, &id), expected, "{answer}");
+            let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(params["token"], "e:4");
+            assert!(params.get("data_b64").is_none(), "emptied, nothing sent");
+        }
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_listening_extension_the_clipboard_is_kept() {
+        let (state, _sock, _) = served("clear-if-none").await;
+        state.set_extension_connected(true);
+        let id = report_text(&state, "reported", "e:4");
+        assert_eq!(delete_clip(&state, &id), "kept");
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_extension_puts_the_next_clip_back() {
+        let (state, sock, _) = served("clear-if-next").await;
+        state.config.lock().unwrap().popup.put_back_after_delete = true;
+        let seen = fake_clearer(&state, &sock, "done");
+        let older = report_text(&state, "older", "e:1");
+        let newest = report_text(&state, "newest", "e:2");
+        assert_eq!(delete_clip(&state, &newest), "put_back");
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(params["data_b64"], crate::encode_thumbnail_png(b"older"));
+        assert_eq!(delete_clip(&state, &older), "emptied");
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(params["token"], "e:9", "named by the reply to the put-back");
+    }
+
+    #[cfg(linux_wayland)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_clip_copied_by_the_extension_is_emptied_with_it() {
+        let (state, sock, _) = served("clear-if-copied").await;
+        let _assist = fake_extension(&sock, |params| {
+            Some(json!({"id":params["id"],"ok":true,"injected":false,"token":"e:7"}))
+        });
+        let seen = fake_clearer(&state, &sock, "done");
+        let id = report_text(&state, "picked", "e:1");
+        report_text(&state, "later", "e:2");
+        state
+            .handle(
+                "paste.execute",
+                &json!({"clip": id, "deliver": "clipboard"}),
+            )
+            .unwrap();
+        assert_eq!(delete_clip(&state, &id), "emptied");
+        let params = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(params["token"], "e:7");
     }
 
     #[cfg(linux_wayland)]

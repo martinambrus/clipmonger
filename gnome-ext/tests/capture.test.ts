@@ -7280,3 +7280,57 @@ test('oversize text that fails to convert stays refused while a password may be 
     assert.equal(f.frames.length, 1, 'an unidentified copy is not reported');
   } finally { f.relay.stop(); }
 });
+
+// Emptying the clipboard of a removed clip: the daemon names the content by
+// the token the report carried.
+function t33Token(frame: Envelope): string { return (frame.params as any).token; }
+function t33Empty(f: ReturnType<typeof fixture>): void {
+  f.relay.emptyClipboard(() => { text = ''; mimeRead = () => [T26_TEXT]; t26Emit({}); });
+}
+
+t26Test('t33 a report names the content it was read from', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  const token = t33Token(f.frames[0]);
+  assert.equal(typeof token, 'string');
+  assert.equal(f.relay.holds(token), true);
+});
+t26Test('t33 a later copy makes the token stale', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  const token = t33Token(f.frames[0]);
+  t26Copy([T26_TEXT]);
+  assert.equal(f.relay.holds(token), false);
+});
+t26Test('t33 a token of an earlier run of the extension is stale', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  const token = t33Token(f.frames[0]);
+  const next = t26Restart(f);
+  try {
+    assert.equal(next.relay.holds(token), false);
+    assert.equal(next.relay.holds(next.relay.clipboardToken()!), true);
+  } finally { next.relay.stop(); }
+});
+t26Test('t33 the token follows the kept copy of a closed program, also unread', async f => {
+  await t26Reported(f);
+  const token = t33Token(f.frames[0]);
+  t26Quit();
+  assert.equal(f.relay.holds(token), true);
+  await f.poll();
+  assert.equal(f.relay.holds(token), true);
+  t26Copy([T26_TEXT]);
+  assert.equal(f.relay.holds(token), false);
+});
+t26Test('t33 a refused copy is named too, and its kept copy follows', async f => {
+  t26Copy([T26_TEXT, PASSWORD_HINT_MIME]); await f.poll();
+  const report = f.frames.find(frame => frame.method === 'capture.report')!;
+  assert.equal((report.params as any).event.sensitive, true);
+  t26Quit();
+  assert.equal(f.relay.holds(t33Token(report)), true);
+});
+t26Test('t33 emptying reports nothing, and the same text copied again is reported', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  const value = text;
+  t33Empty(f); await f.poll(); await f.poll();
+  assert.equal(f.frames.length, 1);
+  text = value; t26Copy([T26_TEXT]); await f.poll();
+  t26KeptText(f, 2, value);
+});

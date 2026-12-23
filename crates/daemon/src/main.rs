@@ -1353,6 +1353,10 @@ async fn async_main(args: Vec<String>) {
             exclusive: false,
         },
         clipmonger_ipc::server::TopicRule {
+            topic: clipmonger_ipc::proto::methods::CLIPBOARD_CLEAR_TOPIC.to_string(),
+            exclusive: false,
+        },
+        clipmonger_ipc::server::TopicRule {
             topic: clipmonger_ipc::proto::methods::PERMANENTS_CHANGED_TOPIC.to_string(),
             exclusive: false,
         },
