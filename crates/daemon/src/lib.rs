@@ -7649,7 +7649,7 @@ impl DaemonState {
         rows.into_iter()
             .map(|(id, chord)| {
                 if id == PLAIN_PASTE_ID {
-                    return (id, chord, "Paste as plain text".to_string());
+                    return (id, chord, "as plain text".to_string());
                 }
                 if id == IGNORE_NEXT_ID {
                     return (id, chord, "Ignore next copy".to_string());
