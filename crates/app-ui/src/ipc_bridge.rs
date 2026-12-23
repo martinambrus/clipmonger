@@ -282,7 +282,10 @@ impl Bridge {
         thread::spawn(move || {
             let mut transport = transport;
             while let Ok(cmd) = cmd_rx.recv() {
-                let outcome = transport.call(method_for(&cmd), &params_for(&cmd));
+                let method = method_for(&cmd);
+                let params = params_for(&cmd);
+                let outcome = params_supported(transport.as_mut(), method, &params)
+                    .and_then(|()| transport.call(method, &params));
                 let _ = evt_tx.send(handle(cmd, outcome));
                 if let Some(wake) = &wake {
                     wake();
@@ -290,6 +293,49 @@ impl Bridge {
             }
         });
         (cmd_tx, push_tx, evt_rx)
+    }
+}
+
+/// The `paste.execute` params every service version takes.
+const PASTE_BASE_PARAMS: &[&str] = &[
+    "clip",
+    "picked_ms",
+    "target",
+    "target_hwnd",
+    "gesture",
+    "deliver",
+];
+
+/// Refuse a paste whose newer params the running service would ignore. It is
+/// asked each time: the service may have been replaced since the last call.
+fn params_supported(
+    transport: &mut dyn Transport,
+    method: &str,
+    params: &Value,
+) -> Result<(), IpcError> {
+    if method != "paste.execute" {
+        return Ok(());
+    }
+    let extra: Vec<&str> = params
+        .as_object()
+        .into_iter()
+        .flat_map(serde_json::Map::keys)
+        .map(String::as_str)
+        .filter(|key| !PASTE_BASE_PARAMS.contains(key))
+        .collect();
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let status = transport.call("status", &serde_json::json!({}))?;
+    let advertised = status.get("paste_params").and_then(Value::as_array);
+    let known = |key: &&str| advertised.is_some_and(|list| list.iter().any(|item| item == key));
+    if extra.iter().all(known) {
+        Ok(())
+    } else {
+        Err(IpcError::new(
+            "unsupported",
+            crate::strings::text("popup.paste_as_daemon_old").to_string(),
+        ))
     }
 }
 

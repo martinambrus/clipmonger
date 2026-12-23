@@ -186,6 +186,11 @@ pub struct HistoryAddParams {
 pub struct HistoryAddResult {
     pub id: Uuid,
 }
+/// Optional `paste.execute` params added after the first release. A service
+/// that does not know one ignores it and pastes something else than asked, so
+/// `status` lists the ones it takes as `paste_params` and a client checks
+/// before it sends one.
+pub const PASTE_EXTRA_PARAMS: &[&str] = &["transform"];
 /// Paste request for `paste.execute`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasteExecuteParams {

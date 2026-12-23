@@ -18,6 +18,7 @@ use clipmonger_app_ui::push::Wake;
 use clipmonger_ipc::proto::methods::ShowPopupEvent;
 use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 /// Long enough for a loaded machine, short enough to fail a hung test.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -490,4 +491,78 @@ fn clipboard_only_paste_reply_produces_the_manual_paste_notice() {
             matches!(rx.recv_timeout(PATIENCE).unwrap(), UiEvent::PasteNotice(message) if message == "Copied — paste it yourself")
         );
     }
+}
+
+/// A service that answers `status` with one reply and records every method.
+struct Service {
+    status: Result<Value, IpcError>,
+    methods: Arc<Mutex<Vec<String>>>,
+}
+
+impl Transport for Service {
+    fn call(&mut self, method: &str, _params: &Value) -> Result<Value, IpcError> {
+        self.methods
+            .lock()
+            .expect("the method log")
+            .push(method.to_string());
+        if method == "status" {
+            self.status.clone()
+        } else {
+            Ok(json!({"pasted": true}))
+        }
+    }
+}
+
+/// The calls a command makes and the event it ends in.
+fn send_to(status: Result<Value, IpcError>, cmd: UiCmd) -> (Vec<String>, UiEvent) {
+    let methods = Arc::new(Mutex::new(Vec::new()));
+    let (commands, events) = Bridge::spawn(Box::new(Service {
+        status,
+        methods: methods.clone(),
+    }));
+    commands.send(cmd).expect("the bridge runs");
+    let event = events.recv_timeout(PATIENCE).expect("a reply event");
+    let methods = methods.lock().expect("the method log").clone();
+    (methods, event)
+}
+
+fn paste_upper() -> UiCmd {
+    UiCmd::PasteClipAs(
+        Uuid::from_u128(1),
+        None,
+        1,
+        None,
+        clipmonger_core::text_transform::TextTransform::Upper,
+    )
+}
+
+#[test]
+fn paste_as_is_not_sent_to_a_service_that_would_ignore_the_transform() {
+    for old in [json!({"up": true}), json!({"paste_params": []})] {
+        let (methods, event) = send_to(Ok(old), paste_upper());
+        assert_eq!(methods, ["status"]);
+        assert!(
+            matches!(&event, UiEvent::PasteFailed(message) if message.contains("older")),
+            "{event:?}"
+        );
+    }
+    let gone = IpcError::new("unavailable", "gone".to_string());
+    let (methods, event) = send_to(Err(gone), paste_upper());
+    assert_eq!(methods, ["status"]);
+    assert!(
+        matches!(&event, UiEvent::PasteFailed(message) if message == "gone"),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn paste_as_is_sent_once_the_service_advertises_the_transform() {
+    let current = json!({"paste_params": ["transform"]});
+    let (methods, event) = send_to(Ok(current), paste_upper());
+    assert_eq!(methods, ["status", "paste.execute"]);
+    assert!(!matches!(event, UiEvent::PasteFailed(_)), "{event:?}");
+
+    let plain = UiCmd::PasteClipTo(Uuid::from_u128(1), Some(7), 1, Some(9));
+    let (methods, _) = send_to(Ok(json!({})), plain);
+    assert_eq!(methods, ["paste.execute"]);
 }
