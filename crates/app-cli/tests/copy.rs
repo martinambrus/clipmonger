@@ -35,12 +35,38 @@ fn copy_requests_clipboard_delivery_for_history_and_permanent() {
         let (output, requests) = support::run(
             &[command, "chosen-id"],
             &[],
-            vec![(method, json!({"copied":true}))],
+            vec![
+                ("status", json!({"paste_params":["transform","deliver"]})),
+                (method, json!({"copied":true})),
+            ],
         );
         assert!(output.status.success());
         assert_eq!(
-            requests[1]["params"],
+            requests[2]["params"],
             json!({key:"chosen-id","deliver":"clipboard"})
         );
+    }
+}
+
+/// An older service ignores `deliver` and pastes into the focused window.
+#[cfg(unix)]
+#[test]
+fn copy_is_not_sent_to_a_service_that_would_paste_instead() {
+    use clipmonger_ipc::proto::IpcError;
+    use serde_json::json;
+    for command in ["copy", "copy-permanent"] {
+        for status in [
+            Ok(json!({"up":true})),
+            Ok(json!({"paste_params":["transform"]})),
+            Err(IpcError::new("unavailable", "gone".to_string())),
+        ] {
+            let (output, requests) =
+                support::run_with_replies(&[command, "chosen-id"], &[], vec![("status", status)]);
+            let methods: Vec<_> = requests.iter().map(|r| r["method"].clone()).collect();
+            assert_eq!(methods, ["hello", "status"]);
+            assert_eq!(output.status.code(), Some(1));
+            assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("older"));
+        }
     }
 }

@@ -70,6 +70,19 @@ pub fn run_with_replies(
             writeln!(reader.get_mut(), "{response}").unwrap();
             requests.push(request);
         }
+        // Whatever the CLI sends beyond the planned replies is recorded too,
+        // and refused so that it does not wait for an answer.
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let error = clipmonger_ipc::proto::IpcError::new("unplanned", "unplanned".to_string());
+            let response = json!({"v":"ipc/v1","id":request["id"],"kind":"res","error":error});
+            writeln!(reader.get_mut(), "{response}").unwrap();
+            requests.push(request);
+        }
         requests
     });
     let mut child = Command::new(env!("CARGO_BIN_EXE_clipmonger-cli"))
