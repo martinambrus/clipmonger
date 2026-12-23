@@ -120,6 +120,40 @@ fn runtime_origin(origin: &str) -> &'static str {
 /// for the envelope.
 const HISTORY_LIST_BUDGET: usize = 768 * 1024;
 
+/// The bytes `value` takes on the IPC line.
+fn wire_size(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |v| v.len())
+}
+
+/// Cut a clip's `search_text` so that the serialized clip takes at most
+/// [`HISTORY_LIST_BUDGET`] bytes, and mark it `search_text_cut`. Returns the
+/// new size, or `None` when the rest of the clip is too large by itself.
+fn cut_search_text(clip: &mut Value) -> Option<usize> {
+    let clip = clip.as_object_mut()?;
+    let Some(Value::String(mut text)) = clip.insert("search_text".into(), "".into()) else {
+        return None;
+    };
+    clip.insert("search_text_cut".into(), true.into());
+    let mut room = HISTORY_LIST_BUDGET.checked_sub(wire_size(clip))?;
+    let mut end = 0;
+    for (at, c) in text.char_indices() {
+        // What JSON writes for the character: escapes are longer than it.
+        let cost = match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => c.len_utf8(),
+        };
+        if cost > room {
+            break;
+        }
+        room -= cost;
+        end = at + c.len_utf8();
+    }
+    text.truncate(end);
+    clip.insert("search_text".into(), text.into());
+    Some(wire_size(clip))
+}
+
 /// Protocol tag written to the rendezvous file.
 pub const PROTOCOL: &str = "ipc/v1";
 #[cfg(linux_wayland)]
@@ -6185,6 +6219,9 @@ impl DaemonState {
             .clip_title(found)
             .map_err(|e| IpcError::new("backend", e.to_string()))?;
         let mut reply = serde_json::json!({"clip": clip, "title": title});
+        if !plain_text && wire_size(&reply["clip"]) > HISTORY_LIST_BUDGET {
+            cut_search_text(&mut reply["clip"]);
+        }
         if plain_text {
             let text = clipmonger_core::plain_text::plain_text(&payloads);
             if let Some(len) = text
@@ -6280,9 +6317,14 @@ impl DaemonState {
                 let mut bytes = 0_usize;
                 let mut truncated = false;
                 for clip in clips {
-                    let value = serde_json::to_value(&clip)
+                    let mut value = serde_json::to_value(&clip)
                         .map_err(|e| IpcError::new("internal", e.to_string()))?;
-                    let size = serde_json::to_vec(&value).map_or(usize::MAX, |v| v.len());
+                    let mut size = wire_size(&value);
+                    // Too large even for an empty page: paging by offset could
+                    // never get past it.
+                    if size > HISTORY_LIST_BUDGET && page.is_empty() {
+                        size = cut_search_text(&mut value).unwrap_or(size);
+                    }
                     if bytes.saturating_add(size) > HISTORY_LIST_BUDGET {
                         truncated = true;
                         break;
@@ -15024,6 +15066,79 @@ mod tests {
         let clips = reply["clips"].as_array().unwrap();
         assert!(!clips.is_empty() && clips.len() < 40, "{}", clips.len());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Store `texts`, oldest first.
+    fn store_texts(state: &super::DaemonState, texts: &[&str]) {
+        for text in texts {
+            assert!(state.ingest_capture(
+                "windows",
+                false,
+                &[("text/plain".to_string(), text.as_bytes().to_vec())]
+            ));
+        }
+    }
+
+    /// The row is a marked prefix of `text` that fills the budget.
+    fn assert_cut_row(row: &serde_json::Value, text: &str) {
+        assert_eq!(row["search_text_cut"], true);
+        let cut = row["search_text"].as_str().unwrap();
+        assert!(text.starts_with(cut) && cut.len() < text.len());
+        // Still longer than the preview, so no reader takes it for complete.
+        assert!(cut.len() > row["preview"].as_str().unwrap().len());
+        let size = serde_json::to_vec(row).unwrap().len();
+        assert!(size <= super::HISTORY_LIST_BUDGET, "{size} bytes");
+        assert!(size > super::HISTORY_LIST_BUDGET - 8, "{size} bytes");
+    }
+
+    #[test]
+    fn history_list_cuts_a_clip_too_large_for_a_page_and_pages_past_it() {
+        // Plain, and text that grows several times over when escaped.
+        for (name, text) in [
+            ("list-cut", "x".repeat(900 * 1024)),
+            (
+                "list-cut-escaped",
+                "\u{1}\"\\\n\u{e9}\u{20ac}".repeat(60 * 1024),
+            ),
+        ] {
+            let (_dir, state) = fresh_state(name);
+            store_texts(&state, &["older", &text]);
+            let first = state
+                .handle("history.list", &serde_json::json!({}))
+                .expect("list");
+            assert_eq!(first["clips"].as_array().unwrap().len(), 1, "{name}");
+            assert_eq!(first["truncated"], true);
+            assert_cut_row(&first["clips"][0], &text);
+            assert!(serde_json::to_vec(&first).unwrap().len() < 1_048_576);
+            let next = state
+                .handle("history.list", &serde_json::json!({"offset": 1}))
+                .expect("list");
+            assert_eq!(next["clips"][0]["search_text"], "older");
+            assert!(next["clips"][0].get("search_text_cut").is_none());
+            assert_eq!(next["truncated"], false);
+        }
+    }
+
+    #[test]
+    fn history_get_without_plain_text_stays_under_the_frame_limit() {
+        let (_dir, state) = fresh_state("get-cut");
+        let text = "line\n".repeat(2 * 1024 * 1024 / 5);
+        store_texts(&state, &[&text]);
+        // Not through `history.list`, whose own bound is tested above.
+        let id = state
+            .store_read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .list_history(1, 0, false)
+            .unwrap()[0]
+            .id;
+        let reply = state
+            .handle("history.get", &serde_json::json!({"clip": id}))
+            .expect("get");
+        let size = serde_json::to_vec(&reply).unwrap().len();
+        assert!(size < 1_048_576, "{size} bytes");
+        assert_cut_row(&reply["clip"], &text);
     }
 
     #[test]

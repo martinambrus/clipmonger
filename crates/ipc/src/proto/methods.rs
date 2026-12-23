@@ -42,7 +42,8 @@ pub struct HistoryListParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_removed: Option<bool>,
 }
-/// Clip page for `history.list`.
+/// Clip page for `history.list`. A clip too large for a page by itself comes
+/// with a shortened `search_text` and `"search_text_cut": true` in its row.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryListResult {
     #[serde(default)]
@@ -117,7 +118,9 @@ pub struct HistoryGetParams {
     pub plain_text: Option<bool>,
     /// Longest `plain_text` to return, 768 KiB when not given; a longer one is
     /// reported as `plain_text_len` instead. A text lookup returns the clip
-    /// with an empty `search_text`, so that the text travels once.
+    /// with an empty `search_text`, so that the text travels once. Without
+    /// `plain_text`, a too large `search_text` is shortened and marked as in
+    /// [`HistoryListResult`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_text_max_bytes: Option<u64>,
 }
