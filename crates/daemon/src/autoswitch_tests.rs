@@ -299,3 +299,22 @@ async fn an_x11_clip_hotkey_is_remembered_for_its_target() {
     );
     assert_eq!(rig.press(Some("editor")).as_deref(), Some("Work"));
 }
+
+/// `KWin`, Sway, Hyprland and COSMIC: no extension, the focus tracker says
+/// which program is in front.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tracked_focus_names_the_program_in_front() {
+    let dir = folder("tracked");
+    let rig = rig_with(&dir, "tracked.sock", json!({})).await;
+    rig.auto_switch(true);
+    assert_eq!(rig.call("status", json!({}))["target_program"], false);
+    rig.state.window_activated(vec!["org.kde.kate".to_string()]);
+    assert_eq!(rig.call("status", json!({}))["target_program"], true);
+    let work = rig.clip("Work");
+    // The stand-in names no program, so the tracker is what is left.
+    rig.paste("", &work);
+    assert_eq!(rig.press(None).as_deref(), Some("Work"));
+    rig.state
+        .window_activated(vec!["org.kde.konsole".to_string()]);
+    assert_eq!(rig.press(None), None);
+}
