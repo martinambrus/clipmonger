@@ -26,7 +26,7 @@ fn separator_text(separator: PasteSeparator) -> &'static str {
 impl DaemonState {
     /// The clips a `clips` param names, in its order; `None` for one that is
     /// gone.
-    fn requested_clips(&self, ids: &Value) -> Result<Vec<Option<uuid::Uuid>>, IpcError> {
+    pub(super) fn requested_clips(&self, ids: &Value) -> Result<Vec<Option<uuid::Uuid>>, IpcError> {
         let invalid = || IpcError::new("bad_params", "clips must list clip ids".to_string());
         ids.as_array()
             .filter(|list| !list.is_empty())

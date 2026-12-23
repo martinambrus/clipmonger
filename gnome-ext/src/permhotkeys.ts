@@ -9,7 +9,7 @@ import { wm } from 'resource:///org/gnome/shell/ui/main.js';
 import { permanentExecRequest } from './codec.js';
 import type { IpcClient } from './ipc.js';
 import type { PasteAssist } from './paste.js';
-import { bindPlan, type PermanentChord } from './permbind.js';
+import { bindPlan, grabFlags, type PermanentChord } from './permbind.js';
 import { isWaylandSession } from './session.js';
 
 export class PermanentHotkeys {
@@ -38,7 +38,7 @@ export class PermanentHotkeys {
     const plan = bindPlan(this.bound, wanted);
     for (const id of plan.release) this.release(display, id);
     for (const p of plan.grab) {
-      const action = display?.grab_accelerator?.(p.accel, Meta.KeyBindingFlags.NONE) ?? 0;
+      const action = display?.grab_accelerator?.(p.accel, grabFlags(Meta.KeyBindingFlags)) ?? 0;
       if (!action) { console.log(`clipmonger: permanent hotkey ${p.accel} is already in use`); continue; }
       wm.allowKeybinding(Meta.external_binding_name_for_action(action), Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW);
       this.bound[p.id] = p.accel;

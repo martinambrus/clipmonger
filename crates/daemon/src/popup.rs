@@ -788,6 +788,7 @@ pub fn run_hotkeys_with_activation<H: HotkeyManager>(
                 delay = Duration::from_millis(100);
                 let mut dispatched = false;
                 let mut drain_error = None;
+                let mut keep_owner = false;
                 if let Some(event) = ids.iter().find(|event| event.id == HotkeyId(1)) {
                     press(event.activation.clone());
                     dispatched = permanents.is_some();
@@ -799,7 +800,15 @@ pub fn run_hotkeys_with_activation<H: HotkeyManager>(
                                 if state.permanent_hotkeys().is_ok_and(|rows| {
                                     rows.iter().any(|row| row.0 == *clip && row.1 == *wanted)
                                 }) {
+                                    // A queue press keeps its grab, so the
+                                    // chord cannot reach the target while
+                                    // its clip is pasted.
+                                    keep_owner =
+                                        *clip == crate::PASTE_QUEUE_ID && !is_paste_chord(wanted);
                                     let mut pause = || {
+                                        if keep_owner {
+                                            return true;
+                                        }
                                         let Some(mut owner) = hotkeys.take() else {
                                             return false;
                                         };
@@ -824,11 +833,12 @@ pub fn run_hotkeys_with_activation<H: HotkeyManager>(
                     // Delivery can block while the foreground changes. Drop
                     // the rest of this batch and all events accumulated by
                     // this owner, then re-create it before accepting presses.
-                    if let Some(mut owner) = hotkeys.take() {
-                        if let Err(error) = owner.discard_pending() {
-                            drain_error = Some(error);
-                        }
-                        drop(owner);
+                    let mut owner = hotkeys.take();
+                    if let Some(Err(error)) = owner.as_mut().map(H::discard_pending) {
+                        drain_error = Some(error);
+                    }
+                    if keep_owner && drain_error.is_none() {
+                        hotkeys = owner;
                     }
                     if let Some(error) = drain_error {
                         report(ChordStatus::Refused(error.to_string()));
@@ -855,6 +865,12 @@ pub fn run_hotkeys_with_activation<H: HotkeyManager>(
             }
         }
     }
+}
+
+/// Whether the paste keystroke itself would fire `chord`: held grabbed, it
+/// would swallow the paste.
+fn is_paste_chord(chord: &str) -> bool {
+    chord_key(chord).is_some_and(|(mods, key)| key == "v" && !mods.iter().any(|m| m == "alt"))
 }
 
 #[derive(Default)]
@@ -2524,6 +2540,43 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_of_the_paste_queue_is_pushed() {
+        let (state, sock, _launches) = served("queue-push").await;
+        state.set_profile_dir(sock.parent().expect("profile folder"));
+        state
+            .ingest_capture_checked(
+                "x11",
+                false,
+                &[("text/plain;charset=utf-8".to_string(), b"queued".to_vec())],
+            )
+            .unwrap();
+        let history = state.handle("history.list", &json!({})).unwrap();
+        let clip = history["clips"][0]["id"].clone();
+        let mut events = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[CAPS_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((topic, _)) = events.next_event() {
+                if tx.send(topic).is_err() {
+                    break;
+                }
+            }
+        });
+        for (method, params) in [
+            ("paste.queue_start", json!({"clips": [clip]})),
+            ("history.delete", json!({"clip": clip})),
+        ] {
+            state.handle(method, &params).expect(method);
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(5)).expect(method),
+                CAPS_CHANGED_TOPIC
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_ignore_next_press_only_arms_ignore_next() {
         let (state, sock, _launches) = served("ignore-next-press").await;
         state.set_profile_dir(sock.parent().expect("profile folder"));
@@ -2864,6 +2917,81 @@ mod hotkey_recovery_tests {
             |_, _, _| unreachable!(),
         );
         assert_eq!(received, Some(222));
+    }
+
+    /// Fires the first permanent chord on every poll and counts the drains.
+    struct Repeating(Arc<AtomicUsize>);
+    impl HotkeyManager for Repeating {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn register(&mut self, _: HotkeyId, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn unregister(&mut self, _: HotkeyId) -> Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self, _: Duration) -> Result<Vec<HotkeyId>> {
+            Ok(vec![HotkeyId(2)])
+        }
+        fn discard_pending(&mut self) -> Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// Owners made and drains seen over two presses of the queue chord.
+    fn two_queue_presses(tag: &str, chord: &str) -> (usize, usize) {
+        let (dir, state) = crate::tests::fresh_state(tag);
+        state.set_profile_dir(&dir.0);
+        state
+            .handle(
+                "config.set",
+                &serde_json::json!({"key": "popup.queue_hotkey", "value": chord}),
+            )
+            .expect("config.set");
+        let stop = AtomicBool::new(false);
+        let drains = Arc::new(AtomicUsize::new(0));
+        let mut owners = 1;
+        let mut presses = 0;
+        let mut rounds = 0;
+        run_hotkeys_with_activation(
+            Some(Repeating(drains.clone())),
+            &stop,
+            || {
+                owners += 1;
+                Ok(Repeating(drains.clone()))
+            },
+            || "ctrl+alt+h".into(),
+            // Ends the loop when the chord is not bound at all.
+            || {
+                rounds += 1;
+                if rounds == 20 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            },
+            |_| {},
+            |_| unreachable!(),
+            |_| {},
+            Some(&state),
+            |id, _, pause| {
+                assert_eq!(id, crate::PASTE_QUEUE_ID);
+                assert!(pause(), "delivery may proceed");
+                presses += 1;
+                if presses == 2 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            },
+        );
+        (owners, drains.load(Ordering::SeqCst))
+    }
+
+    /// A chord that stays grabbed cannot reach the target while its clip is
+    /// pasted, and what was pressed meanwhile is dropped.
+    #[test]
+    fn a_queue_press_keeps_its_grab_and_drops_presses_made_meanwhile() {
+        assert_eq!(two_queue_presses("queue-grab", "ctrl+alt+q"), (1, 2));
+        // A paste chord as the queue chord would be swallowed by its own grab.
+        let (owners, _) = two_queue_presses("queue-grab-paste", "ctrl+v");
+        assert!(owners > 1, "{owners}");
     }
 
     struct Manager {

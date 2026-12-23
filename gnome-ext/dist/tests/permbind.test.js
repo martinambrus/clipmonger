@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePermanents, bindPlan } from '../src/permbind.js';
+import { parsePermanents, bindPlan, grabFlags } from '../src/permbind.js';
 test('parsePermanents keeps permanents with a parseable hotkey', () => {
     assert.deepEqual(parsePermanents({ permanents: [
             { id: 'a', name: 'Sig', hotkey: 'ctrl+alt+1' },
@@ -23,4 +23,8 @@ test('bindPlan grabs new, releases removed and rebinds changed chords', () => {
     assert.deepEqual(plan.grab, [{ id: 'b', accel: '<Control><Alt>3' }, { id: 'c', accel: '<Control><Alt>4' }]);
     assert.deepEqual(bindPlan(bound, []).release, ['a', 'b']);
     assert.deepEqual(bindPlan({}, []).grab, []);
+});
+test('a held chord fires once: the grab ignores autorepeat', () => {
+    assert.equal(grabFlags({ NONE: 0, IGNORE_AUTOREPEAT: 16 }), 16);
+    assert.equal(grabFlags({ NONE: 0 }), 0);
 });
