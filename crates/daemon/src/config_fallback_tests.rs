@@ -208,3 +208,121 @@ fn retention_purges_nothing_while_the_limits_are_unknown() {
     let state = start(&dir);
     assert_eq!(state.enforce_retention_now().unwrap(), 0);
 }
+
+const BLANK: [&str; 2] = ["", " \r\n\t\n"];
+
+fn last_good_copy(profile: &Path) -> Option<String> {
+    std::fs::read_to_string(profile.join("config.toml.last-good")).ok()
+}
+
+/// Two polls are what a settled file needs to be taken.
+fn poll_twice(state: &DaemonState) -> bool {
+    let first = state.poll_config_file();
+    let second = state.poll_config_file();
+    first.is_some() || second.is_some()
+}
+
+#[test]
+fn a_blank_file_keeps_the_last_good_privacy_settings() {
+    for blank in BLANK {
+        let dir = profile("blank");
+        write_config(&dir, GOOD);
+        drop(start(&dir));
+        write_config(&dir, blank);
+        let state = start(&dir);
+        assert!(!copy(&state, "a secret text"), "never-store pattern lost");
+        assert!(copy(&state, "ordinary"));
+        assert_eq!(status(&state)["settings_file"]["using"], "last_good");
+        assert_eq!(last_good_copy(&dir).as_deref(), Some(GOOD));
+        assert_eq!(read_config(&dir), blank);
+    }
+}
+
+#[test]
+fn first_start_with_a_blank_file_stores_copies() {
+    for blank in BLANK {
+        let dir = profile("blank-first");
+        write_config(&dir, blank);
+        let state = start(&dir);
+        assert!(copy(&state, "ordinary"));
+        assert_eq!(status(&state)["settings_file"], Value::Null);
+        assert_eq!(last_good_copy(&dir), None, "a blank file was kept");
+    }
+}
+
+#[test]
+fn a_blank_last_good_copy_is_not_used() {
+    for blank in BLANK {
+        let dir = profile("blank-copy");
+        write_config(&dir, BROKEN);
+        std::fs::write(dir.join("config.toml.last-good"), blank).unwrap();
+        let state = start(&dir);
+        assert!(!copy(&state, "ordinary"));
+        assert_eq!(status(&state)["settings_file"]["using"], "nothing");
+    }
+}
+
+#[test]
+fn a_blank_file_never_ends_a_fallback() {
+    for good_copy in [true, false] {
+        let dir = profile("blank-poll");
+        if good_copy {
+            write_config(&dir, GOOD);
+            drop(start(&dir));
+        }
+        write_config(&dir, BROKEN);
+        let state = start(&dir);
+        for blank in BLANK {
+            write_config(&dir, blank);
+            assert!(!poll_twice(&state), "good_copy={good_copy}");
+        }
+        assert!(!copy(&state, "a secret text"), "good_copy={good_copy}");
+        assert!(!status(&state)["settings_file"].is_null());
+        write_config(&dir, GOOD);
+        assert!(poll_twice(&state));
+        assert!(copy(&state, "ordinary"));
+    }
+}
+
+#[cfg(unix)]
+fn link_config(profile: &Path, target: &Path) {
+    let _ = std::fs::remove_file(profile.join("config.toml"));
+    std::os::unix::fs::symlink(target, profile.join("config.toml")).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_without_a_target_is_not_a_missing_file() {
+    for good_copy in [true, false] {
+        let dir = profile("dangling");
+        if good_copy {
+            write_config(&dir, GOOD);
+            drop(start(&dir));
+        }
+        link_config(&dir, &dir.join("gone.toml"));
+        let state = start(&dir);
+        assert!(!copy(&state, "a secret text"), "good_copy={good_copy}");
+        let using = if good_copy { "last_good" } else { "nothing" };
+        assert_eq!(status(&state)["settings_file"]["using"], using);
+        std::fs::write(dir.join("gone.toml"), GOOD).unwrap();
+        assert!(poll_twice(&state));
+        assert!(copy(&state, "ordinary"));
+        assert!(!copy(&state, "a secret text"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_losing_its_target_keeps_the_fallback_until_the_link_is_removed() {
+    let dir = profile("dangling-poll");
+    let target = dir.join("target.toml");
+    std::fs::write(&target, BROKEN).unwrap();
+    link_config(&dir, &target);
+    let state = start(&dir);
+    std::fs::remove_file(&target).unwrap();
+    assert!(!poll_twice(&state));
+    assert!(!copy(&state, "ordinary"));
+    std::fs::remove_file(dir.join("config.toml")).unwrap();
+    assert!(poll_twice(&state));
+    assert!(copy(&state, "ordinary"));
+}

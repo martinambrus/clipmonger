@@ -41,12 +41,21 @@ impl DaemonState {
     /// settings never get weaker by accident.
     #[must_use]
     pub fn load_profile_config(profile: &Path) -> Config {
-        let problem = match Config::load(&profile.join(CONFIG_FILE)) {
+        let file = profile.join(CONFIG_FILE);
+        let kept = last_good(&profile.join(LAST_GOOD_FILE));
+        let problem = match Config::load(&file) {
             Ok(config) => {
-                let Some(problem) = file_problem(&config).cloned() else {
+                if let Some(problem) = file_problem(&config) {
+                    problem.clone()
+                } else if is_dangling_link(&file) {
+                    // `Config::load` takes it for a missing file.
+                    unusable("unreadable")
+                } else if kept.is_some() && fs::read(&file).is_ok_and(|bytes| is_blank(&bytes)) {
+                    // What a crash or a full disk leaves of real settings.
+                    unusable("empty file")
+                } else {
                     return config;
-                };
-                problem
+                }
             }
             Err(error) => {
                 let _ = global_emit(
@@ -55,13 +64,10 @@ impl DaemonState {
                     "startup.config_failed",
                     &[("class", core_class(&error))],
                 );
-                ConfigLoadProblem {
-                    key: CONFIG_FILE.into(),
-                    reason: "unreadable".into(),
-                }
+                unusable("unreadable")
             }
         };
-        let (mut config, fallback) = if let Some(kept) = last_good(&profile.join(LAST_GOOD_FILE)) {
+        let (mut config, fallback) = if let Some(kept) = kept {
             (kept, FileFallback::LastGood)
         } else {
             let mut config = Config::default();
@@ -82,7 +88,7 @@ impl DaemonState {
             return;
         };
         let target = profile.join(LAST_GOOD_FILE);
-        if !Config::is_toml_table(&bytes) || fs::read(&target).is_ok_and(|kept| kept == bytes) {
+        if !holds_settings(&bytes) || fs::read(&target).is_ok_and(|kept| kept == bytes) {
             return;
         }
         if let Err(error) = ConfigStage::create(&target, &bytes).and_then(ConfigStage::commit) {
@@ -96,7 +102,7 @@ impl DaemonState {
         }
     }
 
-    /// Leave a fallback once config.toml is readable again or gone. Acts only
+    /// Leave a fallback once config.toml holds settings again or is gone. Acts only
     /// when two polls in a row see the same, so that a file still being
     /// written is not taken. Returns the autostart wish of settings it
     /// published.
@@ -106,8 +112,13 @@ impl DaemonState {
         let file = profile.join(CONFIG_FILE);
         // `None` is a file that cannot be used yet.
         let look = || match fs::read(&file) {
-            Ok(bytes) if Config::is_toml_table(&bytes) => Some(ConfigSeen::Readable(bytes)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(ConfigSeen::Removed),
+            // A blank file may be an editor between truncating and writing.
+            Ok(bytes) if holds_settings(&bytes) => Some(ConfigSeen::Readable(bytes)),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && !is_dangling_link(&file) =>
+            {
+                Some(ConfigSeen::Removed)
+            }
             _ => None,
         };
         let seen = look();
@@ -286,9 +297,30 @@ fn file_problem(config: &Config) -> Option<&ConfigLoadProblem> {
         .find(|problem| problem.key == CONFIG_FILE)
 }
 
+fn unusable(reason: &str) -> ConfigLoadProblem {
+    ConfigLoadProblem {
+        key: CONFIG_FILE.into(),
+        reason: reason.into(),
+    }
+}
+
+fn is_blank(bytes: &[u8]) -> bool {
+    bytes.trim_ascii().is_empty()
+}
+
+/// A blank file parses as a table but says nothing about the user's wishes.
+fn holds_settings(bytes: &[u8]) -> bool {
+    !is_blank(bytes) && Config::is_toml_table(bytes)
+}
+
+fn is_dangling_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        && fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn last_good(path: &Path) -> Option<Config> {
     // `Config::load` takes a missing file for clean defaults.
-    if !fs::read(path).is_ok_and(|bytes| Config::is_toml_table(&bytes)) {
+    if !fs::read(path).is_ok_and(|bytes| holds_settings(&bytes)) {
         return None;
     }
     Config::load(path)
