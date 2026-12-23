@@ -434,10 +434,18 @@ impl ClipSets {
     }
 
     /// Hotkey cycling: move to the next clip, opening the next set past the
-    /// end of the open one; headers are passed over.
+    /// end of the open one; headers are passed over. On a permanent clip it
+    /// walks that group and stops at its end.
     pub fn next_clip(&mut self) {
         let items = self.items();
         let start = self.selected_index(&items).map_or(0, |index| index + 1);
+        if let Some(Item::Permanent { group, .. }) = self.selected() {
+            if matches!(items.get(start), Some(Item::Permanent { group: next, .. }) if *next == group)
+            {
+                self.select(&items, start);
+            }
+            return;
+        }
         if let Some(index) = (start..items.len())
             .find(|&index| matches!(items[index], Item::Pinned(_) | Item::Clip(_)))
         {
@@ -653,6 +661,32 @@ mod tests {
         sets.next_clip();
         assert_eq!(sets.open_set(), 1);
         assert_eq!(sets.selected_clip(), Some(Uuid::from_u128(106)));
+    }
+
+    #[test]
+    fn hotkey_cycling_walks_an_opened_permanent_group() {
+        // AutoSwitch opens the popup on a group, with its first clip selected.
+        let mut sets = history(7, false);
+        let clips = |from: u128| (from..from + 3).map(|n| (Uuid::from_u128(n), format!("{n}")));
+        sets.set_groups(vec![
+            Group {
+                name: "Work".into(),
+                clips: clips(900).collect(),
+            },
+            Group {
+                name: "Home".into(),
+                clips: clips(950).collect(),
+            },
+        ]);
+        assert!(sets.show_group(Some("Work")));
+        let on = |sets: &ClipSets| match sets.selected() {
+            Some(Item::Permanent { group, clip }) => (group, clip),
+            other => panic!("a permanent clip, not {other:?}"),
+        };
+        for expected in [1, 2, 2] {
+            sets.next_clip();
+            assert_eq!(on(&sets), (0, expected));
+        }
     }
 
     #[test]
