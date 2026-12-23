@@ -150,9 +150,9 @@ impl DaemonState {
 
     /// The program of the window a popup press goes to. `captured` is what
     /// the X11 capture of the press read, `extension` what the GNOME
-    /// extension reported; elsewhere the target itself is asked. A Wayland
-    /// session without the extension says nothing: `XWayland` would name a
-    /// window that need not be in front.
+    /// extension reported; elsewhere the target itself or the Wayland focus
+    /// tracker is asked. A Wayland session never trusts `XWayland`, which
+    /// would name a window that need not be in front.
     #[allow(unused_variables, clippy::needless_pass_by_value)]
     pub(crate) fn program_of_press(
         &self,
@@ -170,6 +170,8 @@ impl DaemonState {
             if crate::x11_session() && self.caps.has_backend("x11") {
                 return captured;
             }
+            #[cfg(linux_wayland)]
+            let extension = extension.or_else(|| self.tracked_program());
             extension
         }
     }
@@ -193,20 +195,35 @@ impl DaemonState {
             })?;
             self.program_of_window(target)
         }
-        #[cfg(linux_x11)]
+        #[cfg(not(any(all(windows, feature = "backend-windows"), macos_backend)))]
         {
-            if !(crate::x11_session() && self.caps.has_backend("x11")) {
-                return None;
+            #[cfg(linux_x11)]
+            if crate::x11_session() && self.caps.has_backend("x11") {
+                let foreground = clipmonger_backend_x11::X11Foreground::connect(None).ok()?;
+                let target = match target {
+                    Some(window) => foreground.target_for_window(window),
+                    None => foreground.capture_target(),
+                };
+                return Some(target.ok()?.app.exe);
             }
-            let foreground = clipmonger_backend_x11::X11Foreground::connect(None).ok()?;
-            let target = match target {
-                Some(window) => foreground.target_for_window(window),
-                None => foreground.capture_target(),
-            };
-            Some(target.ok()?.app.exe)
+            #[cfg(linux_wayland)]
+            return self.tracked_program();
+            #[cfg(not(linux_wayland))]
+            None
         }
-        #[cfg(not(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend)))]
-        None
+    }
+
+    /// The window in front as the `KWin` script or the toplevel tracker saw
+    /// it (Wayland other than GNOME, which has neither).
+    #[cfg(linux_wayland)]
+    fn tracked_program(&self) -> Option<String> {
+        let focus = self.focus.lock().ok()?;
+        focus
+            .target
+            .as_ref()?
+            .iter()
+            .find(|id| !id.is_empty())
+            .cloned()
     }
 
     #[cfg(all(windows, feature = "backend-windows"))]
@@ -242,7 +259,8 @@ impl DaemonState {
             return true;
         }
         #[cfg(linux_wayland)]
-        return self.extension_names_programs();
+        return self.extension_names_programs()
+            || self.focus.lock().is_ok_and(|focus| focus.tracking);
         #[cfg(not(linux_wayland))]
         false
     }

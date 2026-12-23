@@ -274,7 +274,7 @@ impl DaemonState {
             .unwrap_or(false);
         let mut result = serde_json::json!({"pasted": true, "injected": injected});
         if injected {
-            if let Some(program) = answer["programs"][0].as_str() {
+            if let Some(program) = answer["programs"][0].as_str().filter(|id| !id.is_empty()) {
                 result["program"] = serde_json::Value::from(program);
             }
         }
