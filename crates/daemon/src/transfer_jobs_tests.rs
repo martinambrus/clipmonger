@@ -934,3 +934,56 @@ fn a_zips_settings_are_not_applied_over_a_change_made_since_the_plan() {
     assert_eq!(max_items(&to), 750);
     assert_eq!(previews(&to), [""; 0]);
 }
+
+/// Records are filtered while they are staged, so a commit under other
+/// privacy settings would store what they now keep out.
+#[test]
+fn a_privacy_change_during_an_import_imports_nothing() {
+    let changes = [
+        ("privacy.ignore_patterns", json!(["secret"])),
+        ("privacy.strict", json!(true)),
+        ("privacy.denylist", json!(["vault"])),
+        ("monitor.ignores", json!(["vault"])),
+        ("privacy.rules", json!([{"app": "vault", "store": false}])),
+        ("monitor.formats", json!(["text/html"])),
+        ("monitor.max_bytes", json!(3)),
+        ("monitor.format_limits", json!({"text": 3})),
+    ];
+    for (key, value) in changes {
+        let (_dir, to, _jobs) = daemon("midway", "");
+        let out = outside("midway");
+        let file = lines(&out, &[json!({"text": "secret", "source_app": "vault"})]);
+        let plan = run(&to, "transfer.plan", &json!({"path": file}));
+        let (waiting, go) = pause(&to);
+        let job = call(&to, "transfer.apply", &apply_params(&file, &plan, false));
+        waiting.recv_timeout(Duration::from_secs(60)).unwrap();
+        call(&to, "config.set", &json!({"key": key, "value": value}));
+        go.send(()).unwrap();
+        let status = finish(&to, &job);
+        assert_eq!(
+            status["error"]["code"], "privacy_changed",
+            "{key}: {status}"
+        );
+        assert_eq!(previews(&to), [""; 0], "{key}");
+    }
+}
+
+/// Holds today's behaviour: only what decides about content stops an import.
+#[test]
+fn another_change_during_an_import_does_not_stop_it() {
+    let (_dir, to, _jobs) = daemon("unrelated", "");
+    let out = outside("unrelated");
+    let file = lines(&out, &[json!({"text": "kept"})]);
+    let plan = run(&to, "transfer.plan", &json!({"path": file}));
+    let (waiting, go) = pause(&to);
+    let job = call(&to, "transfer.apply", &apply_params(&file, &plan, false));
+    waiting.recv_timeout(Duration::from_secs(60)).unwrap();
+    call(
+        &to,
+        "config.set",
+        &json!({"key": "popup.preview_width", "value": 40}),
+    );
+    go.send(()).unwrap();
+    assert_eq!(finish(&to, &job)["state"], "done");
+    assert_eq!(previews(&to), ["kept"]);
+}
