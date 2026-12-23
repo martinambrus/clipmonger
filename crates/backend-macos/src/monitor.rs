@@ -74,6 +74,10 @@ fn observe(
     if access == PasteboardAccess::Denied {
         return None;
     }
+    // An emptied pasteboard is no copy, whatever app is in front.
+    if types.is_empty() {
+        return None;
+    }
     let offers: Vec<FormatOffer> = mime::offers_for(types, names)
         .into_iter()
         .map(|mime| FormatOffer {
@@ -284,6 +288,29 @@ mod tests {
         assert!(!event.sensitive);
         let mimes: Vec<&str> = event.offers.iter().map(|o| o.mime.as_str()).collect();
         assert_eq!(mimes, [mime::TEXT, mime::HTML]);
+    }
+
+    #[test]
+    fn an_emptied_pasteboard_is_nothing_even_with_a_denylisted_app_in_front() {
+        let opts = MonitorOpts {
+            denylist: vec!["1password".into()],
+            ..MonitorOpts::default()
+        };
+        let app = RunningApp {
+            pid: 9,
+            executable: None,
+            bundle_id: None,
+            name: Some("1Password".into()),
+        };
+        let event = observe(
+            4,
+            PasteboardAccess::Unrestricted,
+            &[],
+            Some(&app),
+            &opts,
+            &test_names(),
+        );
+        assert!(event.is_none(), "{event:?}");
     }
 
     #[test]
