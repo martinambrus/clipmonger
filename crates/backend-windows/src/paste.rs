@@ -21,6 +21,12 @@ pub enum DeliveryRoute {
     Inject,
 }
 
+/// Length of stored text as `popup.unicode_limit` counts it.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn typed_len(text: &[u8]) -> usize {
+    String::from_utf8_lossy(text).chars().count()
+}
+
 /// Pick the delivery route: clipboard-first always uses the clipboard;
 /// otherwise text within `unicode_limit` injects and everything else
 /// (oversized or non-text payloads) uses the clipboard.
@@ -71,7 +77,7 @@ impl WinPaste {
         }
     }
 
-    /// Create with the `popup.unicode_limit` byte budget.
+    /// Create with the `popup.unicode_limit` character limit.
     #[must_use]
     pub fn new(unicode_limit: usize) -> Self {
         Self {
@@ -160,7 +166,7 @@ impl WinPaste {
                 .iter()
                 .find(|(mime, _)| mime.starts_with("text/plain"))
                 .map(|(_, bytes)| bytes.clone());
-            match self.route_for(text.as_ref().map(Vec::len)) {
+            match self.route_for(text.as_deref().map(typed_len)) {
                 DeliveryRoute::Copy => unreachable!("copy returned before focus changed"),
                 DeliveryRoute::Inject => inject_text(&text.unwrap_or_default())
                     .map_err(|detail| Error::Io(format!("unicode inject failed: {detail}"))),
@@ -569,6 +575,22 @@ mod tests {
             DeliveryRoute::Clipboard
         );
         assert_eq!(delivery_route(false, None, 10), DeliveryRoute::Clipboard);
+    }
+
+    #[test]
+    fn the_typing_limit_counts_characters_not_bytes() {
+        let paste = WinPaste::new(4).with_method(PasteMethod::Type);
+        for text in ["abcd", "éééé", "漢字漢字", "😀😀😀😀"] {
+            assert_eq!(
+                paste.route_for(Some(typed_len(text.as_bytes()))),
+                DeliveryRoute::Inject,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            paste.route_for(Some(typed_len("ééééé".as_bytes()))),
+            DeliveryRoute::Clipboard
+        );
     }
 }
 
