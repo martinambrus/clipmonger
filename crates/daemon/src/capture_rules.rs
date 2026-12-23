@@ -66,7 +66,14 @@ pub(super) fn report_windows<'a>(event: &'a Value, ids: &[&'a str]) -> Vec<Vec<&
                 })
                 .collect::<Option<Vec<Vec<&str>>>>()
         });
-    windows.unwrap_or_else(|| vec![ids.to_vec()])
+    match windows {
+        // The flat list too: what cannot be read above must not lift a rule.
+        Some(mut windows) => {
+            windows.push(ids.to_vec());
+            windows
+        }
+        None => vec![ids.to_vec()],
+    }
 }
 
 impl DaemonState {
@@ -269,6 +276,19 @@ impl DaemonState {
         if let Ok(mut slots) = self.sensitive_text.lock() {
             slots.ruled[slot(origin)] = text.map(sensitive_text_hash);
         }
+    }
+
+    /// Remember the text of a copy that a rule refused after reading it.
+    pub(super) fn remember_ruled_payloads(&self, primary: bool, payloads: &[(String, Vec<u8>)]) {
+        let origin = if primary {
+            CaptureOrigin::Primary
+        } else {
+            CaptureOrigin::Clipboard
+        };
+        let text = payloads
+            .iter()
+            .find(|(mime, _)| mime.split(';').next().map(str::trim) == Some("text/plain"));
+        self.remember_ruled_text(origin, text.map(|(_, bytes)| bytes.as_slice()));
     }
 
     /// Count and note a refusal. Only a rule that names the program uses up

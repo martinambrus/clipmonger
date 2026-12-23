@@ -4492,8 +4492,8 @@ impl DaemonState {
             left_out = skipped;
             *trimmed.to_mut() = kept;
         }
-        let pattern_left_out = self.ignored_by_pattern(&left_out)
-            || self.ignored_by_rule_pattern(&extras.rules.patterns, &left_out);
+        let rule_left_out = self.ignored_by_rule_pattern(&extras.rules.patterns, &left_out);
+        let pattern_left_out = rule_left_out || self.ignored_by_pattern(&left_out);
         let had_payloads = !trimmed.is_empty();
         if !had_payloads && !left_out.is_empty() {
             if pattern_left_out {
@@ -4521,9 +4521,9 @@ impl DaemonState {
             return Ok(IngestOutcome::Skipped("blank"));
         }
         // Privacy refusals leave Ignore next armed for a storable copy.
-        let ignored_by_pattern = pattern_left_out
-            || self.ignored_by_pattern(payloads)
-            || self.ignored_by_rule_pattern(&extras.rules.patterns, payloads);
+        let ruled_pattern = self.ignored_by_rule_pattern(&extras.rules.patterns, payloads);
+        let ignored_by_pattern =
+            pattern_left_out || ruled_pattern || self.ignored_by_pattern(payloads);
         // A deferred Office picture is still part of the copy. Let its existing
         // read and storage path run rather than discard it based on text alone.
         let compare = capture
@@ -4539,6 +4539,11 @@ impl DaemonState {
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
         if ignored_by_pattern {
+            // A keeper offering this copy again names another program or
+            // none, so the rule's pattern would not be asked.
+            if ruled_pattern || rule_left_out {
+                self.remember_ruled_payloads(extras.primary, payloads);
+            }
             return self
                 .count_privacy_skip("pattern", capture, extras.initial, extras.primary)
                 .map(|_| IngestOutcome::Skipped("pattern"));
