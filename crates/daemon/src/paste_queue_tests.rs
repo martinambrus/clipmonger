@@ -348,3 +348,14 @@ fn a_held_chord_pastes_once() {
     assert_eq!(*delivered.lock().unwrap(), [b"a".to_vec()]);
     assert_eq!(remaining(&state), 2);
 }
+
+#[cfg(linux_wayland)]
+#[test]
+fn the_plain_text_shortcut_is_named_once_over_the_portal() {
+    let (dir, state) = fresh_state("plain-hotkey-label");
+    state.set_profile_dir(&dir.0);
+    set(&state, "popup.plain_paste_hotkey", CHORD);
+    let bindings = crate::portal::plan_bindings("", &state.portal_permanents());
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0].label, "Clipmonger: paste as plain text");
+}
