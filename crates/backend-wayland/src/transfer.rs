@@ -63,6 +63,18 @@ pub(crate) fn offered_types(
     })
 }
 
+/// Run a write or clear under the read deadline: the library call connects
+/// and makes round trips of its own. A change that was given up on is an
+/// error, although a compositor that wakes up may still apply it.
+fn write_deadline(operation: impl FnOnce() -> Result<()> + Send + 'static) -> Result<()> {
+    crate::read_deadline::run(crate::read_deadline::READ_TIMEOUT, move |_| operation()).map_err(
+        |error| match error {
+            Error::Timeout(_) => Error::Timeout("wayland clipboard write deadline exceeded".into()),
+            other => other,
+        },
+    )
+}
+
 /// Wayland clipboard transfer.
 pub struct WlTransfer {
     /// `offer:<n>` counter bumped on every own write.
@@ -93,8 +105,9 @@ impl WlTransfer {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Unsupported`] for an empty payload or
-    /// [`Error::Unavailable`] when the compositor write fails.
+    /// Returns [`Error::Unsupported`] for an empty payload,
+    /// [`Error::Unavailable`] when the compositor write fails, or
+    /// [`Error::Timeout`] when it does not answer.
     pub fn write(&self, payload: &[(String, Vec<u8>)]) -> Result<()> {
         self.write_selection(payload, false)
     }
@@ -128,9 +141,11 @@ impl WlTransfer {
                 mime_type: wl_clipboard_rs::copy::MimeType::Specific(mime.clone()),
             })
             .collect();
-        options
-            .copy_multi(sources)
-            .map_err(|e| Error::Unavailable(format!("wayland write: {e}")))?;
+        write_deadline(move || {
+            options
+                .copy_multi(sources)
+                .map_err(|e| Error::Unavailable(format!("wayland write: {e}")))
+        })?;
         if let Ok(mut serial) = self.serial.lock() {
             *serial = serial.wrapping_add(1);
         }
@@ -147,13 +162,16 @@ impl WlTransfer {
     /// Release PRIMARY when no readable selection preceded the paste.
     ///
     /// # Errors
-    /// Returns an error when the compositor refuses the clear.
+    /// Returns an error when the compositor refuses the clear or does not
+    /// answer.
     pub fn clear_primary(&self) -> Result<()> {
-        wl_clipboard_rs::copy::clear(
-            wl_clipboard_rs::copy::ClipboardType::Primary,
-            wl_clipboard_rs::copy::Seat::All,
-        )
-        .map_err(|e| Error::Unavailable(format!("wayland primary clear: {e}")))
+        write_deadline(|| {
+            wl_clipboard_rs::copy::clear(
+                wl_clipboard_rs::copy::ClipboardType::Primary,
+                wl_clipboard_rs::copy::Seat::All,
+            )
+            .map_err(|e| Error::Unavailable(format!("wayland primary clear: {e}")))
+        })
     }
 }
 
