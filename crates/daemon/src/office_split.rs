@@ -16,6 +16,8 @@ pub(super) struct OfficePicture {
 pub(super) struct CaptureExtras<'a> {
     /// The selection was already there when capture started (see `CaptureEvent::initial`).
     pub initial: bool,
+    /// A mouse selection, which leaves the clipboard's last copy in place.
+    pub primary: bool,
     pub source_app: Option<&'a str>,
     pub source_apps: Vec<&'a str>,
     pub picture: OfficePicture,

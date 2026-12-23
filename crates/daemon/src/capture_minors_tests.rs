@@ -1041,3 +1041,50 @@ fn an_already_stored_oversize_copy_does_not_use_up_ignore_next() {
     assert!(state.skip_next_armed());
     assert_eq!(history_len(&state), 1);
 }
+
+fn selection_copy(state: &DaemonState, mime: &str, bytes: &[u8], hint: u64) {
+    let mut selection = event(mime, hint);
+    selection.origin = CaptureOrigin::Primary;
+    let transfer = FakeTransfer::new(
+        vec![mime.into()],
+        std::collections::HashMap::from([(mime.to_string(), bytes.to_vec())]),
+        None,
+    );
+    state
+        .capture_event("x11", &selection, &transfer, |_| {})
+        .unwrap();
+}
+
+#[test]
+fn a_mouse_selection_does_not_replace_the_last_clipboard_copy() {
+    for oversize in [false, true] {
+        let (_dir, state) = tests::fresh_state(&format!("primary-last-capture-{oversize}"));
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.monitor.capture_primary = true;
+            cfg.monitor.max_bytes = 64;
+        }
+        let copy = [
+            ("text/plain".to_string(), b"copied".to_vec()),
+            ("text/html".to_string(), b"<b>copied</b>".to_vec()),
+        ];
+        assert!(state.ingest_capture("x11", false, &copy));
+        if oversize {
+            selection_copy(&state, "text/plain", b"", 100);
+        } else {
+            selection_copy(&state, "text/plain", b"selected", 8);
+        }
+        let before = state.handle("history.list", &json!({})).unwrap()["clips"].clone();
+        assert_eq!(before.as_array().unwrap().len(), 2, "oversize={oversize}");
+        // A keeper re-offers the text alone after the owner exits.
+        assert!(
+            !state.ingest_capture("x11", false, &copy[..1]),
+            "oversize={oversize}"
+        );
+        assert_eq!(
+            state.handle("history.list", &json!({})).unwrap()["clips"],
+            before,
+            "oversize={oversize}"
+        );
+    }
+}
