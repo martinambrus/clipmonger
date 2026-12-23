@@ -1,6 +1,9 @@
-//! Frontmost application via `NSWorkspace.frontmostApplication` (seg-08
-//! §7; no permission needed). Targets are processes: macOS gives no window
-//! title without Accessibility or Screen Recording, so the title hash is 0.
+//! Frontmost application: the Accessibility focus when trusted, else
+//! `NSWorkspace.frontmostApplication` (seg-08 §7; no permission needed).
+//! Targets are processes: macOS gives no window title without Accessibility
+//! or Screen Recording, so the title hash is 0.
+
+use std::time::Duration;
 
 use clipmonger_platform::traits::ForegroundApp;
 use clipmonger_platform::types::{Affinity, AppId, Error, PasteTarget, PlatformHandle, Result};
@@ -113,6 +116,33 @@ fn app_for_pid_on_main(pid: i32) -> Option<RunningApp> {
     crate::main_loop::on_main(move || os::app_for_pid(pid))
 }
 
+/// The program in front, from the first source that can tell.
+// The outer `None`: nobody was asked. The inner: nothing is in front.
+#[allow(clippy::option_option)]
+fn first_front<T>(
+    focused: impl FnOnce() -> Option<T>,
+    on_main: impl FnOnce() -> Option<Option<T>>,
+    here: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    focused().or_else(|| on_main().unwrap_or_else(here))
+}
+
+/// How long to wait for the main thread to say which program is in front.
+/// Bounded, so that a main thread waiting for the asking thread to end (the
+/// monitor's drop) is not waited for in turn.
+const MAIN_WAIT: Duration = Duration::from_millis(500);
+
+/// [`os::frontmost`] on the main thread, when the `AppKit` loop serves it and
+/// this is another thread. `None` when the main thread was not asked or did
+/// not answer.
+#[allow(clippy::option_option)]
+fn frontmost_on_main() -> Option<Option<RunningApp>> {
+    if crate::main_loop::is_main_thread() || !crate::main_loop::is_running() {
+        return None;
+    }
+    crate::main_loop::on_main_within(MAIN_WAIT, os::frontmost)
+}
+
 fn target_of(app: &RunningApp) -> PasteTarget {
     PasteTarget {
         app: AppId {
@@ -169,10 +199,17 @@ impl MacForeground {
         os::ax_focused_app_pid().or_else(Self::frontmost_pid)
     }
 
-    /// The frontmost application.
+    /// The frontmost application: the one with the keyboard focus, asked live
+    /// through Accessibility when trusted, else `NSWorkspace`'s. A thread
+    /// other than the main one can be told a program that is long gone by
+    /// `NSWorkspace`, so the main thread is asked.
     #[must_use]
     pub fn frontmost_app() -> Option<RunningApp> {
-        os::frontmost()
+        first_front(
+            || os::ax_focused_app_pid().and_then(os::app_for_pid),
+            frontmost_on_main,
+            os::frontmost,
+        )
     }
 
     /// Capture the frontmost application as a paste target.
@@ -181,9 +218,7 @@ impl MacForeground {
     ///
     /// [`Error::Unavailable`] when no application is frontmost.
     pub fn capture_target(&self) -> Result<PasteTarget> {
-        os::ax_focused_app_pid()
-            .and_then(os::app_for_pid)
-            .or_else(os::frontmost)
+        Self::frontmost_app()
             .filter(|app| app.pid > 0)
             .map(|app| target_of(&app))
             .ok_or_else(|| Error::Unavailable("no frontmost application".to_string()))
@@ -234,6 +269,40 @@ impl ForegroundApp for MacForeground {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_live_focus_is_the_program_in_front() {
+        let front = first_front(
+            || Some("focused"),
+            || panic!("the main thread was asked"),
+            || panic!("the workspace was asked here"),
+        );
+        assert_eq!(front, Some("focused"));
+    }
+
+    #[test]
+    fn without_a_live_focus_the_main_thread_is_asked() {
+        let front = first_front(
+            || None,
+            || Some(Some("main")),
+            || panic!("the workspace was asked here"),
+        );
+        assert_eq!(front, Some("main"));
+        // Its answer stands, also when it is that nothing is in front.
+        let front = first_front(
+            || None::<&str>,
+            || Some(None),
+            || panic!("the workspace was asked here"),
+        );
+        assert_eq!(front, None);
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn without_a_main_thread_to_ask_the_workspace_is_asked_here() {
+        let front = first_front(|| None, || None, || Some("here"));
+        assert_eq!(front, Some("here"));
+    }
 
     #[test]
     fn pid_handles_roundtrip() {

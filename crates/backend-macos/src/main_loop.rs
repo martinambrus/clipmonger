@@ -5,6 +5,7 @@
 //! process with the work's code. Off macOS, [`run`] just runs the work.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -58,6 +59,28 @@ pub fn on_main<R: Send>(f: impl FnOnce() -> R + Send) -> R {
     #[cfg(not(target_os = "macos"))]
     {
         f()
+    }
+}
+
+/// [`on_main`] that gives up after `limit`, with `None`; `f` then still runs
+/// once the main thread gets to it. Off macOS it just runs `f`.
+#[cfg_attr(not(target_os = "macos"), allow(clippy::unnecessary_wraps))]
+pub(crate) fn on_main_within<R: Send + 'static>(
+    limit: Duration,
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
+    #[cfg(target_os = "macos")]
+    {
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let _ = answer.send(f());
+        });
+        answered.recv_timeout(limit).ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = limit;
+        Some(f())
     }
 }
 
