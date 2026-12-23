@@ -115,6 +115,7 @@ fn wait_modifier_state(
 pub struct X11Paste {
     method: std::cell::Cell<Option<PasteMethod>>,
     select_back: std::cell::Cell<Option<usize>>,
+    unrestored: std::cell::RefCell<Vec<String>>,
     transfer: X11Transfer,
     primary: std::sync::Mutex<Option<X11Transfer>>,
     display: Option<String>,
@@ -130,6 +131,11 @@ impl X11Paste {
     /// has asked for the text.
     pub fn set_select_back(&mut self, count: Option<usize>) {
         self.select_back.set(count);
+    }
+
+    /// Formats a restore leaves out, by their canonical names.
+    pub fn set_unrestored(&mut self, mimes: Vec<String>) {
+        self.unrestored.replace(mimes);
     }
 
     /// Select the pasted text, or nothing when the target never asked for it.
@@ -220,6 +226,7 @@ impl X11Paste {
             Ok(Self {
                 method: std::cell::Cell::new(None),
                 select_back: std::cell::Cell::new(None),
+                unrestored: std::cell::RefCell::default(),
                 transfer: X11Transfer::connect(display)?,
                 primary: std::sync::Mutex::new(None),
                 display: session::display_name(display),
@@ -333,11 +340,13 @@ impl X11Paste {
         let mut method = prepare_primary(&mut primary_transfer, method, fallback, || {
             X11Transfer::connect_primary(self.display.as_deref())
         });
+        let skip = self.unrestored.borrow();
         let mut primary = primary_transfer
             .as_ref()
             .filter(|_| method == PasteMethod::ShiftInsert)
-            .map(|transfer| SelectionPaste::snapshot(transfer, payloads, restore, true));
-        let mut clipboard = SelectionPaste::snapshot(&self.transfer, payloads, restore, false);
+            .map(|transfer| SelectionPaste::snapshot(transfer, payloads, restore, true, &skip));
+        let mut clipboard =
+            SelectionPaste::snapshot(&self.transfer, payloads, restore, false, &skip);
         clipboard.publish(payloads, write)?;
         if primary
             .as_mut()
@@ -430,10 +439,15 @@ impl<'a> SelectionPaste<'a> {
         payloads: &[(String, Vec<u8>)],
         restore: bool,
         primary: bool,
+        skip: &[String],
     ) -> Self {
         let saved = restore
             .then(|| {
-                saved_payloads(transfer.formats_within(SAVE_WAIT), |mime, max, wait| {
+                let formats = transfer.formats_within(SAVE_WAIT).map(|mut formats| {
+                    formats.retain(|mime| !skip.contains(mime));
+                    formats
+                });
+                saved_payloads(formats, |mime, max, wait| {
                     transfer.read_within(mime, max, wait)
                 })
             })

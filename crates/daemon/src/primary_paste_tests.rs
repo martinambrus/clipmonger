@@ -469,70 +469,91 @@ fn a_restored_rich_clipboard_does_not_enter_history() {
         return;
     };
     let (_conn, window) = scratch_window(&display);
-    let owner = X11Transfer::connect(Some(&display)).unwrap();
-    let mut monitor = X11Monitor::connect(
-        Some(&display),
-        MonitorOpts {
-            capture_primary: false,
-            debounce_ms: 0,
-            denylist: vec![],
-            max_bytes: 16 << 20,
-        },
-    )
-    .unwrap();
-    monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
-    let _ = monitor.poll(Duration::from_millis(100)).unwrap();
-    let dir = std::env::temp_dir().join(format!("cm-rich-restore-{}", uuid::Uuid::now_v7()));
-    let _guard = crate::test_dir::TestDir(dir.clone());
-    let state = DaemonState::new(Store::open(&dir).unwrap());
-    let reader = X11Transfer::connect(Some(&display)).unwrap();
-    owner
-        .write(&[
-            ("text/plain;charset=utf-8".into(), b"rich".to_vec()),
-            ("text/html".into(), b"<b>rich</b>".to_vec()),
-        ])
-        .unwrap();
-    for event in monitor.poll(Duration::from_secs(4)).unwrap() {
-        assert!(state.capture_event("x11", &event, &reader, |_| {}).unwrap());
-    }
-    let target = PasteTarget {
-        app: AppId {
-            exe: "editor".into(),
-            title_hash: 0,
-        },
-        window_title_hash: 0,
-        handle: PlatformHandle::X11Window(u64::from(window)),
-        captured_ms: now_ms(),
-    };
-    let (tx, rx) = std::sync::mpsc::channel();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stopped = stop.clone();
-    let worker = std::thread::spawn(move || {
-        while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
-            for event in monitor.poll(Duration::from_millis(20)).unwrap() {
-                tx.send(event).unwrap();
-            }
-        }
-    });
-    state
-        .deliver_x11_resolved_with_factory(
-            uuid::Uuid::now_v7(),
-            &target,
-            &[("text/plain;charset=utf-8".into(), b"picked".to_vec())],
-            PasteMethod::CtrlV,
-            false,
-            || Ok(Box::new(X11Paste::connect(Some(&display))?)),
+    // A format name the settings can ask to have captured: a write that
+    // holds it cannot be told apart from a new copy.
+    let native = "x-os/text/_moz_htmlcontext";
+    for capture_native in [false, true] {
+        let owner = X11Transfer::connect(Some(&display)).unwrap();
+        let mut monitor = X11Monitor::connect(
+            Some(&display),
+            MonitorOpts {
+                capture_primary: false,
+                debounce_ms: 0,
+                denylist: vec![],
+                max_bytes: 16 << 20,
+            },
         )
         .unwrap();
-    let mut events = 0;
-    while let Ok(event) = rx.recv_timeout(Duration::from_secs(2)) {
-        events += 1;
+        monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
+        let _ = monitor.poll(Duration::from_millis(100)).unwrap();
+        let dir = std::env::temp_dir().join(format!("cm-rich-restore-{}", uuid::Uuid::now_v7()));
+        let _guard = crate::test_dir::TestDir(dir.clone());
+        let state = std::sync::Arc::new(DaemonState::new(Store::open(&dir).unwrap()));
+        let mut config = clipmonger_core::Config::default();
+        config.popup.restore_clipboard = true;
+        if capture_native {
+            config.monitor.formats.push(native.into());
+        }
+        state.set_config(config);
+        owner
+            .write(&[
+                ("text/plain;charset=utf-8".into(), b"rich".to_vec()),
+                ("text/plain".into(), b"rich".to_vec()),
+                ("text/html".into(), b"<b>rich</b>".to_vec()),
+                (native.into(), b"<html></html>".to_vec()),
+            ])
+            .unwrap();
+        // The copy is not ingested, as one that was refused: whatever enters
+        // the history now was taken from our own writes.
+        let _ = monitor.poll(Duration::from_secs(4)).unwrap();
+        let target = PasteTarget {
+            app: AppId {
+                exe: "editor".into(),
+                title_hash: 0,
+            },
+            window_title_hash: 0,
+            handle: PlatformHandle::X11Window(u64::from(window)),
+            captured_ms: now_ms(),
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stopped, processing, server) = (stop.clone(), state.clone(), display.clone());
+        // Each change is handled as it arrives, as the service does.
+        let worker = std::thread::spawn(move || {
+            let reader = X11Transfer::connect(Some(&server)).unwrap();
+            let mut events = 0;
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                for event in monitor.poll(Duration::from_millis(5)).unwrap() {
+                    events += 1;
+                    assert!(
+                        !processing
+                            .capture_event("x11", &event, &reader, |_| {})
+                            .unwrap(),
+                        "our own writes are not copies (native captured: {capture_native})"
+                    );
+                }
+            }
+            events
+        });
+        state
+            .deliver_x11_resolved_with_factory(
+                uuid::Uuid::now_v7(),
+                &target,
+                &[("text/plain;charset=utf-8".into(), b"picked".to_vec())],
+                PasteMethod::CtrlV,
+                false,
+                || Ok(Box::new(X11Paste::connect(Some(&display))?)),
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(worker.join().unwrap() > 0, "the restore was seen");
+        let restored = X11Transfer::connect(Some(&display))
+            .unwrap()
+            .formats()
+            .unwrap();
         assert!(
-            !state.capture_event("x11", &event, &reader, |_| {}).unwrap(),
-            "our own writes are not copies"
+            restored.iter().any(|mime| mime == "text/html"),
+            "{restored:?}"
         );
     }
-    assert!(events > 0, "the restore was seen");
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    worker.join().unwrap();
 }
