@@ -198,6 +198,13 @@ impl PopupApp {
             return Some(popup::VmEffect::None);
         }
         let first = *self.marks.list.first()?;
+        // On a permanent tab the marked rows are out of sight: these keys
+        // are for the highlighted permanent clip.
+        if self.permanent_view()
+            && matches!(action, Action::Paste | Action::PasteInto | Action::Remove)
+        {
+            return None;
+        }
         let several = self.marks.len() > 1;
         match action {
             Action::Paste | Action::PasteInto if several => self.paste_marked(),
