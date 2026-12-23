@@ -265,7 +265,7 @@ fn office_split_gates_changed_selection_discards_picture_keeps_text() {
         let clips = rows(&state);
         assert_eq!(clips.len(), 1, "{change_on}");
         assert_eq!(clips[0].formats, ["text/plain"]);
-        assert_eq!(clips[0].source_app, None);
+        assert_eq!(clips[0].source_app.as_deref(), Some("soffice.bin"));
     }
 }
 

@@ -30,6 +30,8 @@ mod capture_rules_allow_tests;
 mod capture_rules_skip_tests;
 #[cfg(test)]
 mod capture_rules_tests;
+#[cfg(test)]
+mod capture_source_tests;
 mod cli_copy;
 mod live_clipboard;
 #[cfg(test)]
@@ -1372,6 +1374,8 @@ struct OversizeObservation {
     initial: bool,
     primary: bool,
     copy: Option<String>,
+    /// The program the copy came from, when known.
+    program: Option<String>,
 }
 
 impl OversizeObservation {
@@ -1385,8 +1389,16 @@ impl OversizeObservation {
             initial: event.initial,
             primary: event.origin == clipmonger_platform::types::CaptureOrigin::Primary,
             copy,
+            program: clip_program(event.source_apps.iter().map(String::as_str)).map(str::to_string),
         }
     }
+}
+
+/// The identity to keep with a clip: the first one known, which a rule can
+/// match. A Windows path is cut to its file name.
+fn clip_program<'a>(mut ids: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    ids.find(|id| !id.trim().is_empty())
+        .map(|id| id.rsplit_once('\\').map_or(id, |(_, name)| name))
 }
 
 /// One stored oversize stub, with metadata and any native copy identity.
@@ -1585,6 +1597,7 @@ fn oversize_identity(entries: &[OversizeEntry]) -> String {
     clipmonger_core::hash::content_hash(&[("application/x-clipmonger-oversize".into(), metadata)])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn store_stub(
     store: &Store,
     origin: &str,
@@ -1593,6 +1606,7 @@ fn store_stub(
     now: i64,
     mut random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
     bounded_input: bool,
+    source_app: Option<&str>,
 ) -> Result<uuid::Uuid, IpcError> {
     if let Some(id) = store
         .bump_stub(&oversize_identity(entries), now)
@@ -1616,7 +1630,7 @@ fn store_stub(
     let clip_json = serde_json::json!({
         "id": id,
         "created_ms": now,
-        "source_app": null,
+        "source_app": source_app,
         "source_os": origin,
         "pinned": false,
         "removed": false,
@@ -1711,6 +1725,14 @@ fn report_source_identities(event: &Value) -> Result<(Option<&str>, Vec<&str>), 
     }
     source_apps.extend(source_app);
     Ok((source_app, source_apps))
+}
+
+fn report_program<'a>(meta: &CaptureReportMetadata<'a>) -> Option<&'a str> {
+    clip_program(
+        meta.source_app
+            .into_iter()
+            .chain(meta.source_apps.iter().copied()),
+    )
 }
 
 fn read_report_metadata(params: &Value) -> Result<CaptureReportMetadata<'_>, IpcError> {
@@ -4666,8 +4688,10 @@ impl DaemonState {
         let primary = extras.primary;
         let picture =
             Self::store_office_picture(store, origin, extras.picture, extras.source_app, cfg);
-        let outcome =
-            self.store_capture_payloads(store, origin, sensitive, payloads, capture, primary);
+        let program = extras.program.filter(|_| !cfg.privacy.strict);
+        let outcome = self.store_capture_payloads(
+            store, origin, sensitive, payloads, capture, primary, program,
+        );
         if let (Ok(IngestOutcome::Stored(_)), Some(picture)) = (&outcome, &picture) {
             self.live.note_companion(picture.id);
         }
@@ -4759,6 +4783,7 @@ impl DaemonState {
         false
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn store_capture_payloads(
         &self,
         store: &Store,
@@ -4767,6 +4792,7 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         capture: bool,
         primary: bool,
+        program: Option<&str>,
     ) -> Result<IngestOutcome, IpcError> {
         let limits = self
             .config
@@ -4774,7 +4800,7 @@ impl DaemonState {
             .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))
             .map(|cfg| retention_limits(&cfg))?;
         let (decision, reason) =
-            store_payloads_from(store, origin, sensitive, payloads, recency_ms(), None);
+            store_payloads_from(store, origin, sensitive, payloads, recency_ms(), program);
         let stored = matches!(
             decision,
             StoreDecision::Stored(_) | StoreDecision::MovedToTop(_)
@@ -5224,6 +5250,7 @@ impl DaemonState {
         extras.initial = event.initial;
         extras.primary = primary;
         extras.rules = rules;
+        extras.program = clip_program(event.source_apps.iter().map(String::as_str));
         let outcome = self.store_read_capture(origin, &payloads, extras)?;
         if matches!(outcome, IngestOutcome::Skipped("rule")) {
             self.note_emptied(origin, event);
@@ -5640,6 +5667,7 @@ impl DaemonState {
             initial,
             primary,
             copy,
+            program,
         } = observation;
         let _capture = self
             .capture_ingest
@@ -5722,6 +5750,7 @@ impl DaemonState {
             now,
             random,
             !capture,
+            program.as_deref().filter(|_| !cfg.privacy.strict),
         )?;
         // Script input is not a clipboard bridge observation and must not
         // suppress a later real copy with the same format metadata.
@@ -6500,6 +6529,7 @@ impl DaemonState {
         // GNOME assigns a new report ID on each poll, so it is not a copy identity.
         let observation = OversizeObservation {
             initial,
+            program: report_program(&meta).map(str::to_string),
             ..OversizeObservation::default()
         };
         meta.blob_text_dropped = self.report_blob_text_limited(clip, &meta, &cfg);
@@ -6619,6 +6649,7 @@ impl DaemonState {
         };
         extras.initial = observation.initial;
         extras.rules = rules;
+        extras.program = report_program(meta);
         let outcome = self.ingest_capture_with("gnome", false, &payloads, true, extras)?;
         if matches!(outcome, IngestOutcome::Skipped("rule")) && !observation.initial {
             self.note_refused_report(params);

@@ -19,6 +19,8 @@ pub(super) struct CaptureExtras<'a> {
     /// A mouse selection, which leaves the clipboard's last copy in place.
     pub primary: bool,
     pub source_app: Option<&'a str>,
+    /// The program to keep with the clip, when known.
+    pub program: Option<&'a str>,
     pub source_apps: Vec<&'a str>,
     pub picture: OfficePicture,
     /// What the per-program rules take away from this copy.
