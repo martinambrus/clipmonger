@@ -175,3 +175,17 @@ fn the_unknown_program_note_follows_the_status() {
         assert!(!window.shows(NOTHING), "{status:?}");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_unlisted_types_checkbox_writes_its_key() {
+    let window = Window::privacy(json!({"skip_unlisted_types": false}));
+    assert!(window.shows(
+        "GNOME sometimes does not say what kind of data was copied, so it could be a password marked as private. Skipping such copies is safer."
+    ));
+    window.click("Skip copies whose type GNOME doesn't report", 1);
+    assert_eq!(
+        window.apply(),
+        vec![("privacy.skip_unlisted_types".to_string(), json!(true))]
+    );
+}

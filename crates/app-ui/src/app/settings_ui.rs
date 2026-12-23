@@ -712,6 +712,9 @@ pub fn render_config_viewport(
                         if key == "monitor.office_picture_split" {
                             ui.label(strings::text("config.monitor_office_picture_split_help"));
                         }
+                        if key == "privacy.skip_unlisted_types" {
+                            ui.label(strings::text("config.privacy_skip_unlisted_help"));
+                        }
                         if key == "privacy.only_listed_programs" {
                             ui.label(strings::text("config.privacy_only_listed_help"));
                         }

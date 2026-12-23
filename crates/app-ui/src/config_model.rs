@@ -305,6 +305,12 @@ pub const ROWS: &[Row] = &[
         label: "config.privacy_ignore_patterns",
     },
     Row {
+        key: "privacy.skip_unlisted_types",
+        tab: Tab::Privacy,
+        kind: Kind::Bool,
+        label: "config.privacy_skip_unlisted",
+    },
+    Row {
         key: "privacy.rules",
         tab: Tab::Privacy,
         kind: Kind::Rules,
@@ -406,7 +412,9 @@ pub fn applies_here(key: &str) -> bool {
         );
     // Linux desktops offer no way to keep a window out of capture.
     let capture_absent = cfg!(target_os = "linux") && key == "popup.hide_from_capture";
-    !(mac_only_absent || capture_absent)
+    // Only the GNOME extension meets copies with unlisted types.
+    let gnome_absent = !cfg!(target_os = "linux") && key == "privacy.skip_unlisted_types";
+    !(mac_only_absent || capture_absent || gnome_absent)
 }
 
 fn row_for(key: &str) -> Option<&'static Row> {
