@@ -118,6 +118,7 @@ enum Work {
     },
     Plan {
         path: PathBuf,
+        settings: bool,
     },
     Apply {
         path: PathBuf,
@@ -299,19 +300,23 @@ impl DaemonState {
             .lock()
             .map_err(|_| IpcError::new("internal", "config state poisoned".into()))?
             .clone();
-        let admission = Admission::new(&config);
-        let reserved: Vec<String> = self
-            .reserved_hotkeys()
+        Ok(Self::with_policy_of(&config, with))
+    }
+
+    /// Run `with` under the policy `config` gives an import.
+    fn with_policy_of<T>(config: &Config, with: impl FnOnce(&Policy<'_>, &Config) -> T) -> T {
+        let admission = Admission::new(config);
+        let reserved: Vec<String> = Self::reserved_hotkeys_of(config)
             .into_iter()
             .map(|(_, chord)| chord)
             .chain(Some(config.popup.hotkey.clone()).filter(|chord| !chord.is_empty()))
             .collect();
-        let wants = |mime: &str| wanted_capture_mime(mime, &config);
+        let wants = |mime: &str| wanted_capture_mime(mime, config);
         let admit = |app: Option<&str>, payloads: &mut Vec<(String, Vec<u8>)>| {
             admission.admit(app, payloads)
         };
         let policy = Policy {
-            limits: retention_limits(&config),
+            limits: retention_limits(config),
             monitor: &config.monitor,
             ignore_patterns: &config.privacy.ignore_patterns,
             wants: &wants,
@@ -320,15 +325,18 @@ impl DaemonState {
             reserved_chords: &reserved,
             drop_source: config.privacy.strict,
         };
-        Ok(with(&policy, &config))
+        with(&policy, config)
     }
 
     pub(super) fn handle_transfer(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
         match method {
             "transfer.export" => self.start_export(params),
             "transfer.plan" => {
-                let path = path_param(params)?;
-                self.start_job(|| Ok(Work::Plan { path }))
+                let work = Work::Plan {
+                    path: path_param(params)?,
+                    settings: flag(params, "settings"),
+                };
+                self.start_job(|| Ok(work))
             }
             "transfer.apply" => {
                 let work = Work::Apply {
@@ -519,7 +527,9 @@ impl DaemonState {
     ) -> Result<Value, IpcError> {
         match work {
             Work::Export { target, options } => self.run_export(&target, &options, progress),
-            Work::Plan { path } => self.run_plan(&FileSource::new(&path), progress),
+            Work::Plan { path, settings } => {
+                self.run_plan(&FileSource::new(&path), settings, progress)
+            }
             Work::Apply {
                 path,
                 digest,
@@ -553,28 +563,96 @@ impl DaemonState {
         }))
     }
 
-    fn run_plan(
+    /// The summary of importing `source` as things are now.
+    fn plan_now(
         &self,
         source: &FileSource,
         progress: &mut dyn FnMut(u64, u64) -> bool,
-    ) -> Result<Value, IpcError> {
-        let (summary, only_listed) = self.with_store(|store| {
+    ) -> Result<(Summary, bool), IpcError> {
+        self.with_store(|store| {
             self.with_import_policy(|policy, config| {
                 import::plan(store, source, policy, progress)
                     .map(|summary| (summary, config.privacy.only_listed_programs))
             })?
             .map_err(transfer_error)
-        })?;
+        })
+    }
+
+    fn run_plan(
+        &self,
+        source: &FileSource,
+        settings: bool,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<Value, IpcError> {
+        let (mut summary, mut only_listed) = self.plan_now(source, progress)?;
+        let mut checked = None;
+        if let Some(text) = &summary.settings {
+            checked = Some(self.import_settings_text(text, true, None));
+            // The apply puts the settings in force before the clips, so the
+            // file is read again under what they would be.
+            if let (true, Some(Ok(_))) = (settings, &checked) {
+                let (config, retains) = self.config_after_import(text)?;
+                let after = self.with_store(|store| {
+                    Self::with_policy_of(&config, |policy, _| {
+                        if retains {
+                            import::plan_after_retention(store, source, policy, progress)
+                        } else {
+                            import::plan(store, source, policy, progress)
+                        }
+                    })
+                    .map_err(transfer_error)
+                })?;
+                if after.digest != summary.digest {
+                    return Err(transfer_error(TransferError::Changed));
+                }
+                summary = after;
+                only_listed = config.privacy.only_listed_programs;
+            }
+        }
         let mut reply = summary_reply(&summary);
         // Imports come from no program, so the list cannot be applied to them.
         reply["only_listed_programs_not_applied"] = Value::from(only_listed);
-        if let Some(text) = &summary.settings {
-            match self.import_settings_text(text, true, None) {
-                Ok(settings) => reply["settings"] = settings,
-                Err(error) => reply["settings_error"] = error_value(&error),
-            }
+        match checked {
+            Some(Ok(settings)) => reply["settings"] = settings,
+            Some(Err(error)) => reply["settings_error"] = error_value(&error),
+            None => {}
         }
         Ok(reply)
+    }
+
+    /// Apply the settings `source` holds, once it is seen to be the file
+    /// `digest` names. Returns the reply about them, if it holds any.
+    fn apply_file_settings(
+        &self,
+        source: &FileSource,
+        digest: &str,
+        progress: &mut dyn FnMut(u64, u64) -> bool,
+    ) -> Result<Option<Value>, IpcError> {
+        let (summary, _) = self.plan_now(source, progress)?;
+        if summary.digest != digest {
+            return Err(transfer_error(TransferError::Changed));
+        }
+        let Some(text) = summary.settings else {
+            return Ok(None);
+        };
+        // The last chance to cancel with nothing changed.
+        let read = summary.history.new + summary.permanents.new;
+        if !progress(read, 0) {
+            return Err(transfer_error(TransferError::Cancelled));
+        }
+        self.import_settings_text(
+            &text,
+            false,
+            Some(&settings_transfer::digest(text.as_bytes())),
+        )
+        .map(Some)
+        .map_err(|mut error| {
+            error.message = format!(
+                "nothing was imported; the settings could not be applied: {}",
+                error.message
+            );
+            error
+        })
     }
 
     fn run_apply(
@@ -584,6 +662,13 @@ impl DaemonState {
         settings: bool,
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<Value, IpcError> {
+        // Before the clips: they are admitted and kept by these settings.
+        // Outside the ingest lock, which applying them must not hold.
+        let applied = if settings {
+            self.apply_file_settings(source, digest, progress)?
+        } else {
+            None
+        };
         let summary = self.with_store(|store| {
             let staged = self
                 .with_import_policy(|policy, _| {
@@ -603,14 +688,8 @@ impl DaemonState {
             self.notify_permanents_changed();
         }
         let mut reply = summary_reply(&summary);
-        if let Some(text) = summary.settings.as_ref().filter(|_| settings) {
-            // The clips are in; what happens to the settings is reported
-            // beside them.
-            let digest = settings_transfer::digest(text.as_bytes());
-            match self.import_settings_text(text, false, Some(&digest)) {
-                Ok(applied) => reply["settings"] = applied,
-                Err(error) => reply["settings_error"] = error_value(&error),
-            }
+        if let Some(applied) = applied {
+            reply["settings"] = applied;
         }
         Ok(reply)
     }

@@ -85,3 +85,25 @@ fn export_to_an_existing_file_says_how_to_replace_it() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("--overwrite"));
     assert_eq!(requests[1]["params"]["overwrite"], json!(false));
 }
+
+#[test]
+fn import_with_settings_asks_for_a_plan_under_them() {
+    for (args, settings) in [
+        (&["import", "/tmp/a.zip"][..], false),
+        (&["import", "/tmp/a.zip", "--settings"][..], true),
+    ] {
+        let (output, requests) = support::run(
+            args,
+            &[],
+            vec![
+                ("transfer.plan", json!({"job": 1})),
+                (
+                    "transfer.status",
+                    json!({"state": "done", "result": {"digest": "abc"}}),
+                ),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(requests[1]["params"]["settings"], json!(settings));
+    }
+}

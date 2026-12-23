@@ -3818,12 +3818,20 @@ impl DaemonState {
     /// The hotkeys that are not permanent clips and are set, in binding
     /// order.
     fn reserved_hotkeys(&self) -> Vec<(uuid::Uuid, String)> {
+        self.config
+            .lock()
+            .map_or_else(|_| Vec::new(), |config| Self::reserved_hotkeys_of(&config))
+    }
+
+    /// [`Self::reserved_hotkeys`] as `config` would have them.
+    fn reserved_hotkeys_of(config: &clipmonger_core::Config) -> Vec<(uuid::Uuid, String)> {
         [
-            (PLAIN_PASTE_ID, self.plain_paste_hotkey()),
-            (IGNORE_NEXT_ID, self.ignore_next_hotkey()),
-            (PASTE_QUEUE_ID, self.queue_hotkey()),
+            (PLAIN_PASTE_ID, &config.popup.plain_paste_hotkey),
+            (IGNORE_NEXT_ID, &config.popup.ignore_next_hotkey),
+            (PASTE_QUEUE_ID, &config.popup.queue_hotkey),
         ]
         .into_iter()
+        .map(|(id, chord)| (id, chord.trim().to_string()))
         .filter(|(_, chord)| !chord.is_empty())
         .collect()
     }
