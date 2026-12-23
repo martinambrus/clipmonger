@@ -4266,6 +4266,16 @@ struct HandoffOwner {
 }
 
 fn start_handoff_owner(display: &str, offered: &[&str], hold: bool) -> HandoffOwner {
+    start_handoff_owner_that(display, offered, hold, false)
+}
+
+/// With `leaves`, the owner is gone by the time its data is announced.
+fn start_handoff_owner_that(
+    display: &str,
+    offered: &[&str],
+    hold: bool,
+    leaves: bool,
+) -> HandoffOwner {
     let (conn, win) = make_scratch(display).expect("owner window");
     let clipboard = intern(&conn, b"CLIPBOARD");
     let targets = intern(&conn, b"TARGETS");
@@ -4333,6 +4343,12 @@ fn start_handoff_owner(display: &str, offered: &[&str], hold: bool) -> HandoffOw
                 .expect("serve data")
                 .check()
                 .expect("serve data check");
+                if leaves {
+                    conn.destroy_window(win)
+                        .expect("destroy")
+                        .check()
+                        .expect("destroy check");
+                }
             }
             send_notify(
                 &conn,
@@ -4438,6 +4454,120 @@ fn save_targets_message_keeps_a_copy_made_during_the_transfer() {
         "save_targets_message_keeps_a_copy_made_during_the_transfer",
         Handoff::Message,
     );
+}
+
+/// The same app copies again through the same window while the manager reads.
+fn same_window_copy_during_the_handoff(test: &str, path: Handoff) {
+    let Some((_guard, xvfb)) = fixture(test) else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    let manager_win = wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
+    let owner = start_handoff_owner(&display, &["TARGETS", "UTF8_STRING"], true);
+
+    ask_handoff(path, &conn, win, manager_win);
+    owner
+        .asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the manager asks for the text");
+    xproto::set_selection_owner(
+        &conn,
+        owner.win,
+        intern(&conn, b"CLIPBOARD"),
+        x11rb::CURRENT_TIME,
+    )
+    .expect("own again")
+    .check()
+    .expect("own again check");
+    owner.release.send(()).expect("release the text");
+
+    assert_eq!(handoff_answer(path, &conn, &owner), 0, "refused");
+    assert_eq!(clipboard_owner(&conn), owner.win, "the newer copy stays");
+    stop_owner(&owner.stop, owner.handle);
+}
+
+#[test]
+fn save_targets_conversion_keeps_a_new_copy_from_the_same_window() {
+    same_window_copy_during_the_handoff(
+        "save_targets_conversion_keeps_a_new_copy_from_the_same_window",
+        Handoff::Conversion,
+    );
+}
+
+#[test]
+fn save_targets_message_keeps_a_new_copy_from_the_same_window() {
+    same_window_copy_during_the_handoff(
+        "save_targets_message_keeps_a_new_copy_from_the_same_window",
+        Handoff::Message,
+    );
+}
+
+/// The monitor never saw this copy being made.
+fn handoff_of_an_older_copy(test: &str, path: Handoff) {
+    let Some((_guard, xvfb)) = fixture(test) else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let owner = start_handoff_owner(&display, &["TARGETS", "UTF8_STRING"], false);
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    let manager_win = wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
+
+    ask_handoff(path, &conn, win, manager_win);
+    assert_ne!(handoff_answer(path, &conn, &owner), 0, "accepted");
+    assert_eq!(clipboard_owner(&conn), manager_win);
+    stop_owner(&owner.stop, owner.handle);
+}
+
+#[test]
+fn save_targets_conversion_saves_a_copy_from_before_the_monitor() {
+    handoff_of_an_older_copy(
+        "save_targets_conversion_saves_a_copy_from_before_the_monitor",
+        Handoff::Conversion,
+    );
+}
+
+#[test]
+fn save_targets_message_saves_a_copy_from_before_the_monitor() {
+    handoff_of_an_older_copy(
+        "save_targets_message_saves_a_copy_from_before_the_monitor",
+        Handoff::Message,
+    );
+}
+
+#[test]
+fn save_targets_conversion_takes_over_from_an_owner_that_left() {
+    let Some((_guard, xvfb)) = fixture("save_targets_conversion_owner_left") else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    let manager_win = wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
+    let owner = start_handoff_owner_that(&display, &["TARGETS", "UTF8_STRING"], false, true);
+
+    ask_handoff(Handoff::Conversion, &conn, win, manager_win);
+    assert_ne!(
+        handoff_answer(Handoff::Conversion, &conn, &owner),
+        0,
+        "accepted"
+    );
+    assert_eq!(clipboard_owner(&conn), manager_win);
+    stop_owner(&owner.stop, owner.handle);
 }
 
 /// A secret must go away with its app: the owner keeps the selection and
