@@ -58,9 +58,10 @@ fn matches(rule: &ProgramRule, ids: &[&str]) -> bool {
 /// Decide for a copy made from `windows`, each a set of program identities:
 /// GNOME can name two windows, and an unknown program is an empty set, which
 /// only `*` matches. The first matching rule in list order decides for each
-/// window, and the windows add up to the most restrictive result.
+/// window, and the windows add up to the most restrictive result. With
+/// `only_listed`, every window also needs a rule that names its program.
 #[must_use]
-pub fn decide(rules: &[ProgramRule], _only_listed: bool, windows: &[Vec<&str>]) -> CaptureDecision {
+pub fn decide(rules: &[ProgramRule], only_listed: bool, windows: &[Vec<&str>]) -> CaptureDecision {
     let mut decision = CaptureDecision::default();
     let unknown = [Vec::new()];
     let windows = if windows.is_empty() {
@@ -69,6 +70,12 @@ pub fn decide(rules: &[ProgramRule], _only_listed: bool, windows: &[Vec<&str>]) 
         windows
     };
     for ids in windows {
+        let listed = rules
+            .iter()
+            .any(|rule| rule.app.trim() != "*" && matches(rule, ids));
+        if only_listed && !listed {
+            decision.refusal.get_or_insert(Refusal::AllowList);
+        }
         let Some(rule) = rules.iter().find(|rule| matches(rule, ids)) else {
             continue;
         };
@@ -83,6 +90,9 @@ pub fn decide(rules: &[ProgramRule], _only_listed: bool, windows: &[Vec<&str>]) 
     decision
 }
 
+#[cfg(test)]
+#[path = "capture_rules_allow_tests.rs"]
+mod allow_tests;
 #[cfg(test)]
 #[path = "capture_rules_tests.rs"]
 mod tests;

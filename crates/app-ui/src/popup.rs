@@ -354,6 +354,7 @@ fn skip_reason_text_id(reason: &str) -> Option<&'static str> {
         "app" => "skip.app",
         "skip_next" => "skip.skip_next",
         "rule" => "skip.rule",
+        "allow_list" => "skip.allow_list",
         _ => return None,
     })
 }
