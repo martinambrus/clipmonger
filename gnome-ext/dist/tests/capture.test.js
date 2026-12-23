@@ -8303,10 +8303,11 @@ function t26Emit(owner) {
     for (const handler of [...selectionHandlers.values()])
         handler(nativeSelection, 1, owner);
 }
-function t26Copy(mimes) { mimeRead = () => mimes; t26Emit({}); }
+function t26Copy(mimes) { nativeMimeTypes = mimes; mimeRead = () => mimes; t26Emit({}); }
 /** Both signals arrive in one main loop turn: no idle callback runs between them. */
 function t26Quit(mime = T26_TEXT) {
     t26Emit(null);
+    nativeMimeTypes = [mime];
     t26Emit(new MemorySource([mime]));
     mimeRead = () => [mime];
 }
@@ -8603,6 +8604,39 @@ t26Test('R20 a too large text with another charset name is not reported again', 
     await f.poll();
     assert.equal(f.frames.length, 1);
 }, t26SmallLimit);
+t26Test('R21 the kept copy of an unlisted copy that was never judged is not reported', async (f) => {
+    mimeRead = () => null;
+    t26Emit({});
+    t26Emit(null);
+    nativeMimeTypes = [T26_TEXT];
+    t26Emit(new MemorySource([T26_TEXT]));
+    mimeRead = () => [T26_TEXT];
+    await f.poll();
+    await f.poll();
+    assert.deepEqual(t26Reports(f.frames), []);
+});
+t34Unlisted('a marked copy that quits while its text is asked for is not stored', async (t) => {
+    t.offered[PASSWORD_HINT_MIME] = t34Bytes('secret');
+    t.offered[T26_TEXT] = t34Bytes('unlisted text');
+    const answer = boundedTransfer;
+    let quit = false;
+    boundedTransfer = (type, target, bound, stream, cancel, done) => {
+        if (target !== PASSWORD_HINT_MIME && !quit) {
+            quit = true;
+            t26Emit(null);
+            nativeMimeTypes = [T26_TEXT];
+            t26Emit(new MemorySource([T26_TEXT]));
+            mimeRead = () => [T26_TEXT];
+        }
+        answer(type, target, bound, stream, cancel, done);
+    };
+    t26Emit({});
+    await t.settle();
+    await t.f.poll();
+    await t.f.poll();
+    assert.ok(quit, 'the text was asked for');
+    assert.deepEqual(t34Payloads(t.f.frames), []);
+});
 t26Test('P1 a quit before the first poll reports the kept copy', async (f) => {
     t26Copy(T26_RICH);
     t26Quit();
@@ -8610,6 +8644,7 @@ t26Test('P1 a quit before the first poll reports the kept copy', async (f) => {
     t26KeptText(f, 1);
 });
 t26Test('P2 a quit during discovery reports the kept copy', async (f) => {
+    nativeMimeTypes = T26_RICH;
     t26Emit({});
     mimeRead = () => { t26Quit(); return T26_RICH; };
     await f.poll();
