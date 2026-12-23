@@ -8655,6 +8655,7 @@ impl DaemonState {
             "suppressed_self_writes": self.self_writes.lock().ok().map(|registry| registry.suppressed_count()),
             "autostart_portable": self.autostart_is_portable(),
             "paste_select": self.paste_select_available(),
+            "capture_program": self.capture_program_known(),
             "paste_params": clipmonger_ipc::proto::methods::PASTE_EXTRA_PARAMS,
         })
     }

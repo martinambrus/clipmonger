@@ -70,6 +70,26 @@ pub(super) fn report_windows<'a>(event: &'a Value, ids: &[&'a str]) -> Vec<Vec<&
 }
 
 impl DaemonState {
+    /// Whether captures name the program they came from, so that rules for a
+    /// program and the ignore list can apply. Under Wayland only the GNOME
+    /// extension can tell.
+    #[allow(clippy::unused_self)] // self used only in backend cfg branches
+    pub(super) fn capture_program_known(&self) -> bool {
+        #[cfg(all(windows, feature = "backend-windows"))]
+        if self.caps.has_backend("windows") {
+            return true;
+        }
+        #[cfg(linux_x11)]
+        if self.x11_session && self.caps.has_backend("x11") {
+            return true;
+        }
+        #[cfg(macos_backend)]
+        if self.caps.has_backend("macos") {
+            return true;
+        }
+        self.extension_connected()
+    }
+
     /// What the rules take away from a copy made from `windows`.
     pub(super) fn capture_decision(
         &self,
