@@ -501,6 +501,16 @@ Section "Uninstall"
     ${EndIf}
     Abort
   ${EndIf}
+  # A registration naming another folder belongs to that installation.
+  ${If} $8 == 1
+    ClearErrors
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger" "UninstallString"
+    ${If} $0 != ""
+    ${AndIf} $0 != '"$INSTDIR\uninstall.exe"'
+    ${AndIf} $0 != "$INSTDIR\uninstall.exe"
+      StrCpy $8 0
+    ${EndIf}
+  ${EndIf}
   ${If} $8 == 1
     ClearErrors
     DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Clipmonger"
