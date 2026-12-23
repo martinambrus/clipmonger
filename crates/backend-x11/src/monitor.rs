@@ -325,6 +325,15 @@ fn run_worker(
     )
     .ok()
     .and_then(|cookie| cookie.check().ok());
+    // Only for the time we took it, which `TIMESTAMP` reports.
+    let _ = xfixes::select_selection_input(
+        &conn,
+        win,
+        atoms.manager,
+        SelectionEventMask::SET_SELECTION_OWNER,
+    )
+    .ok()
+    .and_then(|cookie| cookie.check().ok());
     let _ = conn.flush();
     let debounce_ms = opts.debounce_ms;
     let prop = atoms.tmp_prop;
@@ -423,6 +432,7 @@ impl Worker {
             })? {
                 Some(Event::XfixesSelectionNotify(event)) => {
                     if event.subtype == SelectionEvent::SET_SELECTION_OWNER {
+                        self.server.note_owner_change(&event);
                         self.on_owner_change(event.selection, capture_event_token(&event))?;
                     }
                 }

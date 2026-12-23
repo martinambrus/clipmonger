@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use clipmonger_platform::types::{Error, Result};
 use x11rb14::connection::Connection as _;
+use x11rb14::protocol::xfixes;
 use x11rb14::protocol::xproto::{self, Atom, AtomEnum, EventMask, PropMode, Window, WindowClass};
 use x11rb14::protocol::Event;
 use x11rb14::rust_connection::RustConnection;
@@ -184,6 +185,8 @@ enum Incoming {
 pub(crate) enum OwnerEvent<'a> {
     Request(&'a xproto::SelectionRequestEvent),
     Delete(&'a xproto::PropertyNotifyEvent),
+    /// We became a selection's owner.
+    Acquired(&'a xfixes::SelectionNotifyEvent),
 }
 
 /// Classify exactly the events consumed by the synchronous receive loops.
@@ -217,6 +220,12 @@ fn receive_event(
             } else {
                 Ok(Incoming::Housekeeping)
             }
+        }
+        // A request served before the outer loop sees this needs the time.
+        Event::XfixesSelectionNotify(notify) if notify.owner == notify.window => {
+            serve(OwnerEvent::Acquired(&notify));
+            deferred.try_push(Event::XfixesSelectionNotify(notify))?;
+            Ok(Incoming::Deferred)
         }
         Event::SelectionRequest(req) => {
             if serve(OwnerEvent::Request(&req)) {
@@ -732,8 +741,8 @@ pub(crate) struct ServerState {
     pub store: ServedStore,
     /// INCR sends in flight, keyed by (requestor, property).
     pending: HashMap<(Window, Atom), IncrSend>,
-    /// Last server timestamp observed (for `TIMESTAMP` + indicators).
-    pub last_time: u32,
+    /// Server time at which we took each selection we own.
+    acquired: HashMap<Atom, u32>,
 }
 
 impl ServerState {
@@ -741,7 +750,15 @@ impl ServerState {
         Self {
             store: ServedStore::default(),
             pending: HashMap::new(),
-            last_time: 0,
+            acquired: HashMap::new(),
+        }
+    }
+
+    /// Keep the time of an ownership change that made us the owner.
+    pub(crate) fn note_owner_change(&mut self, event: &xfixes::SelectionNotifyEvent) {
+        if event.owner == event.window {
+            self.acquired
+                .insert(event.selection, event.selection_timestamp);
         }
     }
 }
@@ -772,6 +789,10 @@ pub(crate) fn serve_owner_event(
             true
         }
         OwnerEvent::Delete(_) => false,
+        OwnerEvent::Acquired(notify) => {
+            state.note_owner_change(notify);
+            true
+        }
     }
 }
 
@@ -783,10 +804,12 @@ pub(crate) fn serve_selection_request(
     req: &x11rb14::protocol::xproto::SelectionRequestEvent,
     state: &mut ServerState,
 ) {
-    state.last_time = req.time;
-    if req.time == 0 {
-        state.last_time = 1;
-    }
+    // Obsolete requestors name no property (ICCCM 2.2).
+    let property = if req.property == 0 {
+        req.target
+    } else {
+        req.property
+    };
     let name = atom_name(conn, req.target).unwrap_or_default();
     if req.target == atoms.targets {
         let names = if req.selection == atoms.manager {
@@ -825,7 +848,7 @@ pub(crate) fn serve_selection_request(
             conn,
             PropMode::REPLACE,
             req.requestor,
-            req.property,
+            property,
             AtomEnum::ATOM,
             32,
             count,
@@ -839,17 +862,23 @@ pub(crate) fn serve_selection_request(
             req.requestor,
             req.selection,
             req.target,
-            req.property,
+            property,
         );
         return;
     }
     if req.target == atoms.timestamp {
-        let stamp = state.last_time.to_ne_bytes();
+        // The request's own time stands in until ours is known.
+        let stamp = state
+            .acquired
+            .get(&req.selection)
+            .copied()
+            .unwrap_or(req.time.max(1))
+            .to_ne_bytes();
         let _ = xproto::change_property(
             conn,
             PropMode::REPLACE,
             req.requestor,
-            req.property,
+            property,
             atoms.integer,
             32,
             1,
@@ -863,7 +892,7 @@ pub(crate) fn serve_selection_request(
             req.requestor,
             req.selection,
             req.target,
-            req.property,
+            property,
         );
         return;
     }
@@ -893,7 +922,7 @@ pub(crate) fn serve_selection_request(
             conn,
             PropMode::REPLACE,
             req.requestor,
-            req.property,
+            property,
             reply_type,
             8,
             count,
@@ -907,7 +936,7 @@ pub(crate) fn serve_selection_request(
             req.requestor,
             req.selection,
             req.target,
-            req.property,
+            property,
         );
         return;
     }
@@ -931,7 +960,7 @@ pub(crate) fn serve_selection_request(
         conn,
         PropMode::REPLACE,
         req.requestor,
-        req.property,
+        property,
         atoms.incr,
         32,
         1,
@@ -945,7 +974,7 @@ pub(crate) fn serve_selection_request(
         return;
     }
     state.pending.insert(
-        (req.requestor, req.property),
+        (req.requestor, property),
         IncrSend {
             chunks,
             next: 0,
@@ -960,7 +989,7 @@ pub(crate) fn serve_selection_request(
         req.requestor,
         req.selection,
         req.target,
-        req.property,
+        property,
     );
 }
 
@@ -1134,16 +1163,34 @@ mod deferred_tests {
         })
     }
 
+    fn owner_change_event() -> Event {
+        Event::XfixesSelectionNotify(x11rb14::protocol::xfixes::SelectionNotifyEvent {
+            response_type: 0,
+            subtype: x11rb14::protocol::xfixes::SelectionEvent::SET_SELECTION_OWNER,
+            sequence: 0,
+            window: 1,
+            owner: 12,
+            selection: 2,
+            timestamp: 0,
+            selection_timestamp: 0,
+        })
+    }
+
     #[test]
     fn receive_classifier_preserves_unmatched_and_serves_inline() {
         let mut q = DeferredQueue::new();
         let mut requests = 0;
+        let mut acquired = 0;
         let mut serve = |event: OwnerEvent<'_>| match event {
             OwnerEvent::Request(_) => {
                 requests += 1;
                 true
             }
             OwnerEvent::Delete(_) => false,
+            OwnerEvent::Acquired(_) => {
+                acquired += 1;
+                true
+            }
         };
         let phase = ReceivePhase::Direct {
             selection: 2,
@@ -1165,17 +1212,7 @@ mod deferred_tests {
             receive_event(selection_clear(20), 1, 4, phase, &mut serve, &mut q).unwrap(),
             Incoming::Deferred
         ));
-        let owner_change =
-            Event::XfixesSelectionNotify(x11rb14::protocol::xfixes::SelectionNotifyEvent {
-                response_type: 0,
-                subtype: x11rb14::protocol::xfixes::SelectionEvent::SET_SELECTION_OWNER,
-                sequence: 0,
-                window: 1,
-                owner: 12,
-                selection: 2,
-                timestamp: 0,
-                selection_timestamp: 0,
-            });
+        let owner_change = owner_change_event();
         assert!(matches!(
             receive_event(owner_change, 1, 4, phase, &mut serve, &mut q).unwrap(),
             Incoming::Deferred
@@ -1200,8 +1237,30 @@ mod deferred_tests {
             Some(Event::XfixesSelectionNotify(_))
         ));
         assert!(matches!(q.pop_front(), Some(Event::PropertyNotify(_))));
+        // Our own acquisition is recorded at once and still reaches the pump.
+        let Event::XfixesSelectionNotify(mut ours) = owner_change_event() else {
+            unreachable!();
+        };
+        ours.owner = ours.window;
+        assert!(matches!(
+            receive_event(
+                Event::XfixesSelectionNotify(ours),
+                1,
+                4,
+                phase,
+                &mut serve,
+                &mut q
+            )
+            .unwrap(),
+            Incoming::Deferred
+        ));
+        assert!(matches!(
+            q.pop_front(),
+            Some(Event::XfixesSelectionNotify(_))
+        ));
         drop(serve);
         assert_eq!(requests, 1);
+        assert_eq!(acquired, 1, "another owner's change is not ours");
         // A request the pump cannot serve here waits for the outer loop.
         let mut unhandled = |_: OwnerEvent<'_>| false;
         assert!(matches!(
@@ -1216,7 +1275,7 @@ mod deferred_tests {
         let mut q = DeferredQueue::new();
         let mut served_delete = 0;
         let mut serve = |event: OwnerEvent<'_>| match event {
-            OwnerEvent::Request(_) => true,
+            OwnerEvent::Request(_) | OwnerEvent::Acquired(_) => true,
             OwnerEvent::Delete(e) if e.window == 7 && e.atom == 8 => {
                 served_delete += 1;
                 true
