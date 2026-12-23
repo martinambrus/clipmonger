@@ -171,3 +171,140 @@ async fn deleting_clips_pushes_which_ones_are_gone() {
     assert_eq!(next().unwrap(), json!({"deleted": [ids[1]]}));
     assert_eq!(arrived(&pushed), 0);
 }
+
+/// A live clipboard that knows which content it holds by its token.
+struct Holds(&'static str);
+
+struct Held(
+    &'static str,
+    clipmonger_platform::types::CaptureEvent,
+    String,
+);
+
+impl clipmonger_platform::live::LiveClipboard for Holds {
+    fn open(
+        &self,
+        _: std::time::Instant,
+    ) -> clipmonger_platform::types::Result<
+        Option<Box<dyn clipmonger_platform::live::LiveSelection + '_>>,
+    > {
+        Ok(Some(Box::new(Held(self.0, copy_event(0), String::new()))))
+    }
+}
+
+impl clipmonger_platform::live::LiveSelection for Held {
+    fn event(&self) -> &clipmonger_platform::types::CaptureEvent {
+        &self.1
+    }
+    fn read(&mut self, _: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+        Err(clipmonger_platform::types::Error::Unavailable("no".into()))
+    }
+    fn recall(&mut self, token: &str) -> bool {
+        self.2 = token.to_string();
+        true
+    }
+    fn replace_if_unchanged(
+        self: Box<Self>,
+        _: clipmonger_platform::live::Replacement<'_>,
+    ) -> clipmonger_platform::live::Replaced {
+        if self.2 == self.0 {
+            clipmonger_platform::live::Replaced::Done
+        } else {
+            clipmonger_platform::live::Replaced::Changed
+        }
+    }
+}
+
+/// A clipboard with a text and a picture. `excluded` marks the picture as one
+/// that must not be read.
+struct Cells {
+    excluded: bool,
+}
+
+impl clipmonger_platform::traits::ClipboardTransfer for Cells {
+    const AFFINITY: clipmonger_platform::types::Affinity =
+        clipmonger_platform::types::Affinity::Worker;
+    fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+        Ok(vec!["text/plain".into()])
+    }
+    fn read(&self, mime: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+        use clipmonger_platform::types::Error;
+        match mime {
+            "text/plain" => Ok(b"hunter2".to_vec()),
+            "image/png" if self.excluded => Err(Error::CaptureExcluded),
+            _ => Err(Error::Unavailable("not offered".into())),
+        }
+    }
+    fn write(
+        &self,
+        _: &clipmonger_platform::types::PayloadMap,
+    ) -> clipmonger_platform::types::Result<()> {
+        Ok(())
+    }
+    fn unchanged_indicator(&self) -> Option<String> {
+        None
+    }
+}
+
+fn copy_event(sequence: u32) -> clipmonger_platform::types::CaptureEvent {
+    clipmonger_platform::types::CaptureEvent {
+        ignored_app: false,
+        source_apps: Vec::new(),
+        native_sequence: Some(sequence),
+        initial: false,
+        selection_indicator: None,
+        offers: vec![clipmonger_platform::types::FormatOffer {
+            mime: "text/plain".into(),
+            bytes_hint: None,
+        }],
+        origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
+        sensitive: false,
+    }
+}
+
+fn emptied(state: &DaemonState) -> bool {
+    state.status_reply()["clear_refused"] == true
+        && state.handle("clipboard.clear_refused", &json!({})).unwrap()["clipboard"] == "emptied"
+}
+
+/// What a clipboard manager does on X11 when the program of a sensitive copy
+/// quits: it offers the text again, without the password hint.
+#[test]
+fn a_sensitive_text_offered_again_can_still_be_cleared() {
+    let (_dir, state) = fresh_state("note-reoffer");
+    state.set_live_clipboard("x11", Arc::new(Holds("2")));
+    let mut secret = copy_event(1);
+    secret.sensitive = true;
+    let board = Cells { excluded: false };
+    assert!(!state.capture_event("x11", &secret, &board, |_| {}).unwrap());
+    assert!(!state
+        .capture_event("x11", &copy_event(2), &board, |_| {})
+        .unwrap());
+    assert!(emptied(&state));
+}
+
+#[test]
+fn a_copy_refused_at_its_office_picture_can_be_cleared() {
+    let (_dir, state) = fresh_state("note-office-private");
+    state.set_live_clipboard("windows", Arc::new(Holds("7")));
+    apply_config_key(
+        &mut state.config.lock().unwrap(),
+        "monitor.office_picture_split",
+        &json!(["excel"]),
+    )
+    .unwrap();
+    let mut copy = copy_event(7);
+    copy.source_apps = vec!["excel".into()];
+    for mime in ["x-os/Embed Source", "image/png"] {
+        copy.offers.push(clipmonger_platform::types::FormatOffer {
+            mime: mime.into(),
+            bytes_hint: None,
+        });
+    }
+    let board = Cells { excluded: true };
+    assert!(!state
+        .capture_event("windows", &copy, &board, |_| {})
+        .unwrap());
+    assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+    assert!(emptied(&state));
+}

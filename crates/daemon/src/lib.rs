@@ -5310,6 +5310,17 @@ impl DaemonState {
         if matches!(outcome, IngestOutcome::Skipped("rule")) {
             self.note_emptied(origin, event);
         }
+        // The refused content is still on the clipboard, under this copy's
+        // token: a keeper offering a sensitive text again, or an Office copy
+        // refused at its picture. Wayland has no token to clear it by.
+        if matches!(outcome, IngestOutcome::Skipped("private"))
+            && origin != "wayland"
+            && !primary
+            && !event.initial
+            && (split || self.sensitive_text_echo(origin, &payloads))
+        {
+            self.note_refused(origin, event);
+        }
         Ok(matches!(outcome, IngestOutcome::Stored(_)))
     }
 
