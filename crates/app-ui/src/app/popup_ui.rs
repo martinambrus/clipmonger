@@ -497,10 +497,10 @@ impl PopupApp {
         delete_free: bool,
         events: &[egui::Event],
     ) {
-        if events
-            .iter()
-            .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
-        {
+        if events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key, pressed: true, .. }
+                if !super::popup_keys_ui::is_modifier(*key))
+        }) {
             self.feed(Event::Key);
         }
         let widget_focused = !search_focused && ctx.memory(|m| m.focused().is_some());

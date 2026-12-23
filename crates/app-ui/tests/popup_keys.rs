@@ -880,3 +880,32 @@ fn punctuation_and_insert_keys_can_be_bound() {
         "Insert refreshes"
     );
 }
+
+#[test]
+fn a_modifier_alone_leaves_the_error_line() {
+    let mut rig = Rig::with_rows(true, 2);
+    rig.push(UiEvent::Error("the daemon said no".to_string()));
+    rig.show();
+    let shown = |rig: &mut Rig| {
+        rig.show()
+            .iter()
+            .any(|p| p.text.contains("the daemon said no"))
+    };
+    assert!(shown(&mut rig));
+    for key in [
+        egui::Key::ShiftLeft,
+        egui::Key::ShiftRight,
+        egui::Key::ControlLeft,
+        egui::Key::ControlRight,
+        egui::Key::AltLeft,
+        egui::Key::AltRight,
+        egui::Key::SuperLeft,
+        egui::Key::SuperRight,
+        egui::Key::CapsLock,
+    ] {
+        tap(&mut rig, key);
+        assert!(shown(&mut rig), "{key:?}");
+    }
+    tap(&mut rig, egui::Key::ArrowDown);
+    assert!(!shown(&mut rig), "another key clears it");
+}
