@@ -106,7 +106,7 @@ struct Desk {
     monitor: X11Monitor,
     display: Display,
     // Dropped last: the store above holds files open.
-    _dir: super::test_dir::TestDir,
+    dir: super::test_dir::TestDir,
 }
 
 fn desk(name: &str) -> Option<Desk> {
@@ -116,11 +116,11 @@ fn desk(name: &str) -> Option<Desk> {
     state.set_live_clipboard(
         "x11",
         Arc::new(Watched {
-            inner: X11Live::new(Some(&display.1), Vec::new()),
+            inner: X11Live::new(Some(&display.1), state.native_denylist()),
             probe: Arc::clone(&probe),
         }),
     );
-    let mut monitor = X11Monitor::connect(
+    let mut monitor = X11Monitor::connect_with_capture_snapshot(
         Some(&display.1),
         MonitorOpts {
             capture_primary: false,
@@ -128,6 +128,8 @@ fn desk(name: &str) -> Option<Desk> {
             denylist: vec![],
             max_bytes: 16 << 20,
         },
+        state.native_denylist(),
+        Arc::new(|_| None),
     )
     .unwrap();
     monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
@@ -139,7 +141,7 @@ fn desk(name: &str) -> Option<Desk> {
         reader: X11Transfer::connect(Some(&display.1)).unwrap(),
         monitor,
         display,
-        _dir: dir,
+        dir,
     })
 }
 
@@ -706,4 +708,34 @@ fn a_program_rule_applies_to_x11_copies() {
         .privacy
         .only_listed_programs = true;
     assert_eq!(desk.try_copy("listed"), None);
+}
+
+#[test]
+fn a_denylist_change_applies_to_the_next_x11_copy() {
+    let Some(mut desk) = desk("live-denylist") else {
+        return;
+    };
+    let _editor = desk.name_app("editor");
+    desk.state.set_profile_dir(&desk.dir.0);
+    // Made once, as at start-up.
+    let live = X11Live::new(Some(&desk.display.1), desk.state.native_denylist());
+    let live_ignores = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let selection = live.open(deadline).unwrap().unwrap();
+        selection.event().ignored_app
+    };
+    let set = |state: &DaemonState, key: &str, value: Value| {
+        state
+            .handle("config.set", &json!({"key": key, "value": value}))
+            .unwrap();
+    };
+    for (turn, key) in ["privacy.denylist", "monitor.ignores"].iter().enumerate() {
+        assert_eq!(desk.try_copy(&format!("open {turn}")), None, "{key}");
+        set(&desk.state, key, json!(["editor"]));
+        assert_eq!(desk.try_copy(&format!("shut {turn}")), Some("app"), "{key}");
+        assert!(live_ignores(), "{key}");
+        set(&desk.state, key, json!([]));
+        assert_eq!(desk.try_copy(&format!("again {turn}")), None, "{key}");
+        assert!(!live_ignores(), "{key}");
+    }
 }

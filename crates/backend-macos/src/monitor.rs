@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use clipmonger_platform::denylist::SharedDenylist;
 use clipmonger_platform::traits::ClipboardMonitor;
 use clipmonger_platform::types::{
     Affinity, CaptureEvent, CaptureOrigin, Error, FormatOffer, Result, SubscribeKind,
@@ -32,7 +33,8 @@ pub struct MonitorOpts {
     /// `changeCount` poll interval (ms, 0 = default).
     pub poll_ms: u64,
     /// Frontmost apps never recorded (bundle id or name, case-insensitive;
-    /// union of `monitor.ignores` + `privacy.denylist`).
+    /// union of `monitor.ignores` + `privacy.denylist`), for
+    /// [`MacMonitor::new`].
     pub denylist: Vec<String>,
     /// Largest single transfer accepted (bytes; enforced by the reads).
     pub max_bytes: u64,
@@ -67,7 +69,7 @@ fn observe(
     access: PasteboardAccess,
     types: &[String],
     front: Option<&RunningApp>,
-    opts: &MonitorOpts,
+    denylist: &[String],
     names: &TypeNames,
 ) -> Option<CaptureEvent> {
     // Denied: there is nothing we may read, so report nothing.
@@ -86,7 +88,7 @@ fn observe(
         })
         .collect();
     let marked = mime::is_sensitive(types);
-    let ignored_app = !marked && front.is_some_and(|app| app.denylisted(&opts.denylist));
+    let ignored_app = !marked && front.is_some_and(|app| app.denylisted(denylist));
     let sensitive = marked || ignored_app;
     if offers.is_empty() && !sensitive {
         // Cleared pasteboard.
@@ -116,6 +118,17 @@ impl MacMonitor {
     ///
     /// [`Error::Unavailable`] off macOS or without a user session.
     pub fn new(opts: MonitorOpts) -> Result<Self> {
+        let denylist = opts.denylist.clone().into();
+        Self::with_denylist(opts, denylist)
+    }
+
+    /// [`Self::new`] with a list that stands for `opts.denylist` and is read
+    /// for every copy.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] off macOS or without a user session.
+    pub fn with_denylist(opts: MonitorOpts, denylist: SharedDenylist) -> Result<Self> {
         let names = os::type_names()?;
         let start = os::change_count()?;
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -125,7 +138,7 @@ impl MacMonitor {
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
                 .name("clipmonger-pasteboard".to_string())
-                .spawn(move || run_worker(&opts, &names, start, &shared, &stop))
+                .spawn(move || run_worker(&opts, &denylist, &names, start, &shared, &stop))
                 .map_err(|e| Error::Io(format!("monitor thread failed: {e}")))?
         };
         Ok(Self {
@@ -138,6 +151,7 @@ impl MacMonitor {
 
 fn run_worker(
     opts: &MonitorOpts,
+    denylist: &SharedDenylist,
     names: &TypeNames,
     start: isize,
     shared: &Mutex<Shared>,
@@ -180,7 +194,14 @@ fn run_worker(
         }
         let types = os::types().unwrap_or_default();
         let front = os::frontmost();
-        let Some(event) = observe(count, access, &types, front.as_ref(), opts, names) else {
+        let Some(event) = observe(
+            count,
+            access,
+            &types,
+            front.as_ref(),
+            &denylist.get(),
+            names,
+        ) else {
             if types.is_empty() && access != PasteboardAccess::Denied {
                 empty_since.get_or_insert_with(Instant::now);
             } else {
@@ -279,7 +300,7 @@ mod tests {
             PasteboardAccess::Unrestricted,
             &types(&["public.utf8-plain-text", "public.html"]),
             None,
-            &MonitorOpts::default(),
+            &[],
             &names,
         )
         .unwrap();
@@ -307,7 +328,7 @@ mod tests {
             PasteboardAccess::Unrestricted,
             &[],
             Some(&app),
-            &opts,
+            &opts.denylist,
             &test_names(),
         );
         assert!(event.is_none(), "{event:?}");
@@ -326,7 +347,7 @@ mod tests {
                 PasteboardAccess::Ask,
                 &types(&["public.utf8-plain-text", marker]),
                 None,
-                &opts,
+                &opts.denylist,
                 &names,
             )
             .unwrap();
@@ -344,7 +365,7 @@ mod tests {
             PasteboardAccess::Unrestricted,
             &types(&["public.utf8-plain-text"]),
             Some(&app),
-            &opts,
+            &opts.denylist,
             &names,
         )
         .unwrap();
@@ -355,7 +376,7 @@ mod tests {
             PasteboardAccess::Unrestricted,
             &types(&["public.utf8-plain-text", mime::CONCEALED]),
             Some(&app),
-            &opts,
+            &opts.denylist,
             &names,
         )
         .unwrap();
@@ -370,8 +391,24 @@ mod tests {
         let names = test_names();
         let opts = MonitorOpts::default();
         let text = types(&["public.utf8-plain-text"]);
-        assert!(observe(1, PasteboardAccess::Denied, &text, None, &opts, &names).is_none());
-        assert!(observe(1, PasteboardAccess::Unrestricted, &[], None, &opts, &names).is_none());
+        assert!(observe(
+            1,
+            PasteboardAccess::Denied,
+            &text,
+            None,
+            &opts.denylist,
+            &names
+        )
+        .is_none());
+        assert!(observe(
+            1,
+            PasteboardAccess::Unrestricted,
+            &[],
+            None,
+            &opts.denylist,
+            &names
+        )
+        .is_none());
     }
 
     #[cfg(not(target_os = "macos"))]

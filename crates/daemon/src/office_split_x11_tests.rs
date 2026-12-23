@@ -1,6 +1,7 @@
 //! Uses only a private Xvfb display and a temporary daemon profile.
 use super::*;
 use clipmonger_backend_x11::{MonitorOpts, X11Monitor, X11Transfer};
+use clipmonger_platform::denylist::SharedDenylist;
 use clipmonger_platform::traits::ClipboardMonitor;
 use clipmonger_platform::types::SubscribeKind;
 use std::process::{Child, Command, Stdio};
@@ -153,6 +154,7 @@ fn office_split_x11_helper_leader() {
     let mut monitor = X11Monitor::connect_with_capture_snapshot(
         Some(&display.1),
         opts.clone(),
+        SharedDenylist::default(),
         Arc::clone(&snapshot),
     )
     .unwrap();
@@ -188,9 +190,13 @@ fn office_split_x11_helper_leader() {
     // The daemon resubscribes with a new monitor (main.rs), which snapshots
     // the owner that is already there.
     drop(monitor);
-    let mut monitor =
-        X11Monitor::connect_with_capture_snapshot(Some(&display.1), opts.clone(), snapshot)
-            .unwrap();
+    let mut monitor = X11Monitor::connect_with_capture_snapshot(
+        Some(&display.1),
+        opts.clone(),
+        SharedDenylist::default(),
+        snapshot,
+    )
+    .unwrap();
     monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
     let again = monitor
         .poll(Duration::from_secs(5))
