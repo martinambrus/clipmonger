@@ -251,11 +251,29 @@ fn receive_event(
     }
 }
 
-/// Connect to `display` (or `$DISPLAY` when `None`).
+/// Connect to `display` (or `$DISPLAY` when `None`), on a helper thread: a
+/// server that does not answer must not hold the caller.
 pub(crate) fn connect(display: Option<&str>) -> Result<(RustConnection, usize)> {
-    let (conn, screen) = x11rb14::connect(display)
-        .map_err(|e| Error::Unavailable(format!("x11 connect failed: {e}")))?;
-    Ok((conn, screen))
+    let failed = |e: &dyn std::fmt::Display| Error::Unavailable(format!("x11 connect failed: {e}"));
+    let name = display_name(display);
+    crate::abandoned::admit(name.as_deref())?;
+    let target = name.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name("x11-connect".into())
+        .spawn(move || {
+            let _ = send.send(x11rb14::connect(target.as_deref()));
+        })
+        .map_err(|e| failed(&e))?;
+    match receive.recv_timeout(TRANSFER_TIMEOUT) {
+        Ok(outcome) => outcome.map_err(|e| failed(&e)),
+        Err(error) => {
+            if !worker.is_finished() {
+                crate::abandoned::abandon(name, worker);
+            }
+            Err(failed(&error))
+        }
+    }
 }
 
 /// `$DISPLAY` (or the explicit override) for per-call connections.
@@ -1943,7 +1961,7 @@ pub(crate) mod silent_server {
 
 #[cfg(test)]
 mod silent_server_tests {
-    use super::silent_server::{connection, finishes, reply};
+    use super::silent_server::{connection, finishes, reply, SilentDisplay};
     use super::*;
 
     #[test]
@@ -1972,6 +1990,29 @@ mod silent_server_tests {
     /// [`create_window`] for a setup that lists no screen.
     fn create_window_on(conn: &RustConnection) -> Result<Window> {
         create_window_under(conn, 1)
+    }
+
+    #[test]
+    fn connecting_gives_up_on_a_silent_server() {
+        let server = SilentDisplay::new();
+        let name = server.name.clone();
+        let outcome = finishes(move || {
+            matches!(
+                crate::transfer::X11Transfer::connect(Some(&name)),
+                Err(Error::Unavailable(_))
+            )
+        });
+        assert_eq!(outcome, Some(true), "transfer");
+        let name = server.name.clone();
+        let probe = finishes(move || crate::caps(Some(&name)));
+        assert!(probe.is_some(), "capability probe");
+        // Workers left on this display are counted, and more are refused.
+        for _ in 0..3 {
+            let _ = connect(Some(&server.name));
+        }
+        let refused = connect(Some(&server.name)).map(drop).unwrap_err();
+        assert!(refused.to_string().contains("too many"), "{refused}");
+        server.hang_up();
     }
 
     #[test]
