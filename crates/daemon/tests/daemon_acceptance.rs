@@ -205,6 +205,30 @@ fn spawn_serving(profile: &Path) -> Result<Serving, String> {
     ))
 }
 
+/// A stopped service must end as it does on Ctrl+C, so that it removes what
+/// it wrote for the time it runs.
+#[cfg(unix)]
+#[test]
+fn sigterm_ends_the_daemon_and_removes_the_rendezvous() {
+    let profile = fresh_profile("sigterm");
+    let mut daemon = spawn_serving(&profile).expect("daemon must serve");
+    let sent = Command::new("kill")
+        .args(["-TERM", &daemon.child.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(sent.success());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = daemon.child.try_wait().expect("try_wait") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the daemon did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(!profile.join("rendezvous.json").exists());
+}
+
 /// Second instance on the same profile must refuse the lock (T-202).
 #[test]
 fn t202_lock_second_daemon_exits_already_running() {

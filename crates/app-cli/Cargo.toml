@@ -16,6 +16,8 @@ clipmonger-ipc = { path = "../ipc" }
 clap.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# Ctrl+C during export and import; the daemon takes it the same way.
+tokio.workspace = true
 
 [lints]
 workspace = true
