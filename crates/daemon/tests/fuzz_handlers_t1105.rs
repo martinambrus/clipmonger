@@ -36,6 +36,7 @@ const METHODS: &[&str] = &[
     "history.get",
     "history.delete",
     "history.pin",
+    "history.update",
     "history.purge_removed",
     "history.clear",
     "history.thumbnail",
@@ -60,6 +61,8 @@ const METHODS: &[&str] = &[
 
 const KEYS: &[&str] = &[
     "clip",
+    "title",
+    "expected_hash",
     "id",
     "key",
     "value",

@@ -130,6 +130,9 @@ pub struct HistoryGetResult {
     pub plain_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_text_len: Option<u64>,
+    /// The clip's title, empty when it has none; absent without a clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 /// Soft-delete request for `history.delete`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,6 +154,27 @@ pub struct HistoryPinParams {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryPinResult {
     pub pinned: bool,
+}
+/// Title and text change for `history.update`. At least one of the two.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryUpdateParams {
+    pub clip: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Replaces every format of the clip with this plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The content hash the edit was made from; another one is a conflict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_hash: Option<String>,
+}
+/// Output of `history.update`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryUpdateResult {
+    pub updated: bool,
+    /// The equal clip that survived in place of the edited one.
+    #[serde(default)]
+    pub merged_into: Option<Uuid>,
 }
 /// Preview edit for `history.edit`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

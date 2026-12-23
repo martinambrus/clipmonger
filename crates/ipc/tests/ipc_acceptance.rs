@@ -378,6 +378,7 @@ fn t201_history_get() {
             clip: Some(sample_clip()),
             plain_text,
             plain_text_len,
+            title: Some("name".to_string()),
         };
         let value = serde_json::to_value(&result).unwrap();
         assert_eq!(
@@ -412,6 +413,21 @@ fn t201_history_pin() {
         pinned: true,
     });
     roundtrip(&HistoryPinResult { pinned: false });
+}
+
+#[test]
+fn t201_history_update() {
+    roundtrip(&HistoryUpdateParams {
+        clip: Uuid::now_v7(),
+        title: Some("name".to_string()),
+        text: Some("body".to_string()),
+        expected_hash: Some("hash".to_string()),
+    });
+    roundtrip(&HistoryUpdateResult {
+        updated: true,
+        merged_into: Some(Uuid::now_v7()),
+    });
+    roundtrip(&HistoryUpdateResult::default());
 }
 
 #[test]

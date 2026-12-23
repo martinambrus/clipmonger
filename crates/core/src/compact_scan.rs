@@ -24,6 +24,9 @@ const PREVIEW_BYTES: usize = 4096;
 const MAX_MIMES: usize = 32;
 const MAX_MIME_BYTES: usize = 256;
 const MAX_HASH_BYTES: usize = 128;
+/// The most bytes a title of the longest accepted length takes.
+const TITLE_BYTES: i64 = 4 * 200;
+const _: () = assert!(super::MAX_TITLE_CHARS == 200);
 
 #[derive(Debug)]
 pub enum ScanError {
@@ -82,6 +85,9 @@ pub struct CompactHit {
     pub kind: CompactKind,
     /// Valid lowercase clip content hash, only when image/png exists.
     pub thumbnail_hash: Option<String>,
+    /// The title the user gave the clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 pub struct ScanChunk {
     pub rows: Vec<CompactHit>,
@@ -150,6 +156,18 @@ fn uri_row(conn: &rusqlite::Connection, id: &str) -> Result<Option<i64>, ScanErr
     } else {
         Ok(None)
     }
+}
+
+/// The clip's title; one longer than any edit stores is ignored.
+fn title_row(conn: &rusqlite::Connection, id: &str) -> Result<Option<String>, ScanError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT CASE WHEN typeof(title)='text' AND length(CAST(title AS BLOB))<=?2 \
+         THEN title END FROM clip_extras WHERE clip_id=?1",
+    )?;
+    let title: Option<Option<String>> = stmt
+        .query_row(params![id, TITLE_BYTES], |r| r.get(0))
+        .optional()?;
+    Ok(title.flatten().filter(|title| !title.is_empty()))
 }
 
 /// Rows a scan visits, newest first within each pass.
@@ -384,6 +402,7 @@ impl ScanState {
         if let Some(hit) = self.pending.take() {
             chunk.rows.push(hit);
         }
+        let titled = super::has_extras(conn)?;
         while chunk.rows.len() < row_limit
             && chunk.candidates < candidates
             && chunk.bytes_read < bytes
@@ -538,13 +557,29 @@ impl ScanState {
             if row.phase != Phase::Done {
                 continue;
             }
-            let row = self.partial.take().unwrap();
+            let mut row = self.partial.take().unwrap();
             self.last = Some((row.time, row.id.clone()));
+            let title = if titled {
+                title_row(conn, &row.id)?
+            } else {
+                None
+            };
+            let title_matcher = title.as_deref().map(|title| {
+                let mut matcher = self.pattern.matcher();
+                title.chars().for_each(|c| matcher.feed(c));
+                matcher
+            });
             let matched = if self.mode == SearchMode::Substring {
-                row.original_match.or(row.matcher.finish())
+                // A title ranks by where it matches, as the preview does.
+                let content = row.original_match.or(row.matcher.finish());
+                let title = title_matcher.and_then(crate::search_matcher::SearchMatcher::finish);
+                content.into_iter().chain(title).min()
             } else if self.pattern.browsing() {
                 Some(0)
             } else {
+                if let Some(matcher) = title_matcher {
+                    row.parts.absorb(matcher);
+                }
                 row.parts.finish()
             };
             if let Some(match_tier) = matched {
@@ -558,6 +593,7 @@ impl ScanState {
                     preview_truncated: row.truncated,
                     kind,
                     thumbnail_hash,
+                    title,
                 };
                 chunk.rows.push(hit);
                 if serde_json::to_vec(&chunk.rows)?.len() > MAX_OUTPUT {
