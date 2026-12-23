@@ -556,9 +556,20 @@ impl PopupVm {
 
     /// Drop one clip after the server confirms the delete.
     pub fn remove_clip(&mut self, id: Uuid) {
+        // The selected row moves up with a row deleted above it.
+        let keep = self.selected_id().filter(|kept| *kept != id);
         self.clips.retain(|clip| clip.id != id);
         if let Some(rows) = &mut self.compact_rows {
             rows.retain(|row| row.id != id);
+        }
+        if let Some(keep) = keep {
+            let row = if let Some(rows) = &self.compact_rows {
+                rows.iter().position(|row| row.id == keep)
+            } else {
+                let visible = self.visible();
+                visible.iter().position(|&i| self.clips[i].id == keep)
+            };
+            self.selected = row.unwrap_or(self.selected);
         }
         self.clamp_selection();
     }

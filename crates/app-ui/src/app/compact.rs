@@ -34,6 +34,8 @@ pub(super) struct Compact {
     pinned_first: bool,
     /// Unpinned history clips, from the first step of a pinned-first scan.
     unpinned_total: Option<u64>,
+    /// Deleted clips already taken out of `unpinned_total`.
+    forgotten: std::collections::HashSet<uuid::Uuid>,
     pub loading: bool,
     pub done: bool,
     pub error: bool,
@@ -61,6 +63,7 @@ impl Compact {
             results: Vec::new(),
             pinned_first: false,
             unpinned_total: None,
+            forgotten: std::collections::HashSet::new(),
             loading: false,
             done: false,
             error: false,
@@ -104,6 +107,7 @@ impl Compact {
         self.page = 0;
         self.results.clear();
         self.unpinned_total = None;
+        self.forgotten.clear();
         self.done = false;
         self.error = next.is_none()
             || restore_next.is_none()
@@ -237,6 +241,15 @@ impl Compact {
     }
     pub fn forget_result(&mut self, id: uuid::Uuid) {
         self.results.retain(|row| row.id != id);
+    }
+    /// Count a deleted clip out of the history. `loose` says whether a loaded
+    /// row was one that is not pinned; `None` for a clip not loaded, which
+    /// can only be one of those while more rows are to come. A clip told of
+    /// twice (the reply and the push) counts once.
+    pub fn forget_history(&mut self, id: uuid::Uuid, loose: Option<bool>) {
+        if self.forgotten.insert(id) && loose.unwrap_or(!self.done) {
+            self.unpinned_total = self.unpinned_total.map(|total| total.saturating_sub(1));
+        }
     }
     pub fn pin_result(&mut self, id: uuid::Uuid, pinned: bool) {
         if let Some(row) = self.results.iter_mut().find(|row| row.id == id) {

@@ -1333,4 +1333,110 @@ mod tests {
         let sent: Vec<UiCmd> = rx.try_iter().collect();
         assert!(sent.iter().any(|cmd| matches!(cmd, UiCmd::ListPermanents)));
     }
+
+    /// The popup with one pinned clip (1), clips 2 to 21 of 40 loaded and the
+    /// second set open with clip 19 selected.
+    fn browsing() -> (PopupApp, mpsc::Receiver<UiCmd>) {
+        let (mut app, rx) = rig();
+        let first = compact_request(&rx);
+        let mut rows = vec![row(1, true)];
+        rows.extend((2..=21).map(|n| row(n, false)));
+        app.on_bridge(reply(&first, &rows, false, Some(40)));
+        app.sets.open_set_at(1);
+        let items = app.sets.items();
+        let line = items
+            .iter()
+            .position(|item| matches!(item, Item::Clip(row) if app.sets.rows()[*row].id == id(19)))
+            .unwrap();
+        app.sets.select(&items, line);
+        while rx.try_recv().is_ok() {}
+        (app, rx)
+    }
+
+    fn id(n: u128) -> uuid::Uuid {
+        uuid::Uuid::from_u128(n)
+    }
+
+    fn pushed(ids: &[uuid::Uuid]) -> UiEvent {
+        crate::push::push_event("history.changed", serde_json::json!({ "deleted": ids }))
+            .expect("a history event")
+    }
+
+    fn selected_row(app: &PopupApp) -> uuid::Uuid {
+        match app.sets.selected() {
+            Some(Item::Clip(row) | Item::Pinned(row)) => app.sets.rows()[row].id,
+            other => panic!("a clip is selected, not {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_delete_in_the_popup_updates_the_count() {
+        let (mut app, _rx) = browsing();
+        assert!(app.vm.status_line().starts_with("41 "));
+        app.on_bridge(UiEvent::Deleted(id(19)));
+        assert!(
+            app.vm.status_line().starts_with("40 "),
+            "{}",
+            app.vm.status_line()
+        );
+        app.on_bridge(UiEvent::Deleted(id(1)));
+        assert!(
+            app.vm.status_line().starts_with("39 "),
+            "a pinned clip: {}",
+            app.vm.status_line()
+        );
+        assert_eq!(app.sets.set_count(), 3, "39 clips that are not pinned");
+    }
+
+    #[test]
+    fn a_pushed_delete_keeps_the_open_set_and_the_selection() {
+        for push_first in [true, false] {
+            let (mut app, rx) = browsing();
+            let mut events = [pushed(&[id(19)]), UiEvent::Deleted(id(19))];
+            if !push_first {
+                events.reverse();
+            }
+            for event in events {
+                app.on_bridge(event);
+            }
+            assert_eq!(app.sets.open_set(), 1);
+            assert_eq!(selected_row(&app), id(20));
+            assert!(app.vm.status_line().starts_with("40 "));
+            assert!(
+                !rx.try_iter()
+                    .any(|cmd| matches!(cmd, UiCmd::ListHistory | UiCmd::CompactHistory(_))),
+                "nothing is listed again"
+            );
+
+            // One deleted elsewhere that is not loaded yet, told of twice.
+            app.on_bridge(pushed(&[id(35)]));
+            app.on_bridge(pushed(&[id(35)]));
+            assert!(
+                app.vm.status_line().starts_with("39 "),
+                "{}",
+                app.vm.status_line()
+            );
+            assert_eq!(selected_row(&app), id(20));
+        }
+    }
+
+    #[test]
+    fn a_pushed_delete_keeps_the_search_and_the_selected_row() {
+        let (app, rx) = rig();
+        let mut app = app.with_tabs_layout();
+        let first = compact_request(&rx);
+        app.on_bridge(reply(&first, &[row(9, false)], true, Some(1)));
+        app.vm.query = "clip".into();
+        app.reset_compact(false);
+        let search = compact_request(&rx);
+        let rows: Vec<_> = (1..=4).map(|n| row(n, false)).collect();
+        app.on_bridge(reply(&search, &rows, true, None));
+        app.vm.selected = 2;
+        app.on_bridge(pushed(&[id(1)]));
+        assert_eq!(app.vm.query, "clip");
+        let listed = app.vm.compact_rows().expect("the results stay");
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[app.vm.selected].id, id(3), "the same clip");
+        assert!(app.vm.status_line().starts_with("3 "));
+    }
 }

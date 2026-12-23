@@ -1382,6 +1382,13 @@ impl PopupApp {
         for &id in ids {
             self.marks.remove(id);
             self.vm.remove_clip(id);
+            let loose = self
+                .sets
+                .rows()
+                .iter()
+                .position(|row| row.id == id)
+                .map(|row| row >= self.sets.pinned_count());
+            self.compact.forget_history(id, loose);
             self.sets.remove(id);
             self.compact.forget_result(id);
             if self.vm.current().is_some_and(|clip| clip.id == id) {
@@ -1390,6 +1397,10 @@ impl PopupApp {
         }
         if self.compact.searching() {
             self.vm.set_result_total(self.compact.results_total());
+        } else if let Some(total) = self.compact.unpinned_total().filter(|_| self.sets_layout) {
+            self.sets.set_total(Some(total));
+            self.vm
+                .set_history_total(Some(total + self.sets.pinned_count()));
         }
     }
 

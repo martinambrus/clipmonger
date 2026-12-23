@@ -82,6 +82,7 @@ impl DaemonState {
         // All ids are checked before the first one is erased.
         let found = self.requested_clips(ids)?;
         let found: Vec<_> = found.into_iter().flatten().collect();
+        let live = self.live_clips(&found);
         // One clipboard step for the whole list.
         let ((), clipboard) = self.removing(Some(&found), || {
             let store = self.store_read()?;
@@ -95,6 +96,7 @@ impl DaemonState {
             }
             Ok(())
         })?;
+        self.notify_history_deleted(&live);
         Ok(serde_json::json!({"deleted": true, "clipboard": clipboard}))
     }
 }
