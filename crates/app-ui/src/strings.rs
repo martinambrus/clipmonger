@@ -770,6 +770,18 @@ pub fn colour_tooltip(rgba: [u8; 4], preview: &str, cut: bool) -> String {
     }
 }
 
+/// The name of the popup action that `popup.keys` calls `name`.
+#[must_use]
+pub fn popup_action(name: &str) -> String {
+    if let Some(n) = name.strip_prefix("row_") {
+        text("action.row").replace("{n}", n)
+    } else if let Some(n) = name.strip_prefix("group_") {
+        text("action.group").replace("{n}", n)
+    } else {
+        text(&format!("action.{name}")).to_string()
+    }
+}
+
 /// The lines of a history row's tooltip, for what is known about the clip.
 #[must_use]
 pub fn clip_facts(facts: &ClipFacts, last_used_ms: i64, now_ms: i64) -> String {

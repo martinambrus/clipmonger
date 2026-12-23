@@ -7,6 +7,7 @@ use clipmonger_app_ui::config_model::ConfigDoc;
 use clipmonger_app_ui::ipc_bridge::UiCmd;
 use serde_json::{json, Value};
 
+const SECTION: &str = "Popup key bindings";
 const CAPTURE: &str = "Press the new key (Esc cancels)";
 
 const CTRL: egui::Modifiers = egui::Modifiers {
@@ -41,7 +42,24 @@ fn collect(shape: &egui::Shape, out: &mut Vec<Painted>) {
 }
 
 impl Editor {
+    /// The Popup tab with the key section open.
     fn new(keys: &Value) -> Self {
+        let mut editor = Self::closed(keys);
+        let header = editor
+            .show()
+            .into_iter()
+            .find(|p| p.text == SECTION)
+            .expect("the key section");
+        editor.click_at(header.rect.center());
+        // Let the section finish opening.
+        for _ in 0..20 {
+            editor.show();
+        }
+        editor
+    }
+
+    /// The Popup tab as it first opens.
+    fn closed(keys: &Value) -> Self {
         let mut state = ConfigWindowState::new("key-editor".into());
         state.tab = "Popup".to_string();
         state.doc = Some(ConfigDoc::from_snapshot(&json!({"config": {"popup": {
@@ -103,19 +121,38 @@ impl Editor {
         }
     }
 
-    /// Click `button` on the line of the action `name`.
-    fn press(&mut self, name: &str, button: &str) {
+    /// The texts on the line of the action `name`, left to right.
+    fn line(&mut self, name: &str) -> Vec<Painted> {
         self.show();
         let painted = self.show();
-        let prefix = format!("{name}: ");
-        let line = painted
+        let Some(label) = painted
             .iter()
-            .find(|p| p.text.starts_with(&prefix))
-            .unwrap_or_else(|| panic!("a line for {name}"));
-        let target = painted
-            .iter()
-            .filter(|p| p.text == button && p.rect.left() > line.rect.left())
-            .find(|p| (p.rect.center().y - line.rect.center().y).abs() < 8.0)
+            .filter(|p| p.text == name)
+            .map(|p| p.rect)
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+        else {
+            return Vec::new();
+        };
+        let mut line: Vec<Painted> = painted
+            .into_iter()
+            .filter(|p| p.rect.left() > label.left())
+            .filter(|p| (p.rect.center().y - label.center().y).abs() < 8.0)
+            .collect();
+        line.sort_by(|a, b| a.rect.left().total_cmp(&b.rect.left()));
+        line
+    }
+
+    /// Whether the line of `name` shows the key `key`.
+    fn shows(&mut self, name: &str, key: &str) -> bool {
+        self.line(name).first().is_some_and(|p| p.text == key)
+    }
+
+    /// Click `button` on the line of the action `name`.
+    fn press(&mut self, name: &str, button: &str) {
+        let target = self
+            .line(name)
+            .into_iter()
+            .find(|p| p.text == button)
             .unwrap_or_else(|| panic!("{button} on the line of {name}"));
         let pos = target.rect.center();
         self.click_at(pos);
@@ -172,16 +209,20 @@ fn every_action_is_listed_under_a_heading_with_its_key() {
         "Actions on a clip",
         "Row keys",
         "Groups",
-        "Move up: ArrowUp",
-        "Paste: Enter",
-        "Paste as plain text: Ctrl+Enter",
-        "Close the popup: Escape",
-        "Pin or unpin: Ctrl+K",
-        "Paste row 10: Ctrl+0",
-        "Open group 9: Alt+9",
         "Reset all keys",
     ] {
         assert!(texts.iter().any(|t| t == wanted), "{wanted}: {texts:?}");
+    }
+    for (name, key) in [
+        ("Move up", "ArrowUp"),
+        ("Paste", "Enter"),
+        ("Paste as plain text", "Ctrl+Enter"),
+        ("Close the popup", "Escape"),
+        ("Pin or unpin", "Ctrl+K"),
+        ("Paste row 10", "Ctrl+0"),
+        ("Open group 9", "Alt+9"),
+    ] {
+        assert!(editor.shows(name, key), "{name}: {key}");
     }
     assert_eq!(texts.iter().filter(|t| *t == "Change…").count(), 32);
 }
@@ -191,7 +232,7 @@ fn a_captured_key_is_staged_and_the_default_key_removes_the_override() {
     let mut editor = Editor::new(&json!({}));
     editor.capture("Pin or unpin", egui::Key::K, CTRL);
     assert_eq!(editor.staged(), Some(json!({"pin": "ctrl+k"})));
-    assert!(editor.says("Pin or unpin: Ctrl+K"));
+    assert!(editor.shows("Pin or unpin", "Ctrl+K"));
     assert!(!editor.says(CAPTURE));
     editor.capture("Pin or unpin", egui::Key::P, CTRL);
     assert_eq!(editor.staged(), None, "back to the saved, empty map");
@@ -203,7 +244,7 @@ fn a_key_of_another_action_is_refused_with_its_name() {
     editor.capture("Edit", egui::Key::P, CTRL);
     assert!(editor.says("Ctrl+P is already used by Pin or unpin. Change that key first."));
     assert_eq!(editor.staged(), None);
-    assert!(editor.says("Edit: Ctrl+E"));
+    assert!(editor.shows("Edit", "Ctrl+E"));
     // A row key counts as used too.
     editor.capture("Edit", egui::Key::Num1, CTRL);
     assert!(editor.says("Ctrl+1 is already used by Paste row 1."));
@@ -242,7 +283,7 @@ fn keys_of_the_search_field_and_the_hotkeys_are_refused() {
         editor.capture("Pin or unpin", key, modifiers);
         assert!(editor.says(sentence), "{sentence}: {:?}", editor.texts());
         assert_eq!(editor.staged(), None, "{sentence}");
-        assert!(editor.says("Pin or unpin: Ctrl+P"));
+        assert!(editor.shows("Pin or unpin", "Ctrl+P"));
     }
 }
 
@@ -454,7 +495,7 @@ fn punctuation_and_insert_keys_are_captured() {
             "{key:?}: {:?}",
             editor.texts()
         );
-        assert!(editor.says(&format!("Pin or unpin: {shown}")), "{shown}");
+        assert!(editor.shows("Pin or unpin", shown), "{shown}");
         assert!(!editor.says("The saved keys do not load"), "{chord}");
     }
 }
@@ -477,5 +518,61 @@ fn punctuation_and_insert_keys_of_the_search_field_are_refused() {
         let wanted = format!("{shown} {sentence}");
         assert!(editor.says(&wanted), "{wanted}: {:?}", editor.texts());
         assert_eq!(editor.staged(), None, "{wanted}");
+    }
+}
+
+#[test]
+fn the_key_list_starts_closed_and_leaves_the_settings_below_in_reach() {
+    let mut editor = Editor::closed(&json!({}));
+    let texts = editor.texts();
+    assert!(texts.iter().any(|t| t == SECTION), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "Change…"), "{texts:?}");
+    let painted = editor.show();
+    let top = |text: &str| {
+        painted
+            .iter()
+            .find(|p| p.text == text)
+            .unwrap_or_else(|| panic!("{text}"))
+            .rect
+            .top()
+    };
+    assert!(top("Popup paste delivery") < 900.0);
+}
+
+#[test]
+fn the_keys_and_buttons_stand_in_columns() {
+    let mut editor = Editor::new(&json!({"pin": "ctrl+alt+shift+k"}));
+    let columns = |editor: &mut Editor, name: &str| -> Vec<f32> {
+        editor.line(name).iter().map(|p| p.rect.left()).collect()
+    };
+    let first = columns(&mut editor, "Paste");
+    assert_eq!(first.len(), 3, "key, Change and Reset");
+    for name in ["Paste as plain text", "Pin or unpin", "Open group 9"] {
+        let other = columns(&mut editor, name);
+        assert_eq!(other.len(), 3, "{name}");
+        for (a, b) in first.iter().zip(&other) {
+            assert!((a - b).abs() < 1.0, "{name}: {first:?} {other:?}");
+        }
+    }
+    // Waiting for a key moves no button.
+    editor.press("Paste", "Change…");
+    let waiting = columns(&mut editor, "Paste");
+    assert!(editor.shows("Paste", CAPTURE));
+    for (a, b) in first.iter().zip(&waiting) {
+        assert!((a - b).abs() < 1.0, "{first:?} {waiting:?}");
+    }
+}
+
+#[test]
+fn filtering_for_a_key_action_shows_the_key_list() {
+    for filter in ["pin", "Paste row 7", "navigate_up", "key bindings"] {
+        let mut editor = Editor::closed(&json!({}));
+        editor.state.lock().expect("settings").filter = filter.to_string();
+        for _ in 0..20 {
+            editor.show();
+        }
+        assert!(editor.shows("Pin or unpin", "Ctrl+P"), "{filter}");
+        editor.state.lock().expect("settings").filter.clear();
+        assert!(!editor.says("Change…"), "closed again after {filter}");
     }
 }

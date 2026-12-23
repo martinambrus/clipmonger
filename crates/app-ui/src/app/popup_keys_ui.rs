@@ -73,16 +73,6 @@ pub(super) fn is_modifier(key: egui::Key) -> bool {
     )
 }
 
-fn action_name(name: &str) -> String {
-    if let Some(n) = name.strip_prefix("row_") {
-        strings::text("action.row").replace("{n}", n)
-    } else if let Some(n) = name.strip_prefix("group_") {
-        strings::text("action.group").replace("{n}", n)
-    } else {
-        strings::text(&format!("action.{name}")).to_string()
-    }
-}
-
 /// The heading above `action`'s group of the list.
 fn heading(action: Action) -> &'static str {
     match action {
@@ -129,7 +119,7 @@ fn used_by(keys: &Keys, name: &str, event: &KeyEvent) -> Option<String> {
         .map(|(other, _)| {
             strings::text("keys.used")
                 .replace("{key}", &display_chord(event))
-                .replace("{action}", &action_name(other))
+                .replace("{action}", &strings::popup_action(other))
         })
 }
 
@@ -177,6 +167,45 @@ fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os)
         return Some(say("keys.plain_hotkey"));
     }
     used_by(keys, name, event)
+}
+
+/// Say which saved keys do not load. Shown with the key list closed too.
+pub(super) fn broken_notice(ui: &mut egui::Ui, keys: &Keys) {
+    if let Err(reason) = Keymap::from_config_keys(keys) {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            strings::text("keys.broken").replace("{reason}", &reason),
+        );
+    }
+}
+
+/// The width `text` takes on one line.
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    ui.painter()
+        .layout_no_wrap(text.to_string(), font, color)
+        .size()
+        .x
+}
+
+/// One column of a line of the key list, `width` wide.
+fn cell(ui: &mut egui::Ui, width: f32, text: &str) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, ui.spacing().interact_size.y),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+        },
+    );
+}
+
+fn key_text(keys: &Keys, name: &str, action: Action) -> String {
+    key_of(keys, name, action).map_or_else(
+        || strings::text("keys.none").to_string(),
+        |event| display_chord(&event),
+    )
 }
 
 /// The editor's state between passes.
@@ -270,11 +299,12 @@ impl KeyEditor {
     pub(super) fn show(&mut self, ui: &mut egui::Ui, keys: &Keys) -> Option<Value> {
         self.shown = true;
         let mut changed = None;
-        if let Err(reason) = Keymap::from_config_keys(keys) {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                strings::text("keys.broken").replace("{reason}", &reason),
-            );
+        // Columns wide enough for every line, so that the buttons line up and
+        // stay put while a key is awaited.
+        let (mut names, mut shortcuts) = (0.0_f32, text_width(ui, strings::text("keys.capture")));
+        for &(name, action) in CONFIG_ACTIONS {
+            names = names.max(text_width(ui, &strings::popup_action(name)));
+            shortcuts = shortcuts.max(text_width(ui, &key_text(keys, name, action)));
         }
         let mut above = "";
         // Moving comes first; the list itself starts with the clip actions.
@@ -289,17 +319,14 @@ impl KeyEditor {
             }
             let capturing = self.capturing == Some(name);
             ui.push_id(("popup_key", name), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let key = key_of(keys, name, action).map_or_else(
-                        || strings::text("keys.none").to_string(),
-                        |event| display_chord(&event),
-                    );
+                ui.horizontal(|ui| {
+                    cell(ui, names, &strings::popup_action(name));
                     let line = if capturing {
                         strings::text("keys.capture").to_string()
                     } else {
-                        key
+                        key_text(keys, name, action)
                     };
-                    ui.label(format!("{}: {line}", action_name(name)));
+                    cell(ui, shortcuts, &line);
                     let button = ui.button(strings::text("keys.change"));
                     if button.clicked() {
                         self.capturing = Some(name);
