@@ -1312,6 +1312,7 @@ const STUB_REPEAT_MS: i64 = 2_000;
 #[derive(Default)]
 struct OversizeObservation {
     initial: bool,
+    primary: bool,
     copy: Option<String>,
 }
 
@@ -1324,6 +1325,7 @@ impl OversizeObservation {
             .map(|identity| format!("{:?}:{identity}", event.origin));
         Self {
             initial: event.initial,
+            primary: event.origin == clipmonger_platform::types::CaptureOrigin::Primary,
             copy,
         }
     }
@@ -4431,9 +4433,11 @@ impl DaemonState {
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
         drop(gate);
+        let primary = extras.primary;
         let picture =
             Self::store_office_picture(store, origin, extras.picture, extras.source_app, cfg);
-        let outcome = self.store_capture_payloads(store, origin, sensitive, payloads, capture);
+        let outcome =
+            self.store_capture_payloads(store, origin, sensitive, payloads, capture, primary);
         if !matches!(outcome, Ok(IngestOutcome::Stored(_))) {
             if let Some(picture) = picture {
                 if let Err(error) = Self::rollback_office_picture(store, &picture) {
@@ -4529,6 +4533,7 @@ impl DaemonState {
         sensitive: bool,
         payloads: &[(String, Vec<u8>)],
         capture: bool,
+        primary: bool,
     ) -> Result<IngestOutcome, IpcError> {
         let limits = self
             .config
@@ -4548,8 +4553,10 @@ impl DaemonState {
             if capture {
                 self.clear_capture_skip();
                 if let StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) = decision {
-                    let formats = payloads.iter().map(|(mime, _)| mime.clone()).collect();
-                    self.set_last_capture(Some((id, formats)));
+                    if !primary {
+                        let formats = payloads.iter().map(|(mime, _)| mime.clone()).collect();
+                        self.set_last_capture(Some((id, formats)));
+                    }
                 }
             }
             match store.enforce_retention(&limits) {
@@ -4867,6 +4874,7 @@ impl DaemonState {
             CaptureExtras::default()
         };
         extras.initial = event.initial;
+        extras.primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
         self.store_read_capture(origin, &payloads, extras)
     }
 
@@ -5227,7 +5235,11 @@ impl DaemonState {
         capture: bool,
         observation: OversizeObservation,
     ) -> Result<IngestOutcome, IpcError> {
-        let OversizeObservation { initial, copy } = observation;
+        let OversizeObservation {
+            initial,
+            primary,
+            copy,
+        } = observation;
         let _capture = self
             .capture_ingest
             .lock()
@@ -5312,8 +5324,10 @@ impl DaemonState {
         // suppress a later real copy with the same format metadata.
         if capture {
             self.remember_stub(seen);
-            // A stub keeps no formats, so no later copy matches it.
-            self.set_last_capture(Some((id, Vec::new())));
+            if !primary {
+                // A stub keeps no formats, so no later copy matches it.
+                self.set_last_capture(Some((id, Vec::new())));
+            }
         }
         store
             .enforce_retention(&retention_limits(&cfg))
