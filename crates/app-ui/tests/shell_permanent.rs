@@ -281,6 +281,7 @@ fn push(source: &str, toggle: bool, target: Option<u64>, gesture: Option<u64>) -
         gesture,
         x11_time: None,
         activation_token: None,
+        group: None,
     }))
 }
 

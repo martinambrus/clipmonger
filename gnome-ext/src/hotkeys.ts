@@ -5,6 +5,7 @@ import { wm, notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { chordToAccel, POPUP_TITLE } from './config.js';
 import { hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest } from './codec.js';
 import type { IpcClient } from './ipc.js';
+import { windowAppIds } from './capture.js';
 
 /** Process of the focused window when it is titled like the popup; the
  * daemon matches it against the UI's process before hiding anything. */
@@ -15,6 +16,11 @@ function focusedPopupPid(): number | null {
     const pid = win.get_pid?.();
     return typeof pid === 'number' && pid > 0 ? pid : null;
   } catch { return null; }
+}
+
+/** Identities of the focused window, so the popup can open for that program. */
+function focusedPrograms(): string[] {
+  try { return windowAppIds((globalThis as any).global?.display?.get_focus_window?.()); } catch { return []; }
 }
 
 export class Hotkeys {
@@ -58,7 +64,7 @@ export class Hotkeys {
     this.settings.set_strv('popup', [accel]);
     // VERIFY: Meta.KeyBindingFlags.NONE === 0 and Shell.ActionMode.NORMAL|MESSAGE_TRAY values.
     const result = wm.addKeybinding('popup', this.settings, 0, 1 | 2, () => {
-      this.ipc.notify(hotkeyFiredRequest(this.ipc.nextId(), 1, focusedPopupPid()));
+      this.ipc.notify(hotkeyFiredRequest(this.ipc.nextId(), 1, focusedPopupPid(), focusedPrograms()));
     });
     if (!result) return false;
     this.registered.push('popup');

@@ -18,6 +18,9 @@ use clipmonger_platform::types::{BackendCaps, Level, PasteStrategy};
 use serde_json::Value;
 
 pub mod autostart;
+mod autoswitch;
+#[cfg(all(test, linux_wayland))]
+mod autoswitch_tests;
 pub mod capture;
 mod capture_rules;
 mod capture_skips;
@@ -3164,6 +3167,9 @@ pub struct DaemonState {
     skip_next_copy: std::sync::atomic::AtomicBool,
     /// Marked clips waiting to be pasted one per hotkey press.
     paste_queue: Mutex<paste_queue::PasteQueue>,
+    /// The permanent group last pasted from into each program.
+    autoswitch: Mutex<autoswitch::AutoSwitch>,
+    autoswitch_write: Mutex<()>,
     /// Why the latest copy was not stored and when (unix ms); cleared when
     /// a copy is stored. Reported in `status` for the popup.
     last_skip: Mutex<Option<SkipNote>>,
@@ -3543,6 +3549,8 @@ impl DaemonState {
     /// Wrap an opened store with the loaded `config`.
     #[must_use]
     pub fn with_config(store: Store, config: clipmonger_core::Config) -> Self {
+        // Read once: a popup press must not wait for the database.
+        let autoswitch = autoswitch::AutoSwitch::new(store.auto_switch());
         Self {
             self_writes: std::sync::Arc::new(Mutex::new(
                 clipmonger_platform::paste_policy::SuppressionRegistry::new(),
@@ -3561,6 +3569,8 @@ impl DaemonState {
             skip_next_copy: std::sync::atomic::AtomicBool::new(false),
             paste_queue: Mutex::default(),
             last_skip: Mutex::new(None),
+            autoswitch: Mutex::new(autoswitch),
+            autoswitch_write: Mutex::default(),
             paste_limits: Mutex::new((
                 config.popup.unicode_limit,
                 config.popup.delivery_dwell_ms,
@@ -4130,10 +4140,15 @@ impl DaemonState {
 
     #[allow(clippy::needless_pass_by_value)]
     fn publish_config(&self, config: clipmonger_core::Config) {
+        let mut turned_off = false;
         if let Ok(mut slot) = self.config.lock() {
+            turned_off = slot.popup.auto_switch && !config.popup.auto_switch;
             *slot = config.clone();
             // Under the lock, so that two changes cannot cross.
             self.native_denylist.set(excluded_programs(&config));
+        }
+        if turned_off {
+            self.forget_auto_switch();
         }
         #[cfg(test)]
         if let Some(hook) = self.publication_hook.lock().unwrap().take() {
@@ -7134,6 +7149,7 @@ impl DaemonState {
             self.preserve_invalid_config(&current, &profile.join("config.toml"))?;
         }
         let mut result = self.install_prepared_restore(prepared)?;
+        self.load_auto_switch();
         self.end_paste_queue();
         if let Some(cfg) = candidate {
             if !cfg.load_problems.is_empty() {
@@ -7404,6 +7420,11 @@ impl DaemonState {
                     .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
                     .delete_perm_group(params.get("name").and_then(Value::as_str).unwrap_or(""))
                     .map_err(perm_err)?;
+                if deleted {
+                    self.forget_auto_switch_group(
+                        params.get("name").and_then(Value::as_str).unwrap_or(""),
+                    );
+                }
                 Ok(serde_json::json!({"deleted": deleted}))
             }
             "permanent.exec" => self.handle_permanent_exec(params),
@@ -7484,6 +7505,9 @@ impl DaemonState {
         let result = self.execute_hotkey_with(id, None, |clip, payloads| {
             self.paste_payloads_nonempty(clip, payloads, params)
         });
+        if let Ok(delivered) = &result {
+            self.note_group_paste(id, delivered, params);
+        }
         let result = notify_after_copy(params, result, || {
             #[cfg(any(linux_wayland, linux_x11))]
             notify::manual_paste(self.notification_runtime.as_ref());
@@ -7657,6 +7681,9 @@ impl DaemonState {
         let result = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
             self.paste_payloads_nonempty(clip, payloads, &params)
         });
+        if let Ok(delivered) = &result {
+            self.note_group_paste(id, delivered, &params);
+        }
         if let Err(e) = result {
             eprintln!("daemon: permanent hotkey paste failed: {}", e.message);
         }
@@ -7716,9 +7743,12 @@ impl DaemonState {
                     {
                         return;
                     }
-                    let _ = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
+                    let result = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
                         self.paste_payloads_nonempty(clip, payloads, &params)
                     });
+                    if let Ok(delivered) = &result {
+                        self.note_group_paste(id, delivered, &params);
+                    }
                 }
             },
             || {
@@ -7918,7 +7948,7 @@ impl DaemonState {
         if !self.consume_gesture_token(gesture, now_ms(), Some(*window)) {
             return;
         }
-        let _ = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
+        let result = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
             deliver(clip, &target, payloads)
                 .map_err(|e| IpcError::new("unavailable", e.to_string()))?;
             // A queued clip moves up as any pasted one; other ids match none.
@@ -7927,6 +7957,9 @@ impl DaemonState {
             }
             Ok(())
         });
+        if result.is_ok() {
+            self.remember_group_paste(id, target.app.exe.clone());
+        }
     }
 
     /// Dispatch `paste.execute` through the live Windows backend, or refuse
@@ -8684,6 +8717,7 @@ impl DaemonState {
             "suppressed_self_writes": self.self_writes.lock().ok().map(|registry| registry.suppressed_count()),
             "autostart_portable": self.autostart_is_portable(),
             "paste_select": self.paste_select_available(),
+            "target_program": self.target_program_known(),
             "capture_program": self.capture_program_known(),
             "paste_params": clipmonger_ipc::proto::methods::PASTE_EXTRA_PARAMS,
         })
@@ -8705,6 +8739,32 @@ impl DaemonState {
         self.note_skip("app");
         self.disarm_ignore_next();
         self.note_refused_report(params);
+    }
+
+    /// `hotkey.fired`: the GNOME extension reporting a press.
+    #[cfg_attr(
+        all(windows, feature = "backend-windows"),
+        allow(unused_variables, clippy::unused_self)
+    )]
+    fn hotkey_fired(&self, params: &Value) -> Value {
+        // On Windows the daemon
+        // owns the chord, so a report proves no press: ignored.
+        #[cfg(not(all(windows, feature = "backend-windows")))]
+        {
+            let id = params.get("id").and_then(Value::as_u64);
+            if id.is_none() || id == Some(1) {
+                let focused_popup_pid = params
+                    .get("focused_popup_pid")
+                    .and_then(Value::as_u64)
+                    .and_then(|pid| u32::try_from(pid).ok());
+                // Every identity of the focused window; the first
+                // is the one pastes are remembered by.
+                let program = params["programs"][0].as_str().map(str::to_string);
+                let delivered = self.trigger_extension_press(focused_popup_pid, program);
+                return serde_json::json!({"ok": true, "delivered": delivered});
+            }
+        }
+        serde_json::json!({"ok": true})
     }
 
     /// Dispatch one IPC method to a JSON result or typed wire error.
@@ -8743,23 +8803,7 @@ impl DaemonState {
             "db.compact" => self.handle_db_compact(),
             "capture.report" => self.handle_capture(params),
             "blob.put" => self.handle_blob_put(params),
-            "hotkey.fired" => {
-                // The GNOME extension reporting a press. On Windows the daemon
-                // owns the chord, so a report proves no press: ignored.
-                #[cfg(not(all(windows, feature = "backend-windows")))]
-                {
-                    let id = params.get("id").and_then(Value::as_u64);
-                    if id.is_none() || id == Some(1) {
-                        let focused_popup_pid = params
-                            .get("focused_popup_pid")
-                            .and_then(Value::as_u64)
-                            .and_then(|pid| u32::try_from(pid).ok());
-                        let delivered = self.trigger_extension_press(focused_popup_pid);
-                        return Ok(serde_json::json!({"ok": true, "delivered": delivered}));
-                    }
-                }
-                Ok(serde_json::json!({"ok": true}))
-            }
+            "hotkey.fired" => Ok(self.hotkey_fired(params)),
             "paste.assist_done" => Ok(self.assist_done(params)),
             _ if method.starts_with("clipboard.") => self.handle_clipboard(method, params),
             #[cfg(linux_wayland)]

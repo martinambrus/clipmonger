@@ -438,6 +438,10 @@ pub struct PopupConfig {
     /// `paste` (the default) a single click pastes at once.
     #[serde(default = "default_double_click")]
     pub double_click: String,
+    /// Open the popup on the permanent group last used with the program in
+    /// front.
+    #[serde(default)]
+    pub auto_switch: bool,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -470,6 +474,7 @@ impl Default for PopupConfig {
             clips_per_set: default_clips_per_set(),
             middle_click: default_middle_click(),
             double_click: default_double_click(),
+            auto_switch: false,
             extra: BTreeMap::new(),
         }
     }

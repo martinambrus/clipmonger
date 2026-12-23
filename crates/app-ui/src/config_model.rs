@@ -221,6 +221,12 @@ pub const ROWS: &[Row] = &[
         label: "config.popup_dismiss_on_focus_loss",
     },
     Row {
+        key: "popup.auto_switch",
+        tab: Tab::Popup,
+        kind: Kind::Bool,
+        label: "config.popup_auto_switch",
+    },
+    Row {
         key: "popup.keys.*",
         tab: Tab::Popup,
         kind: Kind::ChordMap,

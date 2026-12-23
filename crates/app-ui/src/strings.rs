@@ -216,6 +216,14 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.popup_preview_width", "Popup preview width"),
     ("config.popup_preview_lines", "Popup preview lines"),
     ("config.popup_dismiss_on_focus_loss", "Dismiss popup on focus loss"),
+    (
+        "config.popup_auto_switch",
+        "Open on the permanent group last used with the program in front",
+    ),
+    (
+        "config.auto_switch_unavailable",
+        "Clipmonger cannot tell which program is in front on this desktop. On GNOME this needs the current Clipmonger extension.",
+    ),
     ("config.popup_keys", "Popup key bindings"),
     ("config.popup_paste_chords", "Paste method per program"),
     ("config.popup_unicode_limit", "Popup unicode limit"),
@@ -666,6 +674,8 @@ pub const IDS: &[&str] = &[
     "config.popup_preview_width",
     "config.popup_preview_lines",
     "config.popup_dismiss_on_focus_loss",
+    "config.popup_auto_switch",
+    "config.auto_switch_unavailable",
     "config.popup_keys",
     "config.popup_paste_chords",
     "config.popup_unicode_limit",

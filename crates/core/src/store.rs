@@ -3654,8 +3654,34 @@ impl Store {
         let n = tx
             .execute("DELETE FROM perm_groups WHERE name=?1", params![name])
             .map_err(|e| db_err(&e))?;
+        let mut entries = auto_switch_entries(&tx);
+        let before = entries.len();
+        entries.retain(|(_, group)| group != name);
+        if entries.len() != before {
+            write_auto_switch(&tx, &entries)?;
+        }
         tx.commit().map_err(|e| db_err(&e))?;
         Ok(n > 0)
+    }
+
+    /// The permanent group last pasted from into each program, as
+    /// `(program, group)`, the most recent first.
+    #[must_use]
+    pub fn auto_switch(&self) -> Vec<(String, String)> {
+        auto_switch_entries(&self.lock())
+    }
+
+    /// Replace what [`Self::auto_switch`] returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Unsupported`] on a recovery handle, or a
+    /// backend error when the write fails.
+    pub fn set_auto_switch(&self, entries: &[(String, String)]) -> Result<(), CoreError> {
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        write_auto_switch(&self.lock(), entries)
     }
 
     /// List clips newest-first with formats derived from payload rows.
@@ -5502,6 +5528,21 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), CoreError> 
     )
     .map_err(|e| db_err(&e))?;
     Ok(())
+}
+
+/// The meta key of [`Store::auto_switch`].
+const AUTO_SWITCH_KEY: &str = "autoswitch";
+
+fn auto_switch_entries(conn: &Connection) -> Vec<(String, String)> {
+    meta_value(conn, AUTO_SWITCH_KEY)
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn write_auto_switch(conn: &Connection, entries: &[(String, String)]) -> Result<(), CoreError> {
+    // A list of string pairs always serialises.
+    let text = serde_json::to_string(entries).unwrap_or_default();
+    set_meta(conn, AUTO_SWITCH_KEY, &text)
 }
 
 /// `now` or `later` while the database still has to be rewritten.
