@@ -16,6 +16,7 @@ pub mod caps;
 pub mod foreground;
 pub mod hotkeys;
 pub mod keys;
+pub mod live;
 pub mod main_loop;
 pub mod mime;
 pub mod monitor;
@@ -41,6 +42,7 @@ pub use autostart::{remove_stale_agent, MacAutostart, BUNDLE_ID};
 pub use caps::PasteboardAccess;
 pub use foreground::{pid_of, MacForeground, RunningApp};
 pub use hotkeys::MacHotkeys;
+pub use live::MacLive;
 pub use monitor::{MacMonitor, MonitorOpts};
 pub use paste::{
     accessibility_trusted, secure_input_enabled, wait_modifiers_released, ClipboardWriteHook,

@@ -32,6 +32,9 @@ pub(crate) fn file_urls(_file_url_type: &str) -> Result<Vec<String>> {
 pub(crate) fn snapshot(_max_total: u64) -> Result<Vec<Item>> {
     unavailable()
 }
+pub(crate) fn clear() -> Result<()> {
+    unavailable()
+}
 pub(crate) fn write(_plan: &WritePlan) -> Result<isize> {
     unavailable()
 }

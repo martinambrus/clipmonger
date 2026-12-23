@@ -198,6 +198,13 @@ fn write_objects(objects: &[Retained<ProtocolObject<dyn NSPasteboardWriting>>]) 
     Ok(pb.changeCount())
 }
 
+pub(crate) fn clear() -> Result<()> {
+    autoreleasepool(|_| {
+        general()?.clearContents();
+        Ok(())
+    })
+}
+
 pub(crate) fn write(plan: &WritePlan) -> Result<isize> {
     autoreleasepool(|_| {
         let mut objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = Vec::new();

@@ -7999,13 +7999,24 @@ impl DaemonState {
                 .map_err(unavailable)?;
             paste.type_unicode(text).map_err(unavailable)?;
         } else {
+            // The second write is the restore.
+            let mut written = false;
             paste
                 .paste_payloads_restoring(
                     &target,
                     &clip,
                     payloads,
                     restore,
-                    &mut |payload, write| self.self_write_with(payload, None, "macos", write),
+                    &mut |payload, write| {
+                        let restoring = std::mem::replace(&mut written, true);
+                        let write =
+                            &mut || self.self_write_with(payload, None, "macos", &mut *write);
+                        if restoring {
+                            self.restore_write(payload, write)
+                        } else {
+                            write()
+                        }
+                    },
                 )
                 .map_err(unavailable)?;
         }
