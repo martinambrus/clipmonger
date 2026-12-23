@@ -277,7 +277,8 @@ impl Rig {
     /// Put the cursor at the end of the field showing `text` and type.
     fn append(&mut self, text: &str, more: &str) {
         self.click(text, PRIMARY);
-        self.key(egui::Key::End, CTRL);
+        // Ctrl+End does nothing on macOS; this goes to the end everywhere.
+        self.key(egui::Key::ArrowDown, egui::Modifiers::COMMAND);
         self.type_text(more);
     }
 
