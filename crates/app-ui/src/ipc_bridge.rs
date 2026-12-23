@@ -364,6 +364,11 @@ fn list_permanents(transport: &mut dyn Transport) -> Result<Value, IpcError> {
         ) {
             all.append(more);
         }
+        // Each page counts the clips it had to pass over.
+        let oversized = |body: &Value| body.get("oversized").and_then(Value::as_u64);
+        if let Some(more) = oversized(&page) {
+            reply["oversized"] = Value::from(oversized(&reply).unwrap_or(0) + more);
+        }
     }
     Ok(reply)
 }
@@ -846,7 +851,9 @@ mod tests {
                 let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
                 let next = (offset < 2).then_some(offset + 1);
                 self.0.push(params.clone());
-                Ok(serde_json::json!({"permanents": [offset], "next_offset": next}))
+                Ok(serde_json::json!({
+                    "permanents": [offset], "next_offset": next, "oversized": offset
+                }))
             }
         }
         let (cmd_tx, events) = Bridge::spawn(Box::new(Pages(Vec::new())));
@@ -858,6 +865,11 @@ mod tests {
             panic!("{event:?}");
         };
         assert_eq!(body["permanents"], serde_json::json!([0, 1, 2]));
+        assert_eq!(
+            body["oversized"],
+            serde_json::json!(3),
+            "summed over the pages"
+        );
     }
 
     #[test]
