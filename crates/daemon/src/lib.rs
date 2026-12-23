@@ -27,6 +27,8 @@ use office_split::{CaptureExtras, OfficePicture};
 #[cfg(test)]
 mod capture_rules_allow_tests;
 #[cfg(test)]
+mod capture_rules_skip_tests;
+#[cfg(test)]
 mod capture_rules_tests;
 mod cli_copy;
 mod live_clipboard;
@@ -1089,10 +1091,12 @@ fn valid_capture_mime(mime: &str) -> bool {
 fn wanted_offers(
     event: &clipmonger_platform::types::CaptureEvent,
     cfg: &clipmonger_core::Config,
+    keep: impl Fn(&str) -> bool,
 ) -> Vec<OversizeEntry> {
     let mut wanted: Vec<OversizeEntry> = Vec::new();
     for offer in event.offers.iter().take(MAX_CAPTURE_OFFERS) {
         if !valid_capture_mime(&offer.mime)
+            || !keep(&offer.mime)
             || !capture::wanted_format(&offer.mime, &cfg.monitor.formats)
             || (cfg.privacy.strict && !capture::plain_text(&offer.mime))
         {
@@ -1144,6 +1148,10 @@ struct CaptureReadPlan {
     rules: capture_rules::CaptureDecision,
     cfg: clipmonger_core::Config,
     wanted: Vec<OversizeEntry>,
+    /// Formats a rule leaves out that still have to be read.
+    skipped: Vec<OversizeEntry>,
+    /// The rules left nothing of this copy to read.
+    emptied: bool,
 }
 
 #[derive(Default)]
@@ -1501,7 +1509,7 @@ fn capture_write_payloads(
             })
             .collect(),
     };
-    wanted_offers(&event, cfg)
+    wanted_offers(&event, cfg, |_| true)
         .into_iter()
         .filter_map(|entry| items.iter().find(|(mime, _)| *mime == entry.mime).cloned())
         .collect()
@@ -4369,6 +4377,7 @@ impl DaemonState {
         )
     }
 
+    #[allow(clippy::too_many_lines)] // one ordered list of gates
     fn ingest_capture_with(
         &self,
         origin: &str,
@@ -4394,7 +4403,27 @@ impl DaemonState {
             .lock()
             .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
             .clone();
-        let had_payloads = !payloads.is_empty();
+        // Dropped only now, so that our own echo and the patterns saw them.
+        let mut left_out = Vec::new();
+        if !extras.rules.skip.is_empty() {
+            let (skipped, kept) = std::mem::take(trimmed.to_mut())
+                .into_iter()
+                .partition(|(mime, _)| extras.rules.skips(mime));
+            left_out = skipped;
+            *trimmed.to_mut() = kept;
+        }
+        let pattern_left_out = self.ignored_by_pattern(&left_out)
+            || self.ignored_by_rule_pattern(&extras.rules.patterns, &left_out);
+        let had_payloads = !trimmed.is_empty();
+        if !had_payloads && !left_out.is_empty() {
+            if pattern_left_out {
+                self.count_privacy_skip("pattern", capture, extras.initial, extras.primary)?;
+                return Ok(IngestOutcome::Skipped("pattern"));
+            }
+            let named = extras.rules.named_skip;
+            self.record_emptied(named, extras.initial, extras.primary)?;
+            return Ok(IngestOutcome::Skipped("rule"));
+        }
         if trimmed
             .iter()
             .any(|(mime, bytes)| cfg.monitor.exceeds_format_limit(mime, bytes.len() as u64))
@@ -4412,7 +4441,8 @@ impl DaemonState {
             return Ok(IngestOutcome::Skipped("blank"));
         }
         // Privacy refusals leave Ignore next armed for a storable copy.
-        let ignored_by_pattern = self.ignored_by_pattern(payloads)
+        let ignored_by_pattern = pattern_left_out
+            || self.ignored_by_pattern(payloads)
             || self.ignored_by_rule_pattern(&extras.rules.patterns, payloads);
         // A deferred Office picture is still part of the copy. Let its existing
         // read and storage path run rather than discard it based on text alone.
@@ -5040,6 +5070,7 @@ impl DaemonState {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn capture_event_inner<T: clipmonger_platform::traits::ClipboardTransfer>(
         &self,
         origin: &str,
@@ -5053,7 +5084,13 @@ impl DaemonState {
             rules,
             cfg,
             mut wanted,
+            mut skipped,
+            emptied,
         } = plan;
+        if emptied {
+            self.refuse_emptied(origin, event, transfer, rules.named_skip)?;
+            return Ok(false);
+        }
         if let Some(refusal) = rules.refusal {
             // A refused program's copy, unless it is our own write.
             return self.refuse_unless_own_write(
@@ -5061,14 +5098,14 @@ impl DaemonState {
                 event,
                 transfer,
                 &cfg.monitor,
-                wanted,
+                [wanted, skipped].concat(),
                 (refusal, rules.named_refusal),
             );
         }
         let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
         // Defer selection pictures so their size cannot replace the text copy.
         let rendering = take_office_rendering(event, &mut wanted);
-        let limited_identity = oversize_identity(&wanted);
+        let limited_identity = oversize_identity(&[&wanted[..], &skipped[..]].concat());
         let mut format_dropped = limit_capture_offers(&mut wanted, &cfg.monitor);
         let known_oversize = known_capture_oversize(&wanted, &cfg.monitor);
         if !known_oversize.is_empty() {
@@ -5096,6 +5133,7 @@ impl DaemonState {
             &mut payloads,
             &mut read_failed,
             &mut format_dropped,
+            true,
             &mut log,
         ) {
             return done;
@@ -5117,10 +5155,34 @@ impl DaemonState {
                 &mut payloads,
                 &mut read_failed,
                 &mut format_dropped,
+                true,
                 &mut log,
             ) {
                 return done;
             }
+        }
+        // Read only to be tested and recognised: these make no stub and are
+        // reported under no limit.
+        let kept = payloads.len();
+        skipped.retain(|entry| !format_dropped.companion(&entry.mime));
+        if let Some(done) = self.read_capture_entries(
+            origin,
+            event,
+            transfer,
+            &cfg.monitor,
+            skipped,
+            &mut payloads,
+            &mut read_failed,
+            &mut FormatDrops::default(),
+            false,
+            &mut log,
+        ) {
+            return done;
+        }
+        if read_failed && kept == 0 && payloads.iter().all(|(mime, _)| rules.skips(mime)) {
+            // What should have been stored was not read.
+            self.note_capture_unread(primary);
+            return Ok(false);
         }
         if capture_selection_changed(transfer, event, selection.as_deref()) {
             // The monitor will deliver the new selection separately; never store a mixture.
@@ -5162,7 +5224,11 @@ impl DaemonState {
         extras.initial = event.initial;
         extras.primary = primary;
         extras.rules = rules;
-        self.store_read_capture(origin, &payloads, extras)
+        let outcome = self.store_read_capture(origin, &payloads, extras)?;
+        if matches!(outcome, IngestOutcome::Skipped("rule")) {
+            self.note_emptied(origin, event);
+        }
+        Ok(matches!(outcome, IngestOutcome::Stored(_)))
     }
 
     fn store_read_capture(
@@ -5170,13 +5236,12 @@ impl DaemonState {
         origin: &str,
         payloads: &[(String, Vec<u8>)],
         extras: CaptureExtras<'_>,
-    ) -> Result<bool, IpcError> {
+    ) -> Result<IngestOutcome, IpcError> {
         let primary = extras.primary;
         if !primary {
             self.live.note_content(payloads);
         }
         self.ingest_capture_with(origin, false, payloads, true, extras)
-            .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
             // The copy is lost, so a Klipper refill of it must be read.
             .inspect_err(|_| self.note_capture_unread(primary))
     }
@@ -5196,14 +5261,27 @@ impl DaemonState {
         let Some(rules) = self.native_rules(origin, event, transfer)? else {
             return Ok(None);
         };
-        let Some((cfg, wanted)) = self.capture_offers(event)? else {
+        let Some(cfg) = self.capture_offers(event)? else {
             return Ok(None);
         };
+        let wanted = wanted_offers(event, &cfg, |mime| !rules.skips(mime));
+        let mut skipped = wanted_offers(event, &cfg, |mime| rules.skips(mime));
+        let left_out = !skipped.is_empty();
+        // Never-store patterns test every text format, so those are read
+        // before they are dropped. Our own write is recognised by everything
+        // it holds, so all of it is read while one is expected.
+        if !self.own_write_pending(origin, event) {
+            let patterns = !cfg.privacy.ignore_patterns.is_empty() || !rules.patterns.is_empty();
+            skipped.retain(|entry| patterns && entry.mime.starts_with("text/"));
+        }
+        let emptied = left_out && wanted.is_empty() && skipped.is_empty();
         Ok(Some(CaptureReadPlan {
             previous_read,
             rules,
             cfg,
             wanted,
+            skipped,
+            emptied,
         }))
     }
 
@@ -5274,7 +5352,7 @@ impl DaemonState {
     fn capture_offers(
         &self,
         event: &clipmonger_platform::types::CaptureEvent,
-    ) -> Result<Option<(clipmonger_core::Config, Vec<OversizeEntry>)>, IpcError> {
+    ) -> Result<Option<clipmonger_core::Config>, IpcError> {
         let cfg = self
             .config
             .lock()
@@ -5289,14 +5367,13 @@ impl DaemonState {
                 .count_privacy_skip("strict", true, event.initial, primary)
                 .map(|_| None);
         }
-        let wanted = wanted_offers(event, &cfg);
-        Ok(Some((cfg, wanted)))
+        Ok(Some(cfg))
     }
 
     /// Read `entries` into `payloads`. `Some` is the capture's outcome when
     /// a read ends it early: an oversize stub, a privacy refusal or a
     /// clipboard that changed under the read.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn read_capture_entries<T: clipmonger_platform::traits::ClipboardTransfer>(
         &self,
         origin: &str,
@@ -5307,6 +5384,7 @@ impl DaemonState {
         payloads: &mut Vec<(String, Vec<u8>)>,
         read_failed: &mut bool,
         format_dropped: &mut FormatDrops,
+        stubs: bool,
         log: &mut impl FnMut(&str),
     ) -> Option<Result<bool, IpcError>> {
         for entry in entries {
@@ -5317,6 +5395,9 @@ impl DaemonState {
                 .bytes_hint
                 .is_some_and(|bytes| clipmonger_core::policy::needs_stub(bytes, monitor.max_bytes))
             {
+                if !stubs {
+                    continue;
+                }
                 return Some(self.ingest_oversize_observation(
                     origin,
                     &[entry],
@@ -5336,6 +5417,9 @@ impl DaemonState {
                         continue;
                     }
                     if clipmonger_core::policy::needs_stub(bytes.len() as u64, monitor.max_bytes) {
+                        if !stubs {
+                            continue;
+                        }
                         return Some(self.ingest_oversize_observation(
                             origin,
                             &[OversizeEntry {
@@ -5380,6 +5464,9 @@ impl DaemonState {
                             | clipmonger_platform::types::Error::ReadLimit(_)
                     ) {
                         // A native or decoder guard does not establish the final size.
+                        if !stubs {
+                            continue;
+                        }
                         return Some(self.ingest_oversize_observation(
                             origin,
                             &[OversizeEntry {
@@ -6341,6 +6428,7 @@ impl DaemonState {
         Ok(reply)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn handle_capture_report(&self, params: &Value) -> Result<Value, IpcError> {
         if self.extension_report_redundant() {
             return Ok(serde_json::json!({"accepted": false}));
@@ -6419,12 +6507,14 @@ impl DaemonState {
             && meta.mimes.iter().any(|mime| office_document_offer(mime))
             && meta.mimes.iter().any(|mime| capture::plain_text(mime));
         let split = !cfg.privacy.strict
+            && !rules.skips("image/png")
             && office_text
             && clipmonger_platform::paste_policy::desktop_program_matches(
                 &meta.source_apps,
                 &cfg.monitor.office_picture_split,
             );
         let mut oversize = report_oversize_entries(&meta, &cfg)?;
+        oversize.retain(|entry| !rules.skips(&entry.mime));
         if !oversize.is_empty()
             && (!office_text
                 || oversize
@@ -6442,11 +6532,29 @@ impl DaemonState {
         if self.report_is_paste_echo(&payloads, &limited_report_identity(&meta, &cfg)) {
             return Ok(serde_json::json!({"accepted": false}));
         }
+        let mut wanted = meta
+            .mimes
+            .iter()
+            .filter(|mime| wanted_capture_mime(mime, &cfg))
+            .peekable();
+        if payloads.is_empty()
+            && oversize.is_empty()
+            && wanted.peek().is_some()
+            && wanted.all(|mime| rules.skips(mime))
+        {
+            self.record_emptied(rules.named_skip, initial, false)?;
+            if !initial {
+                self.note_refused_report(params);
+            }
+            return Ok(serde_json::json!({"accepted": false}));
+        }
         if !initial
             && payloads.is_empty()
             && (format_dropped
                 || meta.mimes.iter().any(|mime| {
-                    wanted_capture_mime(mime, &cfg) && report_format_limited(&meta, mime, &cfg)
+                    wanted_capture_mime(mime, &cfg)
+                        && !rules.skips(mime)
+                        && report_format_limited(&meta, mime, &cfg)
                 }))
         {
             self.note_format_limit(false);
@@ -6454,13 +6562,21 @@ impl DaemonState {
         if payloads.is_empty() {
             return Ok(serde_json::json!({"accepted": false}));
         }
-        self.ingest_office_report(&meta, &cfg, payloads, &oversize, split, rules, observation)
+        self.ingest_office_report(
+            (params, &meta),
+            &cfg,
+            payloads,
+            &oversize,
+            split,
+            rules,
+            observation,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn ingest_office_report(
         &self,
-        meta: &CaptureReportMetadata<'_>,
+        (params, meta): (&Value, &CaptureReportMetadata<'_>),
         cfg: &clipmonger_core::Config,
         mut payloads: Vec<(String, Vec<u8>)>,
         oversize: &[OversizeEntry],
@@ -6504,6 +6620,9 @@ impl DaemonState {
         extras.initial = observation.initial;
         extras.rules = rules;
         let outcome = self.ingest_capture_with("gnome", false, &payloads, true, extras)?;
+        if matches!(outcome, IngestOutcome::Skipped("rule")) && !observation.initial {
+            self.note_refused_report(params);
+        }
         Ok(serde_json::json!({"accepted": matches!(outcome, IngestOutcome::Stored(_))}))
     }
 
