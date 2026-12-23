@@ -3379,6 +3379,107 @@ fn release_gives_up_on_a_server_that_stops_answering() {
 }
 
 #[test]
+fn write_gives_up_on_a_server_that_stops_answering() {
+    let Some((_guard, xvfb)) = fixture("write_gives_up_on_a_server_that_stops_answering") else {
+        return;
+    };
+    let transfer = X11Transfer::connect(Some(xvfb.addr())).unwrap();
+    let (grabber, _) = x11rb::connect(Some(xvfb.addr())).unwrap();
+    xproto::grab_server(&grabber).unwrap().check().unwrap();
+    let (send, result) = mpsc::channel();
+    let writing = thread::spawn(move || {
+        let outcome = transfer.write(&[("text/plain".into(), b"ours".to_vec())]);
+        let _ = send.send((outcome.is_err(), transfer.unchanged_indicator()));
+    });
+    let outcome = result.recv_timeout(Duration::from_secs(8));
+    xproto::ungrab_server(&grabber).unwrap();
+    grabber.flush().unwrap();
+    writing.join().unwrap();
+    assert_eq!(outcome, Ok((true, None)), "the claim was not given up on");
+}
+
+/// Forward a client of TCP display `number` to `display` until it selects
+/// `XFixes` input, then stop forwarding and keep both ends open.
+fn proxy_that_stops_at_select_input(display: &Xvfb) -> u16 {
+    use std::io::{Read as _, Write as _};
+    let (conn, _) = x11rb::connect(Some(display.addr())).unwrap();
+    let xfixes = xproto::query_extension(&conn, b"XFIXES")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .major_opcode;
+    let server_path = format!("/tmp/.X11-unix/X{}", display.display_no);
+    let (listener, number) = (100..200u16)
+        .find_map(|number| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 6000 + number)).ok()?;
+            Some((listener, number))
+        })
+        .expect("a free TCP display port");
+    thread::spawn(move || {
+        let (client, _) = listener.accept().unwrap();
+        let server = std::os::unix::net::UnixStream::connect(server_path).unwrap();
+        let (mut from_server, mut to_client) =
+            (server.try_clone().unwrap(), client.try_clone().unwrap());
+        thread::spawn(move || std::io::copy(&mut from_server, &mut to_client));
+        let (mut client, mut server) = (client, server);
+        let forward = |from: &mut std::net::TcpStream, length: usize, start: &[u8]| {
+            let mut bytes = start.to_vec();
+            bytes.resize(length, 0);
+            from.read_exact(&mut bytes[start.len()..]).ok()?;
+            Some(bytes)
+        };
+        let mut head = [0; 12];
+        client.read_exact(&mut head).unwrap();
+        let auth = |at: usize| usize::from(u16::from_ne_bytes([head[at], head[at + 1]]));
+        let length = 12 + auth(6).next_multiple_of(4) + auth(8).next_multiple_of(4);
+        server
+            .write_all(&forward(&mut client, length, &head).unwrap())
+            .unwrap();
+        loop {
+            let mut head = [0; 4];
+            if client.read_exact(&mut head).is_err() {
+                return;
+            }
+            if head[0] == xfixes && head[1] == 2 {
+                break;
+            }
+            let length = usize::from(u16::from_ne_bytes([head[2], head[3]])) * 4;
+            let Some(request) = forward(&mut client, length, &head) else {
+                return;
+            };
+            if server.write_all(&request).is_err() {
+                return;
+            }
+        }
+        let _ = std::io::copy(&mut client, &mut std::io::sink());
+        drop(server);
+    });
+    number
+}
+
+#[test]
+fn monitor_setup_gives_up_on_a_server_that_stops_answering() {
+    let Some((_guard, xvfb)) = fixture("monitor_setup_gives_up_on_a_server_that_stops_answering")
+    else {
+        return;
+    };
+    let number = proxy_that_stops_at_select_input(&xvfb);
+    let display = format!("127.0.0.1:{number}");
+    let mut monitor = X11Monitor::connect(Some(&display), default_opts(false, 0)).unwrap();
+    let gave_up = poll_until(Duration::from_secs(9), || {
+        monitor
+            .poll(Duration::from_millis(20))
+            .is_err()
+            .then_some(())
+    });
+    if gave_up.is_none() {
+        // The drop would wait for the stuck worker.
+        std::mem::forget(monitor);
+    }
+    assert!(gave_up.is_some(), "the monitor waited for a silent server");
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn office_split_monitor_event_and_transfer_guard_agree() {
     let Some((_guard, xvfb)) = fixture("office_split_monitor_event_and_transfer_guard_agree")

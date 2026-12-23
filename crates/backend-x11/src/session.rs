@@ -292,12 +292,23 @@ pub(crate) fn selection_owner(conn: &RustConnection, selection: Atom) -> Window 
         .map_or(0, |reply| reply.owner)
 }
 
+/// Wait for the server to accept `cookie`'s request, within the transfer
+/// budget.
+fn check_in_time(
+    conn: &RustConnection,
+    cookie: x11rb14::cookie::VoidCookie<'_, RustConnection>,
+    what: &str,
+) -> Result<()> {
+    bounded(conn, Instant::now() + TRANSFER_TIMEOUT, || cookie.check())
+        .ok_or_else(|| Error::Timeout(format!("x11 {what} got no answer")))?
+        .map_err(|e| Error::Io(format!("x11 {what} check failed: {e}")))
+}
+
 /// Claim `selection` for `win` (best-effort timestamp).
 pub(crate) fn claim_selection(conn: &RustConnection, win: Window, selection: Atom) -> Result<()> {
-    xproto::set_selection_owner(conn, win, selection, x11rb14::CURRENT_TIME)
-        .map_err(|e| Error::Io(format!("x11 set_selection_owner failed: {e}")))?
-        .check()
-        .map_err(|e| Error::Io(format!("x11 set_selection_owner check failed: {e}")))?;
+    let cookie = xproto::set_selection_owner(conn, win, selection, x11rb14::CURRENT_TIME)
+        .map_err(|e| Error::Io(format!("x11 set_selection_owner failed: {e}")))?;
+    check_in_time(conn, cookie, "set_selection_owner")?;
     conn.flush()
         .map_err(|e| Error::Io(format!("x11 flush failed: {e}")))?;
     Ok(())
@@ -307,11 +318,12 @@ pub(crate) fn claim_selection(conn: &RustConnection, win: Window, selection: Ato
 pub(crate) fn window_alive(conn: &RustConnection, win: Window) -> bool {
     xproto::get_window_attributes(conn, win)
         .ok()
-        .and_then(|cookie| cookie.reply().ok())
+        .and_then(|cookie| reply_before(conn, cookie, Instant::now() + TRANSFER_TIMEOUT))
         .is_some()
 }
 
 /// Interned atoms used by the backend (one batch at connect time).
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct Atoms {
     pub clipboard: Atom,
     pub primary: Atom,
@@ -456,16 +468,15 @@ pub(crate) fn send_selection_notify(
     target: Atom,
     property: Atom,
 ) -> Result<()> {
-    xproto::send_event(
+    let cookie = xproto::send_event(
         conn,
         false,
         requestor,
         EventMask::NO_EVENT,
         notify_bytes(time, requestor, selection, target, property),
     )
-    .map_err(|e| Error::Io(format!("x11 send notify failed: {e}")))?
-    .check()
-    .map_err(|e| Error::Io(format!("x11 send notify check failed: {e}")))?;
+    .map_err(|e| Error::Io(format!("x11 send notify failed: {e}")))?;
+    check_in_time(conn, cookie, "send notify")?;
     conn.flush()
         .map_err(|e| Error::Io(format!("x11 flush failed: {e}")))?;
     Ok(())
@@ -481,9 +492,10 @@ fn take_property(
     // X11 counts 4-byte units. Request only enough for cap+1 (rounded
     // up), then inspect bytes_after before any concatenation or payload copy.
     let units = u32::try_from(max_bytes.saturating_add(4) / 4).unwrap_or(u32::MAX);
-    let reply = xproto::get_property(conn, true, win, property, 0u32, 0, units)
-        .map_err(|e| Error::Io(format!("x11 get_property failed: {e}")))?
-        .reply()
+    let cookie = xproto::get_property(conn, true, win, property, 0u32, 0, units)
+        .map_err(|e| Error::Io(format!("x11 get_property failed: {e}")))?;
+    let reply = bounded(conn, Instant::now() + TRANSFER_TIMEOUT, || cookie.reply())
+        .ok_or_else(|| Error::Timeout("x11 get_property got no answer".to_string()))?
         .map_err(|e| Error::Io(format!("x11 get_property reply failed: {e}")))?;
     if reply.bytes_after != 0 || reply.value.len() as u64 > max_bytes {
         let _ = xproto::delete_property(conn, win, property);
@@ -515,24 +527,27 @@ pub(crate) fn convert_read(
     }
     // INCR progress arrives as PropertyNotify on our window: select it or
     // chunk ACKs are never observed (the owner sees its own selection).
-    let _ = xproto::change_window_attributes(
-        conn,
-        requestor,
-        &xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-    )
-    .ok()
-    .and_then(|cookie| cookie.check().ok());
-    xproto::convert_selection(
-        conn,
-        requestor,
-        selection,
-        target,
-        property,
-        x11rb14::CURRENT_TIME,
-    )
-    .map_err(|e| Error::Io(format!("x11 convert_selection failed: {e}")))?
-    .check()
-    .map_err(|e| Error::Io(format!("x11 convert_selection check failed: {e}")))?;
+    bounded(conn, Instant::now() + TRANSFER_TIMEOUT, || {
+        let _ = xproto::change_window_attributes(
+            conn,
+            requestor,
+            &xproto::ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .ok()
+        .and_then(|cookie| cookie.check().ok());
+        xproto::convert_selection(
+            conn,
+            requestor,
+            selection,
+            target,
+            property,
+            x11rb14::CURRENT_TIME,
+        )
+        .map_err(|e| Error::Io(format!("x11 convert_selection failed: {e}")))?
+        .check()
+        .map_err(|e| Error::Io(format!("x11 convert_selection check failed: {e}")))
+    })
+    .ok_or_else(|| Error::Timeout("x11 convert_selection got no answer".to_string()))??;
     conn.flush()
         .map_err(|e| Error::Io(format!("x11 flush failed: {e}")))?;
     let deadline = Instant::now() + timeout;
@@ -584,7 +599,7 @@ pub(crate) fn convert_read(
 fn incr_atom(conn: &RustConnection) -> Atom {
     xproto::intern_atom(conn, false, b"INCR")
         .ok()
-        .and_then(|cookie| cookie.reply().ok())
+        .and_then(|cookie| reply_before(conn, cookie, Instant::now() + TRANSFER_TIMEOUT))
         .map_or(0, |reply| reply.atom)
 }
 
@@ -796,8 +811,20 @@ pub(crate) fn serve_owner_event(
 }
 
 /// Answer one `SelectionRequest` from `store` (direct or INCR-send).
-#[allow(clippy::too_many_lines)]
+/// A server that stops answering loses the connection.
 pub(crate) fn serve_selection_request(
+    conn: &RustConnection,
+    atoms: &Atoms,
+    req: &x11rb14::protocol::xproto::SelectionRequestEvent,
+    state: &mut ServerState,
+) {
+    bounded(conn, Instant::now() + TRANSFER_TIMEOUT, || {
+        answer_selection_request(conn, atoms, req, state);
+    });
+}
+
+#[allow(clippy::too_many_lines)]
+fn answer_selection_request(
     conn: &RustConnection,
     atoms: &Atoms,
     req: &x11rb14::protocol::xproto::SelectionRequestEvent,
@@ -1000,9 +1027,21 @@ pub(crate) fn serve_property_delete(
     state: &mut ServerState,
 ) {
     let key = (requestor, property);
-    let Some(mut send) = state.pending.remove(&key) else {
+    let Some(send) = state.pending.remove(&key) else {
         return;
     };
+    bounded(conn, Instant::now() + TRANSFER_TIMEOUT, || {
+        send_next_chunk(conn, key, send, state);
+    });
+}
+
+fn send_next_chunk(
+    conn: &RustConnection,
+    key: (Window, Atom),
+    mut send: IncrSend,
+    state: &mut ServerState,
+) {
+    let (requestor, property) = key;
     if send.next < send.chunks.len() {
         let chunk = send.chunks[send.next].clone();
         send.next += 1;
@@ -1604,5 +1643,158 @@ mod incr_receive_tests {
         .expect("transfer");
         sender.join().expect("owner thread");
         assert_eq!(String::from_utf8_lossy(&received), "first second");
+    }
+}
+
+/// Connections to a server that stops answering.
+#[cfg(test)]
+pub(crate) mod silent_server {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    use x11rb14::protocol::xproto::Setup;
+    use x11rb14::rust_connection::{DefaultStream, RustConnection};
+
+    /// A connection whose server sends `replies` and then nothing more. The
+    /// returned stream is the server side: keep it open.
+    pub(crate) fn connection(replies: &[u8]) -> (RustConnection, UnixStream) {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        server.write_all(replies).unwrap();
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let setup = Setup {
+            resource_id_base: 0x20_0000,
+            resource_id_mask: 0x1f_ffff,
+            maximum_request_length: u16::MAX,
+            ..Setup::default()
+        };
+        let conn = RustConnection::for_connected_stream(stream, setup).unwrap();
+        (conn, server)
+    }
+
+    /// The reply to request `sequence` with `value` as its first field.
+    pub(crate) fn reply(sequence: u16, value: u32) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        bytes[0] = 1;
+        bytes[2..4].copy_from_slice(&sequence.to_ne_bytes());
+        bytes[8..12].copy_from_slice(&value.to_ne_bytes());
+        bytes
+    }
+
+    /// `work`'s result, or `None` when it is still waiting after the deadline
+    /// a bounded request has.
+    pub(crate) fn finishes<T: Send + 'static>(
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(work());
+        });
+        result
+            .recv_timeout(super::TRANSFER_TIMEOUT + Duration::from_secs(3))
+            .ok()
+    }
+}
+
+#[cfg(test)]
+mod silent_server_tests {
+    use super::silent_server::{connection, finishes, reply};
+    use super::*;
+
+    #[test]
+    fn a_claim_the_server_never_confirms_is_an_error() {
+        let (conn, _server) = connection(&[]);
+        let outcome = finishes(move || claim_selection(&conn, 1, 2));
+        assert!(
+            matches!(outcome, Some(Err(Error::Timeout(_)))),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_window_probe_gives_up_on_a_silent_server() {
+        let (conn, _server) = connection(&[]);
+        assert_eq!(finishes(move || window_alive(&conn, 1)), Some(false));
+    }
+
+    #[test]
+    fn a_selection_notify_gives_up_on_a_silent_server() {
+        let (conn, _server) = connection(&[]);
+        let outcome = finishes(move || send_selection_notify(&conn, 0, 1, 2, 3, 4));
+        assert!(
+            matches!(outcome, Some(Err(Error::Timeout(_)))),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn serving_a_request_gives_up_on_a_silent_server() {
+        // The target's name is answered, the property write is not.
+        let mut name = reply(1, 0).to_vec();
+        name[4..8].copy_from_slice(&3u32.to_ne_bytes());
+        name[8..10].copy_from_slice(&11u16.to_ne_bytes());
+        name.extend_from_slice(b"UTF8_STRING\0");
+        let (conn, _server) = connection(&name);
+        let outcome = finishes(move || {
+            let atoms = Atoms {
+                targets: 90,
+                timestamp: 91,
+                ..Atoms::default()
+            };
+            let mut state = ServerState::new();
+            state.store.payloads = vec![("text/plain;charset=utf-8".into(), b"text".to_vec())];
+            let request = xproto::SelectionRequestEvent {
+                response_type: 30,
+                sequence: 0,
+                time: 1,
+                owner: 1,
+                requestor: 2,
+                selection: 3,
+                target: 4,
+                property: 5,
+            };
+            serve_selection_request(&conn, &atoms, &request, &mut state);
+        });
+        assert_eq!(outcome, Some(()));
+    }
+
+    #[test]
+    fn serving_a_chunk_gives_up_on_a_silent_server() {
+        let (conn, _server) = connection(&[]);
+        let outcome = finishes(move || {
+            let mut state = ServerState::new();
+            state.pending.insert(
+                (2, 5),
+                IncrSend {
+                    chunks: vec![b"chunk".to_vec()],
+                    next: 0,
+                    reply_type: 4,
+                    selection: 3,
+                    target: 4,
+                },
+            );
+            serve_property_delete(&conn, 2, 5, &mut state);
+        });
+        assert_eq!(outcome, Some(()));
+    }
+
+    #[test]
+    fn a_conversion_gives_up_on_a_server_that_stops_answering() {
+        // The owner query is answered, the requests after it are not.
+        let (conn, _server) = connection(&reply(1, 7));
+        let outcome = finishes(move || {
+            convert_read(
+                &conn,
+                1,
+                2,
+                3,
+                4,
+                64,
+                TRANSFER_TIMEOUT,
+                &mut |_| false,
+                &mut DeferredQueue::new(),
+            )
+        });
+        assert!(matches!(outcome, Some(Err(_))), "{outcome:?}");
     }
 }
