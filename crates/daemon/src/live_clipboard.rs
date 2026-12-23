@@ -297,7 +297,7 @@ impl DaemonState {
                 if put_back {
                     "put_back"
                 } else {
-                    self.forget_last_capture();
+                    self.set_last_capture(None);
                     "emptied"
                 }
             }
