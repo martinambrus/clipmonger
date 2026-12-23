@@ -2658,21 +2658,7 @@ fn store_payloads_from(
             Some(StoreFailure::fixed("no_payload")),
         );
     }
-    let text = payloads
-        .iter()
-        .find(|(mime, _)| mime.split(';').next().map(str::trim) == Some("text/plain"))
-        .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned());
-    let preview = text
-        .as_deref()
-        .map(|t| t.chars().take(200).collect::<String>())
-        .or_else(|| {
-            payloads
-                .iter()
-                .find(|(mime, _)| mime == "text/uri-list")
-                .and_then(|(_, bytes)| clipmonger_core::uri_search::basenames(bytes).ok())
-                .map(|names| names.chars().take(200).collect())
-        })
-        .unwrap_or_default();
+    let (preview, search_text) = clipmonger_core::plain_text::preview_and_search_text(payloads);
     let formats: Vec<String> = payloads.iter().map(|(mime, _)| mime.clone()).collect();
     let bytes_total: u64 = payloads.iter().map(|(_, bytes)| bytes.len() as u64).sum();
     let clip_json = serde_json::json!({
@@ -2683,7 +2669,7 @@ fn store_payloads_from(
         "pinned": false,
         "removed": false,
         "preview": preview,
-        "search_text": text.unwrap_or_default(),
+        "search_text": search_text,
         "formats": formats,
         "bytes_total": bytes_total,
         // Left empty: the store fills in the canonical content hash.

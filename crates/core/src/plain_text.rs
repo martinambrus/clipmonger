@@ -2,6 +2,8 @@
 //! or for a list of files their paths, one per line. Pictures and other
 //! payloads have no plain text. This module never touches the paths it names.
 
+use crate::store::PREVIEW_CHARS;
+
 /// Largest text this produces (bytes), so a stray huge payload is refused.
 pub const PLAIN_TEXT_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -17,6 +19,28 @@ fn base(mime: &str) -> String {
 /// Whether [`plain_text`] looks at payloads of this MIME type.
 pub(crate) fn reads(mime: &str) -> bool {
     matches!(base(mime).as_str(), "text/plain" | "text/uri-list")
+}
+
+/// The history row's preview and the text search looks in, for a clip with
+/// these payloads. A list of files previews as its names.
+#[must_use]
+pub fn preview_and_search_text(payloads: &[(String, Vec<u8>)]) -> (String, String) {
+    let text = payloads
+        .iter()
+        .find(|(mime, _)| mime.split(';').next().map(str::trim) == Some("text/plain"))
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned());
+    let preview = text
+        .as_deref()
+        .map(|t| t.chars().take(PREVIEW_CHARS).collect::<String>())
+        .or_else(|| {
+            payloads
+                .iter()
+                .find(|(mime, _)| mime == "text/uri-list")
+                .and_then(|(_, bytes)| crate::uri_search::basenames(bytes).ok())
+                .map(|names| names.chars().take(PREVIEW_CHARS).collect())
+        })
+        .unwrap_or_default();
+    (preview, text.unwrap_or_default())
 }
 
 /// The plain text of `payloads` (`(mime, bytes)` pairs), or `None` when
