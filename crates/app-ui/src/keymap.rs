@@ -245,9 +245,7 @@ impl Keymap {
     }
 
     /// The defaults with `overrides`, or the first one whose chord is taken.
-    fn with_overrides(
-        overrides: &[(&String, Action, KeyEvent)],
-    ) -> Result<Self, (usize, String)> {
+    fn with_overrides(overrides: &[(&String, Action, KeyEvent)]) -> Result<Self, (usize, String)> {
         let mut map = Self::defaults();
         // Free every overridden action first, so that overrides may trade
         // chords in any order. Row keys come last: they give way to a
@@ -261,7 +259,10 @@ impl Keymap {
                 .map_err(|reason| (index, reason))?;
         }
         for n in 1_u8..=10 {
-            if overrides.iter().all(|(_, action, _)| *action != Action::Row(n)) {
+            if overrides
+                .iter()
+                .all(|(_, action, _)| *action != Action::Row(n))
+            {
                 map.bindings.entry(row_chord(n)).or_insert(Action::Row(n));
             }
         }

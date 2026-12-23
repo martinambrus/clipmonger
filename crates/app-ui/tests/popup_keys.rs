@@ -734,7 +734,9 @@ fn a_third_quick_click_still_toggles_a_header() {
 }
 
 fn saved_keys(rig: &mut Rig, keys: &Value) {
-    rig.push(UiEvent::Config(json!({"config": {"popup": {"keys": keys}}})));
+    rig.push(UiEvent::Config(
+        json!({"config": {"popup": {"keys": keys}}}),
+    ));
     rig.show();
     let _ = rig.cmds();
 }

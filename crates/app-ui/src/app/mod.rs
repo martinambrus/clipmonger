@@ -2120,9 +2120,9 @@ fn typed_over(doc: &config_model::ConfigDoc, key: &str, text: &str) -> bool {
         .iter()
         .find(|row| row.key == key)
         .is_some_and(|row| {
-            let saved = doc
-                .get(key)
-                .map_or_else(String::new, |value| config_model::value_text(row.kind, value));
+            let saved = doc.get(key).map_or_else(String::new, |value| {
+                config_model::value_text(row.kind, value)
+            });
             saved != text
         })
 }
