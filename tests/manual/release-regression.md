@@ -199,6 +199,11 @@ Expected: the old daemon has exited; one daemon with the new session's caps.
   including licenses and uninstall.exe. Refuse a foreign non-empty install
   folder without changing its contents. Uninstall the upgraded version both
   interactively and with `/S`; silent removal keeps the profile.
+  Run an older installer over a newer version: setup asks, with No
+  preselected, while `/S` goes on. During an upgrade a running Clipmonger
+  quits by itself and leaves no ghost tray icon; one that hangs is ended after
+  about 10 seconds. Set `UninstallString` to another folder, then uninstall:
+  the registry key stays. No `cleanup-tmp` folder is left behind.
 - R-53 Defender: copy the installer and the ZIP onto the VM, wait a minute,
   check `Get-MpThreatDetection`; neither may be quarantined.
 - R-54 LibreOffice Calc: copy a cell holding a number, copy some other text,

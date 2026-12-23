@@ -40,7 +40,9 @@ affiliated with ArsClip or its author.
 - Stores history in a local SQLite database with integrity checks, plus
   backup and restore.
 - Coexists with other clipboard managers and clipboard sync tools: it listens
-  passively and does not take over the clipboard.
+  passively and does not take over the clipboard. On X11 desktops without a
+  clipboard manager it keeps the last copy when a program closes, so you can
+  still paste it.
 - Pause and resume monitoring from the tray, the CLI or (on Windows,
   optional) the Scroll Lock key.
 - Optionally keeps a copy from Office programs you name (Excel, PowerPoint,
