@@ -9,13 +9,14 @@ export const POPUP_TITLE = 'clipmonger';
 export interface ExtConfig {
   monitor: { formats: string[]; format_limits: Record<string, number>; max_bytes: number; ignores: string[]; office_picture_split: string[]; poll_ms: number };
   popup: { hotkey: string; placement: 'cursor' | 'center' };
-  privacy: { denylist: string[]; strict: boolean };
+  privacy: { denylist: string[]; strict: boolean; skip_unlisted_types: boolean };
 }
 export function defaultConfig(): ExtConfig {
   return {
     monitor: { formats: [...DEFAULT_FORMATS], format_limits: {}, max_bytes: DEFAULT_MAX_BYTES, ignores: [], office_picture_split: [], poll_ms: DEFAULT_POLL_MS },
     popup: { hotkey: DEFAULT_POPUP_HOTKEY, placement: 'cursor' },
-    privacy: { denylist: [], strict: false },
+    // A daemon that does not send the setting keeps such copies skipped.
+    privacy: { denylist: [], strict: false, skip_unlisted_types: true },
   };
 }
 function isObj(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null && !Array.isArray(v); }
@@ -62,6 +63,7 @@ export function mergeConfig(partial: unknown): ExtConfig {
   if (typeof cfg.hotkey === 'string' && cfg.hotkey) out.popup.hotkey = cfg.hotkey;
   if (pop.placement === 'cursor' || pop.placement === 'center') out.popup.placement = pop.placement;
   if (typeof priv.strict === 'boolean') out.privacy.strict = priv.strict;
+  out.privacy.skip_unlisted_types = priv.skip_unlisted_types !== false;
   out.privacy.denylist = strArr(priv.denylist ?? cfg.denylist, out.privacy.denylist);
   return out;
 }

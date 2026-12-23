@@ -9590,3 +9590,222 @@ t34Denied('our own paste into it is not reported', async (f) => {
     await f.poll();
     assert.equal(f.frames.length, 0);
 });
+const T34_WAIT = 1600;
+const t34Bytes = (value) => new TextEncoder().encode(value);
+const t34Payloads = (frames) => t34Reports(frames).map(report => Object.fromEntries(Object.entries(payloadMap(report.payloads)).map(([mime, data]) => [mime, Buffer.from(data, 'base64').toString()])));
+function t34Unlisted(name, run, options = {}) {
+    test(`t34 unlisted: ${name}`, async () => {
+        const diff = new PollDiff(options.diff);
+        diff.skipUnlisted = options.skip ?? false;
+        const f = fixture(options.noSignal, diff);
+        const glib = globalThis.__captureShell.GLib;
+        const monotonic = glib.get_monotonic_time;
+        let now = 0;
+        glib.get_monotonic_time = () => now;
+        const offered = { 'text/plain': t34Bytes('unlisted text') };
+        const asked = [];
+        boundedTransfer = (_type, target, bound, stream, _cancel, done) => {
+            asked.push([target, bound]);
+            const bytes = offered[target];
+            if (bytes === 'silent')
+                return;
+            if (bytes)
+                stream.write(bytes.subarray(0, bound));
+            done(null, { ok: bytes !== undefined });
+        };
+        mimeRead = () => Promise.reject(new Error('no list'));
+        const wait = (ms) => { now += ms * 1000; };
+        try {
+            await run({ f, offered, asked, wait, settle: async () => { await f.poll(); wait(T34_WAIT); await f.poll(); } });
+        }
+        finally {
+            glib.get_monotonic_time = monotonic;
+            f.relay.stop();
+        }
+    });
+}
+t34Unlisted('ordinary text is stored once, and only after the listing timeout', async (t) => {
+    ownerChanged();
+    await t.f.poll();
+    t.wait(1400);
+    await t.f.poll();
+    assert.deepEqual(t.asked, []);
+    assert.equal(t.f.frames.length, 0);
+    t.wait(200);
+    await t.f.poll();
+    assert.equal(t.asked[0][0], PASSWORD_HINT_MIME, 'the password mark is asked for first');
+    assert.deepEqual(t34Payloads(t.f.frames), [{ 'text/plain': 'unlisted text' }]);
+    const asked = t.asked.length;
+    t.wait(T34_WAIT);
+    await t.f.poll();
+    await t.f.poll();
+    assert.equal(t.asked.length, asked, 'the copy is not read again');
+    assert.equal(t.f.frames.length, 1);
+});
+t34Unlisted('pictures and other configured formats are read by name', async (t) => {
+    t.offered['image/png'] = new Uint8Array([1, 2, 3]);
+    t.offered['text/html'] = t34Bytes('<b>unlisted</b>');
+    ownerChanged();
+    await t.settle();
+    assert.deepEqual(Object.keys(t34Payloads(t.f.frames)[0]).sort(), ['image/png', 'text/html', 'text/plain']);
+});
+t34Unlisted('a text offered only as UTF8_STRING is stored', async (t) => {
+    delete t.offered['text/plain'];
+    t.offered['UTF8_STRING'] = t34Bytes('old program');
+    ownerChanged();
+    await t.settle();
+    assert.deepEqual(t34Payloads(t.f.frames), [{ 'text/plain': 'old program' }]);
+});
+t34Unlisted('with the setting on nothing is asked for', async (t) => {
+    ownerChanged();
+    await t.settle();
+    t.wait(60000);
+    await t.f.poll();
+    assert.deepEqual(t.asked, []);
+    assert.equal(textReads, 0);
+    assert.equal(t.f.frames.length, 0);
+}, { skip: true });
+for (const skip of [false, true]) {
+    t34Unlisted(`a marked password whose formats arrive late is refused, skip=${skip}`, async (t) => {
+        ownerChanged();
+        await t.f.poll();
+        t.wait(1000);
+        mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
+        await t.f.poll();
+        assert.equal(t.f.frames.length, 1);
+        assert.equal(t34Reports(t.f.frames)[0].event.sensitive, true);
+        assert.deepEqual(t34Payloads(t.f.frames), [{}]);
+    }, { skip });
+}
+for (const [shape, mark] of [['some bytes', t34Bytes('secret')], ['no bytes', new Uint8Array()]]) {
+    t34Unlisted(`a password mark read by name with ${shape} refuses the copy`, async (t) => {
+        t.offered[PASSWORD_HINT_MIME] = mark;
+        t.offered['image/png'] = new Uint8Array([1, 2, 3]);
+        ownerChanged();
+        await t.settle();
+        assert.equal(t.f.frames.length, 1);
+        assert.equal(t34Reports(t.f.frames)[0].event.sensitive, true);
+        assert.deepEqual(t34Payloads(t.f.frames), [{}]);
+        assert.ok(!t.asked.some(([target]) => target === 'image/png'));
+        await t.f.poll();
+        assert.equal(t.f.frames.length, 1);
+        // The same secret offered again without its mark stays out.
+        mimeRead = () => ['text/plain'];
+        textRead = done => done('unlisted text');
+        ownerChanged();
+        await t.f.poll();
+        assert.equal(t.f.frames.length, 1);
+    });
+}
+t34Unlisted('an unanswered request for the password mark reads nothing', async (t) => {
+    t.offered[PASSWORD_HINT_MIME] = 'silent';
+    ownerChanged();
+    await t.f.poll();
+    t.wait(T34_WAIT);
+    const poll = t.f.poll();
+    for (let i = 0; i < 20; i++)
+        await Promise.resolve();
+    const watchdog = [...timers].find(([, timer]) => timer.ms === 1500);
+    assert.ok(watchdog, 'the request has a watchdog');
+    timers.delete(watchdog[0]);
+    watchdog[1].fn();
+    await poll;
+    assert.deepEqual(t.asked.map(([target]) => target), [PASSWORD_HINT_MIME]);
+    assert.equal(t.f.frames.length, 0);
+    delete t.offered[PASSWORD_HINT_MIME];
+    await t.f.poll();
+    assert.equal(t.f.frames.length, 1);
+});
+t34Unlisted('a new owner waits for its own timeout', async (t) => {
+    ownerChanged();
+    await t.f.poll();
+    t.wait(T34_WAIT);
+    ownerChanged();
+    await t.f.poll();
+    assert.deepEqual(t.asked, []);
+    t.wait(T34_WAIT);
+    await t.f.poll();
+    assert.equal(t.f.frames.length, 1);
+});
+t34Unlisted('an owner that changes while the mark is asked for is not read', async (t) => {
+    const transfer = boundedTransfer;
+    boundedTransfer = (...args) => { ownerChanged(); transfer(...args); };
+    ownerChanged();
+    await t.settle();
+    assert.deepEqual(t.asked.map(([target]) => target), [PASSWORD_HINT_MIME]);
+    assert.equal(t.f.frames.length, 0);
+});
+t34Unlisted('a listing that answers again takes over', async (t) => {
+    ownerChanged();
+    await t.f.poll();
+    mimeRead = () => ['text/plain'];
+    textRead = done => done('listed text');
+    delete t.offered['text/plain'];
+    t.offered['text/plain'] = t34Bytes('listed text');
+    await t.f.poll();
+    assert.equal(t.f.frames.length, 1);
+    mimeRead = () => Promise.reject(new Error('no list'));
+    t.wait(T34_WAIT);
+    await t.f.poll();
+    t.wait(T34_WAIT);
+    await t.f.poll();
+    assert.equal(t.f.frames.length, 1, 'a handled copy is left alone');
+});
+t34Unlisted('a denylisted program is refused and only the mark is asked for', async (t) => {
+    focusWindow = t34Window('private-editor');
+    ownerChanged();
+    await t.settle();
+    await t.f.poll();
+    assert.deepEqual(t.asked.map(([target]) => target), [PASSWORD_HINT_MIME]);
+    assert.equal(t.f.frames.length, 1);
+    assert.equal(t34Reports(t.f.frames)[0].event.refused, 'app');
+}, { diff: { denylist: ['private-editor'] } });
+t34Unlisted('strict mode asks for plain text only', async (t) => {
+    t.offered['image/png'] = new Uint8Array([1, 2, 3]);
+    t.offered['text/html'] = t34Bytes('<b>unlisted</b>');
+    ownerChanged();
+    await t.settle();
+    assert.ok(t.asked.every(([target]) => target === PASSWORD_HINT_MIME || !/html|png|rtf|uri/.test(target)));
+    assert.deepEqual(t34Payloads(t.f.frames), [{ 'text/plain': 'unlisted text' }]);
+}, { diff: { strict: true } });
+t34Unlisted('the size cap applies', async (t) => {
+    ownerChanged();
+    await t.settle();
+    assert.deepEqual(t34Reports(t.f.frames)[0].event.truncated, ['text/plain']);
+    assert.deepEqual(t34Payloads(t.f.frames), [{}]);
+}, { diff: { maxBytes: 4 } });
+t34Unlisted('an empty list is an empty copy', async (t) => {
+    mimeRead = () => [];
+    ownerChanged();
+    await t.settle();
+    assert.deepEqual(t.asked, []);
+    assert.equal(t.f.frames.length, 0);
+});
+t34Unlisted('without owner signals nothing is read', async (t) => {
+    await t.settle();
+    t.wait(60000);
+    await t.f.poll();
+    assert.deepEqual(t.asked, []);
+    assert.equal(t.f.frames.length, 0);
+}, { noSignal: true });
+test('t34 the setting is off only when the daemon says so', () => {
+    const skips = (privacy) => mergeConfig({ privacy }).privacy.skip_unlisted_types;
+    assert.equal(skips({ denylist: [] }), true, 'an older daemon');
+    assert.equal(skips({ skip_unlisted_types: 'no' }), true);
+    assert.equal(skips({ skip_unlisted_types: true }), true);
+    assert.equal(skips({ skip_unlisted_types: false }), false);
+});
+test('t34 the daemon setting reaches the capture poll', async () => {
+    const f = await extensionFixture();
+    const { extension, relays } = f;
+    extension.enable();
+    try {
+        for (const skip of [false, true]) {
+            relays[0].ipc.onConfig({ privacy: { denylist: [], skip_unlisted_types: skip } });
+            assert.equal(relays[0].diff.skipUnlisted, skip);
+        }
+    }
+    finally {
+        extension.disable();
+    }
+});
