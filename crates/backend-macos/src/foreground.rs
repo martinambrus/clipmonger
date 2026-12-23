@@ -185,10 +185,13 @@ impl MacForeground {
         Ok(Self { _private: () })
     }
 
-    /// Pid of the frontmost application.
+    /// Pid of the frontmost application by `NSWorkspace`, asked on the main
+    /// thread: another thread can be told a program that is long gone.
     #[must_use]
     pub fn frontmost_pid() -> Option<i32> {
-        os::frontmost().map(|app| app.pid).filter(|pid| *pid > 0)
+        first_front(|| None, frontmost_on_main, os::frontmost)
+            .map(|app| app.pid)
+            .filter(|pid| *pid > 0)
     }
 
     /// Pid of the application with the keyboard focus, asked live through
@@ -259,7 +262,7 @@ impl ForegroundApp for MacForeground {
     const AFFINITY: Affinity = Affinity::Worker;
 
     fn active(&self) -> Option<AppId> {
-        os::frontmost().map(|app| AppId {
+        Self::frontmost_app().map(|app| AppId {
             exe: app.ident(),
             title_hash: 0,
         })

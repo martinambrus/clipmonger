@@ -889,7 +889,12 @@ fn setup_macos_backend(
         denylist: Vec::new(),
         max_bytes: config.monitor.max_bytes,
     };
-    state.set_live_clipboard("macos", Arc::new(clipmonger_backend_macos::MacLive));
+    state.set_live_clipboard(
+        "macos",
+        Arc::new(clipmonger_backend_macos::MacLive::new(
+            state.native_denylist(),
+        )),
+    );
     let kinds = vec![SubscribeKind::Clipboard];
     let monitor = clipmonger_daemon::capture::subscribed(
         || MacMonitor::with_denylist(monitor_opts.clone(), state.native_denylist()),

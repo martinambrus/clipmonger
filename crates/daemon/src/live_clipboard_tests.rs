@@ -56,6 +56,9 @@ fn display() -> Option<Display> {
 #[derive(Default)]
 struct Probe {
     replaced: AtomicUsize,
+    read: AtomicUsize,
+    /// Names each look by a sequence number, as macOS does.
+    sequence: Option<u32>,
     before_replace: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -64,7 +67,7 @@ struct Watched {
     probe: Arc<Probe>,
 }
 
-struct WatchedSelection<'a>(Box<dyn LiveSelection + 'a>, &'a Probe);
+struct WatchedSelection<'a>(Box<dyn LiveSelection + 'a>, &'a Probe, CaptureEvent);
 
 impl LiveClipboard for Watched {
     fn open(
@@ -72,16 +75,19 @@ impl LiveClipboard for Watched {
         deadline: Instant,
     ) -> clipmonger_platform::types::Result<Option<Box<dyn LiveSelection + '_>>> {
         Ok(self.inner.open(deadline)?.map(|inner| {
-            Box::new(WatchedSelection(inner, &self.probe)) as Box<dyn LiveSelection + '_>
+            let mut event = inner.event().clone();
+            event.native_sequence = self.probe.sequence.or(event.native_sequence);
+            Box::new(WatchedSelection(inner, &self.probe, event)) as Box<dyn LiveSelection + '_>
         }))
     }
 }
 
 impl LiveSelection for WatchedSelection<'_> {
     fn event(&self) -> &CaptureEvent {
-        self.0.event()
+        &self.2
     }
     fn read(&mut self, mime: &str, max: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+        self.1.read.fetch_add(1, Ordering::SeqCst);
         self.0.read(mime, max)
     }
     fn recall(&mut self, token: &str) -> bool {
@@ -110,9 +116,13 @@ struct Desk {
 }
 
 fn desk(name: &str) -> Option<Desk> {
+    desk_with(name, Probe::default())
+}
+
+fn desk_with(name: &str, probe: Probe) -> Option<Desk> {
     let display = display()?;
     let (dir, state) = fresh_state(name);
-    let probe = Arc::new(Probe::default());
+    let probe = Arc::new(probe);
     state.set_live_clipboard(
         "x11",
         Arc::new(Watched {
@@ -331,6 +341,36 @@ fn a_password_manager_copy_is_never_read_or_emptied() {
     ));
     desk.put(&hinted);
     let reply = desk.delete(id);
+    desk.assert_kept(&reply, "secret");
+}
+
+/// macOS may name no copier when asked live: then only the refusal says that
+/// the content is off limits.
+#[test]
+fn a_refused_clipboard_is_not_read_when_a_clip_is_removed() {
+    let probe = Probe {
+        sequence: Some(7),
+        ..Probe::default()
+    };
+    let Some(mut desk) = desk_with("live-refused", probe) else {
+        return;
+    };
+    let id = desk.copy(&text("secret"));
+    desk.copy(&text("other"));
+    desk.put(&text("secret"));
+    let live = Watched {
+        inner: X11Live::new(Some(&desk.display.1), desk.state.native_denylist()),
+        probe: Arc::clone(&desk.probe),
+    };
+    let event = live
+        .open(Instant::now() + Duration::from_secs(2))
+        .unwrap()
+        .unwrap()
+        .event()
+        .clone();
+    desk.state.note_refused("x11", &event);
+    let reply = desk.delete(id);
+    assert_eq!(desk.probe.read.load(Ordering::SeqCst), 0);
     desk.assert_kept(&reply, "secret");
 }
 
