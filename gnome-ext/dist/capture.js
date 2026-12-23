@@ -193,6 +193,59 @@ function readContent(reads, clipboard, mime) {
         }
     });
 }
+/** Whether the clipboard owner gives `target` when asked for it by name, or
+ * null when it does not answer in time. At most one byte is read where the
+ * Shell can bound a transfer. */
+function probeFormat(reads, clipboard, target) {
+    if (reads.cancelled)
+        return Promise.resolve(null);
+    return new Promise((resolve) => {
+        let settled = false;
+        const cancellable = new Gio.Cancellable();
+        let timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+            timer = null;
+            finish(null);
+            cancellable.cancel();
+            return GLib.SOURCE_REMOVE;
+        });
+        const unwatch = reads.watch(() => { finish(null); cancellable.cancel(); });
+        function finish(answer) {
+            if (settled)
+                return;
+            settled = true;
+            unwatch();
+            if (timer !== null)
+                GLib.source_remove(timer);
+            resolve(answer);
+        }
+        try {
+            const selection = globalThis.global?.display?.get_selection?.();
+            if (typeof selection?.transfer_async === 'function') {
+                const output = Gio.MemoryOutputStream.new_resizable();
+                selection.transfer_async(Meta.SelectionType.SELECTION_CLIPBOARD, target, 1, output, cancellable, (_selection, result) => {
+                    try {
+                        const ok = selection.transfer_finish(result);
+                        output.close(null);
+                        finish(!!ok);
+                    }
+                    catch {
+                        finish(false);
+                    }
+                });
+            }
+            else if (typeof clipboard.get_content === 'function') {
+                const returned = clipboard.get_content(St.ClipboardType.CLIPBOARD, target, (_c, bytes) => finish(!!bytes));
+                if (returned && typeof returned.then === 'function')
+                    returned.then(bytes => finish(!!bytes), () => finish(false));
+            }
+            else
+                finish(null);
+        }
+        catch {
+            finish(null);
+        }
+    });
+}
 /** Keep only a size hint when the bytes cannot be used; never hash a prefix. */
 function contentOffer(reads, mime, bytes, limit) {
     if (bytes.length === 0)
@@ -427,6 +480,12 @@ function selectionMimes(selection) {
     }
 }
 const HOUR_US = 3600 * 1000000;
+/** How long a copy's formats are waited for before they are asked by name. */
+const LISTING_TIMEOUT_US = 1500 * 1000;
+/** The names plain text is offered under. */
+const TEXT_TARGETS = ['text/plain;charset=utf-8', 'text/plain', 'UTF8_STRING'];
+/** Formats besides plain text that can carry a password. */
+const MARKUP_TARGETS = ['text/html', 'text/rtf', 'application/rtf'];
 /** A refusal lasts an hour. The monotonic clock stops during a suspend, so the
  * wall clock also ends it once it has run well ahead of that clock. A small time
  * correction does not, and a clock set back leaves the monotonic hour in charge. */
@@ -581,6 +640,9 @@ export class CaptureRelay {
     discoveringMimes = false;
     /** One log line per stretch of polls without a format list. */
     unlistedLogged = false;
+    /** A copy whose formats are not listed: since when, and what it was found
+     * to offer when asked by name. */
+    unlisted = null;
     /** The owner generation whose formats, last time discovery answered,
      * carried the password hint. */
     hintedOwner = null;
@@ -657,6 +719,7 @@ export class CaptureRelay {
         this.binaryReadFailures = 0;
         this.identityReadFailures = 0;
         this.hintedOwner = null;
+        this.unlisted = null;
         this.unlistedLogged = false;
         this.focusChangedAt = null;
         this.lastOwnerChangeAt = null;
@@ -940,6 +1003,44 @@ export class CaptureRelay {
         this.privacyMemory.uncertainSource = null;
         console.warn('clipmonger: unidentified password refusal lifted');
     }
+    /** What a copy that GNOME does not list offers, found by asking for the
+     * password mark and then for each format by name. null while nothing of it
+     * may be read. The answers stand for as long as the owner does. */
+    async unlistedMimes(reads, clipboard, generation, polledAt, focusedAppIds) {
+        if (this.unlisted?.generation !== generation)
+            this.unlisted = { generation, since: polledAt, mimes: null };
+        const copy = this.unlisted;
+        // Without owner signals nothing shows that it is still the same owner.
+        if (this.diff.skipUnlisted || this.selectionHandler === null)
+            return null;
+        if (copy.mimes)
+            return copy.mimes;
+        if (this.privacyMemory.handled?.generation === generation
+            || GLib.get_monotonic_time() - copy.since < LISTING_TIMEOUT_US
+            || this.ipc.relay.state !== 'Ready' || this.ipc.relay.capturePaused || this.ipc.captureReady === false)
+            return null;
+        const stale = () => reads.cancelled || generation !== this.ownerGeneration;
+        const marked = await probeFormat(reads, clipboard, PASSWORD_HINT_MIME);
+        if (marked === null || stale())
+            return null;
+        // A denylisted program's copy is refused without looking any further.
+        if (!marked && this.diff.preflight([], focusedAppIds) !== null)
+            return copy.mimes = ['text/plain'];
+        if (marked)
+            this.hintedOwner = generation;
+        const targets = marked ? [...TEXT_TARGETS, ...MARKUP_TARGETS]
+            : [...new Set([...TEXT_TARGETS, ...this.diff.formats])].filter(mime => this.diff.wants(mime));
+        const found = marked ? [PASSWORD_HINT_MIME] : [];
+        for (const target of targets) {
+            const offered = await probeFormat(reads, clipboard, target);
+            // A marked copy is refused whether or not its text answers.
+            if (stale() || (offered === null && !marked))
+                return null;
+            if (offered !== false)
+                found.push(target);
+        }
+        return copy.mimes = found;
+    }
     async pollOnce() {
         this.ipc.relay.resumeCaptureIfDue();
         // Screen locks retain privacy memory, but an old password must not shadow
@@ -998,6 +1099,7 @@ export class CaptureRelay {
                 return;
             }
             const clipboard = St.Clipboard.get_default();
+            const polledAt = GLib.get_monotonic_time();
             // get_mimetypes has no watchdog of its own: if the clipboard owner never
             // answers, this await hangs, isReading wedges true, and every later tick
             // exits silently at the guard.
@@ -1044,18 +1146,28 @@ export class CaptureRelay {
                 }
                 catch { /* no selection */ }
             }
-            // An unlisted copy can be a marked password, so nothing is read without a
-            // list, however long that lasts: a Shell that never lists captures nothing.
+            // An unlisted copy can be a marked password. Nothing of it is read unless
+            // the user allows it, and then only after the mark was asked for.
             if (mimes === null) {
-                if (!this.unlistedLogged)
-                    console.log('clipmonger: clipboard formats unavailable, nothing is read');
-                this.unlistedLogged = true;
-                // Leave the copy as it was found for the next poll.
-                if (ownerGeneration === this.ownerGeneration)
-                    this.initialCapture = initial;
-                return;
+                this.discoveringMimes = true;
+                mimes = await this.unlistedMimes(reads, clipboard, ownerGeneration, polledAt, focusedAppIds);
+                this.discoveringMimes = false;
+                if (reads.cancelled || this.captureBlockedByDenylist())
+                    return;
+                if (mimes === null) {
+                    if (!this.unlistedLogged)
+                        console.log('clipmonger: clipboard formats unavailable, nothing is read');
+                    this.unlistedLogged = true;
+                    // Leave the copy as it was found for the next poll.
+                    if (ownerGeneration === this.ownerGeneration)
+                        this.initialCapture = initial;
+                    return;
+                }
             }
-            this.unlistedLogged = false;
+            else {
+                this.unlisted = null;
+                this.unlistedLogged = false;
+            }
             const boundedMimes = mimes.slice(0, 256);
             const negotiatedMimes = boundedMimes.map(mime => negotiableText(mime) ? 'text/plain' : mime);
             // Strict classification must see the text that negotiation can produce.

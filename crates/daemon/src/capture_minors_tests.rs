@@ -1112,3 +1112,11 @@ fn an_extension_refusal_of_an_ignored_app_is_noted_as_app() {
         assert_eq!(status["clear_refused"] == true, !initial);
     }
 }
+
+/// The extension reads the setting from here, as it does the denylist.
+#[test]
+fn config_get_tells_the_extension_about_unlisted_copies() {
+    let (_dir, state) = tests::fresh_state("config-unlisted");
+    let reply = state.handle("config.get", &json!({})).unwrap();
+    assert_eq!(reply["config"]["privacy"]["skip_unlisted_types"], false);
+}

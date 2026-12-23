@@ -51,6 +51,8 @@ export class PollDiff {
   officePictureSplit: string[] = [];
   formats: string[];
   strict: boolean;
+  /** Read nothing from a copy whose formats are never listed. */
+  skipUnlisted = true;
   readonly selfWriteTtlMs: number;
   constructor(opts: PollDiffOptions = {}) {
     this.denylist = opts.denylist ?? [];

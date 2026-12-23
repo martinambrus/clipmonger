@@ -159,3 +159,31 @@ fn an_empty_list_is_not_written() {
     assert_eq!(config.privacy.program_rules(), [rule("a", false, &[], &[])]);
     assert_eq!(config.load_problems.len(), 0);
 }
+
+#[test]
+fn unlisted_copies_are_stored_unless_the_setting_says_otherwise_or_is_broken() {
+    for (name, text, expected) in [
+        ("unlisted-default", "[privacy]\n", false),
+        (
+            "unlisted-off",
+            "[privacy]\nskip_unlisted_types = false\n",
+            false,
+        ),
+        (
+            "unlisted-on",
+            "[privacy]\nskip_unlisted_types = true\n",
+            true,
+        ),
+        (
+            "unlisted-broken",
+            "[privacy]\nskip_unlisted_types = \"no\"\n",
+            true,
+        ),
+    ] {
+        let (_dir, config) = load(name, text);
+        let privacy = serde_json::to_value(&config.privacy).unwrap();
+        assert_eq!(privacy["skip_unlisted_types"], expected, "{name}");
+        let broken = name == "unlisted-broken";
+        assert_eq!(!problem_keys(&config).is_empty(), broken, "{name}");
+    }
+}

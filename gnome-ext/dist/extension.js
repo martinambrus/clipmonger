@@ -90,6 +90,7 @@ export default class ClipmongerExtension extends Extension {
                 diff.officePictureSplit = cfg.monitor.office_picture_split;
                 diff.formats = cfg.monitor.formats;
                 diff.strict = cfg.privacy.strict;
+                diff.skipUnlisted = cfg.privacy.skip_unlisted_types;
                 this.capture?.setPollMs(cfg.monitor.poll_ms);
                 hotkeys.registerPopup(cfg.popup.hotkey);
                 placer.placement = cfg.popup.placement;

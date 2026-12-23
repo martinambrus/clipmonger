@@ -495,6 +495,10 @@ pub struct PrivacyConfig {
     /// Store copies only from programs that have a rule of their own.
     #[serde(default)]
     pub only_listed_programs: bool,
+    /// Leave a copy alone when GNOME never lists its formats. Off: the
+    /// extension asks for the password mark and the formats by name.
+    #[serde(default)]
+    pub skip_unlisted_types: bool,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -1090,9 +1094,10 @@ fn sanitize_table(
 
 fn safer_fallback(path: &str) -> Option<toml::Value> {
     let (key, enabled) = match path {
-        "privacy.strict" | "privacy.only_listed_programs" | "popup.hide_from_capture" => {
-            return Some(toml::Value::Boolean(true))
-        }
+        "privacy.strict"
+        | "privacy.only_listed_programs"
+        | "privacy.skip_unlisted_types"
+        | "popup.hide_from_capture" => return Some(toml::Value::Boolean(true)),
         "updates.check" => return Some(toml::Value::Boolean(false)),
         "privacy" => ("strict", true),
         "popup" => ("hide_from_capture", true),
