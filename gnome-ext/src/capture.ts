@@ -707,7 +707,11 @@ export class CaptureRelay {
           if (owner !== null) this.forgetLostOwner();
           else if (this.lostOwner === null) {
             const last = this.privacyMemory.copySource;
-            const hinted = last?.generation === this.ownerGeneration && !!last.mimes?.split('\n').includes(PASSWORD_HINT_MIME);
+            const listed = last?.generation === this.ownerGeneration ? last.mimes : null;
+            const judged = this.privacyMemory.handled?.generation === this.ownerGeneration;
+            // An unlisted copy that was never judged may carry the mark, so it is not stored.
+            const hinted = !!listed?.split('\n').includes(PASSWORD_HINT_MIME)
+              || this.hintedOwner === this.ownerGeneration || (listed === null && !judged);
             this.lostOwner = { generation: this.ownerGeneration, hinted, idle: GLib.idle_add(GLib.PRIORITY_HIGH, () => {
               this.lostOwner = null; return GLib.SOURCE_REMOVE;
             }) };
