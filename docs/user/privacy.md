@@ -62,6 +62,14 @@ original was marked, came from a program on the denylist, or was skipped with
 On X11 desktops without another clipboard manager, Clipmonger itself keeps the
 last copy on the clipboard when its program closes, so you can still paste it.
 It does not do this for a marked copy or one from a program on the denylist.
+For the same reason, **Restore clipboard after paste** does not put a marked
+copy back on X11.
+
+GNOME sometimes does not tell Clipmonger which formats a copy has, so its mark
+cannot be seen in the usual way. Clipmonger then waits a moment, asks for the
+mark by name and stores the copy if there is none. To leave such copies out
+altogether, turn on **Skip copies whose type GNOME doesn't report** in
+Settings, **Privacy** tab.
 
 On GNOME, Clipmonger also remembers a marked copy without storing it. When the
 password manager closes and another program (such as a clipboard manager)
@@ -89,7 +97,7 @@ Copies made in an application on the denylist are never stored.
 3. Click **Apply**.
 
 **Monitor ignored apps** on the History tab works the same way; Clipmonger
-uses both lists together.
+uses both lists together. A change applies to the next copy.
 
 How an entry is matched depends on the platform:
 
@@ -117,15 +125,50 @@ denylist in the extension's own settings applies when you press Enter, leave
 the field or close the window.
 
 On Wayland desktops other than GNOME, the system does not tell applications
-which program copied something, so the denylist cannot be applied there. Rely
-on the password manager's mark, pause monitoring, or use strict privacy mode.
+which program copied something, so the denylist cannot be applied there, and
+Settings says so. Rely on the password manager's mark, pause monitoring, or use
+strict privacy mode.
 
-<!-- TODO verify: whether the denylist has any effect on KDE Plasma Wayland, Sway, Hyprland and COSMIC (no source-app lookup found in backend-wayland). -->
+**Another clipboard manager** (such as CopyQ or Xfce's Clipman) can put a
+picture or a format that Clipmonger refused back on the clipboard under its own
+name, and Clipmonger then stores it. Add the program to that manager's own
+ignore list as well.
+
+## Rules per program
+
+**Rules per program** (Settings, **Privacy** tab) decide what is stored from
+each program:
+
+1. Click **Add rule** and enter the program name, or `*` for every program.
+   Names work as for [paste methods](paste-modes.md#per-program-paste-methods).
+   Right-clicking a clip in the popup and choosing **Rules for <program>…**
+   fills it in for you.
+2. Choose what to leave out: tick **Store nothing**, or tick formats after
+   **Skip** (HTML, RTF, pictures, files), or enter patterns that are never
+   stored from this program.
+3. Click **Apply**. The rule applies to the next copy.
+
+Rules are checked from top to bottom, and only the first one that matches the
+program counts. **Move up** and **Move down** change the order. Rules only
+leave things out: they never allow a copy that the denylist, a private mark,
+strict mode or a never-store pattern refuses.
+
+**Store copies only from listed programs** turns this around: only programs
+with a rule of their own are stored, and a `*` rule does not count. A copy
+whose program is unknown is not stored either. On Wayland desktops other than
+GNOME every program is unknown, so nothing is stored there with this setting
+on, and only `*` rules apply.
+
+The text of a copy that a rule refused is remembered in memory (as a
+fingerprint), so that a clipboard manager cannot bring it back. The same text
+copied in another program is therefore skipped too, until another copy is
+refused or Clipmonger restarts.
 
 ## Strict privacy mode
 
 Turn on **Privacy strict mode** (Settings, **Privacy** tab) to record less:
 
+- The program a clip came from is not stored with it.
 - Only plain text is stored. Images, file lists and formatted text are
   skipped; a copy that has plain text alongside other formats is stored as
   plain text only.
@@ -155,16 +198,19 @@ about to copy, choose **Ignore next copy** in the tray menu (or run
 stored, and monitoring then carries on as before. Text you only select with the
 mouse is not a copy: with **Capture primary selection** on, it is not stored
 while Clipmonger waits for the next copy, and it does not use up **Ignore next
-copy**. A copy refused as private,
-or because its program is on the ignore list, uses it up too. These copies do
+copy**. **Ignore next copy hotkey** in Settings, Popup tab, does the same with
+a key. A copy refused as private, because its program is on the ignore list, or
+by a rule for its program, uses it up too. These copies do
 not use it up: an empty one, one whose formats are all over their own size
-limits, one skipped by strict mode or by a never-store pattern, and one that
+limits, one skipped by strict mode, by a never-store pattern, by a `*` rule or
+because its program is not listed, and one that
 is already in the history when the GNOME extension reports it again after
 reconnecting. A copy skipped
 this way is remembered in memory for an hour, so it is not stored when it is
 reported again while still on the clipboard. Until that copy happens,
-the popup's status line says **the next copy will not be stored**. You can
-bind the command to a desktop keyboard shortcut.
+the popup's status line says **the next copy will not be stored**. Where
+applications cannot register hotkeys, you can bind the command to a desktop
+keyboard shortcut.
 
 The Scroll Lock toggle is off by default. Turn on **Toggle monitoring with
 Scroll Lock** in Settings, History tab. It works on Windows only; on Linux the
@@ -199,9 +245,14 @@ When your latest copy was not stored, the popup's status line says why for
 the next ten minutes, for example **last copy not stored: it matched a
 never-store pattern**. The reasons are: the app marked it private, it
 matched a never-store pattern, strict privacy keeps text only, it was
-shorter than the minimum length, it came from an ignored app, or you chose
-**Ignore next copy**. The note goes away as soon as a copy is stored, or
+shorter than the minimum length, it came from an ignored app, a rule for the
+program blocked it, it was not from a listed program, or you chose **Ignore
+next copy**. The note goes away as soon as a copy is stored, or
 when the clipboard again holds the newest clip.
+
+For a private or blocked copy, the popup also offers **Clear clipboard**, which
+removes it from the clipboard. If you have copied something else since, that
+stays.
 
 ## Other settings that affect what is recorded
 
@@ -219,10 +270,20 @@ All on the History tab of Settings:
 
 See [Settings](settings.md).
 
+## What is stored about a clip
+
+Besides its content, Clipmonger stores when a clip was copied and last used
+and, where the system says so, the program it came from. In strict mode the
+program is not stored. With **Open on the permanent group last used with the
+program in front** on, the names of up to 200 programs you pasted into are
+stored with the group you used, also in strict mode. Turning the setting off
+deletes that list.
+
 ## Removing clips
 
 - Delete a single clip in the popup with **Delete** or **Delete entry**. Its
-  content is erased at once and cannot be brought back. Only a fingerprint (a
+  content is erased at once and cannot be brought back. If it is still on the
+  clipboard, the clipboard is emptied as well. Only a fingerprint (a
   hash) stays, for up to 7 days, so that the same content is not saved again
   when Clipmonger starts. **Purge removed clips** (Settings) or
   `clipmonger-cli --profile-dir <profile> purge-removed` forgets the

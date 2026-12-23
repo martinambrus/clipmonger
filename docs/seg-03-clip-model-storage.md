@@ -206,6 +206,9 @@ MUST NOT be promised in v1.
   | popup.hide_from_capture | bool | false | Popup | 0.6.0 (Windows/macOS: winit content protection at each show; skipped in Windows remote sessions; row hidden on Linux) |
   | privacy.strict | bool | false | History | v1 (H-08: text-only, no source_app, halved retention) |
   | privacy.denylist | string[] (app-ids) | [] | History | v1 |
+  | privacy.rules | [{app,store,skip,ignore_patterns}] | [] | Privacy | v2 (first match wins; rules only remove; a broken `store` stores nothing) |
+  | privacy.only_listed_programs | bool | false | Privacy | v2 (unknown program: refused) |
+  | privacy.skip_unlisted_types | bool | false | Privacy | v2 (GNOME copies whose formats are never listed) |
   | privacy.ignore_patterns | string[] (regex, one per line in Settings) | [] | Privacy | 0.6.0 (a copy whose text matches any pattern is not stored and counts as a privacy skip; ≤100 patterns, ≤1000 chars each, Rust `regex` syntax) |
   | tray.enabled/icon/menu opts | mixed | on | General | v1 |
   | autostart.enabled | bool | false | General | v1 |
@@ -213,6 +216,13 @@ MUST NOT be promised in v1.
   | logging.level | enum | INFO | General | v1 |
   | popup.delivery | enum | clipboard_restore | Popup | v1 (clipboard_restore = write+Ctrl+V with optional guarded restore; unicode_inject = synthetic keystrokes; elevated route follows the same choice via clipboard write + helper chord) |
   | popup.restore_clipboard | bool | false | Popup | v1 (Windows: false keeps the pasted clip on the clipboard; true opts into guarded restoration after a clipboard_restore paste; existing explicit choices are preserved) |
+  | popup.put_back_after_delete | bool | false | Popup | v2 |
+  | popup.paste_and_select | bool | false | Popup | v2 (not on Wayland) |
+  | popup.paste_separator | newline/blank_line/space/tab/comma/nothing | newline | Popup | v2 |
+  | popup.ignore_next_hotkey | chord | "" | Popup | v2 |
+  | popup.queue_hotkey | chord | "" | Popup | v2 |
+  | popup.auto_switch | bool | false | Popup | v2 (F-304) |
+  | popup.middle_click, popup.double_click | none/paste/paste_plain/pin/edit/remove | none, paste | Popup | v2 |
   | ui.locale | string (BCP-47) | en | General | v2 (ADR-002) |
   | ui.fallback_locale | string (BCP-47) | en | General | v2 (ADR-002) |
   | plugins.enabled | bool | true | Plugins | v2 (ADR-001) |

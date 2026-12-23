@@ -134,9 +134,12 @@ Settings, Popup tab.
 | Home / End | Select the first / last row |
 | Enter | Paste the selected clip (or run the selected permanent clip); on a set or group header, open it |
 | The popup hotkey, again | Move the selection down one row (see below) |
-| Ctrl+Enter | Same as Enter |
-| Esc | Close the popup without pasting |
+| Ctrl+Enter | Paste the selected history clip as plain text |
+| Ctrl+1 to Ctrl+9, Ctrl+0 | Paste the first to tenth clip in the list; the key is shown at the end of the row |
+| Ctrl+Space | Select or unselect the clip, to act on several (see [Several clips at once](#several-clips-at-once)) |
+| Esc | Unselect the selected clips; with none selected, close the popup without pasting |
 | Delete | Delete the selected history clip |
+| Ctrl+E | Edit the selected history clip |
 | Ctrl+P | Pin or unpin the selected history clip |
 | Alt+1 to Alt+9 | Open permanent group 1 to 9 (a tab in the tabs layout) |
 | F5 | Reload the list |
@@ -145,23 +148,23 @@ Notes:
 
 - Home, End, the arrow and page keys work on the list even while you are
   typing in the search field.
-- **Delete** deletes a clip only when the search field does not have keyboard
-  focus. While the search field has focus, Delete edits the search text.
-  Click a row first to take focus out of the search field.
-- **Ctrl+P** and **Delete** do nothing on permanent clips. Edit those in
+- While you type in the search field, **Delete** first removes the character
+  after the cursor. With nothing after the cursor, it deletes the selected
+  clip.
+- Holding a key down pastes once, not repeatedly.
+- **Ctrl+P**, **Ctrl+E** and **Delete** do nothing on permanent clips. Edit those in
   Settings (see [Permanent clips](permanent-clips.md)).
 - On macOS, the shortcuts that use Ctrl use the Control key, not Command, and
   Alt is the Option key: **Control+P**, **Option+1**. Command+C, Command+X and
   Command+V work as usual in the search field.
-
-<!-- TODO verify: Ctrl+E is bound to "edit" in keymap.rs but has no effect in v1; left out on purpose. -->
 
 ### Pressing the hotkey again
 
 While the popup shows the history (in the tabs layout, the History tab),
 pressing its hotkey again moves the selection down one row instead of
 reopening the popup; in the sets layout, past the end of a clip set it opens
-the next set. Hold the
+the next set. In the sets layout it also steps through an open permanent
+group. Hold the
 modifier keys (for example Ctrl+Alt), tap the letter to step down the list,
 and let go of the modifiers to paste the selected clip, as with Alt-Tab. If
 you press and release the whole hotkey quickly, the selection only moves;
@@ -171,15 +174,49 @@ press Enter to paste. Holding the hotkey down does not race down the list.
 
 - Hover over a row to highlight it.
 - Click a row to paste it.
+- Middle click does nothing and double click pastes, until you choose another
+  action for them in Settings, Popup tab. If double click does something other
+  than paste, a single click pastes after a short pause.
+- Ctrl+click and Shift+click select several clips (see
+  [Several clips at once](#several-clips-at-once)).
 - If a preview is shortened (it ends with "…"), hover over it to see the
   longer text in a tooltip.
 - Hover over an image row to see the image enlarged in a tooltip.
+- The tooltip of a history row also shows its size, its formats, when it was
+  copied and last used, and the program it came from where that is known.
 - Right-click a history row for **Pin entry** (or **Unpin entry**),
-  **Make permanent…**, **Show QR code**, **Paste as** and **Delete entry**.
+  **Edit…**, **Make permanent…**, **Show QR code**, **Paste as**, **Rules for
+  <program>…** and **Delete entry**. **Rules for <program>…** appears when
+  Clipmonger knows where the clip came from, and opens the rule for that
+  program in Settings (see [Privacy](privacy.md#rules-per-program)).
   Permanent clips have no right-click menu.
 - In the tabs layout, click a tab to switch between **History** and a
   permanent group.
 - Click **Open settings window** to open Settings.
+
+### Several clips at once
+
+Select clips with Ctrl+click, a range with Shift+click, or the selected row
+with Ctrl+Space. Each selected row shows its number (**#1**, **#2**, ...) in
+the order you selected them. Then:
+
+| Action | How |
+|---|---|
+| Paste them together as one text | Enter, or right-click, **Paste together** |
+| Paste them one after the other | Right-click, **Paste one by one**, then press the paste-one-by-one hotkey once for each clip |
+| Delete them | Delete, or right-click, **Delete selected**. Clipmonger asks first. |
+| Unselect them | Esc |
+
+- **Paste together** puts a new line between the clips. **Between clips pasted
+  together** in Settings, Popup tab, offers a blank line, space, tab, comma or
+  nothing instead. The joined text is not added to the history. Pictures have
+  no text and cannot be pasted together.
+- **Paste one by one** needs a hotkey: set **Paste one by one hotkey** in
+  Settings, Popup tab. The popup and the tray menu show how many clips are
+  left and can cancel. The queue also ends when Clipmonger quits or after ten
+  minutes without a paste. On Sway, Hyprland and COSMIC, where applications
+  cannot register hotkeys, it is not available yet.
+- Permanent clips cannot be selected.
 
 ### Paste as
 
@@ -212,13 +249,27 @@ Clipmonger shows an error instead of pasting.
 - **Images** show a thumbnail. An image without text shows only the
   thumbnail.
 - **File lists** (files you copied or cut in a file manager) show the file
-  names.
+  names, with an icon for a file, a folder or several items.
 - **Clips that were too large** to save appear as a row starting with **Too
   large — not saved**, followed by the limit and the formats that were
   offered. Nothing of their content is stored. The limit is **Monitor maximum
   bytes** in Settings, History tab.
+- **Clips with a title** show the title.
 - **Pinned clips** are kept when the history limits remove old clips. In
   the sets layout they are listed above the clip sets.
+
+## Editing a clip
+
+Press **Ctrl+E** or right-click a history clip and choose **Edit…**. You can
+give the clip a title, which the list shows and the search finds, and change
+its text. Click **Save** or press Ctrl+Enter.
+
+- Saving a new text removes the clip's other formats, such as HTML. The form
+  names them first.
+- The old text is erased and cannot be brought back. If a program still has it
+  on the clipboard, it can be stored again as a new clip.
+- If another clip already has the same text, the two become one.
+- Pictures, files and texts over 256 KiB can only get a title.
 
 ## Making a clip permanent
 
@@ -231,8 +282,15 @@ made permanent. Esc or **Cancel** closes the form.
 ## Deleting clips
 
 Deleting a clip with **Delete** or **Delete entry** removes it from the
-popup at once and erases its content. There is no confirmation, and a deleted
-clip cannot be brought back. For 7 days, a deleted clip whose content is still
+popup at once and erases its content. There is no confirmation for a single
+clip, and a deleted clip cannot be brought back.
+
+If the deleted clip is still on the clipboard, the clipboard is emptied too.
+Something you copied since then stays. With **Put the next clip back after
+deleting the newest** on (Settings, Popup tab), the next clip in the history
+takes its place instead.
+
+For 7 days, a deleted clip whose content is still
 on the clipboard is not saved again when Clipmonger starts; copying it again
 saves it as usual. **Purge removed clips** (Settings), `clipmonger-cli
 purge-removed` or clearing the history ends this earlier. See
@@ -279,7 +337,7 @@ specific message.
 | **Loading history…** | The list is loading. |
 | **Monitoring paused** | Clipboard monitoring is paused; new copies are not recorded. See [Privacy](privacy.md). |
 | **the next copy will not be stored** | You chose **Ignore next copy**; the next copy will be skipped. See [Privacy](privacy.md). |
-| **last copy not stored: …** | Your latest copy was skipped, and why. Shown for ten minutes or until a copy is stored. See [Privacy](privacy.md). |
+| **last copy not stored: …** | Your latest copy was skipped, and why. Shown for ten minutes or until a copy is stored. **Clear clipboard** removes a private or blocked copy from the clipboard. See [Privacy](privacy.md). |
 | **Connection lost. Reconnecting.** | The UI lost its connection to the background daemon. |
 | **History is getting ready. Refresh to try again.** | The database is still starting. Press F5. |
 | **History is unavailable. Refresh to try again.** | The history could not be read. Press F5; see [Troubleshooting](troubleshooting.md). |

@@ -115,6 +115,17 @@ Notes:
 - On GNOME, per-program rules need the Clipmonger extension from the same
   version.
 
+## Selecting what was pasted
+
+With **Select what was pasted** on (Settings, Popup tab; off by default),
+Clipmonger selects the text it just pasted by pressing Shift+Left once for each
+character. It does this for plain text of up to 2000 characters on Windows,
+macOS and X11, not on Wayland and not in terminals.
+
+**Be careful with fields that shorten or change what you paste**, such as one
+with a maximum length: Clipmonger cannot see that, so the selection can reach
+into the text before it, and typing then replaces that text as well.
+
 ## Linux
 
 ### Terminals
