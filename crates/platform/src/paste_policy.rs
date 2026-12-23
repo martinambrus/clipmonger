@@ -131,6 +131,24 @@ impl SuppressionRegistry {
         }
     }
 
+    /// Whether a write that a capture from `origin` could be the echo of is
+    /// still expected. Only peeks.
+    #[must_use]
+    pub fn pending_for(&self, origin: &str, now_ms: u64) -> bool {
+        self.expectations.iter().any(|entry| {
+            entry.expires_ms >= now_ms
+                && match entry.primary_origin.as_deref() {
+                    Some(writer) if entry.bridge => {
+                        writer == origin || bridge_peer(writer) == Some(origin)
+                    }
+                    _ => !origin.ends_with("-primary"),
+                }
+        }) || self
+            .companions
+            .iter()
+            .any(|(_, _, expected, expires)| *expires >= now_ms && expected == origin)
+    }
+
     /// Keep a tracked selection write alive through its capture debounce.
     pub fn extend_tracked(&mut self, id: u64, expires_ms: u64) {
         if let Some(entry) = self.expectations.iter_mut().find(|entry| entry.id == id) {
@@ -496,7 +514,7 @@ pub fn is_terminal(ids: &[&str]) -> bool {
     })
 }
 
-fn normalized_app(id: &str) -> String {
+pub(crate) fn normalized_app(id: &str) -> String {
     let id = id.trim().to_lowercase();
     id.strip_suffix(".desktop")
         .or_else(|| id.strip_suffix(".exe"))

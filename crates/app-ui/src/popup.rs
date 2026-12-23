@@ -353,6 +353,7 @@ fn skip_reason_text_id(reason: &str) -> Option<&'static str> {
         "short" => "skip.short",
         "app" => "skip.app",
         "skip_next" => "skip.skip_next",
+        "rule" => "skip.rule",
         _ => return None,
     })
 }
@@ -1070,5 +1071,22 @@ mod whitespace_row_tests {
         assert_eq!(row_label("foo \t", 4, 1), ("foo…".into(), true));
         assert_eq!(row_label("foo ", 4, 1), ("foo·".into(), false));
         assert_eq!(row_label(" \n", 0, 0), ("…".into(), true));
+    }
+
+    #[test]
+    fn rule_refusals_have_a_text_of_their_own() {
+        for (reason, text) in [
+            (
+                "rule",
+                "last copy not stored: blocked by a rule for this program",
+            ),
+            (
+                "allow_list",
+                "last copy not stored: not from a listed program",
+            ),
+        ] {
+            let id = super::skip_reason_text_id(reason);
+            assert_eq!(id.map(crate::strings::text), Some(text), "{reason}");
+        }
     }
 }

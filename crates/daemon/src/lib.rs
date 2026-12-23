@@ -18,11 +18,14 @@ use serde_json::Value;
 
 pub mod autostart;
 pub mod capture;
+mod capture_rules;
 mod capture_skips;
 mod clip_files;
 mod config_safety;
 mod office_split;
 use office_split::{CaptureExtras, OfficePicture};
+#[cfg(test)]
+mod capture_rules_tests;
 mod cli_copy;
 mod live_clipboard;
 #[cfg(test)]
@@ -1136,6 +1139,7 @@ fn capture_selection_changed<T: clipmonger_platform::traits::ClipboardTransfer>(
 
 struct CaptureReadPlan {
     previous_read: bool,
+    rules: capture_rules::CaptureDecision,
     cfg: clipmonger_core::Config,
     wanted: Vec<OversizeEntry>,
 }
@@ -3166,7 +3170,9 @@ pub struct DaemonState {
     /// moves another clip to the top while the clipboard still holds this one.
     last_captured: Mutex<Option<LastCapture>>,
     /// SHA-256 of the text of the last sensitive copy (never stored).
-    sensitive_text: Mutex<Option<String>>,
+    sensitive_text: Mutex<capture_rules::RefusedTexts>,
+    /// The capture rules and their patterns, read when the list changes.
+    rule_cache: Mutex<capture_rules::RuleCache>,
     /// `privacy.ignore_patterns`, compiled when the list changes.
     ignore_patterns: Mutex<clipmonger_core::ignore_patterns::IgnorePatterns>,
     /// Whether the last capture read its payload ([`klipper_refill`]).
@@ -3539,7 +3545,8 @@ impl DaemonState {
             merger: Mutex::new(clipmonger_backend_wayland::merge::Merger::new(2000)),
             last_captured: Mutex::new(None),
             last_stub: Mutex::new(None),
-            sensitive_text: Mutex::new(None),
+            sensitive_text: Mutex::default(),
+            rule_cache: Mutex::default(),
             ignore_patterns: Mutex::new(clipmonger_core::ignore_patterns::IgnorePatterns::default()),
             last_capture_read: std::sync::atomic::AtomicBool::new(true),
             #[cfg(linux_wayland)]
@@ -4245,12 +4252,12 @@ impl DaemonState {
             .iter()
             .find_map(|mime| transfer.read_capture(origin, mime, SENSITIVE_TEXT_MAX).ok())
             .filter(|bytes| !bytes.is_empty());
-        if let Ok(mut slot) = self.sensitive_text.lock() {
-            *slot = text.map(|bytes| sensitive_text_hash(&bytes));
+        if let Ok(mut slots) = self.sensitive_text.lock() {
+            slots.private[capture_rules::slot(origin)] =
+                text.map(|bytes| sensitive_text_hash(&bytes));
         }
     }
 
-    /// Whether `payloads` carry the text of the last sensitive copy.
     /// A Klipper refill is skipped once the copy it replaces was read; if
     /// that read failed (the app quit at once), the refill is the copy.
     fn refill_of_read_copy(&self, event: &clipmonger_platform::types::CaptureEvent) -> bool {
@@ -4294,16 +4301,25 @@ impl DaemonState {
         compiled.matches(payloads)
     }
 
-    fn sensitive_text_echo(&self, payloads: &[(String, Vec<u8>)]) -> bool {
-        let Ok(slot) = self.sensitive_text.lock() else {
+    /// Whether `payloads` carry the text of a refused copy that `origin`
+    /// may be offering again. Adding a text by hand is not a re-offer of one
+    /// that only a rule refused.
+    fn sensitive_text_echo(&self, origin: &str, payloads: &[(String, Vec<u8>)]) -> bool {
+        let Ok(slots) = self.sensitive_text.lock() else {
             return false;
         };
-        slot.as_ref().is_some_and(|secret| {
-            payloads.iter().any(|(mime, bytes)| {
+        let ruled = (origin != "clipmonger-cli").then_some(&slots.ruled);
+        let hashes: Vec<&String> = slots
+            .private
+            .iter()
+            .chain(ruled.into_iter().flatten())
+            .flatten()
+            .collect();
+        !hashes.is_empty()
+            && payloads.iter().any(|(mime, bytes)| {
                 mime.split(';').next().map(str::trim) == Some("text/plain")
-                    && sensitive_text_hash(bytes) == *secret
+                    && hashes.contains(&&sensitive_text_hash(bytes))
             })
-        })
     }
 
     fn blank_capture(
@@ -4368,7 +4384,7 @@ impl DaemonState {
         }
         let mut trimmed = trim_text_terminators(payloads);
         let payloads: &[(String, Vec<u8>)] = &trimmed;
-        if self.sensitive_text_echo(payloads) {
+        if self.sensitive_text_echo(origin, payloads) {
             return Ok(IngestOutcome::Skipped("private"));
         }
         let cfg = self
@@ -4394,7 +4410,8 @@ impl DaemonState {
             return Ok(IngestOutcome::Skipped("blank"));
         }
         // Privacy refusals leave Ignore next armed for a storable copy.
-        let ignored_by_pattern = self.ignored_by_pattern(payloads);
+        let ignored_by_pattern = self.ignored_by_pattern(payloads)
+            || self.ignored_by_rule_pattern(&extras.rules.patterns, payloads);
         // A deferred Office picture is still part of the copy. Let its existing
         // read and storage path run rather than discard it based on text alone.
         let compare = capture
@@ -5031,9 +5048,21 @@ impl DaemonState {
     ) -> Result<bool, IpcError> {
         let CaptureReadPlan {
             previous_read,
+            rules,
             cfg,
             mut wanted,
         } = plan;
+        if let Some(refusal) = rules.refusal {
+            // A refused program's copy, unless it is our own write.
+            return self.refuse_unless_own_write(
+                origin,
+                event,
+                transfer,
+                &cfg.monitor,
+                wanted,
+                (refusal, rules.named_refusal),
+            );
+        }
         let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
         // Defer selection pictures so their size cannot replace the text copy.
         let rendering = take_office_rendering(event, &mut wanted);
@@ -5130,6 +5159,7 @@ impl DaemonState {
         };
         extras.initial = event.initial;
         extras.primary = primary;
+        extras.rules = rules;
         self.store_read_capture(origin, &payloads, extras)
     }
 
@@ -5161,11 +5191,15 @@ impl DaemonState {
         else {
             return Ok(None);
         };
+        let Some(rules) = self.native_rules(origin, event, transfer)? else {
+            return Ok(None);
+        };
         let Some((cfg, wanted)) = self.capture_offers(event)? else {
             return Ok(None);
         };
         Ok(Some(CaptureReadPlan {
             previous_read,
+            rules,
             cfg,
             wanted,
         }))
@@ -6343,6 +6377,23 @@ impl DaemonState {
             }
             return Ok(serde_json::json!({"accepted": false}));
         }
+        let rules =
+            self.capture_decision(&capture_rules::report_windows(event, &meta.source_apps))?;
+        let clip = event
+            .get("clip")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(refusal) = rules.refusal {
+            meta.blob_text_dropped = self.report_blob_text_limited(clip, &meta, &cfg);
+            self.refuse_report_unless_echo(
+                params,
+                &meta,
+                &cfg,
+                (refusal, rules.named_refusal),
+                initial,
+            )?;
+            return Ok(serde_json::json!({"accepted": false}));
+        }
         if cfg.privacy.strict
             && meta
                 .mimes
@@ -6356,10 +6407,6 @@ impl DaemonState {
             self.record_privacy_skip("strict", true, initial)?;
             return Ok(serde_json::json!({"accepted": false}));
         }
-        let clip = event
-            .get("clip")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         // GNOME assigns a new report ID on each poll, so it is not a copy identity.
         let observation = OversizeObservation {
             initial,
@@ -6405,9 +6452,10 @@ impl DaemonState {
         if payloads.is_empty() {
             return Ok(serde_json::json!({"accepted": false}));
         }
-        self.ingest_office_report(&meta, &cfg, payloads, &oversize, split, observation)
+        self.ingest_office_report(&meta, &cfg, payloads, &oversize, split, rules, observation)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ingest_office_report(
         &self,
         meta: &CaptureReportMetadata<'_>,
@@ -6415,6 +6463,7 @@ impl DaemonState {
         mut payloads: Vec<(String, Vec<u8>)>,
         oversize: &[OversizeEntry],
         split: bool,
+        rules: capture_rules::CaptureDecision,
         observation: OversizeObservation,
     ) -> Result<Value, IpcError> {
         let mut extras = if meta.mimes.iter().any(|mime| office_document_offer(mime))
@@ -6451,6 +6500,7 @@ impl DaemonState {
             CaptureExtras::default()
         };
         extras.initial = observation.initial;
+        extras.rules = rules;
         let outcome = self.ingest_capture_with("gnome", false, &payloads, true, extras)?;
         Ok(serde_json::json!({"accepted": matches!(outcome, IngestOutcome::Stored(_))}))
     }
@@ -14763,9 +14813,9 @@ mod oversize_source_controls {
     #[test]
     fn the_text_of_a_sensitive_copy_is_not_stored_when_offered_again() {
         let (_path, state) = state();
-        *state.sensitive_text.lock().unwrap() = Some(sensitive_text_hash(b"hunter2\0"));
+        state.sensitive_text.lock().unwrap().private[0] = Some(sensitive_text_hash(b"hunter2\0"));
         let text = |t: &[u8]| vec![("text/plain;charset=utf-8".to_string(), t.to_vec())];
-        assert!(state.sensitive_text_echo(&text(b"hunter2")));
+        assert!(state.sensitive_text_echo("x11", &text(b"hunter2")));
         assert!(!state
             .ingest_capture_checked("gnome", false, &text(b"hunter2"))
             .unwrap());
