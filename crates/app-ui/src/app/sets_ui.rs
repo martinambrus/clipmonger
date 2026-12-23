@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::clip_sets::{Activation, Item};
 use crate::{ipc_bridge, keymap, popup, strings};
 
-use super::popup_ui::{hinted_row, list_row, row_text};
+use super::popup_ui::{hinted_row, list_row, row_text, Click};
 use super::PopupApp;
 
 /// Width of the open/closed triangle in front of a header.
@@ -23,8 +23,8 @@ fn is_clip_line(item: Item) -> bool {
 /// What one pass of the `sets` list asked for.
 #[derive(Clone, Copy, Default)]
 pub(super) struct SetsClicks {
-    /// A line was clicked: its index in the items.
-    pub activate: Option<usize>,
+    /// A line was clicked: its index in the items, and how.
+    pub activate: Option<(usize, Click)>,
     /// Pin (`true`) or unpin a clip.
     pub pin: Option<(Uuid, bool)>,
     /// Delete a clip.
@@ -371,8 +371,8 @@ impl PopupApp {
                     if is_selected && reveal {
                         response.scroll_to_me(None);
                     }
-                    if response.clicked() {
-                        clicks.activate = Some(index);
+                    if let Some(click) = Click::of(&response) {
+                        clicks.activate = Some((index, click));
                     }
                 }
             });
@@ -465,12 +465,18 @@ impl PopupApp {
     }
 
     /// Act on what the `sets` list reported.
-    pub(super) fn apply_sets_clicks(&mut self, clicks: SetsClicks) {
-        if let Some(index) = clicks.activate {
+    pub(super) fn apply_sets_clicks(&mut self, ctx: &egui::Context, clicks: SetsClicks) {
+        if let Some((index, click)) = clicks.activate {
             let items = self.sets.items();
-            let activation = self.sets.activate(&items, index);
-            let effect = self.activation_effect(activation);
-            self.apply_effect(effect);
+            if items.get(index).copied().is_some_and(is_clip_line) {
+                self.click_row(ctx, click, |app| app.sets.select(&items, index));
+            } else if click != Click::Middle {
+                // Headers open and close on a single click.
+                self.pending_click = None;
+                let activation = self.sets.activate(&items, index);
+                let effect = self.activation_effect(activation);
+                self.apply_effect(effect);
+            }
         }
         if let Some((id, pinned)) = clicks.pin {
             self.send(ipc_bridge::UiCmd::PinClip(id, pinned));

@@ -6,6 +6,7 @@ mod colour_ui;
 mod compact;
 mod paste_as_ui;
 mod paste_methods_ui;
+mod popup_keys_ui;
 mod popup_ui;
 mod qr_ui;
 mod sets_ui;
@@ -234,6 +235,8 @@ pub struct PopupApp {
     sets_reveal: bool,
     /// The open "Make permanent…" form.
     make_permanent: Option<sets_ui::MakePermanent>,
+    /// A click waiting to see whether it is half of a double click.
+    pending_click: Option<popup_ui::PendingClick>,
     qr: qr_ui::QrState,
     /// A layout fixed regardless of `popup.layout` (`true`: sets).
     layout_pin: Option<bool>,
@@ -314,6 +317,7 @@ impl PopupApp {
             sets_layout: true,
             sets_reveal: false,
             make_permanent: None,
+            pending_click: None,
             qr: qr_ui::QrState::default(),
             layout_pin: None,
             current_generation: Some(0),
@@ -418,6 +422,9 @@ impl PopupApp {
         let reason = trace::hide_reason(&event);
         let effects = self.shell.handle(event, at);
         let is_open = self.shell.desired().popup_open;
+        if was_open != is_open {
+            self.pending_click = None;
+        }
         if is_open {
             if let Some(activation) = activation {
                 self.pending_activation_metadata = Some(activation);
@@ -486,7 +493,7 @@ impl PopupApp {
     /// `SelectNewest` selects row 0; `FocusSearch` sets `focus_search`;
     /// `ApplyTheme` stores `dark` and, when present, the font scale in the
     /// Settings state; `ApplyKeys` applies the key overrides to the view-model
-    /// (a bad override is ignored).
+    /// (a map with a bad override leaves the default keys).
     #[allow(clippy::cast_possible_truncation)]
     fn apply_effects(&mut self, effects: Vec<Effect>) {
         // macOS: the paste target (a process id) of this batch, activated by
@@ -546,7 +553,11 @@ impl PopupApp {
                     }
                 }
                 Effect::ApplyKeys(keys) => {
-                    let _ = self.vm.apply_keys(&keys);
+                    // A map that does not load leaves the default keys, as
+                    // Settings says.
+                    if self.vm.apply_keys(&keys).is_err() {
+                        let _ = self.vm.apply_keys(&std::collections::BTreeMap::new());
+                    }
                 }
             }
         }
@@ -1883,6 +1894,7 @@ impl runner::App for PopupApp {
                     if let Ok(mut config) = self.config.lock() {
                         config.error.clear();
                         config.pending_apply.clear();
+                        config.key_editor = popup_keys_ui::KeyEditor::default();
                     }
                 }
             }

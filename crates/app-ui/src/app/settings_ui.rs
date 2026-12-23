@@ -58,6 +58,7 @@ pub struct ConfigWindowState {
     pub field_errors: std::collections::HashMap<String, String>,
     /// Setting whose text field takes keyboard focus on the next frame.
     pub focus_field: Option<String>,
+    pub(crate) key_editor: super::popup_keys_ui::KeyEditor,
 }
 
 impl ConfigWindowState {
@@ -106,6 +107,7 @@ impl ConfigWindowState {
             autostart_command: None,
             field_errors: std::collections::HashMap::new(),
             focus_field: None,
+            key_editor: super::popup_keys_ui::KeyEditor::default(),
         }
     }
 }
@@ -135,6 +137,23 @@ const SETTINGS_TABS: &[(config_model::Tab, &str)] = &[
     ),
     (config_model::Tab::General, "config.tab_general"),
 ];
+
+/// The text shown for one choice of an enum setting.
+fn choice_label<'a>(key: &str, choice: &'a str) -> &'a str {
+    if !matches!(key, "popup.middle_click" | "popup.double_click") {
+        return choice;
+    }
+    let id = match choice {
+        "none" => "action.none",
+        "paste" => "action.paste",
+        "paste_plain" => "action.paste_into",
+        "pin" => "action.pin",
+        "edit" => "action.edit",
+        "remove" => "action.remove",
+        _ => return choice,
+    };
+    strings::text(id)
+}
 
 /// Render the action row identically for measurement and interaction.
 fn config_actions(ui: &mut egui::Ui, dirty: bool) -> (bool, bool) {
@@ -181,6 +200,20 @@ pub fn render_config_viewport(
     let send = |cmd: ipc_bridge::UiCmd| {
         let _ = cmds.send(cmd);
     };
+    // A new key being captured takes the key presses before any widget can.
+    let hotkeys = config
+        .doc
+        .as_ref()
+        .map(super::popup_keys_ui::Hotkeys::from_doc)
+        .unwrap_or_default();
+    let keys = config
+        .doc
+        .as_ref()
+        .map(super::popup_keys_ui::saved_keys)
+        .unwrap_or_default();
+    if let Some(value) = config.key_editor.capture(ui, &keys, &hotkeys) {
+        stage_edits.push(("popup.keys.*".to_string(), value));
+    }
     egui::CentralPanel::default().show(ui, |ui| {
         if config.restore_pending {
             ui.disable();
@@ -559,6 +592,15 @@ pub fn render_config_viewport(
                                     manual_hotkey_hint(ui, "config.autostart_manual", &command);
                                 }
                             }
+                        } else if *kind == config_model::Kind::ChordMap {
+                            let keys = config
+                                .doc
+                                .as_ref()
+                                .map(super::popup_keys_ui::saved_keys)
+                                .unwrap_or_default();
+                            if let Some(value) = config.key_editor.show(ui, &keys) {
+                                stage_edits.push((key.clone(), value));
+                            }
                         } else if *kind == config_model::Kind::PasteChords {
                             let draft = config
                                 .edits
@@ -571,13 +613,13 @@ pub fn render_config_viewport(
                         } else if *kind == config_model::Kind::Enum {
                             let mut picked = current.clone();
                             egui::ComboBox::from_id_salt(("cfg_enum", key.as_str()))
-                                .selected_text(current.as_str())
+                                .selected_text(choice_label(key, current))
                                 .show_ui(ui, |ui| {
                                     for choice in config_model::enum_choices(key) {
                                         ui.selectable_value(
                                             &mut picked,
                                             (*choice).to_string(),
-                                            *choice,
+                                            choice_label(key, choice),
                                         );
                                     }
                                 });
