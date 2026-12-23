@@ -484,12 +484,23 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
     })
 }
 
+/// Whether the clipboard still has the sequence number it was looked at
+/// with. An unknown number never matches.
+pub(crate) fn same_sequence(expected: Option<u32>, current: Option<u32>) -> bool {
+    expected.is_some_and(|expected| current == Some(expected))
+}
+
 fn restore_observed<B: ClipBackend>(
     backend: &mut B,
     saved: &SnapshotKind,
     saved_file_list: Option<&[u8]>,
     observer: Option<&dyn crate::paste::ClipboardWriteObserver>,
 ) -> Result<()> {
+    if let (Some(o), SnapshotKind::Available(formats)) = (observer, saved) {
+        if !o.allows_restore(formats, &|id| backend.format_name(id), saved_file_list) {
+            return Ok(());
+        }
+    }
     let id = match saved {
         SnapshotKind::Available(formats) => observer
             .and_then(|o| o.begin_restore(formats, &|id| backend.format_name(id), saved_file_list)),
@@ -1317,6 +1328,57 @@ mod tests {
             assert!(!backend.events.contains(&"empty"));
         }
     }
+    #[test]
+    fn only_a_known_equal_sequence_number_matches() {
+        assert!(same_sequence(Some(7), Some(7)));
+        assert!(!same_sequence(Some(7), Some(8)));
+        assert!(!same_sequence(Some(7), None));
+        assert!(!same_sequence(None, None));
+        assert!(!same_sequence(None, Some(7)));
+    }
+
+    #[test]
+    fn a_vetoed_snapshot_is_not_put_back() {
+        struct Veto;
+        impl crate::paste::ClipboardWriteObserver for Veto {
+            fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
+                Some(1)
+            }
+            fn written(&self, _: u64, _: Option<u32>) {}
+            fn failed(&self, _: u64) {}
+            fn allows_restore(
+                &self,
+                _: &[(u32, Vec<u8>)],
+                _: &dyn Fn(u32) -> Option<String>,
+                _: Option<&[u8]>,
+            ) -> bool {
+                false
+            }
+        }
+        let mut backend = Backend::original();
+        let swap = begin_transaction_observed(
+            &mut backend,
+            &payload(),
+            true,
+            &[CF_UNICODETEXT],
+            128,
+            Duration::from_secs(1),
+            Some(&Veto),
+        )
+        .unwrap();
+        let written = backend.data.clone();
+        finish_transaction_observed(
+            &mut backend,
+            &swap.saved,
+            swap.seq.as_deref(),
+            swap.temp_text.as_deref(),
+            true,
+            Some(&Veto),
+            None,
+        );
+        assert_eq!(backend.data, written);
+    }
+
     #[test]
     fn c5_guard_writer_attempt_is_blocked_through_restore() {
         let mut backend = Backend::original();

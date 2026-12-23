@@ -413,6 +413,32 @@ impl WinTransfer {
         payload: &[(String, Vec<u8>)],
         done: impl FnOnce(Option<u32>),
     ) -> Result<()> {
+        self.write_when(None, payload, done).map(drop)
+    }
+
+    /// Replace the content only while the sequence number is `expected`; an
+    /// empty `payload` leaves the clipboard empty. `false` when something
+    /// else was copied since.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::write`].
+    #[cfg(windows)]
+    pub(crate) fn replace_at(
+        &self,
+        expected: u32,
+        payload: &[(String, Vec<u8>)],
+        done: impl FnOnce(Option<u32>),
+    ) -> Result<bool> {
+        self.write_when(Some(expected), payload, done)
+    }
+
+    #[allow(clippy::unused_self)]
+    fn write_when(
+        &self,
+        expected: Option<u32>,
+        payload: &[(String, Vec<u8>)],
+        done: impl FnOnce(Option<u32>),
+    ) -> Result<bool> {
         #[cfg(windows)]
         {
             use std::borrow::Cow;
@@ -453,17 +479,22 @@ impl WinTransfer {
                 }
             }
             imp::with_open("write", || {
+                let current = clipboard_win::raw::seq_num().map(std::num::NonZeroU32::get);
+                if expected.is_some() && !crate::clip_orchestrator::same_sequence(expected, current)
+                {
+                    return Ok(false);
+                }
                 clipboard_win::raw::empty().map_err(|e| imp::clip_error("empty", e))?;
                 for (id, mime, bytes) in &ops {
                     imp::write_one(*id, mime, bytes)?;
                 }
                 done(clipboard_win::raw::seq_num().map(std::num::NonZeroU32::get));
-                Ok(())
+                Ok(true)
             })
         }
         #[cfg(not(windows))]
         {
-            let _ = (payload, done);
+            let _ = (expected, payload, done);
             Err(Error::Unavailable(
                 "clipboard transfer needs a Windows session".to_string(),
             ))
@@ -766,7 +797,7 @@ pub(crate) fn encode_native(mime: &str, bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn read_open(mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_open(mime: &str, max_bytes: u64) -> Result<Vec<u8>> {
     if mime == "text/plain" || mime == "text/plain;charset=utf-8" {
         return read_text_candidates(|id| imp::read_one(id, "text/plain", max_bytes));
     }

@@ -26,6 +26,8 @@ pub mod formats;
 pub mod helper;
 pub mod hotkeys;
 pub mod html;
+#[cfg(windows)]
+pub mod live;
 pub mod monitor;
 pub mod optout;
 pub mod paste;
