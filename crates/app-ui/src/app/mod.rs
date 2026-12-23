@@ -1379,6 +1379,7 @@ impl PopupApp {
         if let Some(thumbs) = &mut self.thumbnails {
             thumbs.reset();
         }
+        let mut news = false;
         for &id in ids {
             self.marks.remove(id);
             self.vm.remove_clip(id);
@@ -1388,11 +1389,21 @@ impl PopupApp {
                 .iter()
                 .position(|row| row.id == id)
                 .map(|row| row >= self.sets.pinned_count());
-            self.compact.forget_history(id, loose);
+            news |= self.compact.forget_history(id, loose);
             self.sets.remove(id);
             self.compact.forget_result(id);
             if self.vm.current().is_some_and(|clip| clip.id == id) {
                 self.vm.set_current(None);
+            }
+        }
+        // An answer on its way may show the clip as the current one.
+        if self.current_pending.is_some() {
+            self.refresh_current();
+        }
+        // The total on its way may still count the clip: scan again.
+        if news && self.sets_layout && self.compact.awaiting_total() {
+            if let Some(cancel) = self.compact.reset(self.vm.query.clone(), true, false) {
+                self.send(cancel);
             }
         }
         if self.compact.searching() {
