@@ -174,6 +174,58 @@ async fn listener_delivers_pushes_and_yields_to_another_instance() {
     );
 }
 
+// A daemon that was away may have changed the permanent clips unseen, so each
+// subscription asks for them again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_asks_for_the_permanents_again() {
+    use std::sync::{mpsc, Arc};
+
+    use clipmonger_app_ui::push::spawn_listener;
+    use clipmonger_ipc::client::Client;
+    use clipmonger_ipc::proto::methods::PERMANENTS_CHANGED_TOPIC;
+    use clipmonger_ipc::server::{EventHub, Handler, ServeOptions, Server, TopicRule};
+    const TOKEN: &str = "ui-push-token";
+    let dir = temp_dir("resub");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let sock = dir.join("u.sock");
+    let hub = EventHub::new(
+        [
+            SHOW_POPUP_TOPIC,
+            HISTORY_CHANGED_TOPIC,
+            CAPS_CHANGED_TOPIC,
+            PERMANENTS_CHANGED_TOPIC,
+        ]
+        .into_iter()
+        .map(|topic| TopicRule {
+            topic: topic.to_string(),
+            exclusive: topic == SHOW_POPUP_TOPIC,
+        })
+        .collect(),
+    );
+    let handler: Handler = Arc::new(|_, _| Ok(json!({})));
+    let options = ServeOptions {
+        hub: Some(hub.clone()),
+        ..ServeOptions::default()
+    };
+    let server = Server::bind_with(&sock, TOKEN.to_string(), handler, options)
+        .await
+        .expect("bind");
+    std::mem::forget(server);
+    let (tx, rx) = mpsc::channel();
+    spawn_listener(
+        move || Client::connect(&sock, TOKEN).ok(),
+        || {},
+        json!({}),
+        tx,
+        Arc::new(|| {}),
+    );
+    let event = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the subscription asks for the permanents");
+    assert_eq!(format!("{event:?}"), "PermanentsChanged");
+}
+
 #[test]
 fn listener_calls_restart_while_no_daemon_answers() {
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -29,7 +29,7 @@ pub use trace::{Trace, TraceEvent};
 use crate::ipc_bridge::{self, UiCmd, UiEvent};
 use crate::runner::{self, WindowKind};
 use crate::shell::{Effect, Event, Millis, Shell};
-use crate::tray_logic::TrayAction;
+use crate::tray_logic::{permanents_menu, PermanentsMenu, TrayAction, TrayInputs};
 use crate::{config_model, placement, popup, strings};
 
 /// Status re-poll period.
@@ -77,8 +77,9 @@ pub struct AppParts {
     pub cmds: mpsc::Sender<UiCmd>,
     /// Events from the bridge thread: replies and daemon pushes.
     pub events: mpsc::Receiver<UiEvent>,
-    /// Drains the tray actions clicked since the last call.
-    pub tray: Box<dyn FnMut(crate::tray_logic::TrayInputs) -> Vec<TrayAction>>,
+    /// Shows the tray state and permanent clips, and drains the tray actions
+    /// clicked since the last call.
+    pub tray: Box<TrayPoll>,
     /// Kept alive for the life of the app (the OS tray icon).
     pub hold: Option<Box<dyn Any>>,
     /// Start with the popup open (no `--minimized`, no `--popup`).
@@ -158,6 +159,9 @@ fn shell_trims_height() -> bool {
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("GNOME"))
 }
 
+/// Shows the tray state and permanent clips; returns the clicked actions.
+pub type TrayPoll = dyn FnMut(TrayInputs, &PermanentsMenu) -> Vec<TrayAction>;
+
 /// The application behind the runner's windows.
 #[allow(clippy::struct_excessive_bools)]
 pub struct PopupApp {
@@ -168,7 +172,9 @@ pub struct PopupApp {
     events: mpsc::Receiver<UiEvent>,
     /// One event peeked after the drain cap; handled first on the next pass.
     pending_event: Option<UiEvent>,
-    tray: Box<dyn FnMut(crate::tray_logic::TrayInputs) -> Vec<TrayAction>>,
+    tray: Box<TrayPoll>,
+    /// What the tray's "Permanent clips" submenu lists.
+    tray_permanents: PermanentsMenu,
     _hold: Option<Box<dyn Any>>,
     allow_foreground: Box<dyn Fn()>,
     trace: Option<Trace>,
@@ -278,6 +284,7 @@ impl PopupApp {
             events,
             pending_event: None,
             tray,
+            tray_permanents: PermanentsMenu::default(),
             _hold: hold,
             allow_foreground,
             trace,
@@ -971,6 +978,7 @@ impl PopupApp {
                         config.perm_source = Some(config.perm_vm.active_group);
                     }
                 }
+                self.refresh_tray_permanents();
                 self.refresh_search();
             }
             UiEvent::PermGroups(body) => {
@@ -986,6 +994,7 @@ impl PopupApp {
                         config.perm_source = Some(config.perm_vm.active_group);
                     }
                 }
+                self.refresh_tray_permanents();
                 self.refresh_search();
             }
             UiEvent::PermanentMade => self.make_permanent_done(None),
@@ -1002,7 +1011,26 @@ impl PopupApp {
                     config.perm_vm.remove_confirmed(id);
                     config.perm_confirm_delete = None;
                 }
+                self.refresh_tray_permanents();
                 self.send(UiCmd::PermGroups);
+            }
+            UiEvent::PermanentsChanged => {
+                self.send(UiCmd::ListPermanents);
+                self.send(UiCmd::PermGroups);
+            }
+            UiEvent::PermanentCopied => {
+                // The service shows this on Linux itself.
+                #[cfg(windows)]
+                crate::windows_notice::show(strings::text("paste.manual"));
+            }
+            UiEvent::PermanentCopyFailed(error) => {
+                let _ = clipmonger_core::runtime_log::global_emit(
+                    clipmonger_core::runtime_log::Role::Ui,
+                    clipmonger_core::runtime_log::Severity::Warn,
+                    "tray.copy_failed",
+                    &[("class", error.code.as_str())],
+                );
+                self.on_bridge(UiEvent::Error(error.message));
             }
             UiEvent::PermGroupsChanged => {
                 if let Ok(mut config) = self.config.lock() {
@@ -1277,6 +1305,13 @@ impl PopupApp {
         }
     }
 
+    fn refresh_tray_permanents(&mut self) {
+        if let Ok(config) = self.config.lock() {
+            self.tray_permanents =
+                permanents_menu(config.perm_vm.group_infos(), &config.perm_vm.permanents);
+        }
+    }
+
     /// Handle one tray action:
     /// - `Toggle`: `feed(Event::TrayToggle)`.
     /// - `ToggleAt`: `feed_at(Event::TrayToggle, press time on the shell clock)`.
@@ -1286,6 +1321,7 @@ impl PopupApp {
     /// - `PauseFor1h`: unless paused, set the pause deadline [`PAUSE_PERIOD`]
     ///   from now and send `MonitorToggle`.
     /// - `SkipNextCopy`: send `SkipNextCopy` (the daemon drops the next copy).
+    /// - `CopyPermanent`: send `CopyPermanent` (copies, never pastes).
     /// - `OpenConfig`: `open_settings(None)`. `About`: `open_settings(Some("about"))`.
     /// - `Quit`: `feed(Event::Quit)`.
     fn on_tray(&mut self, action: &TrayAction) {
@@ -1313,6 +1349,7 @@ impl PopupApp {
             TrayAction::SkipNextCopy => self.send(UiCmd::SkipNextCopy),
             TrayAction::OpenConfig => self.open_settings(None),
             TrayAction::About => self.open_settings(Some("about")),
+            TrayAction::CopyPermanent(id) => self.send(UiCmd::CopyPermanent(*id)),
             TrayAction::Quit => self.feed(Event::Quit),
         }
     }
@@ -1897,12 +1934,12 @@ impl runner::App for PopupApp {
                 if self.pending_event.is_some() {
                     ctx.request_repaint();
                 }
-                let tray_inputs = crate::tray_logic::TrayInputs {
+                let tray_inputs = TrayInputs {
                     paused: self.paused,
                     degraded: false,
                     attached: !self.shell.offline(),
                 };
-                for action in (self.tray)(tray_inputs) {
+                for action in (self.tray)(tray_inputs, &self.tray_permanents) {
                     self.on_tray(&action);
                 }
                 self.track_focus(ctx);
@@ -2145,7 +2182,7 @@ mod tests {
             profile: PathBuf::from("deadline-rig"),
             cmds,
             events,
-            tray: Box::new(|_| Vec::new()),
+            tray: Box::new(|_, _| Vec::new()),
             hold: None,
             open: false,
             status_period: Duration::from_secs(3600),
@@ -2182,7 +2219,7 @@ mod tests {
                 profile: PathBuf::from("tray-rig"),
                 cmds,
                 events,
-                tray: Box::new(|_| Vec::new()),
+                tray: Box::new(|_, _| Vec::new()),
                 hold: None,
                 open: true,
                 status_period: STATUS_PERIOD,
@@ -2219,7 +2256,7 @@ mod tests {
             profile: PathBuf::from("cycle-rig"),
             cmds,
             events,
-            tray: Box::new(|_| Vec::new()),
+            tray: Box::new(|_, _| Vec::new()),
             hold: None,
             open: true,
             status_period: STATUS_PERIOD,

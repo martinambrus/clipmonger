@@ -784,7 +784,7 @@ mod app_bridge_test {
             profile: "fixture".into(),
             cmds,
             events,
-            tray: Box::new(|_| Vec::new()),
+            tray: Box::new(|_, _| Vec::new()),
             hold: None,
             open: true,
             status_period: Duration::from_secs(3600),

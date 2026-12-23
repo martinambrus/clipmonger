@@ -668,7 +668,7 @@ mod tests {
             profile: PathBuf::from("sets-rig"),
             cmds,
             events,
-            tray: Box::new(|_| Vec::new()),
+            tray: Box::new(|_, _| Vec::new()),
             hold: None,
             open: true,
             status_period: STATUS_PERIOD,

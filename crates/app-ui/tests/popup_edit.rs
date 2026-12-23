@@ -129,7 +129,7 @@ impl Rig {
             profile: PathBuf::from("popup-edit-rig"),
             cmds,
             events: replies,
-            tray: Box::new(|_| Vec::new()),
+            tray: Box::new(|_, _| Vec::new()),
             hold: None,
             open: false,
             status_period: Duration::from_secs(3600),

@@ -118,6 +118,8 @@ pub enum UiCmd {
     PermGroupDelete(String),
     /// Execute one permanent.
     ExecPermanent(Uuid),
+    /// Put one permanent on the clipboard without pasting it (the tray menu).
+    CopyPermanent(Uuid),
     /// Fetch database diagnostics; `true` also runs the integrity check.
     DbInfo(bool),
     /// Compact the database.
@@ -241,6 +243,13 @@ pub enum UiEvent {
     HistoryChanged,
     /// Daemon push: the popup-hotkey state changed (status and caps again).
     CapsChanged,
+    /// The permanent clips may have changed: a daemon push, or a new
+    /// subscription that may have missed one.
+    PermanentsChanged,
+    /// `CopyPermanent` put the clip on the clipboard.
+    PermanentCopied,
+    /// `CopyPermanent` failed.
+    PermanentCopyFailed(IpcError),
 }
 
 /// Bridge handle spawner; the thread owns the transport alone.
@@ -314,22 +323,25 @@ impl Bridge {
 /// The `paste.execute` params every service version takes.
 const PASTE_BASE_PARAMS: &[&str] = &["clip", "picked_ms", "target", "target_hwnd", "gesture"];
 
-/// Refuse a paste whose newer params the running service would ignore. It is
-/// asked each time: the service may have been replaced since the last call.
+/// Refuse a paste or copy whose newer params the running service would ignore:
+/// a copy it does not know would paste. It is asked each time: the service may have been replaced since the last call.
 fn params_supported(
     transport: &mut dyn Transport,
     method: &str,
     params: &Value,
 ) -> Result<(), IpcError> {
-    if method != "paste.execute" {
-        return Ok(());
-    }
+    // `notify` only adds a hint, so a service that ignores it is safe.
+    let (base, refusal): (&[&str], &str) = match method {
+        "paste.execute" => (PASTE_BASE_PARAMS, "popup.paste_as_daemon_old"),
+        "permanent.exec" => (&["id", "notify"], "tray.copy_daemon_old"),
+        _ => return Ok(()),
+    };
     let extra: Vec<&str> = params
         .as_object()
         .into_iter()
         .flat_map(serde_json::Map::keys)
         .map(String::as_str)
-        .filter(|key| !PASTE_BASE_PARAMS.contains(key))
+        .filter(|key| !base.contains(key))
         .collect();
     if extra.is_empty() {
         return Ok(());
@@ -342,7 +354,7 @@ fn params_supported(
     } else {
         Err(IpcError::new(
             "unsupported",
-            crate::strings::text("popup.paste_as_daemon_old").to_string(),
+            crate::strings::text(refusal).to_string(),
         ))
     }
 }
@@ -385,7 +397,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::PermGroups => "permanent.groups",
         UiCmd::PermGroupCreate(_) => "permanent.group_create",
         UiCmd::PermGroupDelete(_) => "permanent.group_delete",
-        UiCmd::ExecPermanent(_) => "permanent.exec",
+        UiCmd::ExecPermanent(_) | UiCmd::CopyPermanent(_) => "permanent.exec",
         UiCmd::DbInfo(_) => "db.info",
         UiCmd::DbCompact => "db.compact",
         UiCmd::BackupCreate(_) => "backup.create",
@@ -463,6 +475,9 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         }
         UiCmd::PermDelete(id) | UiCmd::ExecPermanent(id) => {
             serde_json::json!({ "id": id.to_string() })
+        }
+        UiCmd::CopyPermanent(id) => {
+            serde_json::json!({ "id": id.to_string(), "deliver": "clipboard", "notify": true })
         }
         UiCmd::PermCreate(params) => serde_json::to_value(params).unwrap_or(Value::Null),
         UiCmd::PermFromClip(clip, group, name) => {
@@ -556,6 +571,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             UiEvent::PasteNotice(crate::strings::text("paste.manual").into())
         }
         (UiCmd::ExecPermanent(id), Ok(_)) => UiEvent::PasteDone(id),
+        (UiCmd::CopyPermanent(_), Ok(_)) => UiEvent::PermanentCopied,
         (UiCmd::PasteClipTo(id, ..) | UiCmd::PasteClipAs(id, ..), Ok(_)) => UiEvent::PasteDone(id),
         (UiCmd::Stop, Ok(_)) => UiEvent::Stopped,
         (UiCmd::ConfigGet, Ok(body)) => UiEvent::Config(body),
@@ -677,6 +693,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             UiEvent::PasteFailed(error.message)
         }
         (UiCmd::ExecPermanent(id), Err(error)) => UiEvent::ExecFailed(id, error),
+        (UiCmd::CopyPermanent(_), Err(error)) => UiEvent::PermanentCopyFailed(error),
     }
 }
 

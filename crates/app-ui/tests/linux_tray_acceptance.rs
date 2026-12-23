@@ -46,7 +46,7 @@ fn linux_menu_swaps_pause_label_when_paused() {
         .iter()
         .filter_map(|row| match row {
             linux_tray::LinuxMenuRow::Item(item) => Some(item.id),
-            linux_tray::LinuxMenuRow::Separator => None,
+            _ => None,
         })
         .collect();
     assert_eq!(
@@ -66,7 +66,7 @@ fn linux_menu_swaps_pause_label_when_paused() {
         .iter()
         .filter_map(|row| match row {
             linux_tray::LinuxMenuRow::Item(item) => Some(item.id),
-            linux_tray::LinuxMenuRow::Separator => None,
+            _ => None,
         })
         .collect();
     assert!(paused_ids.contains(&"tray.resume"));

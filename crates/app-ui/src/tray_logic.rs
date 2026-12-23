@@ -1,7 +1,10 @@
 //! Tray state logic over the platform tray controller.
 
+use clipmonger_core::model::{PermanentClip, PermanentKind};
+use clipmonger_ipc::proto::methods::PermanentGroupInfo;
 use clipmonger_platform::traits::TrayController;
 use clipmonger_platform::types::{TrayEvent, TrayState};
+use uuid::Uuid;
 
 use crate::strings;
 
@@ -98,6 +101,8 @@ pub enum TrayAction {
     OpenConfig,
     /// Show the About view.
     About,
+    /// Copy one permanent clip to the clipboard; the tray has no paste target.
+    CopyPermanent(uuid::Uuid),
     /// Stop the daemon and exit.
     Quit,
 }
@@ -141,6 +146,118 @@ pub fn menu_entries(inputs: &TrayInputs) -> Vec<MenuEntry> {
         MenuEntry::Item("tray.about"),
         MenuEntry::Item("tray.quit"),
     ]
+}
+
+/// Most groups the "Permanent clips" submenu lists.
+pub const MENU_GROUPS: usize = 20;
+/// Most clips it lists per group.
+pub const MENU_CLIPS: usize = 20;
+/// Longest group or clip label, in characters.
+pub const MENU_LABEL_CHARS: usize = 48;
+/// Start of a clip item's menu id; the clip's own id follows.
+pub const CLIP_MENU_PREFIX: &str = "permanent:";
+
+/// What the "Permanent clips" submenu lists; no submenu when `groups` is empty.
+/// Labels are not yet escaped for a menu toolkit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermanentsMenu {
+    /// Groups with at least one clip, in store order.
+    pub groups: Vec<PermanentsGroup>,
+    /// Groups left out for length.
+    pub more: usize,
+}
+
+/// One group submenu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermanentsGroup {
+    /// Group name.
+    pub label: String,
+    /// Clip ids and names.
+    pub clips: Vec<(Uuid, String)>,
+    /// Clips left out for length.
+    pub more: usize,
+}
+
+/// The submenu for the loaded permanents: what the popup's groups show, less
+/// the empty groups and the kinds `permanent.exec` cannot deliver.
+#[must_use]
+pub fn permanents_menu(groups: &[PermanentGroupInfo], clips: &[PermanentClip]) -> PermanentsMenu {
+    let mut menu = PermanentsMenu::default();
+    for group in groups.iter().filter(|group| !group.system) {
+        let mut members = clips
+            .iter()
+            .filter(|clip| clip.group == group.name && clip.kind == PermanentKind::Paste)
+            .peekable();
+        if members.peek().is_none() {
+            continue;
+        }
+        if menu.groups.len() == MENU_GROUPS {
+            menu.more += 1;
+            continue;
+        }
+        let shown = members
+            .by_ref()
+            .take(MENU_CLIPS)
+            .map(|clip| (clip.id, menu_label(&clip.name)))
+            .collect();
+        menu.groups.push(PermanentsGroup {
+            label: menu_label(&group.name),
+            clips: shown,
+            more: members.count(),
+        });
+    }
+    menu
+}
+
+/// `name` on one line, cut to [`MENU_LABEL_CHARS`].
+fn menu_label(name: &str) -> String {
+    let line: String = name
+        .replace("\r\n", " ")
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    if line.chars().count() <= MENU_LABEL_CHARS {
+        return line;
+    }
+    let mut cut: String = line.chars().take(MENU_LABEL_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// The disabled line that stands for `count` left-out entries.
+#[must_use]
+pub fn more_label(count: usize) -> String {
+    strings::text("tray.more").replace("{count}", &count.to_string())
+}
+
+/// `label` with the toolkit's mnemonic `marker` doubled, so it shows as typed.
+#[must_use]
+pub fn escape_mnemonic(label: &str, marker: char) -> String {
+    label.replace(marker, &String::from_iter([marker, marker]))
+}
+
+/// Shell action of one menu id; `None` for anything that is not clickable.
+#[must_use]
+pub fn menu_id_action(id: &str) -> Option<TrayAction> {
+    if let Some(clip) = id.strip_prefix(CLIP_MENU_PREFIX) {
+        return Uuid::parse_str(clip).ok().map(TrayAction::CopyPermanent);
+    }
+    Some(match id {
+        "tray.show" => TrayAction::OpenPopup,
+        "tray.pause" | "tray.resume" => TrayAction::TogglePause,
+        "tray.pause_1h" => TrayAction::PauseFor1h,
+        "tray.skip_next" => TrayAction::SkipNextCopy,
+        "tray.config" => TrayAction::OpenConfig,
+        "tray.about" => TrayAction::About,
+        "tray.quit" => TrayAction::Quit,
+        _ => return None,
+    })
 }
 
 /// Inputs driving one tray sync.

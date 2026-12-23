@@ -85,7 +85,7 @@ impl Rig {
             profile,
             cmds,
             events: event_rx,
-            tray: Box::new(move |_| std::mem::take(&mut tray)),
+            tray: Box::new(move |_, _| std::mem::take(&mut tray)),
             hold: None,
             open: true,
             status_period,
