@@ -106,6 +106,11 @@ struct Xvfb {
 }
 
 impl Xvfb {
+    fn free(n: u32) -> bool {
+        !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
+            && !Path::new(&format!("/tmp/.X{n}-lock")).exists()
+    }
+
     /// Scan `:160..:200` (clear of the backend-x11 harness's `:99..:130`)
     /// for a free display and wait up to 5 s for its socket.
     fn start() -> Result<Self, String> {
@@ -113,10 +118,10 @@ impl Xvfb {
             return Err("Xvfb binary not found on PATH".to_string());
         }
         for n in 160u32..200 {
-            let sock = format!("/tmp/.X11-unix/X{n}");
-            if Path::new(&sock).exists() || Path::new(&format!("/tmp/.X{n}-lock")).exists() {
+            if !Self::free(n) {
                 continue;
             }
+            let sock = format!("/tmp/.X11-unix/X{n}");
             let display = format!(":{n}");
             let mut child = Command::new("Xvfb")
                 .arg(&display)
@@ -276,10 +281,14 @@ struct Daemon {
 
 impl Daemon {
     fn start(xvfb: &Xvfb, sway: &Sway) -> Result<Self, String> {
-        Self::start_session(xvfb, Some(sway), false)
+        Self::start_session(&xvfb.display, Some(sway), None)
     }
 
-    fn start_session(xvfb: &Xvfb, sway: Option<&Sway>, gnome: bool) -> Result<Self, String> {
+    fn start_session(
+        display: &str,
+        sway: Option<&Sway>,
+        desktop: Option<&str>,
+    ) -> Result<Self, String> {
         let root = std::env::temp_dir().join(format!(
             "clipmonger-t605-{}-{}",
             std::process::id(),
@@ -301,7 +310,7 @@ impl Daemon {
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_STATE_HOME", home.join(".local/state"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
-            .env("DISPLAY", &xvfb.display)
+            .env("DISPLAY", display)
             .env("CLIPMONGER_NO_UI_SPAWN", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -315,8 +324,8 @@ impl Daemon {
                 .env("XDG_RUNTIME_DIR", &home)
                 .env("WAYLAND_DISPLAY", "missing-wayland-socket");
         }
-        if gnome {
-            command.env("XDG_CURRENT_DESKTOP", "GNOME");
+        if let Some(desktop) = desktop {
+            command.env("XDG_CURRENT_DESKTOP", desktop);
         }
         for name in ["PATH", "TMPDIR"] {
             if let Some(value) = std::env::var_os(name) {
@@ -774,7 +783,7 @@ fn t11_gnome_paused_route_drops_the_startup_x11_snapshot() {
     };
     let text = "t11 synthetic GNOME startup";
     let owner = X11Owner::copy(&xvfb.display, text).unwrap();
-    let daemon = Daemon::start_session(&xvfb, None, true).unwrap();
+    let daemon = Daemon::start_session(&xvfb.display, None, Some("GNOME")).unwrap();
     assert!(
         poll_until(Duration::from_secs(5), || {
             let status = daemon.call("status", json!({}));
@@ -804,7 +813,7 @@ fn t11_gnome_connected_route_drops_startup_and_later_x11_mirrors() {
     };
     let text = "t11 synthetic extension startup";
     let owner = X11Owner::copy(&xvfb.display, text).unwrap();
-    let daemon = Daemon::start_session(&xvfb, None, true).unwrap();
+    let daemon = Daemon::start_session(&xvfb.display, None, Some("GNOME")).unwrap();
     let profile = daemon.root.join("profile");
     let rendezvous: Value =
         serde_json::from_slice(&std::fs::read(profile.join("rendezvous.json")).unwrap()).unwrap();
@@ -853,4 +862,36 @@ fn t11_gnome_connected_route_drops_startup_and_later_x11_mirrors() {
         Vec::<Value>::new()
     );
     drop(extension);
+}
+
+/// A session without X hotkeys (`KWin` Wayland) whose display was down when the
+/// paste probe ran.
+#[test]
+fn x11_paste_is_probed_again_once_the_monitor_connects() {
+    let _fixture = X11_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(free) = (160u32..200).find(|n| Xvfb::free(*n)) else {
+        panic!("no free X display in :160..:200");
+    };
+    let display = format!(":{free}");
+    let daemon = Daemon::start_session(&display, None, Some("KDE"))
+        .unwrap_or_else(|e| panic!("daemon: {e}"));
+    let paste =
+        || daemon.call("status", json!({}))["caps"]["backends"]["x11"]["paste"]["level"].clone();
+    assert_eq!(paste(), json!("degraded"), "probed with no display");
+
+    let Some(xvfb) = xvfb_or_skip() else {
+        return;
+    };
+    assert_eq!(xvfb.display, display, "the server the daemon waits for");
+    let monitoring = poll_until(Duration::from_secs(15), || {
+        (backend_monitor_level(&daemon.call("status", json!({})), "x11").as_deref() == Some("full"))
+            .then_some(())
+    });
+    assert!(monitoring.is_some(), "the monitor never connected");
+    let probed = poll_until(Duration::from_secs(5), || {
+        (paste() == json!("full")).then_some(())
+    });
+    assert!(probed.is_some(), "paste stayed {}", paste());
 }

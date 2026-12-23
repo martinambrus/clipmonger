@@ -112,9 +112,10 @@ fn probe_xtest(display: Option<&str>) -> Xtest {
 /// Query the XTEST extension presence on `conn`.
 #[cfg(unix)]
 fn xproto_query(conn: &x11rb14::rust_connection::RustConnection) -> Xtest {
+    let deadline = std::time::Instant::now() + session::TRANSFER_TIMEOUT;
     x11rb14::protocol::xproto::query_extension(conn, b"XTEST")
         .ok()
-        .and_then(|cookie| cookie.reply().ok())
+        .and_then(|cookie| session::reply_before(conn, cookie, deadline))
         .map_or(Xtest::Unreachable, |reply| {
             if reply.present {
                 Xtest::Present
@@ -126,6 +127,15 @@ fn xproto_query(conn: &x11rb14::rust_connection::RustConnection) -> Xtest {
 
 #[cfg(all(test, unix))]
 mod caps_probe_tests {
+    #[test]
+    fn a_probe_gives_up_on_a_silent_server() {
+        use crate::session::silent_server::{connection, finishes};
+        let (conn, _server) = connection(&[]);
+        let unreachable =
+            finishes(move || matches!(super::xproto_query(&conn), super::Xtest::Unreachable));
+        assert_eq!(unreachable, Some(true));
+    }
+
     #[test]
     fn unreachable_display_is_not_reported_as_missing_xtest() {
         // Display numbers this high have no socket and no TCP port.

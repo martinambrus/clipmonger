@@ -317,8 +317,10 @@ fn prepare_primary<T>(
 }
 
 fn warn_primary_unavailable(class: &str) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
+    static CONNECT: std::sync::Once = std::sync::Once::new();
+    static WRITE: std::sync::Once = std::sync::Once::new();
+    let warned = if class == "connect" { &CONNECT } else { &WRITE };
+    warned.call_once(|| {
         let _ = clipmonger_core::runtime_log::global_emit(
             clipmonger_core::runtime_log::Role::Daemon,
             clipmonger_core::runtime_log::Severity::Warn,
@@ -768,5 +770,44 @@ mod method_tests {
             vec![XK_CONTROL_L, XK_SHIFT_L, XK_V]
         );
         assert_eq!(chord_keysyms(PasteMethod::None), Vec::<u32>::new());
+    }
+}
+
+#[cfg(test)]
+mod warning_tests {
+    use clipmonger_core::runtime_log::{global_tail, init_global, Role};
+
+    #[test]
+    fn each_primary_failure_class_is_logged_once() {
+        // The warnings are once per process, and other tests here raise them:
+        // count them in a process of their own.
+        if std::env::var_os("CM_PRIMARY_WARNING_CHILD").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "paste::warning_tests::each_primary_failure_class_is_logged_once",
+                ])
+                .env("CM_PRIMARY_WARNING_CHILD", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let profile =
+            std::env::temp_dir().join(format!("cm-primary-warning-{}", std::process::id()));
+        std::fs::create_dir_all(&profile).unwrap();
+        init_global(&profile, Role::Daemon).unwrap();
+        for class in ["connect", "write", "connect", "write"] {
+            super::warn_primary_unavailable(class);
+        }
+        let lines = global_tail(&profile, Role::Daemon, 100).unwrap();
+        let _ = std::fs::remove_dir_all(&profile);
+        let logged = |class: &str| {
+            lines
+                .iter()
+                .filter(|line| line.contains("paste.primary_unsupported") && line.contains(class))
+                .count()
+        };
+        assert_eq!((logged("connect"), logged("write")), (1, 1), "{lines:?}");
     }
 }
