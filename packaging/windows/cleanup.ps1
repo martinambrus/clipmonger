@@ -12,8 +12,27 @@ function Test-MissingTaskException([Exception]$exception) {
 }
 # This read-only mode exposes the exact classifier to focused policy-respecting tests.
 if ($Mode -eq 'TaskExceptionClassifier') { return ${function:Test-MissingTaskException} }
+# Add-Type compiles through the temp folder, which the unelevated user can write:
+# a DLL swapped there would load into this elevated process. Program Files is
+# writable by administrators only.
+function Invoke-ProtectedCompile([scriptblock]$compile) {
+    $scratch = Join-Path $InstallDir 'cleanup-tmp'
+    $oldTemp = $env:TEMP
+    $oldTmp = $env:TMP
+    try {
+        if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+        [void](New-Item -ItemType Directory -Path $scratch)
+        $env:TEMP = $scratch
+        $env:TMP = $scratch
+        & $compile
+    } finally {
+        $env:TEMP = $oldTemp
+        $env:TMP = $oldTmp
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 if ($Mode -in 'ProfileInfo', 'ProfileDelete') {
-    Add-Type -Path (Join-Path $InstallDir 'profile-removal.cs')
+    Invoke-ProtectedCompile { Add-Type -Path (Join-Path $InstallDir 'profile-removal.cs') }
     if ($Mode -eq 'ProfileInfo') {
         $d = [ClipmongerProfileRemoval]::Discover()
         $path = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($d.Path))
@@ -30,7 +49,7 @@ if ($Mode -in 'ProfileInfo', 'ProfileDelete') {
     }
     exit 0
 }
-Add-Type -TypeDefinition @'
+Invoke-ProtectedCompile { Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -101,7 +120,7 @@ public static class ClipmongerCleanup {
     } finally { CloseHandle(query); }
   }
 }
-'@
+'@ }
 $root = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 $ui = Join-Path $root 'clipmonger.exe'
 $daemon = Join-Path $root 'clipmonger-daemon.exe'

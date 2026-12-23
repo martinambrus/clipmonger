@@ -489,6 +489,8 @@ Section "Uninstall"
     MessageBox MB_ICONSTOP "The recovery copy could not be established. The uninstaller was kept." /SD IDOK
     Abort
   ${EndIf}
+  # The cleanup helper's compile folder, if it could not remove it itself.
+  RMDir /r "$INSTDIR\cleanup-tmp"
   ClearErrors
   RMDir "$INSTDIR"
   ${If} ${Errors}
