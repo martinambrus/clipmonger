@@ -268,6 +268,8 @@ enum RestoreFault {
     RollbackRename,
     OldOpen,
     Close,
+    /// Syncing the profile folder after the new data moved in.
+    ProfileSync,
     /// The process dies after the restored store opened: the stage stays.
     CrashAfterOpen,
 }
@@ -4698,9 +4700,15 @@ impl PreparedRestore {
         match install {
             Ok(store) => {
                 // The restored store is already serving: best effort.
-                let _ = fsync_dir(&self.profile);
-                // Without it, a stage left by a crash is kept.
-                let _ = fs::File::create(self.stage_root.join(RESTORE_DONE_NAME));
+                let synced = restore_point!(RestoreFault::ProfileSync)
+                    .and_then(|()| fsync_dir(&self.profile).map_err(CoreError::Io));
+                if synced.is_ok() {
+                    // Without it, a stage left by a crash is kept.
+                    let _ = fs::File::create(self.stage_root.join(RESTORE_DONE_NAME));
+                } else {
+                    // The new data may not survive a crash: keep the old.
+                    self.cleanup = false;
+                }
                 #[cfg(test)]
                 if check_restore_fault(RestoreFault::CrashAfterOpen).is_err() {
                     self.cleanup = false;
@@ -8067,6 +8075,25 @@ mod tests {
             }
         }
         assert_eq!(history_ids(&store).len(), 2);
+    }
+
+    #[test]
+    fn restore_keeps_the_old_data_when_the_profile_sync_fails() {
+        let src = unique_dir("sync-fail-src");
+        let dst = unique_dir("sync-fail-dst");
+        let zip_path = src.join("backup.zip");
+        Store::open(&src).unwrap().backup_zip(&zip_path).unwrap();
+        Store::open(&dst).unwrap().close().unwrap();
+
+        let prepared = Store::prepare_restore(&zip_path, &dst).unwrap();
+        let stage = prepared.stage_root().to_path_buf();
+        super::RESTORE_FAULTS
+            .with(|faults| *faults.borrow_mut() = vec![super::RestoreFault::ProfileSync]);
+        prepared.install_and_open().unwrap().close().unwrap();
+        assert!(stage.join("old/clipstore.sqlite3").is_file());
+        assert!(!stage.join(super::RESTORE_DONE_NAME).exists());
+        Store::open(&dst).unwrap().close().unwrap();
+        assert!(stage.join("old/clipstore.sqlite3").is_file());
     }
 
     /// Restore rejects traversal, symlink, and bad-manifest fixtures.
