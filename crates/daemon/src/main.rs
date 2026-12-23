@@ -584,6 +584,7 @@ fn setup_x11_backend(
         let monitor_opts_clone = monitor_opts.clone();
         let kinds_clone = kinds.clone();
         let initial_monitor_opt = monitor;
+        let display = display.clone();
         std::thread::spawn(move || {
             let poll_timeout = std::time::Duration::from_millis(poll_ms.clamp(50, 5000));
             let transfer = std::cell::RefCell::new(transfer);
@@ -600,7 +601,7 @@ fn setup_x11_backend(
                             X11Transfer::connect_with_capture_policy(None, Arc::new(|| true))?,
                         ));
                     }
-                    clipmonger_daemon::capture::resubscribed(
+                    let monitor = clipmonger_daemon::capture::resubscribed(
                         || {
                             X11Monitor::connect_with_capture_snapshot(
                                 None,
@@ -610,7 +611,11 @@ fn setup_x11_backend(
                             )
                         },
                         &kinds_clone,
-                    )
+                    )?;
+                    // Start-up may have probed paste with no display, and a
+                    // session need not have X hotkeys to probe it again.
+                    state.refresh_paste_caps("x11", &backend_caps(display.as_deref()));
+                    Ok(monitor)
                 },
                 |events| {
                     let transfer = transfer.borrow();
