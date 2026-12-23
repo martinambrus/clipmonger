@@ -515,23 +515,31 @@ mod html_tests {
         assert!(!drops("<IMG src=x>"));
     }
 
+    /// Compares two sizes instead of the clock, which a slow machine fails.
     #[test]
-    fn html_scans_one_mebibyte_well_under_one_second() {
-        let chunk = "<span title=\" > \"> </span><!-- -->";
-        let mut html = chunk.repeat((1024 * 1024) / chunk.len());
-        html.extend(std::iter::repeat_n(' ', 1024 * 1024 - html.len()));
-        let payloads = [
-            ("text/plain".into(), b" ".to_vec()),
-            ("text/html".into(), html.into_bytes()),
-        ];
-        let start = std::time::Instant::now();
-        assert!(super::capture(&payloads));
-        let elapsed = start.elapsed();
-        eprintln!("1 MiB HTML scan: {elapsed:?}");
-        assert!(
-            elapsed < std::time::Duration::from_millis(500),
-            "{elapsed:?}"
-        );
+    fn html_scan_time_grows_with_the_size_only() {
+        let scan = |size: usize| {
+            let chunk = "<span title=\" > \"> </span><!-- -->";
+            let mut html = chunk.repeat(size / chunk.len());
+            html.extend(std::iter::repeat_n(' ', size - html.len()));
+            let payloads = [
+                ("text/plain".into(), b" ".to_vec()),
+                ("text/html".into(), html.into_bytes()),
+            ];
+            (0..5)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    assert!(super::capture(&payloads));
+                    start.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let quarter = scan(256 * 1024);
+        let whole = scan(1024 * 1024);
+        eprintln!("HTML scan: 256 KiB {quarter:?}, 1 MiB {whole:?}");
+        // Four times the text: about 4x when linear, 16x when quadratic.
+        assert!(whole < quarter * 8, "{quarter:?} -> {whole:?}");
     }
 
     #[test]
