@@ -516,3 +516,47 @@ fn every_configurable_action_reports_its_chord_in_readable_form() {
     }
     assert_eq!(CONFIG_ACTIONS.len(), 32);
 }
+
+/// The colour each painted `text` shows in.
+fn colours_of(shape: &egui::Shape, out: &mut Vec<(String, egui::Color32)>) {
+    match shape {
+        egui::Shape::Text(text) => {
+            let own = text.galley.job.sections.first().map(|s| s.format.color);
+            let colour = text.override_text_color.unwrap_or_else(|| {
+                own.filter(|c| *c != egui::Color32::PLACEHOLDER)
+                    .unwrap_or(text.fallback_color)
+            });
+            out.push((text.galley.text().to_string(), colour));
+        }
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| colours_of(s, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn row_key_hint_uses_the_row_colour_when_selected() {
+    for sets in [true, false] {
+        let mut rig = Rig::with_rows(sets, 2);
+        let app = &mut rig.app;
+        let output = rig.ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.ui(ui, WindowKind::Popup);
+        });
+        let mut colours = Vec::new();
+        for clipped in &output.shapes {
+            colours_of(&clipped.shape, &mut colours);
+        }
+        let colour = |wanted: &str| {
+            colours
+                .iter()
+                .find(|(text, _)| text == wanted)
+                .unwrap_or_else(|| panic!("{wanted} is painted"))
+                .1
+        };
+        assert_eq!(colour("Ctrl+1"), colour("clip 1"), "sets={sets}: selected");
+        assert_ne!(
+            colour("Ctrl+2"),
+            colour("clip 2"),
+            "sets={sets}: not selected"
+        );
+    }
+}
