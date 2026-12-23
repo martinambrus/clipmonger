@@ -234,6 +234,9 @@ fn main() -> ExitCode {
             Err(error) => print_result(Err(error), false),
         };
     }
+    if matches!(cli.cmd, Cmd::PermanentList) {
+        return print_result(transfer::permanent_list(&client), false);
+    }
 
     let (method, params, is_stop) = match &cli.cmd {
         Cmd::Status => ("status", serde_json::json!({}), false),
@@ -258,7 +261,6 @@ fn main() -> ExitCode {
         Cmd::ToggleMonitor => ("monitor.set", serde_json::json!({"toggle": true}), false),
         Cmd::IgnoreNext => ("monitor.set", serde_json::json!({"skip_next": true}), false),
         Cmd::ExecPermanent { id } => ("permanent.exec", serde_json::json!({"id": id}), false),
-        Cmd::PermanentList => ("permanent.list", serde_json::json!({}), false),
         Cmd::PermanentCreate {
             group,
             name,
@@ -284,7 +286,8 @@ fn main() -> ExitCode {
         | Cmd::Uninstall { .. }
         | Cmd::Config { .. }
         | Cmd::Export(_)
-        | Cmd::Import(_) => unreachable!("handled above"),
+        | Cmd::Import(_)
+        | Cmd::PermanentList => unreachable!("handled above"),
     };
 
     if params.get("deliver").is_some() {
