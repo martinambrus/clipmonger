@@ -297,14 +297,7 @@ impl Bridge {
 }
 
 /// The `paste.execute` params every service version takes.
-const PASTE_BASE_PARAMS: &[&str] = &[
-    "clip",
-    "picked_ms",
-    "target",
-    "target_hwnd",
-    "gesture",
-    "deliver",
-];
+const PASTE_BASE_PARAMS: &[&str] = &["clip", "picked_ms", "target", "target_hwnd", "gesture"];
 
 /// Refuse a paste whose newer params the running service would ignore. It is
 /// asked each time: the service may have been replaced since the last call.

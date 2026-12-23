@@ -11456,7 +11456,10 @@ mod tests {
     fn status_lists_the_newer_paste_params() {
         let (_dir, state) = fresh_state("status-paste-params");
         let status = state.handle("status", &serde_json::json!({})).unwrap();
-        assert_eq!(status["paste_params"], serde_json::json!(["transform"]));
+        assert_eq!(
+            status["paste_params"],
+            serde_json::json!(["transform", "deliver"])
+        );
     }
 
     #[test]

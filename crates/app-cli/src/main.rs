@@ -273,7 +273,24 @@ fn main() -> ExitCode {
         }
     };
 
+    if params.get("deliver").is_some() && !takes_deliver(&client) {
+        eprintln!(
+            "the running Clipmonger service is older and would paste instead of copying; \
+             restart Clipmonger"
+        );
+        return ExitCode::from(1);
+    }
     print_result(client.call(method, params), is_stop)
+}
+
+/// Whether the running service knows `deliver`. An older one ignores it and
+/// pastes into the focused window, so no answer counts as no.
+fn takes_deliver(client: &clipmonger_ipc::client::Client) -> bool {
+    client
+        .call("status", serde_json::json!({}))
+        .ok()
+        .and_then(|status| status.get("paste_params")?.as_array().cloned())
+        .is_some_and(|list| list.iter().any(|item| item == "deliver"))
 }
 
 fn print_result(result: Result<Value, clipmonger_ipc::proto::IpcError>, is_stop: bool) -> ExitCode {
