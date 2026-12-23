@@ -34,3 +34,17 @@ fn skipped_classes_and_patterns_add_up_over_the_windows() {
     assert_eq!(unknown.skip, ["files"]);
     assert!(!unknown.named_skip);
 }
+
+#[test]
+fn skipping_pictures_covers_every_image_format() {
+    let decision = decide(&[rule("a", &["image"], &[])], false, &[vec!["a"]]);
+    for mime in [
+        "image/jpeg",
+        "image/bmp",
+        "image/svg+xml",
+        "image/tiff;compression=lzw",
+    ] {
+        assert!(decision.skips(mime), "{mime}");
+    }
+    assert!(!decision.skips("application/x-image"));
+}

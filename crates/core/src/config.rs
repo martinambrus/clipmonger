@@ -21,8 +21,8 @@ pub const CANONICAL_FORMATS: [&str; 6] = [
 ];
 
 /// Map the canonical formats to per-format size classes: both plain-text
-/// ids -> text, text/html -> html, text/rtf -> rtf, image/png -> image,
-/// text/uri-list -> files. MIME parameters retain the base format's class;
+/// ids -> text, text/html -> html, text/rtf -> rtf, every image/* -> image
+/// (`monitor.formats` can add picture formats), text/uri-list -> files. MIME parameters retain the base format's class;
 /// the RTF and X11 text aliases use the same policy. Unknown formats have
 /// no class limit.
 #[must_use]
@@ -31,7 +31,7 @@ pub fn format_class(mime: &str) -> Option<&'static str> {
         "text/plain" | "UTF8_STRING" | "STRING" | "TEXT" => Some("text"),
         "text/html" => Some("html"),
         "text/rtf" | "application/rtf" => Some("rtf"),
-        "image/png" => Some("image"),
+        base if base.starts_with("image/") => Some("image"),
         "text/uri-list" => Some("files"),
         _ => None,
     }
