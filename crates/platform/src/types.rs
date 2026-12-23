@@ -218,6 +218,9 @@ pub enum Error {
     /// Capture source was excluded by privacy policy.
     #[error("capture owner excluded")]
     CaptureExcluded,
+    /// As [`Self::CaptureExcluded`], and the ignore list is what refused.
+    #[error("capture owner excluded")]
+    CaptureAppExcluded,
     /// Operation timed out.
     #[error("timeout: {0}")]
     Timeout(String),
@@ -254,7 +257,9 @@ impl Error {
                 BackendKind::Unavailable,
                 "clipboard changed during capture".into(),
             ),
-            Self::CaptureExcluded => (BackendKind::Denied, "capture owner excluded".into()),
+            Self::CaptureExcluded | Self::CaptureAppExcluded => {
+                (BackendKind::Denied, "capture owner excluded".into())
+            }
             Self::Timeout(m) => (BackendKind::Timeout, m),
             Self::TooLarge(m) | Self::ReadLimit(m) => (BackendKind::TooLarge, m),
             Self::Unsupported(m) => (BackendKind::Unsupported, m),

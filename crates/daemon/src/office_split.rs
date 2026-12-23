@@ -183,11 +183,11 @@ impl DaemonState {
                         monitor.max_bytes,
                     ) => {}
                 Ok(bytes) => picture.payloads.push((entry.mime, bytes)),
-                Err(error @ (Error::CaptureExcluded | Error::CaptureChanged))
-                    if origin == "windows" && event.native_sequence.is_some() =>
-                {
-                    return Err(error)
-                }
+                Err(
+                    error @ (Error::CaptureExcluded
+                    | Error::CaptureAppExcluded
+                    | Error::CaptureChanged),
+                ) if origin == "windows" && event.native_sequence.is_some() => return Err(error),
                 Err(Error::ReadLimit(_))
                     if own_limit.is_some_and(|limit| limit <= monitor.max_bytes) =>
                 {
