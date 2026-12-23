@@ -6992,6 +6992,12 @@ impl DaemonState {
                     .strip_prefix(key)
                     .is_some_and(|suffix| suffix.starts_with('.') || suffix.starts_with('['))
         });
+        // Rules are saved as written, so a broken one is still in the file.
+        if key == "privacy" || key == "privacy.rules" {
+            candidate
+                .load_problems
+                .extend(candidate.privacy.rule_problems());
+        }
         candidate.apply_env();
         let retention_changed = previous_limits != retention_limits(&candidate);
         self.publish_config(candidate);
