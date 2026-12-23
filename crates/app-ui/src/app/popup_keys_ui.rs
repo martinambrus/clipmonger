@@ -144,6 +144,26 @@ fn edits_search_field(event: &KeyEvent, os: Os) -> bool {
     }
 }
 
+/// Whether the search field moves its caret or selects text on `event`: a
+/// popup key there would do that as well as act.
+fn moves_search_caret(event: &KeyEvent, os: Os) -> bool {
+    let command = if os == Os::Macos {
+        event.super_key
+    } else {
+        event.ctrl
+    };
+    let emacs = os == Os::Macos && event.ctrl;
+    match event.key.to_ascii_lowercase().as_str() {
+        "arrowleft" | "arrowright" | "arrowup" | "arrowdown" | "home" | "end" => {
+            event.ctrl || event.alt || event.shift || event.super_key
+        }
+        // Select all, whatever else is held.
+        "a" => command || emacs,
+        "b" | "e" | "f" | "n" | "p" => emacs,
+        _ => false,
+    }
+}
+
 /// Why `event` cannot become the key of the action `name`.
 fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os) -> Option<String> {
     let say = |id: &str| strings::text(id).replace("{key}", &display_chord(event));
@@ -195,6 +215,15 @@ fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os)
     }
     if edits_search_field(event, os) {
         return Some(say("keys.editing"));
+    }
+    // Some defaults are among these, and an action may have its own back.
+    let own = CONFIG_ACTIONS
+        .iter()
+        .find(|(other, _)| *other == name)
+        .and_then(|(_, action)| default_chord(*action))
+        .is_some_and(|key| key.chord() == event.chord());
+    if !own && moves_search_caret(event, os) {
+        return Some(say("keys.caret"));
     }
     used_by(keys, name, event)
 }
@@ -560,6 +589,121 @@ mod tests {
             accepted.is_empty(),
             "edit the field, yet bindable: {accepted:?}"
         );
+    }
+
+    /// Whether a focused single-line field moves its caret or selection on
+    /// `chord`, typed into and with the caret in the middle of a word.
+    fn moves_the_caret(os: egui::os::OperatingSystem, chord: &egui::Event) -> bool {
+        let ctx = egui::Context::default();
+        ctx.set_os(os);
+        let id = egui::Id::unique("search");
+        let mut text = String::from("alpha beta gamma");
+        let mut frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut text).id(id))
+                    .request_focus();
+            });
+            output.textures_delta.clear();
+        };
+        let caret = || {
+            egui::TextEdit::load_state(&ctx, id)
+                .and_then(|state| state.cursor.char_range())
+                .map(|range| (range.primary.index, range.secondary.index))
+        };
+        frame(Vec::new());
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for _ in 0..8 {
+            frame(vec![press(egui::Key::ArrowLeft, egui::Modifiers::NONE)]);
+        }
+        let before = caret();
+        assert!(before.is_some(), "the field has no caret");
+        frame(vec![chord.clone()]);
+        caret() != before
+    }
+
+    #[test]
+    fn a_chord_that_moves_the_caret_is_refused() {
+        use egui::{Key, Modifiers};
+        let mac_command = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let pc_command = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let mut accepted = Vec::new();
+        for (system, os, command) in [
+            (egui::os::OperatingSystem::Nix, Os::X11, pc_command),
+            (egui::os::OperatingSystem::Mac, Os::Macos, mac_command),
+        ] {
+            let mut held = vec![
+                command,
+                command | Modifiers::SHIFT,
+                command | Modifiers::ALT,
+                Modifiers::ALT,
+                Modifiers::ALT | Modifiers::SHIFT,
+                Modifiers::SHIFT,
+            ];
+            if os == Os::Macos {
+                held.extend([
+                    Modifiers::CTRL,
+                    Modifiers::CTRL | Modifiers::SHIFT,
+                    Modifiers::CTRL | Modifiers::ALT,
+                ]);
+            }
+            for modifiers in held {
+                for &key in Key::ALL {
+                    let chord = egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    };
+                    let Some(event) = super::super::popup_ui::key_event(key, None, modifiers)
+                    else {
+                        continue;
+                    };
+                    if moves_the_caret(system, &chord)
+                        && refusal(&Keys::new(), "refresh", &event, &Hotkeys::default(), os)
+                            .is_none()
+                    {
+                        accepted.push(format!("{os:?} {}", display_chord(&event)));
+                    }
+                }
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "move the caret, yet bindable: {accepted:?}"
+        );
+    }
+
+    /// Ctrl+P and Ctrl+E move the caret on macOS and are also what Pin and
+    /// Edit start with.
+    #[test]
+    fn an_action_can_have_its_own_default_back() {
+        let refused = |name, text: &str| {
+            let event = parse_popup_chord(text).expect("chord");
+            refusal(&Keys::new(), name, &event, &Hotkeys::default(), Os::Macos)
+        };
+        assert_eq!(refused("pin", "Ctrl+P"), None);
+        assert_eq!(refused("edit", "Ctrl+E"), None);
+        let sentence = refused("refresh", "Ctrl+P").expect("refused");
+        assert!(sentence.contains("moves the cursor"), "{sentence}");
     }
 
     #[test]
