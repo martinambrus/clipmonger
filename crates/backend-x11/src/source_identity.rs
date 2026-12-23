@@ -6,6 +6,7 @@ fn identities(
     mut property: impl FnMut(Window, &str) -> Option<Vec<u8>>,
     hostname: &str,
     mut process: impl FnMut(u32) -> Vec<String>,
+    client: impl FnOnce() -> Option<u32>,
 ) -> Vec<String> {
     let ids = window_ids(owner, &mut property);
     if !ids.is_empty() {
@@ -28,7 +29,22 @@ fn identities(
             return process(pid);
         }
     }
-    Vec::new()
+    // Qt owns selections through a window that says nothing about its
+    // program, so the server is the only one left to ask.
+    client().map(process).unwrap_or_default()
+}
+
+/// The process of the program behind `owner`, from what the server knows of
+/// its clients. The window manager and Clipmonger are never that program:
+/// under Xwayland the compositor owns the selection for every Wayland client.
+fn client_process(
+    owner: Window,
+    wm_check: impl FnOnce() -> Option<Window>,
+    own_pid: u32,
+    mut local_pid: impl FnMut(Window) -> Option<u32>,
+) -> Option<u32> {
+    let pid = local_pid(owner).filter(|pid| *pid != own_pid)?;
+    (wm_check().and_then(local_pid) != Some(pid)).then_some(pid)
 }
 
 fn window_ids(
@@ -83,23 +99,25 @@ pub(crate) fn owner_identities(
 ) -> Vec<String> {
     use std::time::Instant;
     use x11rb14::protocol::xproto;
+    let property = |window: Window, name: &str| {
+        let atom = match name {
+            "WM_CLASS" => atoms.wm_class,
+            "_GTK_APPLICATION_ID" => atoms.gtk_application_id,
+            "WM_CLIENT_LEADER" => atoms.wm_client_leader,
+            "WM_CLIENT_MACHINE" => atoms.wm_client_machine,
+            "_NET_WM_PID" => atoms.net_wm_pid,
+            "_NET_SUPPORTING_WM_CHECK" => atoms.net_supporting_wm_check,
+            _ => return None,
+        };
+        let reply = xproto::get_property(conn, false, window, atom, 0u32, 0, 256)
+            .ok()?
+            .reply()
+            .ok()?;
+        (reply.bytes_after == 0).then_some(reply.value)
+    };
     identities(
         owner,
-        |window, name| {
-            let atom = match name {
-                "WM_CLASS" => atoms.wm_class,
-                "_GTK_APPLICATION_ID" => atoms.gtk_application_id,
-                "WM_CLIENT_LEADER" => atoms.wm_client_leader,
-                "WM_CLIENT_MACHINE" => atoms.wm_client_machine,
-                "_NET_WM_PID" => atoms.net_wm_pid,
-                _ => return None,
-            };
-            let reply = xproto::get_property(conn, false, window, atom, 0u32, 0, 256)
-                .ok()?
-                .reply()
-                .ok()?;
-            (reply.bytes_after == 0).then_some(reply.value)
-        },
+        property,
         &hostname(),
         |pid| {
             process_ids(pid, |path| {
@@ -113,7 +131,39 @@ pub(crate) fn owner_identities(
                 }
             })
         },
+        || {
+            let wm_check = || {
+                let root = xproto::query_tree(conn, owner).ok()?.reply().ok()?.root;
+                property(root, "_NET_SUPPORTING_WM_CHECK").and_then(|bytes| cardinal(&bytes))
+            };
+            client_process(owner, wm_check, std::process::id(), |window| {
+                local_client_pid(conn, window)
+            })
+        },
     )
+}
+
+/// The X-Resource extension's answer, which it only has for local clients.
+fn local_client_pid(
+    conn: &x11rb14::rust_connection::RustConnection,
+    window: Window,
+) -> Option<u32> {
+    use x11rb14::protocol::res::{self, ClientIdMask, ClientIdSpec};
+    // No window would ask for every client at once.
+    if window == 0 {
+        return None;
+    }
+    let spec = ClientIdSpec {
+        client: window,
+        mask: ClientIdMask::LOCAL_CLIENT_PID,
+    };
+    let reply = res::query_client_ids(conn, &[spec]).ok()?.reply().ok()?;
+    reply
+        .ids
+        .iter()
+        .filter(|id| u32::from(id.spec.mask) & u32::from(ClientIdMask::LOCAL_CLIENT_PID) != 0)
+        .find_map(|id| id.value.first().copied())
+        .filter(|pid| *pid != 0)
 }
 
 fn hostname() -> String {
@@ -146,6 +196,7 @@ mod tests {
             },
             "local",
             |_| panic!("leader must avoid proc"),
+            || panic!("the leader must avoid the server"),
         );
         assert_eq!(ids, ["soffice", "Soffice"]);
     }
@@ -162,6 +213,7 @@ mod tests {
             },
             "local",
             |_| panic!("the owner class must avoid proc"),
+            || panic!("the owner class must avoid the server"),
         );
         assert_eq!(ids, ["owner", "Owner"]);
     }
@@ -181,6 +233,7 @@ mod tests {
                 assert_eq!(pid, 123);
                 vec!["soffice.bin".into()]
             },
+            || panic!("the named process must avoid the server"),
         );
         assert_eq!(ids, ["soffice.bin"]);
     }
@@ -202,10 +255,48 @@ mod tests {
                     assert_eq!(pid, 123);
                     vec!["soffice.bin".into(), "soffice".into()]
                 },
+                || None,
             );
             assert_eq!(calls.get(), usize::from(machine == "local"));
             assert_eq!(ids.len(), if machine == "local" { 2 } else { 0 });
         }
+    }
+
+    #[test]
+    fn a_window_that_names_nothing_is_named_by_its_client() {
+        let ids = identities(
+            10,
+            |_, _| None,
+            "local",
+            |pid| vec![format!("program-{pid}")],
+            || Some(7),
+        );
+        assert_eq!(ids, ["program-7"]);
+        let ids = identities(10, |_, _| None, "local", |_| panic!("no pid"), || None);
+        assert_eq!(ids, Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_client_is_not_the_program_when_it_is_the_window_manager_or_us() {
+        // Window 10 owns the selection, window 20 is the window manager's.
+        let ask = |owner_pid: Option<u32>, wm_check: Option<Window>| {
+            client_process(
+                10,
+                || wm_check,
+                1,
+                |window| match window {
+                    10 => owner_pid,
+                    20 => Some(5),
+                    _ => None,
+                },
+            )
+        };
+        assert_eq!(ask(Some(7), Some(20)), Some(7));
+        assert_eq!(ask(Some(7), None), Some(7));
+        assert_eq!(ask(Some(7), Some(99)), Some(7));
+        assert_eq!(ask(Some(5), Some(20)), None);
+        assert_eq!(ask(Some(1), None), None);
+        assert_eq!(ask(None, Some(20)), None);
     }
 }
 

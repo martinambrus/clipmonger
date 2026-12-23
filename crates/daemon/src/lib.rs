@@ -1412,11 +1412,21 @@ impl OversizeObservation {
     }
 }
 
+/// Programs that put older copies back on the clipboard: a clip must not be
+/// taken from the program it was first copied in.
+const CLIPBOARD_KEEPERS: [&str; 4] = ["klipper", "plasmashell", "xfce4-clipman", "copyq"];
+
 /// The identity to keep with a clip: the first one known, which a rule can
-/// match. A Windows path is cut to its file name.
+/// match, unless it is a clipboard keeper's. A Windows path is cut to its file
+/// name.
 fn clip_program<'a>(mut ids: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     ids.find(|id| !id.trim().is_empty())
         .map(|id| id.rsplit_once('\\').map_or(id, |(_, name)| name))
+        .filter(|program| {
+            !CLIPBOARD_KEEPERS
+                .iter()
+                .any(|keeper| keeper.eq_ignore_ascii_case(program))
+        })
 }
 
 /// One stored oversize stub, with metadata and any native copy identity.

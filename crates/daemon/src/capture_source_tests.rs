@@ -39,6 +39,30 @@ fn a_stored_clip_names_the_program_it_came_from() {
 }
 
 #[test]
+fn a_clipboard_keeper_does_not_take_over_a_clips_program() {
+    let (_dir, state) = state("keeper", json!([]));
+    let program_of_kept = || {
+        rows(&state)
+            .into_iter()
+            .find(|clip| clip.preview == "kept")
+            .and_then(|clip| clip.source_app)
+    };
+    assert!(copy_text(&state, &["kate"], "kept"));
+    for keeper in ["plasmashell", "klipper", "Xfce4-clipman", "copyq"] {
+        // An older clip put back on the clipboard after another copy.
+        assert!(copy_text(&state, &["kate"], keeper));
+        // As if long after: not the same copy seen by another bridge.
+        state.forget_merged(&[(TEXT.into(), b"kept".to_vec())]);
+        assert!(copy_text(&state, &[keeper], "kept"));
+        assert_eq!(program_of_kept(), Some("kate".to_string()), "{keeper}");
+    }
+    assert!(copy_text(&state, &["kate"], "other"));
+    state.forget_merged(&[(TEXT.into(), b"kept".to_vec())]);
+    assert!(copy_text(&state, &["gedit"], "kept"));
+    assert_eq!(program_of_kept(), Some("gedit".to_string()));
+}
+
+#[test]
 fn status_says_whether_captures_carry_a_program() {
     let (_dir, state) = state("capability", json!([]));
     #[cfg(linux_x11)]

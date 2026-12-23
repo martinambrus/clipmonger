@@ -444,6 +444,7 @@ pub(crate) struct Atoms {
     pub wm_client_leader: Atom,
     pub wm_client_machine: Atom,
     pub gtk_application_id: Atom,
+    pub net_supporting_wm_check: Atom,
     /// Set on the windows we read selections into; see [`mark_reader`].
     pub reader: Atom,
 }
@@ -486,6 +487,7 @@ impl Atoms {
             wm_client_leader: atom(b"WM_CLIENT_LEADER")?,
             wm_client_machine: atom(b"WM_CLIENT_MACHINE")?,
             gtk_application_id: atom(b"_GTK_APPLICATION_ID")?,
+            net_supporting_wm_check: atom(b"_NET_SUPPORTING_WM_CHECK")?,
             reader: atom(b"_CLIPMONGER_READER")?,
         })
     }

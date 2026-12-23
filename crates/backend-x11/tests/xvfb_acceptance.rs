@@ -28,8 +28,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::sync::mpsc;
 
 use clipmonger_backend_x11::{
-    caps, MonitorOpts, X11Autostart, X11Hotkeys, X11Monitor, X11Paste, X11Transfer,
+    caps, MonitorOpts, X11Autostart, X11Hotkeys, X11Live, X11Monitor, X11Paste, X11Transfer,
 };
+use clipmonger_platform::live::LiveClipboard;
 use clipmonger_platform::traits::{
     AutostartManager, ClipboardMonitor, ClipboardTransfer, HotkeyManager, PasteEngine,
 };
@@ -4841,4 +4842,134 @@ fn a_paste_does_not_copy_a_password_marked_clipboard() {
             .expect("clipboard read"),
         b"pasted-clip".to_vec()
     );
+}
+
+// ---------------------------------------------------------------------------
+// An owner that names itself nowhere (Qt), in a process of its own
+// ---------------------------------------------------------------------------
+
+/// What [`bare_owner_child`] is to do: the display, then `plain` or `wm`.
+const BARE_OWNER_ENV: &str = "CLIPMONGER_TEST_BARE_OWNER";
+
+/// Not a test of its own: the child process of the tests below, which owns
+/// `CLIPBOARD` through a window without any property until it is killed.
+#[test]
+fn bare_owner_child() {
+    let Ok(job) = std::env::var(BARE_OWNER_ENV) else {
+        return;
+    };
+    let (display, role) = job.split_once(' ').expect("display and role");
+    let owner = start_handoff_owner(display, PLAIN, false);
+    if role == "wm" {
+        let (conn, _) = x11rb::connect(Some(display)).expect("connect");
+        let check = intern(&conn, b"_NET_SUPPORTING_WM_CHECK");
+        conn.change_property(
+            PropMode::REPLACE,
+            conn.setup().roots[0].root,
+            check,
+            xproto::AtomEnum::WINDOW,
+            32,
+            1,
+            &owner.win.to_ne_bytes(),
+        )
+        .expect("announce the window manager")
+        .check()
+        .expect("announce check");
+    }
+    thread::sleep(Duration::from_secs(30));
+    stop_owner(&owner.stop, owner.handle);
+}
+
+struct BareOwner(Child);
+
+impl Drop for BareOwner {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The copy of a bare owner in another process, as monitored and as read live.
+fn bare_owner_copy(
+    test: &str,
+    role: &str,
+    denylist: &[String],
+) -> Option<(CaptureEvent, CaptureEvent)> {
+    let (_guard, xvfb) = fixture(test)?;
+    let display = xvfb.addr().to_string();
+    let mut opts = default_opts(false, 0);
+    opts.denylist = denylist.to_vec();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), opts).expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let _child = BareOwner(
+        Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "bare_owner_child"])
+            .env(BARE_OWNER_ENV, format!("{display} {role}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("spawn the owner"),
+    );
+    let captured = poll_until(Duration::from_secs(10), || {
+        monitor
+            .poll(Duration::from_millis(100))
+            .expect("poll")
+            .pop()
+    })
+    .expect("a capture event");
+    let live = X11Live::new(Some(display.as_str()), denylist.to_vec());
+    let selection = live
+        .open(Instant::now() + Duration::from_secs(5))
+        .expect("live open")
+        .expect("an owned clipboard");
+    Some((captured, selection.event().clone()))
+}
+
+fn test_binary_name() -> String {
+    let exe = std::env::current_exe().expect("test binary");
+    exe.file_name()
+        .and_then(|name| name.to_str())
+        .expect("a name")
+        .to_string()
+}
+
+#[test]
+fn a_bare_owner_is_named_by_its_process() {
+    let Some((captured, live)) = bare_owner_copy("bare_owner_named", "plain", &[]) else {
+        return;
+    };
+    for event in [captured, live] {
+        assert!(
+            event.source_apps.contains(&test_binary_name()),
+            "{:?}",
+            event.source_apps
+        );
+        assert!(!event.sensitive);
+    }
+}
+
+#[test]
+fn a_denylisted_bare_owner_is_refused() {
+    let denylist = [test_binary_name()];
+    let Some((captured, live)) = bare_owner_copy("bare_owner_denied", "plain", &denylist) else {
+        return;
+    };
+    for event in [captured, live] {
+        assert!(event.ignored_app && event.sensitive);
+        assert_eq!(event.source_apps, Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_bare_window_manager_selection_stays_unnamed() {
+    let denylist = [test_binary_name()];
+    let Some((captured, live)) = bare_owner_copy("bare_owner_wm", "wm", &denylist) else {
+        return;
+    };
+    for event in [captured, live] {
+        assert!(!event.ignored_app && !event.sensitive);
+        assert_eq!(event.source_apps, Vec::<String>::new());
+    }
 }
