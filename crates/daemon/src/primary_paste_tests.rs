@@ -557,3 +557,130 @@ fn a_restored_rich_clipboard_does_not_enter_history() {
         );
     }
 }
+
+/// Pins that putting a refused copy back after a paste does not store it: our
+/// own process owns the clipboard then, so no rule for the program applies.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn restoring_a_refused_clipboard_stores_nothing_more() {
+    let Some((_server, display)) = private_server() else {
+        return;
+    };
+    let (_conn, window) = scratch_window(&display);
+    let text = "text/plain;charset=utf-8";
+    let rich: &[(&str, &[u8])] = &[(text, b"secret"), ("text/html", b"<b>secret</b>")];
+    let picture: &[(&str, &[u8])] = &[("image/png", b"\x89PNG\r\n\x1a\nxxxx")];
+    // Each rule with the formats copied and the rows the copy itself leaves.
+    for (rule, formats, kept) in [
+        (serde_json::json!({"app": "vault", "store": false}), rich, 0),
+        (
+            serde_json::json!({"app": "vault", "store": false}),
+            picture,
+            0,
+        ),
+        (
+            serde_json::json!({"app": "vault", "ignore_patterns": ["secret"]}),
+            rich,
+            0,
+        ),
+        (
+            serde_json::json!({"app": "vault", "skip": ["html"]}),
+            rich,
+            1,
+        ),
+    ] {
+        let owner = X11Transfer::connect(Some(&display)).unwrap();
+        let mut monitor = X11Monitor::connect(
+            Some(&display),
+            MonitorOpts {
+                capture_primary: false,
+                debounce_ms: 0,
+                denylist: vec![],
+                max_bytes: 16 << 20,
+            },
+        )
+        .unwrap();
+        monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
+        let _ = monitor.poll(Duration::from_millis(100)).unwrap();
+        let dir = std::env::temp_dir().join(format!("cm-ruled-restore-{}", uuid::Uuid::now_v7()));
+        let _guard = crate::test_dir::TestDir(dir.clone());
+        let state = std::sync::Arc::new(DaemonState::new(Store::open(&dir).unwrap()));
+        let mut config = clipmonger_core::Config::default();
+        config.popup.restore_clipboard = true;
+        config.privacy.rules = serde_json::from_value(serde_json::json!([rule.clone()])).unwrap();
+        state.set_config(config);
+        let items: Vec<(String, Vec<u8>)> = formats
+            .iter()
+            .map(|(mime, bytes)| ((*mime).to_string(), bytes.to_vec()))
+            .collect();
+        owner.write(&items).unwrap();
+        let rows = |state: &DaemonState| {
+            state
+                .store
+                .read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .list_history(20, 0, false)
+                .unwrap()
+                .len()
+        };
+        let reader = X11Transfer::connect(Some(&display)).unwrap();
+        let events = monitor.poll(Duration::from_secs(4)).unwrap();
+        assert!(!events.is_empty(), "the copy was not seen: {rule}");
+        for mut event in events {
+            // The restore's owner is this process; the copy's was the program.
+            event.source_apps = vec!["vault".into()];
+            state.capture_event("x11", &event, &reader, |_| {}).unwrap();
+        }
+        assert_eq!(rows(&state), kept, "{rule}");
+        let target = PasteTarget {
+            app: AppId {
+                exe: "editor".into(),
+                title_hash: 0,
+            },
+            window_title_hash: 0,
+            handle: PlatformHandle::X11Window(u64::from(window)),
+            captured_ms: now_ms(),
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stopped, processing, server) = (stop.clone(), state.clone(), display.clone());
+        let worker = std::thread::spawn(move || {
+            let reader = X11Transfer::connect(Some(&server)).unwrap();
+            let mut events = 0;
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                for event in monitor.poll(Duration::from_millis(5)).unwrap() {
+                    events += 1;
+                    processing
+                        .capture_event("x11", &event, &reader, |_| {})
+                        .unwrap();
+                }
+            }
+            events
+        });
+        state
+            .deliver_x11_resolved_with_factory(
+                uuid::Uuid::now_v7(),
+                &target,
+                &[(text.into(), b"picked".to_vec())],
+                PasteMethod::CtrlV,
+                false,
+                || Ok(Box::new(X11Paste::connect(Some(&display))?)),
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(worker.join().unwrap() > 0, "the restore was seen");
+        assert_eq!(rows(&state), kept, "after the restore: {rule}");
+        let restored = X11Transfer::connect(Some(&display))
+            .unwrap()
+            .formats()
+            .unwrap();
+        assert!(
+            restored
+                .iter()
+                .any(|mime| mime == formats[formats.len() - 1].0),
+            "{restored:?}"
+        );
+    }
+}
