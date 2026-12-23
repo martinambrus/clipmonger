@@ -55,6 +55,11 @@ impl MacTransfer {
         os::change_count()
     }
 
+    /// The one write `payload` maps to; converts a PNG to TIFF as well.
+    pub(crate) fn plan(&self, payload: &[(String, Vec<u8>)]) -> Result<mime::WritePlan> {
+        mime::plan_write(payload, &self.names, os::png_to_tiff)
+    }
+
     /// Write and return the `changeCount` our write produced.
     ///
     /// # Errors
@@ -62,8 +67,7 @@ impl MacTransfer {
     /// [`Error::Unsupported`] when nothing maps, [`Error::Io`] when
     /// `AppKit` refuses the write.
     pub fn write_counted(&self, payload: &[(String, Vec<u8>)]) -> Result<isize> {
-        let plan = mime::plan_write(payload, &self.names, os::png_to_tiff)?;
-        os::write(&plan)
+        os::write(&self.plan(payload)?)
     }
 
     /// Read `mime` only while the pasteboard is still at `sequence` (the
