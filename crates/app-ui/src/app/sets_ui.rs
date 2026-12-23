@@ -636,6 +636,9 @@ impl PopupApp {
         }
         if cancel {
             self.make_permanent = None;
+            if escape {
+                self.qr.hold_escape();
+            }
         } else if save {
             form.sending = true;
             form.error = None;
@@ -1236,6 +1239,46 @@ mod tests {
             image::ColorType::Rgba8,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn escape_closes_the_make_permanent_form_and_then_the_popup() {
+        let (mut app, _cmds) = rig();
+        let ctx = egui::Context::default();
+        let frame = |app: &mut PopupApp, escape: Option<bool>| {
+            let events = escape
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .into_iter()
+                .collect();
+            let raw = egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                app.logic(ui.ctx(), crate::runner::WindowKind::Popup);
+                app.ui(ui, crate::runner::WindowKind::Popup);
+            });
+            output.textures_delta.clear();
+        };
+        frame(&mut app, None);
+        app.open_make_permanent(uuid::Uuid::from_u128(7));
+        frame(&mut app, None);
+        frame(&mut app, None);
+        frame(&mut app, Some(true));
+        assert!(app.make_permanent.is_none(), "the form closes");
+        assert!(app.shell.desired().popup_open, "the popup stays");
+        // The key is still held and repeats.
+        frame(&mut app, Some(true));
+        assert!(app.shell.desired().popup_open);
+        frame(&mut app, Some(false));
+        frame(&mut app, Some(true));
+        assert!(!app.shell.desired().popup_open, "a second press closes it");
     }
 
     #[test]
