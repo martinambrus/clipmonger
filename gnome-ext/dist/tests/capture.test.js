@@ -9744,6 +9744,21 @@ for (const [kind, answer] of [
         assert.deepEqual(t34Payloads(t.f.frames), [{ 'text/plain': 'unlisted text' }]);
     });
 }
+for (const [kind, answer] of [
+    ['an X11 owner', t34Error(IOErrorEnum.NOT_FOUND, 'Could not find data type')],
+    ['the kept copy', t34Error(IOErrorEnum.FAILED, 'Mimetype not in selection')],
+]) {
+    t34Unlisted(`${kind} with an empty password mark has nothing stored`, async (t) => {
+        t.offered[PASSWORD_HINT_MIME] = new Uint8Array();
+        t34Source(t, () => answer);
+        ownerChanged();
+        await t.settle();
+        await t.f.poll();
+        assert.equal(t.f.frames.length, 1);
+        assert.equal(t34Reports(t.f.frames)[0].event.sensitive, true);
+        assert.deepEqual(t34Payloads(t.f.frames), [{}]);
+    });
+}
 for (const [shape, answer] of [
     ['fails', t34Error(IOErrorEnum.FAILED, 'Broken pipe')],
     ['is cancelled', t34Error(IOErrorEnum.CANCELLED, 'Operation was cancelled')],
