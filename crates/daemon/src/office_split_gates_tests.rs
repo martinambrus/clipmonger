@@ -58,6 +58,7 @@ impl ClipboardTransfer for ProbeTransfer {
 }
 fn probe_event() -> CaptureEvent {
     CaptureEvent {
+        ignored_app: false,
         source_apps: vec!["soffice.bin".into()],
         native_sequence: None,
         initial: false,

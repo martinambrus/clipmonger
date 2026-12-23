@@ -5,6 +5,7 @@ use serde_json::json;
 
 fn event(mime: &str, bytes: u64) -> CaptureEvent {
     CaptureEvent {
+        ignored_app: false,
         source_apps: vec![],
         native_sequence: None,
         initial: false,

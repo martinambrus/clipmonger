@@ -290,6 +290,7 @@ fn capture_event_from_offers(
         })
         .collect();
     CaptureEvent {
+        ignored_app: false,
         source_apps: Vec::new(),
         native_sequence: None,
         initial: false,
@@ -297,6 +298,34 @@ fn capture_event_from_offers(
         offers,
         origin: CaptureOrigin::Clipboard,
         sensitive: refused_privacy_marker || crate::optout::should_skip(&decoded),
+    }
+}
+
+#[cfg(windows)]
+const PRIVACY_MARKERS: [&str; 4] = [
+    crate::optout::EXCLUDE_FORMAT,
+    crate::optout::HISTORY_OPT_OUT,
+    crate::optout::CLOUD_OPT_OUT,
+    crate::optout::VIEWER_IGNORE,
+];
+
+/// The event of an owner that admission refused; nothing of its copy is
+/// read. `listed`: the denylist was readable, so it is what refused.
+/// `marked`: the copy also offers a privacy marker.
+#[cfg(any(windows, test))]
+fn denied_event(sequence: Option<u32>, listed: bool, marked: bool) -> CaptureEvent {
+    CaptureEvent {
+        ignored_app: listed && !marked,
+        source_apps: Vec::new(),
+        native_sequence: sequence,
+        initial: false,
+        selection_indicator: None,
+        offers: vec![FormatOffer {
+            mime: "text/plain".into(),
+            bytes_hint: None,
+        }],
+        origin: CaptureOrigin::Clipboard,
+        sensitive: true,
     }
 }
 
@@ -312,12 +341,7 @@ fn enumerate_with_source(marker_source: &dyn MarkerSource) -> Offers {
         }
     }
     let mut probe = Vec::new();
-    for name in [
-        crate::optout::EXCLUDE_FORMAT,
-        crate::optout::HISTORY_OPT_OUT,
-        crate::optout::CLOUD_OPT_OUT,
-        crate::optout::VIEWER_IGNORE,
-    ] {
+    for name in PRIVACY_MARKERS {
         if let Some(id) = clipboard_win::raw::register_format(name) {
             let id = id.get();
             if marker_source.is_avail(id) {
@@ -349,18 +373,12 @@ fn current_event(policy: &crate::capture_policy::CapturePolicy) -> Result<Captur
                 return Err(Error::Timeout("clipboard sequence unavailable".into()))
             }
             crate::capture_policy::Admission::OwnerDenied => {
-                return Ok(CaptureEvent {
-                    source_apps: Vec::new(),
-                    native_sequence: sequence,
-                    initial: false,
-                    selection_indicator: None,
-                    offers: vec![FormatOffer {
-                        mime: "text/plain".into(),
-                        bytes_hint: None,
-                    }],
-                    origin: CaptureOrigin::Clipboard,
-                    sensitive: true,
-                })
+                // Presence alone: a refused owner's markers are not read.
+                let marked = PRIVACY_MARKERS.iter().any(|name| {
+                    clipboard_win::raw::register_format(name)
+                        .is_some_and(|id| NativeMarkerSource.is_avail(id.get()))
+                });
+                return Ok(denied_event(sequence, entries.is_some(), marked));
             }
             crate::capture_policy::Admission::Allow => {}
         }
@@ -727,6 +745,7 @@ mod tests {
     fn sensitive_fingerprint_does_not_invoke_reader() {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -759,6 +778,7 @@ mod tests {
     fn oversize_fingerprint_falls_back_without_reading() {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -787,6 +807,7 @@ mod tests {
     fn unknown_size_fingerprint_falls_back_without_reading() {
         let offers = [offer("text/plain")];
         let event = clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -815,6 +836,7 @@ mod tests {
     fn normal_text_fingerprint_stable() {
         let offers = [offer("text/plain"), offer("text/html")];
         let event = clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,
@@ -937,6 +959,21 @@ mod tests {
     }
 
     #[test]
+    fn only_a_listed_owner_without_markers_is_an_ignored_app() {
+        for (listed, marked, ignored_app) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            let event = super::denied_event(Some(7), listed, marked);
+            assert!(event.sensitive, "{listed} {marked}");
+            assert_eq!(event.ignored_app, ignored_app, "{listed} {marked}");
+            assert_eq!(event.native_sequence, Some(7));
+            assert_eq!(event.source_apps, Vec::<String>::new());
+        }
+    }
+
+    #[test]
     fn decoded_none_and_missing_markers_keep_existing_policy() {
         assert!(!super::capture_event_from_offers(Vec::new(), Vec::new()).sensitive);
         for name in [crate::optout::HISTORY_OPT_OUT, crate::optout::CLOUD_OPT_OUT] {
@@ -996,6 +1033,7 @@ mod tests {
                     reads.set(reads.get() + 1);
                     if reads.get() == 1 {
                         Ok(CaptureEvent {
+                            ignored_app: false,
                             source_apps: Vec::new(),
                             native_sequence: None,
                             initial: false,
@@ -1049,6 +1087,7 @@ mod tests {
                 |_| false,
                 || {
                     Ok(CaptureEvent {
+                        ignored_app: false,
                         source_apps: Vec::new(),
                         native_sequence: None,
                         initial: false,
@@ -1081,6 +1120,7 @@ mod tests {
 
     fn text_event(sequence: u32) -> clipmonger_platform::types::CaptureEvent {
         clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: Some(sequence),
             initial: false,

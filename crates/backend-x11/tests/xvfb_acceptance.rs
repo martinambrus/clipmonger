@@ -4266,7 +4266,22 @@ struct HandoffOwner {
 }
 
 fn start_handoff_owner(display: &str, offered: &[&str], hold: bool) -> HandoffOwner {
-    start_handoff_owner_that(display, offered, hold, false)
+    start_handoff_owner_that(display, offered, hold, false, None)
+}
+
+fn set_wm_class(conn: &impl x11rb::connection::Connection, win: Window, class: &[u8]) {
+    conn.change_property(
+        PropMode::REPLACE,
+        win,
+        xproto::AtomEnum::WM_CLASS,
+        xproto::AtomEnum::STRING,
+        8,
+        u32::try_from(class.len()).expect("short class"),
+        class,
+    )
+    .expect("set class")
+    .check()
+    .expect("set class check");
 }
 
 /// With `leaves`, the owner is gone by the time its data is announced.
@@ -4275,8 +4290,13 @@ fn start_handoff_owner_that(
     offered: &[&str],
     hold: bool,
     leaves: bool,
+    wm_class: Option<&[u8]>,
 ) -> HandoffOwner {
     let (conn, win) = make_scratch(display).expect("owner window");
+    // Named before it owns, so a monitor judges the copy by this class.
+    if let Some(class) = wm_class {
+        set_wm_class(&conn, win, class);
+    }
     let clipboard = intern(&conn, b"CLIPBOARD");
     let targets = intern(&conn, b"TARGETS");
     let utf8 = intern(&conn, b"UTF8_STRING");
@@ -4558,7 +4578,7 @@ fn save_targets_conversion_takes_over_from_an_owner_that_left() {
         .expect("monitor subscribe");
     let (conn, win) = make_scratch(&display).expect("requestor window");
     let manager_win = wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
-    let owner = start_handoff_owner_that(&display, &["TARGETS", "UTF8_STRING"], false, true);
+    let owner = start_handoff_owner_that(&display, &["TARGETS", "UTF8_STRING"], false, true, None);
 
     ask_handoff(Handoff::Conversion, &conn, win, manager_win);
     assert_ne!(
@@ -4587,18 +4607,7 @@ fn sensitive_handoff(test: &str, path: Handoff, offered: &[&str], wm_class: Opti
     let manager_win = wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
     let owner = start_handoff_owner(&display, offered, false);
     if let Some(class) = wm_class {
-        conn.change_property(
-            PropMode::REPLACE,
-            owner.win,
-            xproto::AtomEnum::WM_CLASS,
-            xproto::AtomEnum::STRING,
-            8,
-            u32::try_from(class.len()).expect("short class"),
-            class,
-        )
-        .expect("set class")
-        .check()
-        .expect("set class check");
+        set_wm_class(&conn, owner.win, class);
     }
 
     ask_handoff(path, &conn, win, manager_win);
@@ -4610,6 +4619,46 @@ fn sensitive_handoff(test: &str, path: Handoff, offered: &[&str], wm_class: Opti
 const HINTED: &[&str] = &["TARGETS", "UTF8_STRING", "x-kde-passwordManagerHint"];
 const PLAIN: &[&str] = &["TARGETS", "UTF8_STRING"];
 const DENIED_CLASS: &[u8] = b"keepassxc\0KeePassXC\0";
+
+/// The reason flag of a denylisted owner's refused copy.
+fn denylisted_copy_is_ignored_app(test: &str, offered: &[&str]) -> Option<bool> {
+    let (_guard, xvfb) = fixture(test)?;
+    let display = xvfb.addr().to_string();
+    let mut opts = default_opts(false, 0);
+    opts.denylist = vec!["keepassxc".to_string()];
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), opts).expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let owner = start_handoff_owner_that(&display, offered, false, false, Some(DENIED_CLASS));
+    let event = poll_until(Duration::from_secs(5), || {
+        monitor
+            .poll(Duration::from_millis(100))
+            .expect("poll")
+            .pop()
+    })
+    .expect("a capture event");
+    assert!(event.sensitive, "refused either way");
+    assert_eq!(event.source_apps, Vec::<String>::new());
+    stop_owner(&owner.stop, owner.handle);
+    Some(event.ignored_app)
+}
+
+#[test]
+fn a_denylisted_owner_is_refused_as_an_ignored_app() {
+    let flag =
+        denylisted_copy_is_ignored_app("a_denylisted_owner_is_refused_as_an_ignored_app", PLAIN);
+    assert_ne!(flag, Some(false));
+}
+
+#[test]
+fn a_password_hint_of_a_denylisted_owner_stays_private() {
+    let flag = denylisted_copy_is_ignored_app(
+        "a_password_hint_of_a_denylisted_owner_stays_private",
+        HINTED,
+    );
+    assert_ne!(flag, Some(true));
+}
 
 #[test]
 fn save_targets_conversion_refuses_a_password_hint() {

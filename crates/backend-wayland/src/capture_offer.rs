@@ -283,6 +283,7 @@ mod tests {
             });
         }
         let event = CaptureEvent {
+            ignored_app: false,
             source_apps: Vec::new(),
             native_sequence: None,
             initial: false,

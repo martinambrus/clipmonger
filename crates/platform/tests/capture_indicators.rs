@@ -38,6 +38,7 @@ impl ClipboardTransfer for Known {
 }
 fn event(indicator: Option<&str>) -> CaptureEvent {
     CaptureEvent {
+        ignored_app: false,
         origin: CaptureOrigin::Clipboard,
         offers: vec![],
         sensitive: false,

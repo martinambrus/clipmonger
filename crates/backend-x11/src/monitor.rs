@@ -654,7 +654,7 @@ impl Worker {
         let Some(names) = self.selection_offers(self.atoms.clipboard)? else {
             return Ok(());
         };
-        let (sensitive, source_apps) = classify_owner(
+        let (sensitive, ignored_app, source_apps) = classify_owner(
             &names,
             &self.opts.denylist,
             || (self.source_policy)(),
@@ -664,6 +664,7 @@ impl Worker {
         push_event(
             &self.shared,
             CaptureEvent {
+                ignored_app,
                 source_apps,
                 native_sequence: None,
                 initial,
@@ -731,7 +732,7 @@ impl Worker {
             .unwrap_or_default();
         self.deferred.check_terminal()?;
         // PRIMARY captures carry no source identities.
-        let (sensitive, _) = classify_owner(
+        let (sensitive, ignored_app, _) = classify_owner(
             &names,
             &self.opts.denylist,
             || false,
@@ -741,6 +742,7 @@ impl Worker {
         push_event(
             &self.shared,
             CaptureEvent {
+                ignored_app,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: self.primary_initial,
@@ -815,7 +817,7 @@ impl Worker {
             .into_iter()
             .flatten()
             .collect();
-        let (sensitive, _) = classify_owner(
+        let (sensitive, ..) = classify_owner(
             &names,
             &self.opts.denylist,
             || false,
@@ -1094,23 +1096,24 @@ fn capture_event_token(event: &xfixes::SelectionNotifyEvent) -> String {
     crate::selection_watch::selection_token(event.owner, event.selection_timestamp)
 }
 
-/// Whether a capture is sensitive (password-manager hint or denylisted owner)
-/// and the source identities it carries, resolving the owner at most once.
+/// Whether a capture is sensitive (password-manager hint or denylisted owner),
+/// whether only the denylist makes it so, and the source identities it
+/// carries, resolving the owner at most once.
 fn classify_owner(
     names: &[String],
     denylist: &[String],
     split: impl FnOnce() -> bool,
     resolve: impl FnOnce() -> String,
-) -> (bool, Vec<String>) {
+) -> (bool, bool, Vec<String>) {
     let class = std::cell::LazyCell::new(resolve);
-    let sensitive = names.iter().any(|name| name == PASSWORD_HINT)
-        || (!denylist.is_empty() && {
-            let class = class.to_lowercase();
-            !class.is_empty()
-                && clipmonger_platform::paste_policy::program_matches(&[&class], denylist)
-        });
+    let hinted = names.iter().any(|name| name == PASSWORD_HINT);
+    let ignored_app = !hinted && !denylist.is_empty() && {
+        let class = class.to_lowercase();
+        !class.is_empty() && clipmonger_platform::paste_policy::program_matches(&[&class], denylist)
+    };
+    let sensitive = hinted || ignored_app;
     let source_apps = capture_source_apps(!sensitive && split(), || class.clone());
-    (sensitive, source_apps)
+    (sensitive, ignored_app, source_apps)
 }
 
 fn capture_source_apps(split: bool, read: impl FnOnce() -> String) -> Vec<String> {
@@ -1172,7 +1175,7 @@ mod source_policy_tests {
     fn a_sensitive_copy_carries_no_source_apps() {
         let hint = vec![super::PASSWORD_HINT.to_string()];
         for (names, denylist) in [(hint, vec![]), (vec![], vec!["keepass".to_string()])] {
-            let (sensitive, source_apps) =
+            let (sensitive, _, source_apps) =
                 super::classify_owner(&names, &denylist, || true, || "keepassxc\0".into());
             assert!(sensitive, "{names:?} {denylist:?}");
             assert_eq!(source_apps, Vec::<String>::new(), "{names:?} {denylist:?}");
@@ -1251,6 +1254,7 @@ mod lifecycle_tests {
         for panic in [false, true] {
             let shared = Arc::new(Shared::new(MonitorShared {
                 queue: vec![CaptureEvent {
+                    ignored_app: false,
                     source_apps: Vec::new(),
                     native_sequence: None,
                     initial: false,
@@ -1342,6 +1346,7 @@ mod lifecycle_tests {
         let handle = finish_worker(move || {
             let mut queue = producer.lock().unwrap();
             queue.queue.push(CaptureEvent {
+                ignored_app: false,
                 source_apps: Vec::new(),
                 native_sequence: None,
                 initial: false,

@@ -81,13 +81,15 @@ fn observe(
             bytes_hint: None,
         })
         .collect();
-    let sensitive =
-        mime::is_sensitive(types) || front.is_some_and(|app| app.denylisted(&opts.denylist));
+    let marked = mime::is_sensitive(types);
+    let ignored_app = !marked && front.is_some_and(|app| app.denylisted(&opts.denylist));
+    let sensitive = marked || ignored_app;
     if offers.is_empty() && !sensitive {
         // Cleared pasteboard.
         return None;
     }
     Some(CaptureEvent {
+        ignored_app,
         source_apps: front
             .into_iter()
             .flat_map(|app| [&app.bundle_id, &app.name])
@@ -302,6 +304,7 @@ mod tests {
             )
             .unwrap();
             assert!(event.sensitive, "{marker}");
+            assert!(!event.ignored_app, "{marker}");
         }
         let app = RunningApp {
             pid: 9,
@@ -319,6 +322,20 @@ mod tests {
         )
         .unwrap();
         assert!(event.sensitive);
+        assert!(event.ignored_app);
+        let event = observe(
+            3,
+            PasteboardAccess::Unrestricted,
+            &types(&["public.utf8-plain-text", mime::CONCEALED]),
+            Some(&app),
+            &opts,
+            &names,
+        )
+        .unwrap();
+        assert!(
+            event.sensitive && !event.ignored_app,
+            "a marker stays private"
+        );
     }
 
     #[test]

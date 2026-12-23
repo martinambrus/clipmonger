@@ -95,6 +95,7 @@ fn real_primary_restore_events_never_enter_history_during_the_paste_window() {
         "neither delayed restore observation belongs in history"
     );
     let event = clipmonger_platform::types::CaptureEvent {
+        ignored_app: false,
         origin: CaptureOrigin::Primary,
         sensitive: false,
         native_sequence: None,
@@ -416,6 +417,7 @@ fn real_x11_guard_discards_a_mid_read_owner_change_then_captures_the_next_event(
         changed: AtomicBool::new(false),
     };
     let event = CaptureEvent {
+        ignored_app: false,
         origin: CaptureOrigin::Clipboard,
         sensitive: false,
         native_sequence: None,
