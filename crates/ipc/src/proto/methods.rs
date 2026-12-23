@@ -207,6 +207,13 @@ pub struct PasteExecuteParams {
 pub struct PasteExecuteResult {
     pub strategy: String,
 }
+/// Reply to a `deliver: "clipboard"` request. A service that pastes by hand
+/// also adds a `toast` string id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyResult {
+    pub copied: bool,
+    pub format: String,
+}
 /// Monitor change for `monitor.set`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MonitorSetParams {

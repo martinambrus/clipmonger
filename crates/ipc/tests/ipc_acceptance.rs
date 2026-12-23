@@ -448,6 +448,14 @@ fn t201_paste_execute() {
 }
 
 #[test]
+fn copy_result_keeps_todays_wire_shape() {
+    let wire = json!({"copied": true, "format": "text/plain;charset=utf-8"});
+    let result: CopyResult = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&result).unwrap(), wire);
+    roundtrip(&result);
+}
+
+#[test]
 fn t201_monitor_set() {
     roundtrip(&MonitorSetParams {
         state: MonitorState::On,
