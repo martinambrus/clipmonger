@@ -59,7 +59,11 @@ pub fn served_target<'a>(
     payloads: &'a [(String, Vec<u8>)],
 ) -> Option<(&'a str, &'a [u8])> {
     let canonical = x11_to_canonical(name)?;
-    let exact = payloads.iter().find(|(mime, _)| *mime == canonical);
+    // A raw MIME without a canonical row is stored under its own name.
+    let exact = payloads
+        .iter()
+        .find(|(mime, _)| *mime == canonical)
+        .or_else(|| payloads.iter().find(|(mime, _)| mime == name));
     let entry = exact.or_else(|| {
         matches!(name, "STRING" | "TEXT")
             .then(|| {
@@ -101,11 +105,12 @@ pub fn targets_for(canonical_mimes: &[String]) -> Vec<String> {
     let mut out = vec!["TARGETS".to_string(), "TIMESTAMP".to_string()];
     let mut has_text = false;
     for mime in canonical_mimes {
-        let atom = match canonical_to_x11(mime) {
-            Some(mapped) => mapped.to_string(),
-            None if mime.starts_with("x-os/") => mime.clone(),
-            None => format!("x-os/{mime}"),
-        };
+        let atom = canonical_to_x11(mime)
+            .unwrap_or_else(|| mime.strip_prefix("x-os/").unwrap_or(mime))
+            .to_string();
+        if is_meta_target(&atom) {
+            continue;
+        }
         if atom == "UTF8_STRING" || atom == "STRING" || atom == "TEXT" {
             has_text = true;
         }
@@ -231,9 +236,38 @@ mod tests {
                 "TARGETS",
                 "TIMESTAMP",
                 "STRING",
-                "x-os/application/x-foo",
+                "application/x-foo",
                 "TEXT"
             ]
         );
+    }
+
+    #[test]
+    fn passthrough_payloads_are_offered_and_served_under_their_native_name() {
+        let payloads: Vec<(String, Vec<u8>)> = vec![
+            ("x-os/FooBar".into(), b"atom".to_vec()),
+            ("application/x-foo".into(), b"raw".to_vec()),
+        ];
+        let mimes: Vec<String> = payloads.iter().map(|(mime, _)| mime.clone()).collect();
+        let offered = targets_for(&mimes);
+        assert_eq!(
+            offered,
+            ["TARGETS", "TIMESTAMP", "FooBar", "application/x-foo"]
+        );
+        for (name, bytes) in [("FooBar", &b"atom"[..]), ("application/x-foo", &b"raw"[..])] {
+            assert_eq!(served_target(name, &payloads).map(|(_, b)| b), Some(bytes));
+        }
+    }
+
+    #[test]
+    fn a_payload_never_advertises_a_meta_target() {
+        let mimes = [
+            "x-os/SAVE_TARGETS",
+            "x-os/DELETE",
+            "MULTIPLE",
+            "x-os/TARGETS",
+        ]
+        .map(String::from);
+        assert_eq!(targets_for(&mimes), ["TARGETS", "TIMESTAMP"]);
     }
 }
