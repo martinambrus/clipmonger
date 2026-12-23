@@ -65,6 +65,9 @@ fn is_modifier(key: egui::Key) -> bool {
             | Key::AltRight
             | Key::SuperLeft
             | Key::SuperRight
+            // Remapped to Ctrl (XKB ctrl:nocaps), it can still arrive under
+            // its own name. It cannot be bound either way.
+            | Key::CapsLock
     )
 }
 
