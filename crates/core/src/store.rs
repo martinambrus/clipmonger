@@ -8700,6 +8700,11 @@ mod tests {
         let per_writer = 10usize;
         let readers = 2usize;
         let start = Barrier::new(writers + readers);
+        // SQLite queues nobody for its write lock: with commits that wait for a
+        // loaded disk, one writer can lose every turn for the whole busy
+        // timeout. Without the syncs the lock is held too briefly for that.
+        // The store exists beforehand, since creating it syncs as well.
+        drop(Store::open(profile.as_ref()).expect("create"));
         std::thread::scope(|s| {
             let mut handles = Vec::new();
             let profile = &profile;
@@ -8708,6 +8713,10 @@ mod tests {
                 handles.push(s.spawn(move || {
                     start.wait();
                     let store = Store::open(profile).expect("writer open");
+                    store
+                        .lock()
+                        .execute_batch("PRAGMA synchronous=OFF")
+                        .unwrap();
                     for i in 0..per_writer {
                         let text = format!("w{w}-i{i}-unique-padding-{}", Uuid::now_v7());
                         let at = 1_700_000_007_000 + i64::try_from(w * per_writer + i).unwrap();
