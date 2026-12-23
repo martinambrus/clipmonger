@@ -401,6 +401,9 @@ unsafe extern "system" fn monitor_wndproc(
             0
         }
         WM_CLIPBOARDUPDATE => {
+            // Before the wake: the worker may look after the owner is gone.
+            #[cfg(windows)]
+            note_clipboard_owner();
             // Safety: USERDATA holds the Sender installed at WM_CREATE for this window.
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Sender<()>;
             if !ptr.is_null() {
@@ -434,6 +437,20 @@ unsafe extern "system" fn monitor_wndproc(
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
         }
+    }
+}
+
+/// Tells the refused-copy memory who owns the clipboard at its present
+/// number. Needs no open clipboard and never waits for another program.
+#[cfg(windows)]
+fn note_clipboard_owner() {
+    let number = clipboard_win::raw::seq_num();
+    let Some(pid) = clipboard_owner_pid() else {
+        return;
+    };
+    // A change between the two reads would pair the owner with the wrong one.
+    if let Some(number) = number.filter(|_| clipboard_win::raw::seq_num() == number) {
+        crate::capture_policy::RefusedCopy::shared().note_owner(number.get(), pid);
     }
 }
 

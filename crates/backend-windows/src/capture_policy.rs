@@ -2,6 +2,8 @@
 use std::sync::Arc;
 #[cfg(any(windows, test))]
 use std::sync::{Mutex, MutexGuard, PoisonError};
+#[cfg(any(windows, test))]
+use std::time::{Duration, Instant};
 
 #[cfg(any(windows, test))]
 use clipmonger_platform::types::Error;
@@ -13,7 +15,38 @@ pub type CapturePolicy = Arc<dyn Fn() -> Option<Vec<String>> + Send + Sync>;
 /// again: its program closing or leaving the denylist does not change that.
 #[cfg(any(windows, test))]
 #[derive(Clone, Default)]
-pub(crate) struct RefusedCopy(Arc<Mutex<Option<Refusal>>>);
+pub(crate) struct RefusedCopy(Arc<Memory>);
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Memory {
+    held: Mutex<Option<Held>>,
+    /// The last number whose owner was seen as it changed, and that owner.
+    noted: Mutex<Option<(u32, u32)>>,
+}
+
+#[cfg(any(windows, test))]
+struct Held {
+    refusal: Refusal,
+    /// When its program was last seen running.
+    ran: Option<Instant>,
+    /// A new number has been taken for this copy.
+    renumbered: bool,
+}
+
+#[cfg(any(windows, test))]
+impl Held {
+    fn check(&mut self) {
+        if self
+            .refusal
+            .owner
+            .as_ref()
+            .is_some_and(|(_, running)| running())
+        {
+            self.ran = Some(Instant::now());
+        }
+    }
+}
 
 #[cfg(any(windows, test))]
 pub(crate) struct Refusal {
@@ -34,6 +67,12 @@ pub(crate) struct Ownerless<'a> {
     pub from_ole: bool,
 }
 
+/// How long after its program was last seen running an OLE flush is still
+/// believed to be its own: the longest the monitor waits between two polls
+/// (5 s) and a second for handling what a poll returned.
+#[cfg(any(windows, test))]
+pub(crate) const EXIT_WINDOW: Duration = Duration::from_secs(6);
+
 #[cfg(any(windows, test))]
 impl RefusedCopy {
     /// The one the monitor and the live clipboard of this process share.
@@ -43,12 +82,22 @@ impl RefusedCopy {
         SHARED.get_or_init(Self::default).clone()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Refusal>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Option<Held>> {
+        self.0.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn noted(&self) -> MutexGuard<'_, Option<(u32, u32)>> {
+        self.0.noted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn refuse(&self, refusal: Refusal) {
-        *self.lock() = Some(refusal);
+        let mut held = Held {
+            refusal,
+            ran: None,
+            renumbered: false,
+        };
+        held.check();
+        *self.lock() = Some(held);
     }
 
     pub(crate) fn forget(&self) {
@@ -59,35 +108,77 @@ impl RefusedCopy {
     pub(crate) fn holds(&self, sequence: u32) -> bool {
         self.lock()
             .as_ref()
-            .is_some_and(|refusal| refusal.sequence == sequence)
+            .is_some_and(|held| held.refusal.sequence == sequence)
+    }
+
+    /// Look whether the refused program is still running.
+    pub(crate) fn check(&self) {
+        if let Some(held) = self.lock().as_mut() {
+            held.check();
+        }
+    }
+
+    /// The process that owned the clipboard at number `sequence`, seen as it
+    /// changed. A program flushing its copy as it closes is gone a moment
+    /// later.
+    pub(crate) fn note_owner(&self, sequence: u32, pid: u32) {
+        let mut noted = self.noted();
+        if noted.is_none_or(|(number, _)| number != sequence) {
+            *noted = Some((sequence, pid));
+        }
+    }
+
+    /// As if the refused program had last been seen running `by` earlier.
+    #[cfg(test)]
+    pub(crate) fn age(&self, by: Duration) {
+        if let Some(held) = self.lock().as_mut() {
+            held.ran = held.ran.and_then(|at| at.checked_sub(by));
+        }
     }
 
     /// `ignored_app` of the refused copy when the clipboard still is that
     /// copy. `ownerless` is `None` when the owner can be named.
     ///
     /// A new number without an owner is the refused program writing its copy
-    /// out as it closes when it offers nothing new and either the process has
-    /// ended, the window is still that process's, or OLE wrote it (a flush;
-    /// the program may not have ended yet). Anything else is a new copy and
-    /// ends the memory.
+    /// out as it closes when it offers nothing new and the owner, now or as
+    /// noted at that number, is that process. With no owner ever seen it must
+    /// be an OLE flush: the first new number of a copy OLE wrote, while the
+    /// program runs or just ran. Anything else is a new copy and ends the
+    /// memory.
     pub(crate) fn still(&self, sequence: u32, ownerless: Option<Ownerless<'_>>) -> Option<bool> {
         let mut memory = self.lock();
-        let refusal = memory.as_mut()?;
-        if refusal.sequence == sequence {
-            return Some(refusal.ignored_app);
+        let held = memory.as_mut()?;
+        if held.refusal.sequence == sequence {
+            return Some(held.refusal.ignored_app);
         }
         if let Some(copy) = ownerless {
             // Emptied: nothing to store, and a flush may still follow.
             if copy.formats.is_empty() {
                 return None;
             }
-            let offers_nothing_new = copy.formats.iter().all(|id| refusal.formats.contains(id));
-            let by_the_refused = refusal.owner.as_ref().is_some_and(|(pid, running)| {
-                copy.owner_pid == Some(*pid) || copy.from_ole || !running()
+            held.check();
+            let offers_nothing_new = copy
+                .formats
+                .iter()
+                .all(|id| held.refusal.formats.contains(id));
+            let seen = copy.owner_pid.or_else(|| {
+                self.noted()
+                    .filter(|(number, _)| *number == sequence)
+                    .map(|(_, pid)| pid)
+            });
+            let by_the_refused = held.refusal.owner.as_ref().is_some_and(|(pid, _)| {
+                if let Some(seen) = seen {
+                    return seen == *pid;
+                }
+                // Nothing new is offered, so OLE wrote the refused copy too.
+                copy.from_ole
+                    && !held.renumbered
+                    && held.ran.is_some_and(|at| at.elapsed() <= EXIT_WINDOW)
             });
             if offers_nothing_new && by_the_refused {
-                refusal.sequence = sequence;
-                return Some(refusal.ignored_app);
+                held.refusal.sequence = sequence;
+                held.renumbered = true;
+                return Some(held.refusal.ignored_app);
             }
         }
         *memory = None;
