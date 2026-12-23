@@ -8293,6 +8293,65 @@ mod tests {
             .is_ok());
     }
 
+    /// Pins today's behaviour: an over-long name is not a capture format even
+    /// when configured, and offering it among many others loses no copy.
+    #[test]
+    fn forty_offers_with_an_overlong_name_store_the_text_and_never_read_that_name() {
+        use clipmonger_platform::types::{Affinity, FormatOffer, PayloadMap};
+        struct Recording(std::cell::RefCell<Vec<String>>);
+        impl clipmonger_platform::traits::ClipboardTransfer for Recording {
+            const AFFINITY: Affinity = Affinity::Worker;
+            fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+                Ok(Vec::new())
+            }
+            fn read(&self, mime: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+                self.0.borrow_mut().push(mime.to_string());
+                Ok(b"forty formats".to_vec())
+            }
+            fn write(&self, _: &PayloadMap) -> clipmonger_platform::types::Result<()> {
+                Ok(())
+            }
+            fn unchanged_indicator(&self) -> Option<String> {
+                None
+            }
+        }
+        let (_dir, state) = fresh_state("forty-offers");
+        let long = format!("text/plain;x={}", "a".repeat(128));
+        let texts = ["text/plain;charset=utf-8", "text/plain"];
+        state.config.lock().unwrap().monitor.formats = texts
+            .iter()
+            .map(ToString::to_string)
+            .chain([long.clone()])
+            .collect();
+        let mut names = vec![long.clone()];
+        names.extend((0..37).map(|index| format!("application/x-other-{index}")));
+        names.extend(texts.map(str::to_string));
+        assert_eq!(names.len(), 40);
+        let event = clipmonger_platform::types::CaptureEvent {
+            source_apps: Vec::new(),
+            native_sequence: None,
+            initial: false,
+            selection_indicator: None,
+            offers: names
+                .into_iter()
+                .map(|mime| FormatOffer {
+                    mime,
+                    bytes_hint: None,
+                })
+                .collect(),
+            origin: clipmonger_platform::types::CaptureOrigin::Clipboard,
+            sensitive: false,
+        };
+        let transfer = Recording(std::cell::RefCell::new(Vec::new()));
+        assert!(state
+            .capture_event("x11", &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(*transfer.0.borrow(), texts);
+        let clips = super::office_split_tests::rows(&state);
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].formats, texts);
+    }
+
     pub(super) fn fresh_state(name: &str) -> (TestDir, DaemonState) {
         let name: String = name
             .chars()
