@@ -64,7 +64,8 @@ pub fn wait_display_closed(display: Option<&str>) -> clipmonger_platform::types:
 }
 
 /// Capability probe for `display` (`None` = `$DISPLAY`): the `XTest`
-/// extension decides whether paste is `Full` or `Degraded`.
+/// extension decides whether paste is `Full` or `Degraded`. A display that
+/// cannot be asked also degrades paste, under its own reason.
 ///
 /// The probe argument replaces the earlier zero-arg constructor (the
 /// frozen harness API is `caps(display)`).
@@ -77,25 +78,77 @@ pub fn caps(display: Option<&str>) -> clipmonger_platform::types::BackendCaps {
     }
     #[cfg(unix)]
     {
-        caps::caps_for(probe_xtest(display), false)
+        match probe_xtest(display) {
+            Xtest::Present => caps::caps_for(true, false),
+            Xtest::Absent => caps::caps_for(false, false),
+            Xtest::Unreachable => caps::unreachable_display_caps(),
+        }
     }
 }
 
-/// Whether the `XTest` extension is present on `display` (paste needs it
-/// for synthetic input; its absence degrades paste, never the backend).
+/// What the display said about the `XTest` extension.
 #[cfg(unix)]
-fn probe_xtest(display: Option<&str>) -> bool {
-    let Ok((conn, _)) = session::connect(session::display_name(display).as_deref()) else {
-        return false;
-    };
-    xproto_query(&conn)
+enum Xtest {
+    Present,
+    Absent,
+    /// No answer, so nothing is known about the extension.
+    Unreachable,
+}
+
+/// Ask `display` for the `XTest` extension (paste needs it for synthetic
+/// input; its absence degrades paste, never the backend).
+#[cfg(unix)]
+fn probe_xtest(display: Option<&str>) -> Xtest {
+    let name = session::display_name(display);
+    let connect = || session::connect(name.as_deref());
+    // One retry: a connect can fail for a moment on a healthy display.
+    let connected = connect().or_else(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        connect()
+    });
+    connected.map_or(Xtest::Unreachable, |(conn, _)| xproto_query(&conn))
 }
 
 /// Query the XTEST extension presence on `conn`.
 #[cfg(unix)]
-fn xproto_query(conn: &x11rb14::rust_connection::RustConnection) -> bool {
+fn xproto_query(conn: &x11rb14::rust_connection::RustConnection) -> Xtest {
     x11rb14::protocol::xproto::query_extension(conn, b"XTEST")
         .ok()
         .and_then(|cookie| cookie.reply().ok())
-        .is_some_and(|reply| reply.present)
+        .map_or(Xtest::Unreachable, |reply| {
+            if reply.present {
+                Xtest::Present
+            } else {
+                Xtest::Absent
+            }
+        })
+}
+
+#[cfg(all(test, unix))]
+mod caps_probe_tests {
+    #[test]
+    fn unreachable_display_is_not_reported_as_missing_xtest() {
+        // Display numbers this high have no socket and no TCP port.
+        let caps = super::caps(Some(":59000"));
+        assert_eq!(
+            caps.paste.level,
+            clipmonger_platform::types::Level::Degraded
+        );
+        assert!(
+            !caps.paste.reason.contains("XTest"),
+            "{}",
+            caps.paste.reason
+        );
+        assert!(
+            caps.paste.reason.contains("X display unreachable"),
+            "{}",
+            caps.paste.reason
+        );
+        let notes = caps.notes.join("\n");
+        assert!(!notes.contains("XTest"), "{notes}");
+        assert!(
+            notes.contains("paste Degraded: X display unreachable"),
+            "{notes}"
+        );
+    }
 }
