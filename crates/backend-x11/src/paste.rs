@@ -45,10 +45,10 @@ pub fn wait_modifiers_released(display: Option<&str>, timeout: Duration) -> Resu
     let (conn, _) = session::connect(display)?;
     // Use the server's modifier map rather than assumed keysyms: this also
     // covers layouts with AltGr or remapped modifier keys.
-    let reply = conn
+    let cookie = conn
         .get_modifier_mapping()
-        .map_err(|e| Error::Io(format!("modifier keymap: {e}")))?
-        .reply()
+        .map_err(|e| Error::Io(format!("modifier keymap: {e}")))?;
+    let reply = session::answered(&conn, "modifier keymap", || cookie.reply())?
         .map_err(|e| Error::Io(format!("modifier keymap: {e}")))?;
     let codes: Vec<u8> = reply
         .keycodes
@@ -59,10 +59,10 @@ pub fn wait_modifiers_released(display: Option<&str>, timeout: Duration) -> Resu
         return Err(Error::Unavailable("modifier keymap unavailable".into()));
     }
     wait_modifier_state(timeout, || {
-        let keys = conn
+        let cookie = conn
             .query_keymap()
-            .map_err(|e| Error::Io(format!("modifier state: {e}")))?
-            .reply()
+            .map_err(|e| Error::Io(format!("modifier state: {e}")))?;
+        let keys = session::answered(&conn, "modifier state", || cookie.reply())?
             .map_err(|e| Error::Io(format!("modifier state: {e}")))?
             .keys;
         Ok(codes
@@ -78,10 +78,10 @@ pub fn wait_modifiers_released(display: Option<&str>, timeout: Duration) -> Resu
 pub fn wait_keys_released(display: Option<&str>, timeout: Duration) -> Result<()> {
     let (conn, _) = session::connect(display)?;
     wait_modifier_state(timeout, || {
-        let keys = conn
+        let cookie = conn
             .query_keymap()
-            .map_err(|e| Error::Io(format!("key state: {e}")))?
-            .reply()
+            .map_err(|e| Error::Io(format!("key state: {e}")))?;
+        let keys = session::answered(&conn, "key state", || cookie.reply())?
             .map_err(|e| Error::Io(format!("key state: {e}")))?
             .keys;
         Ok(keys.iter().all(|byte| *byte == 0))
@@ -150,8 +150,10 @@ impl X11Paste {
             .and_then(|foreground| foreground.capture_target());
         window != 0
             && active.map_or(true, |current| current.handle == target.handle)
-            && session::connect(self.display.as_deref())
-                .is_ok_and(|(conn, _)| focus_within(&conn, window))
+            && session::connect(self.display.as_deref()).is_ok_and(|(conn, _)| {
+                session::answered(&conn, "focus query", || focus_within(&conn, window))
+                    .unwrap_or(false)
+            })
     }
 
     /// Report health of the retained clipboard-serving connection.
@@ -514,18 +516,23 @@ fn refocus_window(display: Option<&str>, win: u32) {
     let Ok((conn, _)) = session::connect(display) else {
         return;
     };
+    // Best-effort, so a server that stops answering is simply given up on.
+    let _ = session::answered(&conn, "refocus", || refocus_on(&conn, display, win));
+}
+
+fn refocus_on(conn: &x11rb14::rust_connection::RustConnection, display: Option<&str>, win: u32) {
     // Already focused (on the window or inside it): leave it alone. GTK3
     // keeps the focus on a child of its toplevel, and moving it to the
     // toplevel itself makes the app drop the synthetic keys.
-    if focus_within(&conn, win) {
+    if focus_within(conn, win) {
         return;
     }
-    let Ok(atoms) = session::Atoms::intern(&conn) else {
+    let Ok(atoms) = session::Atoms::intern(conn) else {
         return;
     };
     let win32 = win;
     let _ = xproto::set_input_focus(
-        &conn,
+        conn,
         xproto::InputFocus::PARENT,
         win32,
         x11rb14::CURRENT_TIME,
@@ -539,7 +546,7 @@ fn refocus_window(display: Option<&str>, win: u32) {
     bytes[8..12].copy_from_slice(&atoms.net_active.to_ne_bytes());
     if let Ok(screen) = session::connect(display).map(|(_, screen)| screen) {
         let root = conn.setup().roots[screen].root;
-        let _ = xproto::send_event(&conn, false, root, EventMask::SUBSTRUCTURE_REDIRECT, bytes)
+        let _ = xproto::send_event(conn, false, root, EventMask::SUBSTRUCTURE_REDIRECT, bytes)
             .ok()
             .and_then(|cookie| cookie.check().ok());
     }
@@ -635,10 +642,10 @@ fn send_paste_chord(display: Option<&str>, method: PasteMethod) -> Result<()> {
     let setup = conn.setup();
     let root = setup.roots[screen].root;
     let (min, max) = (setup.min_keycode, setup.max_keycode);
-    let map = conn
+    let cookie = conn
         .get_keyboard_mapping(min, max - min + 1)
-        .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?
-        .reply()
+        .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?;
+    let map = session::answered(&conn, "keymap", || cookie.reply())?
         .map_err(|e| Error::Io(format!("x11 keymap reply failed: {e}")))?;
     let per = usize::from(map.keysyms_per_keycode);
     let chord = mapped_chord(method, min, per, &map.keysyms)?;
@@ -652,9 +659,9 @@ fn send_paste_chord(display: Option<&str>, method: PasteMethod) -> Result<()> {
             .map(drop)
             .map_err(|e| Error::Io(format!("synthetic key event failed: {e}")))
     });
-    let synced = conn
-        .sync()
-        .map_err(|e| Error::Io(format!("synthetic paste chord failed: {e}")));
+    let synced = session::answered(&conn, "paste chord", || conn.sync()).and_then(|synced| {
+        synced.map_err(|e| Error::Io(format!("synthetic paste chord failed: {e}")))
+    });
     sent.and(synced)
 }
 
@@ -666,10 +673,10 @@ fn press_shift_left(display: Option<&str>, presses: usize) -> Result<()> {
     let setup = conn.setup();
     let root = setup.roots[screen].root;
     let (min, max) = (setup.min_keycode, setup.max_keycode);
-    let map = conn
+    let cookie = conn
         .get_keyboard_mapping(min, max - min + 1)
-        .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?
-        .reply()
+        .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?;
+    let map = session::answered(&conn, "keymap", || cookie.reply())?
         .map_err(|e| Error::Io(format!("x11 keymap reply failed: {e}")))?;
     let per = usize::from(map.keysyms_per_keycode);
     let keycode = |keysym| {
@@ -694,9 +701,9 @@ fn press_shift_left(display: Option<&str>, presses: usize) -> Result<()> {
         outcome = outcome.and(send(false, left));
     }
     let released = send(false, shift);
-    let synced = conn
-        .sync()
-        .map_err(|e| Error::Io(format!("synthetic selection failed: {e}")));
+    let synced = session::answered(&conn, "selection keys", || conn.sync()).and_then(|synced| {
+        synced.map_err(|e| Error::Io(format!("synthetic selection failed: {e}")))
+    });
     outcome.and(released).and(synced)
 }
 
@@ -926,5 +933,31 @@ mod warning_tests {
                 .count()
         };
         assert_eq!((logged("connect"), logged("write")), (1, 1), "{lines:?}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod silent_server_tests {
+    use super::*;
+    use crate::session::silent_server::{finishes, SilentDisplay};
+
+    #[test]
+    fn key_and_focus_requests_give_up_on_a_silent_server() {
+        let server = SilentDisplay::after_setup();
+        let wait = Duration::from_millis(100);
+        let name = server.name.clone();
+        let modifiers = finishes(move || wait_modifiers_released(Some(&name), wait).is_err());
+        let name = server.name.clone();
+        let keys = finishes(move || wait_keys_released(Some(&name), wait).is_err());
+        let name = server.name.clone();
+        let chord = finishes(move || send_paste_chord(Some(&name), PasteMethod::CtrlV).is_err());
+        let name = server.name.clone();
+        let select = finishes(move || press_shift_left(Some(&name), 1).is_err());
+        let name = server.name.clone();
+        let refocus = finishes(move || refocus_window(Some(&name), 5));
+        assert_eq!(
+            (modifiers, keys, chord, select, refocus),
+            (Some(true), Some(true), Some(true), Some(true), Some(()))
+        );
     }
 }
