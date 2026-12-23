@@ -225,6 +225,18 @@ pub const ROWS: &[Row] = &[
         label: "config.popup_keys",
     },
     Row {
+        key: "popup.middle_click",
+        tab: Tab::Popup,
+        kind: Kind::Enum,
+        label: "config.popup_middle_click",
+    },
+    Row {
+        key: "popup.double_click",
+        tab: Tab::Popup,
+        kind: Kind::Enum,
+        label: "config.popup_double_click",
+    },
+    Row {
         key: "popup.paste_chords",
         tab: Tab::Popup,
         kind: Kind::PasteChords,
@@ -429,6 +441,9 @@ pub fn enum_choices(key: &str) -> &'static [&'static str] {
         "popup.placement" => &["cursor", "center"],
         "popup.search_mode" => &["substring", "words", "fuzzy", "regex"],
         "popup.layout" => &["sets", "tabs"],
+        "popup.middle_click" | "popup.double_click" => {
+            &["none", "paste", "paste_plain", "pin", "edit", "remove"]
+        }
         "popup.delivery" => &["clipboard_restore", "unicode_inject"],
         "logging.level" => &["trace", "debug", "info", "warn", "error"],
         _ => &[],

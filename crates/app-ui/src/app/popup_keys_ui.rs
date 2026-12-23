@@ -1,0 +1,360 @@
+//! The popup key editor in Settings: every action of `popup.keys` with its
+//! key, captured by pressing it. Only overrides of the defaults are saved.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use crate::chord::{display_chord, format_chord, parse_chord, reserved_reason, Os};
+use crate::config_model::ConfigDoc;
+use crate::keymap::{Action, KeyEvent, Keymap, CONFIG_ACTIONS};
+use crate::strings;
+
+type Keys = BTreeMap<String, String>;
+type Chord = (String, bool, bool, bool, bool);
+
+/// The global shortcuts a popup key must not repeat.
+#[derive(Default)]
+pub(super) struct Hotkeys {
+    popup: Option<Chord>,
+    plain_paste: Option<Chord>,
+}
+
+impl Hotkeys {
+    pub(super) fn from_doc(doc: &ConfigDoc) -> Self {
+        let chord = |key: &str| {
+            let text = doc.staged(key).or_else(|| doc.get(key))?.as_str()?;
+            parse_chord(text).ok().map(|event| event.chord())
+        };
+        Self {
+            popup: chord("popup.hotkey"),
+            plain_paste: chord("popup.plain_paste_hotkey"),
+        }
+    }
+}
+
+/// The `popup.keys` map as it would be applied: staged, else saved.
+pub(super) fn saved_keys(doc: &ConfigDoc) -> Keys {
+    doc.staged("popup.keys.*")
+        .or_else(|| doc.get("popup.keys.*"))
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
+}
+
+fn running_os() -> Os {
+    if cfg!(target_os = "windows") {
+        Os::Windows
+    } else if cfg!(target_os = "macos") {
+        Os::Macos
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        Os::Wayland
+    } else {
+        Os::X11
+    }
+}
+
+fn action_name(name: &str) -> String {
+    if let Some(n) = name.strip_prefix("row_") {
+        strings::text("action.row").replace("{n}", n)
+    } else if let Some(n) = name.strip_prefix("group_") {
+        strings::text("action.group").replace("{n}", n)
+    } else {
+        strings::text(&format!("action.{name}")).to_string()
+    }
+}
+
+/// The heading above `action`'s group of the list.
+fn heading(action: Action) -> &'static str {
+    match action {
+        Action::NavigateUp
+        | Action::NavigateDown
+        | Action::PageUp
+        | Action::PageDown
+        | Action::Home
+        | Action::End => "keys.moving",
+        Action::Row(_) => "keys.rows",
+        Action::GroupTab(_) => "keys.groups",
+        _ => "keys.clip_actions",
+    }
+}
+
+fn default_chord(action: Action) -> Option<KeyEvent> {
+    Keymap::defaults().chord_for(action)
+}
+
+/// The key `keys` gives the action `name`: its override, else its default. A
+/// row's default gives way to an override that took it. Worked out action by
+/// action, so that a map with a conflict can still be shown and repaired.
+fn key_of(keys: &Keys, name: &str, action: Action) -> Option<KeyEvent> {
+    if let Some(text) = keys.get(name) {
+        return parse_chord(text).ok();
+    }
+    let default = default_chord(action)?;
+    let taken = matches!(action, Action::Row(_))
+        && keys.iter().any(|(other, text)| {
+            CONFIG_ACTIONS.iter().any(|(known, _)| known == other)
+                && parse_chord(text).is_ok_and(|event| event.chord() == default.chord())
+        });
+    (!taken).then_some(default)
+}
+
+/// The sentence naming the other action that has `event`'s key, if any.
+fn used_by(keys: &Keys, name: &str, event: &KeyEvent) -> Option<String> {
+    CONFIG_ACTIONS
+        .iter()
+        .filter(|(other, _)| *other != name)
+        .find(|(other, action)| {
+            key_of(keys, other, *action).is_some_and(|key| key.chord() == event.chord())
+        })
+        .map(|(other, _)| {
+            strings::text("keys.used")
+                .replace("{key}", &display_chord(event))
+                .replace("{action}", &action_name(other))
+        })
+}
+
+/// Why `event` cannot become the key of the action `name`.
+fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os) -> Option<String> {
+    let say = |id: &str| strings::text(id).replace("{key}", &display_chord(event));
+    if let Some(reason) = reserved_reason(event, os) {
+        return Some(say("keys.reserved").replace("{reason}", strings::text(reason)));
+    }
+    let key = event.key.as_str();
+    let command = event.ctrl || event.super_key;
+    if !command && !event.alt {
+        let function_key = key.len() > 1 && key.starts_with('F');
+        let allowed = function_key
+            || matches!(
+                key,
+                "Enter"
+                    | "Escape"
+                    | "Delete"
+                    | "ArrowUp"
+                    | "ArrowDown"
+                    | "Home"
+                    | "End"
+                    | "PageUp"
+                    | "PageDown"
+            );
+        if !allowed {
+            return Some(say("keys.typing"));
+        }
+    }
+    if command && !event.alt && !event.shift && matches!(key, "a" | "c" | "x" | "v") {
+        return Some(say("keys.clipboard"));
+    }
+    if hotkeys.popup == Some(event.chord()) {
+        return Some(say("keys.popup_hotkey"));
+    }
+    if hotkeys.plain_paste == Some(event.chord()) {
+        return Some(say("keys.plain_hotkey"));
+    }
+    used_by(keys, name, event)
+}
+
+/// The editor's state between passes.
+#[derive(Default)]
+pub(crate) struct KeyEditor {
+    /// The action waiting for its new key.
+    capturing: Option<&'static str>,
+    /// Why the last change of an action was refused.
+    error: Option<(&'static str, String)>,
+    /// The editor was painted on the last pass.
+    shown: bool,
+    /// Stands in for the running system.
+    os: Option<Os>,
+}
+
+impl KeyEditor {
+    /// Before any widget: while capturing, take this pass's key presses, so
+    /// that none of them reaches a widget. Returns the map to stage.
+    pub(super) fn capture(
+        &mut self,
+        ui: &mut egui::Ui,
+        keys: &Keys,
+        hotkeys: &Hotkeys,
+    ) -> Option<Value> {
+        if !std::mem::take(&mut self.shown) || ui.input(|input| input.pointer.any_pressed()) {
+            self.capturing = None;
+        }
+        let name = self.capturing?;
+        let events = ui.input_mut(|input| {
+            let mut taken = Vec::new();
+            input.events.retain(|event| {
+                let keyboard = matches!(
+                    event,
+                    egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Copy
+                        | egui::Event::Cut
+                        | egui::Event::Paste(_)
+                        | egui::Event::Ime(_)
+                );
+                if keyboard {
+                    taken.push(event.clone());
+                }
+                !keyboard
+            });
+            taken
+        });
+        // These three arrive instead of the Ctrl+C, X and V key presses.
+        let clipboard = |key: &str| Some(KeyEvent::new(key.to_string(), true, false, false));
+        let pressed = events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            } => Some(super::popup_ui::key_event(*key, *physical_key, *modifiers)),
+            egui::Event::Copy => Some(clipboard("c")),
+            egui::Event::Cut => Some(clipboard("x")),
+            egui::Event::Paste(_) => Some(clipboard("v")),
+            _ => None,
+        })?;
+        self.capturing = None;
+        let Some(event) = pressed else {
+            self.error = Some((name, strings::text("keys.unusable").to_string()));
+            return None;
+        };
+        let plain = !event.ctrl && !event.alt && !event.shift && !event.super_key;
+        if plain && event.key == "Escape" {
+            return None;
+        }
+        let os = self.os.unwrap_or_else(running_os);
+        if let Some(sentence) = refusal(keys, name, &event, hotkeys, os) {
+            self.error = Some((name, sentence));
+            return None;
+        }
+        let (_, action) = CONFIG_ACTIONS.iter().find(|(known, _)| *known == name)?;
+        let mut changed = keys.clone();
+        if default_chord(*action).is_some_and(|default| default.chord() == event.chord()) {
+            changed.remove(name);
+        } else {
+            changed.insert(name.to_string(), format_chord(&event));
+        }
+        serde_json::to_value(changed).ok()
+    }
+
+    /// Paint the list and return the map to stage after a reset.
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, keys: &Keys) -> Option<Value> {
+        self.shown = true;
+        let mut changed = None;
+        if let Err(reason) = Keymap::from_config_keys(keys) {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                strings::text("keys.broken").replace("{reason}", &reason),
+            );
+        }
+        let mut above = "";
+        // Moving comes first; the list itself starts with the clip actions.
+        let (moving, others): (Vec<_>, Vec<_>) = CONFIG_ACTIONS
+            .iter()
+            .partition(|(_, action)| heading(*action) == "keys.moving");
+        for &(name, action) in moving.into_iter().chain(others) {
+            let group = heading(action);
+            if group != above {
+                above = group;
+                ui.strong(strings::text(group));
+            }
+            let capturing = self.capturing == Some(name);
+            ui.push_id(("popup_key", name), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let key = key_of(keys, name, action).map_or_else(
+                        || strings::text("keys.none").to_string(),
+                        |event| display_chord(&event),
+                    );
+                    let line = if capturing {
+                        strings::text("keys.capture").to_string()
+                    } else {
+                        key
+                    };
+                    ui.label(format!("{}: {line}", action_name(name)));
+                    let button = ui.button(strings::text("keys.change"));
+                    if button.clicked() {
+                        self.capturing = Some(name);
+                        self.error = None;
+                        button.request_focus();
+                        ui.ctx().request_repaint();
+                    }
+                    if self.capturing == Some(name) {
+                        // Tab, arrows and Escape are keys to capture, not
+                        // focus moves.
+                        ui.memory_mut(|memory| {
+                            memory.set_focus_lock_filter(
+                                button.id,
+                                egui::EventFilter {
+                                    tab: true,
+                                    horizontal_arrows: true,
+                                    vertical_arrows: true,
+                                    escape: true,
+                                },
+                            );
+                        });
+                    }
+                    let reset = egui::Button::new(strings::text("keys.reset"));
+                    if ui.add_enabled(keys.contains_key(name), reset).clicked() {
+                        let mut without = keys.clone();
+                        without.remove(name);
+                        let conflict =
+                            default_chord(action).and_then(|event| used_by(&without, name, &event));
+                        self.capturing = None;
+                        self.error = conflict.map(|sentence| (name, sentence));
+                        if self.error.is_none() {
+                            changed = serde_json::to_value(without).ok();
+                        }
+                    }
+                });
+                if let Some((_, sentence)) = self.error.as_ref().filter(|(of, _)| *of == name) {
+                    ui.colored_label(ui.visuals().error_fg_color, sentence);
+                }
+            });
+        }
+        if ui.button(strings::text("keys.reset_all")).clicked() {
+            self.capturing = None;
+            self.error = None;
+            changed = serde_json::to_value(Keys::new()).ok();
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Linux and macOS deliver no reserved key to a window, so the Windows
+    // rules stand in here.
+    #[test]
+    fn a_key_the_system_reserves_is_refused() {
+        let ctx = egui::Context::default();
+        let mut editor = KeyEditor {
+            capturing: Some("pin"),
+            shown: true,
+            os: Some(Os::Windows),
+            ..KeyEditor::default()
+        };
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::ALT,
+            }],
+            ..egui::RawInput::default()
+        };
+        let mut staged = None;
+        let mut output = ctx.run_ui(raw, |ui| {
+            staged = editor.capture(ui, &Keys::new(), &Hotkeys::default());
+        });
+        output.textures_delta.clear();
+        assert_eq!(staged, None);
+        let (name, sentence) = editor.error.expect("a refusal");
+        assert_eq!(name, "pin");
+        assert!(
+            sentence.starts_with("Alt+Tab: Reserved by Windows"),
+            "{sentence}"
+        );
+    }
+}

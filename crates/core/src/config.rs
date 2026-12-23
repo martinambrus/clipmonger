@@ -137,6 +137,14 @@ fn default_clips_per_set() -> u32 {
     15
 }
 
+fn default_middle_click() -> String {
+    "none".to_string()
+}
+
+fn default_double_click() -> String {
+    "paste".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -389,6 +397,14 @@ pub struct PopupConfig {
     /// Clips in one history set of the `sets` layout (5 to 45).
     #[serde(default = "default_clips_per_set")]
     pub clips_per_set: u32,
+    /// Action of a middle click on a popup clip: `none` (the default),
+    /// `paste`, `paste_plain`, `pin`, `edit` or `remove`.
+    #[serde(default = "default_middle_click")]
+    pub middle_click: String,
+    /// Action of a double click on a popup clip, the same choices; with
+    /// `paste` (the default) a single click pastes at once.
+    #[serde(default = "default_double_click")]
+    pub double_click: String,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -414,6 +430,8 @@ impl Default for PopupConfig {
             plain_paste_hotkey: String::new(),
             layout: default_layout(),
             clips_per_set: default_clips_per_set(),
+            middle_click: default_middle_click(),
+            double_click: default_double_click(),
             extra: BTreeMap::new(),
         }
     }

@@ -61,6 +61,8 @@ struct Rig {
     cmds: mpsc::Receiver<UiCmd>,
     events: mpsc::Sender<UiEvent>,
     history: Option<CompactRequest>,
+    /// The egui clock, so that clicks can be spaced.
+    time: f64,
 }
 
 impl Rig {
@@ -91,6 +93,7 @@ impl Rig {
             cmds,
             events,
             history: None,
+            time: 0.0,
         };
         rig.open();
         rig
@@ -169,8 +172,10 @@ impl Rig {
                 egui::vec2(480.0, 900.0),
             )),
             events: std::mem::take(&mut self.input),
+            time: Some(self.time),
             ..egui::RawInput::default()
         };
+        self.time += 1.0 / 60.0;
         let app = &mut self.app;
         let mut output = self.ctx.run_ui(raw, |ui| {
             app.logic(ui.ctx(), WindowKind::Popup);
@@ -209,16 +214,21 @@ impl Rig {
     /// What the daemon was asked to paste or run, once the popup has been
     /// hidden for long enough.
     fn sent(&mut self) -> Vec<UiCmd> {
+        self.sent_and(|_| false)
+    }
+
+    fn sent_and(&mut self, also: fn(&UiCmd) -> bool) -> Vec<UiCmd> {
         self.show();
         thread::sleep(Duration::from_millis(170));
         self.show();
         self.cmds()
             .into_iter()
             .filter(|cmd| {
-                matches!(
-                    cmd,
-                    UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..) | UiCmd::ExecPermanent(_)
-                )
+                also(cmd)
+                    || matches!(
+                        cmd,
+                        UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..) | UiCmd::ExecPermanent(_)
+                    )
             })
             .collect()
     }
@@ -515,6 +525,154 @@ fn every_configurable_action_reports_its_chord_in_readable_form() {
         assert_eq!(shown(name).as_deref(), Some(text), "{name}");
     }
     assert_eq!(CONFIG_ACTIONS.len(), 32);
+}
+
+/// A popup whose saved `popup` settings are `popup`, with two rows.
+fn configured(sets: bool, popup: &Value) -> Rig {
+    let mut rig = Rig::new(sets);
+    rig.push(UiEvent::Config(json!({"config": {"popup": popup}})));
+    rig.show();
+    rig.rows(&[row(1), row(2)]);
+    rig
+}
+
+impl Rig {
+    fn at(&mut self, label: &str) -> egui::Pos2 {
+        self.show()
+            .iter()
+            .find(|p| p.text == label)
+            .unwrap_or_else(|| panic!("{label} is painted"))
+            .rect
+            .center()
+    }
+
+    fn click(&mut self, label: &str, button: egui::PointerButton) {
+        let pos = self.at(label);
+        self.input.push(egui::Event::PointerMoved(pos));
+        self.show();
+        for pressed in [true, false] {
+            self.input.push(egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            self.show();
+        }
+    }
+
+    /// Commands that act on a clip, as sent so far.
+    fn acted(&mut self) -> Vec<UiCmd> {
+        self.sent_and(|cmd| matches!(cmd, UiCmd::PinClip(..) | UiCmd::DeleteClip(_)))
+    }
+
+    /// Let `seconds` of the egui clock pass.
+    fn wait(&mut self, seconds: f64) {
+        self.time += seconds;
+        self.show();
+    }
+}
+
+const PRIMARY: egui::PointerButton = egui::PointerButton::Primary;
+const MIDDLE: egui::PointerButton = egui::PointerButton::Middle;
+
+#[test]
+fn a_click_pastes_whatever_enter_is_bound_to() {
+    for sets in [true, false] {
+        let mut rig = configured(
+            sets,
+            &json!({"keys": {"paste": "ctrl+k", "remove": "enter"}}),
+        );
+        rig.click("clip 2", PRIMARY);
+        let sent = rig.acted();
+        assert_eq!(pasted(&sent), id(2), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_middle_click_does_nothing_by_default() {
+    for sets in [true, false] {
+        let mut rig = configured(sets, &json!({}));
+        rig.click("clip 2", MIDDLE);
+        assert_eq!(rig.acted(), vec![], "sets={sets}");
+    }
+}
+
+#[test]
+fn a_configured_middle_click_acts_on_its_row() {
+    for sets in [true, false] {
+        for (action, expected) in [
+            ("pin", UiCmd::PinClip(id(2), true)),
+            ("remove", UiCmd::DeleteClip(id(2))),
+        ] {
+            let mut rig = configured(sets, &json!({"middle_click": action}));
+            rig.click("clip 2", MIDDLE);
+            assert_eq!(rig.acted(), vec![expected], "sets={sets} {action}");
+        }
+        for action in ["paste", "paste_plain"] {
+            let mut rig = configured(sets, &json!({"middle_click": action}));
+            rig.click("clip 2", MIDDLE);
+            let sent = rig.acted();
+            match (action, sent.as_slice()) {
+                ("paste", [UiCmd::PasteClipTo(clip, ..)])
+                | ("paste_plain", [UiCmd::PasteClipAs(clip, _, _, _, TextTransform::Plain)]) => {
+                    assert_eq!(*clip, id(2), "sets={sets}");
+                }
+                _ => panic!("sets={sets} {action}: {sent:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_middle_click_runs_a_permanent_clip_but_never_deletes_it() {
+    for (action, expected) in [
+        ("paste", vec![UiCmd::ExecPermanent(id(1002))]),
+        ("paste_plain", vec![UiCmd::ExecPermanent(id(1002))]),
+        ("remove", vec![]),
+        ("pin", vec![]),
+    ] {
+        let mut rig = configured(false, &json!({"middle_click": action}));
+        rig.permanents(3);
+        rig.app.config().lock().expect("config").perm_source = Some(0);
+        rig.show();
+        rig.click("Permanent 2", MIDDLE);
+        assert_eq!(rig.acted(), expected, "{action}");
+    }
+}
+
+#[test]
+fn a_single_click_waits_when_a_double_click_has_its_own_action() {
+    for sets in [true, false] {
+        let mut rig = configured(sets, &json!({"double_click": "pin"}));
+        rig.click("clip 2", PRIMARY);
+        assert_eq!(rig.acted(), vec![], "sets={sets}: nothing before the delay");
+        rig.wait(0.4);
+        assert_eq!(pasted(&rig.acted()), id(2), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_double_click_runs_its_action_and_does_not_paste() {
+    for sets in [true, false] {
+        let mut rig = configured(sets, &json!({"double_click": "remove"}));
+        rig.click("clip 2", PRIMARY);
+        rig.click("clip 2", PRIMARY);
+        rig.wait(0.4);
+        assert_eq!(rig.acted(), vec![UiCmd::DeleteClip(id(2))], "sets={sets}");
+    }
+}
+
+#[test]
+fn a_waiting_click_dies_with_the_popup() {
+    let mut rig = configured(true, &json!({"double_click": "pin"}));
+    rig.click("clip 2", PRIMARY);
+    rig.down(egui::Key::Escape, egui::Modifiers::NONE);
+    rig.up(egui::Key::Escape);
+    rig.open();
+    rig.rows(&[row(1), row(2)]);
+    rig.wait(0.4);
+    assert_eq!(rig.acted(), vec![]);
 }
 
 /// The colour each painted `text` shows in.

@@ -125,6 +125,71 @@ struct Footer {
     download: Option<String>,
 }
 
+/// How a clip row was clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Click {
+    /// The primary button; `double` on the second click of a double click.
+    Primary {
+        double: bool,
+    },
+    Middle,
+    /// Activated without the mouse (keyboard focus, accessibility).
+    Activate,
+}
+
+impl Click {
+    /// How `response` was clicked this pass, if it was.
+    pub(super) fn of(response: &egui::Response) -> Option<Self> {
+        if response.middle_clicked() {
+            Some(Self::Middle)
+        } else if response.clicked_by(egui::PointerButton::Primary) {
+            (!response.triple_clicked()).then(|| Self::Primary {
+                double: response.double_clicked(),
+            })
+        } else {
+            response.clicked().then_some(Self::Activate)
+        }
+    }
+}
+
+/// A single click held back for the double-click delay.
+#[derive(Debug)]
+pub(super) struct PendingClick {
+    /// The paste it asks for, which also names the clip.
+    paste: popup::VmEffect,
+    /// Egui time at which it runs.
+    due: f64,
+}
+
+/// The action a `popup.middle_click` or `popup.double_click` value names.
+fn click_action(name: &str) -> Option<keymap::Action> {
+    match name {
+        "paste" => Some(keymap::Action::Paste),
+        "paste_plain" => Some(keymap::Action::PasteInto),
+        "pin" => Some(keymap::Action::Pin),
+        "edit" => Some(keymap::Action::Edit),
+        "remove" => Some(keymap::Action::Remove),
+        _ => None,
+    }
+}
+
+/// The key press as the popup and the key editor name it, or `None` for a key
+/// that cannot be bound.
+pub(super) fn key_event(
+    key: egui::Key,
+    physical_key: Option<egui::Key>,
+    modifiers: egui::Modifiers,
+) -> Option<keymap::KeyEvent> {
+    let key = shortcut_key(key, physical_key, modifiers);
+    Some(keymap::KeyEvent {
+        key: PopupApp::egui_key_to_chord_name(key)?,
+        ctrl: modifiers.ctrl,
+        alt: modifiers.alt,
+        shift: modifiers.shift,
+        super_key: modifiers.mac_cmd,
+    })
+}
+
 /// The non-interactive text of a list row, so clicks reach the row.
 pub(super) fn row_text(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
     ui.add(egui::Label::new(egui::RichText::new(text).color(color)).selectable(false));
@@ -275,7 +340,7 @@ impl PopupApp {
             self.feed(Event::Key);
         }
         let widget_focused = !search_focused && ctx.memory(|m| m.focused().is_some());
-        let pressed: Vec<(String, bool, bool, bool, bool, bool)> = {
+        let pressed: Vec<(keymap::KeyEvent, bool)> = {
             let mut out = Vec::new();
             for event in events {
                 if self.qr.ignore_escape_repeat(event) {
@@ -298,33 +363,23 @@ impl PopupApp {
                     if widget_focused && (*key == egui::Key::Enter || *key == egui::Key::Space) {
                         continue;
                     }
-                    let key = shortcut_key(*key, *physical_key, *modifiers);
-                    let Some(name) = Self::egui_key_to_chord_name(key) else {
+                    let Some(event) = key_event(*key, *physical_key, *modifiers) else {
                         continue;
                     };
-                    let ctrl = modifiers.ctrl;
-                    let alt = modifiers.alt;
-                    let shift = modifiers.shift;
-                    let super_key = modifiers.mac_cmd;
-                    out.push((name, ctrl, alt, shift, super_key, *repeat));
+                    out.push((event, *repeat));
                 }
             }
             out
         };
-        for (name, ctrl, alt, shift, super_key, repeat) in pressed {
-            let editing = search_focused && !ctrl && !alt && !super_key;
-            if editing && !popup::forwards_key_when_editing(&name) && !name.starts_with('F') {
+        for (event, repeat) in pressed {
+            let name = event.key.as_str();
+            let unmodified = !event.ctrl && !event.alt && !event.super_key;
+            let editing = search_focused && unmodified;
+            if editing && !popup::forwards_key_when_editing(name) && !name.starts_with('F') {
                 continue;
             }
-            let event = keymap::KeyEvent {
-                key: name.clone(),
-                ctrl,
-                alt,
-                shift,
-                super_key,
-            };
             let permanent = self.permanent_view();
-            if name == "Backspace" && !ctrl && !alt && !super_key {
+            if name == "Backspace" && unmodified {
                 self.vm.query.pop();
                 self.reconcile_query();
                 self.request_reveal(ctx);
@@ -365,6 +420,82 @@ impl PopupApp {
         // window; without this its next press would count as held.
         if !self.shell.desired().popup_open {
             ctx.input_mut(|input| input.keys_down.clear());
+        }
+    }
+
+    /// Run what a click on a clip row asks for. `select` makes that row the
+    /// selected one. The list does not scroll to it: the second click of a
+    /// double click must find the row where the first one did.
+    pub(super) fn click_row(
+        &mut self,
+        ctx: &egui::Context,
+        click: Click,
+        select: impl FnOnce(&mut Self),
+    ) {
+        let setting = |key: &str, default: &str| {
+            self.config
+                .lock()
+                .ok()
+                .and_then(|config| Some(config.doc.as_ref()?.get(key)?.as_str()?.to_owned()))
+                .unwrap_or_else(|| default.to_owned())
+        };
+        let middle = setting("popup.middle_click", "none");
+        let double = setting("popup.double_click", "paste");
+        if click == Click::Middle && click_action(&middle).is_none() {
+            return;
+        }
+        let reveal = self.sets_reveal;
+        select(self);
+        let permanent = self.permanent_view();
+        if click == Click::Middle {
+            self.pending_click = None;
+            if let Some(action) = click_action(&middle) {
+                let effect = self.layout_action(action, permanent);
+                self.apply_effect(effect);
+            }
+            self.sets_reveal = reveal;
+            self.last_reveal = self.compute_reveal_key();
+            return;
+        }
+        let paste = self.layout_action(keymap::Action::Paste, permanent);
+        self.sets_reveal = reveal;
+        self.last_reveal = self.compute_reveal_key();
+        if click == Click::Activate || double == "paste" {
+            self.pending_click = None;
+            self.apply_effect(paste);
+            return;
+        }
+        let second = click == (Click::Primary { double: true })
+            && self
+                .pending_click
+                .as_ref()
+                .is_some_and(|pending| pending.paste == paste);
+        if second {
+            self.pending_click = None;
+            if let Some(action) = click_action(&double) {
+                let effect = self.layout_action(action, permanent);
+                self.apply_effect(effect);
+            }
+        } else {
+            let now = ctx.input(|input| input.time);
+            let delay = ctx.options(|options| options.input_options.max_double_click_delay);
+            self.pending_click = Some(PendingClick {
+                paste,
+                due: now + delay,
+            });
+        }
+    }
+
+    /// Paste for a click that no second click followed in time.
+    fn run_due_click(&mut self, ctx: &egui::Context) {
+        let Some(due) = self.pending_click.as_ref().map(|pending| pending.due) else {
+            return;
+        };
+        let left = due - ctx.input(|input| input.time);
+        if left > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        } else if let Some(pending) = self.pending_click.take() {
+            self.apply_effect(pending.paste);
         }
     }
 
@@ -511,13 +642,14 @@ impl PopupApp {
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
         self.qr.begin_frame();
         if self.qr.visible() {
+            self.pending_click = None;
             egui::CentralPanel::default().show(ui, |ui| self.render_qr(ui));
             return;
         }
         let events = ui.input(|input| input.events.clone());
         let mut query = self.vm.query.clone();
-        let mut clicked_row: Option<usize> = Option::None;
-        let mut clicked_perm_row: Option<usize> = Option::None;
+        let mut clicked_row: Option<(usize, Click)> = Option::None;
+        let mut clicked_perm_row: Option<(usize, Click)> = Option::None;
         let mut perm_tab_click: Option<Option<usize>> = None;
         let mut pin_row: Option<usize> = Option::None;
         let mut delete_row: Option<usize> = Option::None;
@@ -690,8 +822,8 @@ impl PopupApp {
                                 {
                                     response.scroll_to_me(None);
                                 }
-                                if response.clicked() {
-                                    clicked_perm_row = Some(*row);
+                                if let Some(click) = Click::of(&response) {
+                                    clicked_perm_row = Some((*row, click));
                                 }
                             }
                         });
@@ -924,8 +1056,8 @@ impl PopupApp {
                                 {
                                     response.scroll_to_me(None);
                                 }
-                                if response.clicked() {
-                                    clicked_row = Some(row);
+                                if let Some(click) = Click::of(&response) {
+                                    clicked_row = Some((row, click));
                                 }
                                 if permanent_result {
                                     continue;
@@ -1084,17 +1216,16 @@ impl PopupApp {
                 }
             }
         }
-        if let Some(row) = clicked_perm_row {
-            let q = self.compact.effective_query(&self.vm.query);
-            let activate = self.config.lock().map_or(None, |mut config| {
-                config.perm_vm.selected = row;
-                config.perm_vm.selected_id(q)
+        // A context menu takes over from a click still waiting.
+        if ui.input(|input| input.pointer.secondary_clicked()) {
+            self.pending_click = None;
+        }
+        if let Some((row, click)) = clicked_perm_row {
+            self.click_row(ui.ctx(), click, |app| {
+                if let Ok(mut config) = app.config.lock() {
+                    config.perm_vm.selected = row;
+                }
             });
-            if let Some(id) = activate {
-                self.apply_effect(popup::VmEffect::ExecPermanent(id));
-            } else {
-                self.request_reveal(ui.ctx());
-            }
         }
         if let Some(row) = pin_row {
             if let Some(id) = self
@@ -1119,19 +1250,10 @@ impl PopupApp {
                 self.send(ipc_bridge::UiCmd::DeleteClip(id));
             }
         }
-        // One click pastes the row, like Enter on it.
-        if let Some(row) = clicked_row {
-            self.vm.selected = row;
-            let effect = self.vm.on_key(keymap::KeyEvent {
-                key: "Enter".to_string(),
-                ctrl: false,
-                alt: false,
-                shift: false,
-                super_key: false,
-            });
-            self.apply_effect(effect);
+        if let Some((row, click)) = clicked_row {
+            self.click_row(ui.ctx(), click, |app| app.vm.selected = row);
         }
-        self.apply_sets_clicks(sets_clicks);
+        self.apply_sets_clicks(ui.ctx(), sets_clicks);
         if let Some(id) = make_permanent_row {
             self.open_make_permanent(id);
         }
@@ -1141,6 +1263,7 @@ impl PopupApp {
         if let Some((id, transform)) = paste_as {
             self.pick_transformed(id, transform);
         }
+        self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.
         if self.make_permanent.is_none() && !self.qr.visible() {
             self.handle_keys(ui.ctx(), search_focused, &events);
