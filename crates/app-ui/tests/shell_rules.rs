@@ -401,6 +401,7 @@ fn push(source: &str, toggle: bool, target: Option<u64>, gesture: Option<u64>) -
         gesture,
         x11_time: None,
         activation_token: None,
+        group: None,
     }))
 }
 
@@ -627,6 +628,7 @@ fn r1_hotkey_push_while_closed_opens_with_the_press_context() {
         gesture: Some(9),
         x11_time: Some(1_234),
         activation_token: Some("token".to_string()),
+        group: None,
     }));
     run(vec![
         Case::new("target and gesture", false).ev(

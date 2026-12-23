@@ -2,6 +2,9 @@
 //! tray, the shell state machine and the two egui windows (popup and
 //! Settings). `logic` runs on every pass, hidden or not; `ui` only paints.
 
+mod auto_group;
+#[cfg(test)]
+mod auto_group_tests;
 mod colour_ui;
 mod compact;
 mod edit_ui;
@@ -252,6 +255,7 @@ pub struct PopupApp {
     sets_layout: bool,
     /// Scroll the selected line of the `sets` layout into view.
     sets_reveal: bool,
+    auto_group: auto_group::AutoGroup,
     /// The open "Make permanent…" form.
     make_permanent: Option<sets_ui::MakePermanent>,
     /// History clips marked to be pasted or deleted together.
@@ -343,6 +347,7 @@ impl PopupApp {
             sets: crate::clip_sets::ClipSets::default(),
             sets_layout: true,
             sets_reveal: false,
+            auto_group: auto_group::AutoGroup::default(),
             make_permanent: None,
             marks: marks_ui::Marks::default(),
             edit: None,
@@ -437,6 +442,13 @@ impl PopupApp {
             }
             _ => None,
         };
+        // The group to open on, for the openings the user asks for. A tray
+        // click names none.
+        let auto_group = match &event {
+            Event::Bridge(UiEvent::ShowPopup(show)) if !show.toggle => Some(show.group.clone()),
+            Event::TrayToggle => Some(None),
+            _ => None,
+        };
         let was_open = self.shell.desired().popup_open;
         let old_error = self.shell.error().map(str::to_owned);
         let error_kind = matches!(
@@ -493,7 +505,12 @@ impl PopupApp {
         if error_shown {
             self.record(&TraceEvent::Error);
         }
+        // Every opening, also a press on the popup already open.
+        let auto_group = auto_group.filter(|_| effects.contains(&Effect::SelectNewest));
         self.apply_effects(effects);
+        if let Some(group) = auto_group {
+            self.auto_switch(group);
+        }
         if !was_open && is_open {
             self.send(UiCmd::ListPermanents);
             self.send(UiCmd::PermGroups);
@@ -812,6 +829,8 @@ impl PopupApp {
                         body.get("paste_select").and_then(Value::as_bool) == Some(false);
                     config.capture_program_unknown =
                         body.get("capture_program").and_then(Value::as_bool) == Some(false);
+                    config.target_program_unknown =
+                        body.get("target_program").and_then(Value::as_bool) == Some(false);
                     config.hotkey_command = body
                         .pointer("/caps/popup_hotkey_command")
                         .and_then(Value::as_str)
@@ -1025,6 +1044,7 @@ impl PopupApp {
                 }
                 self.refresh_tray_permanents();
                 self.refresh_search();
+                self.groups_arrived();
             }
             UiEvent::PermanentMade => self.make_permanent_done(None),
             UiEvent::MakePermanentFailed(message) => self.make_permanent_done(Some(message)),

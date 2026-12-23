@@ -92,21 +92,26 @@ export const helloRequest = (id: string, token: string): Envelope =>
 export const pingRequest = (id: string): Envelope => req(id, 'ping', {});
 export const configGetRequest = (id: string): Envelope => req(id, 'config.get', {});
 export const eventsSubscribeRequest = (id: string): Envelope =>
-  req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'] });
+  // `programs`: presses and pastes name the program in front.
+  req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'], programs: true });
 export const permanentListRequest = (id: string): Envelope => req(id, 'permanent.list', {});
 export const permanentExecRequest = (id: string, permanent: string): Envelope =>
   req(id, 'permanent.exec', { id: permanent });
 /** Answer to the daemon's `paste.assist` (pasteplan.ts AssistDone). */
 export const pasteAssistChunkRequest = (id: string, assist: number, seq: number): Envelope =>
   req(id, 'paste.assist_chunk', { id: assist, seq });
-export const pasteAssistDoneRequest = (id: string, done: { id: number; ok: boolean; injected: boolean; error?: string; token?: string }): Envelope =>
+export const pasteAssistDoneRequest = (id: string, done: { id: number; ok: boolean; injected: boolean; error?: string; token?: string; programs?: string[] }): Envelope =>
   req(id, 'paste.assist_done', done);
 /** Answer to the daemon's `clipboard.clear_if` (pasteplan.ts ClearDone). */
 export const clipboardClearDoneRequest = (id: string, done: { id: number; result: string; token?: string }): Envelope =>
   req(id, 'clipboard.clear_done', done);
-export const hotkeyFiredRequest = (id: string, hotkeyId: number, focusedPopupPid: number | null = null): Envelope =>
-  req(id, 'hotkey.fired', focusedPopupPid !== null && Number.isSafeInteger(focusedPopupPid) && focusedPopupPid > 0
-    ? { id: hotkeyId, focused_popup_pid: focusedPopupPid } : { id: hotkeyId });
+export const hotkeyFiredRequest = (id: string, hotkeyId: number, focusedPopupPid: number | null = null, programs: string[] = []): Envelope =>
+  req(id, 'hotkey.fired', {
+    id: hotkeyId,
+    ...(focusedPopupPid !== null && Number.isSafeInteger(focusedPopupPid) && focusedPopupPid > 0
+      ? { focused_popup_pid: focusedPopupPid } : {}),
+    ...(programs.length > 0 ? { programs } : {}),
+  });
 export const hotkeyConflictRequest = (id: string, chord: string, reason: string): Envelope =>
   req(id, 'hotkey.conflict', { chord, reason });
 /** `chord` registered after an earlier conflict: the daemon drops its note. */

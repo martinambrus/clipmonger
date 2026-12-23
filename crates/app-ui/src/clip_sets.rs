@@ -373,6 +373,25 @@ impl ClipSets {
         }
     }
 
+    /// Open the permanent group `name` with its first clip selected, or
+    /// close the open one for `None`. `false` when there is no such group.
+    pub fn show_group(&mut self, name: Option<&str>) -> bool {
+        let Some(name) = name else {
+            self.open_group = None;
+            self.selected = None;
+            return true;
+        };
+        let Some(group) = self.groups.iter().position(|group| group.name == name) else {
+            return false;
+        };
+        self.open_group = Some(group);
+        self.selected = Some(match self.groups[group].clips.first() {
+            Some((id, _)) => Key::Permanent(*id),
+            None => Key::GroupHeader(group),
+        });
+        true
+    }
+
     /// Activate line `index` of `items`: open a set or a group, or ask to
     /// paste or run a clip.
     pub fn activate(&mut self, items: &[Item], index: usize) -> Activation {

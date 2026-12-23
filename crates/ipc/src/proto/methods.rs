@@ -417,6 +417,10 @@ pub struct ShowPopupEvent {
     /// Wayland xdg-activation token for the press when provided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_token: Option<String>,
+    /// Permanent group to open the popup on: the one last used with the
+    /// program in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 /// Empty params for `popup.open` (no gesture, no target).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

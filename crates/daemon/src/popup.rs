@@ -273,6 +273,11 @@ impl DaemonState {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         let mut result = serde_json::json!({"pasted": true, "injected": injected});
+        if injected {
+            if let Some(program) = answer["programs"][0].as_str() {
+                result["program"] = serde_json::Value::from(program);
+            }
+        }
         if !injected {
             result["toast"] = serde_json::Value::from(PRESS_CTRL_V_TOAST);
         }
@@ -352,6 +357,18 @@ impl DaemonState {
             trigger.last_assist = None;
         }
         echo
+    }
+
+    /// Whether a connected extension says which program is in front.
+    #[cfg(linux_wayland)]
+    pub(crate) fn extension_names_programs(&self) -> bool {
+        self.popup.lock().is_ok_and(|trigger| {
+            trigger.hub.as_ref().is_some_and(|hub| {
+                hub.subscribers(PASTE_ASSIST_TOPIC)
+                    .iter()
+                    .any(|extension| extension.params["programs"] == true)
+            })
+        })
     }
 
     /// The extension's `paste.assist_done`: hand it to the waiting paste.
@@ -448,13 +465,22 @@ impl DaemonState {
     /// The GNOME extension's press report. `focused_popup_pid` is the
     /// process of the focused Shell window titled like the popup; when it is
     /// the subscribed UI, the popup is in front and the press hides it
-    /// (`toggle`, as on Windows and X11).
-    pub fn trigger_extension_press(&self, focused_popup_pid: Option<u32>) -> bool {
+    /// (`toggle`, as on Windows and X11). `program` names the focused window.
+    // `press_target` returns a plain pair on the platforms without X11.
+    #[allow(clippy::useless_conversion)]
+    pub fn trigger_extension_press(
+        &self,
+        focused_popup_pid: Option<u32>,
+        program: Option<String>,
+    ) -> bool {
         self.trigger_popup_with(
             PopupSource::Press,
             Instant::now(),
             |ui| {
-                extension_press_decision(ui, focused_popup_pid).unwrap_or_else(|| press_target(ui))
+                let mut press = extension_press_decision(ui, focused_popup_pid)
+                    .map_or_else(|| Press::from(press_target(ui)), Press::from);
+                press.extension_program = program;
+                press
             },
             &mut clipmonger_core::entropy::random_u64,
         )
@@ -474,11 +500,11 @@ impl DaemonState {
         )
     }
 
-    fn trigger_popup_with<F>(
+    fn trigger_popup_with<F, C: Into<Press>>(
         &self,
         source: PopupSource,
         now: Instant,
-        capture: impl FnOnce(Option<&SubscriberInfo>) -> (Option<u64>, bool),
+        capture: impl FnOnce(Option<&SubscriberInfo>) -> C,
         draw: &mut F,
     ) -> bool
     where
@@ -493,11 +519,11 @@ impl DaemonState {
         )
     }
 
-    fn trigger_popup_with_activation<F>(
+    fn trigger_popup_with_activation<F, C: Into<Press>>(
         &self,
         source: PopupSource,
         now: Instant,
-        capture: impl FnOnce(Option<&SubscriberInfo>) -> (Option<u64>, bool),
+        capture: impl FnOnce(Option<&SubscriberInfo>) -> C,
         draw: &mut F,
         activation: clipmonger_platform::types::HotkeyActivation,
     ) -> bool
@@ -523,11 +549,26 @@ impl DaemonState {
             return false;
         };
         let ui = hub.subscribers(SHOW_POPUP_TOPIC).into_iter().next();
-        let (target, toggle) = match source {
-            PopupSource::Press => capture(ui.as_ref()),
-            PopupSource::Request => (None, false),
+        let press = match source {
+            PopupSource::Press => capture(ui.as_ref()).into(),
+            PopupSource::Request => Press::default(),
             // The popup in front is no target; the request only raises it.
-            PopupSource::CliRequest => (capture(ui.as_ref()).0, false),
+            PopupSource::CliRequest => Press {
+                toggle: false,
+                ..capture(ui.as_ref()).into()
+            },
+        };
+        let Press {
+            target,
+            toggle,
+            program,
+            extension_program,
+        } = press;
+        let group = if toggle || source == PopupSource::Request || !self.auto_switch_on() {
+            None
+        } else {
+            let program = self.program_of_press(target, program, extension_program);
+            self.auto_switch_group(program.as_deref())
         };
         let gesture = if source == PopupSource::Press && !toggle {
             let at_ms = crate::now_ms();
@@ -560,6 +601,7 @@ impl DaemonState {
             gesture,
             x11_time: activation.x11_time,
             activation_token: activation.activation_token,
+            group,
         };
         let params = serde_json::to_value(&event).unwrap_or_default();
         if hub.publish_or_hold(SHOW_POPUP_TOPIC, params) > 0 {
@@ -1034,6 +1076,28 @@ impl PermanentChords {
     }
 }
 
+/// What a popup press captured.
+#[derive(Default)]
+struct Press {
+    target: Option<u64>,
+    /// The popup is in front: hide it.
+    toggle: bool,
+    /// Program of the target, where capturing it read that.
+    program: Option<String>,
+    /// Program in front as the GNOME extension reported it.
+    extension_program: Option<String>,
+}
+
+impl From<(Option<u64>, bool)> for Press {
+    fn from((target, toggle): (Option<u64>, bool)) -> Self {
+        Self {
+            target,
+            toggle,
+            ..Self::default()
+        }
+    }
+}
+
 /// Paste target of a press, and whether the press should hide the popup
 /// instead (the UI's popup is the window in front).
 #[cfg(all(windows, feature = "backend-windows"))]
@@ -1112,19 +1176,22 @@ fn x11_press_target_for_ui(
 
 /// Paste target of a press, unless the registered X11 popup is foreground.
 #[cfg(linux_x11)]
-fn press_target(ui: Option<&SubscriberInfo>) -> (Option<u64>, bool) {
+fn press_target(ui: Option<&SubscriberInfo>) -> Press {
     use clipmonger_platform::types::PlatformHandle;
     if std::env::var_os("DISPLAY").is_none() {
-        return (None, false);
+        return Press::default();
     }
-    let target = clipmonger_backend_x11::X11Foreground::connect(None)
+    let captured = clipmonger_backend_x11::X11Foreground::connect(None)
         .and_then(|foreground| foreground.capture_target())
         .ok();
-    let target = match target.map(|target| target.handle) {
-        Some(PlatformHandle::X11Window(window)) => Some(window),
-        _ => None,
+    let (target, program) = match captured.map(|target| (target.handle, target.app.exe)) {
+        Some((PlatformHandle::X11Window(window), exe)) => (Some(window), Some(exe)),
+        _ => (None, None),
     };
-    x11_press_target_for_ui(target, ui)
+    Press {
+        program,
+        ..x11_press_target_for_ui(target, ui).into()
+    }
 }
 
 /// macOS: the frontmost app (its pid) is the paste target; when that is
@@ -2604,7 +2671,7 @@ mod tests {
         assert!(state.trigger_popup_with(
             PopupSource::Request,
             now,
-            |_| panic!("request captures no target"),
+            |_| -> (Option<u64>, bool) { panic!("request captures no target") },
             &mut draw
         ));
         let (stream, request) = next_show(stream, Duration::from_secs(2)).expect("request");
@@ -2621,7 +2688,7 @@ mod tests {
         assert!(!state.trigger_popup_with(
             PopupSource::Press,
             now,
-            |_| panic!("debounced press captures no target"),
+            |_| -> (Option<u64>, bool) { panic!("debounced press captures no target") },
             &mut draw
         ));
         assert_eq!(

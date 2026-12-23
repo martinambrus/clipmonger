@@ -102,7 +102,9 @@ const req = (id, method, params) => ({ v: IPC_VERSION, id, kind: 'req', method, 
 export const helloRequest = (id, token) => req(id, 'hello', { min: 1, max: 1, token, client: 'gnome-ext' });
 export const pingRequest = (id) => req(id, 'ping', {});
 export const configGetRequest = (id) => req(id, 'config.get', {});
-export const eventsSubscribeRequest = (id) => req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'] });
+export const eventsSubscribeRequest = (id) => 
+// `programs`: presses and pastes name the program in front.
+req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'], programs: true });
 export const permanentListRequest = (id) => req(id, 'permanent.list', {});
 export const permanentExecRequest = (id, permanent) => req(id, 'permanent.exec', { id: permanent });
 /** Answer to the daemon's `paste.assist` (pasteplan.ts AssistDone). */
@@ -110,8 +112,12 @@ export const pasteAssistChunkRequest = (id, assist, seq) => req(id, 'paste.assis
 export const pasteAssistDoneRequest = (id, done) => req(id, 'paste.assist_done', done);
 /** Answer to the daemon's `clipboard.clear_if` (pasteplan.ts ClearDone). */
 export const clipboardClearDoneRequest = (id, done) => req(id, 'clipboard.clear_done', done);
-export const hotkeyFiredRequest = (id, hotkeyId, focusedPopupPid = null) => req(id, 'hotkey.fired', focusedPopupPid !== null && Number.isSafeInteger(focusedPopupPid) && focusedPopupPid > 0
-    ? { id: hotkeyId, focused_popup_pid: focusedPopupPid } : { id: hotkeyId });
+export const hotkeyFiredRequest = (id, hotkeyId, focusedPopupPid = null, programs = []) => req(id, 'hotkey.fired', {
+    id: hotkeyId,
+    ...(focusedPopupPid !== null && Number.isSafeInteger(focusedPopupPid) && focusedPopupPid > 0
+        ? { focused_popup_pid: focusedPopupPid } : {}),
+    ...(programs.length > 0 ? { programs } : {}),
+});
 export const hotkeyConflictRequest = (id, chord, reason) => req(id, 'hotkey.conflict', { chord, reason });
 /** `chord` registered after an earlier conflict: the daemon drops its note. */
 export const hotkeyConflictClearedRequest = (id, chord) => req(id, 'hotkey.conflict', { chord, reason: '', cleared: true });

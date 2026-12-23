@@ -187,7 +187,7 @@ export class PasteAssist {
                         await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null, requestedPasteMethod(undefined, target?.ids ?? []));
                     else
                         this.pressKeys(pasteKeys(method));
-                    return { id, ok: true, injected: true, ...(unsupported ? { method_unsupported: true } : {}) };
+                    return { id, ok: true, injected: true, programs: target?.ids ?? [], ...(unsupported ? { method_unsupported: true } : {}) };
                 }
                 catch { /* fall back to the toast */ }
             }

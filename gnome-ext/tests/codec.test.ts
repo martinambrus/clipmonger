@@ -22,10 +22,12 @@ test('builders: ping / hotkey.fired / hotkey.conflict / capture.report (G-F3/G-F
   assert.deepEqual(JSON.parse(encodeEnvelope(hotkeyFiredRequest('e3', 1))).params, { id: 1 });
   assert.deepEqual(JSON.parse(encodeEnvelope(hotkeyFiredRequest('e3', 1, 4242))).params, { id: 1, focused_popup_pid: 4242 });
   assert.deepEqual(JSON.parse(encodeEnvelope(hotkeyFiredRequest('e3', 1, 0))).params, { id: 1 });
+  assert.deepEqual(JSON.parse(encodeEnvelope(hotkeyFiredRequest('e3', 1, null, ['org.gnome.TextEditor']))).params,
+    { id: 1, programs: ['org.gnome.TextEditor'] });
   const conflict = JSON.parse(encodeEnvelope(hotkeyConflictRequest('e4', 'ctrl+alt+v', 'grabbed')));
   assert.equal(conflict.method, 'hotkey.conflict');
   assert.deepEqual(conflict.params, { chord: 'ctrl+alt+v', reason: 'grabbed' });
-  assert.deepEqual(JSON.parse(encodeEnvelope(eventsSubscribeRequest('e7'))).params, { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'] });
+  assert.deepEqual(JSON.parse(encodeEnvelope(eventsSubscribeRequest('e7'))).params, { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'], programs: true });
   const done = JSON.parse(encodeEnvelope(pasteAssistDoneRequest('e8', { id: 4, ok: true, injected: false })));
   assert.equal(done.method, 'paste.assist_done');
   assert.deepEqual(done.params, { id: 4, ok: true, injected: false });

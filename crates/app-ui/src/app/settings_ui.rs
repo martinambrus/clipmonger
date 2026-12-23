@@ -50,6 +50,8 @@ pub struct ConfigWindowState {
     pub paste_select_unavailable: bool,
     /// The service cannot tell which program copied.
     pub capture_program_unknown: bool,
+    /// The popup cannot tell which program it was opened over.
+    pub target_program_unknown: bool,
     /// Command to bind in the desktop's own shortcut settings when the
     /// desktop does not let apps register global shortcuts (Sway,
     /// Hyprland, COSMIC): from the daemon's `caps.popup_hotkey_command`.
@@ -111,6 +113,7 @@ impl ConfigWindowState {
             clear_history_confirm: false,
             autostart_portable: false,
             paste_select_unavailable: false,
+            target_program_unknown: false,
             capture_program_unknown: false,
             hotkey_command: None,
             autostart_command: None,
@@ -618,6 +621,9 @@ pub fn render_config_viewport(
                             }
                             if no_select {
                                 ui.label(strings::text("config.paste_select_unavailable"));
+                            }
+                            if key == "popup.auto_switch" && config.target_program_unknown {
+                                ui.label(strings::text("config.auto_switch_unavailable"));
                             }
                             if key == "autostart.enabled" {
                                 if let Some(command) = config.autostart_command.clone() {

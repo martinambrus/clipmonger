@@ -107,6 +107,7 @@ fn t211_proto_roundtrips() {
         gesture: Some(99),
         x11_time: None,
         activation_token: None,
+        group: None,
     };
     let wire = serde_json::to_value(&event).expect("serialize");
     assert_eq!(
