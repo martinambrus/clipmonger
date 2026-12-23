@@ -73,8 +73,11 @@ fn cardinal(bytes: &[u8]) -> Option<u32> {
     Some(u32::from_ne_bytes(bytes.get(..4)?.try_into().ok()?))
 }
 
+/// The replies are awaited without a deadline of their own: call this inside
+/// [`crate::session::bounded`], with the same `deadline`.
 pub(crate) fn owner_identities(
     conn: &x11rb14::rust_connection::RustConnection,
+    atoms: &crate::session::Atoms,
     owner: Window,
     deadline: std::time::Instant,
 ) -> Vec<String> {
@@ -83,17 +86,18 @@ pub(crate) fn owner_identities(
     identities(
         owner,
         |window, name| {
-            let atom = crate::session::reply_before(
-                conn,
-                xproto::intern_atom(conn, false, name.as_bytes()).ok()?,
-                deadline,
-            )?
-            .atom;
-            let reply = crate::session::reply_before(
-                conn,
-                xproto::get_property(conn, false, window, atom, 0u32, 0, 256).ok()?,
-                deadline,
-            )?;
+            let atom = match name {
+                "WM_CLASS" => atoms.wm_class,
+                "_GTK_APPLICATION_ID" => atoms.gtk_application_id,
+                "WM_CLIENT_LEADER" => atoms.wm_client_leader,
+                "WM_CLIENT_MACHINE" => atoms.wm_client_machine,
+                "_NET_WM_PID" => atoms.net_wm_pid,
+                _ => return None,
+            };
+            let reply = xproto::get_property(conn, false, window, atom, 0u32, 0, 256)
+                .ok()?
+                .reply()
+                .ok()?;
             (reply.bytes_after == 0).then_some(reply.value)
         },
         &hostname(),

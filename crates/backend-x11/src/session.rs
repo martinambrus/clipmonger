@@ -320,6 +320,9 @@ pub(crate) struct Atoms {
     pub net_wm_pid: Atom,
     pub net_wm_name: Atom,
     pub wm_class: Atom,
+    pub wm_client_leader: Atom,
+    pub wm_client_machine: Atom,
+    pub gtk_application_id: Atom,
 }
 
 impl Atoms {
@@ -353,6 +356,9 @@ impl Atoms {
             net_wm_pid: atom(b"_NET_WM_PID")?,
             net_wm_name: atom(b"_NET_WM_NAME")?,
             wm_class: atom(b"WM_CLASS")?,
+            wm_client_leader: atom(b"WM_CLIENT_LEADER")?,
+            wm_client_machine: atom(b"WM_CLIENT_MACHINE")?,
+            gtk_application_id: atom(b"_GTK_APPLICATION_ID")?,
         })
     }
 

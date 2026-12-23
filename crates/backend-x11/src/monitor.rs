@@ -541,28 +541,22 @@ impl Worker {
     /// Identity of a selection owner, including helper-window fallbacks.
     fn owner_class(&self, selection: Atom) -> String {
         let deadline = std::time::Instant::now() + TRANSFER_TIMEOUT;
-        let owner = xproto::get_selection_owner(&self.conn, selection)
-            .ok()
-            .and_then(|cookie| session::reply_before(&self.conn, cookie, deadline));
-        owner.map_or_else(String::new, |reply| {
-            crate::source_identity::owner_identities(&self.conn, reply.owner, deadline).join("\0")
-        })
-    }
-
-    /// Whether a capture from `selection` with these target names is
-    /// sensitive (denylisted owner class or a password-manager hint).
-    fn is_sensitive(&self, selection: Atom, names: &[String]) -> bool {
-        if names.iter().any(|name| name == PASSWORD_HINT) {
-            return true;
-        }
-        if self.opts.denylist.is_empty() {
-            return false;
-        }
-        let class = self.owner_class(selection).to_lowercase();
-        if class.is_empty() {
-            return false;
-        }
-        clipmonger_platform::paste_policy::program_matches(&[&class], &self.opts.denylist)
+        // Identities read before a stalled reply are kept: one may be denied.
+        let mut ids = Vec::new();
+        session::bounded(&self.conn, deadline, || {
+            let owner = xproto::get_selection_owner(&self.conn, selection)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok());
+            if let Some(reply) = owner {
+                ids = crate::source_identity::owner_identities(
+                    &self.conn,
+                    &self.atoms,
+                    reply.owner,
+                    deadline,
+                );
+            }
+        });
+        ids.join("\0")
     }
 
     fn clipboard_changed(&mut self, initial: bool, mut indicator: Option<String>) -> Result<()> {
@@ -577,7 +571,12 @@ impl Worker {
         let Some(names) = self.selection_offers(self.atoms.clipboard)? else {
             return Ok(());
         };
-        let sensitive = self.is_sensitive(self.atoms.clipboard, &names);
+        let (sensitive, source_apps) = classify_owner(
+            &names,
+            &self.opts.denylist,
+            || (self.source_policy)(),
+            || self.owner_class(self.atoms.clipboard),
+        );
         let offers = names
             .iter()
             .filter(|name| name.as_str() != "TARGETS" && name.as_str() != "TIMESTAMP")
@@ -591,9 +590,7 @@ impl Worker {
         push_event(
             &self.shared,
             CaptureEvent {
-                source_apps: capture_source_apps(!sensitive && (self.source_policy)(), || {
-                    self.owner_class(self.atoms.clipboard)
-                }),
+                source_apps,
                 native_sequence: None,
                 initial,
                 selection_indicator: indicator,
@@ -659,7 +656,13 @@ impl Worker {
             .selection_offers(self.atoms.primary)?
             .unwrap_or_default();
         self.deferred.check_terminal()?;
-        let sensitive = self.is_sensitive(self.atoms.primary, &names);
+        // PRIMARY captures carry no source identities.
+        let (sensitive, _) = classify_owner(
+            &names,
+            &self.opts.denylist,
+            || false,
+            || self.owner_class(self.atoms.primary),
+        );
         let offers = names
             .iter()
             .filter(|name| name.as_str() != "TARGETS" && name.as_str() != "TIMESTAMP")
@@ -803,6 +806,25 @@ fn capture_event_token(event: &xfixes::SelectionNotifyEvent) -> String {
     crate::selection_watch::selection_token(event.owner, event.selection_timestamp)
 }
 
+/// Whether a capture is sensitive (password-manager hint or denylisted owner)
+/// and the source identities it carries, resolving the owner at most once.
+fn classify_owner(
+    names: &[String],
+    denylist: &[String],
+    split: impl FnOnce() -> bool,
+    resolve: impl FnOnce() -> String,
+) -> (bool, Vec<String>) {
+    let class = std::cell::LazyCell::new(resolve);
+    let sensitive = names.iter().any(|name| name == PASSWORD_HINT)
+        || (!denylist.is_empty() && {
+            let class = class.to_lowercase();
+            !class.is_empty()
+                && clipmonger_platform::paste_policy::program_matches(&[&class], denylist)
+        });
+    let source_apps = capture_source_apps(!sensitive && split(), || class.clone());
+    (sensitive, source_apps)
+}
+
 fn capture_source_apps(split: bool, read: impl FnOnce() -> String) -> Vec<String> {
     if !split {
         return Vec::new();
@@ -834,6 +856,30 @@ mod capture_token_tests {
 
 #[cfg(test)]
 mod source_policy_tests {
+    #[test]
+    fn an_owner_is_resolved_at_most_once_per_copy() {
+        let hint = vec![super::PASSWORD_HINT.to_string()];
+        for (names, denylist, split, expected) in [
+            (vec![], vec!["keepass".to_string()], true, 1),
+            (vec![], vec![], true, 1),
+            (vec![], vec!["keepass".to_string()], false, 1),
+            (vec![], vec![], false, 0),
+            (hint, vec!["keepass".to_string()], true, 0),
+        ] {
+            let queries = std::cell::Cell::new(0);
+            super::classify_owner(
+                &names,
+                &denylist,
+                || split,
+                || {
+                    queries.set(queries.get() + 1);
+                    "libreoffice\0".into()
+                },
+            );
+            assert_eq!(queries.get(), expected, "{names:?} {denylist:?} {split}");
+        }
+    }
+
     #[test]
     fn office_split_queries_owner_class_only_when_needed() {
         for split in [false, true] {
