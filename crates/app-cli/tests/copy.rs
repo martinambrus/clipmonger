@@ -55,10 +55,13 @@ fn copy_is_not_sent_to_a_service_that_would_paste_instead() {
     use clipmonger_ipc::proto::IpcError;
     use serde_json::json;
     for command in ["copy", "copy-permanent"] {
-        for status in [
-            Ok(json!({"up":true})),
-            Ok(json!({"paste_params":["transform"]})),
-            Err(IpcError::new("unavailable", "gone".to_string())),
+        for (status, said) in [
+            (Ok(json!({"up":true})), "older"),
+            (Ok(json!({"paste_params":["transform"]})), "older"),
+            (
+                Err(IpcError::new("unavailable", "gone".to_string())),
+                "gone",
+            ),
         ] {
             let (output, requests) =
                 support::run_with_replies(&[command, "chosen-id"], &[], vec![("status", status)]);
@@ -66,7 +69,8 @@ fn copy_is_not_sent_to_a_service_that_would_paste_instead() {
             assert_eq!(methods, ["hello", "status"]);
             assert_eq!(output.status.code(), Some(1));
             assert_eq!(String::from_utf8_lossy(&output.stdout), "");
-            assert!(String::from_utf8_lossy(&output.stderr).contains("older"));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(said), "{said:?} in {stderr}");
         }
     }
 }
