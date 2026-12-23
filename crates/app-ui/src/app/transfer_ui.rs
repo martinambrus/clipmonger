@@ -69,6 +69,18 @@ impl PopupApp {
         }
         self.send(UiCmd::ConfigGet);
     }
+
+    /// Open Settings at the export of `group` alone.
+    pub(super) fn open_group_export(&mut self, group: &str) {
+        self.open_settings(Some("databases"));
+        if let Ok(mut config) = self.config.lock() {
+            config.filter.clear();
+            config.transfer.export_group(group);
+        }
+        self.send(UiCmd::DbInfo(false));
+        self.settings_raise = true;
+        self.feed(crate::shell::Event::Dismiss);
+    }
 }
 
 /// Ask how far the job is when that is due, on whichever tab, and wake up

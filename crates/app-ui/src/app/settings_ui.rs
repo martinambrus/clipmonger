@@ -237,6 +237,7 @@ pub fn render_config_viewport(
     let mut perm_begin_edit: Option<uuid::Uuid> = None;
     let mut perm_select: Option<usize> = None;
     let mut perm_confirm: Option<uuid::Uuid> = None;
+    let mut perm_export: Option<String> = None;
     let mut panel_cmds: Vec<ipc_bridge::UiCmd> = Vec::new();
     let send = |cmd: ipc_bridge::UiCmd| {
         let _ = cmds.send(cmd);
@@ -488,7 +489,10 @@ pub fn render_config_viewport(
                                 )
                                 .clicked()
                             {
-                                perm_send.push(ipc_bridge::UiCmd::PermGroupDelete(name));
+                                perm_send.push(ipc_bridge::UiCmd::PermGroupDelete(name.clone()));
+                            }
+                            if ui.button(strings::text("perm.export_group")).clicked() {
+                                perm_export = Some(name);
                             }
                         }
                         let oversized = config.perm_vm.oversized;
@@ -796,6 +800,12 @@ pub fn render_config_viewport(
     });
     if let Some(index) = perm_select {
         config.perm_vm.select_group(index);
+    }
+    if let Some(name) = perm_export {
+        config.tab = "databases".to_string();
+        config.filter.clear();
+        config.transfer.export_group(&name);
+        db_cmd = Some(ipc_bridge::UiCmd::DbInfo(false));
     }
     if perm_begin_new {
         config.perm_vm.begin_new();

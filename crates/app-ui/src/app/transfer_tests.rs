@@ -5,10 +5,11 @@ use std::sync::{mpsc, Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::rules_test_rig::Window;
-use super::{AppParts, ConfigWindowState, PopupApp, UiCmd, UiEvent, STATUS_PERIOD};
+use super::{AppParts, ConfigWindowState, PopupApp, UiCmd, UiEvent, WindowKind, STATUS_PERIOD};
 use crate::config_model::ConfigDoc;
 use crate::reset_panel::{Request as Reset, Scope};
-use crate::transfer_panel::Request;
+use crate::runner::App;
+use crate::transfer_panel::{Permanents, Request};
 
 fn groups() -> Value {
     json!({"groups": [{"name": "Work", "system": false, "count": 1}]})
@@ -31,12 +32,142 @@ fn popup() -> (PopupApp, mpsc::Receiver<UiCmd>) {
     (app, sent)
 }
 
+fn frame(
+    app: &mut PopupApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Vec<(String, egui::Pos2)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => out.push((
+                text.galley.job.text.clone(),
+                text.pos + text.galley.size() / 2.0,
+            )),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 900.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.ui(ui, WindowKind::Popup));
+    output.textures_delta.clear();
+    let mut texts = Vec::new();
+    output
+        .shapes
+        .iter()
+        .for_each(|s| walk(&s.shape, &mut texts));
+    texts
+}
+
+fn click(app: &mut PopupApp, ctx: &egui::Context, label: &str, button: egui::PointerButton) {
+    frame(app, ctx, Vec::new());
+    let texts = frame(app, ctx, Vec::new());
+    let at = texts
+        .iter()
+        .find(|(text, _)| text == label)
+        .unwrap_or_else(|| panic!("no {label:?} in {texts:#?}"))
+        .1;
+    for pressed in [true, false] {
+        frame(
+            app,
+            ctx,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_group_menu_opens_the_export_of_that_group_alone() {
+    for (tabs, label) in [(false, "Work (1)"), (true, "Work")] {
+        let (app, sent) = popup();
+        let mut app = if tabs {
+            app.with_tabs_layout()
+        } else {
+            app.with_sets_layout()
+        };
+        // The sets layout lists groups once the history has arrived.
+        let tag = sent
+            .try_iter()
+            .filter_map(|cmd| match cmd {
+                UiCmd::CompactHistory(tag) => Some(tag),
+                _ => None,
+            })
+            .last()
+            .expect("a history.compact request");
+        let body = json!({
+            "owner": tag.params.owner, "generation": tag.params.generation,
+            "rows": [], "cursor": null, "done": true, "bytes_read": 0,
+            "candidates": 0, "unpinned_total": 0
+        });
+        app.on_bridge(UiEvent::CompactHistory(tag, Ok(body)));
+        app.on_bridge(UiEvent::PermGroups(groups()));
+        app.on_bridge(UiEvent::Permanents(json!({"permanents": [{
+            "id": uuid::Uuid::from_u128(1).to_string(), "group": "Work", "name": "Sig",
+            "hotkey": null, "kind": "Paste", "body": "x", "js": null,
+            "rev": {"wall_ms": 1, "dev": "d", "ctr": 0}
+        }]})));
+        app.sync_sets();
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, label, egui::PointerButton::Secondary);
+        sent.try_iter().for_each(drop);
+        click(
+            &mut app,
+            &ctx,
+            "Export this group…",
+            egui::PointerButton::Primary,
+        );
+        let want = app.shell.desired();
+        assert!(want.settings_open && !want.popup_open, "tabs={tabs}");
+        assert!(sent.try_iter().any(|cmd| cmd == UiCmd::DbInfo(false)));
+        let config = app.config.lock().unwrap();
+        assert_eq!(config.tab, "databases");
+        let request = config.transfer.export_request(&["Work".to_string()]);
+        assert!(
+            matches!(&request, Some(Request::Export { history: false, settings: false,
+                permanents: Permanents::Groups(names), path, .. })
+                if names == &["Work".to_string()] && path.ends_with("clipmonger-Work.zip")),
+            "{request:?}"
+        );
+    }
+}
+
 fn window(tab: &str) -> Window {
     let mut state = ConfigWindowState::new("transfer-rig".into());
     state.tab = tab.into();
     state.doc = Some(ConfigDoc::from_snapshot(&json!({"config": {}})));
     state.perm_vm.apply_groups(&groups());
     Window::over(Arc::new(Mutex::new(state)))
+}
+
+#[test]
+fn the_permanent_editor_exports_its_group_and_counts_the_clips_it_cannot_list() {
+    let window = window("PermanentClips");
+    window
+        .state
+        .lock()
+        .unwrap()
+        .perm_vm
+        .apply_list(&json!({"permanents": [], "oversized": 2}));
+    assert!(window.shows("2 clips are too large to list here."));
+    window.click("Export this group…", 0);
+    let state = window.state.lock().unwrap();
+    assert_eq!(state.tab, "databases");
+    assert_eq!(state.transfer.groups.iter().collect::<Vec<_>>(), ["Work"]);
+    assert!(!state.transfer.history);
 }
 
 #[test]

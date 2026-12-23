@@ -900,6 +900,7 @@ impl PopupApp {
         let mut clicked_row: Option<(usize, Click)> = Option::None;
         let mut clicked_perm_row: Option<(usize, Click)> = Option::None;
         let mut perm_tab_click: Option<Option<usize>> = None;
+        let mut export_group: Option<String> = None;
         let mut pin_row: Option<usize> = Option::None;
         let mut delete_row: Option<usize> = Option::None;
         let mut search_focused = false;
@@ -1022,10 +1023,9 @@ impl PopupApp {
                             perm_tab_click = Some(None);
                         }
                         for (index, name) in group_names.iter().enumerate() {
-                            if ui
-                                .selectable_label(perm_source == Some(index), name)
-                                .clicked()
-                            {
+                            let tab = ui.selectable_label(perm_source == Some(index), name);
+                            super::sets_ui::group_menu(&tab, name, &mut export_group);
+                            if tab.clicked() {
                                 perm_tab_click = Some(Some(index));
                             }
                         }
@@ -1468,6 +1468,9 @@ impl PopupApp {
             self.request_reveal(ui.ctx());
             // Invalid regex has no scan reply to schedule its status repaint.
             ui.ctx().request_repaint();
+        }
+        if let Some(name) = export_group {
+            self.open_group_export(&name);
         }
         if let Some(tab) = perm_tab_click {
             match tab {
