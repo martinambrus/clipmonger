@@ -126,6 +126,24 @@ fn row_chord(n: u8) -> (String, bool, bool, bool, bool) {
     ((n % 10).to_string(), true, false, false, false)
 }
 
+/// A `popup.keys` entry that was not applied, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedKey {
+    /// The configured action name.
+    pub action: String,
+    /// What is wrong with the entry.
+    pub reason: String,
+}
+
+impl SkippedKey {
+    fn new(action: &str, reason: String) -> Self {
+        Self {
+            action: action.to_string(),
+            reason,
+        }
+    }
+}
+
 /// Binding table from canonical chords to actions.
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
@@ -176,36 +194,74 @@ impl Keymap {
     }
 
     /// Build defaults plus `popup.keys.*` overrides (action name to
-    /// chord text). Unknown action names error, never panic.
+    /// chord text), refusing the whole map for one bad entry.
     ///
     /// # Errors
     /// Returns a message for an unknown action, bad chord, or conflict.
     pub fn from_config_keys(
         keys: &std::collections::BTreeMap<String, String>,
     ) -> Result<Self, String> {
+        let (map, skipped) = Self::from_usable_keys(keys);
+        match skipped.into_iter().next() {
+            Some(bad) => Err(bad.reason),
+            None => Ok(map),
+        }
+    }
+
+    /// Build defaults plus every override that can be applied. An entry with
+    /// an unknown action, a bad chord or a taken chord is left out, and its
+    /// action keeps the default key. Never panics.
+    #[must_use]
+    pub fn from_usable_keys(
+        keys: &std::collections::BTreeMap<String, String>,
+    ) -> (Self, Vec<SkippedKey>) {
+        let mut skipped = Vec::new();
         let mut overrides = Vec::with_capacity(keys.len());
         for (name, chord_text) in keys {
-            let action = CONFIG_ACTIONS
+            let parsed = CONFIG_ACTIONS
                 .iter()
                 .find(|(known, _)| known == name)
-                .map(|(_, action)| *action)
-                .ok_or_else(|| format!("unknown popup action {name}"))?;
-            let event = crate::chord::parse_chord(chord_text).map_err(|error| error.to_string())?;
-            overrides.push((action, event));
+                .ok_or_else(|| format!("unknown popup action {name}"))
+                .and_then(|(_, action)| {
+                    crate::chord::parse_chord(chord_text)
+                        .map(|event| (*action, event))
+                        .map_err(|error| error.to_string())
+                });
+            match parsed {
+                Ok((action, event)) => overrides.push((name, action, event)),
+                Err(reason) => skipped.push(SkippedKey::new(name, reason)),
+            }
         }
+        // Leaving one out brings its default back, which an override accepted
+        // before may have taken: start over until the rest fits.
+        loop {
+            match Self::with_overrides(&overrides) {
+                Ok(map) => return (map, skipped),
+                Err((index, reason)) => {
+                    skipped.push(SkippedKey::new(overrides.remove(index).0, reason));
+                }
+            }
+        }
+    }
+
+    /// The defaults with `overrides`, or the first one whose chord is taken.
+    fn with_overrides(
+        overrides: &[(&String, Action, KeyEvent)],
+    ) -> Result<Self, (usize, String)> {
         let mut map = Self::defaults();
         // Free every overridden action first, so that overrides may trade
         // chords in any order. Row keys come last: they give way to a
         // configuration that already uses their chord.
         map.bindings.retain(|_, bound| {
-            !matches!(bound, Action::Row(_)) && overrides.iter().all(|(action, _)| action != bound)
+            !matches!(bound, Action::Row(_))
+                && overrides.iter().all(|(_, action, _)| action != bound)
         });
-        let overridden: Vec<Action> = overrides.iter().map(|(action, _)| *action).collect();
-        for (action, event) in overrides {
-            map.bind(action, event)?;
+        for (index, (_, action, event)) in overrides.iter().enumerate() {
+            map.bind(*action, event.clone())
+                .map_err(|reason| (index, reason))?;
         }
         for n in 1_u8..=10 {
-            if !overridden.contains(&Action::Row(n)) {
+            if overrides.iter().all(|(_, action, _)| *action != Action::Row(n)) {
                 map.bindings.entry(row_chord(n)).or_insert(Action::Row(n));
             }
         }

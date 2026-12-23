@@ -460,13 +460,18 @@ impl PopupVm {
     /// Apply popup.keys overrides live to the keymap.
     ///
     /// # Errors
-    /// Returns the parse/binding error text for a bad override.
+    /// Returns the entries left out; all others are applied.
     pub fn apply_keys(
         &mut self,
         keys: &std::collections::BTreeMap<String, String>,
-    ) -> Result<(), String> {
-        self.keymap = keymap::Keymap::from_config_keys(keys)?;
-        Ok(())
+    ) -> Result<(), Vec<keymap::SkippedKey>> {
+        let (map, skipped) = keymap::Keymap::from_usable_keys(keys);
+        self.keymap = map;
+        if skipped.is_empty() {
+            Ok(())
+        } else {
+            Err(skipped)
+        }
     }
 
     /// Test exact native shortcut ownership before egui's clipboard translation.

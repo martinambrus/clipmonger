@@ -406,7 +406,7 @@ fn a_reset_to_a_key_in_use_is_refused() {
 fn a_saved_map_that_does_not_load_says_so() {
     let mut editor = Editor::new(&json!({"pin": "ctrl+k", "edit": "ctrl+k"}));
     assert!(editor.says("The saved keys do not load"));
-    assert!(editor.says("the popup uses the default keys"));
+    assert!(editor.says("the default key for each entry that does not load"));
     // Resetting one of the two repairs the map.
     editor.press("Edit", "Reset");
     assert_eq!(editor.staged(), Some(json!({"pin": "ctrl+k"})));

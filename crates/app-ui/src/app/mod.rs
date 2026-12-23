@@ -567,10 +567,13 @@ impl PopupApp {
                     }
                 }
                 Effect::ApplyKeys(keys) => {
-                    // A map that does not load leaves the default keys, as
-                    // Settings says.
-                    if self.vm.apply_keys(&keys).is_err() {
-                        let _ = self.vm.apply_keys(&std::collections::BTreeMap::new());
+                    for skipped in self.vm.apply_keys(&keys).err().into_iter().flatten() {
+                        let _ = clipmonger_core::runtime_log::global_emit(
+                            clipmonger_core::runtime_log::Role::Ui,
+                            clipmonger_core::runtime_log::Severity::Warn,
+                            "popup.key_skipped",
+                            &[("action", &skipped.action), ("reason", &skipped.reason)],
+                        );
                     }
                 }
             }

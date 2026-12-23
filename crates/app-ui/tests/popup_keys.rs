@@ -732,3 +732,46 @@ fn a_third_quick_click_still_toggles_a_header() {
         "three clicks toggle three times, leaving the group open"
     );
 }
+
+fn saved_keys(rig: &mut Rig, keys: &Value) {
+    rig.push(UiEvent::Config(json!({"config": {"popup": {"keys": keys}}})));
+    rig.show();
+    let _ = rig.cmds();
+}
+
+#[test]
+fn a_bad_override_is_skipped_and_the_others_apply() {
+    let mut rig = Rig::with_rows(false, 2);
+    saved_keys(
+        &mut rig,
+        &json!({
+            "edit": "nonsense", "no_such_action": "ctrl+j",
+            "pin": "ctrl+k", "refresh": "ctrl+k"
+        }),
+    );
+    rig.down(egui::Key::K, CTRL);
+    assert_eq!(rig.cmds(), vec![UiCmd::PinClip(id(1), true)]);
+    // The skipped actions stay on their default keys.
+    rig.up(egui::Key::K);
+    rig.down(egui::Key::F5, egui::Modifiers::NONE);
+    assert!(
+        matches!(rig.cmds().as_slice(), [UiCmd::CompactHistory(_)]),
+        "F5 refreshes"
+    );
+}
+
+#[test]
+fn an_override_onto_the_key_of_a_skipped_action_is_skipped_too() {
+    let mut rig = Rig::with_rows(false, 2);
+    // "pin" cannot take F5 from "refresh", so it keeps Ctrl+P, which leaves
+    // "paste" nowhere to move to.
+    saved_keys(
+        &mut rig,
+        &json!({"paste": "ctrl+p", "pin": "F5", "edit": "ctrl+g"}),
+    );
+    rig.down(egui::Key::P, CTRL);
+    assert_eq!(rig.cmds(), vec![UiCmd::PinClip(id(1), true)]);
+    rig.up(egui::Key::P);
+    rig.down(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(pasted(&rig.sent()), id(1));
+}
