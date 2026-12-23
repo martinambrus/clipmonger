@@ -4093,6 +4093,24 @@ impl Store {
         Ok(n)
     }
 
+    /// How many clips [`Self::enforce_retention`] would delete under these
+    /// limits now. Nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Unsupported`] on a recovery handle, or a backend
+    /// error when the trial run fails.
+    pub fn retention_would_remove(&self, limits: &Limits) -> Result<u64, CoreError> {
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        let mut conn = self.lock();
+        // Dropped without a commit, which rolls the trial run back.
+        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        validate_db_keys(&tx)?;
+        enforce_limits(&tx, limits)
+    }
+
     /// Enforce count, byte, and age caps oldest-first (pinned exempt), and
     /// forget tombstones older than a week.
     ///
@@ -4110,15 +4128,7 @@ impl Store {
             let mut conn = self.lock();
             let tx = conn.transaction().map_err(|e| db_err(&e))?;
             validate_db_keys(&tx)?;
-            let mut purged = 0_u64;
-            if limits.max_images == 0 {
-                purged += enforce_count(&tx, limits.max_items, None)?;
-            } else {
-                purged += enforce_count(&tx, limits.max_items, Some(false))?;
-                purged += enforce_count(&tx, limits.max_images, Some(true))?;
-            }
-            purged += enforce_age(&tx, limits.max_age_days, now_ms())?;
-            purged += enforce_bytes(&tx, limits.max_store_bytes)?;
+            let purged = enforce_limits(&tx, limits)?;
             let expired = expired_ids(&tx, now_ms().saturating_sub(TOMBSTONE_MS))?;
             delete_clips(&tx, &expired)?;
             if purged > 0 || !expired.is_empty() {
@@ -5661,6 +5671,20 @@ fn referenced_keys(conn: &Connection) -> Result<HashSet<String>, CoreError> {
 /// A clip in `clips` that holds pictures and nothing else: counted against
 /// `max_images`.
 const PICTURE_ONLY: &str = "EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=clips.id AND p.mime LIKE 'image/%') AND NOT EXISTS(SELECT 1 FROM clip_payloads p WHERE p.clip_id=clips.id AND p.mime NOT LIKE 'image/%')";
+
+/// Every retention cap, applied inside `tx`; how many clips it deleted.
+fn enforce_limits(tx: &rusqlite::Transaction<'_>, limits: &Limits) -> Result<u64, CoreError> {
+    let mut purged = 0_u64;
+    if limits.max_images == 0 {
+        purged += enforce_count(tx, limits.max_items, None)?;
+    } else {
+        purged += enforce_count(tx, limits.max_items, Some(false))?;
+        purged += enforce_count(tx, limits.max_images, Some(true))?;
+    }
+    purged += enforce_age(tx, limits.max_age_days, now_ms())?;
+    purged += enforce_bytes(tx, limits.max_store_bytes)?;
+    Ok(purged)
+}
 
 /// Delete oldest unpinned clips while the live count exceeds `max`.
 fn enforce_count(

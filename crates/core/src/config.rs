@@ -730,6 +730,14 @@ macro_rules! config_env_overrides {
             fn is_empty(&self) -> bool {
                 true $(&& self.$field.is_none())*
             }
+
+            fn keys(&self) -> Vec<&'static str> {
+                let mut keys = Vec::new();
+                $(if self.$field.is_some() {
+                    keys.push(concat!(stringify!($section), ".", stringify!($field)));
+                })*
+                keys
+            }
         }
     };
 }
@@ -961,6 +969,12 @@ impl Config {
         }
         file.env_overrides = ConfigEnvOverrides::default();
         file
+    }
+
+    /// The dotted keys whose value the environment decides.
+    #[must_use]
+    pub fn env_overridden_keys(&self) -> Vec<&'static str> {
+        self.env_overrides.keys()
     }
 
     /// Apply `CLIPMONGER_<SECTION>_<KEY>` overrides (scalars + comma lists).
