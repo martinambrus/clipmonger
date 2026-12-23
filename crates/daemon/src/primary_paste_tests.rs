@@ -158,10 +158,7 @@ fn private_server() -> Option<(Server, String)> {
         .spawn()
     {
         Ok(child) => child,
-        Err(reason) => {
-            eprintln!("SKIP ALL (primary paste): {reason}");
-            return None;
-        }
+        Err(reason) => return skip_without_xvfb(&reason.to_string()),
     };
     let mut server = Server(child);
     let mut number = String::new();
@@ -175,13 +172,20 @@ fn private_server() -> Option<(Server, String)> {
     });
     let number = match ready_rx.recv_timeout(Duration::from_secs(5)) {
         Ok(Ok(number)) if !number.trim().is_empty() => number,
-        result => {
-            eprintln!("SKIP ALL (primary paste): Xvfb startup failed: {result:?}");
-            return None;
-        }
+        result => return skip_without_xvfb(&format!("Xvfb startup failed: {result:?}")),
     };
     let display = format!(":{}", number.trim());
     Some((server, display))
+}
+
+/// Skips, unless the run requires Xvfb.
+fn skip_without_xvfb(reason: &str) -> Option<(Server, String)> {
+    assert!(
+        std::env::var_os("CLIPMONGER_XVFB_REQUIRED").is_none(),
+        "required Xvfb unavailable (primary paste): {reason}"
+    );
+    eprintln!("SKIP ALL (primary paste): {reason}");
+    None
 }
 
 fn scratch_window(display: &str) -> (x11rb::rust_connection::RustConnection, u32) {

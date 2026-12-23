@@ -49,6 +49,8 @@ jobs:
       - name: Xvfb tests ran (not skipped)
         env:
           CLIPMONGER_XVFB_REQUIRED: "1"
+        # bash sets pipefail, so `tee` cannot hide a failing test run.
+        shell: bash
         run: |
           cargo test --locked -p clipmonger-backend-x11 --test xvfb_acceptance -- --nocapture 2>&1 | tee xvfb.log
           if grep -q 'SKIP ALL' xvfb.log; then echo "::error::Xvfb acceptance tests were skipped"; exit 1; fi
