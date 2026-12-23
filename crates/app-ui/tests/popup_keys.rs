@@ -718,3 +718,17 @@ fn row_key_hint_uses_the_row_colour_when_selected() {
         );
     }
 }
+
+#[test]
+fn a_third_quick_click_still_toggles_a_header() {
+    let mut rig = configured(true, &json!({}));
+    rig.permanents(2);
+    assert!(rig.show().iter().all(|p| p.text != "Permanent 1"));
+    for _ in 0..3 {
+        rig.click("Work (2)", PRIMARY);
+    }
+    assert!(
+        rig.show().iter().any(|p| p.text == "Permanent 1"),
+        "three clicks toggle three times, leaving the group open"
+    );
+}
