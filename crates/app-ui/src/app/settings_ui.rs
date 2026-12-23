@@ -140,6 +140,17 @@ const SETTINGS_TABS: &[(config_model::Tab, &str)] = &[
 
 /// The text shown for one choice of an enum setting.
 fn choice_label<'a>(key: &str, choice: &'a str) -> &'a str {
+    if key == "popup.paste_separator" {
+        return match choice {
+            "newline" => strings::text("separator.newline"),
+            "blank_line" => strings::text("separator.blank_line"),
+            "space" => strings::text("separator.space"),
+            "tab" => strings::text("separator.tab"),
+            "comma" => strings::text("separator.comma"),
+            "nothing" => strings::text("separator.nothing"),
+            _ => choice,
+        };
+    }
     if !matches!(key, "popup.middle_click" | "popup.double_click") {
         return choice;
     }

@@ -95,14 +95,14 @@ fn default_chord(action: Action) -> Option<KeyEvent> {
 }
 
 /// The key `keys` gives the action `name`: its override, else its default. A
-/// row's default gives way to an override that took it. Worked out action by
+/// row's or Select's default gives way to an override that took it. Worked out action by
 /// action, so that a map with a conflict can still be shown and repaired.
 fn key_of(keys: &Keys, name: &str, action: Action) -> Option<KeyEvent> {
     if let Some(text) = keys.get(name) {
         return parse_popup_chord(text).ok();
     }
     let default = default_chord(action)?;
-    let taken = matches!(action, Action::Row(_))
+    let taken = matches!(action, Action::Row(_) | Action::Select)
         && keys.iter().any(|(other, text)| {
             CONFIG_ACTIONS.iter().any(|(known, _)| known == other)
                 && parse_popup_chord(text).is_ok_and(|event| event.chord() == default.chord())

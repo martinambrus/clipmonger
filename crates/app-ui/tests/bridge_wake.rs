@@ -566,3 +566,31 @@ fn paste_as_is_sent_once_the_service_advertises_the_transform() {
     let (methods, _) = send_to(Ok(json!({})), plain);
     assert_eq!(methods, ["paste.execute"]);
 }
+
+#[test]
+fn several_clips_are_not_sent_to_a_service_that_would_ignore_the_list() {
+    let ids = vec![Uuid::from_u128(1), Uuid::from_u128(2)];
+    let old = json!({"paste_params": ["transform", "deliver"]});
+    let paste = UiCmd::PasteClipsTo(ids.clone(), Some(7), 1, None);
+    let (methods, event) = send_to(Ok(old.clone()), paste.clone());
+    assert_eq!(methods, ["status"]);
+    assert!(
+        matches!(&event, UiEvent::PasteFailed(message) if message.contains("older")),
+        "{event:?}"
+    );
+    let (methods, event) = send_to(Ok(old), UiCmd::DeleteClips(ids.clone()));
+    assert_eq!(methods, ["status"]);
+    assert!(
+        matches!(&event, UiEvent::Error(message) if message.contains("older")),
+        "{event:?}"
+    );
+
+    let current = json!({"paste_params": ["clips"]});
+    let (methods, event) = send_to(Ok(current.clone()), paste);
+    assert_eq!(methods, ["status", "paste.execute"]);
+    assert!(matches!(event, UiEvent::PasteDone(_)), "{event:?}");
+    // The stand-in replies without "deleted", which is no confirmation.
+    let (methods, event) = send_to(Ok(current), UiCmd::DeleteClips(ids));
+    assert_eq!(methods, ["status", "history.delete"]);
+    assert!(matches!(event, UiEvent::Error(_)), "{event:?}");
+}

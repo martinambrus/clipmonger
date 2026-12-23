@@ -524,7 +524,7 @@ fn every_configurable_action_reports_its_chord_in_readable_form() {
     ] {
         assert_eq!(shown(name).as_deref(), Some(text), "{name}");
     }
-    assert_eq!(CONFIG_ACTIONS.len(), 32);
+    assert_eq!(CONFIG_ACTIONS.len(), 33);
 }
 
 /// A popup whose saved `popup` settings are `popup`, with two rows.

@@ -83,6 +83,8 @@ pub enum Event {
         picked_ms: i64,
         transform: TextTransform,
     },
+    /// The user picked several clips, to paste their texts as one.
+    PickMany { ids: Vec<Uuid>, picked_ms: i64 },
     /// The user picked a permanent clip.
     PickPermanent {
         /// The picked permanent.
@@ -135,10 +137,18 @@ pub enum Effect {
 /// A pick without a paste target, waiting for the popup to be confirmed hidden.
 #[derive(Clone, Debug)]
 struct PendingPaste {
-    transform: Option<TextTransform>,
-    id: Uuid,
+    what: Picked,
     picked_ms: i64,
     gesture: Option<u64>,
+}
+
+/// What a pick pastes.
+#[derive(Clone, Debug)]
+enum Picked {
+    /// One clip, as it is or with a text transform.
+    One(Uuid, Option<TextTransform>),
+    /// The texts of these clips joined, in this order.
+    Many(Vec<Uuid>),
 }
 
 /// The shell state machine.
@@ -380,12 +390,7 @@ impl Shell {
 
     /// Hide the popup and paste the picked clip: at once with a target, else
     /// once the popup is confirmed hidden (see [`Shell::tick`]).
-    fn on_pick(
-        &mut self,
-        id: Uuid,
-        picked_ms: i64,
-        transform: Option<TextTransform>,
-    ) -> Vec<Effect> {
+    fn on_pick(&mut self, what: Picked, picked_ms: i64) -> Vec<Effect> {
         if !self.want.popup_open {
             return Vec::new();
         }
@@ -394,16 +399,14 @@ impl Shell {
         effects.extend(self.hide(None));
         if let Some(target) = context.target {
             effects.push(Effect::Send(paste_command(
-                id,
+                what,
                 Some(target),
                 picked_ms,
                 context.gesture,
-                transform,
             )));
         } else {
             self.pending_paste = Some(PendingPaste {
-                transform,
-                id,
+                what,
                 picked_ms,
                 gesture: context.gesture,
             });
@@ -518,6 +521,8 @@ impl Shell {
     /// - `PickAs { id, picked_ms, transform }`: follows `Pick`, sending
     ///   `PasteClipAs` with the transform and the same captured context,
     ///   immediately with a target or from [`Shell::tick`] without one.
+    /// - `PickMany { ids, picked_ms }`: follows `Pick`, sending
+    ///   `PasteClipsTo`.
     /// - `PickPermanent { id }`: only while open. The effects `AllowForeground`,
     ///   `Hide` (a hide as above), nothing more now, whatever the context holds:
     ///   the exec waits as pending and [`Shell::tick`] sends `ExecPermanent(id)`
@@ -538,12 +543,13 @@ impl Shell {
             Event::FocusLost => self.on_focus_lost(now),
             Event::CloseRequest => self.on_close_request(),
             Event::TrayToggle => self.on_tray_toggle(now),
-            Event::Pick { id, picked_ms } => self.on_pick(id, picked_ms, None),
+            Event::Pick { id, picked_ms } => self.on_pick(Picked::One(id, None), picked_ms),
             Event::PickAs {
                 id,
                 picked_ms,
                 transform,
-            } => self.on_pick(id, picked_ms, Some(transform)),
+            } => self.on_pick(Picked::One(id, Some(transform)), picked_ms),
+            Event::PickMany { ids, picked_ms } => self.on_pick(Picked::Many(ids), picked_ms),
             Event::PickPermanent { id } => self.on_pick_permanent(id),
             Event::Hidden => self.on_hidden(now),
             Event::Key => self.on_key(),
@@ -572,11 +578,10 @@ impl Shell {
                 if !self.want.popup_open && now >= hidden_at.saturating_add(PASTE_DELAY_MS) {
                     self.pending_paste = None;
                     effects.push(Effect::Send(paste_command(
-                        pending.id,
+                        pending.what,
                         None,
                         pending.picked_ms,
                         pending.gesture,
-                        pending.transform,
                     )));
                 }
             }
@@ -643,15 +648,12 @@ impl Shell {
     }
 }
 
-fn paste_command(
-    id: Uuid,
-    target: Option<u64>,
-    picked_ms: i64,
-    gesture: Option<u64>,
-    transform: Option<TextTransform>,
-) -> UiCmd {
-    match transform {
-        Some(transform) => UiCmd::PasteClipAs(id, target, picked_ms, gesture, transform),
-        None => UiCmd::PasteClipTo(id, target, picked_ms, gesture),
+fn paste_command(what: Picked, target: Option<u64>, picked_ms: i64, gesture: Option<u64>) -> UiCmd {
+    match what {
+        Picked::One(id, Some(transform)) => {
+            UiCmd::PasteClipAs(id, target, picked_ms, gesture, transform)
+        }
+        Picked::One(id, None) => UiCmd::PasteClipTo(id, target, picked_ms, gesture),
+        Picked::Many(ids) => UiCmd::PasteClipsTo(ids, target, picked_ms, gesture),
     }
 }

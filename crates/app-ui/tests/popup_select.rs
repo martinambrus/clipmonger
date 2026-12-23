@@ -1,0 +1,658 @@
+//! Marking several clips in the popup, pasting them together and deleting
+//! them.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use clipmonger_app_ui::app::{AppParts, PopupApp};
+use clipmonger_app_ui::ipc_bridge::{method_for, params_for, CompactRequest, UiCmd, UiEvent};
+use clipmonger_app_ui::keymap::CONFIG_ACTIONS;
+use clipmonger_app_ui::runner::{App, WindowKind};
+use clipmonger_ipc::proto::methods::ShowPopupEvent;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+const CTRL: egui::Modifiers = egui::Modifiers {
+    alt: false,
+    ctrl: true,
+    shift: false,
+    mac_cmd: false,
+    command: true,
+};
+
+fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+fn row(n: u128) -> Value {
+    json!({
+        "id": id(n).to_string(), "pinned": false, "last_used_ms": 1,
+        "preview": format!("clip {n}"), "preview_truncated": false,
+        "kind": "text", "thumbnail_hash": null
+    })
+}
+
+struct Painted {
+    text: String,
+    rect: egui::Rect,
+}
+
+fn collect(shape: &egui::Shape, out: &mut Vec<Painted>) {
+    match shape {
+        egui::Shape::Text(text) => out.push(Painted {
+            text: text.galley.text().to_string(),
+            rect: text.galley.rect.translate(text.pos.to_vec2()),
+        }),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+        _ => {}
+    }
+}
+
+struct Rig {
+    app: PopupApp,
+    ctx: egui::Context,
+    input: Vec<egui::Event>,
+    cmds: mpsc::Receiver<UiCmd>,
+    events: mpsc::Sender<UiEvent>,
+    history: Option<CompactRequest>,
+    /// The egui clock, so that clicks can be spaced.
+    time: f64,
+}
+
+impl Rig {
+    /// A popup opened with a paste target, its history reply still pending.
+    fn new(sets: bool) -> Self {
+        let (cmd_tx, cmds) = mpsc::channel();
+        let (events, event_rx) = mpsc::channel();
+        let app = PopupApp::new(AppParts {
+            profile: PathBuf::from("popup-keys-rig"),
+            cmds: cmd_tx,
+            events: event_rx,
+            tray: Box::new(|_, _| Vec::new()),
+            hold: None,
+            open: false,
+            status_period: Duration::from_secs(3600),
+            trace: None,
+            allow_foreground: Box::new(|| {}),
+        });
+        let app = if sets {
+            app.with_sets_layout()
+        } else {
+            app.with_tabs_layout()
+        };
+        let mut rig = Self {
+            app,
+            ctx: egui::Context::default(),
+            input: Vec::new(),
+            cmds,
+            events,
+            history: None,
+            time: 0.0,
+        };
+        rig.open();
+        rig
+    }
+
+    fn open(&mut self) {
+        self.push(UiEvent::ShowPopup(ShowPopupEvent {
+            source: "hotkey".to_string(),
+            target: Some(7),
+            gesture: Some(9),
+            ..ShowPopupEvent::default()
+        }));
+        self.show();
+        let commands = self.cmds();
+        if let Some(tag) = commands.into_iter().rev().find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        }) {
+            self.history = Some(tag);
+        }
+    }
+
+    fn with_rows(sets: bool, count: u128) -> Self {
+        let mut rig = Self::new(sets);
+        rig.rows(&(1..=count).map(row).collect::<Vec<_>>());
+        rig
+    }
+
+    fn rows(&mut self, rows: &[Value]) {
+        let tag = self.history.clone().expect("a history.compact request");
+        self.push(UiEvent::CompactHistory(
+            tag.clone(),
+            Ok(json!({
+                "owner": tag.params.owner, "generation": tag.params.generation,
+                "rows": rows, "cursor": null, "done": true, "bytes_read": 0,
+                "candidates": rows.len(), "unpinned_total": rows.len()
+            })),
+        ));
+        self.show();
+        self.show();
+        let _ = self.cmds();
+    }
+
+    fn permanents(&mut self, count: u128) {
+        let clips: Vec<Value> = (1..=count)
+            .map(|n| {
+                json!({
+                    "id": id(1000 + n).to_string(), "group": "Work",
+                    "name": format!("Permanent {n}"), "hotkey": null, "kind": "Paste",
+                    "body": "Regards", "js": null,
+                    "rev": {"wall_ms": 1, "dev": "test-dev", "ctr": 0}
+                })
+            })
+            .collect();
+        self.push(UiEvent::Permanents(json!({ "permanents": clips })));
+        self.push(UiEvent::PermGroups(
+            json!({"groups": [{"name": "Work", "system": false, "count": count}]}),
+        ));
+        self.show();
+        self.show();
+        let _ = self.cmds();
+    }
+
+    fn push(&self, event: UiEvent) {
+        self.events.send(event).expect("receiver");
+    }
+
+    fn cmds(&self) -> Vec<UiCmd> {
+        self.cmds.try_iter().collect()
+    }
+
+    fn show(&mut self) -> Vec<Painted> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(480.0, 900.0),
+            )),
+            events: std::mem::take(&mut self.input),
+            time: Some(self.time),
+            ..egui::RawInput::default()
+        };
+        self.time += 1.0 / 60.0;
+        let app = &mut self.app;
+        let mut output = self.ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx(), WindowKind::Popup);
+            app.ui(ui, WindowKind::Popup);
+        });
+        output.textures_delta.clear();
+        let mut painted = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut painted);
+        }
+        painted
+    }
+
+    fn event(&mut self, key: egui::Key, physical: egui::Key, pressed: bool, mods: egui::Modifiers) {
+        self.input.push(egui::Event::ModifiersChanged(mods));
+        self.input.push(egui::Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed,
+            repeat: false,
+            modifiers: mods,
+        });
+    }
+
+    /// A key press with no release: the key stays held.
+    fn down(&mut self, key: egui::Key, mods: egui::Modifiers) {
+        self.event(key, key, true, mods);
+        self.show();
+    }
+
+    fn up(&mut self, key: egui::Key) {
+        self.event(key, key, false, egui::Modifiers::NONE);
+        self.show();
+    }
+}
+
+const SHIFT: egui::Modifiers = egui::Modifiers::SHIFT;
+const NONE: egui::Modifiers = egui::Modifiers::NONE;
+const PRIMARY: egui::PointerButton = egui::PointerButton::Primary;
+const SECONDARY: egui::PointerButton = egui::PointerButton::Secondary;
+const BOTH: [bool; 2] = [false, true];
+
+impl Rig {
+    fn painted(&mut self, label: &str) -> Option<egui::Rect> {
+        self.show().iter().find(|p| p.text == label).map(|p| p.rect)
+    }
+
+    fn click(&mut self, label: &str, mods: egui::Modifiers, button: egui::PointerButton) {
+        let pos = self
+            .painted(label)
+            .unwrap_or_else(|| panic!("{label} is painted"))
+            .center();
+        // Past the double-click time, so that clicks stay single.
+        self.time += 1.0;
+        self.input.push(egui::Event::ModifiersChanged(mods));
+        self.input.push(egui::Event::PointerMoved(pos));
+        self.show();
+        for pressed in [true, false] {
+            self.input.push(egui::Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: mods,
+            });
+            self.show();
+        }
+        self.input.push(egui::Event::ModifiersChanged(NONE));
+        self.show();
+    }
+
+    fn mark(&mut self, clips: &[u128]) {
+        for n in clips {
+            self.click(&format!("clip {n}"), CTRL, PRIMARY);
+        }
+    }
+
+    fn press(&mut self, key: egui::Key, mods: egui::Modifiers) {
+        self.down(key, mods);
+        self.up(key);
+    }
+
+    /// The order number painted on the row of clip `n`.
+    fn number(&mut self, n: u128) -> Option<String> {
+        let painted = self.show();
+        let label = format!("clip {n}");
+        let row = painted.iter().find(|p| p.text == label)?.rect;
+        painted
+            .iter()
+            .find(|p| p.text.starts_with('#') && (p.rect.center().y - row.center().y).abs() < 4.0)
+            .map(|p| p.text.clone())
+    }
+
+    fn open_popup(&self) -> bool {
+        self.app.shell().desired().popup_open
+    }
+
+    /// Every paste and delete sent, as method and params.
+    fn requests(&mut self) -> Vec<(&'static str, Value)> {
+        self.show();
+        thread::sleep(Duration::from_millis(170));
+        self.show();
+        self.cmds()
+            .iter()
+            .map(|cmd| (method_for(cmd), params_for(cmd)))
+            .filter(|(method, _)| {
+                matches!(
+                    *method,
+                    "paste.execute" | "permanent.exec" | "history.delete" | "history.pin"
+                )
+            })
+            .collect()
+    }
+
+    /// Answer the newest history request with `rows`.
+    fn answer(&mut self, rows: &[u128]) {
+        self.show();
+        let tag = self.cmds().into_iter().rev().find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        });
+        self.history = Some(tag.expect("a new history request"));
+        self.rows(&rows.iter().map(|n| row(*n)).collect::<Vec<_>>());
+    }
+}
+
+fn ids(clips: &[u128]) -> Value {
+    json!(clips.iter().map(|n| id(*n).to_string()).collect::<Vec<_>>())
+}
+
+/// The one request sent, which pastes `clips` together.
+fn assert_together(rig: &mut Rig, clips: &[u128], context: &str) {
+    let sent = rig.requests();
+    assert_eq!(sent.len(), 1, "{context}: {sent:?}");
+    assert_eq!(sent[0].0, "paste.execute", "{context}");
+    assert_eq!(sent[0].1["clips"], ids(clips), "{context}");
+    assert_eq!(sent[0].1["target_hwnd"], 7, "{context}");
+    assert_eq!(sent[0].1["gesture"], 9, "{context}");
+}
+
+fn assert_one(rig: &mut Rig, clip: u128, context: &str) {
+    let sent = rig.requests();
+    assert_eq!(sent.len(), 1, "{context}: {sent:?}");
+    assert_eq!(sent[0].0, "paste.execute", "{context}");
+    assert_eq!(sent[0].1["clip"], id(clip).to_string(), "{context}");
+}
+
+#[test]
+fn ctrl_clicks_number_the_rows_and_enter_pastes_them_in_that_order() {
+    for sets in BOTH {
+        for mods in [NONE, CTRL] {
+            let mut rig = Rig::with_rows(sets, 4);
+            rig.mark(&[3, 1, 2]);
+            assert!(rig.painted("3 selected").is_some(), "sets={sets}");
+            assert_eq!(rig.number(3).as_deref(), Some("#1"), "sets={sets}");
+            assert_eq!(rig.number(1).as_deref(), Some("#2"), "sets={sets}");
+            assert_eq!(rig.number(2).as_deref(), Some("#3"), "sets={sets}");
+            assert_eq!(rig.number(4), None, "sets={sets}");
+            assert!(rig.requests().is_empty(), "sets={sets}");
+            rig.press(egui::Key::Enter, mods);
+            assert_together(&mut rig, &[3, 1, 2], &format!("sets={sets}"));
+            assert!(!rig.open_popup());
+        }
+    }
+}
+
+#[test]
+fn ctrl_click_again_unmarks_and_renumbers() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 4);
+        rig.mark(&[3, 1, 2, 3]);
+        assert_eq!(rig.number(3), None, "sets={sets}");
+        assert_eq!(rig.number(1).as_deref(), Some("#1"), "sets={sets}");
+        rig.press(egui::Key::Enter, NONE);
+        assert_together(&mut rig, &[1, 2], &format!("sets={sets}"));
+    }
+}
+
+#[test]
+fn marks_outlast_a_new_query_and_a_history_refresh() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 4);
+        rig.mark(&[3, 1, 2]);
+        rig.press(egui::Key::X, NONE);
+        rig.answer(&[2]);
+        assert!(rig.painted("3 selected").is_some(), "sets={sets}");
+        rig.down(egui::Key::F5, NONE);
+        rig.answer(&[4, 2]);
+        rig.up(egui::Key::F5);
+        assert_eq!(rig.number(2).as_deref(), Some("#3"), "sets={sets}");
+        rig.press(egui::Key::Enter, NONE);
+        assert_together(&mut rig, &[3, 1, 2], &format!("sets={sets}"));
+    }
+}
+
+#[test]
+fn one_mark_pastes_that_clip_as_a_normal_paste() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.mark(&[3]);
+        assert!(rig.requests().is_empty(), "sets={sets}");
+        rig.press(egui::Key::ArrowUp, NONE);
+        rig.press(egui::Key::Enter, NONE);
+        assert_one(&mut rig, 3, &format!("sets={sets}"));
+    }
+}
+
+#[test]
+fn marking_clicks_never_paste_whatever_a_double_click_does() {
+    for sets in BOTH {
+        let mut rig = Rig::new(sets);
+        rig.push(UiEvent::Config(
+            json!({"config": {"popup": {"double_click": "pin"}}}),
+        ));
+        rig.show();
+        rig.rows(&(1..=4).map(row).collect::<Vec<_>>());
+        rig.click("clip 2", CTRL, PRIMARY);
+        rig.click("clip 4", SHIFT, PRIMARY);
+        rig.time += 2.0;
+        rig.show();
+        assert!(rig.requests().is_empty(), "sets={sets}");
+        assert!(rig.painted("3 selected").is_some(), "sets={sets}");
+    }
+}
+
+#[test]
+fn shift_click_marks_the_range_from_the_last_row_in_list_order() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 5);
+        rig.mark(&[2]);
+        rig.click("clip 4", SHIFT, PRIMARY);
+        rig.press(egui::Key::Enter, NONE);
+        assert_together(&mut rig, &[2, 3, 4], &format!("sets={sets}"));
+
+        let mut up = Rig::with_rows(sets, 5);
+        up.mark(&[4]);
+        up.click("clip 2", SHIFT, PRIMARY);
+        up.press(egui::Key::Enter, NONE);
+        assert_together(&mut up, &[4, 2, 3], &format!("sets={sets}"));
+    }
+}
+
+#[test]
+fn escape_drops_the_marks_first_and_closes_second() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.mark(&[1, 2]);
+        rig.press(egui::Key::Escape, NONE);
+        assert!(rig.open_popup(), "sets={sets}");
+        assert!(rig.painted("2 selected").is_none(), "sets={sets}");
+        assert_eq!(rig.number(1), None, "sets={sets}");
+        rig.press(egui::Key::Escape, NONE);
+        assert!(!rig.open_popup(), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_plain_click_and_a_row_key_act_on_one_row_and_drop_the_marks() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.mark(&[1, 2]);
+        rig.click("clip 3", NONE, PRIMARY);
+        assert_one(&mut rig, 3, &format!("sets={sets}"));
+
+        let mut key = Rig::with_rows(sets, 3);
+        key.mark(&[1, 2]);
+        key.press(egui::Key::Num3, CTRL);
+        assert_one(&mut key, 3, &format!("sets={sets}"));
+
+        // With the click only selecting, the marks still go.
+        let mut held = Rig::new(sets);
+        held.push(UiEvent::Config(
+            json!({"config": {"popup": {"double_click": "pin"}}}),
+        ));
+        held.show();
+        held.rows(&(1..=3).map(row).collect::<Vec<_>>());
+        held.mark(&[1, 2]);
+        held.click("clip 3", NONE, PRIMARY);
+        assert!(held.painted("2 selected").is_none(), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_marked_picture_sends_nothing_and_says_why() {
+    for sets in BOTH {
+        let mut rig = Rig::new(sets);
+        let mut picture = row(2);
+        picture["kind"] = json!("image");
+        picture["preview"] = json!("");
+        picture["title"] = Value::Null;
+        rig.rows(&[row(1), picture, row(3)]);
+        rig.mark(&[1]);
+        rig.press(egui::Key::ArrowDown, NONE);
+        rig.press(egui::Key::Space, CTRL);
+        assert!(rig.painted("2 selected").is_some(), "sets={sets}");
+        rig.press(egui::Key::Enter, NONE);
+        assert!(rig.requests().is_empty(), "sets={sets}");
+        assert!(rig.open_popup(), "sets={sets}");
+        assert!(
+            rig.painted("A picture has no text and cannot be pasted together.")
+                .is_some(),
+            "sets={sets}"
+        );
+    }
+}
+
+#[test]
+fn a_reopened_popup_has_no_marks() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.mark(&[1, 2]);
+        rig.push(UiEvent::ShowPopup(ShowPopupEvent {
+            source: "hotkey".to_string(),
+            target: Some(7),
+            gesture: Some(9),
+            ..ShowPopupEvent::default()
+        }));
+        rig.answer(&[1, 2, 3]);
+        assert!(rig.painted("2 selected").is_none(), "raised, sets={sets}");
+
+        rig.mark(&[1, 2]);
+        rig.push(UiEvent::ShowPopup(ShowPopupEvent {
+            source: "request".to_string(),
+            toggle: true,
+            ..ShowPopupEvent::default()
+        }));
+        rig.show();
+        assert!(!rig.open_popup());
+        rig.open();
+        rig.rows(&[row(1), row(2), row(3)]);
+        assert!(rig.painted("2 selected").is_none(), "reopened, sets={sets}");
+        assert_eq!(rig.number(1), None, "sets={sets}");
+    }
+}
+
+#[test]
+fn delete_with_several_marks_asks_once_and_sends_one_call() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 4);
+        rig.mark(&[3, 1, 2]);
+        rig.press(egui::Key::Delete, NONE);
+        let asked = "Delete 3 selected entries?";
+        assert!(rig.painted(asked).is_some(), "sets={sets}");
+        assert!(rig.requests().is_empty(), "sets={sets}");
+        // Cancel has the focus, so Enter cancels.
+        rig.press(egui::Key::Enter, NONE);
+        assert!(rig.painted(asked).is_none(), "sets={sets}");
+        assert!(rig.requests().is_empty(), "sets={sets}");
+
+        rig.press(egui::Key::Delete, NONE);
+        // The popup keys are off while the question is up.
+        rig.press(egui::Key::Num1, CTRL);
+        assert!(rig.requests().is_empty(), "sets={sets}");
+        rig.press(egui::Key::Escape, NONE);
+        assert!(rig.painted(asked).is_none(), "sets={sets}");
+        assert!(rig.open_popup(), "sets={sets}");
+        assert!(rig.painted("3 selected").is_some(), "sets={sets}");
+
+        rig.press(egui::Key::Delete, NONE);
+        rig.click("Delete", NONE, PRIMARY);
+        let sent = rig.requests();
+        assert_eq!(sent.len(), 1, "sets={sets}: {sent:?}");
+        assert_eq!(sent[0].0, "history.delete", "sets={sets}");
+        assert_eq!(sent[0].1["clips"], ids(&[3, 1, 2]), "sets={sets}");
+        assert!(rig.painted(asked).is_none(), "sets={sets}");
+
+        rig.push(UiEvent::Deleted(id(3)));
+        assert!(rig.painted("2 selected").is_some(), "sets={sets}");
+        assert_eq!(rig.number(1).as_deref(), Some("#1"), "sets={sets}");
+    }
+}
+
+#[test]
+fn delete_with_one_mark_removes_the_highlighted_clip() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.mark(&[3]);
+        rig.press(egui::Key::ArrowUp, NONE);
+        rig.press(egui::Key::Delete, NONE);
+        let sent = rig.requests();
+        assert_eq!(sent.len(), 1, "sets={sets}: {sent:?}");
+        assert_eq!(sent[0].1["clip"], id(2).to_string(), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_marked_rows_menu_offers_the_marked_clips() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.mark(&[2, 1]);
+        rig.click("clip 3", NONE, SECONDARY);
+        assert!(rig.painted("Delete entry").is_some(), "sets={sets}");
+        assert!(rig.painted("Paste together").is_none(), "sets={sets}");
+        // A click elsewhere closes the menu.
+        rig.click("2 selected", NONE, PRIMARY);
+
+        rig.click("clip 1", NONE, SECONDARY);
+        assert!(rig.painted("Delete entry").is_none(), "sets={sets}");
+        assert!(rig.painted("Delete selected").is_some(), "sets={sets}");
+        rig.click("Paste together", NONE, PRIMARY);
+        assert_together(&mut rig, &[2, 1], &format!("sets={sets}"));
+
+        let mut delete = Rig::with_rows(sets, 3);
+        delete.mark(&[2, 1]);
+        delete.click("clip 2", NONE, SECONDARY);
+        delete.click("Delete selected", NONE, PRIMARY);
+        assert!(
+            delete.painted("Delete 2 selected entries?").is_some(),
+            "sets={sets}"
+        );
+    }
+}
+
+#[test]
+fn ctrl_space_marks_the_highlighted_row_and_types_nothing() {
+    assert!(CONFIG_ACTIONS.iter().any(|(name, _)| *name == "select"));
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.press(egui::Key::ArrowDown, NONE);
+        rig.press(egui::Key::Space, CTRL);
+        assert!(rig.painted("1 selected").is_some(), "sets={sets}");
+        assert_eq!(rig.number(2).as_deref(), Some("#1"), "sets={sets}");
+        assert_eq!(rig.app.vm().query, "", "sets={sets}");
+        rig.press(egui::Key::Space, CTRL);
+        assert!(rig.painted("1 selected").is_none(), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_users_key_on_ctrl_space_wins() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        let keys = [("pin".to_string(), "ctrl+space".to_string())]
+            .into_iter()
+            .collect();
+        rig.app.vm_mut().apply_keys(&keys).expect("valid keys");
+        rig.press(egui::Key::Space, CTRL);
+        let sent = rig.requests();
+        assert_eq!(sent.len(), 1, "sets={sets}: {sent:?}");
+        assert_eq!(sent[0].0, "history.pin", "sets={sets}");
+        assert!(rig.painted("1 selected").is_none(), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_permanent_clip_cannot_be_marked() {
+    let mut rig = Rig::with_rows(false, 2);
+    rig.permanents(2);
+    rig.click("Work", NONE, PRIMARY);
+    rig.click("Permanent 1", CTRL, PRIMARY);
+    rig.press(egui::Key::Space, CTRL);
+    assert!(rig.painted("1 selected").is_none());
+    assert!(rig.requests().is_empty(), "nothing is sent");
+    assert!(rig.open_popup());
+}
+
+#[test]
+fn a_confirmed_delete_of_several_clips_takes_them_off_the_list_and_the_marks() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.mark(&[1, 2]);
+        rig.push(UiEvent::DeletedMany(vec![id(1), id(2)]));
+        rig.show();
+        assert!(rig.painted("clip 1").is_none(), "sets={sets}");
+        assert!(rig.painted("clip 2").is_none(), "sets={sets}");
+        assert!(rig.painted("clip 3").is_some(), "sets={sets}");
+        assert!(rig.painted("2 selected").is_none(), "sets={sets}");
+    }
+}
+
+#[test]
+fn the_separator_is_a_popup_setting_with_every_choice() {
+    use clipmonger_app_ui::config_model::{enum_choices, Kind, Tab, ROWS};
+    let row = ROWS
+        .iter()
+        .find(|row| row.key == "popup.paste_separator")
+        .expect("a settings row");
+    assert_eq!((row.tab, row.kind), (Tab::Popup, Kind::Enum));
+    for choice in enum_choices(row.key) {
+        let value = json!(choice);
+        serde_json::from_value::<clipmonger_core::config::PasteSeparator>(value)
+            .expect("a value the service knows");
+    }
+    assert_eq!(enum_choices(row.key).len(), 6);
+}

@@ -78,6 +78,8 @@ pub enum Action {
     GroupTab(u8),
     /// Paste the `1..=10`th clip line of the list.
     Row(u8),
+    /// Mark or unmark the selected history clip, to paste or delete several.
+    Select,
     /// Search text typed by the user.
     TypeChar(char),
     /// No bound action.
@@ -93,6 +95,7 @@ pub const CONFIG_ACTIONS: &[(&str, Action)] = &[
     ("remove", Action::Remove),
     ("edit", Action::Edit),
     ("pin", Action::Pin),
+    ("select", Action::Select),
     ("refresh", Action::Refresh),
     ("navigate_up", Action::NavigateUp),
     ("navigate_down", Action::NavigateDown),
@@ -124,6 +127,21 @@ pub const CONFIG_ACTIONS: &[(&str, Action)] = &[
 /// The default chord of row `n`: Ctrl+1 to Ctrl+9, then Ctrl+0.
 fn row_chord(n: u8) -> (String, bool, bool, bool, bool) {
     ((n % 10).to_string(), true, false, false, false)
+}
+
+/// The default chord of [`Action::Select`]: Ctrl+Space.
+fn select_chord() -> (String, bool, bool, bool, bool) {
+    ("space".to_string(), true, false, false, false)
+}
+
+/// The default chord of an action added after keys became configurable: it
+/// gives way to a configuration that already uses it.
+fn yielding_chord(action: Action) -> Option<(String, bool, bool, bool, bool)> {
+    match action {
+        Action::Row(n) => Some(row_chord(n)),
+        Action::Select => Some(select_chord()),
+        _ => None,
+    }
 }
 
 /// A `popup.keys` entry that was not applied, and why.
@@ -190,6 +208,7 @@ impl Keymap {
         for n in 1_u8..=10 {
             map.bindings.insert(row_chord(n), Action::Row(n));
         }
+        map.bindings.insert(select_chord(), Action::Select);
         map
     }
 
@@ -248,22 +267,22 @@ impl Keymap {
     fn with_overrides(overrides: &[(&String, Action, KeyEvent)]) -> Result<Self, (usize, String)> {
         let mut map = Self::defaults();
         // Free every overridden action first, so that overrides may trade
-        // chords in any order. Row keys come last: they give way to a
-        // configuration that already uses their chord.
+        // chords in any order. Row keys and Select come last: they give way
+        // to a configuration that already uses their chord.
         map.bindings.retain(|_, bound| {
-            !matches!(bound, Action::Row(_))
+            yielding_chord(*bound).is_none()
                 && overrides.iter().all(|(_, action, _)| action != bound)
         });
         for (index, (_, action, event)) in overrides.iter().enumerate() {
             map.bind(*action, event.clone())
                 .map_err(|reason| (index, reason))?;
         }
-        for n in 1_u8..=10 {
-            if overrides
-                .iter()
-                .all(|(_, action, _)| *action != Action::Row(n))
-            {
-                map.bindings.entry(row_chord(n)).or_insert(Action::Row(n));
+        for (_, action) in CONFIG_ACTIONS {
+            let Some(chord) = yielding_chord(*action) else {
+                continue;
+            };
+            if overrides.iter().all(|(_, other, _)| other != action) {
+                map.bindings.entry(chord).or_insert(*action);
             }
         }
         Ok(map)

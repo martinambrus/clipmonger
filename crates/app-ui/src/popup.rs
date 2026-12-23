@@ -732,6 +732,7 @@ impl PopupVm {
             keymap::Action::Remove
             | keymap::Action::Pin
             | keymap::Action::Edit
+            | keymap::Action::Select
             | keymap::Action::None => VmEffect::None,
         }
     }

@@ -332,6 +332,12 @@ pub const ROWS: &[Row] = &[
         kind: Kind::Bool,
         label: "config.popup_restore_clipboard",
     },
+    Row {
+        key: "popup.paste_separator",
+        tab: Tab::Popup,
+        kind: Kind::Enum,
+        label: "config.popup_paste_separator",
+    },
 ];
 
 /// Row indices the config window renders for `tab` (P-F1): the
@@ -451,6 +457,7 @@ pub fn enum_choices(key: &str) -> &'static [&'static str] {
             &["none", "paste", "paste_plain", "pin", "edit", "remove"]
         }
         "popup.delivery" => &["clipboard_restore", "unicode_inject"],
+        "popup.paste_separator" => &["newline", "blank_line", "space", "tab", "comma", "nothing"],
         "logging.level" => &["trace", "debug", "info", "warn", "error"],
         _ => &[],
     }

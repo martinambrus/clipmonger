@@ -52,6 +52,8 @@ pub enum UiCmd {
     CompactCurrent(u64),
     /// Delete one clip.
     DeleteClip(Uuid),
+    /// Delete these clips in one call.
+    DeleteClips(Vec<Uuid>),
     /// Pin or unpin one clip.
     PinClip(Uuid, bool),
     /// Paste one clip picked in the popup: into the target window (HWND
@@ -60,6 +62,9 @@ pub enum UiCmd {
     /// refuse a request that would land late; the gesture minted with that
     /// press lets it paste into an admin window.
     PasteClipTo(Uuid, Option<u64>, i64, Option<u64>),
+    /// Paste the texts of these clips joined, with the same target, deadline
+    /// and gesture as a normal pick.
+    PasteClipsTo(Vec<Uuid>, Option<u64>, i64, Option<u64>),
     /// A text-only paste action, with the same target and deadline as a normal pick.
     PasteClipAs(
         Uuid,
@@ -149,6 +154,8 @@ pub enum UiEvent {
     CompactCurrent(u64, Result<Value, IpcError>),
     /// Server-confirmed delete.
     Deleted(Uuid),
+    /// Server-confirmed delete of several clips.
+    DeletedMany(Vec<Uuid>),
     /// Server-confirmed pin with the stored flag.
     Pinned(Uuid, bool),
     /// Paste accepted by the daemon.
@@ -335,7 +342,12 @@ fn params_supported(
 ) -> Result<(), IpcError> {
     // `notify` only adds a hint, so a service that ignores it is safe.
     let (base, refusal): (&[&str], &str) = match method {
+        "paste.execute" if params.get("clips").is_some() => {
+            (PASTE_BASE_PARAMS, "popup.several_daemon_old")
+        }
         "paste.execute" => (PASTE_BASE_PARAMS, "popup.paste_as_daemon_old"),
+        // An older service ignores the list and deletes nothing.
+        "history.delete" => (&["clip"], "popup.several_daemon_old"),
         "permanent.exec" => (&["id", "notify"], "tray.copy_daemon_old"),
         _ => return Ok(()),
     };
@@ -380,9 +392,11 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::ListHistory | UiCmd::CompactCurrent(_) => "history.list",
         UiCmd::CompactHistory(_) => "history.compact",
         UiCmd::CancelCompactHistory(_) => "history.compact.cancel",
-        UiCmd::DeleteClip(_) => "history.delete",
+        UiCmd::DeleteClip(_) | UiCmd::DeleteClips(_) => "history.delete",
         UiCmd::PinClip(_, _) => "history.pin",
-        UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..) => "paste.execute",
+        UiCmd::PasteClipTo(..) | UiCmd::PasteClipsTo(..) | UiCmd::PasteClipAs(..) => {
+            "paste.execute"
+        }
         UiCmd::Stop => "daemon.stop",
         UiCmd::ConfigGet | UiCmd::ConfigGetAfterRestore => "config.get",
         UiCmd::ConfigSet(_, _) => "config.set",
@@ -407,6 +421,24 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::BackupRestore(_) => "backup.restore",
         UiCmd::LogsTail(_) | UiCmd::LogsTailSource { .. } => "logs.tail",
     }
+}
+
+/// What every paste request says besides which clips: `what` with the pick
+/// time and, when known, the target window and gesture.
+fn paste_params(
+    mut what: Value,
+    target: Option<u64>,
+    picked_ms: i64,
+    gesture: Option<u64>,
+) -> Value {
+    what["picked_ms"] = Value::from(picked_ms);
+    if let Some(hwnd) = target {
+        what["target_hwnd"] = Value::from(hwnd);
+    }
+    if let Some(gesture) = gesture {
+        what["gesture"] = Value::from(gesture);
+    }
+    what
 }
 
 /// Build the params object for one command.
@@ -464,17 +496,17 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         }
         UiCmd::PasteClipTo(id, target, picked_ms, gesture)
         | UiCmd::PasteClipAs(id, target, picked_ms, gesture, _) => {
-            let mut params = serde_json::json!({ "clip": id.to_string(), "picked_ms": picked_ms });
+            let clip = serde_json::json!({ "clip": id.to_string() });
+            let mut params = paste_params(clip, *target, *picked_ms, *gesture);
             if let UiCmd::PasteClipAs(_, _, _, _, transform) = cmd {
                 params["transform"] = Value::from(transform.as_str());
             }
-            if let Some(hwnd) = target {
-                params["target_hwnd"] = Value::from(*hwnd);
-            }
-            if let Some(gesture) = gesture {
-                params["gesture"] = Value::from(*gesture);
-            }
             params
+        }
+        UiCmd::DeleteClips(ids) => serde_json::json!({ "clips": ids }),
+        UiCmd::PasteClipsTo(ids, target, picked_ms, gesture) => {
+            let clips = serde_json::json!({ "clips": ids });
+            paste_params(clips, *target, *picked_ms, *gesture)
         }
         UiCmd::PermDelete(id) | UiCmd::ExecPermanent(id) => {
             serde_json::json!({ "id": id.to_string() })
@@ -531,6 +563,16 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::DeleteClip(id), Err(error)) => {
             UiEvent::Error(format!("delete failed for {id}: {}", error.message))
         }
+        (UiCmd::DeleteClips(ids), Ok(body)) => {
+            if body.get("deleted").and_then(Value::as_bool) == Some(true) {
+                UiEvent::DeletedMany(ids)
+            } else {
+                UiEvent::Error("unconfirmed delete".to_string())
+            }
+        }
+        (UiCmd::DeleteClips(_), Err(error)) => {
+            UiEvent::Error(format!("delete failed: {}", error.message))
+        }
         (UiCmd::PinClip(id, _), Ok(body)) => {
             if let Some(pinned) = body.get("pinned").and_then(Value::as_bool) {
                 UiEvent::Pinned(id, pinned)
@@ -568,14 +610,20 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
                 UiEvent::Error("unconfirmed permanent group delete".to_string())
             }
         }
-        (UiCmd::ExecPermanent(_) | UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..), Ok(body))
-            if body.get("toast").and_then(Value::as_str) == Some("paste.manual") =>
-        {
+        (
+            UiCmd::ExecPermanent(_)
+            | UiCmd::PasteClipTo(..)
+            | UiCmd::PasteClipsTo(..)
+            | UiCmd::PasteClipAs(..),
+            Ok(body),
+        ) if body.get("toast").and_then(Value::as_str) == Some("paste.manual") => {
             UiEvent::PasteNotice(crate::strings::text("paste.manual").into())
         }
         (UiCmd::ExecPermanent(id), Ok(_)) => UiEvent::PasteDone(id),
         (UiCmd::CopyPermanent(_), Ok(_)) => UiEvent::PermanentCopied,
         (UiCmd::PasteClipTo(id, ..) | UiCmd::PasteClipAs(id, ..), Ok(_)) => UiEvent::PasteDone(id),
+        // No single clip was pasted.
+        (UiCmd::PasteClipsTo(..), Ok(_)) => UiEvent::PasteDone(Uuid::nil()),
         (UiCmd::Stop, Ok(_)) => UiEvent::Stopped,
         (UiCmd::ConfigGet, Ok(body)) => UiEvent::Config(body),
         (UiCmd::ConfigGetAfterRestore, Ok(body)) => UiEvent::RestoredConfig(body),
@@ -692,7 +740,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             UiEvent::Offline(error.message)
         }
         (UiCmd::Status | UiCmd::ListHistory, Err(error)) => UiEvent::Error(error.message),
-        (UiCmd::PasteClipTo(..) | UiCmd::PasteClipAs(..), Err(error)) => {
+        (UiCmd::PasteClipTo(..) | UiCmd::PasteClipsTo(..) | UiCmd::PasteClipAs(..), Err(error)) => {
             UiEvent::PasteFailed(error.message)
         }
         (UiCmd::ExecPermanent(id), Err(error)) => UiEvent::ExecFailed(id, error),

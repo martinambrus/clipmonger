@@ -23,6 +23,9 @@ fn is_clip_line(item: Item) -> bool {
 /// What one pass of the `sets` list asked for.
 #[derive(Clone, Copy, Default)]
 pub(super) struct SetsClicks {
+    /// "Paste together" and "Delete selected" of a marked row's menu.
+    pub(super) paste_together: bool,
+    pub(super) delete_marked: bool,
     /// A line was clicked: its index in the items, and how.
     pub activate: Option<(usize, Click)>,
     /// Pin (`true`) or unpin a clip.
@@ -258,7 +261,7 @@ impl PopupApp {
                     .filter(|id| self.sets_history_row(*id).is_some())
                     .map_or(popup::VmEffect::None, popup::VmEffect::Edit);
             }
-            Action::None => return popup::VmEffect::None,
+            Action::Select | Action::None => return popup::VmEffect::None,
         }
         self.sets_reveal = true;
         popup::VmEffect::None
@@ -407,10 +410,12 @@ impl PopupApp {
         let (truncated, cut) = row.display_label(self.preview_width, self.preview_lines);
         let image = row.kind == clipmonger_core::store::CompactKind::Image;
         let swatch = super::colour_ui::compact_colour(row);
+        let number = self.marks.number(row.id);
         let response = hinted_row(ui, selected, hint, |ui, color| {
             if indent {
                 ui.add_space(ARROW_SLOT);
             }
+            super::marks_ui::mark_number(ui, number, color);
             if image {
                 self.compact_thumbnail_slot(ui, row, demand);
             } else if let Some(rgba) = swatch {
@@ -435,7 +440,16 @@ impl PopupApp {
             demand,
         );
         if row.group.is_none() {
+            let together = number.is_some() && self.marks.len() > 1;
             response.container_context_menu(|ui| {
+                if together {
+                    super::marks_ui::marked_menu(
+                        ui,
+                        &mut clicks.paste_together,
+                        &mut clicks.delete_marked,
+                    );
+                    return;
+                }
                 let pin_label = strings::text(if row.pinned {
                     "popup.unpin"
                 } else {
@@ -467,6 +481,10 @@ impl PopupApp {
     /// Act on what the `sets` list reported.
     pub(super) fn apply_sets_clicks(&mut self, ctx: &egui::Context, clicks: SetsClicks) {
         if let Some((index, click)) = clicks.activate {
+            // A Ctrl or Shift click never ends in a paste, whatever it hit.
+            if ctx.input(|input| input.modifiers.command || input.modifiers.shift) {
+                self.cycle = super::HotkeyCycle::Off;
+            }
             let items = self.sets.items();
             if items.get(index).copied().is_some_and(is_clip_line) {
                 self.click_row(ctx, click, |app| app.sets.select(&items, index));
