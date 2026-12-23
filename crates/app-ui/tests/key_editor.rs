@@ -63,7 +63,8 @@ impl Editor {
         let mut state = ConfigWindowState::new("key-editor".into());
         state.tab = "Popup".to_string();
         state.doc = Some(ConfigDoc::from_snapshot(&json!({"config": {"popup": {
-            "hotkey": "ctrl+alt+h", "plain_paste_hotkey": "ctrl+alt+v", "keys": keys
+            "hotkey": "ctrl+alt+h", "plain_paste_hotkey": "ctrl+alt+v",
+            "ignore_next_hotkey": "ctrl+alt+n", "keys": keys
         }}})));
         let (cmds, _) = mpsc::channel();
         let mut editor = Self {
@@ -276,6 +277,11 @@ fn keys_of_the_search_field_and_the_hotkeys_are_refused() {
             egui::Key::V,
             alt_ctrl,
             "Ctrl+Alt+V is the plain-paste hotkey.",
+        ),
+        (
+            egui::Key::N,
+            alt_ctrl,
+            "Ctrl+Alt+N is the ignore-next-copy hotkey.",
         ),
         (egui::Key::F25, CTRL, "That key cannot be used."),
     ] {

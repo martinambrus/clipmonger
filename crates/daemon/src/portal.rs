@@ -101,7 +101,11 @@ pub(crate) fn plan_bindings(
         out.push(Binding {
             id: permanent_id(*id, chord),
             chord: chord.clone(),
-            label: format!("Clipmonger: paste {name}"),
+            label: if *id == crate::IGNORE_NEXT_ID {
+                "Clipmonger: ignore next copy".to_string()
+            } else {
+                format!("Clipmonger: paste {name}")
+            },
             action: Action::Permanent(*id),
         });
     }
