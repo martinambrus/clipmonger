@@ -1455,7 +1455,8 @@ export class CaptureRelay {
         && this.privacyMemory.handled?.generation !== ownerGeneration) {
         const before = this.privacyMemory.handled;
         markFinished();
-        this.followSameCopy(before);
+        // Our own write has a name of its own.
+        if (decision.reason === 'no-change') this.followSameCopy(before);
       }
       this.ipc.relay.recordSuccess();
     } catch (e) {
