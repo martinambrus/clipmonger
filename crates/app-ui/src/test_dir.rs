@@ -23,3 +23,12 @@ impl AsRef<Path> for TestDir {
         &self.0
     }
 }
+
+/// Where to make a profile that a test binds a Unix socket in: a socket path
+/// has a short limit, which a long `TMPDIR` alone can exceed.
+#[cfg(all(unix, feature = "gui"))]
+// The integration tests that include this file bind no socket.
+#[allow(dead_code)]
+pub(crate) fn socket_root() -> PathBuf {
+    PathBuf::from("/tmp")
+}

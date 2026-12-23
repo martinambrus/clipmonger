@@ -916,7 +916,7 @@ mod tests {
         struct Profile(PathBuf);
         impl Profile {
             fn new() -> Self {
-                let path = std::env::temp_dir().join(format!(
+                let path = crate::test_dir::socket_root().join(format!(
                     "cm-worker-{}-{}",
                     std::process::id(),
                     Uuid::now_v7()
