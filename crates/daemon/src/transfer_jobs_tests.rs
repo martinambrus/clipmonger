@@ -708,6 +708,65 @@ fn a_changed_file_applies_neither_settings_nor_clips() {
     assert_eq!(max_items(&to), 750);
 }
 
+/// Plan and apply `file` with its settings on a fresh daemon, so that the
+/// apply is job 2. `before` runs between the two.
+fn failed_apply(state: &Arc<DaemonState>, file: &Path, before: impl FnOnce()) -> Value {
+    let plan = run(
+        state,
+        "transfer.plan",
+        &json!({"path": file, "settings": true}),
+    );
+    before();
+    let job = call(
+        state,
+        "transfer.apply",
+        &json!({"path": file, "digest": plan["digest"], "settings": true}),
+    );
+    let status = finish(state, &job);
+    assert_eq!(previews(state), [""; 0], "{status}");
+    assert_eq!(max_items(state), 100, "{status}");
+    status
+}
+
+const APPLIED_NOT_IMPORTED: &str = "the settings were applied, but no clips were imported";
+
+#[test]
+fn a_failure_after_the_settings_says_they_were_applied() {
+    let out = outside("halfway");
+    let file = exported(&out, "[history]\nmax_items = 100\n", &["x"]);
+    let (dir, to, _jobs) = daemon("halfway", "");
+    rusqlite::Connection::open(dir.0.join("clipstore.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_clips BEFORE INSERT ON clips \
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    let status = failed_apply(&to, &file, || {});
+    assert_eq!(status["state"], "failed", "{status}");
+    let message = status["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with(APPLIED_NOT_IMPORTED), "{message}");
+}
+
+#[test]
+fn a_cancel_after_the_settings_says_they_were_applied() {
+    let out = outside("late");
+    let file = exported(&out, "[history]\nmax_items = 100\n", &["x"]);
+    let (_dir, to, _jobs) = daemon("late", "");
+    let status = failed_apply(&to, &file, || {
+        let state = Arc::downgrade(&to);
+        *to.transfer.hook.lock().unwrap() = Some(Box::new(move |_, _| {
+            let state = state.upgrade().unwrap();
+            if max_items(&state) == 100 {
+                call(&state, "transfer.cancel", &json!({"job": 2}));
+            }
+        }));
+    });
+    assert_eq!(status["state"], "cancelled", "{status}");
+    let message = status["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with(APPLIED_NOT_IMPORTED), "{message}");
+}
+
 #[path = "../../core/tests/data/arsclip_sample.rs"]
 mod arsclip_sample;
 
