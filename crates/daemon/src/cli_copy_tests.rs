@@ -77,6 +77,71 @@ fn copy_x11_uses_retained_engine_without_key_or_restore() {
     );
 }
 
+#[cfg(linux_x11)]
+#[test]
+fn copy_x11_serves_the_payloads_and_its_monitor_echo_adds_no_history() {
+    use clipmonger_backend_x11::{MonitorOpts, X11Monitor, X11Paste, X11Transfer};
+    use clipmonger_platform::traits::{ClipboardMonitor, ClipboardTransfer};
+    use clipmonger_platform::types::SubscribeKind;
+    use std::time::{Duration, Instant};
+    let Some((_server, display)) = crate::primary_paste_tests::private_server() else {
+        return;
+    };
+    let path = TestDir(std::env::temp_dir().join(format!("cli-copy-x11-{}", uuid::Uuid::now_v7())));
+    let state = DaemonState::new(Store::open(&path).unwrap());
+    let previous = X11Transfer::connect(Some(&display)).unwrap();
+    previous
+        .write(&[("text/plain;charset=utf-8".into(), b"before".to_vec())])
+        .unwrap();
+    let mut monitor = X11Monitor::connect(
+        Some(&display),
+        MonitorOpts {
+            capture_primary: false,
+            debounce_ms: 0,
+            denylist: vec![],
+            max_bytes: 1 << 20,
+        },
+    )
+    .unwrap();
+    monitor.subscribe(&[SubscribeKind::Clipboard]).unwrap();
+    let mut next_events = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let events = monitor.poll(Duration::from_millis(20)).unwrap();
+            if !events.is_empty() {
+                return events;
+            }
+            assert!(Instant::now() < deadline, "no clipboard event");
+        }
+    };
+    // The snapshot is taken after `subscribe` returns: a copy made before it
+    // would be reported twice.
+    assert!(next_events()[0].initial);
+    let payloads = [
+        ("text/plain;charset=utf-8".to_string(), b"copied".to_vec()),
+        ("text/html".to_string(), b"<b>copied</b>".to_vec()),
+    ];
+    state
+        .copy_x11_with_factory(&payloads, || {
+            Ok(Box::new(X11Paste::connect(Some(&display))?))
+        })
+        .unwrap();
+    let transfer = X11Transfer::connect(Some(&display)).unwrap();
+    for (mime, bytes) in &payloads {
+        assert_eq!(&transfer.read(mime, 1 << 20).unwrap(), bytes, "{mime}");
+    }
+    let echo = next_events();
+    for event in &echo {
+        assert!(!state
+            .capture_event("x11", event, &transfer, |_| {})
+            .unwrap());
+    }
+    let history = state
+        .handle("history.list", &serde_json::json!({}))
+        .unwrap();
+    assert_eq!(history["clips"], serde_json::json!([]));
+}
+
 #[test]
 fn successful_copy_bumps_recency_and_failure_preserves_it() {
     let path = TestDir(std::env::temp_dir().join(format!("copy-recency-{}", uuid::Uuid::now_v7())));
