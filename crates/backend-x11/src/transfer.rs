@@ -620,10 +620,7 @@ impl ClipboardTransfer for X11Transfer {
             &mut deferred,
         )?;
         let mut out = Vec::new();
-        for atom in targets {
-            let Some(name) = session::atom_name(&conn, atom) else {
-                continue;
-            };
+        for name in session::atom_names(&conn, &targets).into_iter().flatten() {
             if name == "TARGETS" || name == "TIMESTAMP" {
                 continue;
             }

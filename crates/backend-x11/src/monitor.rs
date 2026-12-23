@@ -534,13 +534,8 @@ impl Worker {
         let Some(targets) = self.converted(result)? else {
             return Ok(None);
         };
-        let mut names = Vec::new();
-        for atom in targets {
-            if let Some(name) = session::atom_name(&self.conn, atom) {
-                names.push(name);
-            }
-        }
-        Ok(Some(names))
+        let names = session::atom_names(&self.conn, &targets);
+        Ok(Some(names.into_iter().flatten().collect()))
     }
 
     /// Identity of a selection owner, including helper-window fallbacks.
@@ -727,32 +722,26 @@ impl Worker {
             return Ok(());
         }
         let (chunks, _) = targets.as_chunks::<4>();
-        let names: Vec<String> = chunks
+        let atoms: Vec<Atom> = chunks
             .iter()
-            .filter_map(|chunk| {
-                let atom = Atom::from_ne_bytes(*chunk);
-                if atom == self.atoms.targets || atom == self.atoms.timestamp {
-                    return None;
-                }
-                session::atom_name(&self.conn, atom)
-            })
+            .map(|chunk| Atom::from_ne_bytes(*chunk))
+            .filter(|&atom| atom != self.atoms.targets && atom != self.atoms.timestamp)
             .collect();
+        let offered: Vec<(Atom, String)> = atoms
+            .iter()
+            .copied()
+            .zip(session::atom_names(&self.conn, &atoms))
+            .filter_map(|(atom, name)| Some((atom, name?)))
+            .collect();
+        let names: Vec<String> = offered.iter().map(|(_, name)| name.clone()).collect();
         if names.is_empty() {
             return Ok(());
         }
         let mut session_job = SaveSession::new(&names, 5000);
         let mut saved: Vec<(String, Vec<u8>)> = Vec::new();
-        for name in &names {
+        for (atom, name) in offered {
             if self.stop.load(Ordering::Relaxed) {
                 return Ok(());
-            }
-            let atom = xproto::intern_atom(&self.conn, false, name.as_bytes())
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .map_or(0, |reply| reply.atom);
-            if atom == 0 {
-                session_job.add_target_result(name, false);
-                continue;
             }
             self.deferred.check_terminal()?;
             let mut serve = |event: session::OwnerEvent<'_>| {
@@ -771,12 +760,12 @@ impl Worker {
             );
             match self.converted(result)? {
                 Some((_, bytes)) => {
-                    if let Some(canonical) = mime::x11_to_canonical(name) {
+                    if let Some(canonical) = mime::x11_to_canonical(&name) {
                         saved.push((canonical, bytes));
                     }
-                    session_job.add_target_result(name, true);
+                    session_job.add_target_result(&name, true);
                 }
-                None => session_job.add_target_result(name, false),
+                None => session_job.add_target_result(&name, false),
             }
             self.deferred.check_terminal()?;
         }

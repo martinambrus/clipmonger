@@ -66,7 +66,23 @@ pub(crate) fn selection_token(owner: xproto::Window, timestamp: u32) -> String {
 }
 
 impl SelectionWatch {
+    /// Set the watch up on a helper thread: a server that stops answering
+    /// must not hold the serving loop.
     pub(crate) fn connect(display: Option<&str>) -> Result<Self> {
+        let display = display.map(str::to_string);
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("x11-watch-setup".into())
+            .spawn(move || {
+                let _ = send.send(Self::set_up(display.as_deref()));
+            })
+            .map_err(session_error)?;
+        receive
+            .recv_timeout(session::TRANSFER_TIMEOUT)
+            .map_err(session_error)?
+    }
+
+    fn set_up(display: Option<&str>) -> Result<Self> {
         let (conn, screen) = session::connect(display)?;
         let win = session::create_window(&conn, screen)?;
         let atoms = Atoms::intern(&conn)?;
@@ -192,6 +208,30 @@ fn session_error(error: impl std::fmt::Display) -> clipmonger_platform::types::E
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_never_answers_fails_setup_in_time() {
+        let (listener, number) = (100..200u16)
+            .find_map(|number| {
+                let listener = std::net::TcpListener::bind(("127.0.0.1", 6000 + number)).ok()?;
+                Some((listener, number))
+            })
+            .expect("a free TCP display port");
+        std::thread::spawn(move || {
+            // Keep every client open so that none of them sees an EOF.
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+        let (send, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let display = format!("127.0.0.1:{number}");
+            let _ = send.send(SelectionWatch::connect(Some(&display)).map(drop));
+        });
+        let outcome = result.recv_timeout(std::time::Duration::from_secs(8));
+        assert!(matches!(outcome, Ok(Err(_))), "{outcome:?}");
+    }
 
     #[test]
     fn an_observed_empty_selection_is_distinct_from_an_unavailable_watch() {
