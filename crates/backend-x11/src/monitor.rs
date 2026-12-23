@@ -733,11 +733,19 @@ impl Worker {
             None => self.target_atoms(self.atoms.clipboard)?.unwrap_or_default(),
         };
         let saved = self.fetch_targets(&targets)?;
-        if saved.is_empty() {
+        if saved.is_empty() || !self.clipboard_still_from(owner) {
             return Ok(false);
         }
         self.server.store.payloads = saved;
         Ok(session::claim_selection(&self.conn, self.win, self.atoms.clipboard).is_ok())
+    }
+
+    /// Whether taking over would still replace only `owner`'s copy. Reading
+    /// it takes a while, and another program may have copied since. No owner
+    /// means `owner` has exited.
+    fn clipboard_still_from(&self, owner: Window) -> bool {
+        let current = session::selection_owner(&self.conn, self.atoms.clipboard);
+        current == owner || current == 0
     }
 
     /// The targets a `SAVE_TARGETS` requestor listed in its property.
@@ -874,7 +882,10 @@ impl Worker {
             .iter()
             .map(|chunk| Atom::from_ne_bytes(*chunk))
             .collect();
-        let saved = self.fetch_targets(&atoms)?;
+        let mut saved = self.fetch_targets(&atoms)?;
+        if !self.clipboard_still_from(owner) {
+            saved.clear();
+        }
         // Notify only after every transfer finished (X-F5), then take over
         // CLIPBOARD so the persisted copy stays readable. A `None` property
         // refuses.

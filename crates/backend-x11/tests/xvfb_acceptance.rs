@@ -3903,3 +3903,202 @@ fn an_own_utf8_write_is_captured_as_utf8_only() {
         .collect();
     assert_eq!(offered, ["text/plain;charset=utf-8"]);
 }
+
+// ---------------------------------------------------------------------------
+// When the SAVE_TARGETS handoff must refuse
+// ---------------------------------------------------------------------------
+
+/// The two ways a dying owner asks the manager to take over.
+#[derive(Debug, Clone, Copy)]
+enum Handoff {
+    Conversion,
+    Message,
+}
+
+/// A clipboard owner with a chosen target list, which can hold back its data.
+struct HandoffOwner {
+    win: Window,
+    stop: Arc<AtomicBool>,
+    handle: thread::JoinHandle<()>,
+    /// The data target was requested.
+    asked: mpsc::Receiver<()>,
+    /// Lets a held data request be answered.
+    release: mpsc::Sender<()>,
+    /// Property of the manager's `SAVE_TARGETS` notify (`Handoff::Message`).
+    notified: mpsc::Receiver<Atom>,
+}
+
+fn start_handoff_owner(display: &str, offered: &[&str], hold: bool) -> HandoffOwner {
+    let (conn, win) = make_scratch(display).expect("owner window");
+    let clipboard = intern(&conn, b"CLIPBOARD");
+    let targets = intern(&conn, b"TARGETS");
+    let utf8 = intern(&conn, b"UTF8_STRING");
+    let save_targets = intern(&conn, b"SAVE_TARGETS");
+    let offered: Vec<Atom> = offered
+        .iter()
+        .map(|name| intern(&conn, name.as_bytes()))
+        .collect();
+    xproto::set_selection_owner(&conn, win, clipboard, x11rb::CURRENT_TIME)
+        .expect("own")
+        .check()
+        .expect("own check");
+    let stop = Arc::new(AtomicBool::new(false));
+    let (asked_tx, asked) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel();
+    let (notified_tx, notified) = mpsc::channel();
+    let stopped = Arc::clone(&stop);
+    let handle = thread::spawn(move || {
+        while !stopped.load(Ordering::SeqCst) {
+            let Ok(Some(event)) = conn.poll_for_event() else {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            let req = match event {
+                Event::SelectionRequest(req) => req,
+                Event::SelectionNotify(notify) if notify.target == save_targets => {
+                    let _ = notified_tx.send(notify.property);
+                    continue;
+                }
+                _ => continue,
+            };
+            let put_atoms = |list: &[Atom]| {
+                conn.change_property(
+                    PropMode::REPLACE,
+                    req.requestor,
+                    req.property,
+                    xproto::AtomEnum::ATOM,
+                    32,
+                    u32::try_from(list.len()).expect("few targets"),
+                    &atom_bytes(list),
+                )
+                .expect("serve atoms")
+                .check()
+                .expect("serve atoms check");
+            };
+            if req.target == targets {
+                put_atoms(&offered);
+            } else if req.target == save_targets {
+                put_atoms(&[utf8]);
+            } else {
+                if hold && req.target == utf8 {
+                    let _ = asked_tx.send(());
+                    let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                }
+                conn.change_property(
+                    PropMode::REPLACE,
+                    req.requestor,
+                    req.property,
+                    utf8,
+                    8,
+                    9,
+                    b"kept text",
+                )
+                .expect("serve data")
+                .check()
+                .expect("serve data check");
+            }
+            send_notify(
+                &conn,
+                req.requestor,
+                req.time,
+                clipboard,
+                req.target,
+                req.property,
+            )
+            .expect("notify");
+            conn.flush().expect("flush");
+        }
+    });
+    HandoffOwner {
+        win,
+        stop,
+        handle,
+        asked,
+        release,
+        notified,
+    }
+}
+
+/// Start the handoff, listing only the text target.
+fn ask_handoff(path: Handoff, conn: &RustConnection, win: Window, manager_win: Window) {
+    match path {
+        Handoff::Conversion => {
+            request_save(conn, win, Some(&[intern(conn, b"UTF8_STRING")]));
+        }
+        Handoff::Message => {
+            send_save_targets(conn, manager_win, intern(conn, b"SAVE_TARGETS"), 0)
+                .expect("send SAVE_TARGETS");
+        }
+    }
+}
+
+/// The property the manager answered with; `0` is a refusal.
+fn handoff_answer(path: Handoff, conn: &RustConnection, owner: &HandoffOwner) -> Atom {
+    match path {
+        Handoff::Conversion => wait_notify(conn).property,
+        Handoff::Message => owner
+            .notified
+            .recv_timeout(Duration::from_secs(5))
+            .expect("SAVE_TARGETS notify"),
+    }
+}
+
+fn clipboard_owner(conn: &RustConnection) -> Window {
+    xproto::get_selection_owner(conn, intern(conn, b"CLIPBOARD"))
+        .expect("owner query")
+        .reply()
+        .expect("owner reply")
+        .owner
+}
+
+fn newer_copy_during_the_handoff(test: &str, path: Handoff) {
+    let Some((_guard, xvfb)) = fixture(test) else {
+        return;
+    };
+    let display = xvfb.addr().to_string();
+    let mut monitor = X11Monitor::connect(Some(display.as_str()), default_opts(false, 0))
+        .expect("monitor connect");
+    monitor
+        .subscribe(&[SubscribeKind::Clipboard])
+        .expect("monitor subscribe");
+    let (conn, win) = make_scratch(&display).expect("requestor window");
+    let manager_win = wait_owner(&conn, intern(&conn, b"CLIPBOARD_MANAGER"));
+    let owner = start_handoff_owner(&display, &["TARGETS", "UTF8_STRING"], true);
+
+    ask_handoff(path, &conn, win, manager_win);
+    owner
+        .asked
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the manager asks for the text");
+    let (newer, newer_win) = make_scratch(&display).expect("second client");
+    xproto::set_selection_owner(
+        &newer,
+        newer_win,
+        intern(&newer, b"CLIPBOARD"),
+        x11rb::CURRENT_TIME,
+    )
+    .expect("own")
+    .check()
+    .expect("own check");
+    owner.release.send(()).expect("release the text");
+
+    assert_eq!(handoff_answer(path, &conn, &owner), 0, "refused");
+    assert_eq!(clipboard_owner(&conn), newer_win, "the newer copy stays");
+    stop_owner(&owner.stop, owner.handle);
+}
+
+#[test]
+fn save_targets_conversion_keeps_a_copy_made_during_the_transfer() {
+    newer_copy_during_the_handoff(
+        "save_targets_conversion_keeps_a_copy_made_during_the_transfer",
+        Handoff::Conversion,
+    );
+}
+
+#[test]
+fn save_targets_message_keeps_a_copy_made_during_the_transfer() {
+    newer_copy_during_the_handoff(
+        "save_targets_message_keeps_a_copy_made_during_the_transfer",
+        Handoff::Message,
+    );
+}
