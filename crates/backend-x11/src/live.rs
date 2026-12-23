@@ -266,7 +266,7 @@ impl LiveSelection for Selection<'_> {
         }
         let timeout = self.left()?;
         let mut serve = |_: session::OwnerEvent<'_>| false;
-        session::convert_read(
+        let (_, value) = session::convert_read(
             &self.conn,
             self.atoms.clipboard,
             target,
@@ -276,8 +276,8 @@ impl LiveSelection for Selection<'_> {
             timeout,
             &mut serve,
             &mut self.deferred,
-        )
-        .map(|(_, value)| value)
+        )?;
+        crate::mime::text_from_x11(mime, value, max_bytes)
     }
 
     fn recall(&mut self, token: &str) -> bool {

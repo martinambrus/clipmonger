@@ -573,7 +573,7 @@ impl X11Transfer {
                 shared.indicator = Some(format!("owner:{observed}-ts:{}", shared.serial));
             }
         }
-        Ok(value)
+        mime::text_from_x11(mime, value, max_bytes)
     }
 }
 

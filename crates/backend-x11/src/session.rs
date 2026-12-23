@@ -1658,6 +1658,53 @@ mod incr_receive_tests {
         assert_eq!(selection_owner(&conn, clipboard), second);
     }
 
+    /// Our readers are served the stored bytes, so an owner of ours holding
+    /// Latin-1 bytes answers `STRING` as any Latin-1 program would.
+    fn latin1_owner(display: &str, bytes: &[u8]) -> crate::transfer::X11Transfer {
+        let owner = crate::transfer::X11Transfer::connect(Some(display)).expect("owner");
+        owner
+            .write(&[("text/plain".to_string(), bytes.to_vec())])
+            .expect("write");
+        owner
+    }
+
+    #[test]
+    fn string_text_is_read_as_utf8() {
+        use clipmonger_platform::traits::ClipboardTransfer as _;
+        let Some((_server, display)) = start_server() else {
+            return;
+        };
+        let reader = crate::transfer::X11Transfer::connect(Some(&display)).expect("reader");
+        for (sent, read) in [
+            (b"caf\xe9".as_slice(), "caf\u{e9}"),
+            // Many programs send UTF-8 as STRING; it is kept as it is.
+            ("caf\u{e9} \u{142}".as_bytes(), "caf\u{e9} \u{142}"),
+        ] {
+            let _owner = latin1_owner(&display, sent);
+            let got = reader.read("text/plain", 64).expect("read");
+            assert_eq!(got, read.as_bytes());
+        }
+        let _owner = latin1_owner(&display, b"\xe9\xe9\xe9");
+        let over = reader.read("text/plain", 4);
+        assert!(matches!(over, Err(Error::ReadLimit(_))), "{over:?}");
+    }
+
+    #[test]
+    fn a_live_read_of_string_text_is_utf8() {
+        use clipmonger_platform::live::LiveClipboard as _;
+        let Some((_server, display)) = start_server() else {
+            return;
+        };
+        let _owner = latin1_owner(&display, b"caf\xe9");
+        let live = crate::live::X11Live::new(Some(&display), Vec::new());
+        let mut selection = live
+            .open(Instant::now() + TRANSFER_TIMEOUT)
+            .expect("open")
+            .expect("an owner");
+        let got = selection.read("text/plain", 64).expect("read");
+        assert_eq!(got, "caf\u{e9}".as_bytes());
+    }
+
     fn write_chunk(conn: &RustConnection, window: Window, property: Atom, chunk: &[u8]) {
         xproto::change_property(
             conn,
