@@ -2,6 +2,7 @@
 //! own, so that a client can watch and cancel them. Replies name clips by
 //! count only; logs never carry content.
 
+use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -25,11 +26,15 @@ use super::{excluded_programs, retention_limits, wanted_capture_mime, DaemonStat
 
 /// Most group names a reply lists.
 const GROUPS_SHOWN: usize = 100;
+/// Most results kept of jobs that a later one replaced before anyone read
+/// them. Another client's job must not turn the end of yours into "no such
+/// job".
+const UNREAD_KEPT: usize = 4;
 
 #[cfg(test)]
 type Hook = Box<dyn FnMut(u64, u64) + Send>;
 
-/// The one transfer job a daemon runs or last ran.
+/// The transfer job a daemon runs or last ran, and the unread ones before it.
 #[derive(Default)]
 pub(super) struct Jobs {
     /// The state a job thread works on, set by [`TransferJobs::start`].
@@ -46,6 +51,8 @@ struct Slot {
     /// The daemon is stopping.
     closed: bool,
     job: Option<Job>,
+    /// Ended jobs, oldest first, whose results nobody has read yet.
+    unread: VecDeque<(u64, Arc<Control>)>,
 }
 
 struct Job {
@@ -61,6 +68,8 @@ struct Control {
     total: AtomicU64,
     /// Set last: the job no longer holds anything.
     end: Mutex<Option<Result<Value, IpcError>>>,
+    /// A client has been told how the job ended.
+    read: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -459,8 +468,16 @@ impl DaemonState {
         if slot.closed {
             return Err(unavailable());
         }
-        if let Some(worker) = slot.job.take().and_then(|job| job.worker) {
-            let _ = worker.join();
+        if let Some(last) = slot.job.take() {
+            if let Some(worker) = last.worker {
+                let _ = worker.join();
+            }
+            if !last.control.read.load(Ordering::Relaxed) {
+                slot.unread.push_back((last.id, last.control));
+                if slot.unread.len() > UNREAD_KEPT {
+                    slot.unread.pop_front();
+                }
+            }
         }
         slot.last_id += 1;
         let id = slot.last_id;
@@ -505,22 +522,32 @@ impl DaemonState {
         Ok(json!({"job": id}))
     }
 
-    fn job_control(&self, params: &Value) -> Result<Arc<Control>, IpcError> {
+    /// The job `params` names, with its number.
+    fn job_control(&self, params: &Value) -> Result<(u64, Arc<Control>), IpcError> {
         let id = params
             .get("job")
             .and_then(Value::as_u64)
             .ok_or_else(|| invalid("job required"))?;
-        lock(&self.transfer.slot)
-            .job
+        let slot = lock(&self.transfer.slot);
+        slot.job
             .as_ref()
-            .filter(|job| job.id == id)
-            .map(|job| Arc::clone(&job.control))
+            .map(|job| (job.id, &job.control))
+            .into_iter()
+            .chain(slot.unread.iter().map(|(id, control)| (*id, control)))
+            .find(|(other, _)| *other == id)
+            .map(|(id, control)| (id, Arc::clone(control)))
             .ok_or_else(|| IpcError::new("not_found", "no such job".into()))
     }
 
     fn job_status(&self, params: &Value) -> Result<Value, IpcError> {
-        let control = self.job_control(params)?;
+        let (id, control) = self.job_control(params)?;
         let end = lock(&control.end).clone();
+        if end.is_some() {
+            control.read.store(true, Ordering::Relaxed);
+            lock(&self.transfer.slot)
+                .unread
+                .retain(|(other, _)| *other != id);
+        }
         let (state, result, error) = match end {
             None => ("running", Value::Null, Value::Null),
             Some(Ok(result)) => ("done", result, Value::Null),
@@ -544,7 +571,7 @@ impl DaemonState {
     }
 
     fn cancel_job(&self, params: &Value) -> Result<Value, IpcError> {
-        let control = self.job_control(params)?;
+        let (_, control) = self.job_control(params)?;
         let running = lock(&control.end).is_none();
         control.cancel.store(true, Ordering::Relaxed);
         Ok(json!({"cancelled": running}))

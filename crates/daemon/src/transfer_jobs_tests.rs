@@ -331,6 +331,34 @@ fn stopping_the_daemon_cancels_and_joins_the_job() {
 }
 
 #[test]
+fn the_result_of_a_job_outlives_the_next_ones_until_it_is_read() {
+    let out = outside("kept-results");
+    let (_dir, state, _jobs) = daemon("kept-results", "");
+    let input = lines(&out, &[json!({"text": "new"})]);
+    // Ends the job without anyone asking for its result.
+    let unread = || {
+        let job = call(&state, "transfer.plan", &json!({"path": input}));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while state.transfer.running() {
+            assert!(Instant::now() < deadline, "the job hangs");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        json!({"job": job["job"]})
+    };
+    let jobs: Vec<Value> = (0..6).map(|_| unread()).collect();
+    // Only the last few are kept.
+    assert_eq!(refused(&state, "transfer.status", &jobs[0]), "not_found");
+    for job in &jobs[1..] {
+        assert_eq!(call(&state, "transfer.status", job)["state"], "done");
+    }
+    // Once read, a replaced result is gone; the latest one stays.
+    assert_eq!(refused(&state, "transfer.status", &jobs[1]), "not_found");
+    assert_eq!(call(&state, "transfer.status", &jobs[5])["state"], "done");
+    unread();
+    assert_eq!(refused(&state, "transfer.status", &jobs[5]), "not_found");
+}
+
+#[test]
 fn history_and_paste_answer_while_a_plan_runs() {
     let out = outside("answer");
     let (_dir, state, _jobs) = daemon("answer", "");
