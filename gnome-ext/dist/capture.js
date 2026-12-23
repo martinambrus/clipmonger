@@ -943,8 +943,9 @@ export class CaptureRelay {
         const source = this.selectionHandler === null
             ? copySource(current, this.previousFocus, this.lastOtherFocus)
             : this.observedOwnerChange && this.ownerFocus && !this.ownerFocus.popup ? this.ownerFocus
-                : copySource(current.popup ? this.lastOtherFocus : current, this.ownerFocus ?? current, this.lastOtherFocus);
-        const { ids: focusedAppIds, appId: focusedAppId } = source;
+                // A sample taken while the popup was focused holds the window before it.
+                : copySource(current.popup ? this.lastOtherFocus : current, this.ownerFocus ? { ...this.ownerFocus, popup: false } : current, this.lastOtherFocus);
+        const { ids: focusedAppIds, appId: focusedAppId, windows: sourceWindows } = source;
         this.previousFocus = current;
         if (!current.popup)
             this.lastOtherFocus = current;
@@ -1447,7 +1448,7 @@ export class CaptureRelay {
                 const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
                 let answered = false;
                 let reply;
-                const delivered = await this.deliverReport(decision.fingerprint, async () => { reply = await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey, this.clipboardToken(ownerGeneration)); }, () => { answered = true; });
+                const delivered = await this.deliverReport(decision.fingerprint, async () => { reply = await emitCaptureReport(this.ipc.nextId, (frame) => this.ipc.request(frame), decision.offers, decision.truncated, focusedAppId, decision.truncatedOffers, focusedAppIds, decision.officePictures, report.initial, report.reportKey, this.clipboardToken(ownerGeneration), sourceWindows); }, () => { answered = true; });
                 if (answered) {
                     const tooLarge = decision.truncated.length > 0 && !decision.officePictures;
                     const accepted = reply?.accepted !== false;
