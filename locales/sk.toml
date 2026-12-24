@@ -334,6 +334,7 @@ draft = true
 "config.restore_warning_config" = "Súbor s nastaveniami zo zálohy sa nepodarilo prečítať, preto zostali vaše súčasné nastavenia."
 "config.restore_warning_apply" = "Automatické spúšťanie sa nepodarilo nastaviť a mohlo sa zmeniť."
 "config.restore_warning_unavailable" = "Automatické spúšťanie nie je dostupné."
+"config.restart_needed" = "Na použitie týchto nastavení reštartujte Clipmonger: {settings}"
 "config.restore_warning_portable" = "V prenosnom režime nie je automatické spúšťanie dostupné."
 "config.restore_warning_unknown" = "Automatické spúšťanie sa nemuselo nastaviť."
 "config.logs_title" = "Záznamy"

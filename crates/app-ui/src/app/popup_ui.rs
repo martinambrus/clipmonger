@@ -814,6 +814,14 @@ impl PopupApp {
         } else if !self.vm.banner().is_empty() {
             ui.label(self.vm.banner());
         }
+        let restart = self
+            .config
+            .lock()
+            .ok()
+            .and_then(|config| crate::config_model::restart_line(&config.restart_needed));
+        if let Some(line) = restart {
+            ui.label(line);
+        }
         if let Some(message) = self
             .compact
             .search_status()

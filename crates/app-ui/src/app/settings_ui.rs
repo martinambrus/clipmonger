@@ -22,6 +22,8 @@ pub struct ConfigWindowState {
     pub edits: std::collections::HashMap<String, String>,
     pub error: String,
     pub load_notice: Option<String>,
+    /// Settings the service reads only when it starts, changed since.
+    pub restart_needed: Vec<String>,
     pub caps_text: String,
     /// When a popup-hotkey change applies (from the daemon caps).
     pub hotkey_apply: config_model::HotkeyApply,
@@ -97,6 +99,7 @@ impl ConfigWindowState {
             edits: std::collections::HashMap::new(),
             error: String::new(),
             load_notice: None,
+            restart_needed: Vec::new(),
             caps_text: String::new(),
             hotkey_apply: config_model::HotkeyApply::Live,
             version_text: String::new(),
@@ -649,6 +652,15 @@ pub fn render_config_viewport(
                             doc.is_dirty(row.key),
                         ));
                         if row.key == "popup.hotkey" {}
+                    }
+                    // Once, on a page that shows one of them.
+                    if rows
+                        .iter()
+                        .any(|row| config.restart_needed.contains(&row.1))
+                    {
+                        if let Some(line) = config_model::restart_line(&config.restart_needed) {
+                            ui.label(line);
+                        }
                     }
                     let focus_field = config.focus_field.take();
                     for (heading, key, kind, label, current, _dirty) in &rows {

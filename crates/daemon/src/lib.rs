@@ -881,6 +881,14 @@ impl CapsAggregator {
         }
     }
 
+    /// What the backend registered under `name` last reported.
+    fn backend(&self, name: &str) -> Option<BackendCaps> {
+        self.backends
+            .lock()
+            .ok()
+            .and_then(|backends| backends.get(name).cloned())
+    }
+
     /// Update one registered backend's paste strategy in place.
     pub fn set_paste_strategy(&self, name: &str, strategy: PasteStrategy) {
         if let Ok(mut backends) = self.backends.lock() {
@@ -3324,6 +3332,7 @@ pub struct DaemonState {
     portal_bind_pending: Mutex<bool>,
     /// Loaded config served by `config.get`/`config.set`.
     config: Mutex<clipmonger_core::Config>,
+    capture_started: config_safety::CaptureStarted,
     config_backup: Mutex<config_safety::ConfigBackup>,
     /// config.toml as last kept beside or written by us: nothing to keep again.
     config_kept: Mutex<Option<Vec<u8>>>,
@@ -3752,6 +3761,7 @@ impl DaemonState {
             helper: Mutex::new(HelperSupervisor::new()),
             portal_bind_pending: Mutex::new(false),
             config: Mutex::new(config),
+            capture_started: config_safety::CaptureStarted::default(),
             config_backup: Mutex::new(config_safety::ConfigBackup::Pending),
             config_kept: Mutex::new(None),
             config_poll: Mutex::new(None),
@@ -9050,6 +9060,7 @@ impl DaemonState {
             "version": DAEMON_VERSION,
             "monitoring_paused": self.paused(),
             "settings_file": self.settings_file_status(),
+            "restart_needed": self.restart_needed(),
             "skip_next": self.skip_next_armed(),
             "paste_queue": self.refresh_paste_queue(now_ms()),
             "clear_refused": self.refusal().is_some(),

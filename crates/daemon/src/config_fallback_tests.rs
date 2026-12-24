@@ -1,6 +1,7 @@
 //! An unreadable config.toml must not weaken the privacy settings.
 use super::test_dir::TestDir;
 use super::*;
+use clipmonger_platform::types::{BackendCaps, Level};
 use serde_json::json;
 
 const GOOD: &str = "[privacy]\nignore_patterns = [\"secret\"]\n";
@@ -18,6 +19,7 @@ fn start(profile: &Path) -> DaemonState {
     let state = DaemonState::new(Store::open(profile).unwrap());
     state.set_profile_dir(profile);
     state.set_config(config);
+    state.note_capture_start();
     state
 }
 
@@ -442,4 +444,96 @@ fn a_file_broken_again_is_kept_again() {
     write_config(&dir, BROKEN);
     set_max_items(&state, 102);
     assert_eq!(kept_originals(&dir), [rules, BROKEN]);
+}
+
+/// What a live backend registers; `notes` and `transfer` tell what it reads.
+fn backend(transfer: Level, notes: &[&str]) -> BackendCaps {
+    use clipmonger_platform::types::{PasteCaps, PasteStrategy};
+    BackendCaps {
+        monitor: Level::Full,
+        transfer,
+        hotkey: Level::Full,
+        paste: PasteCaps {
+            level: Level::Full,
+            strategy: PasteStrategy::ClipboardRestore,
+            reason: String::new(),
+        },
+        tray: Level::Unavailable,
+        autostart: true,
+        primary_selection: false,
+        notes: notes.iter().map(ToString::to_string).collect(),
+    }
+}
+
+/// `restart_needed`, the same in `status` and the settings reply.
+fn restart_needed(state: &DaemonState) -> Value {
+    let listed = status(state)["restart_needed"].clone();
+    let config = state.handle("config.get", &json!({})).unwrap();
+    assert_eq!(config["restart_needed"], listed);
+    listed
+}
+
+fn set(state: &DaemonState, key: &str, value: &Value) {
+    state
+        .handle("config.set", &json!({"key": key, "value": value}))
+        .unwrap();
+}
+
+#[test]
+fn settings_the_capture_did_not_start_with_are_listed_until_changed_back() {
+    let dir = profile("restart-needed");
+    write_config(&dir, BROKEN);
+    let state = start(&dir);
+    state.register_backend("x11", backend(Level::Full, &[]));
+    assert_eq!(restart_needed(&state), json!([]));
+    write_config(&dir, "[monitor]\ncapture_primary = true\n");
+    assert_eq!(state.poll_config_file(), None);
+    assert!(state.poll_config_file().is_some());
+    assert_eq!(restart_needed(&state), json!(["monitor.capture_primary"]));
+    set(&state, "monitor.capture_primary", &json!(false));
+    assert_eq!(restart_needed(&state), json!([]));
+    set(&state, "monitor.capture_primary", &json!(true));
+    assert_eq!(restart_needed(&state), json!(["monitor.capture_primary"]));
+    set(&state, "monitor.capture_primary", &json!(false));
+
+    let file = dir.join("import.toml");
+    std::fs::write(&file, "[monitor]\nprimary_debounce_ms = 9\npoll_ms = 700\n").unwrap();
+    check_and_apply(&state, "config.import", json!({"path": file}));
+    assert_eq!(
+        restart_needed(&state),
+        json!(["monitor.poll_ms", "monitor.primary_debounce_ms"])
+    );
+    check_and_apply(&state, "config.reset", json!({"all": true}));
+    assert_eq!(restart_needed(&state), json!([]));
+}
+
+/// The GNOME extension captures on a compositor without data-control: it
+/// reads no primary selection and takes a new poll interval at once.
+#[test]
+fn only_what_a_capture_worker_reads_needs_a_restart() {
+    let dir = profile("restart-relevant");
+    let state = start(&dir);
+    state.register_backend("wayland", backend(Level::Unavailable, &[]));
+    set(&state, "monitor.capture_primary", &json!(true));
+    set(&state, "monitor.poll_ms", &json!(700));
+    assert_eq!(restart_needed(&state), json!([]));
+    state.register_backend("windows", backend(Level::Full, &[]));
+    assert_eq!(restart_needed(&state), json!(["monitor.poll_ms"]));
+}
+
+#[cfg(linux_wayland)]
+#[test]
+fn data_control_reads_the_primary_selection() {
+    use clipmonger_backend_wayland::{caps::caps_for, probe};
+    let dir = profile("restart-data-control");
+    let state = start(&dir);
+    let found = probe::ProbeState {
+        protocol: probe::Protocol::Ext,
+        primary_supported: true,
+        ..probe::ProbeState::default()
+    };
+    // Started without it, as the capture was.
+    state.register_backend("wayland", caps_for(&found, false, false));
+    set(&state, "monitor.capture_primary", &json!(true));
+    assert_eq!(restart_needed(&state), json!(["monitor.capture_primary"]));
 }

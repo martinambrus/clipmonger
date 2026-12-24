@@ -1343,6 +1343,7 @@ async fn async_main(args: Vec<String>) {
     // Before the config is published, which selects the language.
     clipmonger_core::i18n::init(Some(&profile), clipmonger_core::i18n::system_locales());
     state.set_config(config.clone());
+    state.note_capture_start();
     state.set_paste_limits(config.popup.unicode_limit, config.popup.delivery_dwell_ms);
     // Before the backends start: a hotkey thread may trigger the popup at once.
     let hub = clipmonger_ipc::server::EventHub::new(vec![
