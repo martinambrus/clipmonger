@@ -821,6 +821,16 @@ fn a_started_program_gets_nothing_of_ours_but_its_three_streams() {
     assert_eq!(bench.exec(&id), DONE);
     eventually("not opened", || bench.read("opened") == "ok\n");
     own_session("opener");
+    // A program that is waited for gets nothing more of ours.
+    let id = bench.shell(&format!(
+        "[RUN OUTPUT=CLIPBOARD]ls -l /proc/$$/fd > {}; true[ENDRUN]",
+        bench.path("waited.fds")
+    ));
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    let fds = bench.read("waited.fds");
+    assert!(fds.contains(" -> "), "{fds}");
+    assert!(!fds.contains("/ours"), "{fds}");
 }
 
 /// Pins today's behaviour: the whole clip, then the end of it, also when the
