@@ -484,7 +484,7 @@ fn admin_consent_loop(
                 continue;
             }
         }
-        if !elevated_task::prompt_consent(installed) {
+        if !elevated_task::prompt_consent(clipmonger_daemon::texts::admin_consent(installed)) {
             snoozed = true;
             continue;
         }
@@ -1340,6 +1340,8 @@ async fn async_main(args: Vec<String>) {
     let _compact_maintenance = clipmonger_daemon::CompactMaintenance::start(&state);
     let _transfer_jobs = clipmonger_daemon::TransferJobs::start(&state);
     state.set_profile_dir(&profile);
+    // Before the config is published, which selects the language.
+    clipmonger_core::i18n::init(Some(&profile), clipmonger_core::i18n::system_locales());
     state.set_config(config.clone());
     state.set_paste_limits(config.popup.unicode_limit, config.popup.delivery_dwell_ms);
     // Before the backends start: a hotkey thread may trigger the popup at once.

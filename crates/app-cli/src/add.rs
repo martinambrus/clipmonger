@@ -2,6 +2,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
 
+use clipmonger_core::i18n::messages;
 use clipmonger_ipc::{client::Client, proto::IpcError};
 use serde_json::{json, Value};
 
@@ -23,11 +24,12 @@ pub(super) fn run(profile: &Path, mime: &str) -> ExitCode {
     let mut first = [0];
     match input.read(&mut first) {
         Ok(0) => {
-            eprintln!("empty stdin");
+            eprintln!("{}", messages::text("cli.empty_stdin"));
             return ExitCode::from(2);
         }
         Err(error) => {
-            eprintln!("could not read stdin: {error}");
+            let error = [("error", &error as &dyn std::fmt::Display)];
+            eprintln!("{}", messages::filled("cli.stdin_unreadable", &error));
             return ExitCode::from(1);
         }
         Ok(_) => {}
@@ -47,9 +49,12 @@ fn add(client: &Client, mime: &str, first: u8, input: impl Read) -> Result<Value
 
 fn monitor_limits(config: &Value, mime: &str) -> Result<(u64, u64), IpcError> {
     let monitor = &config["config"];
-    let max_bytes = monitor["max_bytes"]
-        .as_u64()
-        .ok_or_else(|| IpcError::new("bad_config", "monitor.max_bytes is unavailable".into()))?;
+    let max_bytes = monitor["max_bytes"].as_u64().ok_or_else(|| {
+        IpcError::new(
+            "bad_config",
+            messages::text("cli.max_bytes_unavailable").into(),
+        )
+    })?;
     let class_limit = clipmonger_core::config::format_class(mime)
         .and_then(|class| monitor["format_limits"].get(class))
         .and_then(Value::as_u64)
@@ -139,7 +144,10 @@ fn extend_bounded(bytes: &mut Vec<u8>, input: impl Read, limit: u64) -> Result<(
     input
         .take(limit.saturating_add(1).saturating_sub(bytes.len() as u64))
         .read_to_end(bytes)
-        .map_err(|error| IpcError::new("stdin_failed", format!("stdin: {error}")))?;
+        .map_err(|error| {
+            let error = [("error", &error as &dyn std::fmt::Display)];
+            IpcError::new("stdin_failed", messages::filled("cli.stdin_failed", &error))
+        })?;
     Ok(())
 }
 

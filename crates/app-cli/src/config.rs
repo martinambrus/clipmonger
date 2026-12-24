@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Subcommand;
+use clipmonger_core::i18n::messages;
 use clipmonger_ipc::{client::Client, proto::IpcError};
 use serde_json::{json, Value};
 
@@ -45,14 +46,17 @@ pub(super) fn absolute(path: &std::path::Path) -> Result<String, IpcError> {
         .join(path)
         .into_os_string()
         .into_string()
-        .map_err(|_| IpcError::new("path", "the file name is not valid text".into()))
+        .map_err(|_| IpcError::new("path", messages::text("cli.file_name_not_text").into()))
 }
 
 fn export(client: &Client, file: &std::path::Path, overwrite: bool) -> Result<ExitCode, IpcError> {
     if file.as_os_str() == "-" {
         let reply = client.call("config.export", json!({}))?;
         let text = reply["toml"].as_str().ok_or_else(|| {
-            IpcError::new("bad_response", "config.export: missing settings".into())
+            IpcError::new(
+                "bad_response",
+                messages::text("cli.export_no_settings").into(),
+            )
         })?;
         std::io::stdout()
             .write_all(text.as_bytes())
@@ -65,12 +69,12 @@ fn export(client: &Client, file: &std::path::Path, overwrite: bool) -> Result<Ex
             )
             .map_err(|mut error| {
                 if error.code == "target_exists" {
-                    error.message = "the file already exists; use --overwrite to replace it".into();
+                    error.message = messages::text("cli.target_exists").into();
                 }
                 error
             })?;
     }
-    eprintln!("warning: anyone who gets the exported file can read everything in it");
+    eprintln!("{}", messages::text("cli.export_warning"));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -82,18 +86,19 @@ fn import(client: &Client, file: &std::path::Path, yes: bool) -> Result<ExitCode
         if yes {
             return Err(IpcError::new("too_large", message));
         }
-        eprintln!("nothing was changed");
+        eprintln!("{}", messages::text("cli.nothing_changed_unshown"));
         return Ok(ExitCode::from(2));
     }
     if !yes {
-        eprintln!("nothing was changed; run with --yes to apply");
+        eprintln!("{}", messages::text("cli.nothing_changed"));
         return Ok(ExitCode::from(2));
     }
     let applied = client.call(
         "config.import",
         json!({"path": path, "dry_run": false, "digest": checked["digest"]}),
     )?;
-    println!("changed {} settings", rows(&applied, "changes").len());
+    let changed = rows(&applied, "changes").len();
+    println!("{}", messages::counted("cli.changed_settings", changed));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -104,7 +109,7 @@ pub(super) fn rows<'a>(reply: &'a Value, list: &str) -> &'a [Value] {
 /// The words for a reason the service names with a code.
 pub(super) fn reason_words(reason: &str) -> &str {
     match reason {
-        "unsafe" => "would take a typing or clipboard key",
+        "unsafe" => messages::text("cli.why_unsafe"),
         other => other,
     }
 }
@@ -123,26 +128,36 @@ pub(super) fn printable(text: &str) -> String {
 }
 
 /// The change of a list, entry by entry.
-fn print_entries(change: &Value, mark: &str) {
+fn print_entries(change: &Value) {
     let key = printable(change["key"].as_str().unwrap_or_default());
-    println!("{key}:{mark}");
-    for side in ["removed", "added"] {
+    let id = if change["weakens"] == true {
+        "cli.list_change_weakens"
+    } else {
+        "cli.list_change"
+    };
+    println!("{}", messages::filled(id, &[("key", &key)]));
+    for (side, id) in [
+        ("removed", "cli.entry_removed"),
+        ("added", "cli.entry_added"),
+    ] {
         for entry in rows(change, side) {
             let value = &entry["value"];
             let text = value
                 .as_str()
                 .map_or_else(|| value.to_string(), str::to_string);
-            let place = entry["at"]
-                .as_u64()
-                .map_or_else(String::new, |at| format!(" (position {at})"));
-            println!("  {side}: {}{place}", printable(&text));
+            let mut text = printable(&text);
+            if let Some(at) = entry["at"].as_u64() {
+                let values: [(&str, &dyn std::fmt::Display); 2] = [("entry", &text), ("at", &at)];
+                text = messages::filled("cli.entry_at", &values);
+            }
+            println!("  {}", messages::filled(id, &[("entry", &text)]));
         }
     }
     let hidden = change["hidden"].as_u64().unwrap_or(0);
     if hidden > 0 {
-        println!("  {hidden} more entries are not shown");
+        println!("  {}", messages::counted("cli.entries_hidden", hidden));
     } else if rows(change, "added").is_empty() && rows(change, "removed").is_empty() {
-        println!("  only the order changes");
+        println!("  {}", messages::text("cli.order_only"));
     }
 }
 
@@ -150,11 +165,8 @@ fn print_entries(change: &Value, mark: &str) {
 /// whose change it does not show in full.
 pub(super) fn unshown(reply: &Value) -> impl Iterator<Item = String> + '_ {
     rows(reply, "unshown").iter().map(|key| {
-        format!(
-            "{} is too long to show, so this file cannot be applied. \
-             Shorten it or set it by hand.",
-            printable(key.as_str().unwrap_or_default())
-        )
+        let key = printable(key.as_str().unwrap_or_default());
+        messages::filled("cli.unshown", &[("key", &key)])
     })
 }
 
@@ -162,43 +174,49 @@ pub(super) fn print_plan(reply: &Value) {
     let text = |value: &Value| printable(value.as_str().unwrap_or_default());
     let shown = |value: &Value| {
         if value.is_null() {
-            "(not set)".to_string()
+            messages::text("cli.not_set").to_string()
         } else {
             printable(&value.to_string())
         }
     };
     for change in rows(reply, "changes") {
-        let mark = if change["weakens"] == true {
-            "  [weakens privacy]"
-        } else {
-            ""
-        };
         if change.get("added").is_some() {
-            print_entries(change, mark);
+            print_entries(change);
             continue;
         }
-        println!(
-            "{}: {} -> {}{mark}",
+        let (key, old, new) = (
             text(&change["key"]),
             shown(&change["old"]),
-            shown(&change["new"])
+            shown(&change["new"]),
         );
+        if change["weakens"] == true {
+            let values: [(&str, &dyn std::fmt::Display); 3] =
+                [("key", &key), ("old", &old), ("new", &new)];
+            println!("{}", messages::filled("cli.change_weakens", &values));
+        } else {
+            println!("{key}: {old} -> {new}");
+        }
     }
-    for (list, what) in [("ignored", "ignored"), ("refused", "refused")] {
+    for (list, id) in [
+        ("ignored", "cli.note_ignored"),
+        ("refused", "cli.note_refused"),
+    ] {
         for note in rows(reply, list) {
-            let reason = text(&note["reason"]);
+            let (key, reason) = (text(&note["key"]), text(&note["reason"]));
             let reason = reason_words(&reason);
-            println!("{what}: {} ({reason})", text(&note["key"]));
+            let values: [(&str, &dyn std::fmt::Display); 2] = [("key", &key), ("reason", &reason)];
+            println!("{}", messages::filled(id, &values));
         }
     }
     for key in rows(reply, "env_skipped") {
-        println!("skipped, set by the environment: {}", text(key));
+        let key = text(key);
+        println!("{}", messages::filled("cli.env_skipped", &[("key", &key)]));
     }
     if rows(reply, "changes").is_empty() {
-        println!("no setting would change");
+        println!("{}", messages::text("cli.no_change"));
     }
     if let Some(clips) = reply["removes_clips"].as_u64().filter(|clips| *clips > 0) {
-        println!("applying removes {clips} clips");
+        println!("{}", messages::counted("cli.removes_clips", clips));
     }
     for message in unshown(reply) {
         println!("{message}");
@@ -210,7 +228,7 @@ pub(super) fn get(client: &Client, key: Option<&str>) -> Result<Value, IpcError>
     let value = result
         .get("config")
         .cloned()
-        .ok_or_else(|| IpcError::new("bad_response", "config.get: missing config value".into()))?;
+        .ok_or_else(|| IpcError::new("bad_response", messages::text("cli.get_no_value").into()))?;
     let Some(key) = key.filter(|key| !key.is_empty()) else {
         warn(&result);
         return Ok(value);
@@ -230,7 +248,7 @@ pub(super) fn get(client: &Client, key: Option<&str>) -> Result<Value, IpcError>
         if found.is_none() {
             return Err(IpcError::new(
                 "unknown_key",
-                format!("unknown config key: {key}"),
+                messages::filled("cli.unknown_key", &[("key", &key)]),
             ));
         }
     }
@@ -245,32 +263,38 @@ fn warn(reply: &Value) {
             continue;
         };
         if key == "config.toml" {
-            let effect = match reply["file_fallback"].as_str() {
-                Some("last_good") => "the last readable settings are in use",
-                Some("nothing") => "no copies are stored until it is fixed",
-                _ => "all settings use their defaults",
-            };
             let path = text(reply, "config_path").unwrap_or_else(|| "config.toml".into());
-            eprintln!("warning: {path} could not be loaded ({reason}); {effect}");
+            let id = match reply["file_fallback"].as_str() {
+                Some("last_good") => "cli.config_unloaded_last_good",
+                Some("nothing") => "cli.config_unloaded_nothing",
+                _ => "cli.config_unloaded",
+            };
+            let values: [(&str, &dyn std::fmt::Display); 2] =
+                [("path", &path), ("reason", &reason)];
+            eprintln!("{}", messages::filled(id, &values));
         } else {
-            eprintln!("warning: config.toml setting {key}: {reason}");
+            let values: [(&str, &dyn std::fmt::Display); 2] = [("key", &key), ("reason", &reason)];
+            eprintln!("{}", messages::filled("cli.config_setting", &values));
         }
     }
     let blocked = match reply["save_blocked"].as_str() {
-        Some("link") => Some("config.toml is a link"),
-        Some("invalid") => Some("config.toml is not a normal file"),
-        Some("read_only") => Some("config.toml is read-only"),
-        Some("unwritable") => Some("config.toml could not be opened for writing"),
-        Some("unreadable") => Some("config.toml cannot be read"),
+        Some("link") => Some("cli.save_blocked_link"),
+        Some("invalid") => Some("cli.save_blocked_invalid"),
+        Some("read_only") => Some("cli.save_blocked_read_only"),
+        Some("unwritable") => Some("cli.save_blocked_unwritable"),
+        Some("unreadable") => Some("cli.save_blocked_unreadable"),
         _ => None,
     };
-    if let Some(why) = blocked {
-        eprintln!("warning: changes cannot be saved: {why}");
+    if let Some(id) = blocked {
+        eprintln!("{}", messages::text(id));
     }
     if let Some(name) = text(reply, "broken_backup") {
-        eprintln!("warning: the original config.toml was saved as {name}");
+        eprintln!(
+            "{}",
+            messages::filled("cli.broken_backup", &[("name", &name)])
+        );
     }
     if reply["warned_newer_version"] == true {
-        eprintln!("warning: config.toml was written by a newer version of Clipmonger");
+        eprintln!("{}", messages::text("cli.newer_config"));
     }
 }

@@ -39,7 +39,7 @@ function harness(previous = 'previous selection', ids = ['kitty'], failure) {
         Meta: { SelectionType: { SELECTION_PRIMARY: 1 } },
         GLib: { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, Bytes: { new: (b) => b },
             timeout_add: (_, _ms, callback) => { queueMicrotask(callback); return 1; }, source_remove: () => { } },
-        Clutter: { ModifierType: { CONTROL_MASK: 1, MOD1_MASK: 2, SHIFT_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16 } }, notify: (_, body) => { notices.push(body); }, POPUP_TITLE: 'Clipmonger', windowAppIds: () => ids,
+        Clutter: { ModifierType: { CONTROL_MASK: 1, MOD1_MASK: 2, SHIFT_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16 } }, notify: (_, body) => { notices.push(body); }, POPUP_TITLE: 'Clipmonger', windowAppIds: () => ids, text: (id) => id,
         base64Decode: (b) => new Uint8Array(Buffer.from(b, 'base64')),
     };
     const source = readFileSync(new URL('../../src/paste.ts', import.meta.url), 'utf8');

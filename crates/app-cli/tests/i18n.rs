@@ -1,0 +1,128 @@
+//! The command line's words follow the profile's `ui.locale`; JSON does not.
+
+#![cfg(unix)]
+
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
+use std::io::{BufRead, BufReader, Write as _};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::process::{Command, Output};
+
+use serde_json::{json, Value};
+use test_dir::TestDir;
+
+const CATALOG: &str = r#"[catalog]
+name = "Skúška"
+[messages]
+"cli.daemon_down" = "služba nebeží"
+"cli.plan_history" = "história: {new} nové, {duplicate} duplicitné, {deleted} zmazané, {refused} odmietnuté"
+"cli.refused" = "odmietnuté, {why}: {count}"
+"cli.why_not_allowed" = "nepovolené"
+"cli.new_group" = "nová skupina: {group}"
+"cli.more" = { one = "a ďalšia {count}", few = "a ďalšie {count}", other = "a ďalších {count}" }
+"cli.nothing_imported" = "nič sa neimportovalo; spustite s --yes"
+"#;
+
+fn profile() -> TestDir {
+    let path = std::env::temp_dir().join(format!(
+        "cl-{:x}",
+        clipmonger_core::entropy::random_u64().unwrap()
+    ));
+    std::fs::create_dir_all(path.join("locales")).unwrap();
+    std::fs::write(path.join("locales/sk-XX.toml"), CATALOG).unwrap();
+    std::fs::write(path.join("config.toml"), "[ui]\nlocale = \"sk-XX\"\n").unwrap();
+    TestDir(path)
+}
+
+fn cli(profile: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_clipmonger-cli"))
+        .arg("--profile-dir")
+        .arg(profile)
+        .args(args)
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
+        .output()
+        .unwrap()
+}
+
+/// Answer the requests of one command with these results.
+fn serve(profile: &Path, results: Vec<Value>) -> std::thread::JoinHandle<()> {
+    let socket = profile.join("ipc.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::write(profile.join("token"), "test-token").unwrap();
+    std::fs::write(
+        profile.join("rendezvous.json"),
+        json!({"socket": socket}).to_string(),
+    )
+    .unwrap();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream);
+        for result in std::iter::once(json!({})).chain(results) {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let reply = json!({"v":"ipc/v1","id":request["id"],"kind":"res","result":result});
+            writeln!(reader.get_mut(), "{reply}").unwrap();
+        }
+    })
+}
+
+#[test]
+fn daemon_not_running_is_said_in_the_profile_language() {
+    let profile = profile();
+    let output = cli(&profile, &["status"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "služba nebeží\n");
+}
+
+#[test]
+fn an_import_listing_is_translated() {
+    let profile = profile();
+    let plan = json!({
+        "digest": "abc",
+        "history": {"new": 3, "duplicate": 1, "deleted": 0, "refused": {"not_allowed": 2, "odd_code": 1}},
+        "new_groups": {"items": ["Work"], "count": 3},
+    });
+    let peer = serve(
+        &profile,
+        vec![json!({"job": 1}), json!({"state": "done", "result": plan})],
+    );
+    let output = cli(&profile, &["import", "/tmp/a.zip"]);
+    peer.join().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in [
+        "história: 3 nové, 1 duplicitné, 0 zmazané, 3 odmietnuté\n",
+        "  odmietnuté, nepovolené: 2\n",
+        // A code this program does not know is shown as it is.
+        "  odmietnuté, odd code: 1\n",
+        "nová skupina: Work\n",
+        "  a ďalšie 2\n",
+        // Not in the catalog.
+        "permanent clips: null new",
+    ] {
+        assert!(stdout.contains(line), "{line:?} in {stdout}");
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("nič sa neimportovalo; spustite s --yes\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn json_output_is_not_translated() {
+    let profile = profile();
+    let status = json!({"up": true, "note": "daemon not running"});
+    let peer = serve(&profile, vec![status.clone()]);
+    let output = cli(&profile, &["status"]);
+    peer.join().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        status
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}

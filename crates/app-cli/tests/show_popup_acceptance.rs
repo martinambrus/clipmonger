@@ -63,6 +63,8 @@ fn daemon_missing() -> bool {
 
 fn cli(profile: &Path, args: &[&str]) -> std::process::Output {
     Command::new(sibling("clipmonger-cli"))
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
         .arg("--profile-dir")
         .arg(profile)
         .args(args)

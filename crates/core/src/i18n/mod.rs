@@ -326,11 +326,14 @@ fn chain(
         .collect()
 }
 
-/// Select the language and the fallback language. None or empty means
-/// [`SYSTEM`] and [`ENGLISH`].
+/// Select the language and the fallback language. A value that is not a
+/// language stands for the default, as an absent one does: [`SYSTEM`] and
+/// [`ENGLISH`].
 pub fn apply(locale: Option<&str>, fallback: Option<&str>) {
-    let locale = locale.filter(|tag| !tag.is_empty()).unwrap_or(SYSTEM);
-    let fallback = fallback.filter(|tag| !tag.is_empty()).unwrap_or(ENGLISH);
+    let locale = locale
+        .filter(|tag| *tag == SYSTEM || valid_tag(tag))
+        .unwrap_or(SYSTEM);
+    let fallback = fallback.filter(|tag| valid_tag(tag)).unwrap_or(ENGLISH);
     let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
     let pseudo = cfg!(debug_assertions) && locale.eq_ignore_ascii_case(PSEUDO);
     let active = if pseudo {
@@ -343,6 +346,21 @@ pub fn apply(locale: Option<&str>, fallback: Option<&str>) {
         state.active = active;
         GENERATION.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+/// `ui.locale` and `ui.fallback_locale` as written in `config.toml`. The file
+/// is only read; the rest of the configuration is the service's to check and
+/// to warn about.
+#[must_use]
+pub fn saved_choice(config_toml: &Path) -> (Option<String>, Option<String>) {
+    let table = fs::read_to_string(config_toml)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok());
+    let saved = |key| {
+        let value = table.as_ref()?.get("ui")?.get(key)?;
+        value.as_str().map(str::to_string)
+    };
+    (saved("locale"), saved("fallback_locale"))
 }
 
 /// Changes when the strings to show change.

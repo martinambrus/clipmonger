@@ -10,6 +10,7 @@ import { notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { windowAppIds, type CaptureRelay } from './capture.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
+import { text } from './i18n.js';
 import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, requestedPasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs, PRESS_TARGET_MAX_AGE_MS, type AssistDone, type ClearDone, type ClearRequest } from './pasteplan.js';
 
 /** Pause between the focus settling and the injected Ctrl+V. */
@@ -123,7 +124,7 @@ export class PasteAssist {
     }
     // A copy must leave a pending popup target intact and never touch focus.
     if (clipboardOnly) {
-      if (!req.clipboard_only) notify('Clipmonger', 'Copied — paste it yourself');
+      if (!req.clipboard_only) notify('Clipmonger', text('paste.manual'));
       return { id, ok: true, injected: false, ...(method === 'none' ? { clipboard_only: true } : {}) };
     }
     // Each popup's target serves one paste.
@@ -149,7 +150,7 @@ export class PasteAssist {
         const released = await this.modifiersReleased();
         if (this.disabled) continue;
         if (!released) {
-          notify('Clipmonger', 'Copied — press Ctrl+V');
+          notify('Clipmonger', text('gext.copied_press_ctrl_v'));
           return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
         }
         // Terminals paste with Ctrl+Shift+V; Ctrl+V would do nothing there.
@@ -160,7 +161,7 @@ export class PasteAssist {
         } catch { /* fall back to the toast */ }
         if (this.disabled) continue;
       }
-      notify('Clipmonger', 'Copied — press Ctrl+V');
+      notify('Clipmonger', text('gext.copied_press_ctrl_v'));
       return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
     }
   }

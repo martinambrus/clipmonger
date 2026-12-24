@@ -29,6 +29,7 @@ mod clip_files;
 mod config_safety;
 mod config_transfer;
 mod temp_sweep;
+pub mod texts;
 mod transfer_jobs;
 #[cfg(test)]
 #[path = "transfer_jobs_tests.rs"]
@@ -4302,6 +4303,7 @@ impl DaemonState {
 
     #[allow(clippy::needless_pass_by_value)]
     fn publish_config(&self, config: clipmonger_core::Config) {
+        texts::apply_language(&config);
         let mut turned_off = false;
         if let Ok(mut slot) = self.config.lock() {
             turned_off = slot.popup.auto_switch && !config.popup.auto_switch;

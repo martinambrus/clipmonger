@@ -2,7 +2,9 @@
 // VERIFY (T-702): Adw PreferencesPage/EntryRow API on GNOME 46-51.
 import Gtk from 'gi://Gtk?version=4.0';
 import Adw from 'gi://Adw?version=1';
+import GLib from 'gi://GLib?version=2.0';
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import { text, useSystemLanguages } from './i18n.js';
 /** Write the row's text on Enter and when it loses the focus; returns the
  * same write for the window to run as it closes. An untouched row writes
  * nothing, so it cannot undo a change made elsewhere. */
@@ -24,11 +26,13 @@ function commitOnLeave(row, write) {
 export default class ClipmongerPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
+        // This process has no daemon connection: the session's languages.
+        useSystemLanguages(() => GLib.get_language_names());
         const page = new Adw.PreferencesPage();
-        const group = new Adw.PreferencesGroup({ title: 'Clipmonger', description: 'History lives in the daemon; the extension only relays.' });
-        const profileRow = new Adw.EntryRow({ title: 'Profile directory (blank = default)' });
+        const group = new Adw.PreferencesGroup({ title: 'Clipmonger', description: text('gext.prefs_description') });
+        const profileRow = new Adw.EntryRow({ title: text('gext.prefs_profile_dir') });
         profileRow.set_text(settings.get_string('profile-dir') ?? '');
-        const denylistRow = new Adw.EntryRow({ title: 'Denylist app ids (comma-separated)' });
+        const denylistRow = new Adw.EntryRow({ title: text('gext.prefs_denylist') });
         denylistRow.set_text((settings.get_strv('denylist') ?? []).join(', '));
         // Writing while the user types would drop an app from the denylist until
         // its name is complete again: write once the edit is finished.

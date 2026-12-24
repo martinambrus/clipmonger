@@ -9,10 +9,6 @@ use std::collections::HashMap;
 
 use ashpd::zbus::{self, zvariant::Value};
 
-/// Text shown for `paste.press_ctrl_v` (matches the UI catalog default).
-#[cfg(any(linux_wayland, test))]
-pub(crate) const PRESS_CTRL_V_TEXT: &str = "Copied to clipboard. Press Ctrl+V to paste.";
-
 /// How long the hint stays up, in milliseconds.
 const EXPIRE_MS: i32 = 4000;
 
@@ -80,7 +76,7 @@ pub(crate) fn manual_paste(fallback: Option<&tokio::runtime::Handle>) {
         return;
     };
     handle.spawn(async {
-        let _ = send("Copied — paste it yourself").await;
+        let _ = send(crate::texts::manual_paste_body()).await;
     });
 }
 
@@ -91,7 +87,7 @@ pub(crate) fn press_ctrl_v() {
         return;
     };
     handle.spawn(async {
-        let _ = send(PRESS_CTRL_V_TEXT).await;
+        let _ = send(crate::texts::press_ctrl_v_body()).await;
     });
 }
 
@@ -122,7 +118,7 @@ mod tests {
     #[test]
     fn hint_is_transient_low_urgency_and_replaces_the_previous_one() {
         let (app, replaces, icon, summary, body, actions, hints, expire) =
-            notify_args(PRESS_CTRL_V_TEXT, 7);
+            notify_args(crate::texts::press_ctrl_v_body(), 7);
         assert_eq!(
             (app, icon, summary),
             ("Clipmonger", "com.martinambrus.clipmonger", "Clipmonger")
@@ -142,7 +138,9 @@ mod live {
     #[tokio::test]
     #[ignore = "needs a session bus with a notification server"]
     async fn live_hint_reaches_the_notification_server() {
-        super::send(super::PRESS_CTRL_V_TEXT).await.unwrap();
+        super::send(crate::texts::press_ctrl_v_body())
+            .await
+            .unwrap();
         assert_ne!(super::LAST_ID.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 }

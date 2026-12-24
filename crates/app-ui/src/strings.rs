@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use clipmonger_core::config::Config;
 use clipmonger_core::i18n::{self, messages};
 use clipmonger_core::runtime_log;
 use clipmonger_core::store::ClipFacts;
@@ -1404,14 +1403,9 @@ pub fn text(id: &str) -> &str {
     i18n::lookup(id, english(id))
 }
 
-/// Show the language `ui.locale` and `ui.fallback_locale` ask for. A value
-/// that is not a language stands for the default, as an absent one does.
+/// Show the language `ui.locale` and `ui.fallback_locale` ask for.
 pub fn apply_language(locale: Option<&str>, fallback: Option<&str>) {
-    let tag = |tag: &&str| i18n::valid_tag(tag);
-    i18n::apply(
-        locale.filter(|locale| *locale == i18n::SYSTEM || tag(locale)),
-        fallback.filter(tag),
-    );
+    i18n::apply(locale, fallback);
     for warning in i18n::take_warnings() {
         let _ = runtime_log::global_emit(
             runtime_log::Role::Ui,
@@ -1425,10 +1419,8 @@ pub fn apply_language(locale: Option<&str>, fallback: Option<&str>) {
 /// [`apply_language`] with what the profile's `config.toml` says, for what is
 /// shown before the service has answered. The file is only read.
 pub fn apply_saved_language(profile: &Path) {
-    let config = Config::load(&profile.join("config.toml")).ok();
-    let ui = config.as_ref().and_then(|config| config.extra.get("ui"));
-    let saved = |key| ui.and_then(|ui| ui.get(key)).and_then(|tag| tag.as_str());
-    apply_language(saved("locale"), saved("fallback_locale"));
+    let (locale, fallback) = i18n::saved_choice(&profile.join("config.toml"));
+    apply_language(locale.as_deref(), fallback.as_deref());
 }
 
 /// `id` with `{count}` filled in, in the plural form the language uses for it.
