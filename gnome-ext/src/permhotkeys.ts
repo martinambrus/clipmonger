@@ -20,6 +20,8 @@ export class PermanentHotkeys {
   private bound: Record<string, string> = {};
   private actions = new Map<number, string>();
   private ids = new Map<string, number>();
+  /** Refused accelerators already logged: every resync tries them again. */
+  private taken = new Map<string, string>();
   constructor(ipc: IpcClient, paste: PasteAssist) { this.ipc = ipc; this.paste = paste; }
 
   /** Only a Wayland session needs the Shell to bind these. */
@@ -37,9 +39,17 @@ export class PermanentHotkeys {
     const display = (globalThis as any).global?.display;
     const plan = bindPlan(this.bound, wanted);
     for (const id of plan.release) this.release(display, id);
+    for (const [id, accel] of this.taken) {
+      if (!wanted.some((p) => p.id === id && p.accel === accel)) this.taken.delete(id);
+    }
     for (const p of plan.grab) {
       const action = display?.grab_accelerator?.(p.accel, grabFlags(Meta.KeyBindingFlags)) ?? 0;
-      if (!action) { console.log(`clipmonger: permanent hotkey ${p.accel} is already in use`); continue; }
+      if (!action) {
+        if (!this.taken.has(p.id)) console.log(`clipmonger: permanent hotkey ${p.accel} is already in use`);
+        this.taken.set(p.id, p.accel);
+        continue;
+      }
+      this.taken.delete(p.id);
       wm.allowKeybinding(Meta.external_binding_name_for_action(action), Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW);
       this.bound[p.id] = p.accel;
       this.actions.set(action, p.id);

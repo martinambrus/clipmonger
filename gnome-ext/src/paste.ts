@@ -149,7 +149,9 @@ export class PasteAssist {
         // injected Ctrl+V would arrive as Ctrl+Alt+V.
         const released = await this.modifiersReleased();
         if (this.disabled) continue;
-        if (!released) {
+        // The focus may have moved during the waits: no key for another window.
+        const focused = (globalThis as any).global?.display?.get_focus_window?.()?.get_stable_sequence?.();
+        if (!released || focused !== target?.id) {
           notify('Clipmonger', text('gext.copied_press_ctrl_v'));
           return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
         }
