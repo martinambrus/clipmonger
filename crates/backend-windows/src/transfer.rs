@@ -401,7 +401,7 @@ impl WinTransfer {
     /// [`Error::Timeout`] when the shared lock cannot be opened, or
     /// [`Error::Unavailable`] without a Windows session.
     pub fn write(&self, payload: &[(String, Vec<u8>)]) -> Result<()> {
-        self.write_when(None, payload, |_, _| {}).map(drop)
+        self.write_when(None, payload, |_, _, _| {}).map(drop)
     }
 
     /// Replace the content only while the sequence number is `expected`; an
@@ -416,7 +416,7 @@ impl WinTransfer {
         &self,
         expected: u32,
         payload: &[(String, Vec<u8>)],
-        numbered: impl FnOnce(u32, u32),
+        numbered: impl FnOnce(u32, u32, bool),
     ) -> Result<bool> {
         self.write_when(Some(expected), payload, numbered)
     }
@@ -426,7 +426,7 @@ impl WinTransfer {
         &self,
         expected: Option<u32>,
         payload: &[(String, Vec<u8>)],
-        numbered: impl FnOnce(u32, u32),
+        numbered: impl FnOnce(u32, u32, bool),
     ) -> Result<bool> {
         #[cfg(windows)]
         {

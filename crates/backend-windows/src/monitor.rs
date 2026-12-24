@@ -589,6 +589,23 @@ impl PollState {
         }
     }
 
+    /// How a later look tells `event` apart. A write of our own may hold a
+    /// refused copy that was put back, so its content is not read for this.
+    fn fingerprint(
+        &self,
+        event: &CaptureEvent,
+        read: &mut impl FnMut(&CaptureEvent) -> String,
+    ) -> String {
+        let ours = self
+            .self_write
+            .is_some_and(|(seq, _)| event.native_sequence == Some(seq));
+        if ours {
+            fingerprint_parts(None, &event.offers)
+        } else {
+            read(event)
+        }
+    }
+
     /// The end of a pending self-write deferral, if one is still running.
     fn deferral_end(&self) -> Option<Instant> {
         self.self_write
@@ -640,7 +657,8 @@ impl PollState {
                                     continue;
                                 }
                                 self.last_seq = event.native_sequence.or(seq);
-                                self.last_hash = Some(content_fingerprint(&event));
+                                self.last_hash =
+                                    Some(self.fingerprint(&event, &mut content_fingerprint));
                                 events.push(event);
                                 sleep(std::time::Duration::from_millis(30));
                             }
@@ -678,7 +696,7 @@ impl PollState {
                     match current_event() {
                         Ok(mut event) => {
                             event.initial = false;
-                            let fp = content_fingerprint(&event);
+                            let fp = self.fingerprint(&event, &mut content_fingerprint);
                             self.last_seq = event.native_sequence.or(Some(seq));
                             self.last_hash = Some(fp);
                             events.push(event);
@@ -697,7 +715,7 @@ impl PollState {
                         && event.native_sequence.is_some()
                         && event.native_sequence == self.last_seq;
                     if !event.offers.is_empty() {
-                        let fp = content_fingerprint(&event);
+                        let fp = self.fingerprint(&event, &mut content_fingerprint);
                         if self.last_hash.as_deref() != Some(&fp) {
                             self.last_hash = Some(fp);
                             events.push(event);
@@ -1391,6 +1409,47 @@ mod tests {
             .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(state.last_seq, Some(11));
+    }
+
+    /// A write of our own may be a refused copy put back, which carries no
+    /// mark: its text must not be read to tell it apart.
+    #[test]
+    fn a_self_write_is_told_by_its_offers_alone() {
+        use super::{PollState, SELF_WRITE_DEFER};
+        use std::cell::Cell;
+        use std::time::Duration;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sequence = Cell::new(7);
+        let reads = Cell::new(0);
+        let mut state = PollState::default();
+        let mut poll = |wait| {
+            state
+                .poll(
+                    &rx,
+                    wait,
+                    || Some(sequence.get()),
+                    |seq| seq == 7,
+                    || Ok(text_event(sequence.get())),
+                    |_| {
+                        reads.set(reads.get() + 1);
+                        "read".into()
+                    },
+                    |_| {},
+                )
+                .unwrap()
+        };
+        tx.send(()).unwrap();
+        let events = poll(SELF_WRITE_DEFER * 3);
+        assert_eq!(events.len(), 1, "the capture boundary still sees the write");
+        for _ in 0..3 {
+            assert_eq!(poll(Duration::from_millis(1)).len(), 0);
+        }
+        assert_eq!(reads.get(), 0, "our own write was read");
+        sequence.set(8);
+        tx.send(()).unwrap();
+        assert_eq!(poll(Duration::from_millis(50)).len(), 1);
+        assert_eq!(reads.get(), 1, "another program's copy is read");
+        assert_eq!(poll(Duration::from_millis(1)).len(), 0);
     }
 
     const UNICODETEXT: u32 = 13;
