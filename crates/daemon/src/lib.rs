@@ -10146,6 +10146,37 @@ mod tests {
         assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
     }
 
+    #[cfg(all(windows, feature = "backend-windows"))]
+    #[test]
+    fn a_put_back_that_cannot_be_described_is_still_expected() {
+        use clipmonger_platform::live::{LiveClipboard, LiveSelection, Replaced};
+        struct Unopened;
+        impl LiveClipboard for Unopened {
+            fn open(
+                &self,
+                _: std::time::Instant,
+            ) -> clipmonger_platform::types::Result<Option<Box<dyn LiveSelection + '_>>>
+            {
+                Ok(None)
+            }
+        }
+        for whole in [true, false] {
+            let (_dir, state) = fresh_state("undescribed-put-back");
+            // Lowered after the clip was stored.
+            state.config.lock().unwrap().monitor.max_bytes = 4;
+            let payloads = [("text/plain".into(), b"stored value".to_vec())];
+            state.write_back("windows", &Unopened, &payloads, |numbered| {
+                numbered(10, 2, whole);
+                Replaced::Unknown
+            });
+            state
+                .skip_next_copy
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            assert_all_limited_echo(&state, "windows", Some(12));
+            assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
+        }
+    }
+
     #[test]
     fn picture_retention_mapping_includes_strict_halving() {
         let mut cfg = clipmonger_core::Config::default();
