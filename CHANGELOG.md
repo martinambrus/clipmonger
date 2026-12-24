@@ -294,6 +294,9 @@ reserved for the release that passes all seg-11 §5 gates.
 - On X11, **Clear clipboard** stays available when a paste puts a refused copy
   back on the clipboard.
 
+- On macOS, **Clear clipboard** no longer erases something you copied right after
+  a paste put a refused copy back.
+
 - GNOME extension: locking the screen or turning the extension off stops a paste
   that is still running. The system log no longer names the programs you copy
   from, and the extension's description says what it does with the clipboard.
