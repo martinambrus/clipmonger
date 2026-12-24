@@ -260,8 +260,16 @@ fn keys_stop_when_another_window_takes_the_focus() {
     let sent = target.send(&state, &strokes(&["a", "b", "c"]), &mut || true);
     assert_eq!(sent, Ok(2));
     assert!(!target.focused(&state));
-    assert_eq!(target.paste(&state, &[]), Err(StepError::Focus));
+    assert_eq!(target.paste(&state, &[], &|| true), Err(StepError::Focus));
     assert_eq!(fake.world().log, ["key a", "key b", "save"]);
+}
+
+#[test]
+fn a_stopped_paste_neither_writes_nor_presses() {
+    let (_dir, state) = fresh_state("native-stopped");
+    let (mut target, fake) = target();
+    assert_eq!(target.paste(&state, &[], &|| false), Err(StepError::Failed));
+    assert_eq!(fake.world().log, ["save"]);
 }
 
 #[test]
@@ -310,7 +318,7 @@ fn the_clipboard_is_saved_once_and_restored_once() {
     target.restore(&state, None);
     target.save(&state).unwrap();
     target.write(&state, &[]).unwrap();
-    target.paste(&state, &[]).unwrap();
+    target.paste(&state, &[], &|| true).unwrap();
     target.copied(&state, &[]);
     target.restore(&state, None);
     target.restore(&state, None);

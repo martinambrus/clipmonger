@@ -468,7 +468,13 @@ impl Run {
         // Noted first: a paste that fails may have written.
         self.wrote = true;
         self.other_written = !own;
-        self.step(|target, state| target.paste(state, payloads))?;
+        let cancel = Arc::clone(&self.cancel);
+        let keep = || !cancel.load(Ordering::SeqCst);
+        let pasted = self.step(|target, state| target.paste(state, payloads, &keep));
+        if pasted.is_err() {
+            self.cancelled()?;
+        }
+        pasted?;
         self.pasted_at = Some(Instant::now());
         self.written_at = self.pasted_at;
         Ok(())

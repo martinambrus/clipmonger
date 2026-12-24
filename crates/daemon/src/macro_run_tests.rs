@@ -101,7 +101,12 @@ impl MacroTarget for Fake {
         Ok(())
     }
 
-    fn paste(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+    fn paste(
+        &mut self,
+        state: &DaemonState,
+        payloads: &[(String, Vec<u8>)],
+        _: &dyn Fn() -> bool,
+    ) -> Step {
         if !self.focused(state) {
             return Err(StepError::Focus);
         }
