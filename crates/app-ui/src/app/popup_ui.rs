@@ -809,10 +809,11 @@ impl PopupApp {
         if let Some(error) = self.shell.error() {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        let banner = self.vm.banner();
         if self.vm.banner_alert() {
-            ui.colored_label(ui.visuals().error_fg_color, self.vm.banner());
-        } else if !self.vm.banner().is_empty() {
-            ui.label(self.vm.banner());
+            ui.colored_label(ui.visuals().error_fg_color, &*banner);
+        } else if !banner.is_empty() {
+            ui.label(&*banner);
         }
         let restart = self
             .config
