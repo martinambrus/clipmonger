@@ -167,6 +167,12 @@ mod sender {
             }
         }
 
+        /// Whether the target's layout has `key`, asked before it is in front.
+        #[must_use]
+        pub fn can_send(&self, key: &str) -> bool {
+            self.key(key).is_ok()
+        }
+
         fn key(&self, key: &str) -> Result<VirtualKey> {
             virtual_key(key, |ch| sys::key_for_char(ch, self.hwnd))
         }

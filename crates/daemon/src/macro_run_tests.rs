@@ -171,6 +171,7 @@ struct Desk {
     world: Shared,
     runner: Option<MacroRunner>,
     // Dropped last: the store above holds files open.
+    #[cfg_attr(not(linux_wayland), allow(dead_code))]
     dir: TestDir,
 }
 

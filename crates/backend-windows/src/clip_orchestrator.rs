@@ -124,7 +124,7 @@ impl BeginError {
 
 type NativeOps = Vec<(u32, Vec<u8>)>;
 
-fn prepare_ops(payloads: &[(String, Vec<u8>)]) -> Result<NativeOps> {
+pub(crate) fn prepare_ops(payloads: &[(String, Vec<u8>)]) -> Result<NativeOps> {
     use crate::transfer::imp;
     if payloads.is_empty() {
         return Err(Error::Unsupported(
@@ -394,6 +394,31 @@ fn begin_transaction<B: ClipBackend>(
     )
 }
 
+/// The text a restore must find on the clipboard after `payloads` went there.
+pub(crate) fn guard_text(payloads: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
+    payloads
+        .iter()
+        .rev()
+        .find(|(mime, _)| mime == "text/plain" || mime == "text/plain;charset=utf-8")
+        .map(|(_, bytes)| bytes.clone())
+}
+
+/// What a restore would put back, taken without writing.
+pub(crate) fn snapshot_clipboard<B: ClipBackend>(
+    backend: &mut B,
+    ids: &[u32],
+    max_bytes: u64,
+    budget: Duration,
+    file_limit: Option<u64>,
+) -> Result<(SnapshotKind, Option<Vec<u8>>)> {
+    backend.open()?;
+    let saved = snapshot_opened(backend, ids, max_bytes, budget, file_limit);
+    let closed = backend.close();
+    let saved = saved?;
+    closed?;
+    Ok(saved)
+}
+
 pub(crate) fn begin_transaction_observed<B: ClipBackend>(
     backend: &mut B,
     payloads: &[(String, Vec<u8>)],
@@ -409,11 +434,7 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
         close: None,
     };
     let ops = prepare_ops(payloads).map_err(before_open_error)?;
-    let temp_text = payloads
-        .iter()
-        .rev()
-        .find(|(mime, _)| mime == "text/plain" || mime == "text/plain;charset=utf-8")
-        .map(|(_, bytes)| bytes.clone());
+    let temp_text = guard_text(payloads);
     backend.open().map_err(before_open_error)?;
     let (saved, saved_file_list) = if restore {
         match snapshot_opened(

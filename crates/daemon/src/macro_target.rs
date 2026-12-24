@@ -1,9 +1,17 @@
 //! The platform half of a macro: the window it types into and the clipboard
-//! it writes: X11, the GNOME extension, and Wayland compositors that take keys.
-//! Elsewhere a macro that needs either is refused before it starts.
+//! it writes: X11, the GNOME extension, Wayland compositors that take keys,
+//! Windows and macOS. Elsewhere a macro that needs either is refused before it starts.
 
 // Elsewhere nothing implements the trait outside the tests.
-#![cfg_attr(not(any(linux_x11, linux_wayland)), allow(dead_code))]
+#![cfg_attr(
+    not(any(
+        linux_x11,
+        linux_wayland,
+        macos_backend,
+        all(windows, feature = "backend-windows")
+    )),
+    allow(dead_code)
+)]
 
 use clipmonger_platform::keys::KeyStroke;
 
@@ -89,12 +97,37 @@ pub(crate) trait MacroTarget: Send {
     fn end(&mut self, _state: &DaemonState) {}
 }
 
-#[cfg(any(linux_x11, linux_wayland))]
+#[cfg(any(
+    linux_x11,
+    linux_wayland,
+    macos_backend,
+    all(windows, feature = "backend-windows"),
+    test
+))]
 const PASTE_OFF: Fail = Fail::new("paste_off", "Pasting is turned off for this program.");
-#[cfg(any(linux_x11, linux_wayland))]
+#[cfg(any(
+    linux_x11,
+    linux_wayland,
+    macos_backend,
+    all(windows, feature = "backend-windows"),
+    test
+))]
 const NO_TARGET: Fail = Fail::new("no_target", "There is no window to type into.");
-#[cfg(any(linux_x11, linux_wayland))]
+#[cfg(any(
+    linux_x11,
+    linux_wayland,
+    macos_backend,
+    all(windows, feature = "backend-windows"),
+    test
+))]
 const BAD_KEY: Fail = Fail::new("bad_key", "This keyboard cannot send one of the keys.");
+
+#[cfg(macos_backend)]
+mod macos;
+#[cfg(any(macos_backend, all(windows, feature = "backend-windows"), test))]
+pub(crate) mod native;
+#[cfg(all(windows, feature = "backend-windows"))]
+mod windows;
 
 /// Refuse a key of `strokes` that `injector` cannot send.
 #[cfg(any(linux_x11, linux_wayland))]
@@ -145,6 +178,18 @@ pub(crate) fn platform_target(
                 },
             ))));
         }
+    }
+    // Only a daemon running the live backend types: a state without it
+    // (tests, headless) must never reach a desktop.
+    #[cfg(all(windows, feature = "backend-windows"))]
+    if state.caps.has_backend("windows") {
+        let desktop = windows::Windows::default();
+        return Ok(Box::new(native::NativeTarget::new(desktop, window)));
+    }
+    #[cfg(macos_backend)]
+    if state.caps.has_backend("macos") {
+        let desktop = macos::Mac::default();
+        return Ok(Box::new(native::NativeTarget::new(desktop, window)));
     }
     let _ = (state, window, picked);
     Err(UNSUPPORTED)

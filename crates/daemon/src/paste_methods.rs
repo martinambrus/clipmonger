@@ -16,7 +16,13 @@ use super::{IpcError, Value};
 ))]
 use clipmonger_platform::paste_policy::{resolve_paste_delivery, PasteMethod, PasteSelection};
 
-#[cfg(any(linux_x11, linux_wayland, test))]
+#[cfg(any(
+    all(windows, feature = "backend-windows"),
+    linux_x11,
+    linux_wayland,
+    macos_backend,
+    test
+))]
 pub(super) fn warn_type_unsupported() {
     static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -62,7 +68,13 @@ pub(super) fn warn_extension_outdated(
 }
 
 impl DaemonState {
-    #[cfg(any(linux_x11, linux_wayland, test))]
+    #[cfg(any(
+        all(windows, feature = "backend-windows"),
+        linux_x11,
+        linux_wayland,
+        macos_backend,
+        test
+    ))]
     pub(super) fn resolved_paste_method(&self, ids: &[&str], can_type: bool) -> PasteMethod {
         if can_type {
             return self.paste_selection(ids, cfg!(target_os = "macos")).method;
@@ -73,7 +85,7 @@ impl DaemonState {
                     &[],
                     ids,
                     clipmonger_core::PasteDelivery::ClipboardRestore,
-                    false,
+                    cfg!(target_os = "macos"),
                 )
             },
             |cfg| {
@@ -81,7 +93,7 @@ impl DaemonState {
                     &cfg.popup.paste_chords,
                     ids,
                     clipmonger_core::PasteDelivery::ClipboardRestore,
-                    false,
+                    cfg!(target_os = "macos"),
                 )
             },
         );
@@ -91,7 +103,7 @@ impl DaemonState {
                 &[],
                 ids,
                 clipmonger_core::PasteDelivery::ClipboardRestore,
-                false,
+                cfg!(target_os = "macos"),
             )
             .method
         } else {
