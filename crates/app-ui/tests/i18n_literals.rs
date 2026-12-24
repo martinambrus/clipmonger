@@ -165,6 +165,46 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         r"Local\\ClipmongerTray-{:032x}",
         "name of a system object",
     ),
+    (
+        "macro_editor.rs",
+        r#"[KEY=\"010056CTRL+V\"]"#,
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"[DATE=\"%H:%M\"]"#,
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"[KEYS=\"IGNORENL\"]"#,
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"[CLIPBOARDFIND=\"\\t\" REPLACE=\" \"]"#,
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"[CLIPBOARDFINDCASE=\"A\" REPLACE=\"a\"]"#,
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r"[MOVECLIP=1 TO=0]",
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r"[RUN OUTPUT=PASTE]hostname[ENDRUN]",
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r"[RUN INPUT=CLIPBOARD OUTPUT=CLIPBOARD]sort[ENDRUN]",
+        "macro command, typed as it is in every language",
+    ),
 ];
 
 #[derive(Debug, Clone, PartialEq)]

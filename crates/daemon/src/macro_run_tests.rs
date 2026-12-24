@@ -825,6 +825,7 @@ mod x11 {
         stop: Arc<AtomicBool>,
         worker: Option<std::thread::JoinHandle<()>>,
         _server: Display,
+        display: String,
     }
 
     impl Drop for Screen {
@@ -890,6 +891,7 @@ mod x11 {
                 conn,
                 stop,
                 worker: Some(worker),
+                display: name,
                 _server: server,
             };
             for text in clips {
@@ -993,7 +995,7 @@ mod x11 {
             }
             assert!(Instant::now() < deadline, "the copy was not seen");
         };
-        let live = X11Live::new(Some(&screen._server.1), screen.desk.state.native_denylist());
+        let live = X11Live::new(Some(&screen.display), screen.desk.state.native_denylist());
         let open = || {
             clipmonger_platform::live::LiveClipboard::open(
                 &live,
