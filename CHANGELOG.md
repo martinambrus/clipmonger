@@ -654,6 +654,8 @@ reserved for the release that passes all seg-11 §5 gates.
   it now checks that the process still exists and asks again on the main
   thread before giving up.
 
+- Windows: a copy reaches the history at once. It used to wait up to half a
+  second, and was lost when another copy replaced it in that time.
 - Copying A, then B, then A again quickly keeps the last A. It was dropped when
   the repeat came within two seconds.
 
