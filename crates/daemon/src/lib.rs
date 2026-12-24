@@ -2538,6 +2538,7 @@ fn apply_config_key(
 
 /// Forget what was wrong with the file under `key`, which was just written.
 fn settle_load_problems(config: &mut clipmonger_core::Config, key: &str) {
+    config.file_fallback = None;
     let section = key.split_once('.').map_or(key, |(section, _)| section);
     config.load_problems.retain(|problem| {
         problem.key != "config.toml"

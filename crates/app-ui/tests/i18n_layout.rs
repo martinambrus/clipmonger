@@ -560,6 +560,7 @@ fn reset(rig: &mut Rig) {
                     keys: None,
                     privacy_lists: false,
                     dry_run: true,
+                    digest: None,
                 },
                 reply.clone(),
             ));
