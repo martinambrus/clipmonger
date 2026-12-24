@@ -616,3 +616,15 @@ fn a_refused_picture_does_not_forget_the_refused_text() {
     }
     assert_eq!(stored, Vec::<&str>::new());
 }
+
+/// GNOME: the offer to clear must name the latest report of the refused text,
+/// not only the one that was first refused.
+#[test]
+fn a_refused_text_reported_again_offers_to_clear_it() {
+    let (_dir, state) = state("offered-again", store_nothing("vault"));
+    assert!(!report_text(&state, &["vault"], "pw"));
+    assert!(report_text(&state, &["editor"], "other"));
+    state.set_refused(None);
+    assert!(!report_text(&state, &["keeper"], "pw"));
+    assert!(clear_offered(&state));
+}

@@ -19,6 +19,8 @@ struct Board {
     emptied: usize,
     /// Text a password manager marked, readable without a token.
     hinted: Option<&'static str>,
+    /// The text is offered again without the mark.
+    unmarked: bool,
 }
 
 struct Fake(Arc<Mutex<Board>>);
@@ -35,7 +37,9 @@ impl LiveClipboard for Fake {
         _: Instant,
     ) -> clipmonger_platform::types::Result<Option<Box<dyn LiveSelection + '_>>> {
         let mut held = event(None);
-        held.sensitive = self.0.lock().unwrap().hinted.is_some();
+        let board = self.0.lock().unwrap();
+        held.sensitive = board.hinted.is_some() && !board.unmarked;
+        drop(board);
         Ok(Some(Box::new(Held {
             board: Arc::clone(&self.0),
             token: String::new(),
@@ -109,6 +113,7 @@ fn board(state: &DaemonState, origin: &'static str, token: &str) -> Arc<Mutex<Bo
         token: token.to_string(),
         emptied: 0,
         hinted: None,
+        unmarked: false,
     }));
     state.set_live_clipboard(origin, Arc::new(Fake(Arc::clone(&board))));
     board
@@ -254,4 +259,21 @@ fn a_refused_picture_offers_nothing_to_clear_without_a_token() {
         .capture_event("wayland", &picture, &Picture, |_| {})
         .unwrap());
     assert!(!offered(&state));
+}
+
+/// The password manager quits and the desktop's keeper offers its copy again,
+/// now without the mark.
+#[test]
+fn a_secret_offered_again_without_its_mark_can_still_be_cleared() {
+    for (held, expected) in [("copied", "emptied"), ("other", "changed")] {
+        let (_dir, state) = fresh_state("refused-again");
+        let board = board(&state, "wayland", "");
+        board.lock().unwrap().hinted = Some(held);
+        private_copy(&state, "wayland", None, false);
+        board.lock().unwrap().unmarked = true;
+        assert!(!state
+            .capture_event("wayland", &event(None), &Text, |_| {})
+            .unwrap());
+        assert_eq!(clear_refused(&state), expected, "{held}");
+    }
 }

@@ -593,7 +593,7 @@ fn gnome_known_size_config_source_filter_and_strict_nontext() {
             .unwrap()["accepted"],
         false
     );
-    private.assert_empty(0);
+    private.assert_empty(1);
     assert_eq!(
         private
             .state
@@ -606,7 +606,7 @@ fn gnome_known_size_config_source_filter_and_strict_nontext() {
             .unwrap()["accepted"],
         false
     );
-    private.assert_empty(1);
+    private.assert_empty(2);
 }
 
 #[test]

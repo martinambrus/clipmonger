@@ -5441,14 +5441,17 @@ impl DaemonState {
         }
         // The refused content is still on the clipboard, under this copy's
         // token: a keeper offering a sensitive text again, or an Office copy
-        // refused at its picture. Wayland has no token to clear it by.
+        // refused at its picture. Wayland has no token, only the text.
         if matches!(outcome, IngestOutcome::Skipped("private"))
-            && origin != "wayland"
             && !primary
             && !event.initial
             && (split || self.sensitive_text_echo(origin, &payloads))
         {
-            self.note_refused(origin, event);
+            if origin == "wayland" {
+                self.note_offered_again(origin, event, &payloads);
+            } else {
+                self.note_refused(origin, event);
+            }
         }
         Ok(matches!(outcome, IngestOutcome::Stored(_)))
     }
@@ -6694,7 +6697,7 @@ impl DaemonState {
                 // The extension applies its denylist before reading, and
                 // says so with no program name and nothing of the copy.
                 if !initial && event.get("refused").and_then(Value::as_str) == Some("app") {
-                    self.skip_app_report(params);
+                    self.skip_app_report(params)?;
                 } else if !initial {
                     self.record_capture_privacy_skip("private")?;
                     self.note_refused_report(params);
@@ -6719,7 +6722,7 @@ impl DaemonState {
             .any(|app| report_source_ignored(Some(app), &cfg))
         {
             if !initial {
-                self.skip_app_report(params);
+                self.skip_app_report(params)?;
             }
             return Ok(serde_json::json!({"accepted": false}));
         }
@@ -6878,7 +6881,9 @@ impl DaemonState {
         extras.rules = rules;
         extras.program = report_program(meta);
         let outcome = self.ingest_capture_with("gnome", false, &payloads, true, extras)?;
-        if matches!(outcome, IngestOutcome::Skipped("rule")) && !observation.initial {
+        // "private" here is a refused copy offered again, by another owner and
+        // so under another token.
+        if matches!(outcome, IngestOutcome::Skipped("rule" | "private")) && !observation.initial {
             self.note_refused_report(params);
         }
         Ok(serde_json::json!({"accepted": matches!(outcome, IngestOutcome::Stored(_))}))
@@ -8976,11 +8981,11 @@ impl DaemonState {
     }
 
     /// A copy the extension's report names as one from an ignored app.
-    fn skip_app_report(&self, params: &Value) {
+    fn skip_app_report(&self, params: &Value) -> Result<(), IpcError> {
         let _push = self.hold_note_push();
-        self.note_skip("app");
-        self.disarm_ignore_next();
+        self.record_capture_privacy_skip("app")?;
         self.note_refused_report(params);
+        Ok(())
     }
 
     /// `hotkey.fired`: the GNOME extension reporting a press.

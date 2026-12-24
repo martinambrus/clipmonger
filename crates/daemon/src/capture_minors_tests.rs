@@ -1094,7 +1094,15 @@ fn a_mouse_selection_does_not_replace_the_last_clipboard_copy() {
 #[test]
 fn an_extension_refusal_of_an_ignored_app_is_noted_as_app() {
     for initial in [true, false] {
-        let (_dir, state) = tests::fresh_state(&format!("extension-app-{initial}"));
+        let (dir, state) = tests::fresh_state(&format!("extension-app-{initial}"));
+        let skips = || -> String {
+            rusqlite::Connection::open(dir.join("clipstore.sqlite3"))
+                .unwrap()
+                .query_row("SELECT v FROM meta WHERE k='privacy_skips'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap_or_else(|_| "0".into())
+        };
         arm_ignore_next(&state);
         let reply = state
             .handle(
@@ -1110,6 +1118,18 @@ fn an_extension_refusal_of_an_ignored_app_is_noted_as_app() {
         let noted = if initial { json!(null) } else { json!("app") };
         assert_eq!(status["last_skip"]["reason"], noted);
         assert_eq!(status["clear_refused"] == true, !initial);
+        assert_eq!(skips(), if initial { "0" } else { "1" });
+        // The extension read the program's name but the daemon's list has it.
+        state.config.lock().unwrap().monitor.ignores = vec!["vault".into()];
+        let reply = state
+            .handle(
+                "capture.report",
+                &json!({"token": "t2", "payloads": {},
+                    "event": {"source_app": "vault", "offers": [], "initial": initial}}),
+            )
+            .unwrap();
+        assert_eq!(reply["accepted"], false);
+        assert_eq!(skips(), if initial { "0" } else { "2" });
     }
 }
 
