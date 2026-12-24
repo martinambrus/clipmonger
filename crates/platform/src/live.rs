@@ -74,6 +74,15 @@ pub trait LiveSelection {
         false
     }
 
+    /// The token that names this content later, where the system can name it.
+    fn token(&self) -> Option<String> {
+        let event = self.event();
+        event
+            .selection_indicator
+            .clone()
+            .or_else(|| event.native_sequence.map(|sequence| sequence.to_string()))
+    }
+
     /// Whether this is the content an earlier observation named `token`. A
     /// look that reads nothing: `true` keeps the content unread.
     fn holds(&self, token: &str) -> bool {

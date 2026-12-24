@@ -8232,35 +8232,38 @@ impl DaemonState {
         });
         // The second write to a selection is the restore.
         let mut written = [false; 2];
-        engine.deliver_with(
-            target,
-            id,
-            payloads,
-            restore,
-            &mut |primary, payload, write| {
-                let restoring = std::mem::replace(&mut written[usize::from(primary)], true);
-                let write = &mut || {
-                    if primary {
-                        let projected = Self::x11_projection(payload);
-                        self.primary_write_window(&mut primary_window, || {
-                            self.self_write_with(
-                                &projected,
-                                Some(payload),
-                                "x11-primary",
-                                &mut *write,
-                            )
-                        })
+        // The restore may put a refused copy back.
+        self.keeping_refusal(|| {
+            engine.deliver_with(
+                target,
+                id,
+                payloads,
+                restore,
+                &mut |primary, payload, write| {
+                    let restoring = std::mem::replace(&mut written[usize::from(primary)], true);
+                    let write = &mut || {
+                        if primary {
+                            let projected = Self::x11_projection(payload);
+                            self.primary_write_window(&mut primary_window, || {
+                                self.self_write_with(
+                                    &projected,
+                                    Some(payload),
+                                    "x11-primary",
+                                    &mut *write,
+                                )
+                            })
+                        } else {
+                            self.x11_self_write(payload, &mut *write)
+                        }
+                    };
+                    if restoring {
+                        self.restore_write(payload, !primary, write)
                     } else {
-                        self.x11_self_write(payload, &mut *write)
+                        write()
                     }
-                };
-                if restoring {
-                    self.restore_write(payload, write)
-                } else {
-                    write()
-                }
-            },
-        )
+                },
+            )
+        })
     }
 
     /// One of the PRIMARY writes of a paste; `written` says that an earlier
@@ -8273,7 +8276,7 @@ impl DaemonState {
         write: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
         if std::mem::replace(written, true) {
-            self.restore_write(payloads, write)
+            self.restore_write(payloads, false, write)
         } else {
             write()
         }
@@ -8763,7 +8766,7 @@ impl DaemonState {
                         let write =
                             &mut || self.self_write_with(payload, None, "macos", &mut *write);
                         if restoring {
-                            self.restore_write(payload, write)
+                            self.restore_write(payload, true, write)
                         } else {
                             write()
                         }

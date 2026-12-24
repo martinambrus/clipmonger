@@ -284,6 +284,12 @@ impl LiveSelection for Selection<'_> {
         crate::mime::text_from_x11(mime, value, max_bytes)
     }
 
+    /// The owner and the server time of this look, as `recall` takes them: a
+    /// claim made after it stays.
+    fn token(&self) -> Option<String> {
+        (self.time != 0).then(|| format!("owner:{}-ts:{}", self.owner, self.time))
+    }
+
     /// A look has no token of its own here, so the window that owned the
     /// clipboard then has to own it now. A later copy of that window has
     /// been captured, and that withdraws the token.

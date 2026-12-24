@@ -474,7 +474,7 @@ impl DaemonState {
     /// restore what was there. A refused copy that comes back is still
     /// refused, under the token the restore gave it.
     #[cfg_attr(
-        not(any(all(windows, feature = "backend-windows"), macos_backend)),
+        not(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend)),
         allow(dead_code)
     )]
     pub(super) fn keeping_refusal<T>(&self, paste: impl FnOnce() -> T) -> T {
@@ -493,9 +493,7 @@ impl DaemonState {
             let token = match restored_as {
                 RestoredAs::Named(token) => token,
                 RestoredAs::Ask => self
-                    .with_live(|_, clipboard, deadline| {
-                        super::event_token(clipboard.open(deadline).ok()??.event())
-                    })
+                    .with_live(|_, clipboard, deadline| clipboard.open(deadline).ok()??.token())
                     .flatten(),
             };
             if let Some(token) = token {
@@ -507,11 +505,13 @@ impl DaemonState {
     }
 
     /// A paste puts the previous value back through `write`, unless that is
-    /// the content of a clip removed meanwhile.
+    /// the content of a clip removed meanwhile. `clipboard` is false for a
+    /// selection beside the clipboard, which holds no refused copy.
     #[cfg_attr(not(any(linux_x11, macos_backend)), allow(dead_code))]
     pub(super) fn restore_write<E>(
         &self,
         payloads: &[(String, Vec<u8>)],
+        clipboard: bool,
         write: impl FnOnce() -> Result<(), E>,
     ) -> Result<(), E> {
         let _step = lock(&self.live.step);
@@ -521,7 +521,7 @@ impl DaemonState {
             return Ok(());
         }
         write()?;
-        self.remember_restored(hashes, text, RestoredAs::Ask);
+        self.remember_restored(hashes, text, clipboard.then_some(RestoredAs::Ask));
         Ok(())
     }
 
@@ -547,9 +547,16 @@ impl DaemonState {
             && self.was_removed(None, &self.written_hashes(&pictures))
     }
 
-    fn remember_restored(&self, hashes: Vec<String>, text: Option<String>, named: RestoredAs) {
-        *lock(&self.live.restored_as) = named;
-        self.live.restores.fetch_add(1, Ordering::SeqCst);
+    fn remember_restored(
+        &self,
+        hashes: Vec<String>,
+        text: Option<String>,
+        clipboard: Option<RestoredAs>,
+    ) {
+        if let Some(named) = clipboard {
+            *lock(&self.live.restored_as) = named;
+            self.live.restores.fetch_add(1, Ordering::SeqCst);
+        }
         self.live.remember(Known {
             ids: Vec::new(),
             hashes,
@@ -579,7 +586,7 @@ impl DaemonState {
         self.remember_restored(
             self.written_hashes(payloads),
             text_identity(payloads),
-            RestoredAs::Named(token),
+            Some(RestoredAs::Named(token)),
         );
     }
 
