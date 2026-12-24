@@ -681,6 +681,52 @@
    }
   },
   {
+   "name": "key_unlabelled_is_pressed_once",
+   "source": "[KEY=\"000041\"]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "key",
+      "A",
+      "",
+      1
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "key_unlabelled_with_modifier",
+   "source": "[KEY=\"010053\"]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "key",
+      "S",
+      "ctrl",
+      1
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
    "name": "key_modifier_order",
    "source": "[KEY=\"110141x\"][KEY=\"111139x\"]",
    "history": [],

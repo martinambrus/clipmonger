@@ -876,7 +876,10 @@ impl<'a> Parser<'a> {
 
     fn command(&mut self, pos: Pos, command: &'static str, mut found: Params) {
         let value = found.value.take();
-        let times = found.take("REPEAT").or_else(|| value.clone());
+        // The value of KEY names the key.
+        let times = found
+            .take("REPEAT")
+            .or_else(|| value.clone().filter(|_| command != "KEY"));
         let times = repeat(times.as_deref());
         let none = Mods::default();
         let key = match command {
