@@ -59,6 +59,9 @@ struct Probe {
     read: AtomicUsize,
     /// Names each look by a sequence number, as macOS does.
     sequence: Option<u32>,
+    /// Recalls any token, as macOS and Windows do: only the write then finds
+    /// the clipboard changed.
+    any_token: bool,
     before_replace: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
@@ -67,7 +70,13 @@ struct Watched {
     probe: Arc<Probe>,
 }
 
-struct WatchedSelection<'a>(Box<dyn LiveSelection + 'a>, &'a Probe, CaptureEvent);
+struct WatchedSelection<'a> {
+    inner: Box<dyn LiveSelection + 'a>,
+    probe: &'a Probe,
+    event: CaptureEvent,
+    /// The recalled token is not that of the clipboard.
+    stale: bool,
+}
 
 impl LiveClipboard for Watched {
     fn open(
@@ -77,29 +86,41 @@ impl LiveClipboard for Watched {
         Ok(self.inner.open(deadline)?.map(|inner| {
             let mut event = inner.event().clone();
             event.native_sequence = self.probe.sequence.or(event.native_sequence);
-            Box::new(WatchedSelection(inner, &self.probe, event)) as Box<dyn LiveSelection + '_>
+            Box::new(WatchedSelection {
+                inner,
+                probe: &self.probe,
+                event,
+                stale: false,
+            }) as Box<dyn LiveSelection + '_>
         }))
     }
 }
 
 impl LiveSelection for WatchedSelection<'_> {
     fn event(&self) -> &CaptureEvent {
-        &self.2
+        &self.event
     }
     fn read(&mut self, mime: &str, max: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
-        self.1.read.fetch_add(1, Ordering::SeqCst);
-        self.0.read(mime, max)
+        self.probe.read.fetch_add(1, Ordering::SeqCst);
+        self.inner.read(mime, max)
     }
     fn recall(&mut self, token: &str) -> bool {
-        self.0.recall(token)
+        if self.probe.any_token {
+            self.stale = super::event_token(&self.event).as_deref() != Some(token);
+            return true;
+        }
+        self.inner.recall(token)
     }
     fn replace_if_unchanged(self: Box<Self>, with: Replacement<'_>) -> Replaced {
-        self.1.replaced.fetch_add(1, Ordering::SeqCst);
-        let hook = self.1.before_replace.lock().unwrap().take();
+        self.probe.replaced.fetch_add(1, Ordering::SeqCst);
+        let hook = self.probe.before_replace.lock().unwrap().take();
         if let Some(hook) = hook {
             hook();
         }
-        self.0.replace_if_unchanged(with)
+        if self.stale {
+            return Replaced::Changed;
+        }
+        self.inner.replace_if_unchanged(with)
     }
 }
 
@@ -372,6 +393,41 @@ fn a_refused_clipboard_is_not_read_when_a_clip_is_removed() {
     let reply = desk.delete(id);
     assert_eq!(desk.probe.read.load(Ordering::SeqCst), 0);
     desk.assert_kept(&reply, "secret");
+}
+
+/// A recalled token that is stale must not lead to a write: that would
+/// withdraw the refusal, and the refused copy would then be read.
+#[test]
+fn a_refused_copy_stays_unread_when_an_old_token_is_recalled() {
+    let probe = Probe {
+        any_token: true,
+        sequence: Some(7),
+        ..Probe::default()
+    };
+    let Some(mut desk) = desk_with("live-refused-recall", probe) else {
+        return;
+    };
+    put_back(&desk);
+    desk.copy(&text("older"));
+    let newest = desk.copy(&text("newest"));
+    desk.put(&text("private"));
+    let live = Watched {
+        inner: X11Live::new(Some(&desk.display.1), desk.state.native_denylist()),
+        probe: Arc::clone(&desk.probe),
+    };
+    let event = live
+        .open(Instant::now() + Duration::from_secs(2))
+        .unwrap()
+        .unwrap()
+        .event()
+        .clone();
+    desk.state.note_refused("x11", &event);
+    let offered = desk.state.refusal();
+    assert!(offered.is_some(), "the refusal is offered");
+    let reply = desk.delete(newest);
+    assert_eq!(desk.probe.read.load(Ordering::SeqCst), 0);
+    desk.assert_kept(&reply, "private");
+    assert_eq!(desk.state.refusal(), offered);
 }
 
 #[test]
