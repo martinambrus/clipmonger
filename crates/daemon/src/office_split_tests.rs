@@ -320,7 +320,8 @@ fn office_split_native_picture_limit_failure_and_oversize_keep_text() {
             assert_eq!(clip.search_text, "slide", "{name}");
             assert_eq!(clip.formats, ["text/plain", "text/html"], "{name}");
             assert_eq!(clip.source_app.as_deref(), Some("soffice"), "{name}");
-            assert!(clip.created_ms >= before && clip.created_ms <= now_ms());
+            // Copies in other tests can move the shared counter past the clock.
+            assert!(clip.created_ms >= before && clip.created_ms <= recency_ms());
             let timing = (
                 clip.last_used_ms - clip.created_ms,
                 clip.rev.wall_ms - clip.created_ms,
@@ -606,7 +607,8 @@ fn office_split_text_fields_match_unsplit_with_strict_or_missing_picture() {
             let clips = rows(&state);
             assert_eq!(clips.len(), 1);
             let clip = &clips[0];
-            assert!(clip.created_ms >= before && clip.created_ms <= now_ms());
+            // Copies in other tests can move the shared counter past the clock.
+            assert!(clip.created_ms >= before && clip.created_ms <= recency_ms());
             assert_eq!(clip.created_ms, clip.last_used_ms);
             assert_eq!(clip.rev.wall_ms, clip.created_ms);
             let store = state.store.read().unwrap();
