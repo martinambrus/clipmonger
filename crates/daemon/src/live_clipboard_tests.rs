@@ -612,6 +612,22 @@ fn a_refused_copy_put_back_after_a_paste_is_not_stored() {
         assert_eq!(history(&desk), 1, "{name}");
         assert_eq!(refused_as(&desk).as_deref(), Some("13"), "{name}");
 
+        // Reported a second time, and by a daemon so slow that the restore
+        // is no longer expected.
+        for waited in [0, 3] {
+            desk.state.self_write_clock = desk
+                .state
+                .self_write_clock
+                .checked_sub(Duration::from_secs(waited))
+                .unwrap();
+            assert!(!desk
+                .state
+                .capture_event("windows", &event, &transfer, |_| {})
+                .unwrap());
+            assert_eq!(history(&desk), 1, "{name} after {waited} s");
+        }
+        assert_eq!(refused_as(&desk).as_deref(), Some("13"), "{name}");
+
         // The same text copied again by the user is judged as any copy.
         event.native_sequence = Some(14);
         assert!(desk

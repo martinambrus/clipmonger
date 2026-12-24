@@ -33,6 +33,9 @@ struct Expectation {
     pre_state: Option<String>,
     /// How many numbers above `pre_state` are this write too.
     span: u32,
+    /// A restore that has been observed. It stays until it expires, so that a
+    /// repeated report of it is left alone too.
+    seen: bool,
     /// Expiry time in ms (injected clock).
     expires_ms: u64,
 }
@@ -137,6 +140,7 @@ impl SuppressionRegistry {
             hash: content_hash,
             pre_state,
             span: 0,
+            seen: false,
             expires_ms: now_ms.saturating_add(SUPPRESSION_TTL_MS),
         });
         id
@@ -155,6 +159,7 @@ impl SuppressionRegistry {
     pub fn pending_for(&self, origin: &str, now_ms: u64) -> bool {
         self.expectations.iter().any(|entry| {
             entry.expires_ms >= now_ms
+                && !entry.seen
                 && match entry.primary_origin.as_deref() {
                     Some(writer) if entry.bridge => {
                         writer == origin || bridge_peer(writer) == Some(origin)
@@ -250,18 +255,21 @@ impl SuppressionRegistry {
         self.register_pending(String::new(), now_ms)
     }
 
-    /// Consume the restore that was given the number `state`.
+    /// Whether the restore that was given the number `state` is what is
+    /// observed. Its numbers stay ours, however often they are reported.
     pub fn consume_restore(&mut self, state: &str, now_ms: u64) -> bool {
         self.prune(now_ms);
-        let found = self
+        let Some(entry) = self
             .expectations
-            .iter()
-            .position(|e| e.ready && e.hash.is_empty() && e.numbered(state));
-        if let Some(pos) = found {
-            self.expectations.remove(pos);
+            .iter_mut()
+            .find(|e| e.ready && e.hash.is_empty() && e.numbered(state))
+        else {
+            return false;
+        };
+        if !std::mem::replace(&mut entry.seen, true) {
             self.suppressed += 1;
         }
-        found.is_some()
+        true
     }
 
     /// Drop an expectation after a failed write (failed writes must not
@@ -388,7 +396,7 @@ impl SuppressionRegistry {
     pub fn pending(&self, now_ms: u64) -> usize {
         self.expectations
             .iter()
-            .filter(|e| e.expires_ms > now_ms)
+            .filter(|e| e.expires_ms > now_ms && !e.seen)
             .count()
     }
 

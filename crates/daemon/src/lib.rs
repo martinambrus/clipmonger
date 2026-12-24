@@ -5616,6 +5616,13 @@ impl DaemonState {
         })
     }
 
+    /// Whether `event` is numbered as the refused copy, which holds also when
+    /// its restore is no longer expected.
+    fn still_refused(&self, event: &clipmonger_platform::types::CaptureEvent) -> bool {
+        let number = event.native_sequence.map(|sequence| sequence.to_string());
+        number.is_some() && self.refusal().and_then(|refused| refused.token) == number
+    }
+
     fn capture_read_allowed<T: clipmonger_platform::traits::ClipboardTransfer>(
         &self,
         origin: &str,
@@ -5630,9 +5637,10 @@ impl DaemonState {
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
             self.remember_sensitive_selection(transfer, event.origin);
         }
-        // A paste restore of ours, which may be a refused copy: left alone
-        // before anything of it is read or judged.
-        if origin == "windows" && self.restored_write(event) {
+        // A paste restore of ours, which may be a refused copy, or the refused
+        // copy the offer still names: left alone before anything of it is read
+        // or judged.
+        if origin == "windows" && (self.restored_write(event) || self.still_refused(event)) {
             return Ok(None);
         }
         let _push = self.hold_note_push();
