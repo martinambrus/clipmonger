@@ -163,3 +163,36 @@ fn an_import_speaks_of_refused_records_not_lines() {
         "{stdout}"
     );
 }
+
+#[test]
+fn a_change_of_a_list_prints_every_entry() {
+    let added: Vec<Value> = (1..=300)
+        .map(|n| json!({"value": format!("program {n}")}))
+        .collect();
+    let mut reply = plan();
+    reply["changes"] = json!([
+        {"key": "privacy.denylist", "weakens": true, "hidden": 7,
+            "added": added, "removed": [{"value": "bad\u{9b}entry"}]},
+        {"key": "privacy.rules", "weakens": false, "hidden": 0, "removed": [],
+            "added": [{"at": 2, "value": {"app": "bank", "store": false}}]},
+        {"key": "monitor.formats", "weakens": false, "hidden": 0,
+            "added": [], "removed": []},
+    ]);
+    let (output, _) = support::run(
+        &["config", "import", "s.toml"],
+        &[],
+        vec![("config.import", reply)],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in [
+        "privacy.denylist:  [weakens privacy]\n",
+        "  removed: bad\\u{9b}entry\n",
+        "  added: program 1\n",
+        "  added: program 300\n",
+        "  7 more entries are not shown\n",
+        "  added: {\"app\":\"bank\",\"store\":false} (position 2)\n",
+        "monitor.formats:\n  only the order changes\n",
+    ] {
+        assert!(stdout.contains(line), "{line:?} in {stdout}");
+    }
+}

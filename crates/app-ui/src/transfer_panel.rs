@@ -222,6 +222,18 @@ pub fn changed_keys(settings: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+/// Whether the list leaves out entries of a change that weakens privacy:
+/// what cannot be read cannot be agreed to.
+#[must_use]
+pub fn hides_weakening(settings: Option<&Value>) -> bool {
+    settings
+        .and_then(|reply| reply.get("changes"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|change| change["weakens"] == true && change["hidden"].as_u64().unwrap_or(0) > 0)
+}
+
 /// What a reply asks the app to do next.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Followup {
@@ -424,7 +436,9 @@ impl Panel {
         let digest = checked.reply.get("digest")?.as_str()?.to_string();
         match &checked.request {
             Request::Plan { path, settings }
-                if path == self.import_path.trim() && *settings == self.apply_settings =>
+                if path == self.import_path.trim()
+                    && *settings == self.apply_settings
+                    && !(*settings && hides_weakening(checked.settings())) =>
             {
                 Some(Request::Apply {
                     path: path.clone(),
@@ -437,7 +451,9 @@ impl Panel {
                         .map(str::to_string),
                 })
             }
-            Request::CheckSettings { path } if path == self.import_path.trim() => {
+            Request::CheckSettings { path }
+                if path == self.import_path.trim() && !hides_weakening(checked.settings()) =>
+            {
                 Some(Request::ApplySettings {
                     path: path.clone(),
                     digest,

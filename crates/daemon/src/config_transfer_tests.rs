@@ -483,3 +483,102 @@ fn a_reset_applies_only_the_list_that_was_confirmed() {
     reset(&state, &params);
     assert!(!current(&state).privacy.strict);
 }
+
+/// The one change of `key`.
+fn change(reply: &Value, key: &str) -> Value {
+    let changes = reply["changes"].as_array().unwrap();
+    let found = changes.iter().find(|change| change["key"] == key);
+    found.unwrap_or_else(|| panic!("{key}: {reply}")).clone()
+}
+
+fn values(change: &Value, side: &str) -> Vec<Value> {
+    let entries = change[side].as_array().unwrap();
+    entries.iter().map(|entry| entry["value"].clone()).collect()
+}
+
+#[test]
+fn a_change_of_a_list_names_every_entry_added_and_removed() {
+    // Together over what one value of a reply may take.
+    let stays: Vec<String> = ('c'..'i')
+        .map(|c| format!("'{}'", c.to_string().repeat(900)))
+        .collect();
+    let stays = stays.join(", ");
+    let long = "a".repeat(900);
+    let start = format!(
+        "[privacy]\nignore_patterns = [{stays}, '{long}']\n\
+         rules = [{{ app = 'a', store = false }}, {{ app = 'b', store = false }}]\n\
+         [popup]\nkeys = {{ delete = 'ctrl+d' }}\n"
+    );
+    let (dir, state) = daemon("lists", &start);
+    let longer = "b".repeat(950);
+    let (checked, applied) = import(
+        &state,
+        &dir,
+        &format!(
+            "[privacy]\nignore_patterns = [{stays}, '{longer}']\n\
+             rules = [{{ app = 'b', store = false }}, {{ app = 'a', store = false }}]\n\
+             [popup]\nkeys = {{ delete = 'ctrl+x' }}\n"
+        ),
+    );
+    for reply in [&checked, &applied] {
+        let patterns = change(reply, "privacy.ignore_patterns");
+        assert_eq!(values(&patterns, "added"), [json!(longer)]);
+        assert_eq!(values(&patterns, "removed"), [json!(long)]);
+        assert_eq!(patterns["hidden"], 0);
+        assert_eq!(patterns.get("old"), None, "no second copy of the list");
+        let keys = change(reply, "popup.keys");
+        assert_eq!(values(&keys, "added"), [json!("delete = ctrl+x")]);
+        assert_eq!(values(&keys, "removed"), [json!("delete = ctrl+d")]);
+        // The first matching rule decides, so a moved one is named with
+        // its old and its new place.
+        let rules = change(reply, "privacy.rules");
+        let places = |side: &str| -> Vec<(Value, Value)> {
+            let entries = rules[side].as_array().unwrap();
+            let place = |e: &Value| (e["at"].clone(), e["value"]["app"].clone());
+            entries.iter().map(place).collect()
+        };
+        assert_eq!(places("removed"), [(json!(1), json!("a"))], "{rules}");
+        assert_eq!(places("added"), [(json!(2), json!("a"))], "{rules}");
+    }
+}
+
+/// Past what a person could read the list is cut, and then nothing that
+/// weakens privacy is applied from it.
+#[test]
+fn a_list_too_long_to_show_is_not_applied_when_it_weakens_privacy() {
+    let many: Vec<String> = (0..3000).map(|n| format!("'program {n}'")).collect();
+    let start = format!("[privacy]\ndenylist = [{}]\n", many.join(", "));
+    let (dir, state) = daemon("too-long", &start);
+    let path = dir.0.join("import.toml");
+    std::fs::write(&path, "[privacy]\ndenylist = []\n").unwrap();
+    let before = current(&state);
+    let params = json!({"keys": ["privacy.denylist"], "privacy_lists": true});
+    let replies = [
+        (
+            "config.import",
+            json!({"path": path}),
+            call(&state, "config.import", &json!({"path": path})),
+        ),
+        (
+            "config.reset",
+            params.clone(),
+            call(&state, "config.reset", &params),
+        ),
+    ];
+    for (method, mut apply, checked) in replies {
+        let list = change(&checked, "privacy.denylist");
+        assert_eq!(list["removed"].as_array().unwrap().len(), 2000, "{method}");
+        assert_eq!(list["hidden"], 1000, "{method}");
+        assert!(checked.to_string().len() < 300 * 1024, "{method}");
+        apply["dry_run"] = Value::Bool(false);
+        apply["digest"] = checked["digest"].clone();
+        let error = state.handle(method, &apply).unwrap_err();
+        assert_eq!(error.code, "too_large", "{method}: {}", error.message);
+        assert_eq!(current(&state), before, "{method}");
+    }
+    // Adding as many restricts: it may be applied with the list cut.
+    let (dir, state) = daemon("long-added", "");
+    let (checked, _) = import(&state, &dir, &start);
+    assert_eq!(change(&checked, "privacy.denylist")["hidden"], 1000);
+    assert_eq!(current(&state).privacy.denylist.len(), 3000);
+}

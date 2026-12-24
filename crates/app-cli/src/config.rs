@@ -115,6 +115,30 @@ pub(super) fn printable(text: &str) -> String {
         .collect()
 }
 
+/// The change of a list, entry by entry.
+fn print_entries(change: &Value, mark: &str) {
+    let key = printable(change["key"].as_str().unwrap_or_default());
+    println!("{key}:{mark}");
+    for side in ["removed", "added"] {
+        for entry in rows(change, side) {
+            let value = &entry["value"];
+            let text = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_string);
+            let place = entry["at"]
+                .as_u64()
+                .map_or_else(String::new, |at| format!(" (position {at})"));
+            println!("  {side}: {}{place}", printable(&text));
+        }
+    }
+    let hidden = change["hidden"].as_u64().unwrap_or(0);
+    if hidden > 0 {
+        println!("  {hidden} more entries are not shown");
+    } else if rows(change, "added").is_empty() && rows(change, "removed").is_empty() {
+        println!("  only the order changes");
+    }
+}
+
 pub(super) fn print_plan(reply: &Value) {
     let text = |value: &Value| printable(value.as_str().unwrap_or_default());
     let shown = |value: &Value| {
@@ -130,6 +154,10 @@ pub(super) fn print_plan(reply: &Value) {
         } else {
             ""
         };
+        if change.get("added").is_some() {
+            print_entries(change, mark);
+            continue;
+        }
         println!(
             "{}: {} -> {}{mark}",
             text(&change["key"]),

@@ -327,6 +327,141 @@ pub fn diff(old: &Config, new: &Config, keys: &[&'static str]) -> Vec<Change> {
         .collect()
 }
 
+/// One entry a change adds to or removes from a list or a table.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Entry {
+    /// Its place, from 1, in a list whose order decides something.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
+    pub value: Value,
+}
+
+/// The settings whose first matching entry decides.
+const ORDERED: &[&str] = &["privacy.rules", "popup.paste_chords"];
+/// The settings that hold a list of names.
+const NAMES: &[&str] = &[
+    "monitor.formats",
+    "monitor.ignores",
+    "monitor.office_picture_split",
+    "privacy.denylist",
+    "privacy.ignore_patterns",
+    "permanents.groups",
+];
+/// The settings that hold a value per name.
+const TABLES: &[&str] = &["popup.keys", "monitor.format_limits"];
+/// Above this many pairs of differing entries an ordered list is told as
+/// replaced, which is as true and takes no quadratic memory.
+const MOST_COMPARED: usize = 4_000_000;
+
+/// The entries `change` adds and removes, for a setting that holds many
+/// values; `None` for one that holds one, or a value of another shape.
+#[must_use]
+pub fn list_diff(change: &Change) -> Option<(Vec<Entry>, Vec<Entry>)> {
+    let ordered = ORDERED.contains(&change.key);
+    let table = TABLES.contains(&change.key);
+    if !(ordered || table || NAMES.contains(&change.key)) {
+        return None;
+    }
+    let entries = |value: &Value| -> Option<Vec<Value>> {
+        match value {
+            Value::Null => Some(Vec::new()),
+            Value::Array(items) if !table => Some(items.clone()),
+            Value::Object(fields) if table => Some(
+                fields
+                    .iter()
+                    .map(|(name, value)| {
+                        let value = match value {
+                            Value::String(text) => text.clone(),
+                            other => other.to_string(),
+                        };
+                        Value::from(format!("{name} = {value}"))
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    };
+    let (old, new) = (entries(&change.old)?, entries(&change.new)?);
+    Some(if ordered {
+        moved(&old, &new)
+    } else {
+        (missing(&new, &old), missing(&old, &new))
+    })
+}
+
+/// The entries of `list` that `other` does not hold as often.
+fn missing(list: &[Value], other: &[Value]) -> Vec<Entry> {
+    let mut left: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for value in other {
+        *left.entry(value.to_string()).or_default() += 1;
+    }
+    list.iter()
+        .filter(|value| match left.get_mut(&value.to_string()) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .map(|value| Entry {
+            at: None,
+            value: value.clone(),
+        })
+        .collect()
+}
+
+/// The entries to add and remove to turn `old` into `new` without moving any
+/// other: a moved one is in both, with its two places.
+fn moved(old: &[Value], new: &[Value]) -> (Vec<Entry>, Vec<Entry>) {
+    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let end = old[start..]
+        .iter()
+        .rev()
+        .zip(new[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let a = &old[start..old.len() - end];
+    let b = &new[start..new.len() - end];
+    let mut kept = (vec![false; a.len()], vec![false; b.len()]);
+    if a.len().saturating_mul(b.len()) <= MOST_COMPARED {
+        // The longest common subsequence, from the ends.
+        let width = b.len() + 1;
+        let mut common = vec![0_usize; (a.len() + 1) * width];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                common[i * width + j] = if a[i] == b[j] {
+                    common[(i + 1) * width + j + 1] + 1
+                } else {
+                    common[(i + 1) * width + j].max(common[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() && j < b.len() {
+            if a[i] == b[j] {
+                (kept.0[i], kept.1[j]) = (true, true);
+                (i, j) = (i + 1, j + 1);
+            } else if common[(i + 1) * width + j] >= common[i * width + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    let entries = |list: &[Value], kept: &[bool]| -> Vec<Entry> {
+        list.iter()
+            .zip(kept)
+            .enumerate()
+            .filter(|(_, (_, kept))| !**kept)
+            .map(|(index, (value, _))| Entry {
+                at: Some(start + index + 1),
+                value: value.clone(),
+            })
+            .collect()
+    };
+    (entries(b, &kept.1), entries(a, &kept.0))
+}
+
 fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
