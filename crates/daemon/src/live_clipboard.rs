@@ -869,7 +869,7 @@ impl DaemonState {
         not(all(windows, feature = "backend-windows")),
         allow(unused_variables)
     )]
-    fn write_back(
+    pub(super) fn write_back(
         &self,
         origin: &str,
         clipboard: &dyn LiveClipboard,
@@ -891,19 +891,21 @@ impl DaemonState {
             // Registered while the clipboard is still open: the event of this
             // write can arrive as soon as it closes.
             let outcome = write(&|open, synthesised, whole| {
-                if let Some(id) = pending {
-                    if whole {
-                        observer.written(id, Some(open), synthesised);
-                    } else {
-                        // Part of the clip is not what was described: only
-                        // its number can name it.
-                        observer.failed(id);
-                        if let Some(id) = observer.begin_restore(&[], &|_| None, None) {
-                            observer.written(id, Some(open), synthesised);
+                let id = match pending {
+                    Some(id) if whole => Some(id),
+                    // What is there was not described, or only in part: its
+                    // number alone can name it.
+                    _ => {
+                        if let Some(id) = pending {
+                            observer.failed(id);
                         }
+                        observer.begin_restore(&[], &|_| None, None)
                     }
-                    numbered.set(true);
+                };
+                if let Some(id) = id {
+                    observer.written(id, Some(open), synthesised);
                 }
+                numbered.set(true);
             });
             if let Some(id) = pending.filter(|_| !numbered.get()) {
                 observer.failed(id);
