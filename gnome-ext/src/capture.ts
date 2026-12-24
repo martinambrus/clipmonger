@@ -522,7 +522,7 @@ export class CaptureRelay {
   private reads = new ClipboardReads();
   private selection: any = null;
   /** The generation whose owner left during this main loop turn. */
-  private lostOwner: { generation: number; hinted: boolean; idle: number } | null = null;
+  private lostOwner: { generation: number; hinted: boolean; focus: FocusIds | null; idle: number } | null = null;
   /** A copy whose report was never answered must not count as handled. */
   private unansweredGeneration: number | null = null;
   private diff: PollDiff;
@@ -712,7 +712,8 @@ export class CaptureRelay {
             // An unlisted copy that was never judged may carry the mark, so it is not stored.
             const hinted = !!listed?.split('\n').includes(PASSWORD_HINT_MIME)
               || this.hintedOwner === this.ownerGeneration || (listed === null && !judged);
-            this.lostOwner = { generation: this.ownerGeneration, hinted, idle: GLib.idle_add(GLib.PRIORITY_HIGH, () => {
+            const focus = last?.generation === this.ownerGeneration ? last.focus : null;
+            this.lostOwner = { generation: this.ownerGeneration, hinted, focus, idle: GLib.idle_add(GLib.PRIORITY_HIGH, () => {
               this.lostOwner = null; return GLib.SOURCE_REMOVE;
             }) };
           }
@@ -738,6 +739,9 @@ export class CaptureRelay {
             const focus = focusedWindowIds();
             source.focus = focus.popup ? { ...this.lastOtherFocus, popup: true } : focus;
           } catch { /* a disposed window leaves poll-time focus as the fallback */ }
+          // Whatever has the focus now did not make the copy a quit program left.
+          if (lost !== null && mime !== null)
+            source.focus = { ids: lost.focus?.ids ?? [], appId: lost.focus?.appId ?? null, afterQuit: true };
         }
       }) ?? null;
     } catch (error) {
@@ -998,13 +1002,18 @@ export class CaptureRelay {
     // Only a copy witnessed by this relay can override the current focus. A
     // remembered source may predate an unseen copy while disabled, so it can
     // only add a refusal. Popup-derived or missing samples still need the union.
+    const noted = this.ownerFocus;
     const source: CopySource = this.selectionHandler === null
       ? copySource(current, this.previousFocus, this.lastOtherFocus)
+      : noted?.afterQuit ? noted
       : this.observedOwnerChange && this.ownerFocus && !this.ownerFocus.popup ? this.ownerFocus
       // A sample taken while the popup was focused holds the window before it.
       : copySource(current.popup ? this.lastOtherFocus : current,
         this.ownerFocus ? { ...this.ownerFocus, popup: false } : current, this.lastOtherFocus);
     const { ids: focusedAppIds, appId: focusedAppId, windows: sourceWindows } = source;
+    // Such a program may be one of the ignored ones.
+    const unknownProgram = noted?.afterQuit === true && noted.ids.length === 0
+      && this.diff.denylist.some((entry) => programName(entry) !== '');
     this.previousFocus = current;
     if (!current.popup) this.lastOtherFocus = current;
     if (this.diff.isReading) return;
@@ -1025,7 +1034,9 @@ export class CaptureRelay {
     try {
       // The original was refused, or we emptied the clipboard ourselves: there
       // is nothing to look at or report.
-      if (retainedSeen === null || ownerGeneration === this.emptied) {
+      if (retainedSeen === null || ownerGeneration === this.emptied
+        // Already handled, so there is nothing to report as refused.
+        || (unknownProgram && retainedSeen !== undefined)) {
         if (this.pendingSensitive && readyAfterRead()) {
           await this.deliverSensitive();
           this.ipc.relay.recordSuccess();
@@ -1199,7 +1210,8 @@ export class CaptureRelay {
       // An intervening picture or file copy also distinguishes the next copy
       // when it returns to the preceding text formats without an owner signal.
       if (this.selectionHandler === null) this.privacyMemory.uncertainRefusedKey = null;
-      const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds);
+      const sourcePrivacy = this.diff.preflight(preflightMimes, focusedAppIds)
+        ?? (unknownProgram ? { kind: 'Ignore' as const, reason: 'denylist' as const } : null);
       if (this.selectionHandler !== null) {
         if (this.refusedSource && this.refusedSource.generation !== ownerGeneration) this.refusedSource = null;
         if (sourcePrivacy?.kind === 'Ignore' && sourcePrivacy.reason === 'denylist')
