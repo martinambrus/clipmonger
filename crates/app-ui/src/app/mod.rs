@@ -1293,6 +1293,11 @@ impl PopupApp {
                 if let Ok(mut config) = self.config.lock() {
                     config.restart_needed = config_model::restart_needed(&body);
                 }
+                // Also while a restore is pending: what is on screen should
+                // follow the reply.
+                let doc = config_model::ConfigDoc::from_snapshot(&body);
+                let language = |key| doc.get(key).and_then(Value::as_str);
+                strings::apply_language(language("ui.locale"), language("ui.fallback_locale"));
                 if self
                     .config
                     .lock()
@@ -1301,9 +1306,6 @@ impl PopupApp {
                     return;
                 }
                 let old_search_settings = self.search_settings();
-                let doc = config_model::ConfigDoc::from_snapshot(&body);
-                let language = |key| doc.get(key).and_then(Value::as_str);
-                strings::apply_language(language("ui.locale"), language("ui.fallback_locale"));
                 if doc.get("updates.check").and_then(Value::as_bool) == Some(false)
                     || doc.get("updates.notice_shown").and_then(Value::as_bool) == Some(true)
                 {

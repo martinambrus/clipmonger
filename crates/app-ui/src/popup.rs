@@ -4,6 +4,7 @@ use clipmonger_core::model::Clip;
 use clipmonger_core::policy::is_blank_character;
 use clipmonger_core::store::{ClipFacts, CompactHit, CompactKind};
 use serde_json::Value;
+use std::borrow::Cow;
 use uuid::Uuid;
 
 use crate::{keymap, search, strings};
@@ -337,10 +338,11 @@ pub struct PopupVm {
     /// of asking.
     clear_offered: bool,
     clear_note: Option<&'static str>,
-    /// Banner text for a popup chord another application holds.
-    hotkey_conflict: String,
-    /// Banner text for a config.toml the daemon cannot read.
-    settings_file: String,
+    /// A popup chord another application holds. The banner is worded when it
+    /// is drawn, so that it follows the selected language.
+    hotkey_conflict: Option<String>,
+    /// A config.toml the daemon cannot read: its path and what is used.
+    settings_file: Option<(String, String)>,
     keymap: keymap::Keymap,
 }
 
@@ -384,8 +386,8 @@ impl PopupVm {
             capture_note: None,
             clear_offered: false,
             clear_note: None,
-            hotkey_conflict: String::new(),
-            settings_file: String::new(),
+            hotkey_conflict: None,
+            settings_file: None,
             keymap: keymap::Keymap::defaults(),
         }
     }
@@ -458,17 +460,17 @@ impl PopupVm {
     /// Record the popup chord another application holds (`None` clears it),
     /// from the daemon's `caps.popup_hotkey_conflict`.
     pub fn set_hotkey_conflict(&mut self, chord: Option<&str>) {
-        self.hotkey_conflict = chord.map_or_else(String::new, |chord| {
-            strings::text("popup.hotkey_conflict").replace("{chord}", chord)
-        });
+        self.hotkey_conflict = chord.map(ToString::to_string);
     }
 
     /// Record that the daemon cannot read config.toml, as the path and what
     /// it uses instead (`None` clears it).
     pub fn set_settings_file(&mut self, fallback: Option<(&str, &str)>) {
         self.settings_file = fallback
-            .and_then(|(path, using)| crate::config_model::settings_file_warning(path, using))
-            .unwrap_or_default();
+            .filter(|(path, using)| {
+                crate::config_model::settings_file_warning(path, using).is_some()
+            })
+            .map(|(path, using)| (path.to_string(), using.to_string()));
     }
 
     /// Mark the captured target stale or valid.
@@ -655,21 +657,29 @@ impl PopupVm {
     /// unreadable config.toml, or a popup chord another application holds.
     #[must_use]
     pub fn banner_alert(&self) -> bool {
-        !self.offline && (!self.settings_file.is_empty() || !self.hotkey_conflict.is_empty())
+        !self.offline && (self.settings_file.is_some() || self.hotkey_conflict.is_some())
     }
 
     /// Banner text for the current state, empty when all is well.
     #[must_use]
-    pub fn banner(&self) -> &str {
+    pub fn banner(&self) -> Cow<'_, str> {
         if self.offline {
-            strings::text("popup.offline")
-        } else if !self.settings_file.is_empty() {
-            &self.settings_file
-        } else if !self.hotkey_conflict.is_empty() {
-            &self.hotkey_conflict
-        } else {
-            ""
+            return strings::text("popup.offline").into();
         }
+        if let Some(warning) = self
+            .settings_file
+            .as_ref()
+            .and_then(|(path, using)| crate::config_model::settings_file_warning(path, using))
+        {
+            return warning.into();
+        }
+        self.hotkey_conflict
+            .as_ref()
+            .map_or(Cow::Borrowed(""), |chord| {
+                strings::text("popup.hotkey_conflict")
+                    .replace("{chord}", chord)
+                    .into()
+            })
     }
 
     /// Status line: paused note, or item count followed by a capture note
