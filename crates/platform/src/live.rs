@@ -98,12 +98,14 @@ pub trait LiveSelection {
     fn replace_if_unchanged(self: Box<Self>, with: Replacement<'_>) -> Replaced;
 
     /// [`Self::replace_if_unchanged`] where the system numbers its clipboard:
-    /// `numbered` gets, before the new content can be seen, its number then
-    /// and how many more finishing the write adds to it.
+    /// `numbered` gets, before the new content can be seen, its number then,
+    /// how many more finishing the write adds to it, and whether all of it was
+    /// written. A write that failed halfway is numbered as well: what it did
+    /// write stays on the clipboard.
     fn replace_numbered(
         self: Box<Self>,
         with: Replacement<'_>,
-        _numbered: &dyn Fn(u32, u32),
+        _numbered: &dyn Fn(u32, u32, bool),
     ) -> Replaced {
         self.replace_if_unchanged(with)
     }

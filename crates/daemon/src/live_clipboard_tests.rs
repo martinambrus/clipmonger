@@ -520,6 +520,50 @@ fn a_copy_made_right_after_a_restore_is_not_what_clear_empties() {
     assert_eq!(desk.holds_text(), "newer");
 }
 
+/// The offer for a copy refused while the paste was still going on is the
+/// newer one: the restored copy must not take its place.
+#[test]
+fn a_copy_refused_after_a_restore_keeps_its_offer() {
+    let probe = Probe {
+        sequence: Some(7),
+        ..Probe::default()
+    };
+    let Some(mut desk) = desk_with("live-refused-during-paste", probe) else {
+        return;
+    };
+    desk.copy(&text("older"));
+    desk.put(&text("private"));
+    let live = Watched {
+        inner: X11Live::new(Some(&desk.display.1), desk.state.native_denylist()),
+        probe: Arc::clone(&desk.probe),
+    };
+    let refuse = || {
+        let event = live
+            .open(Instant::now() + Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .event()
+            .clone();
+        desk.state.note_refused("x11", &event);
+    };
+    refuse();
+    let mut newer = None;
+    desk.state.keeping_refusal(|| {
+        desk.state.forget_last_capture();
+        desk.probe.writes.fetch_add(1, Ordering::SeqCst);
+        desk.state
+            .restore_write(&text("private"), true, || Ok::<(), ()>(()))
+            .unwrap();
+        desk.state.restore_numbered(8);
+        desk.app.write(&text("newer private")).unwrap();
+        desk.probe.writes.fetch_add(1, Ordering::SeqCst);
+        refuse();
+        newer = desk.state.refusal();
+    });
+    assert!(newer.is_some());
+    assert_eq!(desk.state.refusal(), newer);
+}
+
 /// A paste restores PRIMARY and CLIPBOARD each on its own, and leaves
 /// CLIPBOARD alone when something was copied during the paste.
 #[test]

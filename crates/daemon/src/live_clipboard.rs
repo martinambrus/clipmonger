@@ -498,7 +498,7 @@ impl DaemonState {
         let before = self.live.restores.load(Ordering::SeqCst);
         let done = paste();
         let restored = self.live.restores.load(Ordering::SeqCst) != before;
-        if let Some(mut refused) = held.filter(|_| restored) {
+        if let Some(mut refused) = held.clone().filter(|_| restored) {
             let restored_as = std::mem::take(&mut *lock(&self.live.restored_as));
             let token = match restored_as {
                 RestoredAs::Unnamed => None,
@@ -512,7 +512,12 @@ impl DaemonState {
             };
             if let Some(token) = token {
                 refused.token = Some(token);
-                self.set_refused(Some(refused));
+                let _push = self.hold_note_push();
+                let mut current = lock(&self.live.refused);
+                // A copy refused during the paste is the newer one.
+                if current.is_none() || *current == held {
+                    *current = Some(refused);
+                }
             }
         }
         done
@@ -869,13 +874,13 @@ impl DaemonState {
         origin: &str,
         clipboard: &dyn LiveClipboard,
         payloads: &[(String, Vec<u8>)],
-        write: impl FnOnce(&dyn Fn(u32, u32)) -> Replaced,
+        write: impl FnOnce(&dyn Fn(u32, u32, bool)) -> Replaced,
     ) -> Replaced {
         // The extension knows its own writes.
         #[cfg(linux_wayland)]
         if origin == "gnome" {
             self.forget_last_capture();
-            return write(&|_, _| {});
+            return write(&|_, _, _| {});
         }
         #[cfg(all(windows, feature = "backend-windows"))]
         if origin == "windows" {
@@ -885,9 +890,18 @@ impl DaemonState {
             let numbered = std::cell::Cell::new(false);
             // Registered while the clipboard is still open: the event of this
             // write can arrive as soon as it closes.
-            let outcome = write(&|open, synthesised| {
+            let outcome = write(&|open, synthesised, whole| {
                 if let Some(id) = pending {
-                    observer.written(id, Some(open), synthesised);
+                    if whole {
+                        observer.written(id, Some(open), synthesised);
+                    } else {
+                        // Part of the clip is not what was described: only
+                        // its number can name it.
+                        observer.failed(id);
+                        if let Some(id) = observer.begin_restore(&[], &|_| None, None) {
+                            observer.written(id, Some(open), synthesised);
+                        }
+                    }
                     numbered.set(true);
                 }
             });
@@ -896,7 +910,7 @@ impl DaemonState {
             }
             return outcome;
         }
-        let write = || match write(&|_, _| {}) {
+        let write = || match write(&|_, _, _| {}) {
             Replaced::Done => Ok(()),
             other => Err(other),
         };

@@ -436,16 +436,28 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
         (SnapshotKind::Disabled, None)
     };
     let id = observer.and_then(|o| o.begin(payloads));
+    let mut written = 0;
     let publish = (|| {
         backend.empty()?;
         for (id, bytes) in &ops {
             backend.set(*id, bytes)?;
+            written += 1;
         }
         Ok(())
     })();
     if let Err(primary) = publish {
         if let (Some(o), Some(id)) = (observer, id) {
             o.failed(id);
+        }
+        // Without a restore, what was written stays on the clipboard. It is
+        // no copy of the user's, and only its number names it.
+        if let Some(o) = observer.filter(|_| !restore && written > 0) {
+            let left = &ops[..written];
+            if let Some(id) = o.begin_restore(left, &|id| backend.format_name(id), None) {
+                let synthesised =
+                    synthesised_on_close(&left.iter().map(|op| op.0).collect::<Vec<_>>());
+                o.written(id, backend.seq().and_then(|s| s.parse().ok()), synthesised);
+            }
         }
         let rollback = if restore {
             restore_observed(backend, &saved, saved_file_list.as_deref(), observer).err()
@@ -496,23 +508,28 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
 }
 
 /// Writes `ops` over the clipboard, which the caller holds open. `numbered`
-/// gets, before anyone else can see the content, the number it has now and how
-/// many closing the clipboard adds to it.
+/// gets, before anyone else can see the content, the number it has now, how
+/// many closing the clipboard adds to it, and whether all of `ops` was
+/// written. It is not called when a failure left nothing behind.
 pub(crate) fn replace_opened<B: ClipBackend>(
     backend: &mut B,
     ops: &[(u32, Vec<u8>)],
-    numbered: impl FnOnce(u32, u32),
+    numbered: impl FnOnce(u32, u32, bool),
 ) -> Result<()> {
     backend.empty()?;
-    for (id, bytes) in ops {
+    let mut written = Vec::new();
+    let result = ops.iter().try_for_each(|(id, bytes)| {
         backend.set(*id, bytes)?;
+        written.push(*id);
+        Ok(())
+    });
+    if result.is_ok() || !written.is_empty() {
+        let open = backend.seq().and_then(|s| s.parse::<u32>().ok());
+        if let Some(open) = open.filter(|&n| n != 0) {
+            numbered(open, synthesised_on_close(&written), result.is_ok());
+        }
     }
-    let open = backend.seq().and_then(|s| s.parse::<u32>().ok());
-    if let Some(open) = open.filter(|&n| n != 0) {
-        let written: Vec<_> = ops.iter().map(|op| op.0).collect();
-        numbered(open, synthesised_on_close(&written));
-    }
-    Ok(())
+    result
 }
 
 /// How many numbers `CloseClipboard` adds after these formats were written:
@@ -1650,7 +1667,7 @@ mod tests {
             let id = registry.register_pending("hash".into(), 0);
             let mut token = None;
             backend.open().unwrap();
-            replace_opened(&mut backend, &ops, |open, synthesised| {
+            replace_opened(&mut backend, &ops, |open, synthesised, _| {
                 registry.finalize_pending_span(id, open, synthesised);
                 token = Some(open.wrapping_add(synthesised));
             })
@@ -1659,6 +1676,57 @@ mod tests {
             assert_eq!(token, backend.sequence.get(), "{}", pasted[0].0);
             let event = token.map(|number| number.to_string());
             assert!(registry.should_suppress("hash", event.as_deref(), 1));
+        }
+    }
+
+    /// With restore off, what a failed publish did write stays on the
+    /// clipboard: it must not be captured as a copy.
+    #[test]
+    fn a_partial_publish_without_restore_is_expected() {
+        // The set that fails; at the first one nothing was written.
+        for failing in [1, 2] {
+            let mut backend = Backend::original();
+            backend.fail_sets = vec![failing];
+            let numbers = Numbers::default();
+            begin_transaction_observed(
+                &mut backend,
+                &payload(),
+                false,
+                &[],
+                128,
+                Duration::from_secs(1),
+                Some(&numbers),
+            )
+            .unwrap_err();
+            assert_eq!(numbers.failed.get(), 1, "{failing}");
+            assert_eq!(numbers.restored.get(), None, "nothing was restored");
+            let written = numbers.written.borrow();
+            if failing == 1 {
+                assert!(written.is_empty(), "{written:?}");
+            } else {
+                assert_eq!(written.len(), 1, "what was written is expected");
+                let (first, synthesised) = written[0];
+                assert_eq!(Some(first + synthesised), backend.sequence.get());
+            }
+        }
+    }
+
+    #[test]
+    fn a_partial_replacement_is_numbered_as_partial() {
+        for failing in [1, 2] {
+            let mut backend = Backend::original();
+            backend.fail_sets = vec![failing];
+            // A picture goes out as two formats.
+            let ops = crate::transfer::write_ops(&picture()).unwrap();
+            let mut told = None;
+            backend.open().unwrap();
+            replace_opened(&mut backend, &ops, |open, synthesised, whole| {
+                told = Some((open.wrapping_add(synthesised), whole));
+            })
+            .unwrap_err();
+            backend.close().unwrap();
+            let expected = (failing == 2).then(|| (backend.sequence.get().unwrap(), false));
+            assert_eq!(told, expected, "{failing}");
         }
     }
 
