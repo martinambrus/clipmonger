@@ -852,6 +852,7 @@ impl PopupApp {
                         body.get("capture_program").and_then(Value::as_bool) == Some(false);
                     config.target_program_unknown =
                         body.get("target_program").and_then(Value::as_bool) == Some(false);
+                    config.restart_needed = config_model::restart_needed(&body);
                     config.hotkey_command = body
                         .pointer("/caps/popup_hotkey_command")
                         .and_then(Value::as_str)
@@ -1289,6 +1290,9 @@ impl PopupApp {
                         .as_str()
                         .zip(body["file_fallback"].as_str()),
                 );
+                if let Ok(mut config) = self.config.lock() {
+                    config.restart_needed = config_model::restart_needed(&body);
+                }
                 if self
                     .config
                     .lock()

@@ -7,12 +7,13 @@ use std::{
 };
 
 use clipmonger_core::{
-    config::{ConfigLoadProblem, FileFallback},
+    config::{ConfigLoadProblem, FileFallback, MonitorConfig},
     config_stage::ConfigStage,
     runtime_log::{core_class, core_code, global_emit, Role, Severity},
     Config,
 };
 use clipmonger_ipc::proto::IpcError;
+use clipmonger_platform::types::Level;
 use serde_json::{json, Value};
 
 use super::DaemonState;
@@ -22,6 +23,9 @@ const LAST_GOOD_FILE: &str = "config.toml.last-good";
 
 const PRESERVE_FAILED: &str =
     "config: could not preserve the original file; the configuration was not changed";
+
+/// The capture settings as the workers read them at start; none before that.
+pub(super) type CaptureStarted = std::sync::Mutex<Option<MonitorConfig>>;
 
 pub(super) enum ConfigBackup {
     Pending,
@@ -36,6 +40,58 @@ pub(super) enum ConfigSeen {
 }
 
 impl DaemonState {
+    /// Remember what the capture workers are about to start with: they read
+    /// these settings only once.
+    pub fn note_capture_start(&self) {
+        let started = self.config.lock().map(|config| config.monitor.clone());
+        if let (Ok(started), Ok(mut slot)) = (started, self.capture_started.lock()) {
+            *slot = Some(started);
+        }
+    }
+
+    /// The settings that differ from what capture started with and that a
+    /// worker here reads, so that only a restart applies them.
+    pub(super) fn restart_needed(&self) -> Vec<&'static str> {
+        let Some(started) = self.capture_started.lock().ok().and_then(|s| s.clone()) else {
+            return Vec::new();
+        };
+        let Ok(now) = self.config.lock().map(|config| config.monitor.clone()) else {
+            return Vec::new();
+        };
+        // Off where a Wayland route captures instead.
+        let x11 = self.caps.has_backend("x11") && !self.xwayland_mirror("x11");
+        // Without data-control the GNOME extension captures: it reads no
+        // primary selection and takes a new poll interval at once.
+        let wayland = self.caps.backend("wayland");
+        let data_control = wayland
+            .as_ref()
+            .is_some_and(|caps| caps.transfer != Level::Unavailable);
+        let primary = x11
+            || wayland.is_some_and(|caps| {
+                caps.notes
+                    .iter()
+                    .any(|note| note == "primary-selection available")
+            });
+        let polled = x11
+            || data_control
+            || self.caps.has_backend("windows")
+            || self.caps.has_backend("macos");
+        [
+            ("monitor.poll_ms", polled && now.poll_ms != started.poll_ms),
+            (
+                "monitor.capture_primary",
+                primary && now.capture_primary != started.capture_primary,
+            ),
+            (
+                "monitor.primary_debounce_ms",
+                primary && now.primary_debounce_ms != started.primary_debounce_ms,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, needed)| needed.then_some(key))
+        .collect()
+    }
+
     /// The settings a daemon runs on for `profile`: config.toml, or while
     /// that cannot be read the last readable copy of it, so that the privacy
     /// settings never get weaker by accident.
@@ -186,6 +242,7 @@ impl DaemonState {
             "warned_newer_version": config.warned_newer_version,
             "file_fallback": config.file_fallback.map(FileFallback::as_str),
             "config_path": self.config_path_text(),
+            "restart_needed": self.restart_needed(),
         })
     }
 

@@ -347,6 +347,7 @@ draft = false
 "config.restore_warning_config" = "The backup's settings file could not be read, so your current settings were kept."
 "config.restore_warning_apply" = "Starting automatically could not be applied and may have changed."
 "config.restore_warning_unavailable" = "Starting automatically is unavailable."
+"config.restart_needed" = "Restart Clipmonger to apply: {settings}"
 "config.restore_warning_portable" = "Starting automatically is unavailable in portable mode."
 "config.restore_warning_unknown" = "Starting automatically may not have been applied."
 "config.logs_title" = "Logs"

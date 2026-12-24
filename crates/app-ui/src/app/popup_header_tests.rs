@@ -136,3 +136,54 @@ fn a_popup_with_room_for_its_header_asks_for_no_more() {
         assert!(wanted <= 600.0, "{layout:?}: {wanted}");
     }
 }
+
+#[test]
+fn settings_that_need_a_restart_are_named_until_none_do() {
+    const LINE: &str =
+        "Restart Clipmonger to apply: Monitor poll interval, Capture primary selection";
+    let listed = json!(["monitor.poll_ms", "monitor.capture_primary"]);
+    let reply = |needed: &serde_json::Value| {
+        UiEvent::Config(json!({"config": {}, "restart_needed": needed}))
+    };
+    let mut app = popup(Layout::History);
+    let ctx = egui::Context::default();
+    let shown = |app: &mut PopupApp| {
+        draw(app, &ctx, 600.0)
+            .iter()
+            .filter(|(text, ..)| text == LINE)
+            .count()
+    };
+    let in_settings = |app: &mut PopupApp, tab: &str| {
+        app.config().lock().unwrap().tab = tab.to_string();
+        let ctx = egui::Context::default();
+        let mut found = 0;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(700.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.ui(ui, WindowKind::Settings));
+            output.textures_delta.clear();
+            found = output
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == LINE))
+                .count();
+        }
+        found
+    };
+    app.on_bridge(UiEvent::Status(json!({"restart_needed": listed})));
+    assert_eq!(shown(&mut app), 1, "from status");
+    app.on_bridge(reply(&json!([])));
+    assert_eq!(shown(&mut app), 0, "changed back");
+    app.on_bridge(reply(&listed));
+    assert_eq!(shown(&mut app), 1, "from the settings reply");
+    assert_eq!(in_settings(&mut app, "History"), 1);
+    assert_eq!(in_settings(&mut app, "Advanced"), 1);
+    assert_eq!(in_settings(&mut app, "Popup"), 0, "no such setting there");
+    app.on_bridge(reply(&json!([])));
+    assert_eq!(in_settings(&mut app, "History"), 0);
+}

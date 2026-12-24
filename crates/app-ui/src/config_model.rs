@@ -793,6 +793,30 @@ pub fn settings_file_warning(path: &str, using: &str) -> Option<String> {
     Some(strings::text(id).replace("{path}", path))
 }
 
+/// The settings the service needs a restart for, as its replies list them.
+#[must_use]
+pub fn restart_needed(reply: &Value) -> Vec<String> {
+    reply["restart_needed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|key| key.as_str().map(ToString::to_string))
+        .collect()
+}
+
+/// The line naming `keys` by their labels, if any has a row.
+#[must_use]
+pub fn restart_line(keys: &[String]) -> Option<String> {
+    let names = keys
+        .iter()
+        .filter_map(|key| ROWS.iter().find(|row| row.key == key))
+        .map(|row| strings::text(row.label))
+        .collect::<Vec<_>>()
+        .join(", ");
+    (!names.is_empty())
+        .then(|| strings::text("config.restart_needed").replace("{settings}", &names))
+}
+
 /// Settings notice from the daemon's existing full config reply.
 #[must_use]
 pub fn config_load_notice(snapshot: &Value) -> Option<String> {
