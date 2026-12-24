@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/platform", "crates/ipc", "crates/daemon", "crates/app-cli", "crates/app-ui", "crates/backend-windows", "crates/backend-x11", "crates/backend-wayland", "crates/backend-macos"]
+members = ["crates/core", "crates/platform", "crates/ipc", "crates/daemon", "crates/app-cli", "crates/app-ui", "crates/backend-windows", "crates/backend-x11", "crates/backend-wayland", "crates/backend-macos", "crates/macrolib"]
 
 [workspace.package]
 publish = false
@@ -23,6 +23,7 @@ wayland-client = "0.31"
 clap = { version = "4.6", features = ["derive"] }
 zip = { version = "9.2", default-features = false, features = ["deflate"] }
 getrandom = { version = "=0.4.3" }
+jiff = "1.1"
 
 [profile.release]
 lto = "thin"
