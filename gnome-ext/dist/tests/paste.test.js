@@ -284,3 +284,22 @@ test('disable disposes the virtual keyboard at once', () => {
     assert.equal(disposed, 1);
     assert.equal(assist.keyboard, null);
 });
+test('a focus change while the paste waits sends no key into the other window', async () => {
+    for (const wait of ['the pause before the key', 'held modifiers']) {
+        const h = harness();
+        const { settle, fire } = manualTimers(h);
+        const display = globalThis.global.display;
+        if (wait === 'held modifiers')
+            globalThis.global.get_pointer = () => [0, 0, 1];
+        const running = h.assist.assist(textRequest('ctrl+v'));
+        if (wait === 'held modifiers')
+            await fire(); // the pause before the key
+        await settle();
+        display.get_focus_window = () => ({ get_stable_sequence: () => 9, get_title: () => 'other' });
+        globalThis.global.get_pointer = () => [0, 0, 0];
+        await fire();
+        assert.equal((await running).injected, false, wait);
+        assert.deepEqual(h.keys, [], wait);
+        assert.deepEqual(h.notices, ['gext.copied_press_ctrl_v'], wait);
+    }
+});
