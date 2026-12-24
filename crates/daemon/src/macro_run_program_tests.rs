@@ -994,3 +994,58 @@ fn stop_ends_what_an_earlier_program_left_behind() {
     assert_eq!(bench.desk.wait(), ["running", "stopped cancelled"]);
     eventually("the leftover lives", || !alive(&pid));
 }
+
+/// A hub for `topic` with nobody subscribed yet, and its socket.
+async fn unheard(bench: &Bench, topic: &str) -> (Server, std::path::PathBuf) {
+    let hub = EventHub::new(vec![TopicRule {
+        topic: topic.to_string(),
+        exclusive: false,
+    }]);
+    bench.desk.state.attach_event_hub(hub.clone());
+    let sock = bench.dir().join("u.sock");
+    let state = Arc::clone(&bench.desk.state);
+    let handler: clipmonger_ipc::server::Handler =
+        Arc::new(move |method, params| state.handle(&method, &params));
+    let options = ServeOptions {
+        hub: Some(hub),
+        ..ServeOptions::default()
+    };
+    let server = Server::bind_with(&sock, "token".to_string(), handler, options)
+        .await
+        .expect("bind");
+    (server, sock)
+}
+
+/// The events a subscriber of `topic` that arrives now gets.
+fn late_events(sock: &Path, topic: &str) -> std::sync::mpsc::Receiver<Value> {
+    let mut stream = Client::connect(sock, "token")
+        .unwrap()
+        .subscribe(&[topic], json!({}))
+        .unwrap();
+    let (sender, events) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok((_, event)) = stream.next_event() {
+            if sender.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    events
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_nobody_answered_in_time_is_not_kept_for_a_later_window() {
+    let bench = Bench::new("run-expired");
+    {
+        let mut seams = bench.desk.state.macros.seams.lock().unwrap();
+        seams.asked = None;
+        seams.answer_wait = Some(Duration::from_millis(200));
+    }
+    let (server, sock) = unheard(&bench, MACRO_CONFIRM_TOPIC).await;
+    let id = bench.desk.create("[RUN]true[ENDRUN]");
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    let events = late_events(&sock, MACRO_CONFIRM_TOPIC);
+    let late = events.recv_timeout(Duration::from_secs(1));
+    assert!(late.is_err(), "{late:?}");
+    std::mem::forget(server);
+}

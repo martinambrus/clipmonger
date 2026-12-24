@@ -598,6 +598,18 @@ impl DaemonState {
         shown
     }
 
+    /// The question is over: a UI that starts now must not get it.
+    pub(crate) fn drop_confirm(&self) {
+        let hub = self
+            .popup
+            .lock()
+            .ok()
+            .and_then(|trigger| trigger.hub.clone());
+        if let Some(hub) = hub {
+            hub.drop_held(MACRO_CONFIRM_TOPIC);
+        }
+    }
+
     pub(crate) fn confirm_listened(&self) -> bool {
         self.popup.lock().is_ok_and(|trigger| {
             trigger
