@@ -305,7 +305,11 @@ impl PopupApp {
     ) -> f32 {
         let items = self.sets.items();
         let selected = self.sets.selected_index(&items);
-        let reveal = std::mem::take(&mut self.sets_reveal);
+        let loose = self.sets.rows().iter().any(|row| !row.pinned);
+        let scroll = self.scroll_frame(loose, self.sets.rows().is_empty());
+        let asked = std::mem::take(&mut self.sets_reveal);
+        let reveal = scroll.reveal.unwrap_or(asked);
+        let mut seen = false;
         if items.is_empty() && !self.compact.loading {
             ui.label(strings::text(if self.sets.searching() {
                 "popup.no_results"
@@ -315,101 +319,103 @@ impl PopupApp {
         }
         // Measured after the empty list's line, which takes room too.
         let room = bottom - ui.cursor().top();
-        let area = egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .animated(false)
             .min_scrolled_height(0.0)
             .max_height(room.max(0.0))
-            .id_salt("popup_sets")
-            .show(ui, |ui| {
-                let mut clip_lines = 0;
-                for (index, item) in items.iter().copied().enumerate() {
-                    let is_selected = selected == Some(index);
-                    let hint = if is_clip_line(item) {
-                        clip_lines += 1;
-                        self.vm.row_key_hint(clip_lines - 1)
-                    } else {
-                        None
-                    };
-                    let response = match item {
-                        Item::Pinned(row) | Item::Clip(row) => {
-                            let Some(row) = self.sets.rows().get(row).cloned() else {
-                                continue;
-                            };
-                            // Clips of a set sit under its header's text.
-                            let indent = matches!(item, Item::Clip(_));
-                            self.paint_set_clip(
-                                ui,
-                                &row,
-                                indent,
-                                is_selected,
-                                hint.as_deref(),
-                                demand,
-                                clicks,
-                            )
-                        }
-                        Item::SetHeader(set) => {
-                            let open = set == self.sets.open_set();
-                            let text = self.set_header_text(set);
-                            list_row(ui, is_selected, |ui, color| {
-                                arrow(ui, open, color);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(text).color(color).strong(),
-                                    )
-                                    .selectable(false),
-                                );
-                            })
-                        }
-                        Item::Loading => {
-                            ui.weak(strings::text("popup.loading"));
+            .id_salt("popup_sets");
+        if let Some(offset) = scroll.to {
+            area = area.vertical_scroll_offset(offset);
+        }
+        let area = area.show(ui, |ui| {
+            let mut clip_lines = 0;
+            for (index, item) in items.iter().copied().enumerate() {
+                let is_selected = selected == Some(index);
+                let hint = if is_clip_line(item) {
+                    clip_lines += 1;
+                    self.vm.row_key_hint(clip_lines - 1)
+                } else {
+                    None
+                };
+                let response = match item {
+                    Item::Pinned(row) | Item::Clip(row) => {
+                        let Some(row) = self.sets.rows().get(row).cloned() else {
                             continue;
-                        }
-                        Item::Separator => {
-                            ui.separator();
-                            continue;
-                        }
-                        Item::GroupHeader(group) => {
-                            let open = self.sets.open_group() == Some(group);
-                            let Some(entry) = self.sets.groups().get(group) else {
-                                continue;
-                            };
-                            let text = format!("{} ({})", entry.name, entry.clips.len());
-                            let response = list_row(ui, is_selected, |ui, color| {
-                                arrow(ui, open, color);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(text).color(color).strong(),
-                                    )
+                        };
+                        // Clips of a set sit under its header's text.
+                        let indent = matches!(item, Item::Clip(_));
+                        self.paint_set_clip(
+                            ui,
+                            &row,
+                            indent,
+                            is_selected,
+                            hint.as_deref(),
+                            demand,
+                            clicks,
+                        )
+                    }
+                    Item::SetHeader(set) => {
+                        let open = set == self.sets.open_set();
+                        let text = self.set_header_text(set);
+                        list_row(ui, is_selected, |ui, color| {
+                            arrow(ui, open, color);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(text).color(color).strong())
                                     .selectable(false),
-                                );
-                            });
-                            group_menu(&response, &entry.name, &mut clicks.export_group);
-                            response
-                        }
-                        Item::Permanent { group, clip } => {
-                            let Some((_, name)) = self
-                                .sets
-                                .groups()
-                                .get(group)
-                                .and_then(|g| g.clips.get(clip))
-                                .cloned()
-                            else {
-                                continue;
-                            };
-                            hinted_row(ui, is_selected, hint.as_deref(), |ui, color| {
-                                ui.add_space(ARROW_SLOT);
-                                row_text(ui, &name, color);
-                            })
-                        }
-                    };
-                    if is_selected && reveal {
-                        response.scroll_to_me(None);
+                            );
+                        })
                     }
-                    if let Some(click) = Click::of(&response) {
-                        clicks.activate = Some((index, click));
+                    Item::Loading => {
+                        ui.weak(strings::text("popup.loading"));
+                        continue;
                     }
+                    Item::Separator => {
+                        ui.separator();
+                        continue;
+                    }
+                    Item::GroupHeader(group) => {
+                        let open = self.sets.open_group() == Some(group);
+                        let Some(entry) = self.sets.groups().get(group) else {
+                            continue;
+                        };
+                        let text = format!("{} ({})", entry.name, entry.clips.len());
+                        let response = list_row(ui, is_selected, |ui, color| {
+                            arrow(ui, open, color);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(text).color(color).strong())
+                                    .selectable(false),
+                            );
+                        });
+                        group_menu(&response, &entry.name, &mut clicks.export_group);
+                        response
+                    }
+                    Item::Permanent { group, clip } => {
+                        let Some((_, name)) = self
+                            .sets
+                            .groups()
+                            .get(group)
+                            .and_then(|g| g.clips.get(clip))
+                            .cloned()
+                        else {
+                            continue;
+                        };
+                        hinted_row(ui, is_selected, hint.as_deref(), |ui, color| {
+                            ui.add_space(ARROW_SLOT);
+                            row_text(ui, &name, color);
+                        })
+                    }
+                };
+                seen |= is_selected && ui.clip_rect().intersects(response.rect);
+                if is_selected && reveal {
+                    response.scroll_to_me(None);
                 }
-            });
+                if let Some(click) = Click::of(&response) {
+                    clicks.activate = Some((index, click));
+                }
+            }
+        });
+        self.list_scroll
+            .record(scroll, area.state.clamped_offset().y, seen);
         area.content_size.y - room
     }
 
@@ -1879,6 +1885,163 @@ mod tests {
             push_and_answer(&mut app, &rx, &newer(3));
             assert_eq!(app.marks.len(), 1, "tabs {tabs}");
             assert!(app.marks.number(id(1)).is_some(), "tabs {tabs}");
+        }
+    }
+
+    /// One frame of a popup too low for its list; returns whether `text` shows.
+    fn low_frame(
+        app: &mut PopupApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        text: &str,
+    ) -> bool {
+        fn find(shape: &egui::Shape, clip: egui::Rect, text: &str) -> bool {
+            match shape {
+                egui::Shape::Text(t) => {
+                    t.galley.text() == text
+                        && clip.contains_rect(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().any(|s| find(s, clip, text)),
+                _ => false,
+            }
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 300.0));
+        let mut input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .focused = Some(true);
+        let mut output = ctx.run_ui(input, |ui| {
+            app.logic(ui.ctx(), crate::runner::WindowKind::Popup);
+            app.ui(ui, crate::runner::WindowKind::Popup);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .any(|s| find(&s.shape, s.clip_rect.intersect(screen), text))
+    }
+
+    #[test]
+    fn every_opening_shows_the_selected_newest_clip() {
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let wheel = || {
+            vec![
+                egui::Event::PointerMoved(egui::pos2(200.0, 150.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    source: egui::MouseWheelSource::Unknown,
+                    delta: egui::vec2(0.0, -4000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let rows: Vec<_> = (101..121).map(|n| row(n, false)).collect();
+        // Scrolled by `End` or the wheel; rows arriving before or after the
+        // first frame of the next opening.
+        for (tabs, end, frame_first) in [
+            (false, true, true),
+            (false, true, false),
+            (false, false, true),
+            (false, false, false),
+            (true, false, true),
+            (true, false, false),
+        ] {
+            let case = format!("tabs {tabs} end {end} frame_first {frame_first}");
+            let (mut app, rx) = rig();
+            if tabs {
+                app = app.with_tabs_layout();
+            }
+            let first = compact_request(&rx);
+            app.on_bridge(reply(&first, &rows, true, Some(20)));
+            if let Ok(mut config) = app.config.lock() {
+                config.perm_vm.apply_groups(&serde_json::json!({"groups": [
+                    {"name": "Work", "system": false, "count": 0}
+                ]}));
+            }
+            let ctx = egui::Context::default();
+            let shows = |app: &mut PopupApp, events| low_frame(app, &ctx, events, "clip 101");
+            for _ in 0..3 {
+                shows(&mut app, Vec::new());
+            }
+            assert!(shows(&mut app, Vec::new()), "{case}: first opening");
+            shows(
+                &mut app,
+                if end {
+                    vec![key(egui::Key::End)]
+                } else {
+                    wheel()
+                },
+            );
+            for _ in 0..30 {
+                shows(&mut app, Vec::new());
+            }
+            assert!(!shows(&mut app, Vec::new()), "{case}: not scrolled away");
+            app.feed(crate::shell::Event::Dismiss);
+            shows(&mut app, Vec::new());
+            app.feed(crate::shell::Event::TrayToggle);
+            if frame_first {
+                shows(&mut app, Vec::new());
+            }
+            let opened = compact_request(&rx);
+            app.on_bridge(reply(&opened, &rows, true, Some(20)));
+            for _ in 0..3 {
+                shows(&mut app, Vec::new());
+            }
+            assert!(shows(&mut app, Vec::new()), "{case}: opened again");
+        }
+    }
+
+    #[test]
+    fn a_history_change_does_not_scroll_the_open_list() {
+        for tabs in [false, true] {
+            let rows: Vec<_> = (101..121).map(|n| row(n, false)).collect();
+            let (mut app, rx) = rig();
+            if tabs {
+                app = app.with_tabs_layout();
+            }
+            let first = compact_request(&rx);
+            app.on_bridge(reply(&first, &rows, true, Some(20)));
+            let ctx = egui::Context::default();
+            let shows = |app: &mut PopupApp, events| low_frame(app, &ctx, events, "clip 101");
+            for _ in 0..3 {
+                shows(&mut app, Vec::new());
+            }
+            shows(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(200.0, 150.0)),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        source: egui::MouseWheelSource::Unknown,
+                        delta: egui::vec2(0.0, -4000.0),
+                        phase: egui::TouchPhase::Move,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..30 {
+                shows(&mut app, Vec::new());
+            }
+            app.on_bridge(UiEvent::HistoryChanged);
+            shows(&mut app, Vec::new());
+            let again = compact_request(&rx);
+            app.on_bridge(reply(&again, &rows, true, Some(20)));
+            for _ in 0..3 {
+                assert!(!shows(&mut app, Vec::new()), "tabs {tabs}: the list moved");
+            }
         }
     }
 }

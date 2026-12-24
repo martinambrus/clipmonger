@@ -19,7 +19,96 @@ pub(super) enum Kept {
     },
 }
 
+/// Where the history list is scrolled to. The toolkit would keep a closed
+/// popup's position, and lose it while the rows are read again.
+#[derive(Default)]
+pub(super) struct ListScroll {
+    offset: f32,
+    /// Whether the selected row was in view.
+    seen: bool,
+    hold: Hold,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    #[default]
+    Free,
+    /// A new opening: from the top, then to the selected row.
+    Opening,
+    /// News of the daemon: the list stays where it is.
+    News,
+}
+
+/// What the frame being drawn does to the list's position.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Scrolled {
+    /// Where to put the list.
+    pub(super) to: Option<f32>,
+    /// Whether to bring the selected row into view, if that is to be decided
+    /// here.
+    pub(super) reveal: Option<bool>,
+    pub(super) opening: bool,
+    /// The position is the user's own: remember it.
+    free: bool,
+}
+
+impl ListScroll {
+    pub(super) fn open(&mut self) {
+        self.hold = Hold::Opening;
+    }
+
+    /// The user moves the selection: news no longer holds the list.
+    pub(super) fn moved(&mut self) {
+        if self.hold == Hold::News {
+            self.hold = Hold::Free;
+        }
+    }
+
+    pub(super) fn record(&mut self, frame: Scrolled, offset: f32, seen: bool) {
+        if frame.free {
+            self.offset = offset;
+            self.seen = seen;
+        }
+    }
+}
+
 impl PopupApp {
+    /// The position for this frame. `loose` says whether a row that is not
+    /// pinned is there, `empty` whether no row is.
+    pub(super) fn scroll_frame(&mut self, loose: bool, empty: bool) -> Scrolled {
+        let loading = self.compact.loading;
+        match self.list_scroll.hold {
+            Hold::Free => Scrolled {
+                free: true,
+                ..Scrolled::default()
+            },
+            Hold::Opening => {
+                // The newest clip comes after the pinned ones.
+                if loose || !loading {
+                    self.list_scroll.hold = Hold::Free;
+                }
+                Scrolled {
+                    to: Some(0.0),
+                    reveal: Some(true),
+                    opening: true,
+                    free: false,
+                }
+            }
+            Hold::News => {
+                let waiting = self.kept.is_some() || (empty && loading);
+                if !waiting {
+                    self.list_scroll.hold = Hold::Free;
+                }
+                Scrolled {
+                    to: Some(self.list_scroll.offset),
+                    reveal: Some(!waiting && self.list_scroll.seen),
+                    opening: false,
+                    free: false,
+                }
+            }
+        }
+    }
+
     /// List the history again for news of the daemon, keeping the selection.
     pub(super) fn refresh_keeping_place(&mut self) {
         // News that overtakes the rows of earlier news finds an empty list:
@@ -27,6 +116,9 @@ impl PopupApp {
         let kept = self.kept.take().or_else(|| self.current_place());
         self.feed(crate::shell::Event::Refresh);
         self.kept = kept;
+        if self.list_scroll.hold == Hold::Free {
+            self.list_scroll.hold = Hold::News;
+        }
     }
 
     fn current_place(&self) -> Option<Kept> {
@@ -45,6 +137,7 @@ impl PopupApp {
 
     /// The user has moved: rows still to come must not move the selection.
     pub(super) fn drop_place(&mut self) {
+        self.list_scroll.moved();
         // A later history page still being read was not asked for by the
         // user: show the first one instead of it.
         if matches!(self.kept.take(), Some(Kept::Page { .. }))
