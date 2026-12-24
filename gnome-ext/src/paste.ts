@@ -15,24 +15,6 @@ import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePaste
 /** Pause between the focus settling and the injected Ctrl+V. */
 const POLL_MS = 25;
 
-const sleep = (ms: number) => new Promise<void>((resolve) => {
-  GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => { resolve(); return GLib.SOURCE_REMOVE; });
-});
-
-/** Wait up to a second for Ctrl/Alt/Shift/Super to be released. */
-async function modifiersReleased(): Promise<boolean> {
-  const held = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK
-    | Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
-  for (let waited = 0; waited <= 1000; waited += POLL_MS) {
-    try {
-      const [, , mods] = (globalThis as any).global.get_pointer();
-      if ((mods & held) === 0) return true;
-    } catch { return true; }
-    await sleep(POLL_MS);
-  }
-  return false;
-}
-
 /** Module memory: every screen unlock makes a new PasteAssist. */
 let primaryWarned = false;
 
@@ -46,6 +28,10 @@ export class PasteAssist {
   /** `lastFocus`, stamped when the popup took the focus or a per-clip hotkey
    * was pressed: the paste target. */
   private popupTarget: { id: number; at: number; ids: string[] } | null = null;
+  /** Set for good: every enable() of the extension makes a new PasteAssist. */
+  private disabled = false;
+  /** disable() ends the pending waits and drops their sources and handlers. */
+  private cleanups = new Set<() => void>();
   constructor(capture: CaptureRelay | null = null) { this.capture = capture; }
 
   /** Track the focus so each popup knows the window it was opened over
@@ -118,6 +104,7 @@ export class PasteAssist {
       if (!joined) return { id, ok: false, injected: false, error: 'paste data incomplete' };
       bytes = joined;
     }
+    if (this.disabled) return { id, ok: false, injected: false, error: 'extension disabled' };
     // A target left by an old popup says nothing about where this goes.
     const recent = this.popupTarget && Date.now() - this.popupTarget.at <= PRESS_TARGET_MAX_AGE_MS ? this.popupTarget.ids : [];
     const method = resolvePasteMethod(req.methods, recent);
@@ -143,6 +130,8 @@ export class PasteAssist {
     const target = this.popupTarget;
     this.popupTarget = null;
     for (let waited = 0; ; waited += POLL_MS) {
+      // Every wait below ends early on disable(): no key, no notice.
+      if (this.disabled) return { id, ok: true, injected: false };
       const focus = (globalThis as any).global?.display?.get_focus_window?.() ?? null;
       const step = assistStep({
         inject: req.inject,
@@ -152,12 +141,14 @@ export class PasteAssist {
         popupFocused: focus?.get_title?.() === POPUP_TITLE,
         waitedMs: waited,
       });
-      if (step === 'wait') { await sleep(POLL_MS); continue; }
+      if (step === 'wait') { await this.sleep(POLL_MS); continue; }
       if (step === 'inject') {
-        await sleep(injectSettleMs(req.mime, bytes.length));
+        await this.sleep(injectSettleMs(req.mime, bytes.length));
         // A per-clip hotkey's own Ctrl/Alt may still be held: wait, or the
         // injected Ctrl+V would arrive as Ctrl+Alt+V.
-        if (!(await modifiersReleased())) {
+        const released = await this.modifiersReleased();
+        if (this.disabled) continue;
+        if (!released) {
           notify('Clipmonger', 'Copied — press Ctrl+V');
           return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
         }
@@ -167,6 +158,7 @@ export class PasteAssist {
           else this.pressKeys(pasteKeys(method));
           return { id, ok: true, injected: true, programs: target?.ids ?? [], ...(unsupported ? { method_unsupported: true } : {}) };
         } catch { /* fall back to the toast */ }
+        if (this.disabled) continue;
       }
       notify('Clipmonger', 'Copied — press Ctrl+V');
       return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
@@ -178,18 +170,23 @@ export class PasteAssist {
     let type: number;
     let currentOwner: any = null;
     let saved: string | null = null;
-    let handler: number | null = null;
+    let handler: (() => void) | null = null;
     try {
       type = Meta.SelectionType.SELECTION_PRIMARY;
       if (type === undefined || St.ClipboardType.PRIMARY === undefined) throw new Error('PRIMARY unavailable');
       selection = (globalThis as any).global.display.get_selection();
-      handler = selection.connect('owner-changed', (_s: any, changed: number, owner: any) => {
+      const id: number = selection.connect('owner-changed', (_s: any, changed: number, owner: any) => {
         if (changed === type) currentOwner = owner;
       });
+      const drop = () => { if (this.cleanups.delete(drop)) selection.disconnect(id); };
+      this.cleanups.add(drop);
+      handler = drop;
       saved = restore ? await this.readPrimary() : null;
+      if (this.disabled) throw new Error('extension disabled');
       this.write(mime, bytes, true);
     } catch {
-      if (handler !== null) selection.disconnect(handler);
+      handler?.();
+      if (this.disabled) throw new Error('extension disabled');
       if (!primaryWarned) {
         primaryWarned = true;
         console.warn('paste.primary_unsupported: using the program clipboard shortcut');
@@ -201,18 +198,19 @@ export class PasteAssist {
     }
     const writtenOwner = currentOwner;
     try {
-      await sleep(injectSettleMs(mime, bytes.length));
+      await this.sleep(injectSettleMs(mime, bytes.length));
+      if (this.disabled) throw new Error('extension disabled');
       const focused = (globalThis as any).global.display.get_focus_window?.()?.get_stable_sequence?.();
       if (focused !== target) throw new Error('paste target changed');
       this.pressKeys(pasteKeys('shift+insert'));
-      if (restore) await sleep(1200);
+      if (restore) await this.sleep(1200);
     } finally {
       try {
-        if (restore && writtenOwner && currentOwner === writtenOwner) {
+        if (!this.disabled && restore && writtenOwner && currentOwner === writtenOwner) {
           if (saved !== null) this.write('text/plain', new TextEncoder().encode(saved), true);
           else selection.unset_owner(type, writtenOwner);
         }
-      } finally { selection.disconnect(handler); }
+      } finally { handler?.(); }
     }
   }
 
@@ -220,12 +218,15 @@ export class PasteAssist {
     return new Promise((resolve) => {
       let settled = false;
       let timer: number | null = null;
+      const abandon = () => finish(null);
       const finish = (text: string | null) => {
         if (settled) return;
         settled = true;
+        this.cleanups.delete(abandon);
         if (timer !== null) GLib.source_remove(timer);
         resolve(text);
       };
+      this.cleanups.add(abandon);
       timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => { timer = null; finish(null); return GLib.SOURCE_REMOVE; });
       try {
         const returned: unknown = St.Clipboard.get_default().get_text(St.ClipboardType.PRIMARY, (_c: any, text: string | null) => finish(text));
@@ -234,6 +235,29 @@ export class PasteAssist {
         }
       } catch { finish(null); }
     });
+  }
+
+  /** A pause that disable() cuts short. */
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const cancel = () => { this.cleanups.delete(cancel); GLib.source_remove(timer); resolve(); };
+      const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => { this.cleanups.delete(cancel); resolve(); return GLib.SOURCE_REMOVE; });
+      this.cleanups.add(cancel);
+    });
+  }
+
+  /** Wait up to a second for Ctrl/Alt/Shift/Super to be released. */
+  private async modifiersReleased(): Promise<boolean> {
+    const held = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK
+      | Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
+    for (let waited = 0; waited <= 1000 && !this.disabled; waited += POLL_MS) {
+      try {
+        const [, , mods] = (globalThis as any).global.get_pointer();
+        if ((mods & held) === 0) return true;
+      } catch { return true; }
+      await this.sleep(POLL_MS);
+    }
+    return false;
   }
 
   private write(mime: string, bytes: Uint8Array, primary = false): void {
@@ -272,6 +296,8 @@ export class PasteAssist {
   }
 
   disable(): void {
+    this.disabled = true;
+    for (const cleanup of [...this.cleanups]) cleanup();
     if (this.focusHandler !== null) {
       try { (globalThis as any).global?.display?.disconnect(this.focusHandler); } catch { /* shell gone */ }
       this.focusHandler = null;
