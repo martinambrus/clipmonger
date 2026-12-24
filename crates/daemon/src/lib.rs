@@ -3358,6 +3358,8 @@ pub struct DaemonState {
     capture_reports: Mutex<VecDeque<CaptureReportReply>>,
     capture_skips: Mutex<capture_skips::CaptureSkips>,
     extension_build: extension_update::ExtensionBuild,
+    /// The history limits could not be applied the last time.
+    retention_failed: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     restore_hook: Mutex<Option<RestoreHook>>,
     #[cfg(test)]
@@ -3788,6 +3790,7 @@ impl DaemonState {
             capture_reports: Mutex::new(VecDeque::new()),
             capture_skips: Mutex::new(capture_skips::CaptureSkips::default()),
             extension_build: extension_update::ExtensionBuild::default(),
+            retention_failed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             restore_hook: Mutex::new(None),
             #[cfg(test)]
@@ -5102,7 +5105,7 @@ impl DaemonState {
                     }
                 }
             }
-            match store.enforce_retention(&limits) {
+            match self.note_retention(store.enforce_retention(&limits)) {
                 Ok(0) => {}
                 Ok(purged) => {
                     daemon_runtime_emit(
@@ -5134,6 +5137,13 @@ impl DaemonState {
             StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) => IngestOutcome::Stored(id),
             _ => IngestOutcome::Skipped("private"),
         })
+    }
+
+    /// Remember for `status` whether this attempt to apply the limits failed.
+    fn note_retention<T, E>(&self, result: Result<T, E>) -> Result<T, E> {
+        self.retention_failed
+            .store(result.is_err(), std::sync::atomic::Ordering::SeqCst);
+        result
     }
 
     /// Enforce the retention caps without a new capture (seg-03: on insert
@@ -5174,7 +5184,7 @@ impl DaemonState {
                 })
             })
         })();
-        let purged = result.inspect_err(|e| {
+        let purged = self.note_retention(result).inspect_err(|e| {
             // State failures have no CoreError, but still need one warning.
             let (class, code) = store_failure.unwrap_or_else(|| (e.code.clone(), e.code.clone()));
             daemon_runtime_emit(
@@ -6091,8 +6101,7 @@ impl DaemonState {
             // A stub keeps no formats, so no later copy matches it.
             self.set_last_capture(Some((id, Vec::new())));
         }
-        store
-            .enforce_retention(&retention_limits(&cfg))
+        self.note_retention(store.enforce_retention(&retention_limits(&cfg)))
             .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
         if capture {
             self.clear_skip_of(primary);
@@ -9132,6 +9141,7 @@ impl DaemonState {
             "settings_file": self.settings_file_status(),
             "restart_needed": self.restart_needed(),
             "extension_update": self.extension_update_status(),
+            "retention_failed": self.retention_failed.load(std::sync::atomic::Ordering::SeqCst),
             "skip_next": self.skip_next_armed(),
             "paste_queue": self.refresh_paste_queue(now_ms()),
             "clear_refused": self.refusal().is_some(),
@@ -15901,6 +15911,8 @@ mod capture_minors_tests;
 
 #[cfg(test)]
 mod config_fallback_tests;
+#[cfg(test)]
+mod retention_status_tests;
 
 #[cfg(test)]
 mod status_note_tests;

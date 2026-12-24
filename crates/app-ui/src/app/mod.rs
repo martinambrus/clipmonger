@@ -21,6 +21,8 @@ mod popup_ui;
 mod qr_ui;
 mod reset_ui;
 #[cfg(test)]
+mod retention_tests;
+#[cfg(test)]
 mod rules_menu_tests;
 #[cfg(test)]
 mod rules_test_rig;
@@ -211,6 +213,8 @@ pub struct PopupApp {
     paused: bool,
     /// Clips waiting in the paste queue, as the service last said.
     queue_left: usize,
+    /// The service could not apply the history limits the last time.
+    retention_failed: bool,
     /// The shell closed since the last `Hidden`: confirm it at the next pass.
     hide_unconfirmed: bool,
     /// Popup focus since it opened, and a pending focus loss.
@@ -330,6 +334,7 @@ impl PopupApp {
             pause_deadline: None,
             paused: false,
             queue_left: 0,
+            retention_failed: false,
             hide_unconfirmed: false,
             focus: FocusTracker::default(),
             popup_focused: false,
@@ -857,6 +862,7 @@ impl PopupApp {
                     body.pointer("/caps/popup_hotkey_conflict")
                         .and_then(Value::as_str),
                 );
+                self.retention_failed = body["retention_failed"] == true;
                 if let Ok(mut config) = self.config.lock() {
                     if let Some(version) = body.get("version").and_then(Value::as_str) {
                         config.version_text = version.to_string();
