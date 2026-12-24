@@ -307,3 +307,31 @@ fn a_clip_copied_again_right_after_its_removal_is_stored() {
         );
     }
 }
+
+/// The Wayland paste puts the earlier mouse selection back after its dwell.
+#[cfg(linux_wayland)]
+#[test]
+fn a_primary_restore_does_not_bring_a_removed_clip_back() {
+    let (_dir, state) = fresh_state("primary-restore");
+    let mut config = clipmonger_core::Config::default();
+    config.popup.restore_clipboard = true;
+    state.set_config(config);
+    assert!(state.ingest_capture("gnome", false, &[("text/plain".into(), b"secret".to_vec())]));
+    let payloads = |text: &str| vec![("text/plain;charset=utf-8".to_string(), text.into())];
+    let mut written = false;
+    let mut writes = Vec::new();
+    let mut write = |text: &'static str| {
+        state
+            .primary_paste_write(&mut written, &payloads(text), || {
+                writes.push(text);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+    };
+    write("pasted");
+    state
+        .handle("history.delete", &json!({"clip": newest(&state)}))
+        .unwrap();
+    write("secret");
+    assert_eq!(writes, ["pasted"]);
+}

@@ -464,7 +464,7 @@ impl DaemonState {
         let _step = lock(&self.live.step);
         let text = text_identity(payloads);
         let hashes = self.written_hashes(payloads);
-        if self.was_removed(text.as_ref(), &hashes) {
+        if self.was_removed(text.as_ref(), &hashes) || self.picture_removed(payloads) {
             return Ok(());
         }
         write()?;
@@ -478,6 +478,20 @@ impl DaemonState {
             let removed = lock(&self.live.removed_hashes);
             hashes.iter().any(|hash| removed.contains(hash))
         }
+    }
+
+    /// Whether the picture beside the other formats of `payloads` is a
+    /// removed clip: a split copy stores it apart. A restore is one write, so
+    /// all of it is then left out.
+    fn picture_removed(&self, payloads: &[(String, Vec<u8>)]) -> bool {
+        let pictures: Vec<_> = payloads
+            .iter()
+            .filter(|(mime, _)| mime.starts_with("image/"))
+            .cloned()
+            .collect();
+        !pictures.is_empty()
+            && pictures.len() < payloads.len()
+            && self.was_removed(None, &self.written_hashes(&pictures))
     }
 
     fn remember_restored(&self, hashes: Vec<String>, text: Option<String>) {
@@ -496,7 +510,7 @@ impl DaemonState {
     pub(super) fn restore_allowed(&self, payloads: &[(String, Vec<u8>)]) -> bool {
         let text = text_identity(payloads);
         let hashes = self.written_hashes(payloads);
-        if self.was_removed(text.as_ref(), &hashes) {
+        if self.was_removed(text.as_ref(), &hashes) || self.picture_removed(payloads) {
             return false;
         }
         self.remember_restored(hashes, text);
