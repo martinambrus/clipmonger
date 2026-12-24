@@ -394,7 +394,7 @@ fn titles(before: &[Token]) -> bool {
 
 /// The reported literals of one source file, with their line numbers.
 fn findings(source: &str) -> Vec<(usize, String)> {
-    let tokens = program(&lex(source));
+    let tokens = program(&lex(&source.replace("\r\n", "\n")));
     let mut calls: Vec<String> = Vec::new();
     let mut found = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
@@ -515,4 +515,13 @@ fn the_scan_sees_what_it_should() {
             "in the program",
         ]
     );
+}
+
+/// Windows checks the sources out with CRLF line endings.
+#[test]
+fn a_continued_literal_reads_the_same_with_either_line_ending() {
+    let source = "fn a() {\n    say(\"Two \\\n         words\\n\\\n         more\");\n}\n";
+    let expected = vec![(2, r"Two words\nmore".to_string())];
+    assert_eq!(findings(source), expected);
+    assert_eq!(findings(&source.replace('\n', "\r\n")), expected);
 }
