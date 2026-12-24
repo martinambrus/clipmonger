@@ -250,9 +250,17 @@ impl<D: Desktop> MacroTarget for NativeTarget<D> {
             .ok_or(StepError::Failed)
     }
 
-    fn paste(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+    fn paste(
+        &mut self,
+        state: &DaemonState,
+        payloads: &[(String, Vec<u8>)],
+        keep_going: &dyn Fn() -> bool,
+    ) -> Step {
         self.save(state)?;
         if !self.desktop.modifiers_released(PASTE_RELEASE_WAIT) {
+            return Err(StepError::Failed);
+        }
+        if !keep_going() {
             return Err(StepError::Failed);
         }
         if !self.focused(state) {

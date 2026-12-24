@@ -75,8 +75,14 @@ pub(crate) trait MacroTarget: Send {
     fn save(&mut self, state: &DaemonState) -> Step;
     /// Put `payloads` on the clipboard as our own write.
     fn write(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step;
-    /// [`Self::write`] followed by the paste chord.
-    fn paste(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step;
+    /// [`Self::write`] followed by the paste chord, while `keep_going` says
+    /// so.
+    fn paste(
+        &mut self,
+        state: &DaemonState,
+        payloads: &[(String, Vec<u8>)],
+        keep_going: &dyn Fn() -> bool,
+    ) -> Step;
     /// Wait until the last paste has been read.
     fn settle(&mut self, state: &DaemonState);
     /// Press `strokes` while the window has the focus and `keep_going` says
@@ -430,12 +436,20 @@ pub(crate) mod x11 {
             failed(written)
         }
 
-        fn paste(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+        fn paste(
+            &mut self,
+            state: &DaemonState,
+            payloads: &[(String, Vec<u8>)],
+            keep_going: &dyn Fn() -> bool,
+        ) -> Step {
             self.save(state)?;
             failed(wait_modifiers_released(
                 self.display.as_deref(),
                 Duration::from_millis(750),
             ))?;
+            if !keep_going() {
+                return Err(StepError::Failed);
+            }
             if !self.focused(state) {
                 return Err(StepError::Focus);
             }
@@ -811,10 +825,15 @@ pub(crate) mod gnome {
                 .ok_or(StepError::Failed)
         }
 
-        fn paste(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+        fn paste(
+            &mut self,
+            state: &DaemonState,
+            payloads: &[(String, Vec<u8>)],
+            keep_going: &dyn Fn() -> bool,
+        ) -> Step {
             let window = self.window.ok_or(StepError::Failed)?;
             let done = state
-                .macro_paste_via_extension(payloads, window)
+                .macro_paste_via_extension(payloads, window, &mut || keep_going())
                 .ok_or(StepError::Failed)?;
             match done["reason"].as_str() {
                 _ if done["ok"] == true && done["injected"] == true => Ok(()),
@@ -1084,14 +1103,19 @@ pub(crate) mod wayland {
                 .ok_or(StepError::Failed)
         }
 
-        fn paste(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+        fn paste(
+            &mut self,
+            state: &DaemonState,
+            payloads: &[(String, Vec<u8>)],
+            keep_going: &dyn Fn() -> bool,
+        ) -> Step {
             let since = self.since;
             if !unmoved(state, since) {
                 return Err(StepError::Focus);
             }
             if self
                 .desktop
-                .paste(state, payloads, &|| unmoved(state, since))
+                .paste(state, payloads, &|| keep_going() && unmoved(state, since))
             {
                 Ok(())
             } else if unmoved(state, since) {

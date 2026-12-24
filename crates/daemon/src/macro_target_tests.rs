@@ -195,6 +195,36 @@ async fn gnome_forwards_a_stop_to_the_running_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn gnome_forwards_a_stop_to_a_waiting_paste() {
+    let desk = Desk::new("target-gnome-stop-paste", &["kept"]);
+    let mut paste = Value::Null;
+    let answer: Answer = Box::new(move |request| match request["op"].as_str() {
+        Some("paste") => {
+            paste = request["id"].clone();
+            Vec::new()
+        }
+        Some("stop") => vec![json!({"id": paste, "ok": false, "injected": false,
+                                    "reason": "stopped"})],
+        _ => vec![done(request)],
+    });
+    let seen = extension(&desk, current(), answer).await;
+    let id = desk.create("held back");
+    desk.state
+        .handle("permanent.exec", &json!({ "id": id }))
+        .unwrap();
+    let mut requests = Vec::new();
+    for _ in 0..2 {
+        requests.push(seen.recv_timeout(Duration::from_secs(5)).unwrap());
+    }
+    assert_eq!(ops(&requests), ["begin", "paste"]);
+    desk.state.handle("macro.stop", &json!({})).unwrap();
+    assert_eq!(desk.wait(), ["running", "stopped cancelled"]);
+    let requests = session(&seen);
+    assert_eq!(ops(&requests), ["stop", "end"]);
+    assert_eq!(requests[0]["target"], 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_extension_without_the_macro_ops_is_sent_nothing() {
     let desk = Desk::new("target-gnome-old", &["kept"]);
     let seen = extension(

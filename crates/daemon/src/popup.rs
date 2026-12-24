@@ -154,7 +154,7 @@ impl DaemonState {
         clipboard_only: bool,
     ) -> Option<Result<serde_json::Value, clipmonger_ipc::proto::IpcError>> {
         use clipmonger_ipc::proto::IpcError;
-        let (mime, answer) = self.assist_exchange(payloads, clipboard_only, None)?;
+        let (mime, answer) = self.assist_exchange(payloads, clipboard_only, None, &mut || true)?;
         let operation = if clipboard_only {
             "copy"
         } else {
@@ -188,14 +188,16 @@ impl DaemonState {
     }
 
     /// A macro's paste into the session window `window`: the extension's
-    /// answer.
+    /// answer. It is told to stop once `keep_going` says no.
     #[cfg(linux_wayland)]
     pub(crate) fn macro_paste_via_extension(
         &self,
         payloads: &[(String, Vec<u8>)],
         window: u64,
+        keep_going: &mut dyn FnMut() -> bool,
     ) -> Option<serde_json::Value> {
-        self.assist_exchange(payloads, false, Some(window))?.1
+        self.assist_exchange(payloads, false, Some(window), keep_going)?
+            .1
     }
 
     /// Send a clip on `paste.assist` and wait for the answer; returns the
@@ -206,6 +208,7 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         clipboard_only: bool,
         session: Option<u64>,
+        keep_going: &mut dyn FnMut() -> bool,
     ) -> Option<(String, Option<serde_json::Value>)> {
         let hub = self
             .popup
@@ -244,12 +247,12 @@ impl DaemonState {
         }
         self.forget_last_capture();
         let delivered = hub.publish(PASTE_ASSIST_TOPIC, params) > 0;
-        let answer = delivered
-            .then(|| {
-                rx.recv_timeout(assist_wait(bytes.len()) + Duration::from_secs(2))
-                    .ok()
-            })
-            .flatten();
+        let wait = assist_wait(bytes.len()) + Duration::from_secs(2);
+        let answer = match session {
+            _ if !delivered => None,
+            Some(window) => self.session_answer(&rx, &window.into(), wait, keep_going),
+            None => rx.recv_timeout(wait).ok(),
+        };
         self.forget_assist(id);
         // A macro's paste can fail after the clipboard was written.
         if let Some(answer) = answer.as_ref().filter(|answer| {
@@ -304,7 +307,6 @@ impl DaemonState {
         wait: Duration,
         keep_going: &mut dyn FnMut() -> bool,
     ) -> Option<serde_json::Value> {
-        use std::sync::mpsc::RecvTimeoutError;
         let hub = self
             .popup
             .lock()
@@ -313,30 +315,42 @@ impl DaemonState {
         let (id, rx) = self.expect_assist(None)?;
         params["id"] = serde_json::Value::from(id);
         let window = params["target"].clone();
+        let answer = if hub.publish(PASTE_ASSIST_TOPIC, params) > 0 {
+            self.session_answer(&rx, &window, wait, keep_going)
+        } else {
+            self.tell_macro("stop", &window);
+            None
+        };
+        self.forget_assist(id);
+        answer
+    }
+
+    /// The answer to a request of the macro session `window`, which is told
+    /// to stop once `keep_going` says no or none comes.
+    #[cfg(linux_wayland)]
+    fn session_answer(
+        &self,
+        rx: &std::sync::mpsc::Receiver<serde_json::Value>,
+        window: &serde_json::Value,
+        wait: Duration,
+        keep_going: &mut dyn FnMut() -> bool,
+    ) -> Option<serde_json::Value> {
+        use std::sync::mpsc::RecvTimeoutError;
         let deadline = Instant::now() + wait;
         let mut stopping = false;
-        let mut answer = None;
-        if hub.publish(PASTE_ASSIST_TOPIC, params) > 0 {
-            while Instant::now() < deadline {
-                match rx.recv_timeout(Duration::from_millis(10)) {
-                    Ok(done) => {
-                        answer = Some(done);
-                        break;
-                    }
-                    Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => {}
-                }
-                if !stopping && !keep_going() {
-                    stopping = true;
-                    self.tell_macro("stop", &window);
-                }
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(10)) {
+                Ok(done) => return Some(done),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if !stopping && !keep_going() {
+                stopping = true;
+                self.tell_macro("stop", window);
             }
         }
-        self.forget_assist(id);
-        if answer.is_none() {
-            self.tell_macro("stop", &window);
-        }
-        answer
+        self.tell_macro("stop", window);
+        None
     }
 
     /// A macro op whose answer nobody waits for.
