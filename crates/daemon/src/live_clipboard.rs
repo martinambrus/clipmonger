@@ -44,7 +44,7 @@ struct Known {
 /// that it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Refused {
-    token: Option<String>,
+    pub(super) token: Option<String>,
     /// Without a token: the identity of the refused text.
     text: Option<String>,
     /// The text is that of a copy carrying a password mark.
@@ -118,6 +118,8 @@ pub(super) struct Live {
     removed_hashes: Mutex<HashSet<String>>,
     note: Mutex<Note>,
     refused: Mutex<Option<Refused>>,
+    /// Counts the restores after a paste.
+    restores: AtomicUsize,
 }
 
 /// Whether the extension can be handed `payloads` in one message.
@@ -453,9 +455,39 @@ impl DaemonState {
         }
     }
 
-    #[cfg_attr(not(any(linux_x11, macos_backend)), allow(dead_code))]
+    /// Run `paste`, which writes a clip over the clipboard and may then
+    /// restore what was there. A refused copy that comes back is still
+    /// refused, under the token the restore gave it.
+    #[cfg_attr(
+        not(any(all(windows, feature = "backend-windows"), macos_backend)),
+        allow(dead_code)
+    )]
+    pub(super) fn keeping_refusal<T>(&self, paste: impl FnOnce() -> T) -> T {
+        let held = self.refusal().and_then(|refused| {
+            self.with_live(|_, clipboard, deadline| {
+                let selection = clipboard.open(deadline).ok()??;
+                self.holds_refused(selection.as_ref()).then_some(refused)
+            })
+            .flatten()
+        });
+        let before = self.live.restores.load(Ordering::SeqCst);
+        let done = paste();
+        let restored = self.live.restores.load(Ordering::SeqCst) != before;
+        if let Some(mut refused) = held.filter(|_| restored) {
+            let token = self.with_live(|_, clipboard, deadline| {
+                super::event_token(clipboard.open(deadline).ok()??.event())
+            });
+            if let Some(token) = token.flatten() {
+                refused.token = Some(token);
+                self.set_refused(Some(refused));
+            }
+        }
+        done
+    }
+
     /// A paste puts the previous value back through `write`, unless that is
     /// the content of a clip removed meanwhile.
+    #[cfg_attr(not(any(linux_x11, macos_backend)), allow(dead_code))]
     pub(super) fn restore_write<E>(
         &self,
         payloads: &[(String, Vec<u8>)],
@@ -495,6 +527,7 @@ impl DaemonState {
     }
 
     fn remember_restored(&self, hashes: Vec<String>, text: Option<String>) {
+        self.live.restores.fetch_add(1, Ordering::SeqCst);
         self.live.remember(Known {
             ids: Vec::new(),
             hashes,

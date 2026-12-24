@@ -59,6 +59,8 @@ struct Probe {
     read: AtomicUsize,
     /// Names each look by a sequence number, as macOS does.
     sequence: Option<u32>,
+    /// Added to `sequence` after a write.
+    writes: AtomicUsize,
     /// Recalls any token, as macOS and Windows do: only the write then finds
     /// the clipboard changed.
     any_token: bool,
@@ -85,7 +87,12 @@ impl LiveClipboard for Watched {
     ) -> clipmonger_platform::types::Result<Option<Box<dyn LiveSelection + '_>>> {
         Ok(self.inner.open(deadline)?.map(|inner| {
             let mut event = inner.event().clone();
-            event.native_sequence = self.probe.sequence.or(event.native_sequence);
+            let writes = u32::try_from(self.probe.writes.load(Ordering::SeqCst)).unwrap();
+            event.native_sequence = self
+                .probe
+                .sequence
+                .map(|sequence| sequence + writes)
+                .or(event.native_sequence);
             Box::new(WatchedSelection {
                 inner,
                 probe: &self.probe,
@@ -106,7 +113,7 @@ impl LiveSelection for WatchedSelection<'_> {
     }
     fn holds(&self, token: &str) -> bool {
         match self.probe.sequence {
-            Some(sequence) => sequence.to_string() == token,
+            Some(_) => super::event_token(&self.event).as_deref() == Some(token),
             None => self.inner.holds(token),
         }
     }
@@ -420,6 +427,45 @@ fn a_copy_refused_on_x11_is_not_read_when_a_clip_is_removed() {
     let reply = desk.delete(id);
     assert_eq!(desk.probe.read.load(Ordering::SeqCst), 0);
     desk.assert_kept(&reply, "secret");
+}
+
+/// macOS and Windows paste over the clipboard and restore it under a new
+/// sequence number.
+#[test]
+fn a_refused_copy_restored_after_a_paste_is_still_refused() {
+    for restore in [true, false] {
+        let probe = Probe {
+            sequence: Some(7),
+            ..Probe::default()
+        };
+        let Some(mut desk) = desk_with(&format!("live-refused-paste-{restore}"), probe) else {
+            return;
+        };
+        desk.copy(&text("older"));
+        desk.put(&text("private"));
+        let live = Watched {
+            inner: X11Live::new(Some(&desk.display.1), desk.state.native_denylist()),
+            probe: Arc::clone(&desk.probe),
+        };
+        let event = live
+            .open(Instant::now() + Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .event()
+            .clone();
+        desk.state.note_refused("x11", &event);
+        desk.state.keeping_refusal(|| {
+            desk.state.forget_last_capture();
+            desk.probe.writes.fetch_add(1, Ordering::SeqCst);
+            if restore {
+                desk.state
+                    .restore_write(&text("private"), || Ok::<(), ()>(()))
+                    .unwrap();
+            }
+        });
+        let token = desk.state.refusal().and_then(|refused| refused.token);
+        assert_eq!(token.as_deref(), restore.then_some("8"), "{restore}");
+    }
 }
 
 /// A recalled token that is stale must not lead to a write: that would
