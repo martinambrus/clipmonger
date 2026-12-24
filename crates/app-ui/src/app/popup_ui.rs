@@ -822,9 +822,7 @@ impl PopupApp {
             ui.label(message);
         }
         if !self.marks.is_empty() {
-            ui.label(
-                strings::text("popup.selected").replace("{count}", &self.marks.len().to_string()),
-            );
+            ui.label(strings::counted("popup.selected", self.marks.len()));
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(self.vm.status_line());
@@ -836,10 +834,7 @@ impl PopupApp {
         });
         if self.queue_left > 0 {
             ui.horizontal(|ui| {
-                ui.label(
-                    strings::text("popup.queue_left")
-                        .replace("{count}", &self.queue_left.to_string()),
-                );
+                ui.label(strings::counted("popup.queue_left", self.queue_left));
                 footer.cancel_queue = ui.button(strings::text("popup.queue_cancel")).clicked();
             });
         }

@@ -1120,7 +1120,8 @@ impl PopupApp {
             UiEvent::BackupDone(path) => {
                 if self.shell.desired().settings_open {
                     if let Ok(mut config) = self.config.lock() {
-                        config.error = format!("{} {path}", strings::text("config.backup_saved"));
+                        config.error =
+                            strings::text("config.backup_saved").replace("{path}", &path);
                     }
                 }
             }

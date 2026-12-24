@@ -358,11 +358,6 @@ fn summary(ui: &mut egui::Ui, panel: &mut Panel, checked: &Checked, send: &mut V
 }
 
 /// `id` with `{count}` filled in from `value`.
-fn count_line(id: &str, value: &Value) -> String {
-    strings::text(id).replace("{count}", &value.as_u64().unwrap_or(0).to_string())
-}
-
-/// Like [`count_line`], for a sentence that reads differently for one.
 fn plural_line(id: &str, value: &Value) -> String {
     strings::counted(id, value.as_u64().unwrap_or(0))
 }
@@ -408,14 +403,14 @@ fn list(ui: &mut egui::Ui, title: &str, lines: &[String], count: u64, shown: usi
     if count == 0 {
         return;
     }
-    ui.label(strings::text(title).replace("{count}", &count.to_string()));
+    ui.label(strings::counted(title, count));
     ui.indent(title, |ui| {
         for line in lines.iter().take(shown) {
             ui.label(line);
         }
         let more = count.saturating_sub(lines.len().min(shown) as u64);
         if more > 0 {
-            ui.label(strings::text("transfer.more").replace("{count}", &more.to_string()));
+            ui.label(strings::counted("transfer.more", more));
         }
     });
 }
@@ -520,7 +515,7 @@ fn clip_summary(ui: &mut egui::Ui, reply: &Value, done: bool) {
         ui.label(strings::text("transfer.unknown_fields").replace("{names}", &unknown.join(", ")));
     }
     if reply["unknown_types"].as_u64().unwrap_or(0) > 0 {
-        ui.label(count_line(
+        ui.label(plural_line(
             "transfer.unknown_types",
             &reply["unknown_types"],
         ));
@@ -545,11 +540,20 @@ pub(super) fn setting_name(key: &str) -> &str {
         .map_or(key, |row| strings::text(row.label))
 }
 
+/// A value that is not text; yes and no are words of the language.
+fn scalar(value: &Value) -> String {
+    match value {
+        Value::Bool(true) => strings::text("transfer.value_true").to_string(),
+        Value::Bool(false) => strings::text("transfer.value_false").to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// The value of the setting `key` as its page would word it, in full.
 fn worded_value(key: &str, value: &Value) -> String {
     let plain = |value: &Value| match value {
         Value::String(text) if !text.is_empty() => text.clone(),
-        other => other.to_string(),
+        other => scalar(other),
     };
     match value {
         Value::Null => strings::text("transfer.not_set").to_string(),
@@ -561,7 +565,7 @@ fn worded_value(key: &str, value: &Value) -> String {
             .map(|(name, value)| format!("{name} {}", plain(value)))
             .collect::<Vec<_>>()
             .join(", "),
-        other => other.to_string(),
+        other => scalar(other),
     }
 }
 
@@ -835,7 +839,7 @@ fn export_result(ui: &mut egui::Ui, request: &Request, result: &Value) {
     ] {
         let count = &result["skipped"][key];
         if count.as_u64().unwrap_or(0) > 0 {
-            warn(ui, count_line(id, count));
+            warn(ui, plural_line(id, count));
         }
     }
 }

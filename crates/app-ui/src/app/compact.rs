@@ -142,10 +142,7 @@ impl Compact {
     }
     pub fn search_status(&self) -> Option<String> {
         if let Some(message) = &self.regex_error {
-            Some(format!(
-                "{}: {message}",
-                crate::strings::text("popup.invalid_regex")
-            ))
+            Some(crate::strings::text("popup.invalid_regex_detail").replace("{message}", message))
         } else {
             (self.showing_fuzzy_fallback && self.done && !self.results.is_empty())
                 .then(|| crate::strings::text("popup.fuzzy_fallback").to_owned())

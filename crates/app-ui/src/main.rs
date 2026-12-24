@@ -83,7 +83,7 @@ impl DaemonTransport {
         let Some(target) = client.as_ref() else {
             return Err(IpcError {
                 code: "unavailable".to_string(),
-                message: "daemon not running".to_string(),
+                message: strings::text("app.daemon_not_running").to_string(),
                 retryable: true,
                 backend: Option::None,
             });

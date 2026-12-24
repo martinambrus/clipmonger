@@ -414,7 +414,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.db_open_folder", "Open profile folder"),
     ("config.db_open_failed", "Could not open the folder: {error}"),
     ("config.db_loading", "Reading database information…"),
-    ("config.backup_saved", "Backup saved:"),
+    ("config.backup_saved", "Backup saved: {path}"),
     ("config.restore_done", "Backup restored."),
     ("config.restore_warning_config", "The backup's settings file could not be read, so your current settings were kept."),
     ("config.restore_warning_apply", "Starting automatically could not be applied and may have changed."),
@@ -632,6 +632,41 @@ const ENTRIES: &[(&str, &str)] = &[
     ("keys.queue_hotkey", "{key} is the paste queue hotkey."),
     ("keys.used", "{key} is already used by {action}. Change that key first."),
     ("keys.broken", "The saved keys do not load in full ({reason}). The popup uses the default key for each entry that does not load. The keys below are the saved ones: fix the problem or press Reset all keys."),
+    ("app.daemon_not_running", "daemon not running"),
+    ("app.delete_unconfirmed_for", "unconfirmed delete for {id}"),
+    ("app.delete_failed_for", "delete failed for {id}: {message}"),
+    ("app.delete_unconfirmed", "unconfirmed delete"),
+    ("app.delete_failed", "delete failed: {message}"),
+    ("app.pin_unconfirmed", "unconfirmed pin for {id}"),
+    ("app.pin_failed", "pin failed for {id}: {message}"),
+    ("app.permanent_update_unconfirmed", "unconfirmed permanent update"),
+    ("app.permanent_delete_unconfirmed", "unconfirmed permanent delete for {id}"),
+    ("app.group_delete_unconfirmed", "unconfirmed permanent group delete"),
+    ("app.db_compact_unconfirmed", "unconfirmed db.compact"),
+    ("app.backup_create_unconfirmed", "unconfirmed backup.create"),
+    ("app.backup_restore_unconfirmed", "unconfirmed backup.restore"),
+    ("app.logs_unconfirmed", "unconfirmed logs.tail"),
+    ("app.logs_invalid", "invalid logs.tail lines"),
+    ("keys.unknown_action", "unknown popup action {name}"),
+    ("keys.chord_bound", "chord {key} is already bound"),
+    ("keys.chord_invalid", "invalid chord: {reason}"),
+    ("keys.chord_empty", "empty"),
+    ("keys.chord_empty_part", "empty part"),
+    ("keys.chord_missing_key", "missing key"),
+    ("keys.chord_duplicate_ctrl", "duplicate ctrl"),
+    ("keys.chord_duplicate_alt", "duplicate alt"),
+    ("keys.chord_duplicate_shift", "duplicate shift"),
+    ("keys.chord_duplicate_super", "duplicate super"),
+    ("keys.chord_unknown_modifier", "unknown modifier {name}"),
+    ("keys.chord_modifier_only", "modifier without key"),
+    ("keys.chord_unknown_key", "unknown key {name}"),
+    ("config.logs_ui_sink", "ui sink: {error}"),
+    ("config.logs_error", "{source}: {error}"),
+    ("config.logs_count", "{source} ({count} lines)"),
+    ("popup.invalid_regex_detail", "Invalid regex: {message}"),
+    ("transfer.value_true", "true"),
+    ("transfer.value_false", "false"),
+    ("format.decimal_point", "."),
 ];
 
 /// Every view string id shipped in v1.
@@ -1173,6 +1208,47 @@ pub const IDS: &[&str] = &[
     "keys.queue_hotkey",
     "keys.used",
     "keys.broken",
+    "app.daemon_not_running",
+    "app.delete_unconfirmed_for",
+    "app.delete_failed_for",
+    "app.delete_unconfirmed",
+    "app.delete_failed",
+    "app.pin_unconfirmed",
+    "app.pin_failed",
+    "app.permanent_update_unconfirmed",
+    "app.permanent_delete_unconfirmed",
+    "app.group_delete_unconfirmed",
+    "app.db_compact_unconfirmed",
+    "app.backup_create_unconfirmed",
+    "app.backup_restore_unconfirmed",
+    "app.logs_unconfirmed",
+    "app.logs_invalid",
+    "keys.unknown_action",
+    "keys.chord_bound",
+    "keys.chord_invalid",
+    "keys.chord_empty",
+    "keys.chord_empty_part",
+    "keys.chord_missing_key",
+    "keys.chord_duplicate_ctrl",
+    "keys.chord_duplicate_alt",
+    "keys.chord_duplicate_shift",
+    "keys.chord_duplicate_super",
+    "keys.chord_unknown_modifier",
+    "keys.chord_modifier_only",
+    "keys.chord_unknown_key",
+    "config.logs_ui_sink",
+    "config.logs_error",
+    "config.logs_count",
+    "popup.invalid_regex_detail",
+    "transfer.value_true",
+    "transfer.value_false",
+    "popup.format_text",
+    "popup.format_html",
+    "popup.format_rtf",
+    "popup.format_png",
+    "popup.format_files",
+    "skip.rule",
+    "skip.allow_list",
 ];
 
 /// A normalised colour value for the popup row's hover tooltip.
@@ -1268,6 +1344,12 @@ fn format_name(mime: &str) -> &str {
     text(id)
 }
 
+/// A number as the language writes it: `number` with its decimal point.
+#[must_use]
+pub fn decimal(number: &str) -> String {
+    number.replacen('.', text("format.decimal_point"), 1)
+}
+
 /// A size in B, KB or MB of 1024, with one decimal above bytes.
 #[allow(clippy::cast_precision_loss)] // One decimal is shown.
 fn size(bytes: u64) -> String {
@@ -1276,11 +1358,11 @@ fn size(bytes: u64) -> String {
     } else if bytes < 1024 * 1024 {
         (
             "popup.size_kilobytes",
-            format!("{:.1}", bytes as f64 / 1024.0),
+            decimal(&format!("{:.1}", bytes as f64 / 1024.0)),
         )
     } else {
         let megabytes = bytes as f64 / (1024.0 * 1024.0);
-        ("popup.size_megabytes", format!("{megabytes:.1}"))
+        ("popup.size_megabytes", decimal(&format!("{megabytes:.1}")))
     };
     text(id).replace("{size}", &size)
 }

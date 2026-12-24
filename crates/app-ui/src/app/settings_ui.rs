@@ -412,17 +412,20 @@ pub fn render_config_viewport(
                 if let Some(error) = clipmonger_core::runtime_log::global_status(
                     clipmonger_core::runtime_log::Role::Ui,
                 ) {
-                    ui.label(format!("ui sink: {error}"));
+                    ui.label(strings::text("config.logs_ui_sink").replace("{error}", &error));
                 }
             }
             if !config.log_error.is_empty() {
-                ui.label(format!("{}: {}", config.log_source, config.log_error));
+                ui.label(
+                    strings::text("config.logs_error")
+                        .replace("{source}", &config.log_source)
+                        .replace("{error}", &config.log_error),
+                );
             } else if !config.log_lines.is_empty() {
-                ui.label(format!(
-                    "{} ({} lines)",
-                    config.log_source,
-                    config.log_lines.len()
-                ));
+                ui.label(
+                    strings::counted("config.logs_count", config.log_lines.len())
+                        .replace("{source}", &config.log_source),
+                );
             }
             for line in &config.log_lines {
                 ui.label(line);
