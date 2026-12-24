@@ -6637,8 +6637,12 @@ impl DaemonState {
                     // Too large even for an empty page: paging by offset could
                     // never get past it.
                     if size > HISTORY_LIST_BUDGET && page.is_empty() {
-                        if fit_clip(&mut value) {
-                            value["fields_cut"] = true.into();
+                        // Marked first, so that the mark is part of the size.
+                        value["fields_cut"] = true.into();
+                        if !fit_clip(&mut value) {
+                            if let Some(clip) = value.as_object_mut() {
+                                clip.remove("fields_cut");
+                            }
                         }
                         size = wire_size(&value);
                     }
@@ -15808,7 +15812,7 @@ mod tests {
     }
 
     /// A clip whose metadata alone is too large for one line.
-    fn store_huge_metadata(state: &super::DaemonState) -> uuid::Uuid {
+    fn store_huge_metadata(state: &super::DaemonState, text: &str) -> uuid::Uuid {
         let id = uuid::Uuid::now_v7();
         let clip: clipmonger_core::model::Clip = serde_json::from_value(serde_json::json!({
             "id": id,
@@ -15816,7 +15820,7 @@ mod tests {
             "source_app": "\u{1}".repeat(300 * 1024),
             "source_os": "linux",
             "preview": "p",
-            "search_text": "hello",
+            "search_text": text,
             "rev": {"wall_ms": 1, "dev": "d", "ctr": 1},
             "last_used_ms": i64::MAX,
         }))
@@ -15842,7 +15846,7 @@ mod tests {
     fn history_get_and_list_answer_for_a_clip_with_huge_metadata() {
         let (_dir, state) = fresh_state("huge-metadata");
         store_texts(&state, &["older"]);
-        let id = store_huge_metadata(&state);
+        let id = store_huge_metadata(&state, "hello");
         for params in [
             serde_json::json!({"clip": id}),
             serde_json::json!({"clip": id, "plain_text": true}),
@@ -15866,6 +15870,25 @@ mod tests {
         assert_eq!(row["search_text"], "hello");
         assert_eq!(listed["clips"][1]["search_text"], "older");
         assert!(listed["clips"][1].get("fields_cut").is_none());
+    }
+
+    #[test]
+    fn a_clip_with_huge_metadata_and_text_does_not_stop_the_paging() {
+        let (_dir, state) = fresh_state("huge-metadata-text");
+        store_texts(&state, &["older"]);
+        let id = store_huge_metadata(&state, &"x".repeat(2 * 1024 * 1024));
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        assert_fits(&listed);
+        let row = &listed["clips"][0];
+        assert_eq!(row["id"], serde_json::json!(id));
+        assert_eq!(row["fields_cut"], true);
+        assert_eq!(row["search_text_cut"], true);
+        let next = state
+            .handle("history.list", &serde_json::json!({"offset": 1}))
+            .unwrap();
+        assert_eq!(next["clips"][0]["search_text"], "older");
     }
 
     #[test]
