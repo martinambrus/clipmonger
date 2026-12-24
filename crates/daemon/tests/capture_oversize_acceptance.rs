@@ -531,13 +531,26 @@ fn ordinary_capture_and_existing_dedupe_or_merge_remain_unchanged() {
     let observation = event(&[("text/plain", None)], false);
     assert!(capture(&fixture, &observation, &transfer));
     let second = capture(&fixture, &observation, &transfer);
-    #[cfg(linux_wayland)]
-    assert!(!second, "existing 2-second merger suppresses duplicate");
-    #[cfg(not(linux_wayland))]
     assert!(second, "existing Store moves dedupe hit to top");
     assert_eq!(fixture.history().len(), 1);
     assert_eq!(fixture.history()[0]["preview"], "ok");
     assert_eq!(fixture.scalar("SELECT COUNT(*) FROM clip_payloads"), 1);
+}
+
+#[test]
+fn a_copy_made_again_on_the_same_route_moves_back_to_the_top() {
+    let fixture = Fixture::new(config(4));
+    let observation = event(&[("text/plain", None)], false);
+    for text in ["a", "b", "a"] {
+        let transfer = Transfer::new([("text/plain", Read::Bytes(text.as_bytes().to_vec()))]);
+        fixture
+            .state
+            .capture_event("x11", &observation, &transfer, |_| {})
+            .expect("capture");
+        // History is ordered by the millisecond.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(fixture.history()[0]["preview"], "a");
 }
 
 #[test]

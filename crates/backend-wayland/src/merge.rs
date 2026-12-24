@@ -63,7 +63,7 @@ fn base_mime(mime: &str) -> String {
 /// What the daemon should do with a merge observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergeDecision {
-    /// New row (or move-to-top outside the window).
+    /// New row (or move-to-top for a new copy of known content).
     Emit,
     /// Bridged duplicate of a row already emitted: drop.
     SuppressDuplicate,
@@ -72,14 +72,26 @@ pub enum MergeDecision {
     EmitWaylandWins,
 }
 
-/// Marks a record of a copy that was skipped, followed by who saw it.
-const HELD: &str = "held:";
+/// The copy last recorded under a key.
+#[derive(Debug)]
+struct Seen {
+    /// The origin whose report was taken.
+    by: String,
+    /// The origins that have reported this copy: one of them reporting the
+    /// content again has seen a new copy, not the same one by another route.
+    routes: Vec<String>,
+    mimes: Vec<String>,
+    at_ms: u64,
+    /// Nobody else's report of it may be taken: it was skipped, or its clip
+    /// is gone.
+    held: bool,
+}
 
 /// Windowed first-wins merger with the Wayland tie-break.
 #[derive(Debug, Default)]
 pub struct Merger {
     window_ms: u64,
-    last: HashMap<String, (String, Vec<String>, u64)>,
+    last: HashMap<String, Seen>,
 }
 
 impl Merger {
@@ -102,10 +114,8 @@ impl Merger {
     /// as a new one. The records stay, so that another bridge's late report
     /// cannot bring the old content back.
     pub fn release(&mut self) {
-        for (origin, _, _) in self.last.values_mut() {
-            if !origin.starts_with(HELD) {
-                origin.insert_str(0, HELD);
-            }
+        for seen in self.last.values_mut() {
+            seen.held = true;
         }
     }
 
@@ -120,17 +130,28 @@ impl Merger {
         at_ms: u64,
     ) -> MergeDecision {
         if self.suppresses(origin, key, payload_mimes, at_ms) {
+            // A held copy stays closed to the others however often they ask.
+            if let Some(seen) = self.last.get_mut(key).filter(|seen| !seen.held) {
+                if !seen.routes.iter().any(|route| route == origin) {
+                    seen.routes.push(origin.to_string());
+                }
+            }
             return MergeDecision::SuppressDuplicate;
         }
-        let decision = if self
-            .seen_within_window(key, at_ms)
-            .is_some_and(|(prev_origin, _)| prev_origin == "x11")
-        {
-            MergeDecision::EmitWaylandWins
-        } else {
-            MergeDecision::Emit
+        // Still the same copy: the routes that saw it have seen the richer
+        // report's content too.
+        let same_copy = self.seen_within_window(key, at_ms).filter(|seen| {
+            !seen.held
+                && origin == "wayland"
+                && seen.by == "x11"
+                && !seen.routes.iter().any(|route| route == origin)
+        });
+        let (decision, mut routes) = match same_copy {
+            Some(seen) => (MergeDecision::EmitWaylandWins, seen.routes.clone()),
+            None => (MergeDecision::Emit, Vec::new()),
         };
-        self.record(origin, key, payload_mimes, at_ms);
+        routes.push(origin.to_string());
+        self.record(origin, key, routes, payload_mimes, at_ms, false);
         decision
     }
 
@@ -144,35 +165,49 @@ impl Merger {
         payload_mimes: &[String],
         at_ms: u64,
     ) -> bool {
-        self.seen_within_window(key, at_ms)
-            .is_some_and(|(prev_origin, prev_mimes)| {
-                if let Some(skipped) = prev_origin.strip_prefix(HELD) {
-                    return origin != skipped;
-                }
-                !(origin == "wayland"
-                    && prev_origin == "x11"
-                    && prev_mimes.iter().all(|mime| payload_mimes.contains(mime)))
-            })
+        self.seen_within_window(key, at_ms).is_some_and(|seen| {
+            if seen.routes.iter().any(|route| route == origin) {
+                return false;
+            }
+            seen.held
+                || !(origin == "wayland"
+                    && seen.by == "x11"
+                    && seen.mimes.iter().all(|mime| payload_mimes.contains(mime)))
+        })
     }
 
     /// The copy `origin` saw was deliberately not stored: suppress what the
     /// other bridges report of it within the window, a richer Wayland one
     /// included. `origin` itself seeing it again is a new copy.
     pub fn hold(&mut self, origin: &str, key: &str, payload_mimes: &[String], at_ms: u64) {
-        self.record(&format!("{HELD}{origin}"), key, payload_mimes, at_ms);
+        let routes = vec![origin.to_string()];
+        self.record(origin, key, routes, payload_mimes, at_ms, true);
     }
 
-    fn seen_within_window(&self, key: &str, at_ms: u64) -> Option<(&str, &[String])> {
+    fn seen_within_window(&self, key: &str, at_ms: u64) -> Option<&Seen> {
         self.last
             .get(key)
-            .filter(|(_, _, prev_at)| at_ms.saturating_sub(*prev_at) <= self.window_ms)
-            .map(|(origin, mimes, _)| (origin.as_str(), mimes.as_slice()))
+            .filter(|seen| at_ms.saturating_sub(seen.at_ms) <= self.window_ms)
     }
 
-    fn record(&mut self, origin: &str, key: &str, payload_mimes: &[String], at_ms: u64) {
+    fn record(
+        &mut self,
+        origin: &str,
+        key: &str,
+        routes: Vec<String>,
+        payload_mimes: &[String],
+        at_ms: u64,
+        held: bool,
+    ) {
         self.last.insert(
             key.to_string(),
-            (origin.to_string(), payload_mimes.to_vec(), at_ms),
+            Seen {
+                by: origin.to_string(),
+                routes,
+                mimes: payload_mimes.to_vec(),
+                at_ms,
+                held,
+            },
         );
     }
 }
@@ -212,10 +247,10 @@ mod tests {
             merger.offer("wayland", "k", &mimes(&["text/plain", "text/html"]), 500),
             MergeDecision::EmitWaylandWins
         );
-        // Third sighting is a plain duplicate.
+        // X11 reporting it a second time has seen a new copy.
         assert_eq!(
             merger.offer("x11", "k", &mimes(&["text/plain"]), 900),
-            MergeDecision::SuppressDuplicate
+            MergeDecision::Emit
         );
     }
 
@@ -319,8 +354,9 @@ mod tests {
         let plain = mimes(&["text/plain"]);
         assert!(!merger.suppresses("x11", "k", &plain, 0));
         assert_eq!(merger.offer("x11", "k", &plain, 0), MergeDecision::Emit);
-        assert!(merger.suppresses("x11", "k", &plain, 100));
+        assert!(!merger.suppresses("x11", "k", &plain, 100));
         assert!(!merger.suppresses("wayland", "k", &plain, 100));
+        assert!(merger.suppresses("gnome", "k", &plain, 100));
         assert!(!merger.suppresses("x11", "k", &plain, 2001));
     }
 
@@ -351,6 +387,33 @@ mod tests {
         // A skipped copy stays held for the same observer.
         assert!(!merger.suppresses("gnome", "skipped", &plain, 100));
         assert!(merger.suppresses("x11", "skipped", &plain, 100));
+    }
+
+    #[test]
+    fn a_route_reporting_a_copy_again_has_made_a_new_one() {
+        let mut merger = Merger::new(2000);
+        let plain = mimes(&["text/plain"]);
+        assert_eq!(merger.offer("x11", "a", &plain, 0), MergeDecision::Emit);
+        assert_eq!(merger.offer("x11", "b", &plain, 100), MergeDecision::Emit);
+        assert_eq!(merger.offer("x11", "a", &plain, 200), MergeDecision::Emit);
+    }
+
+    #[test]
+    fn a_dropped_duplicate_counts_as_that_route_having_seen_the_copy() {
+        let mut merger = Merger::new(2000);
+        let plain = mimes(&["text/plain"]);
+        assert_eq!(merger.offer("wayland", "a", &plain, 0), MergeDecision::Emit);
+        assert_eq!(
+            merger.offer("x11", "a", &plain, 50),
+            MergeDecision::SuppressDuplicate
+        );
+        assert_eq!(merger.offer("x11", "b", &plain, 100), MergeDecision::Emit);
+        assert_eq!(merger.offer("x11", "a", &plain, 200), MergeDecision::Emit);
+        // Another route's report of that new copy is still a duplicate.
+        assert_eq!(
+            merger.offer("gnome", "a", &plain, 250),
+            MergeDecision::SuppressDuplicate
+        );
     }
 
     #[test]
