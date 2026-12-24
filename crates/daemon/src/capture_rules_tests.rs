@@ -628,3 +628,36 @@ fn a_refused_text_reported_again_offers_to_clear_it() {
     assert!(!report_text(&state, &["keeper"], "pw"));
     assert!(clear_offered(&state));
 }
+
+#[cfg(any(linux_x11, linux_wayland, macos_backend))]
+const NATIVE: &str = "x-os/text/_moz_htmlcontext";
+
+#[cfg(any(linux_x11, linux_wayland, macos_backend))] // no tracked writes elsewhere
+#[test]
+fn our_own_write_of_a_native_format_is_recognised() {
+    for (served, own) in [(&b"context"[..], true), (b"another", false)] {
+        let (_dir, state) = state("own-native", json!([]));
+        state
+            .config
+            .lock()
+            .unwrap()
+            .monitor
+            .formats
+            .push(NATIVE.into());
+        let written = vec![
+            (TEXT.to_string(), b"pasted".to_vec()),
+            (NATIVE.to_string(), b"context".to_vec()),
+        ];
+        arm(&state);
+        state
+            .self_write_with(&written, None, "x11", || Ok::<(), ()>(()))
+            .unwrap();
+        assert!(!copy(
+            &state,
+            &["editor"],
+            &[(TEXT, b"pasted"), (NATIVE, served)]
+        ));
+        // A copy with other native bytes is the user's, which Ignore next skips.
+        assert_eq!(state.skip_next_armed(), own, "{own}");
+    }
+}
