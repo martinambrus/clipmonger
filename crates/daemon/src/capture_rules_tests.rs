@@ -553,3 +553,66 @@ fn unreadable_source_windows_do_not_lift_a_rule() {
         assert!(!report(&state, &params), "source_windows={windows}");
     }
 }
+
+#[test]
+fn a_refused_text_over_the_keeper_limit_is_still_recognised() {
+    let long = "x".repeat((1 << 20) + 1);
+    let mut stored = Vec::new();
+    for route in ["native", "gnome", "private"] {
+        let (_dir, state) = state(&format!("long-{route}"), store_nothing("vault"));
+        let again = match route {
+            "gnome" => {
+                assert!(!report_text(&state, &["vault"], &long));
+                report_text(&state, &["keeper"], &long)
+            }
+            "native" => {
+                assert!(!copy_text(&state, &["vault"], &long));
+                copy_text(&state, &["keeper"], &long)
+            }
+            _ => {
+                let formats: &[(&str, &[u8])] = &[(TEXT, long.as_bytes())];
+                let mut private = event(&["editor"], formats);
+                private.sensitive = true;
+                assert!(!capture(&state, &private, &board(formats)));
+                copy_text(&state, &["keeper"], &long)
+            }
+        };
+        if again {
+            stored.push(route);
+        }
+    }
+    assert_eq!(stored, Vec::<&str>::new());
+}
+
+#[test]
+fn a_refused_picture_does_not_forget_the_refused_text() {
+    let picture: &[(&str, &[u8])] = &[("image/png", b"\x89PNG\r\n\x1a\n")];
+    let mut stored = Vec::new();
+    for route in ["native", "gnome", "private"] {
+        let (_dir, state) = state(&format!("picture-{route}"), store_nothing("vault"));
+        let again = match route {
+            "gnome" => {
+                assert!(!report_text(&state, &["vault"], "pw"));
+                assert!(!report(&state, &gnome(&["vault"], picture)));
+                report_text(&state, &["keeper"], "pw")
+            }
+            "native" => {
+                assert!(!copy_text(&state, &["vault"], "pw"));
+                assert!(!copy(&state, &["vault"], picture));
+                copy_text(&state, &["keeper"], "pw")
+            }
+            _ => {
+                for formats in [&[(TEXT, &b"pw"[..])][..], picture] {
+                    let mut private = event(&["editor"], formats);
+                    private.sensitive = true;
+                    assert!(!capture(&state, &private, &board(formats)));
+                }
+                copy_text(&state, &["keeper"], "pw")
+            }
+        };
+        if again {
+            stored.push(route);
+        }
+    }
+    assert_eq!(stored, Vec::<&str>::new());
+}

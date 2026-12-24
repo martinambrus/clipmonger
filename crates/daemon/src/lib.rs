@@ -1403,7 +1403,7 @@ fn event_token(event: &clipmonger_platform::types::CaptureEvent) -> Option<Strin
         .or_else(|| event.native_sequence.map(|sequence| sequence.to_string()))
 }
 
-/// Largest sensitive text whose hash is kept.
+/// Text of a refused copy read for its hash even below `monitor.max_bytes`.
 const SENSITIVE_TEXT_MAX: u64 = 1024 * 1024;
 
 /// Hash of a text payload with trailing NULs dropped, as it is stored.
@@ -4427,13 +4427,17 @@ impl DaemonState {
         transfer: &T,
         origin: clipmonger_platform::types::CaptureOrigin,
     ) {
+        let limit = self.refused_text_limit();
         let text = ["text/plain;charset=utf-8", "text/plain"]
             .iter()
-            .find_map(|mime| transfer.read_capture(origin, mime, SENSITIVE_TEXT_MAX).ok())
+            .find_map(|mime| transfer.read_capture(origin, mime, limit).ok())
             .filter(|bytes| !bytes.is_empty());
         if let Ok(mut slots) = self.sensitive_text.lock() {
-            slots.private[capture_rules::slot(origin)] =
-                text.map(|bytes| sensitive_text_hash(&bytes));
+            let slot = capture_rules::slot(origin);
+            slots.private_textless[slot] = text.is_none();
+            if let Some(bytes) = text {
+                slots.private[slot] = Some(sensitive_text_hash(&bytes));
+            }
         }
     }
 

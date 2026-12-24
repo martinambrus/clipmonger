@@ -234,7 +234,12 @@ impl DaemonState {
         origin: &str,
         event: &clipmonger_platform::types::CaptureEvent,
     ) {
-        let text = lock(&self.sensitive_text).private[0].clone();
+        let text = {
+            let slots = lock(&self.sensitive_text);
+            slots.private[0]
+                .clone()
+                .filter(|_| !slots.private_textless[0])
+        };
         self.offer_clear(origin, event, text.filter(|_| !event.ignored_app), true);
     }
 
@@ -244,7 +249,10 @@ impl DaemonState {
         origin: &str,
         event: &clipmonger_platform::types::CaptureEvent,
     ) {
-        let text = lock(&self.sensitive_text).ruled[0].clone();
+        let text = {
+            let slots = lock(&self.sensitive_text);
+            slots.ruled[0].clone().filter(|_| !slots.ruled_textless[0])
+        };
         self.offer_clear(origin, event, text, false);
     }
 
@@ -301,8 +309,9 @@ impl DaemonState {
         let Some(refused) = self.refusal() else {
             return serde_json::json!({"clipboard": "changed"});
         };
+        let limit = self.refused_text_limit();
         let outcome = self.with_live(|origin, clipboard, deadline| {
-            Self::empty_refused(origin, clipboard, &refused, deadline)
+            Self::empty_refused(origin, clipboard, &refused, limit, deadline)
         });
         let status = match outcome {
             Some(Ok(Replaced::Done)) => {
@@ -323,6 +332,7 @@ impl DaemonState {
         origin: &str,
         clipboard: &dyn LiveClipboard,
         refused: &Refused,
+        limit: u64,
         deadline: Instant,
     ) -> Result<Replaced, Error> {
         let Some(mut selection) = clipboard.open(deadline)? else {
@@ -345,7 +355,7 @@ impl DaemonState {
             let Some(mime) = mime.filter(|_| event.sensitive || !refused.marked) else {
                 return Ok(Replaced::Changed);
             };
-            let bytes = selection.read(mime, super::SENSITIVE_TEXT_MAX)?;
+            let bytes = selection.read(mime, limit)?;
             if refused.text != Some(sensitive_text_hash(&bytes)) {
                 return Ok(Replaced::Changed);
             }

@@ -220,3 +220,38 @@ fn without_a_token_only_the_marked_refused_text_is_cleared() {
     private_copy(&state, "wayland", None, true);
     assert!(!offered(&state));
 }
+
+/// A clipboard holding a picture, with no text to read.
+struct Picture;
+
+impl ClipboardTransfer for Picture {
+    const AFFINITY: Affinity = Affinity::Worker;
+    fn formats(&self) -> clipmonger_platform::types::Result<Vec<String>> {
+        Ok(vec!["image/png".into()])
+    }
+    fn read(&self, _: &str, _: u64) -> clipmonger_platform::types::Result<Vec<u8>> {
+        Err(Error::Unavailable("no text".into()))
+    }
+    fn write(&self, _: &PayloadMap) -> clipmonger_platform::types::Result<()> {
+        Ok(())
+    }
+    fn unchanged_indicator(&self) -> Option<String> {
+        None
+    }
+}
+
+// Pins today's behaviour: the earlier refused text is not on the clipboard.
+#[test]
+fn a_refused_picture_offers_nothing_to_clear_without_a_token() {
+    let (_dir, state) = fresh_state("refused-picture-offer");
+    let _board = board(&state, "wayland", "");
+    private_copy(&state, "wayland", None, false);
+    state.set_refused(None);
+    let mut picture = event(None);
+    picture.sensitive = true;
+    picture.offers[0].mime = "image/png".into();
+    assert!(!state
+        .capture_event("wayland", &picture, &Picture, |_| {})
+        .unwrap());
+    assert!(!offered(&state));
+}
