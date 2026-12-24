@@ -207,6 +207,16 @@ pub fn status_tip(inputs: &TrayInputs) -> String {
         .join("\n")
 }
 
+/// Whether the tooltip must be written again; `relabel` says that the language
+/// has changed.
+#[must_use]
+pub fn tip_changed(shown: &TrayInputs, now: &TrayInputs, relabel: bool) -> bool {
+    now.paused != shown.paused
+        || now.queued != shown.queued
+        || now.extension_update != shown.extension_update
+        || relabel
+}
+
 /// Most groups the "Permanent clips" submenu lists.
 pub const MENU_GROUPS: usize = 20;
 /// Most clips it lists per group.
@@ -446,4 +456,28 @@ pub fn left_button_action(event: LeftButtonEvent, at: std::time::Instant) -> Opt
     // Windows delivers Down, Up, DoubleClick, Up for a double-click.
     // Act on the first press only; releases cannot undo a focus-loss hide.
     matches!(event, LeftButtonEvent::Down).then_some(TrayAction::ToggleAt(at))
+}
+
+#[cfg(test)]
+mod tip_tests {
+    use super::*;
+
+    #[test]
+    fn pausing_or_resuming_alone_changes_the_tooltip() {
+        let watching = TrayInputs {
+            paused: false,
+            degraded: false,
+            attached: true,
+            queued: 0,
+            extension_update: None,
+        };
+        let paused = TrayInputs {
+            paused: true,
+            ..watching
+        };
+        assert!(tip_changed(&watching, &paused, false));
+        assert!(tip_changed(&paused, &watching, false));
+        assert!(!tip_changed(&paused, &paused, false));
+        assert!(tip_changed(&paused, &paused, true));
+    }
 }

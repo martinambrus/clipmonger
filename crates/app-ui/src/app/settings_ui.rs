@@ -372,7 +372,10 @@ pub fn render_config_viewport(
                         config.clear_history_confirm = true;
                     }
                     ui.label(strings::text("config.backup_path"));
-                    ui.add(egui::TextEdit::singleline(&mut config.backup_path));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut config.backup_path)
+                            .desired_width(f32::INFINITY),
+                    );
                     if ui.button(strings::text("config.backup_create")).clicked() {
                         do_backup = true;
                     }
@@ -678,7 +681,11 @@ pub fn render_config_viewport(
                             ui.heading(strings::text(heading));
                         }
                         // The key list is a section headed by its label.
-                        if *kind != config_model::Kind::ChordMap {
+                        // A yes/no setting's checkbox carries its name.
+                        if !matches!(
+                            kind,
+                            config_model::Kind::ChordMap | config_model::Kind::Bool
+                        ) {
                             ui.label(label);
                         }
                         if *kind == config_model::Kind::Bool {

@@ -423,6 +423,23 @@ fn a_long_single_value_can_be_opened_in_full_before_the_yes() {
         .is_some());
 }
 
+#[test]
+fn a_long_list_entry_listed_at_once_is_cut_and_can_be_opened_in_full() {
+    let long = format!("{}end", "x".repeat(400));
+    let window = listing(json!({"changes": [
+        {"key": "privacy.denylist", "weakens": false, "hidden": 0,
+         "added": [{"value": long}], "removed": []},
+    ], "unshown": [], "digest": "d"}));
+    let full = format!("Added: {long}");
+    assert!(!window.shows(&long), "cut: {:#?}", window.texts());
+    window.click("Show in full", 0);
+    // The box opens over some frames.
+    for _ in 0..30 {
+        window.frame(Vec::new());
+    }
+    assert!(window.shows(&full), "{:#?}", window.texts());
+}
+
 /// Frames of a window too low for the Databases tab; where `text` ends up.
 fn height_of(window: &Window, text: &str) -> Option<f32> {
     let mut texts = Vec::new();

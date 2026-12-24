@@ -1793,6 +1793,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn removing_the_only_row_of_a_later_page_selects_the_last_row_above() {
+        // The new listing ends with the first page, or with one more step
+        // that finds nothing.
+        for empty_step in [false, true] {
+            let (app, rx) = rig();
+            let mut app = app.with_tabs_layout();
+            let first = compact_request(&rx);
+            app.on_bridge(reply(&first, &plain(&[1, 2, 3]), false, None));
+            let page = next_request(&mut app);
+            app.on_bridge(reply(&page, &plain(&[7]), true, None));
+            app.vm.selected = 0;
+            app.on_bridge(UiEvent::HistoryChanged);
+            let again = compact_request(&rx);
+            app.on_bridge(reply(&again, &plain(&[1, 2, 3]), !empty_step, None));
+            if empty_step {
+                let page = compact_request(&rx);
+                app.on_bridge(reply(&page, &[], true, None));
+                let anew = compact_request(&rx);
+                app.on_bridge(reply(&anew, &plain(&[1, 2, 3]), false, None));
+            }
+            assert_eq!(app.compact.page_index(), 0, "empty step {empty_step}");
+            assert_eq!(listed_selection(&app), id(3), "empty step {empty_step}");
+        }
+    }
+
     /// Clips `ids`, those in `again` copied once more since they were read.
     fn copied(ids: &[u128], again: &[u128]) -> Vec<serde_json::Value> {
         ids.iter()

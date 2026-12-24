@@ -174,7 +174,7 @@ fn counted_texts_use_the_languages_plural_forms() {
 
     assert_eq!(tray_logic::more_label(2), "ešte 2 skupiny");
     assert_eq!(tray_logic::more_label(5), "ešte 5 skupín");
-    assert_eq!(opener::human_bytes(1536), "1,5 KiB");
+    assert_eq!(opener::human_bytes(1536), "1,5 KB");
 
     // The queue's entry is found again in whichever form it was made.
     for queued in [1, 2, 5] {

@@ -341,3 +341,17 @@ fn typed_error_classification_excludes_raw_paths_and_messages() {
     let os_error = CoreError::Io(std::io::Error::from_raw_os_error(5));
     assert_eq!(runtime_log::core_code(&os_error), "5");
 }
+#[test]
+fn a_skipped_popup_key_names_its_action_and_reason_and_no_other_event_does() {
+    let dir = Temp::new();
+    let sink = RuntimeSink::new_with_config(&dir.0, Role::Ui, config()).unwrap();
+    let fields = [("action", "pin"), ("reason", "taken")];
+    sink.emit(Severity::Warn, "popup.key_skipped", &fields)
+        .unwrap();
+    sink.emit(Severity::Warn, "other.event", &fields).unwrap();
+    let written = records(sink.active_path());
+    assert_eq!(written[0]["action"], "pin");
+    assert_eq!(written[0]["reason"], "taken");
+    assert!(written[1].get("action").is_none());
+    assert!(written[1].get("reason").is_none());
+}

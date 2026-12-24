@@ -642,6 +642,19 @@ fn entry_text(entry: &Value) -> String {
     }
 }
 
+/// An entry's line among those listed at once. A long one is cut, and can be
+/// opened in full, as it has to be readable before the yes.
+fn entry_line(ui: &mut egui::Ui, salt: (&str, bool), at: usize, line: &str) {
+    let Some(short) = cut(line) else {
+        ui.label(line);
+        return;
+    };
+    ui.label(short);
+    egui::CollapsingHeader::new(strings::text("transfer.show_full"))
+        .id_salt((salt, at))
+        .show(ui, |ui| bounded(ui, salt, |ui| drop(ui.label(line))));
+}
+
 /// The change of a list: what it adds and removes, the first entries at once
 /// and all of them on demand.
 fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
@@ -668,8 +681,8 @@ fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
         if lines.is_empty() && hidden == 0 {
             ui.label(strings::text("transfer.order_only"));
         }
-        for line in lines.iter().take(ENTRIES_SHOWN) {
-            ui.label(line);
+        for (at, line) in lines.iter().take(ENTRIES_SHOWN).enumerate() {
+            entry_line(ui, (key, done), at, line);
         }
         let rest = lines.get(ENTRIES_SHOWN..).unwrap_or_default();
         if !rest.is_empty() {

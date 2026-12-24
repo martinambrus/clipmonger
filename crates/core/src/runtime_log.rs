@@ -225,6 +225,9 @@ fn format_record(
             matches!(*key, "class" | "code")
         } else if event == "config.restore_skipped" {
             matches!(*key, "key" | "kind")
+        } else if event == "popup.key_skipped" {
+            // Both come from the key settings and fixed wording, never a clip.
+            matches!(*key, "action" | "reason")
         } else {
             matches!(
                 *key,

@@ -41,10 +41,10 @@ pub fn open(target: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// Bytes as a short human-readable size (binary units).
+/// Bytes as a short human-readable size, in units of 1024.
 #[must_use]
 pub fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     #[allow(clippy::cast_precision_loss)]
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -66,7 +66,7 @@ mod tests {
     fn human_bytes_picks_a_readable_unit() {
         assert_eq!(super::human_bytes(0), "0 B");
         assert_eq!(super::human_bytes(1023), "1023 B");
-        assert_eq!(super::human_bytes(1536), "1.5 KiB");
-        assert_eq!(super::human_bytes(5 * 1024 * 1024), "5.0 MiB");
+        assert_eq!(super::human_bytes(1536), "1.5 KB");
+        assert_eq!(super::human_bytes(5 * 1024 * 1024), "5.0 MB");
     }
 }
