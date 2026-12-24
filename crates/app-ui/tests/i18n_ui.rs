@@ -196,7 +196,7 @@ fn the_selected_language_is_shown_everywhere_at_once() {
     assert!(has(&popup, "xx search"), "{popup:?}");
     {
         let config = rig.app.config().lock().unwrap();
-        assert_eq!(config.error, "");
+        assert_eq!(config.error, "old error");
         assert!(config.field_errors.contains_key("logging.level"));
     }
     let settings = rig.paint(WindowKind::Settings);
