@@ -774,6 +774,15 @@ impl DaemonState {
                 // Captures wait for the commit, which merges again with what
                 // the store holds by now but filters nothing a second time.
                 let _ingest = self.lock_capture_ingest();
+                // Every change of the settings holds this: none is answered
+                // while clips it would keep out are still being written.
+                // The store is already read-locked here, against the usual
+                // order. That is safe because its only writer, a restore,
+                // is refused under this lock while a job runs.
+                let _op = self
+                    .profile_op
+                    .lock()
+                    .map_err(|_| IpcError::new("internal", "profile op poisoned".into()))?;
                 self.with_import_policy(|policy, config| {
                     if Filters::of(config) != filters {
                         return Err(IpcError::new(

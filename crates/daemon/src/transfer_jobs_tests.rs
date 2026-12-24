@@ -968,6 +968,63 @@ fn a_privacy_change_during_an_import_imports_nothing() {
     }
 }
 
+/// The commit writes for a while: a setting saved meanwhile would be
+/// answered, and then clips it keeps out would still arrive.
+#[test]
+fn a_setting_changed_during_the_commit_waits_for_it() {
+    let out = outside("commit");
+    let settings = out.0.join("settings.toml");
+    std::fs::write(&settings, "[privacy]\nignore_patterns = ['secret']\n").unwrap();
+    for method in ["config.set", "config.import", "config.reset"] {
+        let (_dir, to, _jobs) = daemon("commit", "[privacy]\nignore_patterns = ['other']\n");
+        let file = lines(&out, &[json!({"text": "secret"})]);
+        let plan = run(&to, "transfer.plan", &json!({"path": file}));
+        let params = match method {
+            "config.set" => json!({"key": "privacy.ignore_patterns", "value": ["secret"]}),
+            "config.import" => {
+                let checked = call(&to, method, &json!({"path": settings}));
+                json!({"path": settings, "dry_run": false, "digest": checked["digest"]})
+            }
+            _ => {
+                let mut params = json!({"keys": ["privacy.ignore_patterns"],
+                    "privacy_lists": true});
+                let checked = call(&to, method, &params);
+                params["dry_run"] = Value::Bool(false);
+                params["digest"] = checked["digest"].clone();
+                params
+            }
+        };
+        // Held at the first report made while captures are kept waiting,
+        // which is the commit writing.
+        let (reached, waiting) = mpsc::channel();
+        let (go, released) = mpsc::channel::<()>();
+        let weak = Arc::downgrade(&to);
+        let mut first = true;
+        *to.transfer.hook.lock().unwrap() = Some(Box::new(move |_, _| {
+            let committing = weak
+                .upgrade()
+                .is_some_and(|state| state.capture_ingest.try_lock().is_err());
+            if committing && std::mem::take(&mut first) {
+                reached.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(60));
+            }
+        }));
+        let job = call(&to, "transfer.apply", &apply_params(&file, &plan, false));
+        waiting.recv_timeout(Duration::from_secs(60)).unwrap();
+        let state = Arc::clone(&to);
+        let change = std::thread::spawn(move || call(&state, method, &params));
+        std::thread::sleep(Duration::from_millis(500));
+        let answered = change.is_finished();
+        go.send(()).unwrap();
+        change.join().unwrap();
+        let status = finish(&to, &job);
+        assert!(!answered, "{method} was answered during the commit");
+        // Written under the settings from before the change.
+        assert_eq!(status["state"], "done", "{method}: {status}");
+        assert_eq!(previews(&to), ["secret"], "{method}");
+    }
+}
+
 /// Holds today's behaviour: only what decides about content stops an import.
 #[test]
 fn another_change_during_an_import_does_not_stop_it() {
