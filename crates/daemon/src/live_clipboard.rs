@@ -796,8 +796,8 @@ impl DaemonState {
             .filter(|(_, payloads)| origin != "gnome" || extension_takes(payloads));
         match next {
             Some((id, payloads)) => {
-                let outcome = self.write_back(origin, clipboard, &payloads, || {
-                    selection.replace_if_unchanged(Replacement::Content(&payloads))
+                let outcome = self.write_back(origin, clipboard, &payloads, |numbered| {
+                    selection.replace_numbered(Replacement::Content(&payloads), numbered)
                 });
                 if outcome == Replaced::Done {
                     self.remember_named(&[id], &payloads, clipboard.written_token());
@@ -818,6 +818,7 @@ impl DaemonState {
     }
 
     /// Run `write` as our own: its capture is not stored, counted or moved.
+    /// `write` is [`LiveSelection::replace_numbered`].
     #[cfg_attr(
         not(any(linux_x11, linux_wayland, macos_backend)),
         allow(unused_variables, clippy::unused_self)
@@ -831,36 +832,34 @@ impl DaemonState {
         origin: &str,
         clipboard: &dyn LiveClipboard,
         payloads: &[(String, Vec<u8>)],
-        write: impl FnOnce() -> Replaced,
+        write: impl FnOnce(&dyn Fn(u32, u32)) -> Replaced,
     ) -> Replaced {
         // The extension knows its own writes.
         #[cfg(linux_wayland)]
         if origin == "gnome" {
             self.forget_last_capture();
-            return write();
+            return write(&|_, _| {});
         }
         #[cfg(all(windows, feature = "backend-windows"))]
         if origin == "windows" {
             use clipmonger_backend_windows::paste::ClipboardWriteObserver as _;
             let observer = super::WindowsWriteObserver(self);
             let pending = observer.begin(payloads);
-            let outcome = write();
-            if let Some(id) = pending {
-                if outcome == Replaced::Done {
-                    observer.written(
-                        id,
-                        clipboard
-                            .written_token()
-                            .and_then(|sequence| sequence.parse().ok()),
-                        0,
-                    );
-                } else {
-                    observer.failed(id);
+            let numbered = std::cell::Cell::new(false);
+            // Registered while the clipboard is still open: the event of this
+            // write can arrive as soon as it closes.
+            let outcome = write(&|open, synthesised| {
+                if let Some(id) = pending {
+                    observer.written(id, Some(open), synthesised);
+                    numbered.set(true);
                 }
+            });
+            if let Some(id) = pending.filter(|_| !numbered.get()) {
+                observer.failed(id);
             }
             return outcome;
         }
-        let write = || match write() {
+        let write = || match write(&|_, _| {}) {
             Replaced::Done => Ok(()),
             other => Err(other),
         };

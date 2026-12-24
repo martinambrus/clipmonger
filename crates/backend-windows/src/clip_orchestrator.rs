@@ -495,6 +495,26 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
     })
 }
 
+/// Writes `ops` over the clipboard, which the caller holds open. `numbered`
+/// gets, before anyone else can see the content, the number it has now and how
+/// many closing the clipboard adds to it.
+pub(crate) fn replace_opened<B: ClipBackend>(
+    backend: &mut B,
+    ops: &[(u32, Vec<u8>)],
+    numbered: impl FnOnce(u32, u32),
+) -> Result<()> {
+    backend.empty()?;
+    for (id, bytes) in ops {
+        backend.set(*id, bytes)?;
+    }
+    let open = backend.seq().and_then(|s| s.parse::<u32>().ok());
+    if let Some(open) = open.filter(|&n| n != 0) {
+        let written: Vec<_> = ops.iter().map(|op| op.0).collect();
+        numbered(open, synthesised_on_close(&written));
+    }
+    Ok(())
+}
+
 /// How many numbers `CloseClipboard` adds after these formats were written:
 /// Windows then adds the rest of each family it can convert between, one
 /// number per format. No other program can get one of them, as the clipboard
@@ -1617,6 +1637,28 @@ mod tests {
                 assert_eq!(numbers.written.borrow().len(), 1, "{written:?}");
                 assert_eq!(numbers.restored.get(), None, "{written:?}");
             }
+        }
+    }
+
+    /// The write that puts the next clip there after a removal.
+    #[test]
+    fn a_replacement_is_numbered_as_it_will_be_after_closing() {
+        for pasted in [payload(), picture()] {
+            let mut backend = Backend::original();
+            let ops = crate::transfer::write_ops(&pasted).unwrap();
+            let mut registry = clipmonger_platform::paste_policy::SuppressionRegistry::new();
+            let id = registry.register_pending("hash".into(), 0);
+            let mut token = None;
+            backend.open().unwrap();
+            replace_opened(&mut backend, &ops, |open, synthesised| {
+                registry.finalize_pending_span(id, open, synthesised);
+                token = Some(open.wrapping_add(synthesised));
+            })
+            .unwrap();
+            backend.close().unwrap();
+            assert_eq!(token, backend.sequence.get(), "{}", pasted[0].0);
+            let event = token.map(|number| number.to_string());
+            assert!(registry.should_suppress("hash", event.as_deref(), 1));
         }
     }
 
