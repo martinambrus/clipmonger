@@ -24763,6 +24763,82 @@
     "refused": null,
     "stopped": null
    }
+  },
+  {
+   "name": "web_host_253_bytes",
+   "source": "[RUN]https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/?q=[CLIPBRD]",
+      "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/?q=clip"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_host_254_bytes",
+   "source": "[RUN]https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_port_5_digits",
+   "source": "[RUN]https://example.com:65535/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com:65535/?q=[CLIPBRD]",
+      "https://example.com:65535/?q=clip"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_port_6_digits",
+   "source": "[RUN]https://example.com:065535/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
   }
  ]
 }
