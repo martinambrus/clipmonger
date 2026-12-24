@@ -1236,7 +1236,7 @@ impl DaemonState {
                 .lock()
                 .is_ok_and(|note| note.is_none_or(|note| note.selection));
         let start_id = if stored {
-            row(&state, 0).ok().flatten()
+            state.clip_on_clipboard().ok().flatten()
         } else {
             None
         };

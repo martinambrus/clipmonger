@@ -38,6 +38,8 @@ struct Known {
     /// A paste put an earlier value back; which clip that was is told by
     /// its text.
     restored: bool,
+    /// The one clip it is, if known.
+    clip: Option<uuid::Uuid>,
 }
 
 /// A copy refused as private that may still be on the clipboard: how to tell
@@ -419,7 +421,28 @@ impl DaemonState {
             text: note.text,
             token,
             restored: false,
+            clip: Some(id),
         });
+    }
+
+    /// The clip whose content is on the clipboard, given that the latest copy
+    /// was stored. The top of the history is another one after a clip was
+    /// moved there or typed out.
+    pub(super) fn clip_on_clipboard(&self) -> Result<Option<uuid::Uuid>, IpcError> {
+        // Kept until we write something ourselves.
+        if let Some((id, _)) = lock(&self.last_captured).as_ref() {
+            return Ok(Some(*id));
+        }
+        if let Some(latest) = lock(&self.live.known).front() {
+            return Ok(latest.clip);
+        }
+        // Nothing was copied since the start.
+        self.with_store(|store| {
+            store
+                .list_history(1, 0, false)
+                .map(|clips| clips.first().map(|clip| clip.id))
+                .map_err(|e| IpcError::new(e.code(), e.to_string()))
+        })
     }
 
     /// The identities a capture of our write of `payloads` can have.
@@ -463,6 +486,10 @@ impl DaemonState {
             text: text_identity(payloads),
             token,
             restored: false,
+            clip: match ids {
+                [id] => Some(*id),
+                _ => None,
+            },
         });
     }
 
@@ -587,16 +614,27 @@ impl DaemonState {
         text: Option<String>,
         clipboard: Option<RestoredAs>,
     ) {
+        // A restored selection leaves the clipboard as it was.
+        let beside = clipboard.is_none();
         if let Some(named) = clipboard {
             *lock(&self.live.restored_as) = named;
             self.live.restores.fetch_add(1, Ordering::SeqCst);
         }
+        let clip = lock(&self.live.known)
+            .iter()
+            .find(|known| {
+                beside
+                    || (text.is_some() && known.text == text)
+                    || known.hashes.iter().any(|hash| hashes.contains(hash))
+            })
+            .and_then(|known| known.clip);
         self.live.remember(Known {
             ids: Vec::new(),
             hashes,
             text,
             token: None,
             restored: true,
+            clip,
         });
     }
 
