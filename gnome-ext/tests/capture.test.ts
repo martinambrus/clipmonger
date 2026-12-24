@@ -7804,3 +7804,74 @@ t26Test('t39 a handled copy of an unknown program adds no refusal when it quits'
   t26Quit(); await f.poll(); await f.poll();
   assert.equal(f.frames.length, 1);
 });
+
+async function logged(run: () => Promise<void>): Promise<string[]> {
+  const messages: string[] = [];
+  const log = console.log;
+  console.log = message => messages.push(String(message));
+  try { await run(); } finally { console.log = log; }
+  return messages;
+}
+
+test('a missing or unreachable daemon is logged once until the state changes', async () => {
+  const gio = (globalThis as any).__captureShell.Gio;
+  const names = ['File', 'SocketClient', 'UnixSocketAddress'];
+  const saved = new Map(names.map(name => [name, gio[name]]));
+  let present = false;
+  Object.assign(gio, {
+    File: { new_for_path: (path: string) => ({ load_contents: () => [present,
+      new TextEncoder().encode(path.endsWith('/token') ? 'test-token' : '{"socket":"/test/socket"}')] }) },
+    UnixSocketAddress: { new: (path: string) => path },
+    SocketClient: class {
+      connect_async(_address: any, _cancel: any, done: any) { queueMicrotask(() => done(this, null)); }
+      connect_finish(): never { throw new Error('connection refused'); }
+    },
+  });
+  const ipc = new IpcClient('/test/profile');
+  const client = ipc as any;
+  try {
+    const messages = await logged(async () => {
+      await client.connect(); await client.connect();
+      present = true;
+      await client.connect(); await client.connect();
+      present = false;
+      await client.connect(); await client.connect();
+    });
+    assert.deepEqual(messages, ['clipmonger: daemon not discovered (no rendezvous/token)',
+      'clipmonger: connect failed: connection refused', 'clipmonger: daemon not discovered (no rendezvous/token)']);
+  } finally { ipc.disable(); for (const [name, value] of saved) gio[name] = value; }
+});
+
+test('a refused hello is logged once, and a later success ends that state', async () => {
+  const ipc = new IpcClient();
+  const client = ipc as any;
+  let refusal: string | null = 'auth_failed';
+  client.request = async () => { if (refusal) throw new Error(refusal); return {}; };
+  ipc.relay.handleHelloOk = () => {};
+  ipc.relay.handleHelloError = () => {};
+  try {
+    const messages = await logged(async () => {
+      await client.sendHello(); await client.sendHello();
+      refusal = null;
+      await client.sendHello();
+      refusal = 'auth_failed';
+      await client.sendHello(); await client.sendHello();
+    });
+    assert.equal(messages.length, 3);
+    assert.equal(messages.filter(message => message.includes('hello failed: auth_failed')).length, 2);
+    assert.match(messages[1], /connected to daemon/);
+  } finally { ipc.disable(); }
+});
+
+test('a copy, and its owner quitting, write no log line naming a program', async () => {
+  const f = fixture();
+  focusWindow = { get_gtk_application_id: () => 'org.example.Private', get_wm_class: () => 'private-program' };
+  try {
+    const messages = await logged(async () => {
+      t26Copy(T26_RICH); await f.poll();
+      t26Quit(); await f.poll();
+    });
+    assert.equal(f.frames.length, 1);
+    assert.deepEqual(messages.filter(message => !message.startsWith('clipmonger: clipboard read (')), []);
+  } finally { f.relay.stop(); }
+});

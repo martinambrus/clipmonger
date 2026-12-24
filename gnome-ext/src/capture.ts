@@ -835,7 +835,6 @@ export class CaptureRelay {
       delete source.kept;
       handled.generation = source.generation;
       this.diff.forget();
-      console.log('clipmonger: clipboard owner quit, its kept copy was already handled');
     }
     return source;
   }
@@ -1438,7 +1437,6 @@ export class CaptureRelay {
       if (exhaustedText && (decision.kind === 'Report' || (decision.kind === 'Ignore' && decision.reason !== 'empty')))
         this.exhaustedTextOwner = ownerGeneration;
       if (decision.kind === 'Report') {
-        console.log(`clipmonger: capture report (${decision.offers.length} offers, app=${focusedAppId ?? '?'})`);
         const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
         let answered = false;
         let reply: unknown;
