@@ -326,6 +326,10 @@ impl Program {
                     | Step::Transform(_)
                     | Step::Clear
                     | Step::CopyWait(_)
+                    | Step::Run(RunSpec {
+                        output: RunOutput::Clipboard,
+                        ..
+                    })
             )
         })
     }

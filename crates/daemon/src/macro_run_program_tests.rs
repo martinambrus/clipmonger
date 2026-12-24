@@ -1,0 +1,764 @@
+//! `[RUN]` with real programs: what is asked, kept, passed on and ended.
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use clipmonger_ipc::client::Client;
+use clipmonger_ipc::proto::methods::MACRO_CONFIRM_TOPIC;
+use clipmonger_ipc::server::{EventHub, ServeOptions, Server, TopicRule};
+
+use super::super::test_dir::TestDir;
+use super::super::TransferJobs;
+use super::*;
+
+const CLIP: &str = "CLIP-SENTINEL-41c7";
+
+/// The window that asks: records each question and answers as told.
+#[derive(Clone, Default)]
+struct Ui {
+    questions: Arc<Mutex<Vec<Value>>>,
+    /// Answers to give, first to last; nothing left means no answer.
+    answers: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Ui {
+    fn say(&self, answers: &[bool]) {
+        *self.answers.lock().unwrap() = answers.to_vec();
+    }
+
+    fn asked(&self) -> usize {
+        self.questions.lock().unwrap().len()
+    }
+}
+
+struct Bench {
+    desk: Desk,
+    ui: Ui,
+}
+
+impl Bench {
+    fn new(tag: &str) -> Self {
+        let desk = Desk::new(tag, &[CLIP]);
+        desk.state.set_profile_dir(&desk.dir.0);
+        let ui = Ui::default();
+        let pretend = ui.clone();
+        desk.state.macros.seams.lock().unwrap().asked =
+            Some(Arc::new(move |state: &DaemonState, question: Value| {
+                let id = question["id"].clone();
+                pretend.questions.lock().unwrap().push(question);
+                let mut answers = pretend.answers.lock().unwrap();
+                if !answers.is_empty() {
+                    let run = answers.remove(0);
+                    state
+                        .handle("macro.confirm_answer", &json!({"id": id, "run": run}))
+                        .unwrap();
+                }
+            }));
+        Self { desk, ui }
+    }
+
+    fn dir(&self) -> &Path {
+        &self.desk.dir.0
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir().join(name).display().to_string()
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir().join(name)).unwrap_or_default()
+    }
+
+    fn approvals(&self) -> String {
+        self.read("run-approvals")
+    }
+
+    /// A program, written by another process so that no descriptor of ours
+    /// keeps it from starting.
+    fn script(&self, name: &str, body: &str) -> String {
+        let path = self.path(name);
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\"", &path])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            &mut writer.stdin.take().unwrap(),
+            format!("#!/bin/sh\n{body}\n").as_bytes(),
+        )
+        .unwrap();
+        assert!(writer.wait().unwrap().success());
+        path
+    }
+
+    fn set(&self, id: &str, field: &str, value: Value) {
+        let listed = self
+            .desk
+            .state
+            .handle("permanent.list", &json!({}))
+            .unwrap();
+        let mut clip = listed["permanents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|clip| clip["id"] == id)
+            .unwrap()
+            .clone();
+        clip[field] = value;
+        self.desk
+            .state
+            .handle("permanent.update", &json!({ "permanent": clip }))
+            .unwrap();
+    }
+
+    /// A macro that runs in a shell.
+    fn shell(&self, body: &str) -> String {
+        let id = self.desk.create(body);
+        self.set(&id, "run_in_shell", json!(true));
+        id
+    }
+
+    fn start(&self, id: &str) {
+        self.desk.state.macros.states.lock().unwrap().clear();
+        let reply = self
+            .desk
+            .state
+            .handle("permanent.exec", &json!({ "id": id }))
+            .unwrap();
+        assert_eq!(reply["started"], true, "{reply}");
+    }
+
+    fn exec(&self, id: &str) -> Vec<String> {
+        self.start(id);
+        self.desk.wait()
+    }
+
+    fn refused(&self, body: &str) -> String {
+        self.desk.exec(body).expect_err(body).code
+    }
+}
+
+const DONE: [&str; 2] = ["running", "done"];
+const NOT_ALLOWED: [&str; 2] = ["running", "stopped not_allowed"];
+
+fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn pid_in(bench: &Bench, name: &str) -> String {
+    eventually("no pid", || bench.read(name).ends_with('\n'));
+    bench.read(name).trim().to_string()
+}
+
+fn alive(pid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with(['Z', 'X']))
+    })
+}
+
+#[test]
+fn nothing_happens_without_a_yes_and_a_yes_is_kept() {
+    let bench = Bench::new("run-ask");
+    let script = bench.script("p.sh", &format!("echo ran >> {}", bench.path("ran")));
+    let id = bench
+        .desk
+        .create(&format!("before[TAB][RUN OUTPUT=PASTE]{script}[ENDRUN]"));
+
+    bench.ui.say(&[false]);
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    bench.desk.assert_untouched();
+    assert_eq!(bench.read("ran"), "");
+    assert_eq!(bench.approvals(), "");
+
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    assert_eq!(bench.read("ran"), "ran\n");
+    let question = bench.ui.questions.lock().unwrap()[1].clone();
+    assert_eq!(question["command"], script.as_str());
+    assert_eq!(question["shell"], false);
+    assert_eq!(question["input"], false);
+    assert_eq!(question["output"], "paste");
+    assert_eq!(question["id"].as_str().unwrap().len(), 32);
+    assert_ne!(question["id"], bench.ui.questions.lock().unwrap()[0]["id"]);
+
+    assert_eq!(bench.exec(&id), DONE);
+    assert_eq!(bench.ui.asked(), 2, "asked again");
+    assert_eq!(bench.read("ran"), "ran\nran\n");
+    let approvals = bench.approvals();
+    assert_eq!(approvals.lines().count(), 1);
+    assert_eq!(approvals.trim().len(), 64);
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::metadata(bench.path("run-approvals"))
+            .unwrap()
+            .permissions(),
+    );
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn every_program_is_asked_about_before_the_first_step() {
+    let bench = Bench::new("run-two");
+    let one = bench.script("one.sh", &format!("echo one >> {}", bench.path("ran")));
+    let two = bench.script("two.sh", &format!("echo two >> {}", bench.path("ran")));
+    let id = bench
+        .desk
+        .create(&format!("a[TAB][RUN]{one}[ENDRUN][RUN]{two}[ENDRUN]"));
+    bench.ui.say(&[true, false]);
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    assert_eq!(bench.ui.asked(), 2);
+    bench.desk.assert_untouched();
+    assert_eq!(bench.read("ran"), "");
+    assert_eq!(bench.approvals(), "");
+}
+
+#[test]
+fn any_change_of_what_was_approved_asks_again() {
+    let bench = Bench::new("run-change");
+    let id = bench.desk.create("[RUN]true[ENDRUN]");
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    for (body, shell) in [
+        ("[RUN]true [ENDRUN]", false),
+        ("[RUN]true x[ENDRUN]", false),
+        ("[RUN]true[ENDRUN]", true),
+        ("[RUN INPUT=CLIPBOARD]true[ENDRUN]", false),
+        ("[RUN OUTPUT=PASTE]true[ENDRUN]", false),
+        ("[RUN OUTPUT=CLIPBOARD]true[ENDRUN]", false),
+    ] {
+        bench.set(&id, "body", json!(body));
+        bench.set(&id, "run_in_shell", json!(shell));
+        let before = bench.ui.asked();
+        bench.ui.say(&[false]);
+        // A blank at the end is trimmed away: the same command.
+        if body == "[RUN]true [ENDRUN]" {
+            assert_eq!(bench.exec(&id), DONE);
+            assert_eq!(bench.ui.asked(), before);
+        } else {
+            assert_eq!(bench.exec(&id), NOT_ALLOWED, "{body} {shell}");
+            assert_eq!(bench.ui.asked(), before + 1, "{body} {shell}");
+        }
+    }
+}
+
+#[test]
+fn a_hotkey_run_asks_the_same_way() {
+    let bench = Bench::new("run-hotkey");
+    let id = bench
+        .desk
+        .create(&format!("[RUN]touch {}[ENDRUN]", bench.path("ran")));
+    bench.set(&id, "hotkey", json!("ctrl+alt+9"));
+    let clip = bench.desk.state.macro_clip(id.parse().unwrap()).unwrap();
+    bench.desk.state.macros.states.lock().unwrap().clear();
+    bench.ui.say(&[false]);
+    bench
+        .desk
+        .state
+        .press_macro(&clip, clip.hotkey.as_deref().unwrap());
+    assert_eq!(bench.desk.wait(), NOT_ALLOWED);
+    assert_eq!(bench.ui.asked(), 1);
+    assert!(!bench.dir().join("ran").exists());
+}
+
+#[test]
+fn another_computer_is_asked_again_and_an_unknown_one_always() {
+    let bench = Bench::new("run-machine");
+    let id = bench.desk.create("[RUN]true[ENDRUN]");
+    let machine = |name: Option<&str>| {
+        bench.desk.state.macros.seams.lock().unwrap().machine =
+            Some(name.unwrap_or_default().into());
+        let before = bench.ui.asked();
+        bench.ui.say(&[true]);
+        assert_eq!(bench.exec(&id), DONE);
+        bench.ui.asked() - before
+    };
+    assert_eq!(machine(None), 1);
+    assert_eq!(machine(None), 1);
+    assert_eq!(bench.approvals(), "");
+    assert_eq!(machine(Some("one")), 1);
+    assert_eq!(machine(Some("one")), 0);
+    assert_eq!(machine(Some("two")), 1);
+}
+
+#[test]
+fn a_restore_drops_every_approval_or_is_refused() {
+    let bench = Bench::new("run-restore");
+    let id = bench.desk.create("[RUN]true[ENDRUN]");
+    let archive = bench.path("backup.zip");
+    let restore = || {
+        bench
+            .desk
+            .state
+            .handle("backup.restore", &json!({"src": archive}))
+    };
+    bench
+        .desk
+        .state
+        .handle("backup.create", &json!({"dest": archive}))
+        .unwrap();
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    restore().unwrap();
+    bench.ui.say(&[false]);
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    assert_eq!(bench.ui.asked(), 2);
+
+    // A list that cannot be removed.
+    std::fs::create_dir(bench.path("run-approvals")).unwrap();
+    bench
+        .desk
+        .state
+        .handle("history.delete", &json!({"clip": bench.desk.id_of(0)}))
+        .unwrap();
+    assert_eq!(restore().unwrap_err().code, "unavailable");
+    assert_eq!(
+        bench.desk.history(),
+        Vec::<String>::new(),
+        "restored anyway"
+    );
+}
+
+fn job(state: &DaemonState, method: &str, params: &Value) -> Value {
+    let job = state.handle(method, params).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let status = state
+            .handle("transfer.status", &json!({"job": job["job"]}))
+            .unwrap();
+        if status["state"] != "running" {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "the job hangs: {status}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_import_drops_every_approval_or_is_refused() {
+    let bench = Bench::new("run-import");
+    let _jobs = TransferJobs::start(&bench.desk.state);
+    let id = bench.desk.create("[RUN]true[ENDRUN]");
+    // An export file cannot be inside the profile.
+    let out = TestDir(bench.dir().with_extension("out"));
+    std::fs::create_dir_all(&out.0).unwrap();
+    let file = out.0.join("export.zip").display().to_string();
+    let state = &bench.desk.state;
+    let status = job(
+        state,
+        "transfer.export",
+        &json!({"path": file, "history": true, "permanents": true}),
+    );
+    assert_eq!(status["state"], "done", "{status}");
+    let apply = || {
+        let plan = job(state, "transfer.plan", &json!({"path": file}));
+        job(
+            state,
+            "transfer.apply",
+            &json!({"path": file, "digest": plan["result"]["digest"]}),
+        )
+    };
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    assert_eq!(apply()["state"], "done");
+    bench.ui.say(&[false]);
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+
+    state
+        .handle("history.delete", &json!({"clip": bench.desk.id_of(0)}))
+        .unwrap();
+    std::fs::create_dir(bench.path("run-approvals")).unwrap();
+    let status = apply();
+    assert_eq!(status["error"]["code"], "unavailable", "{status}");
+    assert_eq!(
+        bench.desk.history(),
+        Vec::<String>::new(),
+        "imported anyway"
+    );
+}
+
+#[test]
+fn a_waiting_question_ends_with_the_macro() {
+    for way in ["stop", "shutdown", "restore"] {
+        let mut bench = Bench::new(&format!("run-waiting-{way}"));
+        let id = bench.desk.create("a[RUN]true[ENDRUN]");
+        let archive = bench.path("backup.zip");
+        bench
+            .desk
+            .state
+            .handle("backup.create", &json!({"dest": archive}))
+            .unwrap();
+        bench.start(&id);
+        eventually("not asked", || bench.ui.asked() == 1);
+        let began = Instant::now();
+        match way {
+            "stop" => {
+                bench.desk.state.handle("macro.stop", &json!({})).unwrap();
+            }
+            "shutdown" => drop(bench.desk.runner.take()),
+            _ => {
+                bench
+                    .desk
+                    .state
+                    .handle("backup.restore", &json!({"src": archive}))
+                    .unwrap();
+            }
+        }
+        assert_eq!(bench.desk.wait(), ["running", "stopped cancelled"], "{way}");
+        assert!(began.elapsed() < Duration::from_secs(8), "{way}");
+        bench.desk.assert_untouched();
+        // The question is over, so its id is worth nothing.
+        let late = json!({"id": bench.ui.questions.lock().unwrap()[0]["id"], "run": true});
+        let error = bench
+            .desk
+            .state
+            .handle("macro.confirm_answer", &late)
+            .unwrap_err();
+        assert_eq!(error.code, "unknown_confirm", "{way}");
+    }
+}
+
+#[test]
+fn only_the_right_id_answers_and_only_once() {
+    let bench = Bench::new("run-id");
+    let id = bench.desk.create("[RUN]true[ENDRUN]");
+    bench.start(&id);
+    eventually("not asked", || bench.ui.asked() == 1);
+    let right = bench.ui.questions.lock().unwrap()[0]["id"].clone();
+    let answer = |id: &Value, run: Value| {
+        bench
+            .desk
+            .state
+            .handle("macro.confirm_answer", &json!({"id": id, "run": run}))
+            .map_err(|e| e.code)
+    };
+    assert_eq!(
+        answer(&json!("0".repeat(32)), json!(true)).unwrap_err(),
+        "unknown_confirm"
+    );
+    assert_eq!(answer(&right, json!("yes")).unwrap_err(), "invalid_params");
+    answer(&right, json!(false)).unwrap();
+    assert!(answer(&right, json!(true)).is_err());
+    assert_eq!(bench.desk.wait(), NOT_ALLOWED);
+}
+
+#[test]
+fn no_window_or_no_answer_is_a_cancel() {
+    let bench = Bench::new("run-silent");
+    let id = bench.desk.create("[RUN]true[ENDRUN]");
+    bench.desk.state.macros.seams.lock().unwrap().answer_wait = Some(Duration::from_millis(200));
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    assert_eq!(bench.ui.asked(), 1);
+
+    let spawned = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&spawned);
+    bench
+        .desk
+        .state
+        .attach_event_hub(EventHub::new(vec![TopicRule {
+            topic: MACRO_CONFIRM_TOPIC.to_string(),
+            exclusive: false,
+        }]));
+    bench.desk.state.set_ui_launcher(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    {
+        let mut seams = bench.desk.state.macros.seams.lock().unwrap();
+        seams.asked = None;
+        seams.answer_wait = None;
+        seams.ui_wait = Some(Duration::from_millis(200));
+    }
+    let began = Instant::now();
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert_eq!(spawned.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ui_that_starts_late_gets_the_question_and_its_answer_counts() {
+    let bench = Bench::new("run-hub");
+    bench.desk.state.macros.seams.lock().unwrap().asked = None;
+    let hub = EventHub::new(vec![TopicRule {
+        topic: MACRO_CONFIRM_TOPIC.to_string(),
+        exclusive: false,
+    }]);
+    bench.desk.state.attach_event_hub(hub.clone());
+    let sock = bench.dir().join("p.sock");
+    let state = Arc::clone(&bench.desk.state);
+    let handler: clipmonger_ipc::server::Handler =
+        Arc::new(move |method, params| state.handle(&method, &params));
+    let options = ServeOptions {
+        hub: Some(hub),
+        ..ServeOptions::default()
+    };
+    let server = Server::bind_with(&sock, "token".to_string(), handler, options)
+        .await
+        .expect("bind");
+    let id = bench.desk.create("[RUN]true[ENDRUN]");
+    bench.start(&id);
+    let mut stream = Client::connect(&sock, "token")
+        .unwrap()
+        .subscribe(&[MACRO_CONFIRM_TOPIC], json!({}))
+        .unwrap();
+    let (sender, events) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(stream.next_event().unwrap().1));
+    let question = events
+        .recv_timeout(Duration::from_secs(10))
+        .expect("no question");
+    assert_eq!(question["command"], "true");
+    Client::connect(&sock, "token")
+        .unwrap()
+        .call(
+            "macro.confirm_answer",
+            json!({"id": question["id"], "run": true}),
+        )
+        .unwrap();
+    assert_eq!(bench.desk.wait(), DONE);
+    std::mem::forget(server);
+}
+
+#[test]
+fn the_privacy_switch_refuses_before_anything_is_asked() {
+    let bench = Bench::new("run-blocked");
+    let mut config = bench.desk.state.config.lock().unwrap().clone();
+    config.privacy.block_programs = true;
+    bench.desk.state.set_config(config);
+    let error = bench
+        .desk
+        .exec("a[TAB][RUN]true[ENDRUN]")
+        .expect_err("blocked");
+    assert_eq!(error.code, "programs_blocked");
+    assert!(error.message.ends_with('.'), "{}", error.message);
+    assert_eq!(bench.ui.asked(), 0);
+    bench.desk.assert_untouched();
+    let test = bench
+        .desk
+        .state
+        .handle("macro.test", &json!({"body": "[RUN]true[ENDRUN]"}))
+        .unwrap();
+    assert_eq!(test["refused"]["code"], "programs_blocked", "{test}");
+}
+
+#[test]
+fn clip_text_reaches_standard_input_and_nothing_else() {
+    let bench = Bench::new("run-stdin");
+    let out = |name: &str| bench.path(name);
+    let body = format!(
+        "[RUN INPUT=CLIPBOARD]cat /proc/$$/cmdline > {}; env > {}; cat > {}[ENDRUN][RUN]false[ENDRUN]",
+        out("argv"),
+        out("env"),
+        out("stdin"),
+    );
+    let id = bench.shell(&body);
+    bench.ui.say(&[true, true]);
+    assert_eq!(bench.exec(&id), DONE);
+    eventually("no input", || bench.read("stdin") == CLIP);
+    assert!(
+        bench.read("argv").starts_with("sh\0-c\0"),
+        "{}",
+        bench.read("argv")
+    );
+    assert!(!bench.read("argv").contains(CLIP));
+    assert!(!bench.read("env").contains(CLIP));
+    let asked = format!("{:?}", bench.ui.questions.lock().unwrap());
+    assert!(!asked.contains(CLIP), "{asked}");
+    let states = format!("{:?}", bench.desk.state.macros.states.lock().unwrap());
+    assert!(!states.contains(CLIP), "{states}");
+    eventually("no audit", || {
+        bench.read("audit.log").matches("\"end\"").count() == 2
+    });
+    let audit = bench.read("audit.log");
+    assert!(!audit.contains(CLIP), "{audit}");
+    assert!(!audit.contains("cmdline"), "{audit}");
+    assert!(
+        audit.contains("exit 0") && audit.contains("exit 1"),
+        "{audit}"
+    );
+    let hash = bench.approvals().lines().next().unwrap().to_string();
+    assert_eq!(audit.matches(&hash).count(), 2, "{audit}");
+
+    // A failure says nothing of the input either.
+    let id = bench.shell("[RUN INPUT=CLIPBOARD OUTPUT=PASTE]cat >/dev/null; exit 3[ENDRUN]");
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), ["running", "failed run_failed"]);
+    let states = format!("{:?}", bench.desk.state.macros.states.lock().unwrap());
+    assert!(!states.contains(CLIP), "{states}");
+}
+
+#[test]
+fn output_is_pasted_and_words_are_not_expanded() {
+    let bench = Bench::new("run-output");
+    let script = bench.script(
+        "args.sh",
+        "for a in \"$@\"; do printf '<%s>' \"$a\"; done; echo",
+    );
+    bench.ui.say(&[true]);
+    let id = bench.desk.create(&format!(
+        "a [RUN OUTPUT=PASTE]{script} $HOME * 'two  words' x\"y z\" \\n[ENDRUN] b"
+    ));
+    assert_eq!(bench.exec(&id), DONE);
+    assert_eq!(
+        bench.desk.log()[0],
+        "paste a <$HOME><*><two  words><xy z><\\n> b"
+    );
+}
+
+#[test]
+fn output_to_the_clipboard_is_cut_at_a_character() {
+    let bench = Bench::new("run-big");
+    let id = bench
+        .shell("[RUN OUTPUT=CLIPBOARD]printf x; yes é | tr -d '\\n' | head -c 2000000[ENDRUN]");
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    let clipboard = bench.desk.clipboard();
+    assert_eq!(clipboard.len(), (1 << 20) - 1);
+    assert!(clipboard.ends_with('é') && !clipboard.contains('\u{fffd}'));
+}
+
+#[test]
+fn programs_start_at_home_without_our_variables() {
+    let bench = Bench::new("run-env");
+    std::env::set_var("CLIPMONGER_T5_TOKEN", "ours");
+    std::env::set_var("CM_T5_TOKEN", "ours");
+    std::env::set_var("T5_KEPT", "theirs");
+    let id = bench.shell(&format!(
+        "[RUN OUTPUT=CLIPBOARD]env > {}; pwd -P[ENDRUN]",
+        bench.path("env")
+    ));
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    let env = bench.read("env");
+    assert!(env.contains("T5_KEPT=theirs"), "{env}");
+    assert!(
+        !env.contains("\nCLIPMONGER_") && !env.contains("\nCM_"),
+        "{env}"
+    );
+    let home = std::fs::canonicalize(std::env::home_dir().unwrap()).unwrap();
+    assert_eq!(bench.desk.clipboard(), home.display().to_string());
+}
+
+#[test]
+fn the_limit_ends_the_whole_tree() {
+    let bench = Bench::new("run-limit");
+    bench.desk.state.macros.seams.lock().unwrap().run_limit = Some(Duration::from_millis(1500));
+    // Waited for, with a grandchild.
+    let id = bench.shell(&format!(
+        "[RUN OUTPUT=PASTE]sleep 60 & echo $! > {}; wait[ENDRUN]after",
+        bench.path("waited")
+    ));
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), ["running", "failed run_timeout"]);
+    let pid = pid_in(&bench, "waited");
+    eventually("the grandchild lives", || !alive(&pid));
+    bench.desk.assert_untouched();
+
+    // Not waited for, and the program itself ends at once.
+    let id = bench.shell(&format!(
+        "[RUN]sleep 60 & echo $! > {}[ENDRUN]",
+        bench.path("left")
+    ));
+    bench.ui.say(&[true]);
+    let began = Instant::now();
+    assert_eq!(bench.exec(&id), DONE);
+    assert!(began.elapsed() < Duration::from_millis(1200), "waited");
+    let pid = pid_in(&bench, "left");
+    assert!(alive(&pid));
+    eventually("the grandchild lives", || !alive(&pid));
+}
+
+#[test]
+fn stop_and_shutdown_end_running_trees() {
+    let mut bench = Bench::new("run-kill");
+    let id = bench.shell(&format!(
+        "[RUN OUTPUT=PASTE]sleep 60 & echo $! > {}; wait[ENDRUN]after",
+        bench.path("waited")
+    ));
+    bench.ui.say(&[true]);
+    bench.start(&id);
+    let pid = pid_in(&bench, "waited");
+    bench.desk.state.handle("macro.stop", &json!({})).unwrap();
+    assert_eq!(bench.desk.wait(), ["running", "stopped cancelled"]);
+    eventually("the grandchild lives", || !alive(&pid));
+    bench.desk.assert_untouched();
+
+    let id = bench.shell(&format!(
+        "[RUN]sleep 60 & echo $! > {}; wait[ENDRUN]",
+        bench.path("free")
+    ));
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    let pid = pid_in(&bench, "free");
+    assert!(alive(&pid));
+    drop(bench.desk.runner.take());
+    eventually("the grandchild lives", || !alive(&pid));
+}
+
+#[test]
+fn addresses_and_documents_go_to_the_opener() {
+    let bench = Bench::new("run-open");
+    let opener = bench.script(
+        "opener",
+        &format!("printf '%s\\n' \"$@\" >> {}", bench.path("opened")),
+    );
+    bench.desk.state.macros.seams.lock().unwrap().opener = Some(opener.into());
+    std::fs::write(bench.path("notes.txt"), "x").unwrap();
+    std::fs::create_dir(bench.path("a folder")).unwrap();
+    let mut listed = String::new();
+    for target in [
+        "https://example.org/a?b=1&c=$HOME".to_string(),
+        "MAILTO:someone@example.org".to_string(),
+        bench.path("notes.txt"),
+        bench.path("a folder"),
+    ] {
+        bench.ui.say(&[true]);
+        let id = bench.desk.create(&format!("[RUN]{target}[ENDRUN]"));
+        assert_eq!(bench.exec(&id), DONE, "{target}");
+        listed.push_str(&target);
+        listed.push('\n');
+        eventually(&target, || bench.read("opened") == listed);
+    }
+    let asked = bench.ui.asked();
+    for (body, code) in [
+        ("[RUN]ftp://example.org/[ENDRUN]", "bad_scheme"),
+        ("[RUN]javascript:alert(1)[ENDRUN]", "bad_scheme"),
+        ("[RUN]\"vbscript:x\"[ENDRUN]", "bad_scheme"),
+        (
+            "[RUN OUTPUT=PASTE]https://example.org/[ENDRUN]",
+            "bad_command",
+        ),
+        ("[RUN]echo 'x[ENDRUN]", "bad_command"),
+        ("[RUN] [ENDRUN]", "bad_run"),
+    ] {
+        assert_eq!(bench.refused(body), code, "{body}");
+    }
+    assert_eq!(bench.ui.asked(), asked);
+}
+
+#[test]
+fn a_test_run_lists_the_program_and_starts_nothing() {
+    let bench = Bench::new("run-test");
+    let ran = bench.path("ran");
+    let reply = bench
+        .desk
+        .state
+        .handle(
+            "macro.test",
+            &json!({"body": format!("[RUN INPUT=CLIPBOARD OUTPUT=CLIPBOARD]touch {ran}[ENDRUN]"),
+                    "run_in_shell": true}),
+        )
+        .unwrap();
+    assert_eq!(reply["refused"], Value::Null, "{reply}");
+    assert_eq!(
+        reply["actions"][0],
+        json!({"action": "run", "command": format!("touch {ran}"), "shell": true,
+               "input": true, "output": "clipboard"}),
+        "{reply}"
+    );
+    assert!(!bench.dir().join("ran").exists());
+    assert_eq!(bench.ui.asked(), 0);
+    assert!(!bench.dir().join("audit.log").exists());
+}

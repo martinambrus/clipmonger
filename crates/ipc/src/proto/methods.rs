@@ -383,6 +383,10 @@ pub const PERMANENTS_CHANGED_TOPIC: &str = "permanents.changed";
 /// `{state, code, message, name}`, `state` being `running`, `done`, `failed`
 /// or `stopped`.
 pub const MACRO_STATE_TOPIC: &str = "macro.state";
+/// Event topic the daemon pushes to the UI before a macro starts a program
+/// the user has not approved: `{id, name, command, shell, input, output}`,
+/// answered with `macro.confirm_answer {id, run}`.
+pub const MACRO_CONFIRM_TOPIC: &str = "macro.confirm";
 /// Event topic the daemon pushes to the UI when a macro asks for a window:
 /// `{window, tab?, search?, clip?, stay_open?}`. The search text may hold
 /// clipboard content.

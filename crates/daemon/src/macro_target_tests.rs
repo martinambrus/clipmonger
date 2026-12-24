@@ -23,7 +23,7 @@ async fn extension(desk: &Desk, params: Value, mut answer: Answer) -> mpsc::Rece
     }]);
     desk.state.attach_event_hub(hub.clone());
     let Desk {
-        _dir: TestDir(dir), ..
+        dir: TestDir(dir), ..
     } = desk;
     let sock = dir.join("p.sock");
     let state = Arc::clone(&desk.state);
@@ -110,6 +110,42 @@ async fn gnome_types_into_the_window_it_began_with() {
         .unwrap();
     assert_eq!(desk.wait(), ["running", "done"]);
     assert_eq!(session(&seen)[0]["picked"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gnome_waits_for_the_window_after_asking_about_a_program() {
+    let desk = Desk::new("target-gnome-ask", &["kept"]);
+    desk.state.set_profile_dir(&desk.dir.0);
+    desk.state.macros.seams.lock().unwrap().asked =
+        Some(Arc::new(|state: &DaemonState, question: Value| {
+            let answer = json!({"id": question["id"], "run": true});
+            state.handle("macro.confirm_answer", &answer).unwrap();
+        }));
+    let mut begins = 0;
+    let answer: Answer = Box::new(move |request| {
+        let mut reply = done(request);
+        if request["op"] == "begin" {
+            begins += 1;
+            // The question is still closing, then another window.
+            match begins {
+                2 => {
+                    reply = json!({"id": request["id"], "ok": false,
+                                    "reason": "refused_window"});
+                }
+                3 => reply["target"] = json!(9),
+                _ => {}
+            }
+        }
+        vec![reply]
+    });
+    let seen = extension(&desk, current(), answer).await;
+    assert_eq!(desk.run("[RUN]true[ENDRUN][TAB]"), ["running", "done"]);
+    let requests = session(&seen);
+    assert_eq!(
+        ops(&requests),
+        ["begin", "begin", "begin", "begin", "keys", "end"]
+    );
+    assert_eq!(requests[4]["target"], 7);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -313,6 +349,35 @@ fn a_panel_or_an_unknown_window_is_no_target() {
     front(&desk, "clipmonger");
     assert_eq!(desk.exec("a").unwrap_err().code, "no_target");
     assert!(fakes.log.lock().unwrap().is_empty());
+}
+
+#[test]
+fn wayland_types_after_a_question_that_is_slow_to_close() {
+    let desk = Desk::new("target-wayland-ask", &["kept"]);
+    desk.state.set_profile_dir(&desk.dir.0);
+    let fakes = Fakes::default();
+    compositor(&desk, &fakes);
+    front(&desk, "gedit");
+    let state = Arc::downgrade(&desk.state);
+    let closing = Arc::new(Mutex::new(None));
+    let started = Arc::clone(&closing);
+    desk.state.macros.seams.lock().unwrap().asked =
+        Some(Arc::new(move |daemon: &DaemonState, question: Value| {
+            // The question is in front until well after its answer.
+            daemon.window_activated(vec!["clipmonger".into()]);
+            let answer = json!({"id": question["id"], "run": true});
+            daemon.handle("macro.confirm_answer", &answer).unwrap();
+            let state = state.clone();
+            *started.lock().unwrap() = Some(std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(900));
+                if let Some(state) = state.upgrade() {
+                    state.window_activated(vec!["gedit".into()]);
+                }
+            }));
+        }));
+    assert_eq!(desk.run("[RUN]true[ENDRUN][TAB]"), ["running", "done"]);
+    assert_eq!(*fakes.log.lock().unwrap(), ["key Tab"]);
+    closing.lock().unwrap().take().unwrap().join().unwrap();
 }
 
 #[test]

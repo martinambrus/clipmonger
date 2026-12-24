@@ -1,0 +1,634 @@
+//! Starting the program of a `[RUN]` and ending its whole process tree.
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Longest a program and everything it started may run.
+pub(super) const LIMIT: Duration = Duration::from_secs(30);
+/// Most output a macro takes.
+pub(super) const MAX_OUTPUT: usize = 1 << 20;
+const POLL: Duration = Duration::from_millis(10);
+
+#[cfg(windows)]
+const OPENER: &str = "";
+#[cfg(target_os = "macos")]
+const OPENER: &str = "open";
+#[cfg(all(unix, not(target_os = "macos")))]
+const OPENER: &str = "xdg-open";
+
+/// Where programs start, and what opens addresses and documents.
+#[derive(Debug, Clone)]
+pub(super) struct Surroundings {
+    pub(super) home: PathBuf,
+    #[cfg_attr(windows, allow(dead_code))] // Windows asks its shell.
+    pub(super) opener: OsString,
+}
+
+impl Surroundings {
+    pub(super) fn of_user() -> Self {
+        Self {
+            home: std::env::home_dir().unwrap_or_else(std::env::temp_dir),
+            opener: OPENER.into(),
+        }
+    }
+}
+
+/// What a command comes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Launch {
+    Shell(String),
+    Program(PathBuf, Vec<String>),
+    /// An address, a document or a folder, for the desktop to open.
+    Open(OsString),
+}
+
+/// Why a command cannot be started, known before anything runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BadCommand {
+    Empty,
+    Quote,
+    Scheme,
+    /// A document takes no arguments.
+    Document,
+}
+
+/// The scheme `text` starts with. One letter is a Windows drive.
+fn scheme(text: &str) -> Option<&str> {
+    let (name, _) = text.split_once(':')?;
+    let plain = name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+    (name.len() > 1 && plain && name.as_bytes()[0].is_ascii_alphabetic()).then_some(name)
+}
+
+fn opened_scheme(name: &str) -> bool {
+    ["http", "https", "mailto", "file"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+}
+
+/// Words separated by blanks; quotes keep blanks. Nothing is escaped or
+/// expanded.
+fn words(command: &str) -> Result<Vec<String>, BadCommand> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for c in command.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            // An apostrophe is an ordinary character in a Windows path.
+            None if c == '"' || (c == '\'' && cfg!(unix)) => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            // Quoted or not, everything else is part of the word.
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err(BadCommand::Quote);
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(windows)]
+fn executable(path: &Path) -> bool {
+    path.is_file()
+        && path.extension().is_some_and(|extension| {
+            ["exe", "com", "bat", "cmd"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+}
+
+fn separated(name: &str) -> bool {
+    name.contains(std::path::is_separator)
+}
+
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| executable(&dir.join(name))))
+}
+
+/// The file or folder `name` stands for, when the desktop has to open it.
+fn document(name: &str, home: &Path) -> Option<PathBuf> {
+    let path = home.join(name);
+    if !path.exists() || executable(&path) || (!separated(name) && on_path(name)) {
+        return None;
+    }
+    Some(path)
+}
+
+pub(super) fn plan(command: &str, shell: bool, home: &Path) -> Result<Launch, BadCommand> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err(BadCommand::Empty);
+    }
+    if shell {
+        return Ok(Launch::Shell(command.to_string()));
+    }
+    if let Some(name) = scheme(command) {
+        return if opened_scheme(name) {
+            Ok(Launch::Open(command.into()))
+        } else {
+            Err(BadCommand::Scheme)
+        };
+    }
+    // A path with blanks in it need not be quoted when it is all there is.
+    if separated(command) && home.join(command).exists() {
+        return Ok(match document(command, home) {
+            Some(path) => Launch::Open(path.into()),
+            None => Launch::Program(home.join(command), Vec::new()),
+        });
+    }
+    let mut words = words(command)?.into_iter();
+    let first = words.next().ok_or(BadCommand::Empty)?;
+    let args: Vec<String> = words.collect();
+    if first.is_empty() {
+        return Err(BadCommand::Empty);
+    }
+    if let Some(name) = scheme(&first) {
+        return if opened_scheme(name) && args.is_empty() {
+            Ok(Launch::Open(first.into()))
+        } else {
+            Err(BadCommand::Scheme)
+        };
+    }
+    if let Some(path) = document(&first, home) {
+        return if args.is_empty() {
+            Ok(Launch::Open(path.into()))
+        } else {
+            Err(BadCommand::Document)
+        };
+    }
+    // A relative path means the same from the home folder on every system.
+    let program = if separated(&first) {
+        home.join(first)
+    } else {
+        first.into()
+    };
+    Ok(Launch::Program(program, args))
+}
+
+/// Our own variables are not for the programs of macros.
+fn without_ours(command: &mut Command) {
+    for (name, _) in std::env::vars_os() {
+        let upper = name.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("CLIPMONGER_") || upper.starts_with("CM_") {
+            command.env_remove(name);
+        }
+    }
+}
+
+fn base(program: impl AsRef<std::ffi::OsStr>, around: &Surroundings) -> Command {
+    let mut command = Command::new(program);
+    command
+        .current_dir(&around.home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    without_ours(&mut command);
+    command
+}
+
+/// Hand `target` to the desktop. What it opens is not ours to end.
+#[cfg(not(windows))]
+pub(super) fn open(target: &OsString, around: &Surroundings) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt as _;
+    let mut child = base(&around.opener, around)
+        .arg(target)
+        .process_group(0)
+        .spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(super) fn open(target: &OsString, around: &Surroundings) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |text: &std::ffi::OsStr| -> Vec<u16> { text.encode_wide().chain([0]).collect() };
+    let (verb, file, home) = (
+        wide("open".as_ref()),
+        wide(target),
+        wide(around.home.as_os_str()),
+    );
+    // SAFETY: the three strings are NUL terminated and outlive the call;
+    // COM is uninitialised only when this call initialised it.
+    let code = unsafe {
+        let com = CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        );
+        let code = ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            home.as_ptr(),
+            SW_SHOWNORMAL,
+        ) as usize;
+        if com >= 0 {
+            CoUninitialize();
+        }
+        code
+    };
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("the desktop could not open it"))
+    }
+}
+
+/// How a program ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Exit {
+    Code(i32),
+    Signal,
+}
+
+/// A started program with everything it starts. Dropping it ends them all.
+pub(super) struct Tree {
+    child: Child,
+    #[cfg(windows)]
+    job: job::Job,
+    output: Option<mpsc::Receiver<Vec<u8>>>,
+}
+
+#[cfg(unix)]
+impl Tree {
+    /// How the program ended, without reaping it: until then its process
+    /// group cannot be anyone else's.
+    #[allow(unsafe_code)]
+    pub(super) fn exited(&mut self) -> Option<Exit> {
+        // SAFETY: an all-zero siginfo_t is valid, and waitid only writes it.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let found = libc::waitid(
+                libc::P_PID,
+                self.child.id(),
+                &raw mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            );
+            if found != 0 || info.si_pid() == 0 {
+                return None;
+            }
+            Some(if info.si_code == libc::CLD_EXITED {
+                Exit::Code(info.si_status())
+            } else {
+                Exit::Signal
+            })
+        }
+    }
+
+    #[allow(unsafe_code)]
+    fn end(&mut self) {
+        if let Ok(group) = libc::pid_t::try_from(self.child.id()) {
+            // SAFETY: the child is not reaped, so the group is still its own.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Tree {
+    pub(super) fn exited(&mut self) -> Option<Exit> {
+        let status = self.child.try_wait().ok().flatten()?;
+        Some(status.code().map_or(Exit::Signal, Exit::Code))
+    }
+
+    fn end(&mut self) {
+        self.job.terminate();
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        self.end();
+        let _ = self.child.wait();
+    }
+}
+
+/// Keeps the first [`MAX_OUTPUT`] bytes and reads the rest away, so that the
+/// program is never stuck on a full pipe.
+fn collect(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
+    let (done, output) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buffer = [0; 8192];
+        loop {
+            match pipe.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    // One byte more than is kept shows that something was cut.
+                    let room = (MAX_OUTPUT + 1).saturating_sub(kept.len());
+                    kept.extend_from_slice(&buffer[..read.min(room)]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = done.send(kept);
+    });
+    output
+}
+
+/// The text of a program's output: cut at a character, without the line
+/// breaks at its end.
+pub(super) fn text(mut bytes: Vec<u8>) -> String {
+    if bytes.len() > MAX_OUTPUT {
+        let mut end = MAX_OUTPUT;
+        // A UTF-8 character has at most three continuation bytes.
+        while end > MAX_OUTPUT - 3 && bytes[end] & 0xC0 == 0x80 {
+            end -= 1;
+        }
+        bytes.truncate(end);
+    }
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    // A lossy byte takes more room than the one it replaces.
+    let mut end = text.len().min(MAX_OUTPUT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.truncate(text.trim_end_matches(['\n', '\r']).len());
+    text
+}
+
+/// Start a program or a shell line. `input` goes to its standard input and
+/// nowhere else.
+pub(super) fn start(
+    launch: &Launch,
+    around: &Surroundings,
+    input: Option<String>,
+    wants_output: bool,
+) -> std::io::Result<Tree> {
+    let mut command = match launch {
+        Launch::Program(program, args) => {
+            let mut command = base(program, around);
+            command.args(args);
+            command
+        }
+        #[cfg(unix)]
+        Launch::Shell(line) => {
+            let mut command = base("sh", around);
+            command.arg("-c").arg(line);
+            command
+        }
+        #[cfg(windows)]
+        Launch::Shell(line) => {
+            use std::os::windows::process::CommandExt as _;
+            let mut command = base("cmd.exe", around);
+            // With /S, cmd takes off the outer quotes and nothing else.
+            command.raw_arg(format!("/D /S /C \"{line}\""));
+            command
+        }
+        Launch::Open(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
+    };
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    if wants_output {
+        command.stdout(Stdio::piped());
+    }
+    #[cfg(unix)]
+    let mut tree = {
+        use std::os::unix::process::CommandExt as _;
+        Tree {
+            child: command.process_group(0).spawn()?,
+            output: None,
+        }
+    };
+    #[cfg(windows)]
+    let mut tree = {
+        let (child, job) = job::spawn(&mut command)?;
+        Tree {
+            child,
+            job,
+            output: None,
+        }
+    };
+    if let (Some(input), Some(mut pipe)) = (input, tree.child.stdin.take()) {
+        // A program that does not read must not hold up the macro.
+        std::thread::spawn(move || pipe.write_all(input.as_bytes()));
+    }
+    tree.output = tree.child.stdout.take().map(collect);
+    Ok(tree)
+}
+
+/// Why a waited-for program gave no output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unfinished {
+    TimedOut,
+    Stopped,
+}
+
+impl Tree {
+    /// Wait until the program has ended and closed its output.
+    pub(super) fn wait(
+        &mut self,
+        deadline: Instant,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<(Exit, Vec<u8>), Unfinished> {
+        let mut output = None;
+        let mut exit = None;
+        loop {
+            if stopped() {
+                self.end();
+                return Err(Unfinished::Stopped);
+            }
+            if output.is_none() {
+                output = match &self.output {
+                    Some(receiver) => receiver.try_recv().ok(),
+                    None => Some(Vec::new()),
+                };
+            }
+            exit = exit.or_else(|| self.exited());
+            if let (Some(exit), Some(_)) = (exit, &output) {
+                return Ok((exit, output.unwrap_or_default()));
+            }
+            if Instant::now() >= deadline {
+                self.end();
+                return Err(Unfinished::TimedOut);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod job {
+    //! A job object holds the program and all it starts.
+
+    use std::io;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Child, Command};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
+    };
+
+    pub(super) struct Job(OwnedHandle);
+
+    impl Job {
+        fn new() -> io::Result<Self> {
+            // SAFETY: a fresh unnamed job; the handle is owned from here on
+            // and `limits` is what the information class names.
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let job = Self(OwnedHandle::from_raw_handle(handle.cast()));
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    u32::try_from(std::mem::size_of_val(&limits)).unwrap_or(0),
+                );
+                if set == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(job)
+            }
+        }
+
+        pub(super) fn terminate(&self) {
+            // SAFETY: the handle is a job object we own.
+            unsafe { TerminateJobObject(self.0.as_raw_handle().cast(), 1) };
+        }
+    }
+
+    /// Resume the one thread of a process created suspended.
+    fn resume(process: u32) -> io::Result<()> {
+        // SAFETY: every handle is checked and closed here.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap_or(0);
+            let mut resumed = false;
+            let mut more = Thread32First(snapshot, &raw mut entry);
+            while more != 0 {
+                if entry.th32OwnerProcessID == process {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        resumed |= ResumeThread(thread) != u32::MAX;
+                        CloseHandle(thread);
+                    }
+                }
+                more = Thread32Next(snapshot, &raw mut entry);
+            }
+            CloseHandle(snapshot);
+            if resumed {
+                Ok(())
+            } else {
+                Err(io::Error::other("the program could not be resumed"))
+            }
+        }
+    }
+
+    /// Spawn suspended, so that nothing is started outside the job.
+    pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Job)> {
+        let job = Job::new()?;
+        let mut child = command
+            .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+            .spawn()?;
+        // SAFETY: both handles are alive.
+        let assigned = unsafe {
+            AssignProcessToJobObject(job.0.as_raw_handle().cast(), child.as_raw_handle().cast())
+        };
+        let started = if assigned == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            resume(child.id())
+        };
+        if let Err(error) = started {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok((child, job))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn planned(command: &str) -> Result<Launch, BadCommand> {
+        plan(command, false, Path::new("/nonexistent-home"))
+    }
+
+    fn program(name: &str, args: &[&str]) -> Launch {
+        let args = args.iter().map(ToString::to_string).collect();
+        Launch::Program(name.into(), args)
+    }
+
+    #[test]
+    fn a_command_is_split_without_escapes_or_expansion() {
+        assert_eq!(
+            planned(r#" tool a\ b "" "c d"e $X ~ "#),
+            Ok(program("tool", &["a\\", "b", "", "c de", "$X", "~"]))
+        );
+        assert_eq!(planned("tool \"a"), Err(BadCommand::Quote));
+        assert_eq!(planned("  "), Err(BadCommand::Empty));
+        assert_eq!(planned("\"\""), Err(BadCommand::Empty));
+        assert_eq!(
+            plan("a 'b' | c", true, Path::new("/")),
+            Ok(Launch::Shell("a 'b' | c".into()))
+        );
+    }
+
+    #[test]
+    fn only_four_schemes_are_opened_and_a_drive_is_none() {
+        for url in ["http://x y", "HTTPS://x", "mailto:a@b", "file:///etc"] {
+            assert_eq!(planned(url), Ok(Launch::Open(url.into())), "{url}");
+        }
+        for url in ["ftp://x", "ms-msdt:/id", "data:text/html,x", "\"ssh://x\""] {
+            assert_eq!(planned(url), Err(BadCommand::Scheme), "{url}");
+        }
+        assert_eq!(planned("\"http://x\" y"), Err(BadCommand::Scheme));
+        assert!(matches!(planned(r"C:\tool.exe"), Ok(Launch::Program(..))));
+    }
+
+    #[test]
+    fn output_loses_its_last_line_breaks() {
+        assert_eq!(text(b"a\nb\r\n\n".to_vec()), "a\nb");
+        assert_eq!(text(vec![b'a', 0xff]), "a\u{fffd}");
+        assert_eq!(text(vec![0xff; MAX_OUTPUT]).len(), MAX_OUTPUT - 1);
+    }
+}

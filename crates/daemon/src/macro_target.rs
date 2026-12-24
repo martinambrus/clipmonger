@@ -54,6 +54,11 @@ pub(crate) trait MacroTarget: Send {
     /// Before the first step of a macro that types: the keys that started it
     /// are up and the window is in front.
     fn ready(&mut self, state: &DaemonState) -> Step;
+    /// A question of ours was in front since [`Self::check`]: wait until the
+    /// window can be typed into again. Called before [`Self::ready`].
+    fn returned(&mut self, _state: &DaemonState, _keep_going: &mut dyn FnMut() -> bool) -> Step {
+        Ok(())
+    }
     /// Whether keys sent now still reach the window. The title is not compared.
     fn focused(&mut self, state: &DaemonState) -> bool;
     /// The program the window belongs to.
@@ -228,6 +233,32 @@ pub(crate) mod x11 {
         result.map_err(|_| StepError::Failed)
     }
 
+    /// How long our question may stay in front after it was answered.
+    const RETURN_WAIT: Duration = Duration::from_secs(5);
+
+    fn ours(window: &PasteTarget) -> bool {
+        ["clipmonger", "clipmonger-ui"]
+            .iter()
+            .any(|own| window.app.exe.eq_ignore_ascii_case(own))
+    }
+
+    /// Wait for the question that was in front to close, until the window
+    /// manager names the macro's window or one that is not ours.
+    fn wait_for_return(
+        target: &PasteTarget,
+        mut front: impl FnMut() -> Option<PasteTarget>,
+        keep_going: &mut dyn FnMut() -> bool,
+        wait: Duration,
+    ) {
+        let deadline = Instant::now() + wait;
+        while keep_going()
+            && Instant::now() < deadline
+            && !front().is_some_and(|window| window.handle == target.handle || !ours(&window))
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
     /// The window in front, waiting up to `wait` for one of our own to leave:
     /// the popup that started the macro may still be closing. One that stays
     /// is the target after all, as for a hotkey pressed in Settings.
@@ -238,11 +269,7 @@ pub(crate) mod x11 {
         let deadline = Instant::now() + wait;
         loop {
             let window = front();
-            let other = window.as_ref().is_some_and(|window| {
-                !["clipmonger", "clipmonger-ui"]
-                    .iter()
-                    .any(|own| window.app.exe.eq_ignore_ascii_case(own))
-            });
+            let other = window.as_ref().is_some_and(|window| !ours(window));
             if other || Instant::now() >= deadline {
                 return window;
             }
@@ -285,6 +312,20 @@ pub(crate) mod x11 {
                 .map_err(|_| Fail::new("unavailable", "Keys cannot be sent on this X server."))?;
             let copy = demands.copy.then(|| self.copy_stroke());
             check_keys(&mut injector, demands.keys.iter().chain(&copy))
+        }
+
+        // Closing the question takes a moment. `ready` then brings the window
+        // forward, should the window manager not have.
+        fn returned(&mut self, _: &DaemonState, keep_going: &mut dyn FnMut() -> bool) -> Step {
+            let (Some(target), Ok(foreground)) = (
+                self.target.as_ref(),
+                X11Foreground::connect(self.display.as_deref()),
+            ) else {
+                return Ok(());
+            };
+            let front = || foreground.capture_target().ok();
+            wait_for_return(target, front, keep_going, RETURN_WAIT);
+            Ok(())
         }
 
         fn ready(&mut self, state: &DaemonState) -> Step {
@@ -436,7 +477,7 @@ pub(crate) mod x11 {
 
         use clipmonger_platform::types::{AppId, PasteTarget, PlatformHandle};
 
-        use super::{window_behind_ours, window_to_paste_into, StepError};
+        use super::{wait_for_return, window_behind_ours, window_to_paste_into, StepError};
 
         fn window(handle: u64, title_hash: u64) -> PasteTarget {
             PasteTarget {
@@ -465,6 +506,33 @@ pub(crate) mod x11 {
         }
 
         #[test]
+        fn typing_waits_until_the_question_has_closed() {
+            let mut question = window(9, 1);
+            question.app.exe = "clipmonger-ui".into();
+            let answers = [
+                Some(question.clone()),
+                None,
+                Some(question),
+                Some(window(1, 1)),
+            ];
+            let mut seen = answers.into_iter();
+            let mut looked = 0;
+            wait_for_return(
+                &window(1, 1),
+                || {
+                    looked += 1;
+                    seen.next().flatten()
+                },
+                &mut || true,
+                Duration::from_secs(5),
+            );
+            assert_eq!(looked, 4);
+            // Stop ends the wait at once.
+            let never = || -> Option<PasteTarget> { panic!("looked after a stop") };
+            wait_for_return(&window(1, 1), never, &mut || false, Duration::from_secs(5));
+        }
+
+        #[test]
         fn a_paste_never_goes_into_a_window_that_came_to_the_front() {
             assert_eq!(
                 window_to_paste_into(window(1, 1), Some(window(2, 1))).map(|t| t.handle),
@@ -484,7 +552,7 @@ pub(crate) mod gnome {
     //! GNOME Wayland: the extension holds the window, watches its focus and
     //! presses the keys (gnome-ext/src/keys.ts).
 
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use clipmonger_platform::keys::{copy_chord, KeyStroke, SEND_LIMIT};
     use clipmonger_platform::paste_policy::PasteMethod;
@@ -497,6 +565,9 @@ pub(crate) mod gnome {
 
     /// How long an op that presses no keys may take.
     const ANSWER_WAIT: Duration = Duration::from_secs(3);
+    /// How long the window may take to be in front again after a question.
+    const RETURN_WAIT: Duration = Duration::from_secs(5);
+    const RETURN_POLL: Duration = Duration::from_millis(100);
 
     pub(crate) const NO_EXTENSION: Fail = Fail::new(
         "unavailable",
@@ -645,6 +716,28 @@ pub(crate) mod gnome {
             Ok(())
         }
 
+        // The session began before the question. A new one must name the same
+        // window, which also means that our own has gone.
+        fn returned(&mut self, state: &DaemonState, keep_going: &mut dyn FnMut() -> bool) -> Step {
+            let Some(window) = self.window else {
+                return Ok(());
+            };
+            self.picked = false;
+            let deadline = Instant::now() + RETURN_WAIT;
+            while keep_going() {
+                let began = self.begin(state).is_ok();
+                if began && self.window == Some(window) {
+                    return Ok(());
+                }
+                self.window = Some(window);
+                if Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(RETURN_POLL);
+            }
+            Err(StepError::Focus)
+        }
+
         // The extension looks before every key and paste.
         fn focused(&mut self, _: &DaemonState) -> bool {
             true
@@ -733,6 +826,8 @@ pub(crate) mod wayland {
     //! virtual keyboard. No window has an identity, so the target is the
     //! program in front, for as long as no other window is activated.
 
+    use std::time::{Duration, Instant};
+
     use clipmonger_platform::keys::{copy_chord, send_strokes, KeyInjector, KeyStroke};
     use clipmonger_platform::paste_policy::PasteMethod;
     use clipmonger_platform::types::Result;
@@ -751,6 +846,8 @@ pub(crate) mod wayland {
         "unavailable",
         "Clipmonger cannot see which window is in front on this desktop.",
     );
+    /// How long our question may stay in front after it was answered.
+    const RETURN_WAIT: Duration = Duration::from_secs(5);
     /// Panels and the desktop, where a compositor lists them as windows.
     const SHELL_IDS: [&str; 2] = ["plasmashell", "org.kde.plasmashell"];
 
@@ -890,6 +987,18 @@ pub(crate) mod wayland {
             }
             let copy = demands.copy.then(|| self.copy_stroke());
             check_keys(&mut injector, demands.keys.iter().chain(&copy))
+        }
+
+        // Closing the question can take longer than `ready` waits for a popup.
+        fn returned(&mut self, state: &DaemonState, keep_going: &mut dyn FnMut() -> bool) -> Step {
+            let deadline = Instant::now() + RETURN_WAIT;
+            while keep_going()
+                && Instant::now() < deadline
+                && front(state).is_none_or(|(ids, _)| ids != self.ids)
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(())
         }
 
         fn ready(&mut self, state: &DaemonState) -> Step {

@@ -78,6 +78,7 @@ fn everything() -> Config {
             rules: vec![table("app = 'bank'\nstore = false")],
             only_listed_programs: true,
             skip_unlisted_types: true,
+            block_programs: true,
             extra: BTreeMap::new(),
         },
         autostart: AutostartConfig {
@@ -229,6 +230,7 @@ fn weakening_changes_are_marked() {
         ("monitor.ignores", json!(["a"]), json!([])),
         ("privacy.only_listed_programs", json!(true), json!(false)),
         ("privacy.skip_unlisted_types", json!(true), json!(false)),
+        ("privacy.block_programs", json!(true), json!(false)),
         ("history.max_items", json!(10), json!(11)),
         ("history.max_images", json!(10), json!(0)),
         ("history.max_store_bytes", json!(10), json!(0)),
@@ -285,6 +287,7 @@ fn restricting_and_unrelated_changes_are_not_marked() {
         ("monitor.ignores", json!([]), json!(["a"])),
         ("privacy.only_listed_programs", json!(false), json!(true)),
         ("privacy.skip_unlisted_types", json!(false), json!(true)),
+        ("privacy.block_programs", json!(false), json!(true)),
         ("history.max_items", json!(10), json!(9)),
         ("history.max_images", json!(0), json!(5)),
         ("history.max_age_days", json!(0), json!(20)),

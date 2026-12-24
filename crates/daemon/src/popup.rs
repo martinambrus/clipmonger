@@ -13,7 +13,7 @@ use clipmonger_ipc::proto::methods::{
     ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
     PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
 };
-use clipmonger_ipc::proto::methods::{MACRO_STATE_TOPIC, UI_OPEN_TOPIC};
+use clipmonger_ipc::proto::methods::{MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, UI_OPEN_TOPIC};
 use clipmonger_ipc::server::{EventHub, SubscriberInfo};
 use clipmonger_platform::traits::HotkeyManager;
 use clipmonger_platform::types::HotkeyId;
@@ -580,6 +580,30 @@ impl DaemonState {
         if let Some(hub) = hub {
             let _ = hub.publish_or_hold(UI_OPEN_TOPIC, window);
         }
+    }
+
+    /// Ask the UI about a program, starting it like the popup when none
+    /// listens; whether one has the question already.
+    pub(crate) fn publish_confirm(&self, question: serde_json::Value) -> bool {
+        let hub = self
+            .popup
+            .lock()
+            .ok()
+            .and_then(|trigger| trigger.hub.clone());
+        let shown = hub.is_some_and(|hub| hub.publish_or_hold(MACRO_CONFIRM_TOPIC, question) > 0);
+        if !shown {
+            self.spawn_ui();
+        }
+        shown
+    }
+
+    pub(crate) fn confirm_listened(&self) -> bool {
+        self.popup.lock().is_ok_and(|trigger| {
+            trigger
+                .hub
+                .as_ref()
+                .is_some_and(|hub| !hub.subscribers(MACRO_CONFIRM_TOPIC).is_empty())
+        })
     }
 
     /// Publish an empty event on `topic` to its current subscribers.

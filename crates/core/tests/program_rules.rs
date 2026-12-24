@@ -187,3 +187,20 @@ fn unlisted_copies_are_stored_unless_the_setting_says_otherwise_or_is_broken() {
         assert_eq!(!problem_keys(&config).is_empty(), broken, "{name}");
     }
 }
+
+#[test]
+fn macros_may_start_programs_unless_the_setting_says_otherwise_or_is_broken() {
+    for (name, text, expected) in [
+        ("programs-default", "[privacy]\n", false),
+        ("programs-off", "[privacy]\nblock_programs = true\n", true),
+        (
+            "programs-broken",
+            "[privacy]\nblock_programs = \"no\"\n",
+            true,
+        ),
+        ("programs-section", "privacy = 1\n", true),
+    ] {
+        let (_dir, config) = load(name, text);
+        assert_eq!(config.privacy.block_programs, expected, "{name}");
+    }
+}
