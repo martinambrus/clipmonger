@@ -98,7 +98,8 @@ export const pingRequest = (id: string): Envelope => req(id, 'ping', {});
 export const configGetRequest = (id: string): Envelope => req(id, 'config.get', {});
 export const eventsSubscribeRequest = (id: string): Envelope =>
   // `programs`: presses and pastes name the program in front.
-  req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'], programs: true });
+  // `keys`: `paste.assist` takes the macro ops of keys.ts.
+  req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'], programs: true, keys: 1 });
 export const permanentListRequest = (id: string): Envelope => req(id, 'permanent.list', {});
 export const permanentExecRequest = (id: string, permanent: string): Envelope =>
   req(id, 'permanent.exec', { id: permanent });
