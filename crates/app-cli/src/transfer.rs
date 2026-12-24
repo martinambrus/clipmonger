@@ -12,7 +12,7 @@ use clipmonger_core::transfer::record::MAX_TOTAL_BYTES;
 use clipmonger_ipc::{client::Client, proto::IpcError};
 use serde_json::{json, Value};
 
-use super::config::{absolute, print_plan, printable, reason_words, rows};
+use super::config::{absolute, print_plan, printable, reason_words, rows, unshown};
 use super::interrupt;
 
 #[derive(clap::Args)]
@@ -267,6 +267,13 @@ fn run_import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> 
         "checking",
     )?;
     print_summary(&plan, args.settings);
+    if let Some(message) = unshown(&plan["settings"]).next().filter(|_| args.settings) {
+        if args.yes {
+            return Err(local("too_large", message));
+        }
+        eprintln!("nothing was imported; without --settings the clips can be imported");
+        return Ok(ExitCode::from(2));
+    }
     if !args.yes {
         eprintln!("nothing was imported; run with --yes to import");
         return Ok(ExitCode::from(2));

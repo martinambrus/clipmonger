@@ -6,7 +6,7 @@ use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
 
 use crate::config_model::{self, Tab};
-use crate::transfer_panel::{changed_keys, hides_weakening};
+use crate::transfer_panel::{changed_keys, unshown_keys};
 
 /// One `config.reset` call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +122,7 @@ impl Panel {
             .get("digest")
             .and_then(Value::as_str)
             .map(str::to_string);
-        let listed = !changed_keys(Some(reply)).is_empty() && !hides_weakening(Some(reply));
+        let listed = !changed_keys(Some(reply)).is_empty() && unshown_keys(Some(reply)).is_empty();
         (current && listed).then_some(request)
     }
 

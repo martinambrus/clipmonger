@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::{settings_ui, PopupApp};
 use crate::ipc_bridge::UiCmd;
 use crate::strings;
-use crate::transfer_panel::{Busy, Checked, Outcome, Panel, Request, POLL_EVERY};
+use crate::transfer_panel::{unshown_keys, Busy, Checked, Outcome, Panel, Request, POLL_EVERY};
 
 /// Most lines of one list in a summary; the rest are counted.
 const LIST_SHOWN: usize = 20;
@@ -293,6 +293,7 @@ fn summary(ui: &mut egui::Ui, panel: &mut Panel, checked: &Checked, send: &mut V
     }
     if let Some(settings) = checked.settings() {
         settings_changes(ui, settings, false);
+        unshown(ui, settings, "transfer.unshown");
     }
     if clips {
         let refused = checked.reply.get("settings_error");
@@ -534,14 +535,14 @@ pub(super) fn setting_name(key: &str) -> &str {
         .map_or(key, |row| strings::text(row.label))
 }
 
-/// The value of the setting `key` as its page would word it.
-fn shown(key: &str, value: &Value) -> String {
+/// The value of the setting `key` as its page would word it, in full.
+fn worded_value(key: &str, value: &Value) -> String {
     let plain = |value: &Value| match value {
         Value::String(text) if !text.is_empty() => text.clone(),
         other => other.to_string(),
     };
-    let text = match value {
-        Value::Null => return strings::text("transfer.not_set").to_string(),
+    match value {
+        Value::Null => strings::text("transfer.not_set").to_string(),
         Value::String(choice) if !choice.is_empty() => {
             settings_ui::choice_label(key, choice).to_string()
         }
@@ -551,13 +552,57 @@ fn shown(key: &str, value: &Value) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         other => other.to_string(),
-    };
-    if text.chars().count() > VALUE_SHOWN {
-        let cut: String = text.chars().take(VALUE_SHOWN).collect();
-        format!("{cut}…")
-    } else {
-        text
     }
+}
+
+/// The start of a value that is too long for its line.
+fn cut(text: &str) -> Option<String> {
+    (text.chars().count() > VALUE_SHOWN).then(|| {
+        let start: String = text.chars().take(VALUE_SHOWN).collect();
+        format!("{start}…")
+    })
+}
+
+/// The change of a setting with one value. A long one is cut on its line and
+/// can be opened in full.
+fn value_change(ui: &mut egui::Ui, change: &Value, done: bool) {
+    let key = change["key"].as_str().unwrap_or_default();
+    let old = worded_value(key, &change["old"]);
+    let new = worded_value(key, &change["new"]);
+    let (old_cut, new_cut) = (cut(&old), cut(&new));
+    let long = old_cut.is_some() || new_cut.is_some();
+    let line = format!(
+        "{}: {} → {}",
+        setting_name(key),
+        old_cut.as_ref().unwrap_or(&old),
+        new_cut.as_ref().unwrap_or(&new)
+    );
+    if change["weakens"] == true {
+        let mark = strings::text("transfer.weakens");
+        warn(ui, format!("{line} {mark}"));
+    } else {
+        ui.label(line);
+    }
+    if long {
+        egui::CollapsingHeader::new(strings::text("transfer.show_full"))
+            .id_salt((key, done))
+            .show(ui, |ui| {
+                bounded(ui, (key, done), |ui| {
+                    ui.label(strings::text("transfer.old_value").replace("{value}", &old));
+                    ui.label(strings::text("transfer.new_value").replace("{value}", &new));
+                });
+            });
+    }
+}
+
+/// `add` in a box of bounded height that scrolls.
+fn bounded(ui: &mut egui::Ui, salt: (&str, bool), add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .max_height(ENTRIES_HEIGHT)
+        // Not only what is left of the window.
+        .min_scrolled_height(ENTRIES_HEIGHT)
+        .show(ui, add);
 }
 
 /// An added or removed entry in words, in full.
@@ -620,16 +665,11 @@ fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
             egui::CollapsingHeader::new(title)
                 .id_salt((key, done))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt((key, done))
-                        .max_height(ENTRIES_HEIGHT)
-                        // Not only what is left of the window.
-                        .min_scrolled_height(ENTRIES_HEIGHT)
-                        .show(ui, |ui| {
-                            for line in rest {
-                                ui.label(line);
-                            }
-                        });
+                    bounded(ui, (key, done), |ui| {
+                        for line in rest {
+                            ui.label(line);
+                        }
+                    });
                 });
         }
         if hidden > 0 {
@@ -637,9 +677,6 @@ fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
                 ui,
                 strings::text("transfer.hidden").replace("{count}", &hidden.to_string()),
             );
-            if weakens && !done {
-                warn(ui, strings::text("transfer.hidden_weakens"));
-            }
         }
     });
 }
@@ -667,19 +704,7 @@ pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
                     list_change(ui, change, done);
                     continue;
                 }
-                let key = word(change, "key");
-                let line = format!(
-                    "{}: {} → {}",
-                    setting_name(&key),
-                    shown(&key, &change["old"]),
-                    shown(&key, &change["new"])
-                );
-                if change["weakens"] == true {
-                    let mark = strings::text("transfer.weakens");
-                    warn(ui, format!("{line} {mark}"));
-                } else {
-                    ui.label(line);
-                }
+                value_change(ui, change, done);
             }
         });
     }
@@ -719,6 +744,16 @@ pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
                     .replace("{reason}", &reason),
             );
         }
+    }
+}
+
+/// Why the settings of `reply` cannot be applied, worded by the string `id`.
+pub(super) fn unshown(ui: &mut egui::Ui, reply: &Value, id: &str) {
+    for key in unshown_keys(Some(reply)) {
+        warn(
+            ui,
+            strings::text(id).replace("{setting}", setting_name(key)),
+        );
     }
 }
 

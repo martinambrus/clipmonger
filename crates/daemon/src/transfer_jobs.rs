@@ -22,8 +22,12 @@ use clipmonger_platform::chord;
 use clipmonger_platform::paste_policy::{desktop_program_matches, program_matches};
 use serde_json::{json, Value};
 
+use super::config_transfer::SHOWN_TOTAL;
 use super::{excluded_programs, retention_limits, wanted_capture_mime, DaemonState};
 
+/// Bytes of an import summary and its settings changes together, within one
+/// line of a reply.
+const REPLY_ROOM: usize = 900 * 1024;
 /// Most group names a reply lists.
 const GROUPS_SHOWN: usize = 100;
 /// Most results kept of jobs that a later one replaced before anyone read
@@ -356,6 +360,11 @@ fn summary_reply(summary: &Summary) -> Value {
     })
 }
 
+/// What `summary` leaves of a reply for the values of the settings changes.
+fn settings_room(summary: &Summary) -> usize {
+    SHOWN_TOTAL.min(REPLY_ROOM.saturating_sub(summary_reply(summary).to_string().len()))
+}
+
 impl DaemonState {
     /// Run `with` under the policy the settings give an import right now.
     fn with_import_policy<T>(
@@ -684,7 +693,8 @@ impl DaemonState {
         let (mut summary, mut only_listed) = self.plan_now(source, progress)?;
         let mut checked = None;
         if let Some(text) = &summary.settings {
-            checked = Some(self.import_settings_text(text, true, None));
+            let room = settings_room(&summary);
+            checked = Some(self.import_settings_text(text, true, None, room));
             // The apply puts the settings in force before the clips, so the
             // file is read again under what they would be.
             if let (true, Some(Ok(_))) = (settings, &checked) {
@@ -728,6 +738,7 @@ impl DaemonState {
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<Option<Value>, IpcError> {
         let (summary, _) = self.plan_now(source, progress)?;
+        let room = settings_room(&summary);
         if summary.digest != digest {
             return Err(transfer_error(TransferError::Changed));
         }
@@ -739,7 +750,7 @@ impl DaemonState {
         if !progress(read, 0) {
             return Err(transfer_error(TransferError::Cancelled));
         }
-        self.import_settings_text(&text, false, listed)
+        self.import_settings_text(&text, false, listed, room)
             .map(Some)
             .map_err(|mut error| {
                 error.message = format!(

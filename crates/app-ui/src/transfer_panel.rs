@@ -222,16 +222,17 @@ pub fn changed_keys(settings: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-/// Whether the list leaves out entries of a change that weakens privacy:
+/// The keys of the settings whose change the reply does not show in full:
 /// what cannot be read cannot be agreed to.
 #[must_use]
-pub fn hides_weakening(settings: Option<&Value>) -> bool {
+pub fn unshown_keys(settings: Option<&Value>) -> Vec<&str> {
     settings
-        .and_then(|reply| reply.get("changes"))
+        .and_then(|reply| reply.get("unshown"))
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .any(|change| change["weakens"] == true && change["hidden"].as_u64().unwrap_or(0) > 0)
+        .filter_map(Value::as_str)
+        .collect()
 }
 
 /// What a reply asks the app to do next.
@@ -438,7 +439,7 @@ impl Panel {
             Request::Plan { path, settings }
                 if path == self.import_path.trim()
                     && *settings == self.apply_settings
-                    && !(*settings && hides_weakening(checked.settings())) =>
+                    && (!*settings || unshown_keys(checked.settings()).is_empty()) =>
             {
                 Some(Request::Apply {
                     path: path.clone(),
@@ -452,7 +453,8 @@ impl Panel {
                 })
             }
             Request::CheckSettings { path }
-                if path == self.import_path.trim() && !hides_weakening(checked.settings()) =>
+                if path == self.import_path.trim()
+                    && unshown_keys(checked.settings()).is_empty() =>
             {
                 Some(Request::ApplySettings {
                     path: path.clone(),

@@ -542,43 +542,102 @@ fn a_change_of_a_list_names_every_entry_added_and_removed() {
     }
 }
 
-/// Past what a person could read the list is cut, and then nothing that
-/// weakens privacy is applied from it.
+/// Past what a person could read the list is cut, and then nothing is
+/// applied from it, whether it weakens privacy or not.
 #[test]
-fn a_list_too_long_to_show_is_not_applied_when_it_weakens_privacy() {
+fn a_list_too_long_to_show_is_not_applied() {
     let many: Vec<String> = (0..3000).map(|n| format!("'program {n}'")).collect();
     let start = format!("[privacy]\ndenylist = [{}]\n", many.join(", "));
     let (dir, state) = daemon("too-long", &start);
     let path = dir.0.join("import.toml");
     std::fs::write(&path, "[privacy]\ndenylist = []\n").unwrap();
-    let before = current(&state);
     let params = json!({"keys": ["privacy.denylist"], "privacy_lists": true});
-    let replies = [
-        (
-            "config.import",
-            json!({"path": path}),
-            call(&state, "config.import", &json!({"path": path})),
-        ),
-        (
-            "config.reset",
-            params.clone(),
-            call(&state, "config.reset", &params),
-        ),
-    ];
-    for (method, mut apply, checked) in replies {
+    for (method, apply) in [
+        ("config.import", json!({"path": path})),
+        ("config.reset", params),
+    ] {
+        let checked = refuses_the_apply(&state, method, apply, "privacy.denylist");
         let list = change(&checked, "privacy.denylist");
         assert_eq!(list["removed"].as_array().unwrap().len(), 2000, "{method}");
         assert_eq!(list["hidden"], 1000, "{method}");
         assert!(checked.to_string().len() < 300 * 1024, "{method}");
-        apply["dry_run"] = Value::Bool(false);
-        apply["digest"] = checked["digest"].clone();
-        let error = state.handle(method, &apply).unwrap_err();
-        assert_eq!(error.code, "too_large", "{method}: {}", error.message);
-        assert_eq!(current(&state), before, "{method}");
     }
-    // Adding as many restricts: it may be applied with the list cut.
+    // Adding as many only restricts, and still cannot be read.
     let (dir, state) = daemon("long-added", "");
-    let (checked, _) = import(&state, &dir, &start);
+    let path = dir.0.join("import.toml");
+    std::fs::write(&path, &start).unwrap();
+    let checked = refuses_the_apply(
+        &state,
+        "config.import",
+        json!({"path": path}),
+        "privacy.denylist",
+    );
     assert_eq!(change(&checked, "privacy.denylist")["hidden"], 1000);
-    assert_eq!(current(&state).privacy.denylist.len(), 3000);
+}
+
+/// Check with `method`, see that `key` is reported as unshown, and that the
+/// apply is refused, naming it, with nothing changed.
+fn refuses_the_apply(state: &DaemonState, method: &str, mut params: Value, key: &str) -> Value {
+    let before = current(state);
+    let checked = call(state, method, &params);
+    assert_eq!(checked["unshown"], json!([key]), "{method}");
+    params["dry_run"] = Value::Bool(false);
+    params["digest"] = checked["digest"].clone();
+    let error = state.handle(method, &params).unwrap_err();
+    assert_eq!(error.code, "too_large", "{method}: {}", error.message);
+    let what = if method == "config.reset" {
+        "reset"
+    } else {
+        "file"
+    };
+    assert_eq!(
+        error.message,
+        format!(
+            "{key} is too long to show, so this {what} cannot be applied. \
+             Shorten it or set it by hand."
+        )
+    );
+    assert_eq!(current(state), before, "{method}");
+    checked
+}
+
+#[test]
+fn a_single_value_too_long_to_show_is_not_applied() {
+    let long = "a".repeat(201 * 1024);
+    let (dir, state) = daemon("long-value", &format!("[logging]\nlevel = '{long}'\n"));
+    let path = dir.0.join("import.toml");
+    std::fs::write(&path, "[logging]\nlevel = 'info'\n").unwrap();
+    for (method, params) in [
+        ("config.import", json!({"path": path})),
+        ("config.reset", json!({"keys": ["logging.level"]})),
+    ] {
+        let checked = refuses_the_apply(&state, method, params, "logging.level");
+        assert_eq!(change(&checked, "logging.level")["weakens"], false);
+    }
+}
+
+#[test]
+fn a_long_value_is_shown_in_full_and_applied() {
+    let (old, new) = ("a".repeat(150 * 1024), "b".repeat(150 * 1024));
+    let (dir, state) = daemon("full-value", &format!("[logging]\nlevel = '{old}'\n"));
+    let (checked, applied) = import(&state, &dir, &format!("[logging]\nlevel = '{new}'\n"));
+    for reply in [checked, applied] {
+        let level = change(&reply, "logging.level");
+        assert_eq!((&level["old"], &level["new"]), (&json!(old), &json!(new)));
+        assert_eq!(reply["unshown"], json!([]));
+    }
+}
+
+/// Each fits by itself, but a reply is one line of bounded length.
+#[test]
+fn values_too_long_together_are_not_all_shown() {
+    let (old, new) = ("a".repeat(190 * 1024), "b".repeat(190 * 1024));
+    let start = format!("[logging]\nlevel = '{old}'\n[ui]\ntheme = '{old}'\n");
+    let (dir, state) = daemon("together", &start);
+    let path = dir.0.join("import.toml");
+    let text = format!("[logging]\nlevel = '{new}'\n[ui]\ntheme = '{new}'\n");
+    std::fs::write(&path, text).unwrap();
+    let checked = call(&state, "config.import", &json!({"path": path}));
+    assert_ne!(checked["unshown"], json!([]));
+    assert!(checked.to_string().len() < 900 * 1024);
 }
