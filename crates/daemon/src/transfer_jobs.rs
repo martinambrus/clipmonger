@@ -415,6 +415,8 @@ impl DaemonState {
                 self.start_job(|| Ok(work))
             }
             "transfer.apply" => {
+                // It replaces what a running macro refers to.
+                self.macros.cancel_and_wait();
                 let work = Work::Apply {
                     path: path_param(params)?,
                     digest: text(params, "digest")?.to_string(),

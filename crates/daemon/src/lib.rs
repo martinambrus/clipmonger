@@ -57,6 +57,11 @@ mod live_clipboard_marker_tests;
 mod live_clipboard_tests;
 #[cfg(test)]
 mod live_route_tests;
+mod macro_run;
+#[cfg(test)]
+mod macro_run_tests;
+mod macro_target;
+pub use macro_run::MacroRunner;
 mod paste_many;
 #[cfg(test)]
 mod paste_many_tests;
@@ -3284,6 +3289,11 @@ type RestoreHook = Box<dyn FnOnce(&clipmonger_core::store::PreparedRestore) + Se
 
 #[cfg(linux_x11)]
 trait PermanentX11Engine: Send {
+    /// The engine itself, for a macro's steps.
+    fn x11(&mut self) -> Option<&mut clipmonger_backend_x11::X11Paste> {
+        None
+    }
+
     fn set_method(&mut self, _method: clipmonger_platform::paste_policy::PasteMethod) {}
 
     /// Shift+Left presses to send once the next delivery's target has read it.
@@ -3344,6 +3354,10 @@ struct PermanentX11Cache {
 
 #[cfg(linux_x11)]
 impl PermanentX11Engine for clipmonger_backend_x11::X11Paste {
+    fn x11(&mut self) -> Option<&mut clipmonger_backend_x11::X11Paste> {
+        Some(self)
+    }
+
     fn select_after_paste(&mut self, count: Option<usize>) {
         self.set_select_back(count);
     }
@@ -3458,6 +3472,8 @@ pub struct DaemonState {
     capture_ingest: Mutex<()>,
     /// The export or import that runs ([`transfer_jobs`]).
     transfer: transfer_jobs::Jobs,
+    /// The macro that runs ([`macro_run`]).
+    macros: macro_run::Macros,
     /// Emptying the clipboard of removed clips (see [`live_clipboard`]).
     live: live_clipboard::Live,
     /// Replies survive reconnects so a lost response cannot repeat a copy.
@@ -3892,6 +3908,7 @@ impl DaemonState {
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
             transfer: transfer_jobs::Jobs::default(),
+            macros: macro_run::Macros::default(),
             live: live_clipboard::Live::default(),
             capture_reports: Mutex::new(VecDeque::new()),
             capture_skips: Mutex::new(capture_skips::CaptureSkips::default()),
@@ -5390,6 +5407,7 @@ impl DaemonState {
 
     /// Remember why the latest copy was not stored (see `last_skip`).
     fn note_skip(&self, reason: &'static str) {
+        self.macros.copy_refused();
         let _push = self.hold_note_push();
         self.set_refused(None);
         if let Ok(mut slot) = self.last_skip.lock() {
@@ -7571,6 +7589,8 @@ impl DaemonState {
                 "backup.restore: no profile dir configured".to_string(),
             ));
         }
+        // Before the lock below, which the macro's own steps may need.
+        self.macros.cancel_and_wait();
         let _op = self
             .profile_op
             .lock()
@@ -8071,6 +8091,9 @@ impl DaemonState {
         if id == PASTE_QUEUE_ID && !self.paste_queue_ready() {
             return Ok(serde_json::json!({"ok": true}));
         }
+        if let Some(clip) = self.macro_clip(id) {
+            return self.exec_macro(&clip, params);
+        }
         let result = self.execute_hotkey_with(id, None, |clip, payloads| {
             self.paste_payloads_nonempty(clip, payloads, params)
         });
@@ -8204,6 +8227,10 @@ impl DaemonState {
         if id == PASTE_QUEUE_ID && !self.paste_queue_ready() {
             return;
         }
+        if let Some(clip) = self.macro_clip(id) {
+            self.press_macro(&clip, chord);
+            return;
+        }
         #[cfg(linux_x11)]
         {
             use clipmonger_platform::types::Error;
@@ -8271,6 +8298,9 @@ impl DaemonState {
             return;
         }
         if id == PASTE_QUEUE_ID && !self.paste_queue_ready() {
+            return;
+        }
+        if self.press_if_macro(id, chord, pause) {
             return;
         }
         #[cfg(macos_backend)]
@@ -8454,19 +8484,7 @@ impl DaemonState {
                 &mut |primary, payload, write| {
                     let restoring = std::mem::replace(&mut written[usize::from(primary)], true);
                     let write = &mut || {
-                        if primary {
-                            let projected = Self::x11_projection(payload);
-                            self.primary_write_window(&mut primary_window, || {
-                                self.self_write_with(
-                                    &projected,
-                                    Some(payload),
-                                    "x11-primary",
-                                    &mut *write,
-                                )
-                            })
-                        } else {
-                            self.x11_self_write(payload, &mut *write)
-                        }
+                        self.x11_hooked_write(primary, &mut primary_window, payload, write)
                     };
                     if restoring {
                         self.restore_write(payload, !primary, write)
@@ -8496,6 +8514,25 @@ impl DaemonState {
             self.restore_write(payloads, false, write)
         } else {
             write()
+        }
+    }
+
+    /// One of our own clipboard writes, kept out of the history.
+    #[cfg(linux_x11)]
+    fn x11_hooked_write<'a>(
+        &'a self,
+        primary: bool,
+        window: &mut Option<paste_methods::PrimaryCaptureWindow<'a>>,
+        payload: &[(String, Vec<u8>)],
+        write: &mut dyn FnMut() -> clipmonger_platform::types::Result<()>,
+    ) -> clipmonger_platform::types::Result<()> {
+        if primary {
+            let projected = Self::x11_projection(payload);
+            self.primary_write_window(window, || {
+                self.self_write_with(&projected, Some(payload), "x11-primary", write)
+            })
+        } else {
+            self.x11_self_write(payload, write)
         }
     }
 
@@ -9417,6 +9454,8 @@ impl DaemonState {
             "blob.put" => self.handle_blob_put(params),
             "hotkey.fired" => Ok(self.hotkey_fired(params)),
             "paste.assist_done" => Ok(self.assist_done(params)),
+            "macro.stop" => Ok(self.stop_macro()),
+            "macro.test" => self.test_macro(params),
             _ if method.starts_with("clipboard.") => self.handle_clipboard(method, params),
             #[cfg(linux_wayland)]
             "paste.assist_chunk" => self.assist_chunk(params),
@@ -15253,8 +15292,8 @@ mod tests {
                 "permanent.exec",
                 &serde_json::json!({"id": macro_id.to_string()}),
             )
-            .expect_err("Macro exec must be refused in v1");
-        assert_eq!(err.code, "unsupported", "got {err:?}");
+            .expect_err("a macro needs the macro runner, which this state has not");
+        assert_eq!(err.code, "unavailable", "got {err:?}");
         assert!(
             !err.message.contains("MACRO-BODY-SECRET"),
             "stored body must never appear in error text: {}",

@@ -695,6 +695,7 @@ dependencies = [
  "clipmonger-backend-x11",
  "clipmonger-core",
  "clipmonger-ipc",
+ "clipmonger-macrolib",
  "clipmonger-platform",
  "futures-util",
  "image",

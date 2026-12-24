@@ -121,6 +121,13 @@ pub struct ClipboardSnapshot {
     indicator: Option<String>,
 }
 
+impl ClipboardSnapshot {
+    /// Have the restore put `payloads` there instead of the saved value.
+    pub fn put_back(&mut self, payloads: Vec<(String, Vec<u8>)>) {
+        self.saved = Some(payloads);
+    }
+}
+
 /// X11 paste engine (`ClipboardRestore` only).
 pub struct X11Paste {
     method: std::cell::Cell<Option<PasteMethod>>,
@@ -359,7 +366,11 @@ impl X11Paste {
         .restore(write)
     }
 
-    fn revalidate_target(&self, target: &PasteTarget) -> Result<()> {
+    /// Bring `target` to the front if it is not, and refuse anything else.
+    ///
+    /// # Errors
+    /// Returns an error when the target is gone or cannot be brought back.
+    pub fn revalidate_target(&self, target: &PasteTarget) -> Result<()> {
         let foreground = X11Foreground::connect(self.display.as_deref())?;
         // Revalidate when a foreground window is known (bare Xvfb has no
         // window manager, so an unknown foreground proceeds after an

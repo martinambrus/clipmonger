@@ -409,6 +409,7 @@ impl DaemonState {
         let Some((id, _)) = lock(&self.last_captured).clone() else {
             return;
         };
+        self.macros.copy_stored(id);
         let note = std::mem::take(&mut *lock(&self.live.note));
         let mut ids = vec![id];
         ids.extend(note.companion);

@@ -82,6 +82,14 @@ impl SuppressionRegistry {
         Self::default()
     }
 
+    /// Forget every write still expected, so that the next capture is taken
+    /// even when it equals one of them.
+    pub fn forget_expected(&mut self) {
+        self.expectations.clear();
+        self.companions.clear();
+        self.hash_aliases.clear();
+    }
+
     /// Suppress selection capture until a paste completes and its debounce drains.
     ///
     /// # Panics

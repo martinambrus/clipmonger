@@ -133,10 +133,10 @@ fn process_runs(pid: u32, exe: &Path) -> bool {
 /// Only the sibling UI binary may receive popup pushes (they carry gesture
 /// tokens), and only with a popup window it owns.
 fn ui_subscribe_guard() -> clipmonger_ipc::server::SubscribeGuard {
-    use clipmonger_ipc::proto::methods::SHOW_POPUP_TOPIC;
+    use clipmonger_ipc::proto::methods::{SHOW_POPUP_TOPIC, UI_OPEN_TOPIC};
     let ui_exe = sibling_ui_exe();
     Arc::new(move |topic, peer_pid, params| {
-        if topic != SHOW_POPUP_TOPIC {
+        if topic != SHOW_POPUP_TOPIC && topic != UI_OPEN_TOPIC {
             return true;
         }
         let Some(pid) = peer_pid else {
@@ -1339,6 +1339,7 @@ async fn async_main(args: Vec<String>) {
     let state = Arc::new(DaemonState::new(store));
     let _compact_maintenance = clipmonger_daemon::CompactMaintenance::start(&state);
     let _transfer_jobs = clipmonger_daemon::TransferJobs::start(&state);
+    let _macro_runner = clipmonger_daemon::MacroRunner::start(&state);
     state.set_profile_dir(&profile);
     // Before the config is published, which selects the language.
     clipmonger_core::i18n::init(Some(&profile), clipmonger_core::i18n::system_locales());
@@ -1373,6 +1374,14 @@ async fn async_main(args: Vec<String>) {
         },
         clipmonger_ipc::server::TopicRule {
             topic: clipmonger_ipc::proto::methods::PERMANENTS_CHANGED_TOPIC.to_string(),
+            exclusive: false,
+        },
+        clipmonger_ipc::server::TopicRule {
+            topic: clipmonger_ipc::proto::methods::MACRO_STATE_TOPIC.to_string(),
+            exclusive: false,
+        },
+        clipmonger_ipc::server::TopicRule {
+            topic: clipmonger_ipc::proto::methods::UI_OPEN_TOPIC.to_string(),
             exclusive: false,
         },
     ])
