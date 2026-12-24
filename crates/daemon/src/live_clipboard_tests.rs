@@ -111,6 +111,12 @@ impl LiveSelection for WatchedSelection<'_> {
         self.probe.read.fetch_add(1, Ordering::SeqCst);
         self.inner.read(mime, max)
     }
+    fn token(&self) -> Option<String> {
+        match self.probe.sequence {
+            Some(_) => super::event_token(&self.event),
+            None => self.inner.token(),
+        }
+    }
     fn holds(&self, token: &str) -> bool {
         match self.probe.sequence {
             Some(_) => super::event_token(&self.event).as_deref() == Some(token),
@@ -459,13 +465,49 @@ fn a_refused_copy_restored_after_a_paste_is_still_refused() {
             desk.probe.writes.fetch_add(1, Ordering::SeqCst);
             if restore {
                 desk.state
-                    .restore_write(&text("private"), || Ok::<(), ()>(()))
+                    .restore_write(&text("private"), true, || Ok::<(), ()>(()))
                     .unwrap();
             }
         });
         let token = desk.state.refusal().and_then(|refused| refused.token);
         assert_eq!(token.as_deref(), restore.then_some("8"), "{restore}");
     }
+}
+
+/// A paste restores PRIMARY and CLIPBOARD each on its own, and leaves
+/// CLIPBOARD alone when something was copied during the paste.
+#[test]
+fn a_restore_of_primary_alone_does_not_retake_the_offer() {
+    let probe = Probe {
+        sequence: Some(7),
+        ..Probe::default()
+    };
+    let Some(mut desk) = desk_with("live-refused-primary", probe) else {
+        return;
+    };
+    desk.copy(&text("older"));
+    desk.put(&text("private"));
+    let live = Watched {
+        inner: X11Live::new(Some(&desk.display.1), desk.state.native_denylist()),
+        probe: Arc::clone(&desk.probe),
+    };
+    let event = live
+        .open(Instant::now() + Duration::from_secs(2))
+        .unwrap()
+        .unwrap()
+        .event()
+        .clone();
+    desk.state.note_refused("x11", &event);
+    desk.state.keeping_refusal(|| {
+        desk.state.forget_last_capture();
+        // Another program's copy, which the restore does not replace.
+        desk.probe.writes.fetch_add(1, Ordering::SeqCst);
+        desk.state
+            .restore_write(&text("selected"), false, || Ok::<(), ()>(()))
+            .unwrap();
+    });
+    let token = desk.state.refusal().and_then(|refused| refused.token);
+    assert_eq!(token, None);
 }
 
 /// Windows asks first, then writes on its own, which can fail.
@@ -1097,4 +1139,97 @@ fn a_pending_paste_restore_does_not_bring_a_removed_companion_picture_back() {
         !formats.iter().any(|mime| mime == "image/png"),
         "{formats:?}"
     );
+}
+
+/// The X11 paste engine restores what was there, a refused copy included.
+#[test]
+fn a_refused_copy_put_back_by_an_x11_paste_keeps_its_offer() {
+    let Some(mut desk) = desk("live-refused-x11-paste") else {
+        return;
+    };
+    let mut config = clipmonger_core::Config::default();
+    config.popup.restore_clipboard = true;
+    desk.state.set_config(config);
+    desk.copy(&text("older"));
+    desk.app.write(&text("private")).unwrap();
+    let event = loop {
+        if let Some(event) = desk.monitor.poll(Duration::from_secs(2)).unwrap().pop() {
+            break event;
+        }
+    };
+    desk.state.note_refused("x11", &event);
+    let refused_as = |desk: &Desk| desk.state.refusal().and_then(|refused| refused.token);
+    let before = refused_as(&desk).unwrap();
+
+    let (conn, screen) = x11rb::connect(Some(&desk.display.1)).unwrap();
+    let window = conn.generate_id().unwrap();
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        conn.setup().roots[screen].root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        0,
+        &CreateWindowAux::new(),
+    )
+    .unwrap()
+    .check()
+    .unwrap();
+    let target = clipmonger_platform::types::PasteTarget {
+        app: clipmonger_platform::types::AppId {
+            exe: "editor".into(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: clipmonger_platform::types::PlatformHandle::X11Window(u64::from(window)),
+        captured_ms: super::now_ms(),
+    };
+    let display = desk.display.1.clone();
+    // The monitor runs beside the paste, as in the daemon: read late, the
+    // event of the pasted clip would show what was restored since.
+    let mut stored = false;
+    let state = &desk.state;
+    std::thread::scope(|scope| {
+        let paste = scope.spawn(|| {
+            state.deliver_x11_with_factory(uuid::Uuid::now_v7(), &target, &text("pasted"), || {
+                Ok(Box::new(clipmonger_backend_x11::X11Paste::connect(Some(
+                    &display,
+                ))?))
+            })
+        });
+        while !paste.is_finished() {
+            for event in desk.monitor.poll(Duration::from_millis(10)).unwrap() {
+                stored |= state
+                    .capture_event("x11", &event, &desk.reader, |_| {})
+                    .unwrap();
+            }
+        }
+        paste.join().unwrap().unwrap();
+    });
+    assert_eq!(desk.holds_text(), "private");
+
+    // Named anew: the restore is another claim of the clipboard.
+    let restored = refused_as(&desk);
+    assert!(
+        restored.is_some() && restored.as_ref() != Some(&before),
+        "{restored:?}"
+    );
+    for event in desk.monitor.poll(Duration::from_millis(300)).unwrap() {
+        stored |= desk
+            .state
+            .capture_event("x11", &event, &desk.reader, |_| {})
+            .unwrap();
+    }
+    assert!(!stored, "neither the paste nor the restore is a copy");
+    assert_eq!(desk.ids().len(), 1);
+    assert_eq!(refused_as(&desk), restored);
+    let reply = desk
+        .state
+        .handle("clipboard.clear_refused", &json!({}))
+        .unwrap();
+    assert_eq!(reply["clipboard"], "emptied", "{reply}");
 }
