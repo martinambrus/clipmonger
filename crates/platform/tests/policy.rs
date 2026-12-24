@@ -298,3 +298,44 @@ fn desktop_program_entries_without_a_name_match_nothing() {
         }
     }
 }
+
+#[test]
+fn a_write_matches_every_number_finishing_it_can_give() {
+    for (number, ours) in [(9, false), (10, true), (12, true), (13, true), (14, false)] {
+        let mut reg = SuppressionRegistry::new();
+        let id = reg.register_pending("h".into(), 1000);
+        reg.finalize_pending_span(id, 10, 3);
+        let state = number.to_string();
+        assert_eq!(reg.expects_sequence(&state, 1001), ours, "{number}");
+        assert_eq!(
+            reg.should_suppress("h", Some(&state), 1001),
+            ours,
+            "{number}"
+        );
+        assert!(
+            !reg.should_suppress("h", Some(&state), 1001),
+            "consumed once"
+        );
+    }
+}
+
+#[test]
+fn a_restore_is_known_by_its_number_alone() {
+    for (number, ours) in [(9, false), (10, true), (13, true), (14, false)] {
+        let mut reg = SuppressionRegistry::new();
+        let id = reg.register_restore(1000);
+        let state = number.to_string();
+        assert!(!reg.consume_restore(&state, 1001), "not numbered yet");
+        reg.finalize_pending_span(id, 10, 3);
+        assert_eq!(reg.expects_sequence(&state, 1001), ours, "{number}");
+        assert_eq!(reg.consume_restore(&state, 1001), ours, "{number}");
+        assert!(!reg.consume_restore(&state, 1001), "consumed once");
+        assert_eq!(reg.suppressed_count(), u64::from(ours));
+    }
+    // A write known by its content is left to the content check.
+    let mut reg = SuppressionRegistry::new();
+    let id = reg.register_pending("h".into(), 1000);
+    reg.finalize_pending_span(id, 10, 0);
+    assert!(!reg.consume_restore("10", 1001));
+    assert!(reg.should_suppress("h", Some("10"), 1001));
+}

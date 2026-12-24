@@ -3444,10 +3444,10 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         })
     }
 
-    fn written(&self, id: u64, sequence: Option<u32>) {
+    fn written(&self, id: u64, sequence: Option<u32>, synthesised: u32) {
         if let Ok(mut registry) = self.0.self_writes.lock() {
             if let Some(sequence) = sequence {
-                registry.finalize_pending(id, sequence.to_string());
+                registry.finalize_pending_span(id, sequence, synthesised);
             } else {
                 registry.cancel_tracked(id);
             }
@@ -3477,9 +3477,11 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         saved_file_list: Option<&[u8]>,
         sequence: Option<u32>,
     ) {
-        if let Some(projected) = self.saved_payloads(saved, name_for_id, saved_file_list) {
-            self.0.restore_made(&projected, sequence);
-        }
+        // Also without a description: the restore happened, and a refused copy
+        // it put back stays refused.
+        let projected = self.saved_payloads(saved, name_for_id, saved_file_list);
+        self.0
+            .restore_made(&projected.unwrap_or_default(), sequence);
     }
 
     fn snapshot_file_limit(&self) -> Option<u64> {
@@ -3489,30 +3491,11 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
 
     fn begin_restore(
         &self,
-        saved: &[(u32, Vec<u8>)],
-        name_for_id: &dyn Fn(u32) -> Option<String>,
-        saved_file_list: Option<&[u8]>,
+        _saved: &[(u32, Vec<u8>)],
+        _name_for_id: &dyn Fn(u32) -> Option<String>,
+        _saved_file_list: Option<&[u8]>,
     ) -> Option<u64> {
-        self.0.forget_last_capture();
-        let cfg = self.0.config.lock().ok()?;
-        let mut projected = clipmonger_backend_windows::transfer::project_saved_snapshot_with_file(
-            saved,
-            name_for_id,
-            cfg.monitor.max_bytes,
-            |mime| wanted_capture_mime(mime, &cfg),
-            saved_file_list,
-        )?;
-        let mime_identity = limited_mime_identity(&projected);
-        let hash = filtered_write_hash(&mut projected, &cfg.monitor);
-        let all_limited = projected.is_empty();
-        drop(cfg);
-        self.0.self_writes.lock().ok().map(|mut registry| {
-            let id = registry.register_pending(hash.clone(), self.0.self_write_now());
-            if all_limited {
-                registry.register_hash_alias(id, hash, mime_identity);
-            }
-            id
-        })
+        self.0.expect_restore()
     }
 }
 
@@ -3847,6 +3830,17 @@ impl DaemonState {
     /// Replace the stored config (call once at startup with the loaded one).
     pub fn set_config(&self, config: clipmonger_core::Config) {
         self.publish_config(config);
+    }
+
+    /// Expect a paste restore of the Windows clipboard, to be numbered with
+    /// `finalize_pending_span`. Its content was there before, so nothing about
+    /// it has to be known to leave it out of the history.
+    #[cfg(any(all(windows, feature = "backend-windows"), all(test, linux_x11)))]
+    fn expect_restore(&self) -> Option<u64> {
+        self.forget_last_capture();
+        let now = self.self_write_now();
+        let mut registry = self.self_writes.lock().ok()?;
+        Some(registry.register_restore(now))
     }
 
     /// Live Windows capture exclusions; None means the config lock failed.
@@ -5614,6 +5608,14 @@ impl DaemonState {
         }))
     }
 
+    fn restored_write(&self, event: &clipmonger_platform::types::CaptureEvent) -> bool {
+        event.native_sequence.is_some_and(|sequence| {
+            self.self_writes.lock().is_ok_and(|mut registry| {
+                registry.consume_restore(&sequence.to_string(), self.self_write_now())
+            })
+        })
+    }
+
     fn capture_read_allowed<T: clipmonger_platform::traits::ClipboardTransfer>(
         &self,
         origin: &str,
@@ -5627,6 +5629,11 @@ impl DaemonState {
         }
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
             self.remember_sensitive_selection(transfer, event.origin);
+        }
+        // A paste restore of ours, which may be a refused copy: left alone
+        // before anything of it is read or judged.
+        if origin == "windows" && self.restored_write(event) {
+            return Ok(None);
         }
         let _push = self.hold_note_push();
         let primary = event.origin == clipmonger_platform::types::CaptureOrigin::Primary;
@@ -9923,7 +9930,7 @@ mod tests {
         let id = observer
             .begin(&[("text/plain".into(), b"stored value".to_vec())])
             .unwrap();
-        observer.written(id, Some(42));
+        observer.written(id, Some(42), 0);
         assert_all_limited_echo(&state, "windows", Some(42));
         let raw: Vec<u8> = "stored value\0"
             .encode_utf16()
@@ -9932,9 +9939,24 @@ mod tests {
         let id = observer
             .begin_restore(&[(13, raw)], &|_| None, None)
             .unwrap();
-        observer.written(id, Some(43));
+        observer.written(id, Some(43), 0);
         assert_all_limited_echo(&state, "windows", Some(43));
         assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 2);
+    }
+
+    #[cfg(all(windows, feature = "backend-windows"))]
+    #[test]
+    fn a_restore_that_cannot_be_described_is_still_expected() {
+        use clipmonger_backend_windows::paste::ClipboardWriteObserver as _;
+        let (_dir, state) = fresh_state("undescribed-restore");
+        let observer = super::WindowsWriteObserver(&state);
+        // A format with no portable description.
+        let id = observer
+            .begin_restore(&[(2, vec![0; 4])], &|_| None, None)
+            .unwrap();
+        observer.written(id, Some(10), 2);
+        assert_all_limited_echo(&state, "windows", Some(12));
+        assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
     }
 
     #[test]
@@ -10813,7 +10835,7 @@ mod tests {
         )];
         let observer = super::WindowsWriteObserver(&state);
         let id = observer.begin(&payloads).unwrap();
-        observer.written(id, Some(42));
+        observer.written(id, Some(42), 0);
         let transfer = FakeTransfer::new(
             vec!["text/plain".into()],
             [("text/plain".into(), b"temporary value".to_vec())]
@@ -10874,7 +10896,7 @@ mod tests {
             sensitive: false,
         };
         let id = observer.begin(&payloads).unwrap();
-        observer.written(id, Some(42));
+        observer.written(id, Some(42), 0);
         assert!(!state
             .capture_event("windows", &event, &transfer, |_| {})
             .unwrap());
@@ -10887,7 +10909,7 @@ mod tests {
         let id = observer
             .begin_restore(&[(15, raw)], &|_| None, None)
             .unwrap();
-        observer.written(id, Some(42));
+        observer.written(id, Some(42), 0);
         assert!(!state
             .capture_event("windows", &event, &transfer, |_| {})
             .unwrap());
