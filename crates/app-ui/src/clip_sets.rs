@@ -65,6 +65,15 @@ enum Key {
     Permanent(Uuid),
 }
 
+/// Where the selection was, to return to it after the rows are read again.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    key: Key,
+    /// The selected clip's row, when a clip is selected.
+    row: usize,
+    open_set: usize,
+}
+
 /// The `sets` layout state.
 #[derive(Debug)]
 pub struct ClipSets {
@@ -297,6 +306,51 @@ impl ClipSets {
     pub fn selected(&self) -> Option<Item> {
         let items = self.items();
         self.selected_index(&items).map(|index| items[index])
+    }
+
+    /// The selection to keep over a new scan; `None` when there is nothing
+    /// the next scan would not select by itself.
+    #[must_use]
+    pub fn place(&self) -> Option<Place> {
+        let item = self.selected()?;
+        let row = match item {
+            Item::Pinned(row) | Item::Clip(row) => row,
+            _ => {
+                self.selected?;
+                0
+            }
+        };
+        Some(Place {
+            key: self.key_of(item)?,
+            row,
+            open_set: self.open_set,
+        })
+    }
+
+    /// Return to `place` with the rows of the new scan loaded so far. `false`
+    /// while its clip may still come with more of them. A clip that is gone
+    /// gives way to the row now in its position.
+    pub fn return_to(&mut self, place: Place) -> bool {
+        let last_set = self.set_count().saturating_sub(1);
+        let open_set = place.open_set.min(last_set);
+        let Key::Row(id) = place.key else {
+            self.open_set = open_set;
+            self.selected = Some(place.key);
+            return true;
+        };
+        let found = self.rows.iter().position(|row| row.id == id);
+        // New clips push it down: look up to one set past its old row.
+        if found.is_none() && self.more && self.rows.len() < place.row + self.per_set {
+            return false;
+        }
+        let index = found.or_else(|| Some(place.row.min(self.rows.len().checked_sub(1)?)));
+        if let Some(index) = index {
+            self.selected = Some(Key::Row(self.rows[index].id));
+            self.open_set = index
+                .checked_sub(self.pinned)
+                .map_or(open_set, |loose| loose / self.per_set);
+        }
+        true
     }
 
     /// Select line `index` of `items`.

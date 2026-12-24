@@ -7,7 +7,7 @@ use clipmonger_ipc::proto::methods::{
 };
 
 /// Rows on one page of search results, the same as a page of history.
-const RESULT_PAGE_ROWS: usize = 32;
+pub(super) const RESULT_PAGE_ROWS: usize = 32;
 
 // These flags represent independent request and coverage properties.
 #[allow(clippy::struct_excessive_bools)]

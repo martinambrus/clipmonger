@@ -880,6 +880,18 @@ impl PopupApp {
         }
     }
 
+    /// Read the next history page; the list shows that it is loading.
+    pub(super) fn read_next_page(&mut self) {
+        self.compact.next_page();
+        if let Some(thumbs) = &mut self.thumbnails {
+            thumbs.revoke_visibility();
+        }
+        self.vm.set_compact_rows(Vec::new());
+        if let Some(cmd) = self.compact.command() {
+            self.send(cmd);
+        }
+    }
+
     /// Render the popup window contents.
     #[allow(clippy::too_many_lines)]
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
@@ -890,6 +902,16 @@ impl PopupApp {
             return;
         }
         let events = ui.input(|input| input.events.clone());
+        // A key or a button press is the user moving, whatever it does next.
+        if events.iter().any(|event| match event {
+            egui::Event::Key { key, pressed, .. } => {
+                *pressed && !super::popup_keys_ui::is_modifier(*key)
+            }
+            egui::Event::PointerButton { pressed, .. } => *pressed,
+            _ => false,
+        }) {
+            self.drop_place();
+        }
         // Also the pass that closes the editor keeps its keys from the list.
         let editing = self.edit.is_some();
         // The Escape that closes this form must not also close the popup.
@@ -1437,14 +1459,7 @@ impl PopupApp {
                 self.request_reveal(ui.ctx());
             }
         } else if next_page {
-            self.compact.next_page();
-            if let Some(thumbs) = &mut self.thumbnails {
-                thumbs.revoke_visibility();
-            }
-            self.vm.set_compact_rows(Vec::new());
-            if let Some(cmd) = self.compact.command() {
-                self.send(cmd);
-            }
+            self.read_next_page();
         }
         if footer_actions.clear_refused {
             self.send(ipc_bridge::UiCmd::ClearRefused);

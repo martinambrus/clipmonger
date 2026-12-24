@@ -8,6 +8,7 @@ mod auto_group_tests;
 mod colour_ui;
 mod compact;
 mod edit_ui;
+mod keep_ui;
 mod marks_ui;
 mod paste_as_ui;
 mod paste_methods_ui;
@@ -259,6 +260,8 @@ pub struct PopupApp {
     sets: crate::clip_sets::ClipSets,
     /// `popup.layout` is `sets` (the default), as last applied.
     sets_layout: bool,
+    /// The selection to return to when the rows of the daemon's news arrive.
+    kept: Option<keep_ui::Kept>,
     /// Scroll the selected line of the `sets` layout into view.
     sets_reveal: bool,
     auto_group: auto_group::AutoGroup,
@@ -352,6 +355,7 @@ impl PopupApp {
             compact: compact::Compact::new(),
             sets: crate::clip_sets::ClipSets::default(),
             sets_layout: true,
+            kept: None,
             sets_reveal: false,
             auto_group: auto_group::AutoGroup::default(),
             make_permanent: None,
@@ -472,6 +476,7 @@ impl PopupApp {
         let is_open = self.shell.desired().popup_open;
         if was_open != is_open {
             self.pending_click = None;
+            self.kept = None;
         }
         if is_open {
             if let Some(activation) = activation {
@@ -646,6 +651,7 @@ impl PopupApp {
     }
 
     fn reset_compact(&mut self, restore: bool) {
+        self.kept = None;
         if restore {
             self.vm.set_current(None);
             self.marks.clear();
@@ -881,7 +887,10 @@ impl PopupApp {
                     self.send(cancel);
                 }
                 if expired {
+                    // Not the user's doing: the place to return to stays.
+                    let kept = self.kept.take();
                     self.reset_compact(false);
+                    self.kept = kept;
                     rows = None;
                 }
                 if self.compact.needs_fuzzy_fallback()
@@ -900,6 +909,7 @@ impl PopupApp {
                     }
                     self.vm.set_compact_rows(rows);
                     self.vm.set_result_total(self.compact.results_total());
+                    self.return_to_place();
                 }
             }
             UiEvent::CompactCurrent(tag, outcome) => {
@@ -1366,7 +1376,7 @@ impl PopupApp {
             }
             UiEvent::HistoryChanged => {
                 if self.shell.desired().popup_open {
-                    self.feed(Event::Refresh);
+                    self.refresh_keeping_place();
                 }
             }
             UiEvent::ShowPopup(push) if !self.qr.visible() && self.cycles_on(&push) => {
@@ -1560,6 +1570,7 @@ impl PopupApp {
     /// Move the selection down one row; with a hotkey that has modifiers,
     /// arm "release to paste" ([`Self::watch_cycle_release`]).
     fn cycle_down(&mut self) {
+        self.drop_place();
         if self.sets_layout {
             self.sets.next_clip();
             self.sets_reveal = true;
