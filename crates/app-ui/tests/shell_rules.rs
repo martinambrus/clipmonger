@@ -663,7 +663,7 @@ fn r1_hotkey_push_while_closed_opens_with_the_press_context() {
         ),
         Case::new("a second press after a hide opens again", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, Event::Dismiss, hide(), &[open(false), no_ctx()])
+            .ev(200, Event::Dismiss, back(7), &[open(false), no_ctx()])
             .ev(300, hotkey(8, 10), open_seq(), &[open(true), ctx(8, 10)]),
         Case::new("the press time is not a deadline", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
@@ -695,11 +695,11 @@ fn r2_request_push_while_closed_opens_with_target_only() {
         ),
         Case::new("no context left over from a hotkey press", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, Event::Dismiss, hide(), &[open(false), no_ctx()])
+            .ev(200, Event::Dismiss, back(7), &[open(false), no_ctx()])
             .ev(300, request(), open_seq(), &[open(true)]),
         Case::new("a request after a toggle hide has no context", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, toggle(8, 10), hide(), &[open(false), no_ctx()])
+            .ev(200, toggle(8, 10), back(7), &[open(false), no_ctx()])
             .ev(300, request(), open_seq(), &[open(true)]),
         Case::new(
             "a toggle that found the popup closed leaves no gesture",
@@ -827,7 +827,7 @@ fn r5_toggle_push() {
     run(vec![
         Case::new("open: hides and clears the context", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, toggle(8, 10), hide(), &[open(false), no_ctx()]),
+            .ev(200, toggle(8, 10), back(7), &[open(false), no_ctx()]),
         Case::new("open without context: hides", true).ev(
             100,
             toggle(8, 10),
@@ -854,18 +854,18 @@ fn r5_toggle_push() {
         ),
         Case::new("the toggle gesture is not kept for the next request", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, toggle(8, 10), hide(), &[open(false), no_ctx()])
+            .ev(200, toggle(8, 10), back(7), &[open(false), no_ctx()])
             .ev(300, request(), open_seq(), &[open(true)]),
         Case::new(
             "a hotkey push after a toggle hide opens with its own context",
             false,
         )
         .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-        .ev(200, toggle(8, 10), hide(), &[open(false), no_ctx()])
+        .ev(200, toggle(8, 10), back(7), &[open(false), no_ctx()])
         .ev(300, hotkey(11, 12), open_seq(), &[open(true), ctx(11, 12)]),
         Case::new("a toggle hide and a toggle that finds it closed", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, toggle(8, 10), hide(), &[open(false), no_ctx()])
+            .ev(200, toggle(8, 10), back(7), &[open(false), no_ctx()])
             .ev(300, toggle(8, 10), nothing(), &[])
             .inert(),
     ]);
@@ -875,15 +875,76 @@ fn r5_toggle_push() {
 // R6, R7: hides
 // ---------------------------------------------------------------------------
 
+/// The effects of a hide the user asked for in a popup that knows its program.
+fn back(target: u64) -> Vec<Effect> {
+    vec![Effect::ReturnTo(target), Effect::Hide]
+}
+
+#[test]
+fn closing_the_popup_returns_to_the_program_of_the_press() {
+    let mut cases = Vec::new();
+    for (label, event) in [
+        ("Esc", Event::Dismiss),
+        ("close request", Event::CloseRequest),
+        ("toggle push", toggle(8, 10)),
+        ("tray toggle", Event::TrayToggle),
+    ] {
+        cases.push(
+            Case::new(&format!("{label} returns"), false)
+                .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
+                .ev(1_000, event.clone(), back(7), &[open(false), no_ctx()]),
+        );
+        cases.push(Case::new(&format!("{label} without a target"), true).ev(
+            100,
+            event,
+            hide(),
+            &[open(false)],
+        ));
+    }
+    for (label, event, effects) in [
+        ("focus loss", Event::FocusLost, hide()),
+        ("move to Settings", Event::ToSettings, hide()),
+        ("pick", pick(1), sent(1, 7, Some(9))),
+    ] {
+        cases.push(
+            Case::new(&format!("{label} does not return"), false)
+                .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
+                .ev(1_000, event, effects, &[open(false), no_ctx()]),
+        );
+    }
+    run(cases);
+}
+
+#[test]
+fn a_toggle_opens_a_closed_popup_only_where_asked_to() {
+    let mut shell = Shell::new(false).with_toggle_opening(true);
+    assert_eq!(shell.handle(toggle(8, 10), 100), open_seq());
+    assert!(shell.desired().popup_open);
+    assert_eq!(
+        shell.context(),
+        Context {
+            target: Some(8),
+            gesture: Some(10)
+        }
+    );
+    // The next one closes it again.
+    assert_eq!(shell.handle(toggle(1, 2), 200), back(8));
+    assert!(!shell.desired().popup_open);
+
+    let mut shell = Shell::new(false).with_toggle_opening(false);
+    assert_eq!(shell.handle(toggle(8, 10), 100), nothing());
+    assert!(!shell.desired().popup_open);
+}
+
 /// Every way to hide an open popup that was opened by the press (7, 9), with
 /// the effects it returns.
 fn hide_kinds() -> Vec<(&'static str, Event, Vec<Effect>)> {
     vec![
-        ("Esc", Event::Dismiss, hide()),
-        ("close request", Event::CloseRequest, hide()),
+        ("Esc", Event::Dismiss, back(7)),
+        ("close request", Event::CloseRequest, back(7)),
         ("focus loss", Event::FocusLost, hide()),
-        ("tray toggle", Event::TrayToggle, hide()),
-        ("toggle push", toggle(8, 10), hide()),
+        ("tray toggle", Event::TrayToggle, back(7)),
+        ("toggle push", toggle(8, 10), back(7)),
         ("pick with a target", pick(1), sent(1, 7, Some(9))),
     ]
 }
@@ -913,7 +974,7 @@ fn r6_every_hide_clears_the_context() {
     cases.push(
         Case::new("the context is gone for a later request", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, Event::CloseRequest, hide(), &[open(false), no_ctx()])
+            .ev(200, Event::CloseRequest, back(7), &[open(false), no_ctx()])
             .ev(300, request(), open_seq(), &[open(true)]),
     );
     run(cases);
@@ -1005,7 +1066,7 @@ fn r8_tray_toggle() {
     run(vec![
         Case::new("open: hides and clears the context", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, Event::TrayToggle, hide(), &[open(false), no_ctx()]),
+            .ev(200, Event::TrayToggle, back(7), &[open(false), no_ctx()]),
         Case::new("closed: opens without context", false).ev(
             100,
             Event::TrayToggle,
@@ -1140,7 +1201,7 @@ fn r8_only_a_focus_loss_hide_is_guarded() {
         )
         .ev(1_000, Event::FocusLost, hide(), &[open(false)])
         .ev(1_050, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-        .ev(1_100, Event::Dismiss, hide(), &[open(false), no_ctx()])
+        .ev(1_100, Event::Dismiss, back(7), &[open(false), no_ctx()])
         .ev(1_150, Event::TrayToggle, open_seq(), &[open(true)]),
     );
     run(cases);
@@ -1225,7 +1286,7 @@ fn r9_pick_with_a_target_pastes_at_once() {
             .inert(),
         Case::new("a pick after a request press uses the new context", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(200, Event::Dismiss, hide(), &[open(false), no_ctx()])
+            .ev(200, Event::Dismiss, back(7), &[open(false), no_ctx()])
             .ev(300, request(), open_seq(), &[open(true)])
             .ev(400, pick(4), deferred(), &[open(false)]),
     ]);
@@ -1498,7 +1559,7 @@ fn r11_quit_waits_for_the_stop_reply_or_six_seconds() {
         Case::new("the timer runs while the popup is used", false)
             .ev(100, Event::Quit, stop(), &[due(6_100)])
             .ev(200, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-            .ev(300, Event::Dismiss, hide(), &[open(false), no_ctx()])
+            .ev(300, Event::Dismiss, back(7), &[open(false), no_ctx()])
             .tick(6_099, nothing(), &[])
             .tick(6_100, nothing(), &[exit(), no_due()]),
     ]);
@@ -1918,9 +1979,15 @@ fn r14_every_open_drops_a_waiting_paste() {
             if confirmed {
                 case = case.ev(20, Event::Hidden, nothing(), &[due(170)]);
             }
+            // Only the hotkey push brought a program to return to.
+            let dismissed = if label == "hotkey push" {
+                back(7)
+            } else {
+                hide()
+            };
             cases.push(
                 case.ev(100, event.clone(), open_seq(), &changes)
-                    .ev(200, Event::Dismiss, hide(), &[open(false), no_ctx()])
+                    .ev(200, Event::Dismiss, dismissed, &[open(false), no_ctx()])
                     .ev(300, Event::Hidden, nothing(), &[])
                     .tick(10_000, nothing(), &[]),
             );
@@ -1993,7 +2060,7 @@ fn r15_settings_open_and_close_change_only_the_settings_flag() {
             .ev(100, Event::SettingsOpen, nothing(), &[settings(true)])
             .ev(200, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
             .ev(300, hotkey(8, 10), raise_and_open(), &[ctx(8, 10)])
-            .ev(400, toggle(1, 2), hide(), &[open(false), no_ctx()]),
+            .ev(400, toggle(1, 2), back(8), &[open(false), no_ctx()]),
         Case::new("the settings window does not stop a focus-loss hide", true)
             .ev(100, Event::SettingsOpen, nothing(), &[settings(true)])
             .ev(200, Event::FocusLost, hide(), &[open(false)]),
@@ -2058,7 +2125,7 @@ fn r16_desired_is_open_settings_and_exit() {
     run(vec![Case::new("every field moves on its own", false)
         .ev(10, Event::SettingsOpen, nothing(), &[settings(true)])
         .ev(20, hotkey(1, 2), open_seq(), &[open(true), ctx(1, 2)])
-        .ev(30, Event::Dismiss, hide(), &[open(false), no_ctx()])
+        .ev(30, Event::Dismiss, back(1), &[open(false), no_ctx()])
         .ev(40, Event::SettingsClose, nothing(), &[settings(false)])
         .ev(50, request(), open_seq(), &[open(true)])
         .ev(60, stopped(), nothing(), &[exit()])]);
@@ -2106,7 +2173,7 @@ fn error_line_events() {
         Case::new("a hide keeps the line", false)
             .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
             .ev(200, error_ev("boom"), nothing(), &[err("boom")])
-            .ev(300, Event::Dismiss, hide(), &[open(false), no_ctx()]),
+            .ev(300, Event::Dismiss, back(7), &[open(false), no_ctx()]),
         Case::new("an offline reply keeps the line", true)
             .ev(100, error_ev("boom"), nothing(), &[err("boom")])
             .ev(200, offline_ev("down"), nothing(), &[offline(true)]),
@@ -2232,7 +2299,7 @@ fn events_in_the_wrong_state_change_nothing() {
         cases.push(
             Case::new(&format!("{label} after a hide"), false)
                 .ev(100, hotkey(7, 9), open_seq(), &[open(true), ctx(7, 9)])
-                .ev(200, Event::Dismiss, hide(), &[open(false), no_ctx()])
+                .ev(200, Event::Dismiss, back(7), &[open(false), no_ctx()])
                 .ev(300, event, nothing(), &[])
                 .inert(),
         );

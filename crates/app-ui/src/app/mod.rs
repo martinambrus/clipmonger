@@ -195,6 +195,9 @@ pub struct PopupApp {
     tray: Box<TrayPoll>,
     /// The Settings window is to be brought forward.
     settings_raise: bool,
+    /// The program the last [`Effect::ReturnTo`] named.
+    #[cfg(test)]
+    returned_to: Option<u64>,
     /// What the tray's "Permanent clips" submenu lists.
     tray_permanents: PermanentsMenu,
     _hold: Option<Box<dyn Any>>,
@@ -307,7 +310,7 @@ impl PopupApp {
         } = parts;
         let now = Instant::now();
         let mut app = Self {
-            shell: Shell::new(open),
+            shell: Shell::new(open).with_toggle_opening(cfg!(target_os = "macos")),
             vm: popup::PopupVm::new(),
             config: Arc::new(Mutex::new(ConfigWindowState::new(profile))),
             cmds,
@@ -315,6 +318,8 @@ impl PopupApp {
             pending_event: None,
             tray,
             settings_raise: false,
+            #[cfg(test)]
+            returned_to: None,
             tray_permanents: PermanentsMenu::default(),
             _hold: hold,
             allow_foreground,
@@ -459,7 +464,8 @@ impl PopupApp {
         // The group to open on, for the openings the user asks for. A tray
         // click names none.
         let auto_group = match &event {
-            Event::Bridge(UiEvent::ShowPopup(show)) if !show.toggle => Some(show.group.clone()),
+            // A toggle that hides is dropped below: it has no `SelectNewest`.
+            Event::Bridge(UiEvent::ShowPopup(show)) => Some(show.group.clone()),
             Event::TrayToggle => Some(None),
             _ => None,
         };
@@ -550,8 +556,9 @@ impl PopupApp {
     /// Apply shell effects in order: `Send` goes to the bridge (and is traced
     /// as `Paste { target }` when it is a `PasteClipTo` or an `ExecPermanent`,
     /// with `target` true when it names a window);
-    /// `AllowForeground` calls the `allow_foreground` hook; `Hide` clears a
-    /// pending activation and `Raise` sets it; `ClearSearch` empties the search
+    /// `AllowForeground` calls the `allow_foreground` hook; `ReturnTo`
+    /// activates that program on macOS and does nothing elsewhere; `Hide`
+    /// clears a pending activation and `Raise` sets it; `ClearSearch` empties the search
     /// text and selects row 0;
     /// `SelectNewest` selects row 0; `FocusSearch` sets `focus_search`;
     /// `ApplyTheme` stores `dark` and, when present, the font scale in the
@@ -600,6 +607,16 @@ impl PopupApp {
                     if let Some(pid) = paste_target {
                         clipmonger_backend_macos::ui::activate_pid(pid);
                     }
+                }
+                Effect::ReturnTo(pid) => {
+                    #[cfg(test)]
+                    {
+                        self.returned_to = Some(pid);
+                    }
+                    #[cfg(target_os = "macos")]
+                    clipmonger_backend_macos::ui::activate_pid(pid);
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = pid;
                 }
                 Effect::Hide => self.pending_activation = false,
                 Effect::Raise => self.pending_activation = true,
@@ -1537,8 +1554,7 @@ impl PopupApp {
             config.filter.clear();
             config.rule_focus = Some(program);
         }
-        self.settings_raise = true;
-        self.feed(Event::Dismiss);
+        self.feed(Event::ToSettings);
     }
 
     /// Focus loss, as an edge on the popup window's focus. While the shell is

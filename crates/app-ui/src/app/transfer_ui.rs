@@ -83,8 +83,7 @@ impl PopupApp {
             config.transfer.export_group(group);
         }
         self.send(UiCmd::DbInfo(false));
-        self.settings_raise = true;
-        self.feed(crate::shell::Event::Dismiss);
+        self.feed(crate::shell::Event::ToSettings);
     }
 }
 

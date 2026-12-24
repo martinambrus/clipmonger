@@ -974,7 +974,9 @@ fn rule_push_toggle_while_open_hides() {
     assert_eq!(rig.context(), PasteContext::default());
 }
 
-// rule 2: a toggle push while closed does nothing
+// rule 2: a toggle push while closed does nothing. macOS opens instead, see
+// `Shell::with_toggle_opening`.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn rule_push_toggle_while_closed_does_nothing() {
     let mut rig = Rig::closed();

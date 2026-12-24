@@ -328,6 +328,21 @@ fn picked() -> Vec<Effect> {
     vec![Effect::AllowForeground, Effect::Hide]
 }
 
+/// The effects of a pick in a popup that knows its program: back to it
+/// first, as the UI may stay the active app behind the Settings window.
+fn picked_over(target: u64) -> Vec<Effect> {
+    vec![
+        Effect::AllowForeground,
+        Effect::ReturnTo(target),
+        Effect::Hide,
+    ]
+}
+
+/// The hide the user asked for in a popup that knows its program.
+fn back(target: u64) -> Vec<Effect> {
+    vec![Effect::ReturnTo(target), Effect::Hide]
+}
+
 /// The open sequence.
 fn opened() -> Vec<Effect> {
     vec![
@@ -394,7 +409,7 @@ fn pick_cases() -> Vec<Case> {
             false,
         )
         .ev(0, hotkey(7, 9), opened(), &[open(true), ctx(7, 9)])
-        .ev(5, pick_perm(1), picked(), &[open(false), no_ctx()])
+        .ev(5, pick_perm(1), picked_over(7), &[open(false), no_ctx()])
         .ev(10, Event::Hidden, nothing(), &[due(160)])
         .tick(159, nothing(), &[])
         .tick(160, exec_in(1, Some(7), Some(9)), &[no_due()])
@@ -416,7 +431,7 @@ fn pick_cases() -> Vec<Case> {
                 }),
             ],
         )
-        .ev(5, pick_perm(1), picked(), &[open(false), no_ctx()])
+        .ev(5, pick_perm(1), picked_over(5), &[open(false), no_ctx()])
         .ev(10, Event::Hidden, nothing(), &[due(160)])
         .tick(160, exec_in(1, Some(5), None), &[no_due()]),
         // the error line is not a part of the hide
@@ -524,7 +539,7 @@ fn release_cases() -> Vec<Case> {
             .ev(10, Event::Hidden, nothing(), &[due(160)])
             .tick(160, exec(1), &[no_due()])
             .ev(200, hotkey(3, 4), opened(), &[open(true), ctx(3, 4)])
-            .ev(210, pick_perm(2), picked(), &[open(false), no_ctx()])
+            .ev(210, pick_perm(2), picked_over(3), &[open(false), no_ctx()])
             .ev(220, Event::Hidden, nothing(), &[due(370)])
             .tick(369, nothing(), &[])
             .tick(370, exec_in(2, Some(3), Some(4)), &[no_due()]),
@@ -570,18 +585,21 @@ fn dropped_by(
     effects: Vec<Effect>,
     changes: &[Then],
 ) -> Case {
+    // Only an opener that brought a target makes the later Esc return to it.
+    let dismissed = changes
+        .iter()
+        .find_map(|change| match change {
+            Then::Ctx(context) => context.target,
+            _ => None,
+        })
+        .map_or_else(|| vec![Effect::Hide], back);
     Case::new(name, true)
         .ev(0, pick_perm(1), picked(), &[open(false)])
         .ev(10, Event::Hidden, nothing(), &[due(160)])
         .ev(open_at, opener, effects, changes)
         .tick(160, nothing(), &[])
         .tick(1_000, nothing(), &[])
-        .ev(
-            1_001,
-            Event::Dismiss,
-            vec![Effect::Hide],
-            &[open(false), no_ctx()],
-        )
+        .ev(1_001, Event::Dismiss, dismissed, &[open(false), no_ctx()])
         .ev(1_002, Event::Hidden, nothing(), &[])
         .tick(1_200, nothing(), &[])
         .tick(100_000, nothing(), &[])
@@ -631,7 +649,7 @@ fn drop_cases() -> Vec<Case> {
             true,
         )
         .ev(0, hotkey(1, 2), raised(), &[ctx(1, 2)])
-        .ev(5, pick_perm(1), picked(), &[open(false), no_ctx()])
+        .ev(5, pick_perm(1), picked_over(1), &[open(false), no_ctx()])
         .ev(10, Event::Hidden, nothing(), &[due(160)])
         .tick(160, exec_in(1, Some(1), Some(2)), &[no_due()]),
     ]
@@ -713,7 +731,7 @@ fn interplay_cases() -> Vec<Case> {
             opened(),
             &[open(true), ctx(3, 4), no_due()],
         )
-        .ev(30, pick_perm(1), picked(), &[open(false), no_ctx()])
+        .ev(30, pick_perm(1), picked_over(3), &[open(false), no_ctx()])
         .ev(40, Event::Hidden, nothing(), &[due(190)])
         .tick(189, nothing(), &[])
         .tick(190, exec_in(1, Some(3), Some(4)), &[no_due()])
