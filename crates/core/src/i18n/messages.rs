@@ -30,6 +30,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "daemon.admin_consent_portable",
         "Enable Clipmonger in admin windows?\n\nYes = Windows UAC prompt to start the admin helper until Clipmonger exits (portable mode: nothing is installed).\nNo = ask again next time Clipmonger starts.",
     ),
+    (
+        "daemon.stub_preview",
+        "Too large — not saved ({limit} limit): {details}",
+    ),
+    ("daemon.stub_over", "{mime} (over {max} B)"),
+    ("daemon.stub_sized", "{mime} ({bytes} B)"),
+    ("daemon.stub_unknown", "{mime} (size unknown)"),
     ("cli.daemon_down", "daemon not running"),
     (
         "cli.clear_needs_yes",
@@ -295,7 +302,9 @@ pub fn counted(id: &str, count: impl Display) -> String {
     fill(text, &[("count", &count)])
 }
 
-fn fill(text: &str, values: &[(&str, &dyn Display)]) -> String {
+/// [`filled`] for a text that is already at hand.
+#[must_use]
+pub fn fill(text: &str, values: &[(&str, &dyn Display)]) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(open) = rest.find('{') {

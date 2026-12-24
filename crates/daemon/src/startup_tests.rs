@@ -197,7 +197,7 @@ fn fix1_oversize_identity_uses_all_formats_and_ignores_order_and_limit() {
     let (path, state) = state("legacy-stub");
     let store = state.store_read().unwrap();
     let store = store.as_ref().unwrap();
-    let preview = stub_preview(&entries, 8, false);
+    let preview = stub_preview(&entries, 8, false, false);
     let id = store_stub(
         store,
         "gnome",
@@ -231,7 +231,7 @@ fn fix1_oversize_identity_uses_all_formats_and_ignores_order_and_limit() {
         mime: "text/plain".into(),
         bytes_hint: Some(65),
     }];
-    let other_preview = stub_preview(&different, 8, false);
+    let other_preview = stub_preview(&different, 8, false, false);
     assert!(!store
         .contains_stub(
             &oversize_identity(&different),
@@ -574,7 +574,7 @@ fn fix1_incomplete_legacy_stub_labels_do_not_match_different_startup_metadata() 
                 })
                 .collect()
         };
-        let preview = stub_preview(&entries, 8, false);
+        let preview = stub_preview(&entries, 8, false, false);
         let id = store_stub(
             store,
             "gnome",
@@ -605,7 +605,7 @@ fn fix1_incomplete_legacy_stub_labels_do_not_match_different_startup_metadata() 
         let mut different = entries.clone();
         different.last_mut().unwrap().bytes_hint = Some(65);
         assert_eq!(
-            stub_preview(&different, 8, false),
+            stub_preview(&different, 8, false, false),
             preview,
             "legacy labels omit the distinguishing metadata"
         );
