@@ -259,13 +259,22 @@ reserved for the release that passes all seg-11 §5 gates.
 - A clip that you delete and copy again right away is stored. A paste no longer
   puts back something you have deleted.
 
-- The popup keeps your selection when the history changes while it is open.
+- The popup always opens with the newest clip selected and in view, and keeps
+  your selection when the history changes while it is open. **Down** while a
+  clip set still loads no longer stops **Enter** from pasting.
+
+- A `config.toml` that gets damaged while Clipmonger runs is kept as a copy
+  before a change in Settings replaces it.
+
+- **Open on the permanent group last used with the program in front** remembers
+  the window the popup was opened over.
 
 - Permanent clips are pasted into the window the popup was opened from.
 
 - Copies refused as private or by the ignore list stay out in more cases: when
-  their program quits at once, when they are larger than 1 MiB, and when another
-  program offers them again.
+  their program quits at once, when they are larger than 1 MiB, when another
+  program offers them again, and after a paste on macOS and Windows that puts
+  back the previous clipboard.
 
 - On X11, a paste no longer hangs when the X server stops answering. A refused
   mouse selection no longer blocks the plain paste hotkey.
