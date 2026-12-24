@@ -208,7 +208,8 @@ echo '{"text":"hello"}' | clipmonger-cli --profile-dir ~/.local/share/clipmonger
 ```
 
 Ctrl+C cancels a running export or import, removes its temporary files and
-exits with code 130. Press it again to end at once.
+exits with code 130; nothing is imported then. If the work had already finished,
+the command says so and exits with 0. Press Ctrl+C again to end at once.
 
 `config export` and `config import` do the same for the settings alone. `config
 import` lists each change and marks those that weaken privacy; `--yes` applies
