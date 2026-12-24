@@ -23,6 +23,8 @@ pub mod foreground;
 #[cfg(unix)]
 pub mod hotkeys;
 #[cfg(unix)]
+pub mod keys;
+#[cfg(unix)]
 pub mod monitor;
 #[cfg(unix)]
 pub mod paste;
@@ -44,11 +46,13 @@ pub use foreground::X11Foreground;
 #[cfg(unix)]
 pub use hotkeys::X11Hotkeys;
 #[cfg(unix)]
+pub use keys::XtestKeys;
+#[cfg(unix)]
 pub use live::X11Live;
 #[cfg(unix)]
 pub use monitor::{MonitorOpts, X11Monitor};
 #[cfg(unix)]
-pub use paste::X11Paste;
+pub use paste::{ClipboardSnapshot, X11Paste};
 #[cfg(unix)]
 pub use transfer::X11Transfer;
 
