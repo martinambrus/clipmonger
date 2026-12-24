@@ -272,10 +272,15 @@ pub fn text(id: &str) -> &str {
 }
 
 /// [`text`] with its `{name}` placeholders filled in, in one pass: a value
-/// that holds braces stays as it is.
+/// that holds braces stays as it is. A `count` value also picks the plural
+/// form.
 #[must_use]
 pub fn filled(id: &str, values: &[(&str, &dyn Display)]) -> String {
-    fill(text(id), values)
+    let text = match values.iter().find(|(name, _)| *name == "count") {
+        Some((_, count)) => super::plural(id, &count.to_string(), english(id).unwrap_or(id)),
+        None => text(id),
+    };
+    fill(text, values)
 }
 
 /// `id` with `{count}` filled in, in the plural form the language uses for it.
