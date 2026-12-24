@@ -69,3 +69,9 @@ fn reserved_mechanism_empty_tables() {
         assert!(!is_reserved(&chord, os), "v1 tables are empty (os={os})");
     }
 }
+
+#[test]
+fn bracket_keys_are_spelled_as_the_backends_expect() {
+    assert_eq!(parse("bracketleft").unwrap().key, "BracketLeft");
+    assert_eq!(parse("ctrl+BracketRight").unwrap().key, "BracketRight");
+}

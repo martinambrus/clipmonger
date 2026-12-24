@@ -90,11 +90,13 @@ fn norm_key(seg: &str) -> Result<String> {
     match lower.as_str() {
         "space" | "tab" | "enter" | "escape" | "backspace" | "delete" | "insert" | "home"
         | "end" | "comma" | "period" | "slash" | "semicolon" | "quote" | "backquote"
-        | "backslash" | "minus" | "equal" | "bracketleft" | "bracketright" => {
+        | "backslash" | "minus" | "equal" => {
             let mut name = lower;
             name[0..1].make_ascii_uppercase();
             Ok(name)
         }
+        "bracketleft" => Ok("BracketLeft".to_string()),
+        "bracketright" => Ok("BracketRight".to_string()),
         "pageup" => Ok("PageUp".to_string()),
         "pagedown" => Ok("PageDown".to_string()),
         "arrowup" => Ok("ArrowUp".to_string()),
