@@ -623,3 +623,17 @@ fn search_results_mark_macros() {
         );
     }
 }
+
+#[test]
+fn a_second_escape_closes_the_popup_when_no_state_push_came() {
+    for sets in [true, false] {
+        let mut rig = Rig::new(sets);
+        rig.open();
+        rig.state("running", None);
+        rig.key(egui::Key::Escape);
+        assert!(rig.open_now());
+        rig.key(egui::Key::Escape);
+        assert!(!rig.open_now(), "sets {sets}");
+        assert_eq!(rig.requests("macro.stop").len(), 1);
+    }
+}
