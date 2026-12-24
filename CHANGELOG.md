@@ -284,6 +284,16 @@ reserved for the release that passes all seg-11 §5 gates.
   program offers them again, and after a paste on macOS and Windows that puts
   back the previous clipboard.
 
+- **Windows: a refused copy no longer gets into the history after a paste.**
+  With **Restore clipboard after paste** on, a copy from an ignored program was
+  stored when the paste put it back on the clipboard.
+
+- Windows: the previous clipboard is also put back after you paste a picture,
+  and the clip put back after you delete the newest one is not captured again.
+
+- On X11, **Clear clipboard** stays available when a paste puts a refused copy
+  back on the clipboard.
+
 - GNOME extension: locking the screen or turning the extension off stops a paste
   that is still running. The system log no longer names the programs you copy
   from, and the extension's description says what it does with the clipboard.
