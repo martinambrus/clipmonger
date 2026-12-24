@@ -665,6 +665,7 @@ dependencies = [
 name = "clipmonger-core"
 version = "0.5.0"
 dependencies = [
+ "clipmonger-macrolib",
  "directories",
  "getrandom 0.4.3",
  "libc",

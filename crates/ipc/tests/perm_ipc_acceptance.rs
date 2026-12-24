@@ -32,6 +32,7 @@ where
 
 fn sample_clip() -> PermanentClip {
     PermanentClip {
+        run_in_shell: false,
         id: Uuid::now_v7(),
         group: "Work".to_string(),
         name: "Sig".to_string(),
@@ -83,12 +84,16 @@ fn i1_permanent_struct_roundtrips_and_wire_shapes() {
     assert_eq!(wire["permanents"][0]["group"], serde_json::json!("Work"));
 
     roundtrip(&PermanentCreateParams {
+        kind: None,
+        run_in_shell: false,
         group: "Work".to_string(),
         name: "Sig".to_string(),
         hotkey: Some("ctrl+alt+1".to_string()),
         body: "Regards, A".to_string(),
     });
     let no_key = PermanentCreateParams {
+        kind: None,
+        run_in_shell: false,
         group: "Work".to_string(),
         name: "Sig".to_string(),
         hotkey: None,
@@ -160,6 +165,7 @@ fn i1_permanent_struct_roundtrips_and_wire_shapes() {
     roundtrip(&PermanentGroupsResult { groups: Vec::new() });
 
     roundtrip(&PermanentGroupCreateParams {
+        system: false,
         name: "Work".to_string(),
     });
     roundtrip(&PermanentGroupCreateResult { created: true });

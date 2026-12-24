@@ -14,7 +14,7 @@
 //!   `list_perm_groups(&self) -> Result<Vec<PermGroup>, CoreError>`
 //!   `create_perm_group(&self, name) -> Result<bool, CoreError>`
 //!   `delete_perm_group(&self, name) -> Result<bool, CoreError>`
-//! Freeze: P-F2 alphabetical, P-F3 Macro/System rejected at update with
+//! Freeze: P-F2 alphabetical, P-F3 System rejected at update with
 //! `config`, P-F6 hard delete, schema frozen (`user_version` stays 1).
 
 use std::path::PathBuf;
@@ -195,6 +195,7 @@ fn c4_update_bumps_rev_and_moves_group() {
         "empty group row survives a move"
     );
     let ghost = PermanentClip {
+        run_in_shell: false,
         id: Uuid::now_v7(),
         ..edited
     };
@@ -293,14 +294,12 @@ fn c7_validation() {
             .body,
         "  padded  "
     );
-    for kind in [PermanentKind::Macro, PermanentKind::System] {
-        let mut smuggled = padded.clone();
-        smuggled.kind = kind;
-        let err = store
-            .update_permanent(&smuggled)
-            .expect_err("non-Paste kind must be rejected in v1");
-        assert_eq!(err.code(), "config", "kind {kind:?}: got {err:?}");
-    }
+    let mut smuggled = padded.clone();
+    smuggled.kind = PermanentKind::System;
+    let err = store
+        .update_permanent(&smuggled)
+        .expect_err("the system kind must be rejected");
+    assert_eq!(err.code(), "config", "got {err:?}");
     assert_eq!(
         store
             .get_permanent(padded.id)

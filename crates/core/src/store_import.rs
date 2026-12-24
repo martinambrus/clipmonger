@@ -4,12 +4,13 @@
 use std::collections::HashMap;
 
 use super::{
-    db_err, enforce_limits, i64_from_u64, i64_from_usize, native_id_of, now_ms, put_title,
-    readonly_err, validate_db_keys, write_tx, Connection, CoreError, Store, TransactionBehavior,
-    INLINE_LIMIT, LEFTOVER_INTENTS, PICTURE_ONLY, TOMBSTONE_MS,
+    clip_ids, db_err, enforce_limits, group_names, i64_from_u64, i64_from_usize, native_id_of,
+    now_ms, put_title, readonly_err, set_clip_pos, set_group_pos, validate_db_keys, write_tx,
+    Connection, CoreError, Store, TransactionBehavior, INLINE_LIMIT, LEFTOVER_INTENTS,
+    PICTURE_ONLY, TOMBSTONE_MS,
 };
 use crate::policy::Limits;
-use crate::transfer::merge::{body_digest, HistoryCandidate, Snapshot, StoredPermanent};
+use crate::transfer::merge::{permanent_digest, HistoryCandidate, Snapshot, StoredPermanent};
 use rusqlite::{params, Transaction};
 use std::fs;
 use std::sync::atomic::Ordering;
@@ -129,13 +130,13 @@ impl Store {
             .map_err(|e| db_err(&e))?;
         snapshot.permanents = stmt
             .query_map([], |r| {
-                let paste = r.get::<_, String>(3)? == "Paste";
+                let kind: String = r.get(3)?;
                 let body: String = r.get(4)?;
                 Ok(StoredPermanent {
                     group: r.get(0)?,
                     name: r.get(1)?,
                     hotkey: r.get(2)?,
-                    body: paste.then(|| body_digest(&body)),
+                    body: (kind != "System").then(|| permanent_digest(kind == "Macro", &body)),
                 })
             })
             .map_err(|e| db_err(&e))?
@@ -210,6 +211,8 @@ impl ImportFiles<'_> {
                 store,
                 tx: &tx,
                 rewritten: &mut rewritten,
+                next_group: None,
+                next_clip: HashMap::new(),
             })?;
             tx.commit().map_err(|e| db_err(&e))?;
             Ok(out)
@@ -242,11 +245,20 @@ impl Drop for ImportFiles<'_> {
     }
 }
 
+/// A count of rows as the position after them.
+fn position(count: usize) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
+}
+
 /// The open transaction of an import.
 pub(crate) struct ImportTx<'a, 't> {
     store: &'a Store,
     tx: &'a Transaction<'t>,
     rewritten: &'a mut Vec<String>,
+    /// The position the next new group gets, once one is added.
+    next_group: Option<i64>,
+    /// Likewise for the clips of each group that receives some.
+    next_clip: HashMap<String, i64>,
 }
 
 impl ImportTx<'_, '_> {
@@ -263,33 +275,64 @@ impl ImportTx<'_, '_> {
             .map_err(|e| db_err(&e))
     }
 
-    pub(crate) fn add_group(&self, name: &str) -> Result<(), CoreError> {
+    /// Add a group after the ones there are.
+    pub(crate) fn add_group(&mut self, name: &str, system: bool) -> Result<(), CoreError> {
+        // Unplaced groups sort after placed ones, so those there are get
+        // places first and keep their order.
+        let next = if let Some(next) = self.next_group {
+            next
+        } else {
+            let names = group_names(self.tx)?;
+            for (pos, name) in (0..).zip(&names) {
+                set_group_pos(self.tx, name, pos)?;
+            }
+            position(names.len())
+        };
         self.run(
-            "INSERT OR IGNORE INTO perm_groups(name, system) VALUES(?1, 0)",
-            params![name],
-        )
+            "INSERT OR IGNORE INTO perm_groups(name, system) VALUES(?1, ?2)",
+            params![name, system],
+        )?;
+        set_group_pos(self.tx, name, next)?;
+        self.next_group = Some(next + 1);
+        Ok(())
     }
 
+    /// Add a permanent clip after the ones its group has.
     pub(crate) fn add_permanent(
-        &self,
+        &mut self,
         group: &str,
         name: &str,
         hotkey: Option<&str>,
+        is_macro: bool,
         body: &str,
     ) -> Result<(), CoreError> {
+        let next = if let Some(&next) = self.next_clip.get(group) {
+            next
+        } else {
+            let ids = clip_ids(self.tx, group)?;
+            for (pos, id) in (0..).zip(&ids) {
+                set_clip_pos(self.tx, id, pos)?;
+            }
+            position(ids.len())
+        };
+        let id = Uuid::now_v7().to_string();
         self.run(
             "INSERT INTO permanents(id, grp, name, hotkey, kind, body, js, rev_ms, rev_dev, rev_ctr) \
-             VALUES(?1,?2,?3,?4,'Paste',?5,NULL,?6,?7,0)",
+             VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,?8,0)",
             params![
-                Uuid::now_v7().to_string(),
+                id,
                 group,
                 name,
                 hotkey,
+                if is_macro { "Macro" } else { "Paste" },
                 body,
                 now_ms(),
                 super::machine_name()
             ],
-        )
+        )?;
+        set_clip_pos(self.tx, &id, next)?;
+        self.next_clip.insert(group.to_string(), next + 1);
+        Ok(())
     }
 
     /// Insert a clip under a new id. Nothing exists under it, so nothing is

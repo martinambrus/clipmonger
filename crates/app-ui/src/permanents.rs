@@ -339,6 +339,8 @@ impl PermanentsVm {
             Some(normalised)
         };
         Ok(PermanentCreateParams {
+            kind: None,
+            run_in_shell: false,
             group: draft.group.trim().to_string(),
             name: draft.name.trim().to_string(),
             hotkey,

@@ -144,6 +144,8 @@ fn u2_bridge_wire_shapes() {
     );
 
     let create = PermanentCreateParams {
+        kind: None,
+        run_in_shell: false,
         group: "Work".to_string(),
         name: "Sig".to_string(),
         hotkey: None,

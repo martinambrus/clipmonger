@@ -1,6 +1,5 @@
 //! Writing an export file.
 
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -19,7 +18,8 @@ use super::record::{
     MAX_TOTAL_BYTES,
 };
 use super::TransferError;
-use crate::store::PermanentRef;
+use crate::model::PermanentKind;
+use crate::store::{PermGroup, PermanentRef};
 use crate::{CoreError, Store};
 
 /// Which permanent clips to export.
@@ -138,14 +138,17 @@ pub fn export(
     Ok(job.summary)
 }
 
+/// Group names in their order, each with its system flag.
+type ChosenGroups = Vec<(String, bool)>;
+
 /// The group names that `chosen` names, and their permanent clips without
 /// their content, which is read one clip at a time.
 fn chosen_permanents(
     store: &Store,
     chosen: &Permanents,
-) -> Result<(BTreeSet<String>, Vec<PermanentRef>), TransferError> {
+) -> Result<(ChosenGroups, Vec<PermanentRef>), TransferError> {
     if *chosen == Permanents::None {
-        return Ok((BTreeSet::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new()));
     }
     let existing = store.list_perm_groups()?;
     if let Permanents::Groups(names) = chosen {
@@ -155,26 +158,43 @@ fn chosen_permanents(
         {
             return Err(TransferError::UnknownGroup(unknown.clone()));
         }
-        let groups: BTreeSet<String> = names.iter().cloned().collect();
+        let groups: Vec<(String, bool)> = existing
+            .into_iter()
+            .filter(|g| names.contains(&g.name))
+            .map(record_of)
+            .collect();
         let mut permanents = Vec::new();
-        for name in &groups {
+        for (name, _) in &groups {
             permanents.extend(store.permanent_index(Some(name))?);
         }
         return Ok((groups, permanents));
     }
-    let mut groups = BTreeSet::new();
+    let mut groups = Vec::new();
     let mut permanents = Vec::new();
-    let mut names: Vec<_> = existing.into_iter().map(|g| (g.name, g.system)).collect();
-    names.sort();
-    for (name, system) in names {
-        let rows = store.permanent_index(Some(&name))?;
-        // A system group with nothing that travels is not worth a record.
-        if !system || rows.iter().any(|row| row.paste) {
-            groups.insert(name);
+    for group in existing {
+        let rows = store.permanent_index(Some(&group.name))?;
+        // A system group of nothing but clips that stay behind is not worth a
+        // record.
+        if !group.system || rows.is_empty() || rows.iter().any(|row| row.travels) {
+            groups.push(record_of(group));
         }
         permanents.extend(rows);
     }
     Ok((groups, permanents))
+}
+
+/// The record that names a group.
+fn record_of(group: PermGroup) -> (String, bool) {
+    (group.name, group.system)
+}
+
+fn group_record(name: &str, system: bool) -> Record {
+    let name = name.to_string();
+    if system {
+        Record::SystemGroup(name)
+    } else {
+        Record::Group(name)
+    }
 }
 
 /// What may still be written without making a file that import refuses.
@@ -243,7 +263,7 @@ impl Job<'_> {
     fn zip(
         &mut self,
         file: &mut File,
-        groups: &BTreeSet<String>,
+        groups: &[(String, bool)],
         permanents: &[PermanentRef],
         ids: &[uuid::Uuid],
     ) -> Result<(), TransferError> {
@@ -293,18 +313,18 @@ impl Job<'_> {
     fn permanents(
         &mut self,
         out: &mut impl Write,
-        groups: &BTreeSet<String>,
+        groups: &[(String, bool)],
         permanents: &[PermanentRef],
     ) -> Result<(), TransferError> {
-        for name in groups {
-            if self.put(out, &Record::Group(name.clone()))? {
+        for (name, system) in groups {
+            if self.put(out, &group_record(name, *system))? {
                 self.summary.groups.push(name.clone());
             }
         }
         for row in permanents {
             // One body in memory, and a place to cancel before each.
             self.step(1)?;
-            if !row.paste {
+            if !row.travels {
                 self.summary.skipped.not_paste += 1;
                 continue;
             }
@@ -314,7 +334,7 @@ impl Job<'_> {
             };
             // The clips were chosen by the group they were in then.
             let group = permanent.group.clone();
-            let listed = groups.contains(&group);
+            let listed = groups.iter().any(|(name, _)| *name == group);
             if !listed && self.options.permanents != Permanents::All {
                 self.summary.skipped.changed += 1;
                 continue;
@@ -324,15 +344,20 @@ impl Job<'_> {
                 name: permanent.name,
                 hotkey: permanent.hotkey,
                 text: permanent.body,
+                is_macro: permanent.kind == PermanentKind::Macro,
             });
             if self.put(out, &record)? {
                 self.summary.permanents += 1;
                 // Moved to a group made since: it travels with the clip.
-                if !listed
-                    && !self.summary.groups.contains(&group)
-                    && self.put(out, &Record::Group(group.clone()))?
-                {
-                    self.summary.groups.push(group);
+                if !listed && !self.summary.groups.contains(&group) {
+                    let system = self
+                        .store
+                        .list_perm_groups()?
+                        .iter()
+                        .any(|g| g.system && g.name == group);
+                    if self.put(out, &group_record(&group, system))? {
+                        self.summary.groups.push(group);
+                    }
                 }
             }
         }

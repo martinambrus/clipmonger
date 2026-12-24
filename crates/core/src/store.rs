@@ -126,6 +126,8 @@ const SCHEMA_STATEMENTS: &[&str] = &[
   rev_ms INTEGER NOT NULL, rev_dev TEXT NOT NULL, rev_ctr INTEGER NOT NULL DEFAULT 0);",
     // Beside `clips`, not in it, so that older versions still open the store.
     "CREATE TABLE IF NOT EXISTS clip_extras(clip_id TEXT PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT '');",
+    "CREATE TABLE IF NOT EXISTS perm_extras(id TEXT PRIMARY KEY REFERENCES permanents(id) ON DELETE CASCADE, pos INTEGER, run_in_shell INTEGER NOT NULL DEFAULT 0);",
+    "CREATE TABLE IF NOT EXISTS perm_group_order(name TEXT PRIMARY KEY REFERENCES perm_groups(name) ON DELETE CASCADE, pos INTEGER);",
     // What capture learnt about a file list.
     "CREATE TABLE IF NOT EXISTS clip_files(clip_id TEXT PRIMARY KEY REFERENCES clips(id) ON DELETE CASCADE, files INTEGER NOT NULL, folder INTEGER NOT NULL);",
 ];
@@ -209,10 +211,11 @@ pub struct PermGroup {
     pub count: u64,
 }
 
-/// Columns selected for a permanent row, in order.
-const PERM_COLS: &str = "id, grp, name, hotkey, kind, body, js, rev_ms, rev_dev, rev_ctr";
+/// Columns selected for a permanent row, in order; the shell tick follows.
+const PERM_COLS: &str =
+    "p.id, p.grp, p.name, p.hotkey, p.kind, p.body, p.js, p.rev_ms, p.rev_dev, p.rev_ctr";
 
-/// Raw permanent row tuple over [`PERM_COLS`].
+/// Raw permanent row tuple over [`PERM_COLS`] and the shell tick.
 type PermRow = (
     String,
     String,
@@ -224,11 +227,146 @@ type PermRow = (
     i64,
     String,
     i64,
+    bool,
 );
+
+/// `SELECT` over `permanents p` in the order they are listed: by group, then
+/// placed rows before the rest, which go by name. `{shell}` in `columns` is
+/// the shell tick. A read-only handle on an older store has no side tables.
+fn perm_select(conn: &Connection, columns: &str, filter: &str) -> Result<String, CoreError> {
+    let extras = has_table(conn, "perm_extras").map_err(|e| db_err(&e))?;
+    let placed = has_table(conn, "perm_group_order").map_err(|e| db_err(&e))?;
+    let columns = columns.replace(
+        "{shell}",
+        if extras {
+            "IFNULL(e.run_in_shell, 0)"
+        } else {
+            "0"
+        },
+    );
+    let mut from = "permanents p".to_string();
+    let mut order = Vec::new();
+    if placed {
+        from.push_str(" LEFT JOIN perm_group_order o ON o.name=p.grp");
+        order.push("o.pos IS NULL, o.pos");
+    }
+    order.push("p.grp");
+    if extras {
+        from.push_str(" LEFT JOIN perm_extras e ON e.id=p.id");
+        order.push("e.pos IS NULL, e.pos");
+    }
+    order.push("p.name, p.id");
+    Ok(format!(
+        "SELECT {columns} FROM {from} WHERE {filter} ORDER BY {}",
+        order.join(", ")
+    ))
+}
+
+/// The permanent rows that `filter` picks, in listed order.
+fn perm_rows(
+    conn: &Connection,
+    filter: &str,
+    values: impl rusqlite::Params,
+) -> Result<Vec<PermanentClip>, CoreError> {
+    let sql = perm_select(conn, &format!("{PERM_COLS}, {{shell}}"), filter)?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| db_err(&e))?;
+    let rows: Vec<PermRow> = stmt
+        .query_map(values, |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        })
+        .map_err(|e| db_err(&e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| db_err(&e))?;
+    rows.into_iter().map(perm_from_row).collect()
+}
+
+/// Group names in listed order.
+fn group_names(conn: &Connection) -> Result<Vec<String>, CoreError> {
+    let sql = if has_table(conn, "perm_group_order").map_err(|e| db_err(&e))? {
+        "SELECT g.name FROM perm_groups g LEFT JOIN perm_group_order o ON o.name=g.name \
+         ORDER BY o.pos IS NULL, o.pos, g.name"
+    } else {
+        "SELECT name FROM perm_groups ORDER BY name"
+    };
+    let mut stmt = conn.prepare(sql).map_err(|e| db_err(&e))?;
+    let names = stmt
+        .query_map([], |r| r.get(0))
+        .map_err(|e| db_err(&e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| db_err(&e))?;
+    Ok(names)
+}
+
+/// Ids of the clips of one group, in listed order.
+fn clip_ids(conn: &Connection, group: &str) -> Result<Vec<String>, CoreError> {
+    let sql = perm_select(conn, "p.id", "p.grp=?1")?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| db_err(&e))?;
+    let ids = stmt
+        .query_map(params![group], |r| r.get(0))
+        .map_err(|e| db_err(&e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| db_err(&e))?;
+    Ok(ids)
+}
+
+fn set_group_pos(conn: &Connection, name: &str, pos: i64) -> Result<(), CoreError> {
+    conn.prepare_cached(
+        "INSERT INTO perm_group_order(name, pos) VALUES(?1, ?2) \
+         ON CONFLICT(name) DO UPDATE SET pos=?2",
+    )
+    .and_then(|mut stmt| stmt.execute(params![name, pos]))
+    .map(drop)
+    .map_err(|e| db_err(&e))
+}
+
+fn set_clip_pos(conn: &Connection, id: &str, pos: i64) -> Result<(), CoreError> {
+    conn.prepare_cached(
+        "INSERT INTO perm_extras(id, pos) VALUES(?1, ?2) ON CONFLICT(id) DO UPDATE SET pos=?2",
+    )
+    .and_then(|mut stmt| stmt.execute(params![id, pos]))
+    .map(drop)
+    .map_err(|e| db_err(&e))
+}
+
+/// Move `item` one place up or down in `items`; `false` when it cannot go.
+fn step_one(items: &mut [String], item: &str, up: bool) -> bool {
+    let Some(at) = items.iter().position(|i| i == item) else {
+        return false;
+    };
+    let to = if up {
+        at.checked_sub(1)
+    } else {
+        Some(at + 1).filter(|to| *to < items.len())
+    };
+    to.map(|to| items.swap(at, to)).is_some()
+}
+
+/// The stored text of a kind that can be saved.
+fn saved_kind(kind: PermanentKind) -> Result<&'static str, CoreError> {
+    match kind {
+        PermanentKind::Paste => Ok("Paste"),
+        PermanentKind::Macro => Ok("Macro"),
+        PermanentKind::System => Err(CoreError::Config {
+            message: "permanent kind must be Paste or Macro".to_string(),
+        }),
+    }
+}
 
 /// Convert one raw permanent row, rejecting unknown kind text as corrupt.
 fn perm_from_row(row: PermRow) -> Result<PermanentClip, CoreError> {
-    let (id, group, name, hotkey, kind, body, js, wall_ms, dev, ctr) = row;
+    let (id, group, name, hotkey, kind, body, js, wall_ms, dev, ctr, run_in_shell) = row;
     let kind = match kind.as_str() {
         "Paste" => PermanentKind::Paste,
         "Macro" => PermanentKind::Macro,
@@ -255,6 +393,7 @@ fn perm_from_row(row: PermRow) -> Result<PermanentClip, CoreError> {
             dev,
             ctr: u64::try_from(ctr.max(0)).unwrap_or(u64::MAX),
         },
+        run_in_shell,
     })
 }
 
@@ -378,8 +517,8 @@ pub struct PermanentRef {
     pub id: Uuid,
     pub hotkey: Option<String>,
     pub body_bytes: u64,
-    /// Of the paste kind, the only one that pastes or is exported.
-    pub paste: bool,
+    /// Of the paste or macro kind, the ones that are exported.
+    pub travels: bool,
 }
 
 /// SQLite-backed clip store.
@@ -3337,19 +3476,39 @@ impl Store {
         hotkey: Option<&str>,
         body: &str,
     ) -> Result<PermanentClip, CoreError> {
+        self.create_permanent_as(group, name, hotkey, body, PermanentKind::Paste, false)
+    }
+
+    /// [`Self::create_permanent`] of the paste or macro kind.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create_permanent`], and [`CoreError::Config`] for the
+    /// system kind.
+    pub fn create_permanent_as(
+        &self,
+        group: &str,
+        name: &str,
+        hotkey: Option<&str>,
+        body: &str,
+        kind: PermanentKind,
+        run_in_shell: bool,
+    ) -> Result<PermanentClip, CoreError> {
         if self.read_only {
             return Err(readonly_err());
         }
         let (group, name) = validate_perm_fields(group, name, body)?;
         let hotkey = norm_hotkey(hotkey);
+        let kind_text = saved_kind(kind)?;
         let clip = PermanentClip {
             id: Uuid::now_v7(),
             group,
             name,
             hotkey,
-            kind: PermanentKind::Paste,
+            kind,
             body: body.to_string(),
             js: None,
+            run_in_shell,
             rev: Rev {
                 wall_ms: now_ms(),
                 dev: machine_name(),
@@ -3379,18 +3538,26 @@ impl Store {
         .map_err(|e| db_err(&e))?;
         tx.execute(
             "INSERT INTO permanents(id, grp, name, hotkey, kind, body, js, rev_ms, rev_dev, rev_ctr) \
-             VALUES(?1,?2,?3,?4,'Paste',?5,NULL,?6,?7,0)",
+             VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,?8,0)",
             params![
                 clip.id.to_string(),
                 clip.group,
                 clip.name,
                 clip.hotkey,
+                kind_text,
                 clip.body,
                 clip.rev.wall_ms,
                 clip.rev.dev
             ],
         )
         .map_err(|e| db_err(&e))?;
+        if clip.run_in_shell {
+            tx.execute(
+                "INSERT INTO perm_extras(id, run_in_shell) VALUES(?1, 1)",
+                params![clip.id.to_string()],
+            )
+            .map_err(|e| db_err(&e))?;
+        }
         tx.commit().map_err(|e| db_err(&e))?;
         Ok(clip)
     }
@@ -3402,30 +3569,8 @@ impl Store {
     /// Returns [`CoreError::Corrupt`] for unknown kind text, or a backend
     /// error when the read fails.
     pub fn get_permanent(&self, id: Uuid) -> Result<Option<PermanentClip>, CoreError> {
-        let conn = self.lock();
-        let mut stmt = conn
-            .prepare(&format!("SELECT {PERM_COLS} FROM permanents WHERE id=?1"))
-            .map_err(|e| db_err(&e))?;
-        let rows: Vec<PermRow> = stmt
-            .query_map(params![id.to_string()], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                ))
-            })
-            .map_err(|e| db_err(&e))?
-            .collect::<Result<_, _>>()
-            .map_err(|e| db_err(&e))?;
-        drop(stmt);
-        rows.into_iter().next().map(perm_from_row).transpose()
+        let rows = perm_rows(&self.lock(), "p.id=?1", params![id.to_string()])?;
+        Ok(rows.into_iter().next())
     }
 
     /// List only the identifiers and chords needed by the hotkey owner.
@@ -3435,7 +3580,7 @@ impl Store {
     pub fn permanent_hotkeys(&self) -> Result<Vec<(Uuid, String)>, CoreError> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT id, hotkey FROM permanents WHERE kind='Paste' AND hotkey IS NOT NULL ORDER BY id")
+            .prepare("SELECT id, hotkey FROM permanents WHERE kind IN ('Paste','Macro') AND hotkey IS NOT NULL ORDER BY id")
             .map_err(|e| db_err(&e))?;
         let rows: Vec<(String, String)> = stmt
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -3461,12 +3606,12 @@ impl Store {
     /// error when the read fails.
     pub fn permanent_index(&self, group: Option<&str>) -> Result<Vec<PermanentRef>, CoreError> {
         let conn = self.lock();
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, hotkey, octet_length(body), kind='Paste' FROM permanents \
-                 WHERE ?1 IS NULL OR grp=?1 ORDER BY grp ASC, name ASC, id ASC",
-            )
-            .map_err(|e| db_err(&e))?;
+        let sql = perm_select(
+            &conn,
+            "p.id, p.hotkey, octet_length(p.body), p.kind!='System'",
+            "?1 IS NULL OR p.grp=?1",
+        )?;
+        let mut stmt = conn.prepare(&sql).map_err(|e| db_err(&e))?;
         let rows: Vec<(String, Option<String>, i64, bool)> = stmt
             .query_map(params![group], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -3475,7 +3620,7 @@ impl Store {
             .collect::<Result<_, _>>()
             .map_err(|e| db_err(&e))?;
         rows.into_iter()
-            .map(|(id, hotkey, bytes, paste)| {
+            .map(|(id, hotkey, bytes, travels)| {
                 let id = Uuid::parse_str(&id).map_err(|e| CoreError::Corrupt {
                     message: format!("bad permanent id: {e}"),
                 })?;
@@ -3483,72 +3628,21 @@ impl Store {
                     id,
                     hotkey,
                     body_bytes: u64::try_from(bytes).unwrap_or(0),
-                    paste,
+                    travels,
                 })
             })
             .collect()
     }
 
-    /// List permanents ordered by group, name, id; optionally one group.
+    /// List permanents group by group, each in its own order; optionally one
+    /// group.
     ///
     /// # Errors
     ///
     /// Returns [`CoreError::Corrupt`] for unknown kind text, or a backend
     /// error when the read fails.
     pub fn list_permanents(&self, group: Option<&str>) -> Result<Vec<PermanentClip>, CoreError> {
-        let conn = self.lock();
-        let rows: Vec<PermRow> = if let Some(g) = group {
-            let mut stmt = conn
-                .prepare(&format!(
-                    "SELECT {PERM_COLS} FROM permanents WHERE grp=?1 ORDER BY grp ASC, name ASC, id ASC"
-                ))
-                .map_err(|e| db_err(&e))?;
-            let rows = stmt
-                .query_map(params![g], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                        r.get(9)?,
-                    ))
-                })
-                .map_err(|e| db_err(&e))?
-                .collect::<Result<_, _>>()
-                .map_err(|e| db_err(&e))?;
-            rows
-        } else {
-            let mut stmt = conn
-                .prepare(&format!(
-                    "SELECT {PERM_COLS} FROM permanents ORDER BY grp ASC, name ASC, id ASC"
-                ))
-                .map_err(|e| db_err(&e))?;
-            let rows = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                        r.get(9)?,
-                    ))
-                })
-                .map_err(|e| db_err(&e))?
-                .collect::<Result<_, _>>()
-                .map_err(|e| db_err(&e))?;
-            rows
-        };
-        rows.into_iter().map(perm_from_row).collect()
+        perm_rows(&self.lock(), "?1 IS NULL OR p.grp=?1", params![group])
     }
 
     /// Replace editable fields of one permanent, bumping `rev.ctr`.
@@ -3556,34 +3650,32 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Config`] for non-Paste kinds, invalid fields
+    /// Returns [`CoreError::Config`] for the system kind, invalid fields
     /// or a duplicate hotkey, [`CoreError::Unsupported`] on a recovery
     /// handle, or a backend error when the write fails.
     pub fn update_permanent(&self, clip: &PermanentClip) -> Result<bool, CoreError> {
         if self.read_only {
             return Err(readonly_err());
         }
-        if clip.kind != PermanentKind::Paste {
-            return Err(CoreError::Config {
-                message: "permanent kind is v2 in this build".to_string(),
-            });
-        }
+        let kind = saved_kind(clip.kind)?;
         let (group, name) = validate_perm_fields(&clip.group, &clip.name, &clip.body)?;
         let hotkey = norm_hotkey(clip.hotkey.as_deref());
         let conn = self.lock();
         let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
-        let existing: Option<(String, i64)> = {
+        let existing: Option<(String, i64, String)> = {
             let mut stmt = tx
-                .prepare("SELECT rev_dev, rev_ctr FROM permanents WHERE id=?1")
+                .prepare("SELECT rev_dev, rev_ctr, grp FROM permanents WHERE id=?1")
                 .map_err(|e| db_err(&e))?;
-            let rows: Vec<(String, i64)> = stmt
-                .query_map(params![clip.id.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+            let rows: Vec<(String, i64, String)> = stmt
+                .query_map(params![clip.id.to_string()], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
                 .map_err(|e| db_err(&e))?
                 .collect::<Result<_, _>>()
                 .map_err(|e| db_err(&e))?;
             rows.into_iter().next()
         };
-        let Some((dev, ctr)) = existing else {
+        let Some((dev, ctr, old_group)) = existing else {
             return Ok(false);
         };
         if let Some(hk) = &hotkey {
@@ -3607,7 +3699,7 @@ impl Store {
         .map_err(|e| db_err(&e))?;
         let new_ctr = ctr.saturating_add(1);
         tx.execute(
-            "UPDATE permanents SET grp=?1, name=?2, hotkey=?3, kind='Paste', body=?4, js=?5, \
+            "UPDATE permanents SET grp=?1, name=?2, hotkey=?3, kind=?10, body=?4, js=?5, \
              rev_ms=?6, rev_dev=?7, rev_ctr=?8 WHERE id=?9",
             params![
                 group,
@@ -3618,8 +3710,17 @@ impl Store {
                 now_ms(),
                 dev,
                 new_ctr,
-                clip.id.to_string()
+                clip.id.to_string(),
+                kind
             ],
+        )
+        .map_err(|e| db_err(&e))?;
+        // A place among the old group's clips means nothing in the new one.
+        tx.execute(
+            "INSERT INTO perm_extras(id, run_in_shell) VALUES(?1, ?2) \
+             ON CONFLICT(id) DO UPDATE SET run_in_shell=?2, \
+             pos=CASE WHEN ?3 THEN NULL ELSE pos END",
+            params![clip.id.to_string(), clip.run_in_shell, old_group != group],
         )
         .map_err(|e| db_err(&e))?;
         tx.commit().map_err(|e| db_err(&e))?;
@@ -3646,18 +3747,26 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// List groups with live clip counts, ordered by name.
+    /// List groups with live clip counts, placed ones first, the rest by name.
     ///
     /// # Errors
     ///
     /// Returns a backend error when the read fails.
     pub fn list_perm_groups(&self) -> Result<Vec<PermGroup>, CoreError> {
         let conn = self.lock();
-        let mut stmt = conn
-            .prepare(
-                "SELECT g.name, g.system, COUNT(p.id) FROM perm_groups g \
-                 LEFT JOIN permanents p ON p.grp=g.name GROUP BY g.name ORDER BY g.name ASC",
+        let (join, order) = if has_table(&conn, "perm_group_order").map_err(|e| db_err(&e))? {
+            (
+                "LEFT JOIN perm_group_order o ON o.name=g.name",
+                "o.pos IS NULL, o.pos, g.name",
             )
+        } else {
+            ("", "g.name")
+        };
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT g.name, g.system, COUNT(p.id) FROM perm_groups g \
+                 LEFT JOIN permanents p ON p.grp=g.name {join} GROUP BY g.name ORDER BY {order}"
+            ))
             .map_err(|e| db_err(&e))?;
         let groups: Vec<PermGroup> = stmt
             .query_map([], |r| {
@@ -3682,6 +3791,15 @@ impl Store {
     /// Returns [`CoreError::Config`] for a blank/control-char name,
     /// [`CoreError::Unsupported`] on a recovery handle, or a backend error.
     pub fn create_perm_group(&self, name: &str) -> Result<bool, CoreError> {
+        self.create_perm_group_as(name, false)
+    }
+
+    /// [`Self::create_perm_group`]; a system group is for hotkeys only.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create_perm_group`].
+    pub fn create_perm_group_as(&self, name: &str, system: bool) -> Result<bool, CoreError> {
         if self.read_only {
             return Err(readonly_err());
         }
@@ -3694,11 +3812,68 @@ impl Store {
         let n = self
             .lock()
             .execute(
-                "INSERT OR IGNORE INTO perm_groups(name, system) VALUES(?1, 0)",
-                params![name],
+                "INSERT OR IGNORE INTO perm_groups(name, system) VALUES(?1, ?2)",
+                params![name, system],
             )
             .map_err(|e| db_err(&e))?;
         Ok(n > 0)
+    }
+
+    /// Move a permanent one place up or down within its group; `false` when
+    /// it is missing or already at that end.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Unsupported`] on a recovery handle, or a
+    /// backend error when the write fails.
+    pub fn move_permanent(&self, id: Uuid, up: bool) -> Result<bool, CoreError> {
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        let id = id.to_string();
+        let conn = self.lock();
+        let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
+        let group: Option<String> = tx
+            .query_row("SELECT grp FROM permanents WHERE id=?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| db_err(&e))?;
+        let Some(group) = group else {
+            return Ok(false);
+        };
+        let mut ids = clip_ids(&tx, &group)?;
+        if !step_one(&mut ids, &id, up) {
+            return Ok(false);
+        }
+        for (pos, id) in (0..).zip(&ids) {
+            set_clip_pos(&tx, id, pos)?;
+        }
+        tx.commit().map_err(|e| db_err(&e))?;
+        Ok(true)
+    }
+
+    /// Move a group one place up or down; `false` when it is missing or
+    /// already at that end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::move_permanent`].
+    pub fn move_perm_group(&self, name: &str, up: bool) -> Result<bool, CoreError> {
+        if self.read_only {
+            return Err(readonly_err());
+        }
+        let conn = self.lock();
+        let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
+        let mut names = group_names(&tx)?;
+        if !step_one(&mut names, name.trim(), up) {
+            return Ok(false);
+        }
+        for (pos, name) in (0..).zip(&names) {
+            set_group_pos(&tx, name, pos)?;
+        }
+        tx.commit().map_err(|e| db_err(&e))?;
+        Ok(true)
     }
 
     /// Delete an empty group; `false` when missing or non-empty.

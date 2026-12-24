@@ -102,10 +102,9 @@ fn local_ms(when: &str) -> i64 {
     seconds * 1000
 }
 
-const SAMPLE_MESSAGES: [&str; 3] = [
+const SAMPLE_MESSAGES: [&str; 2] = [
     "removed in ArsClip and not imported: 1",
     "not text, RTF or HTML and skipped: 1",
-    "permanent clips with [tags], imported unchanged and pasted as plain text until macros exist: 1",
 ];
 
 fn check_sample(to: &Profile, done: &Summary) {
@@ -156,7 +155,7 @@ fn check_sample(to: &Profile, done: &Summary) {
     );
     assert_eq!(
         groups(to),
-        ["Empty group", "Sample group", "Unlisted group"]
+        ["Sample group", "Empty group", "Unlisted group"]
     );
     assert!(!format!("{done:?} {:?}", to.snapshot()).contains("REMOVED sample"));
 }
@@ -374,7 +373,7 @@ fn another_version_and_hotkeys_are_said() {
         done.messages.last().unwrap(),
         "ArsClip hotkeys are not imported"
     );
-    assert_eq!(done.messages.len(), 5);
+    assert_eq!(done.messages.len(), 4);
 }
 
 #[test]

@@ -238,6 +238,27 @@ async fn a_clip_that_was_only_copied_is_not_remembered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn macros_are_remembered_and_hidden_groups_are_not() {
+    let dir = folder("kinds");
+    let rig = rig(&dir).await;
+    rig.call(
+        "permanent.group_create",
+        json!({"name": "_System", "system": true}),
+    );
+    let made = |group: &str| {
+        let made = rig.call(
+            "permanent.create",
+            json!({"group": group, "name": "m", "body": "[KEYS]", "kind": "Macro"}),
+        );
+        made["permanent"]["id"].as_str().unwrap().parse().unwrap()
+    };
+    let (work, hidden) = (made("Work"), made("_System"));
+    rig.state.remember_group_paste(work, "editor".into());
+    rig.state.remember_group_paste(hidden, "editor".into());
+    assert_eq!(rig.press(Some("editor")).as_deref(), Some("Work"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_deleted_group_is_forgotten() {
     let dir = folder("deleted");
     let rig = rig(&dir).await;

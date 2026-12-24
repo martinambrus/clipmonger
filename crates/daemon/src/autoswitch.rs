@@ -146,8 +146,16 @@ impl DaemonState {
             return;
         }
         let group = self.store_read().ok().and_then(|store| {
-            let clip = store.as_ref()?.get_permanent(id).ok()??;
-            (clip.kind == PermanentKind::Paste && !clip.group.is_empty()).then_some(clip.group)
+            let store = store.as_ref()?;
+            let clip = store.get_permanent(id).ok()??;
+            // A hotkey-only group is never shown, so it is not one to switch to.
+            let hidden = store
+                .list_perm_groups()
+                .ok()?
+                .iter()
+                .any(|g| g.system && g.name == clip.group);
+            (clip.kind != PermanentKind::System && !hidden && !clip.group.is_empty())
+                .then_some(clip.group)
         });
         let Some(group) = group else {
             return;

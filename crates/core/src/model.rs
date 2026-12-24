@@ -91,6 +91,10 @@ pub struct PermanentClip {
     pub js: Option<String>,
     /// LWW key for sync.
     pub rev: Rev,
+    /// A macro runs its programs through a shell. Set only by the user here:
+    /// it is neither exported nor imported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_in_shell: bool,
 }
 
 #[cfg(test)]

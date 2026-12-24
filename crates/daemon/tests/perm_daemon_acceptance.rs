@@ -288,27 +288,29 @@ fn d4_exec_no_backend_unavailable_and_body_never_surfaced() {
     );
 }
 
-// D5 Macro/System kinds rejected at create/update with config (P-F3);
-// a Paste row can therefore never be exec'd as a macro through IPC.
+// D5 System is refused (the hotkey-only flag is on the group); Macro is taken.
 #[test]
-fn d5_macro_kind_rejected() {
+fn d5_macro_kind_accepted_system_refused() {
     let (_dir, state) = fresh_state("d5");
     let created = create_sig(&state);
-    let mut macro_clip = created.clone();
-    macro_clip["kind"] = json!("Macro");
-    let err = state
-        .handle("permanent.update", &json!({ "permanent": macro_clip }))
-        .expect_err("Macro update must be rejected in v1");
-    assert_eq!(err.code, "config", "got {err:?}");
-    let mut system_clip = created;
+    let mut system_clip = created.clone();
     system_clip["kind"] = json!("System");
     let err = state
         .handle("permanent.update", &json!({ "permanent": system_clip }))
-        .expect_err("System update must be rejected in v1");
+        .expect_err("System update must be rejected");
     assert_eq!(err.code, "config", "got {err:?}");
     assert_eq!(
         list(&state)[0].get("kind").and_then(Value::as_str),
         Some("Paste")
+    );
+    let mut macro_clip = created;
+    macro_clip["kind"] = json!("Macro");
+    state
+        .handle("permanent.update", &json!({ "permanent": macro_clip }))
+        .expect("Macro update");
+    assert_eq!(
+        list(&state)[0].get("kind").and_then(Value::as_str),
+        Some("Macro")
     );
 }
 
