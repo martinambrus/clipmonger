@@ -338,3 +338,71 @@ fn a_link_losing_its_target_keeps_the_fallback_until_the_link_is_removed() {
     assert!(poll_twice(&state));
     assert!(copy(&state, "ordinary"));
 }
+
+/// What each copy of an original kept beside config.toml holds.
+fn kept_originals(profile: &Path) -> Vec<String> {
+    let mut kept: Vec<String> = std::fs::read_dir(profile)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            let name = path.file_name()?.to_str()?;
+            name.starts_with("config.toml.broken-")
+                .then(|| std::fs::read_to_string(&path).unwrap())
+        })
+        .collect();
+    kept.sort();
+    kept
+}
+
+fn set_max_items(state: &DaemonState, value: u64) {
+    state
+        .handle(
+            "config.set",
+            &json!({"key": "history.max_items", "value": value}),
+        )
+        .unwrap();
+}
+
+/// A file that is not TOML, and one with a value that cannot be used.
+const BROKEN_WHILE_RUNNING: [&str; 2] = [BROKEN, "[history]\nmax_items = \"many\"\n"];
+
+#[test]
+fn a_file_broken_while_running_is_kept_before_it_is_written_over() {
+    for (start_with, broken) in [Some(GOOD), None]
+        .into_iter()
+        .flat_map(|first| BROKEN_WHILE_RUNNING.map(|broken| (first, broken)))
+    {
+        let dir = profile("running");
+        if let Some(text) = start_with {
+            write_config(&dir, text);
+        }
+        let state = start(&dir);
+        write_config(&dir, broken);
+        set_max_items(&state, 100);
+        assert_eq!(kept_originals(&dir), [broken], "{start_with:?}");
+        if start_with.is_some() {
+            assert!(
+                read_config(&dir).contains("secret"),
+                "pattern was not saved"
+            );
+        }
+        // Our own file is no original to keep.
+        set_max_items(&state, 101);
+        assert_eq!(kept_originals(&dir).len(), 1);
+    }
+}
+
+#[test]
+fn a_file_broken_again_is_kept_again() {
+    let dir = profile("again");
+    let rules = "[[privacy.rules]]\nstore = false\n";
+    write_config(&dir, rules);
+    let state = start(&dir);
+    set_max_items(&state, 100);
+    // The broken rule is saved as written, and is still the same original.
+    set_max_items(&state, 101);
+    assert_eq!(kept_originals(&dir), [rules]);
+    write_config(&dir, BROKEN);
+    set_max_items(&state, 102);
+    assert_eq!(kept_originals(&dir), [rules, BROKEN]);
+}
