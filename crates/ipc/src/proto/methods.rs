@@ -379,6 +379,14 @@ pub const CLIPBOARD_CLEAR_TOPIC: &str = "clipboard.clear_if";
 /// Event topic the daemon pushes after permanent clips or groups changed;
 /// the GNOME extension re-reads them to bind per-clip hotkeys on Wayland.
 pub const PERMANENTS_CHANGED_TOPIC: &str = "permanents.changed";
+/// Event topic the daemon pushes as a macro starts and ends:
+/// `{state, code, message, name}`, `state` being `running`, `done`, `failed`
+/// or `stopped`.
+pub const MACRO_STATE_TOPIC: &str = "macro.state";
+/// Event topic the daemon pushes to the UI when a macro asks for a window:
+/// `{window, tab?, search?, clip?, stay_open?}`. The search text may hold
+/// clipboard content.
+pub const UI_OPEN_TOPIC: &str = "ui.open";
 /// Payload of the daemon→UI `ui.show_popup` event.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShowPopupEvent {

@@ -286,6 +286,80 @@ impl Program {
         })
     }
 
+    /// The keys the key commands press, so that all can be checked before the
+    /// first one is sent.
+    pub fn keys(&self) -> impl Iterator<Item = (Key, Mods)> + '_ {
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        let words = Mods {
+            shift: true,
+            ..ctrl
+        };
+        self.steps.iter().filter_map(move |step| match step {
+            Step::Key(key, mods, _) => Some((*key, *mods)),
+            Step::SelectAll => Some((Key::Char('A'), ctrl)),
+            Step::Cut => Some((Key::Char('X'), ctrl)),
+            Step::SelectWordLeft(_) => Some((Key::Left, words)),
+            Step::SelectWordRight(_) => Some((Key::Right, words)),
+            _ => None,
+        })
+    }
+
+    /// Whether the macro waits for a copy made by the program it types into.
+    #[must_use]
+    pub fn waits_for_copy(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step, Step::CopyWait(_)))
+    }
+
+    /// Whether the macro writes the system clipboard other than to paste text.
+    #[must_use]
+    pub fn writes_clipboard(&self) -> bool {
+        self.steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::ToClipboard(_)
+                    | Step::Find { .. }
+                    | Step::Transform(_)
+                    | Step::Clear
+                    | Step::CopyWait(_)
+            )
+        })
+    }
+
+    /// Whether the macro reads the clipboard as it was at the start: before
+    /// anything of its own has replaced it.
+    #[must_use]
+    pub fn reads_start_clipboard(&self) -> bool {
+        let mut replaced = false;
+        for step in &self.steps {
+            let current = match step {
+                Step::Clipbrd => return true,
+                Step::Window(_, Some(parts)) => {
+                    if parts.iter().any(|p| matches!(p, SearchPart::Clipbrd)) {
+                        return true;
+                    }
+                    parts.iter().any(|p| matches!(p, SearchPart::Current))
+                }
+                Step::Current | Step::PasteDefault | Step::Find { .. } | Step::Transform(_) => true,
+                Step::Run(spec) => spec.input,
+                _ => false,
+            };
+            if current && !replaced {
+                return true;
+            }
+            replaced |= match step {
+                Step::ToClipboard(_) | Step::CopyWait(_) | Step::Clear => true,
+                Step::Run(spec) => spec.output == RunOutput::Clipboard,
+                _ => false,
+            };
+        }
+        false
+    }
+
     /// Key presses of the whole macro, the copy chord of `[COPYWAIT]` included.
     #[must_use]
     pub fn key_presses(&self) -> u64 {

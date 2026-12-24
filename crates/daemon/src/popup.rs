@@ -13,6 +13,7 @@ use clipmonger_ipc::proto::methods::{
     ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
     PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
 };
+use clipmonger_ipc::proto::methods::{MACRO_STATE_TOPIC, UI_OPEN_TOPIC};
 use clipmonger_ipc::server::{EventHub, SubscriberInfo};
 use clipmonger_platform::traits::HotkeyManager;
 use clipmonger_platform::types::HotkeyId;
@@ -438,6 +439,22 @@ impl DaemonState {
             .and_then(|id| self.popup.lock().ok()?.clears.remove(&id));
         let known = waiting.is_some_and(|tx| tx.send(params.clone()).is_ok());
         serde_json::json!({"ok": known})
+    }
+
+    pub(crate) fn publish_macro_state(&self, state: serde_json::Value) {
+        self.publish_event_with(MACRO_STATE_TOPIC, state);
+    }
+
+    /// Held for a UI that is still starting.
+    pub(crate) fn publish_ui_open(&self, window: serde_json::Value) {
+        let hub = self
+            .popup
+            .lock()
+            .ok()
+            .and_then(|trigger| trigger.hub.clone());
+        if let Some(hub) = hub {
+            let _ = hub.publish_or_hold(UI_OPEN_TOPIC, window);
+        }
     }
 
     /// Publish an empty event on `topic` to its current subscribers.

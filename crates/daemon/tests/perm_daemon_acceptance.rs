@@ -412,3 +412,25 @@ fn d8_exec_missing_keeps_daemon_responsive() {
         Some(true)
     );
 }
+
+// D9 a macro is run, not refused for its kind: what stops it is named, with
+// no macro text in the reply.
+#[test]
+fn d9_macro_exec_refuses_with_its_own_reason() {
+    let (_dir, state) = fresh_state("d9");
+    let mut clip = create_sig(&state);
+    clip["kind"] = json!("Macro");
+    clip["body"] = json!("MACRO-BODY-SECRET[TAB=201]");
+    state
+        .handle("permanent.update", &json!({ "permanent": clip }))
+        .expect("Macro update");
+    let err = state
+        .handle("permanent.exec", &json!({ "id": clip["id"] }))
+        .expect_err("201 key presses must be refused");
+    assert_eq!(err.code, "too_many_keys", "got {err:?}");
+    assert!(
+        !err.message.contains("MACRO-BODY-SECRET"),
+        "{}",
+        err.message
+    );
+}
