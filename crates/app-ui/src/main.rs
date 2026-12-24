@@ -290,6 +290,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         degraded: false,
         attached: online,
         queued: 0,
+        extension_update: None,
     };
     let (tx, rx) = mpsc::channel::<TrayAction>();
     let (menu, pause_item) = native_menu(inputs, &tray_logic::PermanentsMenu::default());
@@ -494,7 +495,8 @@ fn windows_tray_poll(
                 let _ = tray.set_icon(Some(icon));
             }
         }
-        if now.queued != shown.queued || relabel {
+        let update = now.extension_update != shown.extension_update;
+        if now.queued != shown.queued || update || relabel {
             let tip = tray_logic::status_tip(&now);
             let name = strings::text("tray.tooltip");
             let _ = tray.set_tooltip(Some(if tip.is_empty() {
@@ -503,7 +505,7 @@ fn windows_tray_poll(
                 format!("{name}\n{tip}")
             }));
         }
-        if *permanents != listed || now.queued != shown.queued || relabel {
+        if *permanents != listed || now.queued != shown.queued || update || relabel {
             let (menu, item) = native_menu(now, permanents);
             tray.set_menu(Some(Box::new(menu)));
             pause_item = item;
@@ -530,6 +532,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         degraded: false,
         attached: online,
         queued: 0,
+        extension_update: None,
     };
     let mut tray = linux_tray::LinuxTray::spawn(&inputs, wake);
     TrayParts {
@@ -661,6 +664,7 @@ mod quit_request_tests {
         paused: false,
         degraded: false,
         attached: true,
+        extension_update: None,
     };
 
     #[test]

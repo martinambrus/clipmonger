@@ -93,6 +93,10 @@ const ENTRIES: &[(&str, &str)] = &[
     ("skip.skip_next", "last copy not stored: Ignore next copy"),
     ("skip.rule", "last copy not stored: blocked by a rule for this program"),
     ("skip.allow_list", "last copy not stored: not from a listed program"),
+    (
+        "skip.extension_old",
+        "last copy not stored: its program is unknown until you log out and in again",
+    ),
     ("popup.degraded", "Some features limited"),
     ("popup.offline", "Connection lost. Reconnecting."),
     (
@@ -1252,6 +1256,7 @@ pub const IDS: &[&str] = &[
     "popup.format_files",
     "skip.rule",
     "skip.allow_list",
+    "skip.extension_old",
 ];
 
 /// A normalised colour value for the popup row's hover tooltip.

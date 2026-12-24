@@ -1,7 +1,7 @@
 import './native-checksum.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeEnvelope as encodeEnvelopeBytes, decodeEnvelope, helloRequest, pingRequest, captureReportRequest, hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest, eventsSubscribeRequest, pasteAssistDoneRequest, blobPutRequests, sha256Hex, base64Encode, base64Decode, createIdGen, CodecError, CHUNK_RAW_BYTES, } from '../src/codec.js';
+import { encodeEnvelope as encodeEnvelopeBytes, decodeEnvelope, helloRequest, pingRequest, captureReportRequest, hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest, eventsSubscribeRequest, pasteAssistDoneRequest, blobPutRequests, EXTENSION_BUILD, sha256Hex, base64Encode, base64Decode, createIdGen, CodecError, CHUNK_RAW_BYTES, } from '../src/codec.js';
 const encodeEnvelope = (env) => encodeEnvelopeBytes(env).line;
 test('envelope roundtrip: hello keys are exactly the wire shape', () => {
     const line = encodeEnvelope(helloRequest('e1', 'tok123'));
@@ -10,7 +10,8 @@ test('envelope roundtrip: hello keys are exactly the wire shape', () => {
     assert.equal(obj.v, 'ipc/v1');
     assert.equal(obj.kind, 'req');
     assert.equal(obj.method, 'hello');
-    assert.deepEqual(obj.params, { min: 1, max: 1, token: 'tok123', client: 'gnome-ext' });
+    assert.deepEqual(obj.params, { min: 1, max: 1, token: 'tok123', client: 'gnome-ext', build: EXTENSION_BUILD });
+    assert.equal(EXTENSION_BUILD, 3);
     assert.deepEqual(decodeEnvelope(line), obj);
 });
 test('builders: ping / hotkey.fired / hotkey.conflict / capture.report (G-F3/G-F4)', () => {

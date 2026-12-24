@@ -24,6 +24,8 @@ pub struct ConfigWindowState {
     pub load_notice: Option<String>,
     /// Settings the service reads only when it starts, changed since.
     pub restart_needed: Vec<String>,
+    /// The GNOME extension still runs an old version.
+    pub extension_update: Option<config_model::ExtensionUpdate>,
     pub caps_text: String,
     /// When a popup-hotkey change applies (from the daemon caps).
     pub hotkey_apply: config_model::HotkeyApply,
@@ -100,6 +102,7 @@ impl ConfigWindowState {
             error: String::new(),
             load_notice: None,
             restart_needed: Vec::new(),
+            extension_update: None,
             caps_text: String::new(),
             hotkey_apply: config_model::HotkeyApply::Live,
             version_text: String::new(),
@@ -320,6 +323,10 @@ pub fn render_config_viewport(
                 }
             }
         });
+        if let Some(update) = config.extension_update {
+            ui.label(strings::text(update.text_id()));
+            ui.separator();
+        }
         if let Some(notice) = &config.load_notice {
             ui.label(notice);
             ui.separator();

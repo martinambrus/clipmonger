@@ -845,6 +845,7 @@ fn tray_menu_entries_match_seg09_s7_with_separators() {
         paused: true,
         degraded: false,
         attached: true,
+        extension_update: None,
     };
     let entries = tray_logic::menu_entries(&paused);
     assert_eq!(entries[2], Item("tray.resume"));
@@ -886,6 +887,7 @@ fn tray_paused_maps_to_platform_paused_state() {
             paused: true,
             degraded: false,
             attached: true,
+            extension_update: None,
         },
     );
     assert_eq!(tray.state, Some(TrayState::Paused));

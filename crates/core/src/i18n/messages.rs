@@ -43,6 +43,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("cli.daemon_down", "daemon not running"),
     (
+        "extension.update_login",
+        "Log out and in again to finish the update of Clipmonger's GNOME extension.",
+    ),
+    (
+        "extension.update_install",
+        "Clipmonger's GNOME extension is out of date. Update it, then log out and in again.",
+    ),
+    (
         "cli.clear_needs_yes",
         "clear-history deletes every clip that is not pinned; run it with --yes",
     ),

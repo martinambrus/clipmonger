@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   encodeEnvelope as encodeEnvelopeBytes, decodeEnvelope, helloRequest, pingRequest, captureReportRequest,
   hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest, eventsSubscribeRequest, pasteAssistDoneRequest, blobPutRequests,
-  sha256Hex, base64Encode, base64Decode, createIdGen, CodecError, CHUNK_RAW_BYTES, type Envelope,
+  EXTENSION_BUILD, sha256Hex, base64Encode, base64Decode, createIdGen, CodecError, CHUNK_RAW_BYTES, type Envelope,
 } from '../src/codec.js';
 const encodeEnvelope = (env: Envelope): string => encodeEnvelopeBytes(env).line;
 
@@ -13,7 +13,8 @@ test('envelope roundtrip: hello keys are exactly the wire shape', () => {
   const obj = JSON.parse(line);
   assert.deepEqual(Object.keys(obj).sort(), ['id', 'kind', 'method', 'params', 'v']);
   assert.equal(obj.v, 'ipc/v1'); assert.equal(obj.kind, 'req'); assert.equal(obj.method, 'hello');
-  assert.deepEqual(obj.params, { min: 1, max: 1, token: 'tok123', client: 'gnome-ext' });
+  assert.deepEqual(obj.params, { min: 1, max: 1, token: 'tok123', client: 'gnome-ext', build: EXTENSION_BUILD });
+  assert.equal(EXTENSION_BUILD, 3);
   assert.deepEqual(decodeEnvelope(line), obj);
 });
 
