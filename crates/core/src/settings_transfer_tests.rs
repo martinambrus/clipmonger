@@ -107,6 +107,7 @@ fn everything() -> Config {
         ]),
         warned_newer_version: false,
         load_problems: Vec::new(),
+        file_fallback: None,
         env_source: None,
         env_overrides: crate::config::ConfigEnvOverrides::default(),
     }
