@@ -251,7 +251,7 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<End, IpcError> {
             out.flush()
         })
         // Part of it may be out by now, so this is not "nothing".
-        .ok_or_else(|| local("cancelled", "the output is not complete"))?
+        .ok_or_else(|| local("cancelled", messages::text("cli.output_incomplete")))?
         .map_err(|e| local("write", e))?;
     }
     let number = |value: &Value| value.as_u64().unwrap_or(0);
