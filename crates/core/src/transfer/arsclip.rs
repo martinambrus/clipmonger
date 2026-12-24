@@ -25,6 +25,7 @@ use super::record::{
 use super::source::{Item, ItemDigest};
 use super::TransferError;
 use crate::store::check_zip_entry;
+use crate::temp_folder::TempFolder;
 
 /// The first bytes of every `SQLite` database.
 pub(super) const HEADER: &[u8; 16] = b"SQLite format 3\0";
@@ -60,25 +61,18 @@ fn damaged(_: rusqlite::Error) -> TransferError {
     DAMAGED
 }
 
-/// A folder only this user can read, removed on drop.
-struct Scratch(PathBuf);
+/// The folder of the copy.
+struct Scratch(TempFolder);
 
 impl Scratch {
     fn new() -> Result<Self, TransferError> {
-        let name = crate::entropy::random_u64().map_err(std::io::Error::other)?;
-        let path =
-            std::env::temp_dir().join(format!("cm-arsclip-{}-{name:016x}", std::process::id()));
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&path)?;
-        Ok(Self(path))
+        let prefix = format!("cm-arsclip-{}-", std::process::id());
+        Ok(Self(TempFolder::new(&prefix)?))
     }
 
     /// Copy `input`, of at most `cap` bytes, into the folder.
     fn copy(&self, input: impl Read, cap: u64) -> Result<PathBuf, TransferError> {
-        let path = self.0.join("clips.db");
+        let path = self.0.path().join("clips.db");
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -89,12 +83,6 @@ impl Scratch {
             return Err(TOO_LARGE);
         }
         Ok(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

@@ -174,3 +174,26 @@ fn a_second_ctrl_c_does_not_wait_for_the_daemon() {
     cli.interrupt();
     assert_eq!(cli.end().code(), Some(130));
 }
+
+/// An import may wait on its pipe for longer than the service's sweep of
+/// leftover folders lets an unused one be.
+#[test]
+fn a_waiting_import_holds_the_lock_of_its_folder() {
+    let folder = folder();
+    let _requests = daemon(&folder, false);
+    let mut cli = Cli::start(&folder, &["import", "-"]);
+    let held = || {
+        std::fs::read_dir(folder.join("tmp")).unwrap().any(|entry| {
+            std::fs::File::open(entry.unwrap().path().join("lock"))
+                .is_ok_and(|lock| lock.try_lock().is_err())
+        })
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while !held() {
+        assert!(Instant::now() < deadline, "no folder is held");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cli.interrupt();
+    assert_eq!(cli.end().code(), Some(130));
+    assert_eq!(temporary(&folder), 0);
+}

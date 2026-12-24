@@ -7,11 +7,11 @@ use std::time::{Duration, SystemTime};
 /// The folders of an `ArsClip` import (core) and of the CLI's stdin and
 /// stdout spool.
 const PREFIXES: [&str; 2] = ["cm-arsclip-", "cm-transfer-"];
-/// Younger ones may belong to a transfer that still runs.
+/// Younger ones may be of a transfer that has not locked its folder yet.
 const LEFT_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// Remove the leftover folders of `temp` that were not written for an hour
-/// before `now`. Links are never followed. Errors are ignored: another user's
+/// before `now` and that no running transfer holds. Links are never followed. Errors are ignored: another user's
 /// folders, for one, cannot be removed.
 pub fn sweep_leftover_copies(temp: &Path, now: SystemTime) {
     let Ok(entries) = std::fs::read_dir(temp) else {
@@ -32,7 +32,7 @@ pub fn sweep_leftover_copies(temp: &Path, now: SystemTime) {
                     .and_then(|at| now.duration_since(at).ok())
                     .is_some_and(|age| age > LEFT_AFTER)
         });
-        if old {
+        if old && !clipmonger_core::temp_folder::in_use(&entry.path()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -87,5 +87,27 @@ mod tests {
             .collect();
         assert_eq!(names(), after);
         assert!(kept.join("file").exists());
+    }
+
+    #[test]
+    fn a_folder_in_use_stays_however_old_and_the_one_of_a_killed_process_goes() {
+        let root =
+            TestDir(std::env::temp_dir().join(format!("cm-sweep-held-{}", std::process::id())));
+        let make = |name: &str| {
+            let dir = root.0.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("copy"), "text").unwrap();
+            let lock = std::fs::File::create(dir.join("lock")).unwrap();
+            lock.lock().unwrap();
+            (dir, lock)
+        };
+        let (waiting, _held) = make("cm-transfer-00000000000000cc");
+        // A process that ends lets go of its lock and leaves the file.
+        let (killed, lock) = make("cm-transfer-00000000000000dd");
+        drop(lock);
+
+        sweep_leftover_copies(&root.0, SystemTime::now() + 2 * LEFT_AFTER);
+        assert!(waiting.join("copy").exists());
+        assert!(!killed.exists());
     }
 }
