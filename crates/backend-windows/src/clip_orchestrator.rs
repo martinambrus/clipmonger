@@ -514,6 +514,15 @@ fn restore_observed<B: ClipBackend>(
             o.failed(id);
         }
     }
+    if let (Ok(()), Some(o), SnapshotKind::Available(formats)) = (&result, observer, saved) {
+        let sequence = backend.seq().and_then(|s| s.parse().ok());
+        o.restored(
+            formats,
+            &|id| backend.format_name(id),
+            saved_file_list,
+            sequence,
+        );
+    }
     result
 }
 
@@ -1335,6 +1344,63 @@ mod tests {
         assert!(!same_sequence(Some(7), None));
         assert!(!same_sequence(None, None));
         assert!(!same_sequence(None, Some(7)));
+    }
+
+    #[test]
+    fn the_observer_is_told_of_a_restore_only_once_it_was_written() {
+        use std::cell::RefCell;
+        struct Restores(RefCell<Vec<Option<u32>>>, std::rc::Rc<Cell<bool>>);
+        impl crate::paste::ClipboardWriteObserver for Restores {
+            fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
+                Some(1)
+            }
+            fn written(&self, _: u64, _: Option<u32>) {}
+            fn failed(&self, _: u64) {}
+            fn restored(
+                &self,
+                _: &[(u32, Vec<u8>)],
+                _: &dyn Fn(u32) -> Option<String>,
+                _: Option<&[u8]>,
+                sequence: Option<u32>,
+            ) {
+                assert!(self.1.get(), "the clipboard is still open");
+                self.0.borrow_mut().push(sequence);
+            }
+        }
+        for fault in [None, Some("empty"), Some("set")] {
+            let mut backend = Backend::original();
+            let observer = Restores(RefCell::default(), backend.observer_lock.clone());
+            let swap = begin_transaction_observed(
+                &mut backend,
+                &payload(),
+                true,
+                &[CF_UNICODETEXT],
+                128,
+                Duration::from_secs(1),
+                Some(&observer),
+            )
+            .unwrap();
+            backend.fail_empty = fault == Some("empty");
+            if fault == Some("set") {
+                backend.fail_sets = vec![backend.sets + 1];
+            }
+            let done = finish_transaction_observed(
+                &mut backend,
+                &swap.saved,
+                swap.seq.as_deref(),
+                swap.temp_text.as_deref(),
+                true,
+                Some(&observer),
+                None,
+            );
+            assert_eq!(done, fault.is_none(), "{fault:?}");
+            let told = if done {
+                vec![backend.sequence.get()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(*observer.0.borrow(), told, "{fault:?}");
+        }
     }
 
     #[test]

@@ -120,6 +120,21 @@ pub(super) struct Live {
     refused: Mutex<Option<Refused>>,
     /// Counts the restores after a paste.
     restores: AtomicUsize,
+    restored_as: Mutex<RestoredAs>,
+}
+
+/// How to recall what the latest restore after a paste put back.
+#[derive(Default)]
+enum RestoredAs {
+    /// Ask the clipboard: the restore gave it no name.
+    #[default]
+    Ask,
+    /// The name the restore itself reported, if it had one.
+    #[cfg_attr(
+        not(any(all(windows, feature = "backend-windows"), all(test, linux_x11))),
+        allow(dead_code)
+    )]
+    Named(Option<String>),
 }
 
 /// Whether the extension can be handed `payloads` in one message.
@@ -474,10 +489,16 @@ impl DaemonState {
         let done = paste();
         let restored = self.live.restores.load(Ordering::SeqCst) != before;
         if let Some(mut refused) = held.filter(|_| restored) {
-            let token = self.with_live(|_, clipboard, deadline| {
-                super::event_token(clipboard.open(deadline).ok()??.event())
-            });
-            if let Some(token) = token.flatten() {
+            let restored_as = std::mem::take(&mut *lock(&self.live.restored_as));
+            let token = match restored_as {
+                RestoredAs::Named(token) => token,
+                RestoredAs::Ask => self
+                    .with_live(|_, clipboard, deadline| {
+                        super::event_token(clipboard.open(deadline).ok()??.event())
+                    })
+                    .flatten(),
+            };
+            if let Some(token) = token {
                 refused.token = Some(token);
                 self.set_refused(Some(refused));
             }
@@ -500,7 +521,7 @@ impl DaemonState {
             return Ok(());
         }
         write()?;
-        self.remember_restored(hashes, text);
+        self.remember_restored(hashes, text, RestoredAs::Ask);
         Ok(())
     }
 
@@ -526,7 +547,8 @@ impl DaemonState {
             && self.was_removed(None, &self.written_hashes(&pictures))
     }
 
-    fn remember_restored(&self, hashes: Vec<String>, text: Option<String>) {
+    fn remember_restored(&self, hashes: Vec<String>, text: Option<String>, named: RestoredAs) {
+        *lock(&self.live.restored_as) = named;
         self.live.restores.fetch_add(1, Ordering::SeqCst);
         self.live.remember(Known {
             ids: Vec::new(),
@@ -537,17 +559,28 @@ impl DaemonState {
         });
     }
 
-    /// [`Self::restore_write`] for a paste that asks first and writes on its
-    /// own, with the clipboard open so that nothing can come in between.
-    #[cfg(all(windows, feature = "backend-windows"))]
+    /// [`Self::restore_write`] for a paste that asks first, writes on its own
+    /// and reports [`Self::restore_made`], with the clipboard open so that
+    /// nothing can come in between.
+    #[cfg(any(all(windows, feature = "backend-windows"), all(test, linux_x11)))]
     pub(super) fn restore_allowed(&self, payloads: &[(String, Vec<u8>)]) -> bool {
         let text = text_identity(payloads);
         let hashes = self.written_hashes(payloads);
-        if self.was_removed(text.as_ref(), &hashes) || self.picture_removed(payloads) {
-            return false;
-        }
-        self.remember_restored(hashes, text);
-        true
+        !(self.was_removed(text.as_ref(), &hashes) || self.picture_removed(payloads))
+    }
+
+    /// The restore [`Self::restore_allowed`] let through was written, and the
+    /// clipboard now has the number `sequence`.
+    #[cfg(any(all(windows, feature = "backend-windows"), all(test, linux_x11)))]
+    pub(super) fn restore_made(&self, payloads: &[(String, Vec<u8>)], sequence: Option<u32>) {
+        let token = sequence
+            .filter(|&sequence| sequence != 0)
+            .map(|sequence| sequence.to_string());
+        self.remember_restored(
+            self.written_hashes(payloads),
+            text_identity(payloads),
+            RestoredAs::Named(token),
+        );
     }
 
     /// Run `remove` for the clips `only` (every unpinned one for `None`),

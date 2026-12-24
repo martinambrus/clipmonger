@@ -468,6 +468,47 @@ fn a_refused_copy_restored_after_a_paste_is_still_refused() {
     }
 }
 
+/// Windows asks first, then writes on its own, which can fail.
+#[test]
+fn a_refused_copy_takes_the_token_of_a_restore_that_was_written() {
+    for written in [None, Some(77)] {
+        let probe = Probe {
+            sequence: Some(7),
+            ..Probe::default()
+        };
+        let Some(mut desk) = desk_with(&format!("live-refused-restore-{written:?}"), probe) else {
+            return;
+        };
+        desk.copy(&text("older"));
+        desk.put(&text("private"));
+        let live = Watched {
+            inner: X11Live::new(Some(&desk.display.1), desk.state.native_denylist()),
+            probe: Arc::clone(&desk.probe),
+        };
+        let event = live
+            .open(Instant::now() + Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .event()
+            .clone();
+        desk.state.note_refused("x11", &event);
+        desk.state.keeping_refusal(|| {
+            desk.state.forget_last_capture();
+            // The pasted clip is on the clipboard, under a number of its own.
+            desk.probe.writes.fetch_add(1, Ordering::SeqCst);
+            assert!(desk.state.restore_allowed(&text("private")));
+            if let Some(sequence) = written {
+                desk.state.restore_made(&text("private"), Some(sequence));
+            }
+        });
+        // Without a restore the offer stays withdrawn: the pasted clip must
+        // not be what "Clear clipboard" empties.
+        let token = desk.state.refusal().and_then(|refused| refused.token);
+        let expected = written.map(|sequence: u32| sequence.to_string());
+        assert_eq!(token, expected, "{written:?}");
+    }
+}
+
 /// A recalled token that is stale must not lead to a write: that would
 /// withdraw the refusal, and the refused copy would then be read.
 #[test]

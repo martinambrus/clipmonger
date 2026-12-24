@@ -403,6 +403,17 @@ pub trait ClipboardWriteObserver {
     ) -> bool {
         true
     }
+    /// The snapshot [`Self::allows_restore`] let through is on the clipboard
+    /// again, under `sequence`; the clipboard is still open.
+    #[cfg(any(windows, test))]
+    fn restored(
+        &self,
+        _saved: &[(u32, Vec<u8>)],
+        _name_for_id: &dyn Fn(u32) -> Option<String>,
+        _saved_file_list: Option<&[u8]>,
+        _sequence: Option<u32>,
+    ) {
+    }
     /// Capture limit for a file list, if the monitor would read it.
     fn snapshot_file_limit(&self) -> Option<u64> {
         None
