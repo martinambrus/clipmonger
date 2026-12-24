@@ -305,7 +305,9 @@ fn unusable(reason: &str) -> ConfigLoadProblem {
 }
 
 fn is_blank(bytes: &[u8]) -> bool {
-    bytes.trim_ascii().is_empty()
+    // An editor saving "with BOM" leaves the mark in an emptied file.
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    text.trim_ascii().is_empty()
 }
 
 /// A blank file parses as a table but says nothing about the user's wishes.

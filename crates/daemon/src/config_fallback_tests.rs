@@ -209,7 +209,8 @@ fn retention_purges_nothing_while_the_limits_are_unknown() {
     assert_eq!(state.enforce_retention_now().unwrap(), 0);
 }
 
-const BLANK: [&str; 2] = ["", " \r\n\t\n"];
+/// The last two are what an editor saving "with BOM" makes of an empty file.
+const BLANK: [&str; 4] = ["", " \r\n\t\n", "\u{feff}", "\u{feff} \r\n"];
 
 fn last_good_copy(profile: &Path) -> Option<String> {
     std::fs::read_to_string(profile.join("config.toml.last-good")).ok()
@@ -282,6 +283,17 @@ fn a_blank_file_never_ends_a_fallback() {
         assert!(poll_twice(&state));
         assert!(copy(&state, "ordinary"));
     }
+}
+
+/// Pins today's behaviour: the mark alone makes a file blank.
+#[test]
+fn settings_saved_with_a_byte_order_mark_are_read() {
+    let dir = profile("bom");
+    write_config(&dir, &format!("\u{feff}{GOOD}"));
+    let state = start(&dir);
+    assert!(!copy(&state, "a secret text"));
+    assert!(copy(&state, "ordinary"));
+    assert_eq!(status(&state)["settings_file"], Value::Null);
 }
 
 #[cfg(unix)]
