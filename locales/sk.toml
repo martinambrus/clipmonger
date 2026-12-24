@@ -438,7 +438,7 @@ draft = true
 "transfer.entry_at" = "{entry} (pozícia {at})"
 "transfer.entries_more" = "Ďalšie: {count}"
 "transfer.order_only" = "Mení sa iba poradie."
-"transfer.hidden" = "Ďalšie nezobrazené záznamy: {count}."
+"transfer.hidden" = { one = "{count} ďalší záznam nie je zobrazený.", few = "{count} ďalšie záznamy nie sú zobrazené.", other = "{count} ďalších záznamov nie je zobrazených." }
 "transfer.unshown" = "Hodnota nastavenia {setting} je príliš dlhá na zobrazenie, preto sa tento súbor nedá použiť. Skráťte ju alebo ju nastavte ručne."
 "reset.unshown" = "Hodnota nastavenia {setting} je príliš dlhá na zobrazenie, preto sa toto obnovenie nedá použiť. Skráťte ju alebo ju nastavte ručne."
 "transfer.show_full" = "Zobraziť celé"

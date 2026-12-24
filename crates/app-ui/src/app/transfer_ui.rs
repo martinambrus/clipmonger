@@ -674,8 +674,7 @@ fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
         }
         let rest = lines.get(ENTRIES_SHOWN..).unwrap_or_default();
         if !rest.is_empty() {
-            let title =
-                strings::text("transfer.entries_more").replace("{count}", &rest.len().to_string());
+            let title = strings::counted("transfer.entries_more", rest.len());
             egui::CollapsingHeader::new(title)
                 .id_salt((key, done))
                 .show(ui, |ui| {
@@ -687,10 +686,7 @@ fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
                 });
         }
         if hidden > 0 {
-            warn(
-                ui,
-                strings::text("transfer.hidden").replace("{count}", &hidden.to_string()),
-            );
+            warn(ui, strings::counted("transfer.hidden", hidden));
         }
     });
 }

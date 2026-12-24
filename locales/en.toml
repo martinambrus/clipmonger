@@ -451,7 +451,7 @@ draft = false
 "transfer.entry_at" = "{entry} (position {at})"
 "transfer.entries_more" = "{count} more"
 "transfer.order_only" = "Only the order changes."
-"transfer.hidden" = "{count} more entries are not shown."
+"transfer.hidden" = { one = "{count} more entry is not shown.", other = "{count} more entries are not shown." }
 "transfer.unshown" = "{setting} is too long to show, so this file cannot be applied. Shorten it or set it by hand."
 "reset.unshown" = "{setting} is too long to show, so this reset cannot be applied. Shorten it or set it by hand."
 "transfer.show_full" = "Show in full"
