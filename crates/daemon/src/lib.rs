@@ -3213,6 +3213,11 @@ trait PermanentX11Engine: Send {
     ) -> clipmonger_platform::types::Result<()> {
         self.deliver(target, id, payloads)
     }
+    /// Names the window a restore writes the clipboard from, as a token of
+    /// the live clipboard.
+    fn restore_writer(&self) -> Option<String> {
+        None
+    }
     /// Publish without a target, paste chord or restore.
     fn copy(
         &self,
@@ -3273,6 +3278,9 @@ impl PermanentX11Engine for clipmonger_backend_x11::X11Paste {
             restore,
             write,
         )
+    }
+    fn restore_writer(&self) -> Option<String> {
+        Some(clipmonger_backend_x11::X11Paste::restore_writer(self))
     }
     fn copy(
         &self,
@@ -8241,8 +8249,9 @@ impl DaemonState {
         // The second write to a selection is the restore.
         let mut written = [false; 2];
         // The restore may put a refused copy back.
+        let writer = engine.restore_writer();
         self.keeping_refusal(|| {
-            engine.deliver_with(
+            let delivered = engine.deliver_with(
                 target,
                 id,
                 payloads,
@@ -8270,7 +8279,12 @@ impl DaemonState {
                         write()
                     }
                 },
-            )
+            );
+            // Also after a failed chord, which still restores.
+            if let Some(writer) = writer {
+                self.restore_written_by(writer);
+            }
+            delivered
         })
     }
 
@@ -8763,7 +8777,7 @@ impl DaemonState {
         } else {
             // The second write is the restore.
             let mut written = false;
-            paste
+            let restored = paste
                 .paste_payloads_restoring(
                     &target,
                     &clip,
@@ -8781,6 +8795,9 @@ impl DaemonState {
                     },
                 )
                 .map_err(unavailable)?;
+            if let Some(sequence) = restored {
+                self.restore_numbered(sequence);
+            }
         }
         let _ = self
             .store_read()?

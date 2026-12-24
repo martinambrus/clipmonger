@@ -478,6 +478,11 @@ impl X11Transfer {
         Ok(true)
     }
 
+    /// A live token naming this transfer's window, at no particular time.
+    pub(crate) fn owner_token(&self) -> String {
+        format!("owner:{}-ts:0", self.win)
+    }
+
     fn selection(&self, atoms: &Atoms) -> u32 {
         if self.primary {
             atoms.primary
