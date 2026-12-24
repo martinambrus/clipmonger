@@ -359,6 +359,53 @@ fn a_macro_pastes_presses_and_waits_in_order_and_restores_once() {
 }
 
 #[test]
+fn the_clipboard_is_not_taken_for_the_clip_moved_to_the_top() {
+    let desk = Desk::new("macro-moved", &["older", "copied"]);
+    desk.run("[MOVECLIP=1 TO=0]");
+    assert_eq!(desk.history(), ["older", "copied"]);
+    desk.run("<[CLIPBRD]>");
+    assert_eq!(desk.log(), ["paste <copied>", "restore copied"]);
+
+    // Copied again, the moved one is on the clipboard.
+    report(&desk.state, "older", false);
+    world(&desk.world).log.clear();
+    desk.run("<[CLIPBRD]>");
+    assert_eq!(desk.log()[0], "paste <older>");
+}
+
+#[test]
+fn a_written_and_a_restored_clipboard_are_known_by_their_clip() {
+    let desk = Desk::new("macro-written", &["older", "copied"]);
+    let text = |text: &str| vec![("text/plain;charset=utf-8".to_string(), text.into())];
+    let id = |at| desk.id_of(at).parse().unwrap();
+    let copied: uuid::Uuid = id(0);
+    let older: uuid::Uuid = id(1);
+    let known = || desk.state.clip_on_clipboard().unwrap();
+    assert_eq!(known(), Some(copied));
+    // As a monitor that reads the copy itself notes it.
+    desk.state.live.note_content(&text("copied"));
+    desk.state.remember_capture(None);
+    for _ in 0..40 {
+        // A paste of ours that puts the clipboard back afterwards.
+        desk.state.remember_written(&[older], &text("older"));
+        desk.state.forget_last_capture();
+        assert_eq!(known(), Some(older));
+        // The mouse selection put back is not the clipboard.
+        desk.state
+            .restore_write(&text("selected"), false, || Ok::<_, ()>(()))
+            .unwrap();
+        assert_eq!(known(), Some(older));
+        desk.state
+            .restore_write(&text("copied"), true, || Ok::<_, ()>(()))
+            .unwrap();
+        assert_eq!(known(), Some(copied));
+    }
+    // Several clips joined are none of them.
+    desk.state.remember_written(&[older, copied], &text("both"));
+    assert_eq!(known(), None);
+}
+
+#[test]
 fn without_the_restore_setting_the_last_paste_stays() {
     let desk = Desk::new("macro-norestore", &["kept"]);
     configure(&desk.state, false);
