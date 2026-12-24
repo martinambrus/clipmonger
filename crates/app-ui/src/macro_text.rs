@@ -49,7 +49,10 @@ pub fn visible(text: &str) -> String {
         if c.is_control()
             || matches!(c,
                 '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}')
+                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+                // Shown as nothing or as a blank.
+                | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{ffa0}'
+                | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e01ef}')
         {
             let _ = write!(shown, "<U+{:04X}>", u32::from(c));
         } else {

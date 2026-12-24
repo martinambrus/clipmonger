@@ -637,3 +637,86 @@ fn a_second_escape_closes_the_popup_when_no_state_push_came() {
         assert_eq!(rig.requests("macro.stop").len(), 1);
     }
 }
+
+/// One page more than the popup of the rig can show.
+fn long_command() -> String {
+    "word ".repeat(1200)
+}
+
+#[test]
+fn run_waits_until_the_end_of_a_long_command_was_shown() {
+    let mut rig = Rig::new(true);
+    rig.ask(&long_command());
+    rig.wait(ARMED);
+    rig.click("Run", egui::PointerButton::Primary);
+    assert_eq!(rig.requests("macro.confirm_answer"), Vec::<Value>::new());
+    rig.key(egui::Key::PageDown);
+    rig.click("Run", egui::PointerButton::Primary);
+    assert_eq!(
+        rig.requests("macro.confirm_answer"),
+        Vec::<Value>::new(),
+        "no time to read the end"
+    );
+    rig.wait(ARMED);
+    rig.click("Run", egui::PointerButton::Primary);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(true));
+}
+
+#[test]
+fn the_arrow_keys_scroll_a_long_command_to_its_end() {
+    let mut rig = Rig::new(true);
+    rig.ask(&long_command());
+    rig.wait(ARMED);
+    rig.key(egui::Key::ArrowDown);
+    rig.wait(ARMED);
+    rig.click("Run", egui::PointerButton::Primary);
+    assert_eq!(
+        rig.requests("macro.confirm_answer"),
+        Vec::<Value>::new(),
+        "one line is not the end"
+    );
+    for _ in 0..40 {
+        rig.key(egui::Key::ArrowDown);
+    }
+    rig.wait(ARMED);
+    rig.click("Run", egui::PointerButton::Primary);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(true));
+}
+
+#[test]
+fn a_long_macro_name_stays_on_one_line() {
+    let mut rig = Rig::new(true);
+    rig.push(
+        "macro.confirm",
+        json!({"id": "q1", "name": "a long name ".repeat(30), "command": "sort",
+            "shell": false, "input": false, "output": "paste"}),
+    );
+    let (_, rect) = rig
+        .texts
+        .iter()
+        .find(|(text, _)| text.starts_with("Macro: "))
+        .expect("the name");
+    assert!(rect.height() < 30.0 && rect.right() <= 480.0, "{rect:?}");
+}
+
+#[test]
+fn characters_that_show_as_nothing_are_written_out() {
+    for c in [
+        '\u{34f}',
+        '\u{115f}',
+        '\u{1160}',
+        '\u{180e}',
+        '\u{3164}',
+        '\u{ffa0}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{e0000}',
+        '\u{e0041}',
+        '\u{e01ef}',
+    ] {
+        assert_eq!(
+            clipmonger_app_ui::macro_text::visible(&format!("a{c}b")),
+            format!("a<U+{:04X}>b", u32::from(c))
+        );
+    }
+}
