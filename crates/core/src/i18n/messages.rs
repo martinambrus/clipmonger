@@ -37,6 +37,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("daemon.stub_over", "{mime} (over {max} B)"),
     ("daemon.stub_sized", "{mime} ({bytes} B)"),
     ("daemon.stub_unknown", "{mime} (size unknown)"),
+    (
+        "daemon.kwin_paste_reason",
+        "Paste the clipboard item you picked",
+    ),
     ("cli.daemon_down", "daemon not running"),
     (
         "cli.clear_needs_yes",

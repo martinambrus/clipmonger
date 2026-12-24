@@ -567,6 +567,7 @@ draft = true
 "daemon.stub_over" = "{mime} (viac ako {max} B)"
 "daemon.stub_sized" = "{mime} ({bytes} B)"
 "daemon.stub_unknown" = "{mime} (veľkosť neznáma)"
+"daemon.kwin_paste_reason" = "Prilepenie položky zo schránky, ktorú ste vybrali"
 "cli.daemon_down" = "služba na pozadí nie je spustená"
 "cli.clear_needs_yes" = "clear-history odstráni všetky položky, ktoré nie sú pripnuté; spustite príkaz s --yes"
 "cli.service_too_old" = "spustená služba Clipmonger je staršia a namiesto kopírovania by prilepila; reštartujte Clipmonger"
