@@ -516,12 +516,23 @@ impl DaemonState {
         // here must not stop it.
         let doomed = self.doomed(only);
         let removed = remove()?;
+        self.release_merge_window();
         let status = match doomed {
             Some(doomed) if doomed.ids.is_empty() => "kept",
             Some(doomed) => self.empty_clipboard_of(&doomed),
             None => "unknown",
         };
         Ok((removed, status))
+    }
+
+    /// History lost content, so a copy of it made right away is not a
+    /// duplicate of the one captured before.
+    #[allow(clippy::unused_self)] // nothing merges without Wayland
+    pub(super) fn release_merge_window(&self) {
+        #[cfg(linux_wayland)]
+        if let Ok(mut merger) = self.merger.lock() {
+            merger.release();
+        }
     }
 
     fn doomed(&self, only: Option<&[uuid::Uuid]>) -> Option<Doomed> {

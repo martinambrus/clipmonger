@@ -6345,6 +6345,7 @@ impl DaemonState {
                 IpcError::new(code, format!("history.update: {error}"))
             })?;
         drop(guard);
+        self.release_merge_window();
         self.notify_history_changed();
         serde_json::to_value(HistoryUpdateResult {
             updated: true,
