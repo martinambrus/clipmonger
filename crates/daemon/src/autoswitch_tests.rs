@@ -166,6 +166,38 @@ impl Rig {
     }
 }
 
+/// The popup names the window it was opened over `target_hwnd`; by the time
+/// the paste is noted another one may be in front.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paste_is_remembered_for_the_window_the_popup_names() {
+    let dir = folder("named");
+    let rig = rig(&dir).await;
+    let work = rig.clip("Work");
+    for (params, program) in [
+        (json!({"target_hwnd": 42}), "editor"),
+        (json!({"target": 42}), "editor"),
+        (json!({}), "browser"),
+    ] {
+        rig.state
+            .note_group_paste_with(
+                work.parse().unwrap(),
+                &json!({}),
+                &params,
+                |target| match target {
+                    Some(42) => Some("editor".to_string()),
+                    _ => Some("browser".to_string()),
+                },
+            );
+        assert_eq!(
+            rig.press(Some(program)).as_deref(),
+            Some("Work"),
+            "{params}"
+        );
+        rig.auto_switch(false);
+        rig.auto_switch(true);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paste_is_remembered_for_the_program_it_went_into() {
     let dir = folder("remember");

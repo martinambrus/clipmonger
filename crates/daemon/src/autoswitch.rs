@@ -106,6 +106,19 @@ impl DaemonState {
     /// Remember the group of permanent clip `id` after `delivered`, for the
     /// program it was pasted into.
     pub(crate) fn note_group_paste(&self, id: uuid::Uuid, delivered: &Value, params: &Value) {
+        self.note_group_paste_with(id, delivered, params, |target| {
+            self.program_in_front(target)
+        });
+    }
+
+    /// [`Self::note_group_paste`] with the lookup of a window's program.
+    pub(crate) fn note_group_paste_with(
+        &self,
+        id: uuid::Uuid,
+        delivered: &Value,
+        params: &Value,
+        program_of: impl FnOnce(Option<u64>) -> Option<String>,
+    ) {
         // A clip that was only put on the clipboard went into no program.
         if !self.auto_switch_on()
             || params.get("deliver").and_then(Value::as_str) == Some("clipboard")
@@ -120,8 +133,8 @@ impl DaemonState {
             .and_then(Value::as_str)
             .map(str::to_string)
             .or_else(|| {
-                let target = params.get("target").and_then(Value::as_u64);
-                self.program_in_front(target)
+                let target = crate::requested_target(params).ok().flatten();
+                program_of(target)
             });
         if let Some(program) = program {
             self.remember_group_paste(id, program);
