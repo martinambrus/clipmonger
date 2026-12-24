@@ -661,3 +661,18 @@ fn our_own_write_of_a_native_format_is_recognised() {
         assert_eq!(state.skip_next_armed(), own, "{own}");
     }
 }
+
+/// The clipboard still holds the stored copy when only a mouse selection was
+/// refused.
+#[test]
+fn a_refused_selection_does_not_block_plain_paste() {
+    let (_dir, state) = state("selection-plain-paste", store_nothing("vault"));
+    assert!(copy_text(&state, &["editor"], "stored"));
+    let formats: &[(&str, &[u8])] = &[(TEXT, b"selected")];
+    let mut selection = event(&["vault"], formats);
+    selection.origin = CaptureOrigin::Primary;
+    assert!(!capture(&state, &selection, &board(formats)));
+    assert_eq!(reason(&state), "rule");
+    let payloads = state.plain_paste_payloads().expect("plain paste");
+    assert_eq!(payloads[0].1, b"stored");
+}
