@@ -979,3 +979,7 @@ mod x11 {
         assert_eq!(screen.desk.history(), Vec::<String>::new());
     }
 }
+
+#[cfg(linux_wayland)]
+#[path = "macro_target_tests.rs"]
+mod targets;

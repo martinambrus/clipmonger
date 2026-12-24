@@ -3059,6 +3059,26 @@ fn retention_limits(config: &clipmonger_core::Config) -> clipmonger_core::policy
     }
 }
 
+/// Wait for the modifiers of a portal shortcut to come up, as far as
+/// `XWayland` can tell; `false` when they stay held.
+#[cfg(linux_wayland)]
+fn wait_portal_modifiers() -> bool {
+    #[cfg(linux_x11)]
+    {
+        use clipmonger_platform::types::Error;
+        match clipmonger_backend_x11::paste::wait_modifiers_released(
+            None,
+            std::time::Duration::from_millis(1500),
+        ) {
+            Ok(()) => return true,
+            Err(Error::Denied(_)) => return false,
+            Err(_) => {}
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    true
+}
+
 /// How long an X11 popup paste waits for its target to be in front again
 /// after the popup hides.
 #[cfg(linux_x11)]
@@ -8231,23 +8251,10 @@ impl DaemonState {
             self.press_macro(&clip, chord);
             return;
         }
-        #[cfg(linux_x11)]
-        {
-            use clipmonger_platform::types::Error;
-            match clipmonger_backend_x11::paste::wait_modifiers_released(
-                None,
-                std::time::Duration::from_millis(1500),
-            ) {
-                Ok(()) => {}
-                Err(Error::Denied(_)) => {
-                    eprintln!("daemon: permanent hotkey paste skipped: modifiers stayed held");
-                    return;
-                }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(300)),
-            }
+        if !wait_portal_modifiers() {
+            eprintln!("daemon: permanent hotkey paste skipped: modifiers stayed held");
+            return;
         }
-        #[cfg(not(linux_x11))]
-        std::thread::sleep(std::time::Duration::from_millis(300));
         let params = serde_json::json!({"picked_ms": now_ms(), "queue": id == PASTE_QUEUE_ID});
         let result = self.execute_hotkey_with(id, Some(chord), |clip, payloads| {
             self.paste_payloads_nonempty(clip, payloads, &params)
@@ -9127,8 +9134,22 @@ impl DaemonState {
                 notify::manual_paste(self.notification_runtime.as_ref());
                 Ok(result)
             },
-            || self.paste_wayland_injected(payloads, method),
+            || {
+                self.paste_wayland_injected(payloads, method, &|| true)
+                    .map(|(result, _)| result)
+            },
         )
+    }
+
+    /// A macro's paste; whether the chord was pressed.
+    #[cfg(linux_wayland)]
+    fn paste_wayland_macro(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        still: &dyn Fn() -> bool,
+    ) -> Result<bool, IpcError> {
+        self.paste_wayland_injected(payloads, self.wayland_paste_method(), still)
+            .map(|(_, injected)| injected)
     }
 
     #[cfg(linux_wayland)]
@@ -9136,7 +9157,8 @@ impl DaemonState {
         &self,
         payloads: &[(String, Vec<u8>)],
         method: clipmonger_platform::paste_policy::PasteMethod,
-    ) -> Result<Value, IpcError> {
+        still: &dyn Fn() -> bool,
+    ) -> Result<(Value, bool), IpcError> {
         use clipmonger_backend_wayland::{probe_current, WlPaste};
         let probe = probe_current();
         let has_data = probe.protocol != clipmonger_backend_wayland::probe::Protocol::None;
@@ -9192,7 +9214,7 @@ impl DaemonState {
                 )
                 .map_err(|e| e.to_string())
             },
-            |method| crate::kwin::auto_paste(&self.focus, payloads, method),
+            |method| crate::kwin::auto_paste(&self.focus, payloads, method, still),
             |primary, injected| {
                 primary
                     .finish_after_injection(*primary_write.borrow_mut(), injected)
@@ -9201,7 +9223,7 @@ impl DaemonState {
         );
         let mut result = serde_json::json!({"pasted": true});
         match injected {
-            Ok(true) => return Ok(result),
+            Ok(true) => return Ok((result, true)),
             Ok(false) => {}
             Err(reason) => {
                 eprintln!("daemon: auto-paste skipped: {reason}");
@@ -9216,7 +9238,7 @@ impl DaemonState {
             notify::press_ctrl_v();
             result["toast"] = Value::from(toast);
         }
-        Ok(result)
+        Ok((result, false))
     }
 
     /// Paste into a high-integrity target via the elevated helper

@@ -749,6 +749,10 @@ impl Run {
         };
         let result = ready.and_then(|()| macrolib::run(program, &mut self, &Limits::default()));
         self.finish();
+        let state = Arc::clone(&self.state);
+        if let Some(target) = self.target.as_mut() {
+            target.end(&state);
+        }
         // Free before anyone is told, so that the next trigger is taken.
         drop(running);
         match result {
@@ -801,6 +805,8 @@ impl DaemonState {
             writes.forget_expected();
         }
         #[cfg(linux_wayland)]
+        self.forget_assist_echo();
+        #[cfg(linux_wayland)]
         if let Ok(mut merger) = self.merger.lock() {
             *merger = clipmonger_backend_wayland::merge::Merger::new(2000);
         }
@@ -841,11 +847,14 @@ impl DaemonState {
             }
         }
         let window = super::requested_target(params)?;
+        // A popup pick or the clip's own hotkey, and so a target taken then.
+        let picked = params["picked"] == true || !params["picked_ms"].is_null();
         let clicked = match params.get("clip") {
             None | Some(Value::Null) => None,
             Some(_) => Some(self.requested_clip(params)?.ok_or_else(|| error(GONE))?),
         };
-        self.start_macro(clip, window, clicked).map_err(error)
+        self.start_macro(clip, window, picked, clicked)
+            .map_err(error)
     }
 
     /// Whether the hotkey of `id` was one of a macro, and so is dealt with.
@@ -870,7 +879,7 @@ impl DaemonState {
         if clip.hotkey.as_deref() != Some(chord) {
             return;
         }
-        if let Err(fail) = self.start_macro(clip, None, None) {
+        if let Err(fail) = self.start_macro(clip, None, false, None) {
             eprintln!("daemon: macro refused: {}", fail.code);
         }
     }
@@ -879,6 +888,7 @@ impl DaemonState {
         &self,
         clip: &PermanentClip,
         window: Option<u64>,
+        picked: bool,
         clicked: Option<uuid::Uuid>,
     ) -> Result<Value, Fail> {
         let refuse = |fail: Fail| {
@@ -923,7 +933,7 @@ impl DaemonState {
             });
         }
         let finished = Done(Arc::clone(&done));
-        let prepared = Self::prepare_macro(state, program, window, clicked, cancel);
+        let prepared = Self::prepare_macro(state, program, (window, picked), clicked, cancel);
         let Prepared { program, run } = prepared.map_err(refuse)?;
         if let Some(exe) = run.target.as_ref().and_then(|target| target.program()) {
             self.remember_group_paste(clip.id, exe);
@@ -949,7 +959,7 @@ impl DaemonState {
     fn prepare_macro(
         state: Arc<DaemonState>,
         program: Program,
-        window: Option<u64>,
+        (window, picked): (Option<u64>, bool),
         clicked: Option<uuid::Uuid>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Prepared, Fail> {
@@ -962,10 +972,10 @@ impl DaemonState {
             #[cfg(test)]
             let made = match factory {
                 Some(factory) => factory(&state, window),
-                None => macro_target::platform_target(&state, window),
+                None => macro_target::platform_target(&state, window, picked),
             };
             #[cfg(not(test))]
-            let made = macro_target::platform_target(&state, window);
+            let made = macro_target::platform_target(&state, window, picked);
             let mut made = made?;
             let strokes: Vec<KeyStroke> = program
                 .keys()

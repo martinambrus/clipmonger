@@ -102,7 +102,8 @@ export const eventsSubscribeRequest = (id: string): Envelope =>
   req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'], programs: true, keys: 1 });
 export const permanentListRequest = (id: string): Envelope => req(id, 'permanent.list', {});
 export const permanentExecRequest = (id: string, permanent: string): Envelope =>
-  req(id, 'permanent.exec', { id: permanent });
+  // `picked`: sent for the clip's own hotkey, whose window a macro types into.
+  req(id, 'permanent.exec', { id: permanent, picked: true });
 /** Answer to the daemon's `paste.assist` (pasteplan.ts AssistDone). */
 export const pasteAssistChunkRequest = (id: string, assist: number, seq: number): Envelope =>
   req(id, 'paste.assist_chunk', { id: assist, seq });
