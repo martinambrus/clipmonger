@@ -52,6 +52,10 @@ pub type SelfWriteProbe = std::sync::Arc<dyn Fn(u32) -> bool + Send + Sync>;
 /// registration suppresses it as before.
 #[cfg(any(windows, test))]
 const SELF_WRITE_DEFER: Duration = Duration::from_millis(150);
+/// How long the clipboard must stay as it is before a copy is reported: some
+/// programs write one copy in several steps.
+#[cfg(any(windows, test))]
+const SETTLE: Duration = Duration::from_millis(50);
 
 impl WinMonitor {
     /// Start the pump thread and install the clipboard listener.
@@ -647,6 +651,11 @@ impl PollState {
                         retries -= 1;
                         let seq = current_seq();
                         if seq == self.last_seq || self.defers(seq, &mut is_self_write) {
+                            // The content is only read by the caller, and only
+                            // while the copy is still there.
+                            if !events.is_empty() {
+                                return Ok(events);
+                            }
                             sleep(std::time::Duration::from_millis(20));
                             continue;
                         }
@@ -660,7 +669,7 @@ impl PollState {
                                 self.last_hash =
                                     Some(self.fingerprint(&event, &mut content_fingerprint));
                                 events.push(event);
-                                sleep(std::time::Duration::from_millis(30));
+                                sleep(SETTLE);
                             }
                             Err(Error::Timeout(_)) => {
                                 sleep(std::time::Duration::from_millis(20));
@@ -1206,7 +1215,7 @@ mod tests {
         let error = state
             .poll(
                 &rx,
-                Duration::ZERO,
+                Duration::from_millis(50),
                 || None,
                 |_| false,
                 || panic!("no reads"),
@@ -1409,6 +1418,59 @@ mod tests {
             .unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(state.last_seq, Some(11));
+    }
+
+    /// The content is read after the poll, so a copy that waits in here for
+    /// the end of the timeout is lost as soon as the next one replaces it.
+    #[test]
+    fn a_copy_is_reported_without_waiting_for_the_timeout() {
+        use super::PollState;
+        use std::time::{Duration, Instant};
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(()).unwrap();
+        let mut state = PollState::default();
+        let start = Instant::now();
+        let events = state
+            .poll(
+                &rx,
+                Duration::from_secs(2),
+                || Some(8),
+                |_| false,
+                || Ok(text_event(8)),
+                |_| "hash".into(),
+                std::thread::sleep,
+            )
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(start.elapsed() < Duration::from_millis(300));
+    }
+
+    #[test]
+    fn a_copy_written_in_two_steps_is_reported_at_once_when_it_is_complete() {
+        use super::{PollState, SETTLE};
+        use std::cell::Cell;
+        use std::time::Duration;
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(()).unwrap();
+        let sequence = Cell::new(8);
+        let mut state = PollState::default();
+        let events = state
+            .poll(
+                &rx,
+                Duration::from_secs(2),
+                || Some(sequence.get()),
+                |_| false,
+                || Ok(text_event(sequence.get())),
+                |_| "hash".into(),
+                |time| {
+                    if time == SETTLE {
+                        sequence.set(9);
+                    }
+                },
+            )
+            .unwrap();
+        let read: Vec<_> = events.iter().map(|event| event.native_sequence).collect();
+        assert_eq!(read, [Some(8), Some(9)]);
     }
 
     /// A write of our own may be a refused copy put back, which carries no
