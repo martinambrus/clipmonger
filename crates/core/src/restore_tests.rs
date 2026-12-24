@@ -1,4 +1,6 @@
-use super::{CoreError, PreparedRestore, RestoreFault, Store, DB_NAME, RESTORE_FAULTS};
+use super::{
+    CoreError, PreparedRestore, RestoreFault, Store, DB_NAME, RESTORE_ENTRY_CAP, RESTORE_FAULTS,
+};
 use crate::model::{Clip, Rev};
 use rusqlite::Connection;
 use std::{
@@ -766,4 +768,21 @@ fn backup_cleanup_never_follows_symlinks() {
         fs::read(outside.join("clipstore.sqlite3")).unwrap(),
         b"copy"
     );
+}
+
+#[test]
+fn an_archive_with_too_many_entries_is_refused_before_anything_is_written() {
+    let scratch = Scratch::new();
+    let source = Store::open(&scratch.0.join("source")).unwrap();
+    seed(&source, "incoming", 7);
+    let archive = scratch.0.join("backup.zip");
+    source.backup_zip(&archive).unwrap();
+    let profile = scratch.0.join("profile");
+    // The manifest, the database and one blob are more than two.
+    RESTORE_ENTRY_CAP.with(|cap| cap.set(2));
+    let result = Store::restore_zip(&archive, &profile);
+    RESTORE_ENTRY_CAP.with(|cap| cap.set(super::RESTORE_MAX_ENTRIES));
+    let error = result.expect_err("too many entries").to_string();
+    assert!(error.contains("too many entries"), "{error}");
+    assert!(!profile.exists());
 }

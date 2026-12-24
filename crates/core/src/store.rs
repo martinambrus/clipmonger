@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
@@ -85,6 +87,8 @@ const RESTORE_DONE_NAME: &str = "installed";
 /// Bounds on the leftover cleanup of one run.
 const LEFTOVER_ENTRIES: usize = 100_000;
 const LEFTOVER_INTENTS: usize = 1000;
+/// Most entries a restored archive may list: each one becomes a file.
+const RESTORE_MAX_ENTRIES: usize = 1_000_000;
 /// DDL for tables and indexes (the FTS table is created separately).
 const SCHEMA_STATEMENTS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);",
@@ -309,6 +313,17 @@ enum RestoreFault {
 #[cfg(test)]
 thread_local! {
     static RESTORE_FAULTS: std::cell::RefCell<Vec<RestoreFault>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(test)]
+thread_local! {
+    static RESTORE_ENTRY_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(RESTORE_MAX_ENTRIES) };
+}
+fn restore_entry_cap() -> usize {
+    #[cfg(test)]
+    let cap = RESTORE_ENTRY_CAP.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let cap = RESTORE_MAX_ENTRIES;
+    cap
 }
 #[cfg(test)]
 fn check_restore_fault(point: RestoreFault) -> Result<(), CoreError> {
@@ -1784,9 +1799,16 @@ fn probe_fts_opening(conn: &Connection, budget: &OpenBudget) -> rusqlite::Result
     Ok(fts)
 }
 
+/// A transaction that will write. It takes the write lock at once, because
+/// SQLite refuses to upgrade one that has read first while another connection
+/// writes, without waiting out the busy timeout.
+fn write_tx(conn: &Connection) -> rusqlite::Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+}
+
 fn migrate_on_raw(conn: &mut Connection, budget: &OpenBudget) -> rusqlite::Result<()> {
     budget.refresh(conn, OpenStage::Migration)?;
-    let tx = conn.transaction()?;
+    let tx = write_tx(conn)?;
     ensure_schema_raw(&tx, now_ms(), budget)?;
     budget.refresh(&tx, OpenStage::Migration)?;
     tx.commit()?;
@@ -2566,8 +2588,8 @@ impl Store {
         if self.read_only {
             return Err(readonly_err());
         }
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(|error| db_err(&error))?;
+        let conn = self.lock();
+        let tx = write_tx(&conn).map_err(|error| db_err(&error))?;
         if let Some(previous) = previous {
             if previous.id != id {
                 return Err(CoreError::Config {
@@ -2734,10 +2756,10 @@ impl Store {
                 self.write_blob_file(key, bytes)?;
             }
         }
-        let mut conn = self.lock();
+        let conn = self.lock();
         self.uri_epoch.fetch_add(1, Ordering::SeqCst);
         self.uri_incomplete.store(true, Ordering::SeqCst);
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
         let inserted = tx.execute(
             "INSERT INTO clips(id, created_ms, source_app, source_os, pinned, removed, \
             preview, search_text, bytes_total, content_hash, rev_ms, rev_dev, rev_ctr, \
@@ -3035,9 +3057,9 @@ impl Store {
             return Ok(Some((rowid, false, true)));
         };
         hook();
-        let mut conn = self.lock();
+        let conn = self.lock();
         let committed = (|| -> Result<bool, CoreError> {
-            let tx = conn.transaction().map_err(|e| db_err(&e))?;
+            let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
             let current: Option<(i64,i64,String)> = tx.query_row("SELECT c.rowid, COALESCE(v.version,0), COALESCE((SELECT v FROM meta WHERE k='uri_purge_generation'),'0') FROM clip_payloads p JOIN clips c ON c.id=p.clip_id LEFT JOIN uri_payload_versions v ON v.clip_id=p.clip_id WHERE p.clip_id=?1 AND p.mime='text/uri-list'", params![id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e| db_err(&e))?;
             if current == Some((rowid,version,purge_generation.clone())) {
             tx.execute("INSERT INTO uri_search(clip_id,version,parser_version,names) VALUES(?1,?2,3,?3) ON CONFLICT(clip_id) DO UPDATE SET version=excluded.version,parser_version=excluded.parser_version,names=excluded.names", params![id, version, names]).map_err(|e| db_err(&e))?;
@@ -3334,8 +3356,8 @@ impl Store {
                 ctr: 0,
             },
         };
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        let conn = self.lock();
+        let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
         if let Some(hk) = &clip.hotkey {
             let dup: bool = tx
                 .query_row(
@@ -3548,8 +3570,8 @@ impl Store {
         }
         let (group, name) = validate_perm_fields(&clip.group, &clip.name, &clip.body)?;
         let hotkey = norm_hotkey(clip.hotkey.as_deref());
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        let conn = self.lock();
+        let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
         let existing: Option<(String, i64)> = {
             let mut stmt = tx
                 .prepare("SELECT rev_dev, rev_ctr FROM permanents WHERE id=?1")
@@ -3690,8 +3712,8 @@ impl Store {
             return Err(readonly_err());
         }
         let name = name.trim();
-        let mut conn = self.lock();
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        let conn = self.lock();
+        let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
         let count: i64 = tx
             .query_row(
                 "SELECT COUNT(*) FROM permanents WHERE grp=?1",
@@ -4087,8 +4109,8 @@ impl Store {
             return Err(readonly_err());
         }
         let n = {
-            let mut conn = self.lock();
-            let tx = conn.transaction().map_err(|e| db_err(&e))?;
+            let conn = self.lock();
+            let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
             validate_db_keys(&tx)?;
             let ids = removed_ids(&tx)?;
             self.hard_delete(&tx, &ids)?;
@@ -4118,8 +4140,8 @@ impl Store {
             return Err(readonly_err());
         }
         let n = {
-            let mut conn = self.lock();
-            let tx = conn.transaction().map_err(|e| db_err(&e))?;
+            let conn = self.lock();
+            let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
             validate_db_keys(&tx)?;
             let ids: Vec<String> = {
                 let mut stmt = tx
@@ -4152,9 +4174,9 @@ impl Store {
         if self.read_only {
             return Err(readonly_err());
         }
-        let mut conn = self.lock();
+        let conn = self.lock();
         // Dropped without a commit, which rolls the trial run back.
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
         validate_db_keys(&tx)?;
         enforce_limits(&tx, limits)
     }
@@ -4173,8 +4195,8 @@ impl Store {
         // A row that refuses to be erased must not keep the limits from applying.
         let leftovers = self.erase_untombstoned().unwrap_or(0);
         let (purged, expired) = {
-            let mut conn = self.lock();
-            let tx = conn.transaction().map_err(|e| db_err(&e))?;
+            let conn = self.lock();
+            let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
             validate_db_keys(&tx)?;
             let purged = enforce_limits(&tx, limits)?;
             let expired = expired_ids(&tx, now_ms().saturating_sub(TOMBSTONE_MS))?;
@@ -4369,7 +4391,7 @@ impl Store {
             )
             .map_err(|e| db_err(&e))?;
         if stale {
-            let tx = conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+            let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
             for table in ["clip_extras", "clip_files"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE {REMOVED}"), [])
                     .map_err(|e| db_err(&e))?;
@@ -4399,7 +4421,7 @@ impl Store {
             // Recorded for an empty history too, so later opens write nothing.
             if meta_value(&conn, "erase_v1").is_none() {
                 let _ = (|| -> Result<(), CoreError> {
-                    let tx = conn.unchecked_transaction().map_err(|e| db_err(&e))?;
+                    let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
                     let used: bool = tx
                         // The purge counter shows that rows were hard-deleted
                         // before, so even an empty history can have leftovers.
@@ -4506,48 +4528,46 @@ impl Store {
     /// Erase announced files that no clip records; `only` limits the keys.
     /// The caller holds the gate and the blob lock exclusively.
     fn erase_announced(&self, only: Option<&[String]>) -> Result<(), CoreError> {
-        let mut conn = self.lock();
+        let conn = self.lock();
         // Looked up first: with nothing to do there is no write lock.
-        let mut keys: Vec<String> = {
+        let keys: Vec<String> = {
             let mut stmt = conn
                 .prepare("SELECT blob_key FROM blob_intents")
                 .map_err(|e| db_err(&e))?;
             let rows = stmt.query_map([], |r| r.get(0)).map_err(|e| db_err(&e))?;
             rows.filter_map(Result::ok)
                 .filter(|key| only.is_none_or(|only| only.contains(key)))
-                .take(LEFTOVER_INTENTS)
                 .collect()
         };
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| db_err(&e))?;
-        keys.retain(|key| {
-            let recorded = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM clip_blobs WHERE blob_key=?1) \
-                 OR EXISTS(SELECT 1 FROM clip_payloads WHERE blob_key=?1)",
-                params![key],
-                |r| r.get::<_, bool>(0),
-            );
-            match recorded {
-                Ok(true) => true,
-                // A file that cannot be removed keeps its row for a retry.
-                Ok(false) => {
-                    parse_blob_key(key).is_none()
-                        || safe_blob_path(&self.blobs, key)
-                            .and_then(|path| remove_blob_file(&path))
-                            .is_ok()
+        // Each key is tried once, so one that keeps its row cannot loop.
+        for chunk in keys.chunks(LEFTOVER_INTENTS) {
+            let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
+            for key in chunk {
+                let recorded = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM clip_blobs WHERE blob_key=?1) \
+                     OR EXISTS(SELECT 1 FROM clip_payloads WHERE blob_key=?1)",
+                    params![key],
+                    |r| r.get::<_, bool>(0),
+                );
+                let done = match recorded {
+                    Ok(true) => true,
+                    // A file that cannot be removed keeps its row for a retry.
+                    Ok(false) => {
+                        parse_blob_key(key).is_none()
+                            || safe_blob_path(&self.blobs, key)
+                                .and_then(|path| remove_blob_file(&path))
+                                .is_ok()
+                    }
+                    Err(_) => false,
+                };
+                if done {
+                    tx.execute("DELETE FROM blob_intents WHERE blob_key=?1", params![key])
+                        .map_err(|e| db_err(&e))?;
                 }
-                Err(_) => false,
             }
-        });
-        for key in &keys {
-            tx.execute("DELETE FROM blob_intents WHERE blob_key=?1", params![key])
-                .map_err(|e| db_err(&e))?;
+            tx.commit().map_err(|e| db_err(&e))?;
         }
-        tx.commit().map_err(|e| db_err(&e))
+        Ok(())
     }
 
     /// Remove blob rows nothing refers to, with their files; `keys` limits the
@@ -4632,6 +4652,16 @@ impl Store {
             });
         }
         blobs_root_ok(&self.blobs)?;
+        // A writer in any process has files on disk that no row names yet.
+        let _gate = self.gate();
+        let lock = self.blob_lock();
+        if lock.as_ref().is_none_or(|file| file.try_lock().is_err()) {
+            return Ok(GcReport {
+                orphaned_files: 0,
+                dangling_blobs: 0,
+                quarantine_dir,
+            });
+        }
         let conn = self.lock();
         let referenced = referenced_keys(&conn)?;
         let mut stmt = conn
@@ -5024,6 +5054,7 @@ impl Drop for PreparedRestore {
 
 impl PreparedRestore {
     fn prepare(src: &Path, profile: &Path) -> Result<Self, CoreError> {
+        check_entry_count(src, restore_entry_cap())?;
         ensure_profile_container(profile)?;
         let profile = profile.canonicalize().map_err(CoreError::Io)?;
         check_restore_components(&profile, false)?;
@@ -5985,6 +6016,16 @@ pub(crate) fn check_zip_entry<R: std::io::Read + std::io::Seek>(
         if *total > RESTORE_MAX_TOTAL {
             return Err(unsupported("zip archive exceeds size cap"));
         }
+    }
+    Ok(())
+}
+
+/// Refuse an archive that lists more than `cap` entries.
+fn check_entry_count(src: &Path, cap: usize) -> Result<(), CoreError> {
+    let file = fs::File::open(src).map_err(CoreError::Io)?;
+    let zip = zip::ZipArchive::new(file).map_err(|e| zip_err(&e))?;
+    if zip.len() > cap {
+        return Err(unsupported("zip archive has too many entries"));
     }
     Ok(())
 }

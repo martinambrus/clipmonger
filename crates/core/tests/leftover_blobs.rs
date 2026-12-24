@@ -410,3 +410,49 @@ fn a_purge_that_fails_is_an_error() {
         Err(CoreError::Unsupported { .. })
     ));
 }
+
+#[test]
+fn garbage_collection_moves_nothing_while_a_writer_holds_the_lock() {
+    let profile = scratch();
+    let store = Store::open(&profile).unwrap();
+    let bytes = large(24);
+    std::fs::write(blob(&profile, &bytes), &bytes).unwrap();
+    let writer = lock_file(&profile);
+    writer.lock_shared().unwrap();
+    let report = store.gc_blobs(1);
+    assert_eq!((report.orphaned_files, report.dangling_blobs), (0, 0));
+    assert!(blob(&profile, &bytes).exists());
+    drop(writer);
+    assert_eq!(store.gc_blobs(2).orphaned_files, 1);
+    assert!(!blob(&profile, &bytes).exists());
+}
+
+#[test]
+fn one_open_erases_every_announced_leftover() {
+    let profile = scratch();
+    drop(Store::open(&profile).unwrap());
+    let mut db = sql(&profile);
+    let tx = db.transaction().unwrap();
+    for n in 0..2500_u32 {
+        let bytes = n.to_le_bytes();
+        std::fs::write(blob(&profile, &bytes), bytes).unwrap();
+        tx.execute("INSERT INTO blob_intents VALUES(?1)", [key(&bytes)])
+            .unwrap();
+    }
+    // A folder cannot be removed as a file, so its record stays.
+    let stuck = key(b"stuck");
+    std::fs::create_dir(profile.join("blobs").join(&stuck)).unwrap();
+    tx.execute("INSERT INTO blob_intents VALUES(?1)", [&stuck])
+        .unwrap();
+    tx.commit().unwrap();
+    drop(Store::open(&profile).unwrap());
+    assert_eq!(files(&profile), vec![stuck.clone()]);
+    let left: Vec<String> = db
+        .prepare("SELECT blob_key FROM blob_intents")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(left, vec![stuck]);
+}
