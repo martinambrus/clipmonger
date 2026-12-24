@@ -9,6 +9,7 @@ use super::{AppParts, ConfigWindowState, PopupApp, UiCmd, UiEvent, WindowKind, S
 use crate::config_model::ConfigDoc;
 use crate::reset_panel::{Request as Reset, Scope};
 use crate::runner::App;
+use crate::strings;
 use crate::transfer_panel::{Permanents, Request};
 
 fn groups() -> Value {
@@ -390,4 +391,92 @@ fn a_long_single_value_can_be_opened_in_full_before_the_yes() {
         .reset
         .confirm_request()
         .is_some());
+}
+
+/// Frames of a window too low for the Databases tab; where `text` ends up.
+fn height_of(window: &Window, text: &str) -> Option<f32> {
+    let mut texts = Vec::new();
+    for _ in 0..40 {
+        texts = window.frame_in(LOW, Vec::new());
+    }
+    texts
+        .iter()
+        .find(|(shown, _)| shown == text)
+        .map(|(_, at)| at.y)
+}
+
+const LOW: f32 = 400.0;
+
+/// Start `request` in the window's panel and answer it with `reply`.
+fn answer(window: &Window, request: crate::transfer_panel::Request, reply: Value) {
+    let mut state = window.state.lock().unwrap();
+    let now = std::time::Instant::now();
+    let sent = state.transfer.start(request, now).unwrap();
+    state.transfer.reply(&sent, Ok(reply), now);
+}
+
+#[test]
+fn the_summary_and_the_result_of_an_import_are_scrolled_into_view_once() {
+    let refused: serde_json::Map<String, Value> =
+        (0..30).map(|n| (format!("why {n}"), json!(1))).collect();
+    let summary = json!({"digest": "d",
+        "history": {"new": 1, "duplicate": 0, "deleted": 0, "refused": refused}});
+    let window = window("databases");
+    let request = {
+        let mut state = window.state.lock().unwrap();
+        state.transfer.import_path = "/a.zip".into();
+        state.transfer.check_request().unwrap()
+    };
+    let heading = "Importing /a.zip would do this:";
+    assert_eq!(height_of(&window, heading), None, "nothing yet");
+    answer(&window, request, summary.clone());
+    let top = height_of(&window, heading).expect("the summary's heading");
+    assert!((0.0..LOW / 2.0).contains(&top), "{top}");
+    // Scrolling on is not undone.
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -150.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    window.frame_in(
+        LOW,
+        vec![egui::Event::PointerMoved(egui::pos2(600.0, 200.0)), wheel],
+    );
+    let after = height_of(&window, heading);
+    assert!(after.is_none_or(|y| y < top - 50.0), "{after:?} {top}");
+
+    let apply = window
+        .state
+        .lock()
+        .unwrap()
+        .transfer
+        .import_request()
+        .unwrap();
+    answer(&window, apply, summary);
+    let done = height_of(&window, strings::text("transfer.imported")).expect("the result");
+    assert!((0.0..LOW).contains(&done), "{done}");
+}
+
+#[test]
+fn clips_over_the_history_limit_come_with_what_to_do() {
+    let hint = "Imported clips never push out yours. Raise History maximum items (or the \
+                other history limits) first to import them.";
+    for (count, shown) in [(3, true), (0, false)] {
+        let window = window("databases");
+        let request = {
+            let mut state = window.state.lock().unwrap();
+            state.transfer.import_path = "/a.zip".into();
+            state.transfer.check_request().unwrap()
+        };
+        answer(
+            &window,
+            request,
+            json!({"digest": "d", "history": {"new": 1, "duplicate": 0, "deleted": 0,
+                "refused": {"history_limit": count}}}),
+        );
+        window.frame(Vec::new());
+        assert_eq!(window.shows(hint), shown, "{:#?}", window.texts());
+    }
 }

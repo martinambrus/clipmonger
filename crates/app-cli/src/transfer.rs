@@ -348,6 +348,12 @@ fn print_summary(plan: &Value, settings: bool) {
         );
         for (why, count) in refused {
             println!("  refused, {why}: {count}");
+            if why == "history limit" && count > 0 {
+                println!(
+                    "  Imported clips never push out yours. Raise History maximum items \
+                     (or the other history limits) first to import them."
+                );
+            }
         }
     }
     for (why, count) in reasons(&plan["lines_refused"]) {

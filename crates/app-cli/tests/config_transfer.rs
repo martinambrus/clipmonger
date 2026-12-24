@@ -248,3 +248,25 @@ fn an_import_with_a_setting_too_long_to_show_starts_no_apply() {
         assert_eq!(requests.len(), 3, "no apply: {requests:?}");
     }
 }
+
+#[test]
+fn clips_over_the_history_limit_come_with_what_to_do() {
+    let result = json!({"digest": "abc",
+        "history": {"new": 1, "duplicate": 0, "deleted": 0, "refused": {"history_limit": 3}}});
+    let (output, _) = support::run(
+        &["import", "/tmp/clips.dat"],
+        &[],
+        vec![
+            ("transfer.plan", json!({"job": 1})),
+            (
+                "transfer.status",
+                json!({"state": "done", "result": result}),
+            ),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines = "  refused, history limit: 3\n  \
+        Imported clips never push out yours. Raise History maximum items (or the other \
+        history limits) first to import them.\n";
+    assert!(stdout.contains(lines), "{stdout}");
+}

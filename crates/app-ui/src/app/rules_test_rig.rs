@@ -38,6 +38,12 @@ impl Window {
 
     /// One pass; returns every text drawn with its centre, top to bottom.
     pub fn frame(&self, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+        // Tall enough that nothing is scrolled out of sight.
+        self.frame_in(6000.0, events)
+    }
+
+    /// One pass of a window `height` points high.
+    pub fn frame_in(&self, height: f32, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
         fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
             match shape {
                 egui::Shape::Text(text) => out.push((
@@ -51,7 +57,7 @@ impl Window {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(900.0, 6000.0),
+                egui::vec2(900.0, height),
             )),
             events,
             ..Default::default()

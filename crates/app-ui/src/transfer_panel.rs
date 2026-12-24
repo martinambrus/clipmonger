@@ -268,6 +268,8 @@ pub struct Panel {
     pub import_outcome: Option<Outcome>,
     /// Scroll the export part into view at the next frame.
     pub reveal: bool,
+    /// Scroll to a new import summary or result at the next frame.
+    pub reveal_import: bool,
     home: PathBuf,
 }
 
@@ -334,6 +336,7 @@ impl Panel {
             export_outcome: None,
             import_outcome: None,
             reveal: false,
+            reveal_import: false,
             home,
         }
     }
@@ -620,6 +623,16 @@ impl Panel {
         }
         let export = request.is_export();
         let settings_only = matches!(request, Request::ExportSettings { .. });
+        // A check asked for by ticking the settings box leaves the reader
+        // where the box is.
+        let ticked = matches!(
+            (&request, self.checked.as_ref().map(|checked| &checked.request)),
+            (
+                Request::Plan { path, settings },
+                Some(Request::Plan { path: old, settings: before }),
+            ) if path == old && settings != before && *settings == self.apply_settings
+        );
+        self.reveal_import |= !export && (!ticked || end.is_err());
         match (&request, end) {
             (Request::Plan { settings, .. }, Ok(reply)) => {
                 self.apply_settings = *settings;
