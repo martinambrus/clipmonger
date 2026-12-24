@@ -13,6 +13,10 @@ pub(super) const LIMIT: Duration = Duration::from_secs(30);
 /// Most output a macro takes.
 pub(super) const MAX_OUTPUT: usize = 1 << 20;
 const POLL: Duration = Duration::from_millis(10);
+/// Marks everything a waited-for program starts, so that it is still found
+/// once it has left the group and its parent.
+#[cfg(target_os = "linux")]
+const RUN_TREE: &str = "CLIPMONGER_RUN_TREE";
 
 #[cfg(windows)]
 const OPENER: &str = "";
@@ -347,13 +351,20 @@ fn processes() -> Vec<(libc::pid_t, libc::pid_t, libc::pid_t)> {
         .collect()
 }
 
-/// Stop `child`, its group and everything they started, wherever it went,
-/// until nothing new is found; then kill it all. `child` leads its group and
-/// is not reaped. Stopped first, so that none can start another or lose one to
+/// Whether `pid` was started with exactly `entry` in its environment.
+#[cfg(target_os = "linux")]
+fn carries(pid: libc::pid_t, entry: &[u8]) -> bool {
+    std::fs::read(format!("/proc/{pid}/environ"))
+        .is_ok_and(|environ| environ.split(|b| *b == 0).any(|one| one == entry))
+}
+
+/// Stop `child`, its group, everything they started, wherever it went, and
+/// what carries the run's `entry`, until nothing new is found; then kill it
+/// all. `child` leads its group and is not reaped. Stopped first, so that none can start another or lose one to
 /// a new parent meanwhile.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn end_descendants(child: libc::pid_t) {
+fn end_descendants(child: libc::pid_t, entry: &[u8]) {
     // SAFETY: both are the caller's own until the child is reaped.
     unsafe {
         libc::kill(-child, libc::SIGSTOP);
@@ -363,8 +374,11 @@ fn end_descendants(child: libc::pid_t) {
     loop {
         let before = found.len();
         for (pid, parent, its_group) in processes() {
-            if !found.contains(&pid) && (its_group == child || found.contains(&parent)) {
-                // SAFETY: it is in the group or a child of one that is stopped.
+            if !found.contains(&pid)
+                && (its_group == child || found.contains(&parent) || carries(pid, entry))
+            {
+                // SAFETY: it is in the group, a child of one that is stopped
+                // or marked as started by this run.
                 unsafe { libc::kill(pid, libc::SIGSTOP) };
                 found.push(pid);
             }
@@ -392,6 +406,9 @@ pub(super) struct Tree {
     child: Child,
     #[cfg(windows)]
     job: job::Job,
+    /// The environment entry only this run's processes have.
+    #[cfg(target_os = "linux")]
+    entry: String,
     output: Option<mpsc::Receiver<Vec<u8>>>,
 }
 
@@ -425,7 +442,7 @@ impl Tree {
     fn end(&mut self) {
         if let Ok(group) = libc::pid_t::try_from(self.child.id()) {
             #[cfg(target_os = "linux")]
-            end_descendants(group);
+            end_descendants(group, self.entry.as_bytes());
             // SAFETY: the child is not reaped, so the group is still its own.
             unsafe { libc::kill(-group, libc::SIGKILL) };
         }
@@ -580,7 +597,12 @@ pub(super) fn start(
     }
     command.stdout(Stdio::piped());
     #[cfg(target_os = "linux")]
-    adopt_orphans(&mut command);
+    let run = uuid::Uuid::now_v7().simple().to_string();
+    #[cfg(target_os = "linux")]
+    {
+        command.env(RUN_TREE, &run);
+        adopt_orphans(&mut command);
+    }
     #[cfg(unix)]
     close_ours(&mut command);
     #[cfg(unix)]
@@ -588,6 +610,8 @@ pub(super) fn start(
         use std::os::unix::process::CommandExt as _;
         Tree {
             child: command.process_group(0).spawn()?,
+            #[cfg(target_os = "linux")]
+            entry: format!("{RUN_TREE}={run}"),
             output: None,
         }
     };
