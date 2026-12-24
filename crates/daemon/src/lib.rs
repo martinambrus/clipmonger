@@ -3881,10 +3881,15 @@ impl DaemonState {
     }
 
     /// The newest clip as one plain-text payload. Refused when the latest
-    /// copy was not stored (the clipboard then holds something else, maybe
+    /// clipboard copy was not stored (the clipboard then holds something else, maybe
     /// a password) and when the clip has no text or file list.
     fn plain_paste_payloads(&self) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
-        if self.last_skip.lock().map_or(true, |slot| slot.is_some()) {
+        // A refused mouse selection says nothing about the clipboard.
+        if self
+            .last_skip
+            .lock()
+            .map_or(true, |slot| slot.is_some_and(|note| !note.selection))
+        {
             return Err(IpcError::new(
                 "unavailable",
                 "plain paste: the latest copy was not stored".to_string(),
@@ -11046,10 +11051,13 @@ mod tests {
                 origin == CaptureOrigin::Primary,
                 "{ignored_app} {origin:?}: a refused copy uses up Ignore next"
             );
-            let refused = state
-                .permanent_payloads(crate::PLAIN_PASTE_ID, None)
-                .expect_err("the copy was not stored");
-            assert!(refused.message.contains("not stored"));
+            // A refused mouse selection leaves the clipboard as it was.
+            if origin == CaptureOrigin::Clipboard {
+                let refused = state
+                    .permanent_payloads(crate::PLAIN_PASTE_ID, None)
+                    .expect_err("the copy was not stored");
+                assert!(refused.message.contains("not stored"));
+            }
         }
         assert_eq!(privacy_skips(), "3");
 
