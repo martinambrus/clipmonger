@@ -1,4 +1,5 @@
-//! Starting the program of a `[RUN]` and ending its whole process tree.
+//! Starting the program of a `[RUN]`: one a macro waits for is held with its
+//! whole process tree, one it only starts is let go.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -7,7 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// Longest a program and everything it started may run.
+/// Longest a waited-for program and everything it started may run.
 pub(super) const LIMIT: Duration = Duration::from_secs(30);
 /// Most output a macro takes.
 pub(super) const MAX_OUTPUT: usize = 1 << 20;
@@ -207,12 +208,10 @@ fn base(program: impl AsRef<std::ffi::OsStr>, around: &Surroundings) -> Command 
 /// Hand `target` to the desktop. What it opens is not ours to end.
 #[cfg(not(windows))]
 pub(super) fn open(target: &OsString, around: &Surroundings) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt as _;
-    let mut child = base(&around.opener, around)
-        .arg(target)
-        .process_group(0)
-        .spawn()?;
-    std::thread::spawn(move || child.wait());
+    let mut command = base(&around.opener, around);
+    command.arg(target);
+    detach(&mut command);
+    when_ended(command.spawn()?, |_| {});
     Ok(())
 }
 
@@ -255,6 +254,43 @@ pub(super) fn open(target: &OsString, around: &Surroundings) -> std::io::Result<
         Ok(())
     } else {
         Err(std::io::Error::other("the desktop could not open it"))
+    }
+}
+
+/// Nothing of ours goes with a program that is only started: a session of its
+/// own has neither our process group nor our terminal, and it gets no
+/// descriptor but its three streams.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: getdtablesize only reads a limit.
+    let table = unsafe { libc::getdtablesize() }.min(1 << 16);
+    // SAFETY: between fork and exec only setsid, close_range and fcntl are
+    // called, which are async-signal-safe, and nothing is allocated.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Marked, not closed: the standard library still reports a failed
+            // exec through one of them.
+            #[cfg(target_os = "linux")]
+            if libc::syscall(
+                libc::SYS_close_range,
+                3 as libc::c_uint,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            ) == 0
+            {
+                return Ok(());
+            }
+            // macOS, and Linux before 5.11.
+            for descriptor in 3..table {
+                libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            Ok(())
+        });
     }
 }
 
@@ -373,15 +409,8 @@ pub(super) fn text(mut bytes: Vec<u8>) -> String {
     text
 }
 
-/// Start a program or a shell line. `input` goes to its standard input and
-/// nowhere else.
-pub(super) fn start(
-    launch: &Launch,
-    around: &Surroundings,
-    input: Option<String>,
-    wants_output: bool,
-) -> std::io::Result<Tree> {
-    let mut command = match launch {
+fn command_of(launch: &Launch, around: &Surroundings) -> std::io::Result<Command> {
+    let command = match launch {
         Launch::Program(program, args) => {
             let mut command = base(program, around);
             command.args(args);
@@ -403,12 +432,65 @@ pub(super) fn start(
         }
         Launch::Open(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
     };
+    Ok(command)
+}
+
+/// Writes `input` to the program and closes the pipe.
+fn feed(child: &mut Child, input: Option<String>) {
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        // A program that does not read must not hold up the macro.
+        std::thread::spawn(move || pipe.write_all(input.as_bytes()));
+    }
+}
+
+/// Start a program or a shell line that nothing waits for and nothing of ours
+/// ends. `input` goes to its standard input and nowhere else.
+pub(super) fn start_free(
+    launch: &Launch,
+    around: &Surroundings,
+    input: Option<String>,
+) -> std::io::Result<Child> {
+    let mut command = command_of(launch, around)?;
     if input.is_some() {
         command.stdin(Stdio::piped());
     }
-    if wants_output {
-        command.stdout(Stdio::piped());
+    #[cfg(unix)]
+    detach(&mut command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
+    let mut child = command.spawn()?;
+    feed(&mut child, input);
+    Ok(child)
+}
+
+/// Reap `child` whenever it ends and tell `ended` how. Nobody joins the
+/// thread: the program may run for as long as the user likes.
+pub(super) fn when_ended(mut child: Child, ended: impl FnOnce(Exit) + Send + 'static) {
+    let waiter = std::thread::Builder::new().name("macro-started".into());
+    // Without a thread the program runs on; only its end goes unrecorded.
+    let _ = waiter.spawn(move || {
+        if let Ok(status) = child.wait() {
+            ended(status.code().map_or(Exit::Signal, Exit::Code));
+        }
+    });
+}
+
+/// Start a program or a shell line whose output is waited for. `input` goes to
+/// its standard input and nowhere else.
+pub(super) fn start(
+    launch: &Launch,
+    around: &Surroundings,
+    input: Option<String>,
+) -> std::io::Result<Tree> {
+    let mut command = command_of(launch, around)?;
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    command.stdout(Stdio::piped());
     #[cfg(unix)]
     let mut tree = {
         use std::os::unix::process::CommandExt as _;
@@ -426,10 +508,7 @@ pub(super) fn start(
             output: None,
         }
     };
-    if let (Some(input), Some(mut pipe)) = (input, tree.child.stdin.take()) {
-        // A program that does not read must not hold up the macro.
-        std::thread::spawn(move || pipe.write_all(input.as_bytes()));
-    }
+    feed(&mut tree.child, input);
     tree.output = tree.child.stdout.take().map(collect);
     Ok(tree)
 }

@@ -678,45 +678,170 @@ fn the_limit_ends_the_whole_tree() {
     eventually("the grandchild lives", || !alive(&pid));
     bench.desk.assert_untouched();
 
-    // Not waited for, and the program itself ends at once.
+    // Waited for, and it leaves something behind that holds no pipe.
     let id = bench.shell(&format!(
-        "[RUN]sleep 60 & echo $! > {}[ENDRUN]",
+        "[RUN OUTPUT=CLIPBOARD]sleep 60 >/dev/null & echo $! > {}[ENDRUN]",
         bench.path("left")
+    ));
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    let pid = pid_in(&bench, "left");
+    assert!(alive(&pid));
+    eventually("the leftover lives", || !alive(&pid));
+}
+
+#[test]
+fn stop_and_shutdown_end_waited_for_trees() {
+    for way in ["stop", "shutdown"] {
+        let mut bench = Bench::new(&format!("run-kill-{way}"));
+        let id = bench.shell(&format!(
+            "[RUN]sleep 2; echo ok > {}[ENDRUN]\
+             [RUN OUTPUT=PASTE]sleep 60 & echo $! > {}; wait[ENDRUN]after",
+            bench.path("started"),
+            bench.path("waited")
+        ));
+        bench.ui.say(&[true, true]);
+        bench.start(&id);
+        let pid = pid_in(&bench, "waited");
+        match way {
+            "stop" => {
+                bench.desk.state.handle("macro.stop", &json!({})).unwrap();
+            }
+            _ => drop(bench.desk.runner.take()),
+        }
+        assert_eq!(bench.desk.wait(), ["running", "stopped cancelled"], "{way}");
+        eventually("the grandchild lives", || !alive(&pid));
+        bench.desk.assert_untouched();
+        // The program the same macro only started is left alone.
+        eventually("the started program was ended", || {
+            bench.read("started") == "ok\n"
+        });
+    }
+}
+
+#[test]
+fn a_started_program_outlives_the_limit() {
+    let bench = Bench::new("run-stays");
+    bench.desk.state.macros.seams.lock().unwrap().run_limit = Some(Duration::from_millis(300));
+    let id = bench.shell(&format!(
+        "[RUN]sleep 2; echo ok > {}; exit 7[ENDRUN]",
+        bench.path("marker")
     ));
     bench.ui.say(&[true]);
     let began = Instant::now();
     assert_eq!(bench.exec(&id), DONE);
-    assert!(began.elapsed() < Duration::from_millis(1200), "waited");
-    let pid = pid_in(&bench, "left");
-    assert!(alive(&pid));
-    eventually("the grandchild lives", || !alive(&pid));
+    assert!(began.elapsed() < Duration::from_millis(1500), "waited");
+    eventually("ended at the limit", || bench.read("marker") == "ok\n");
+    eventually("no end line", || bench.read("audit.log").contains("exit 7"));
+    let audit = bench.read("audit.log");
+    assert!(
+        !audit.contains("timeout") && !audit.contains("killed"),
+        "{audit}"
+    );
 }
 
 #[test]
-fn stop_and_shutdown_end_running_trees() {
-    let mut bench = Bench::new("run-kill");
+fn a_started_program_outlives_clipmonger() {
+    let mut bench = Bench::new("run-outlives");
     let id = bench.shell(&format!(
-        "[RUN OUTPUT=PASTE]sleep 60 & echo $! > {}; wait[ENDRUN]after",
-        bench.path("waited")
-    ));
-    bench.ui.say(&[true]);
-    bench.start(&id);
-    let pid = pid_in(&bench, "waited");
-    bench.desk.state.handle("macro.stop", &json!({})).unwrap();
-    assert_eq!(bench.desk.wait(), ["running", "stopped cancelled"]);
-    eventually("the grandchild lives", || !alive(&pid));
-    bench.desk.assert_untouched();
-
-    let id = bench.shell(&format!(
-        "[RUN]sleep 60 & echo $! > {}; wait[ENDRUN]",
-        bench.path("free")
+        "[RUN]sleep 2; echo ok > {}[ENDRUN]",
+        bench.path("marker")
     ));
     bench.ui.say(&[true]);
     assert_eq!(bench.exec(&id), DONE);
-    let pid = pid_in(&bench, "free");
-    assert!(alive(&pid));
+    let began = Instant::now();
     drop(bench.desk.runner.take());
-    eventually("the grandchild lives", || !alive(&pid));
+    assert!(began.elapsed() < Duration::from_millis(1500), "waited");
+    eventually("ended with Clipmonger", || bench.read("marker") == "ok\n");
+    assert!(!bench.read("audit.log").contains("killed"));
+}
+
+/// A session of its own means no process group and no terminal of ours.
+#[test]
+#[allow(unsafe_code)]
+fn a_started_program_gets_nothing_of_ours_but_its_three_streams() {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    let bench = Bench::new("run-detached");
+    let report = |name: &str| {
+        format!(
+            "echo $$ > {0}.pid; ps -o sid= -p $$ > {0}.sid",
+            bench.path(name)
+        )
+    };
+    let opener = bench.script(
+        "opener",
+        &format!("{}; echo ok > {}", report("opener"), bench.path("opened")),
+    );
+    bench.desk.state.macros.seams.lock().unwrap().opener = Some(opener.into());
+    // A copy made by dup stays open in programs, as a careless library's may.
+    let file = std::fs::File::create(bench.path("ours")).unwrap();
+    // SAFETY: the copy is a new descriptor that only this test owns.
+    let _inherited = unsafe { OwnedFd::from_raw_fd(libc::dup(file.as_raw_fd())) };
+    // What the shell becomes holds what it was given and nothing of the
+    // shell's own.
+    let id = bench.shell(&format!("[RUN]{}; exec sleep 3[ENDRUN]", report("program")));
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    let pid = pid_in(&bench, "program.pid");
+    let proc = |entry: &str| Path::new("/proc").join(&pid).join(entry);
+    eventually("no sleep", || {
+        std::fs::read_to_string(proc("comm")).is_ok_and(|name| name == "sleep\n")
+    });
+    // For a moment after the exec it may hold a library open, or not be ours
+    // to look into yet.
+    let listed = || -> std::io::Result<Vec<std::ffi::OsString>> {
+        let mut fds = std::fs::read_dir(proc("fd"))?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        fds.sort();
+        Ok(fds)
+    };
+    let until = Instant::now() + Duration::from_secs(2);
+    while !listed().is_ok_and(|fds| fds == ["0", "1", "2"]) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(listed().unwrap(), ["0", "1", "2"]);
+    for stream in ["fd/0", "fd/1", "fd/2"] {
+        assert_eq!(
+            std::fs::read_link(proc(stream)).unwrap(),
+            Path::new("/dev/null")
+        );
+    }
+    let own_session = |name: &str| {
+        let pid = bench.read(&format!("{name}.pid"));
+        assert_eq!(
+            bench.read(&format!("{name}.sid")).trim(),
+            pid.trim(),
+            "{name}"
+        );
+    };
+    own_session("program");
+    bench.ui.say(&[true]);
+    let id = bench.desk.create("[RUN]https://example.org/[ENDRUN]");
+    assert_eq!(bench.exec(&id), DONE);
+    eventually("not opened", || bench.read("opened") == "ok\n");
+    own_session("opener");
+}
+
+/// Pins today's behaviour: the whole clip, then the end of it, also when the
+/// program starts to read after the macro is over.
+#[test]
+fn a_started_program_reads_the_whole_clip_and_its_end() {
+    let bench = Bench::new("run-late-reader");
+    // More than a pipe holds.
+    let clip = "0123456789abcdef".repeat(20_000);
+    report(&bench.desk.state, &clip, false);
+    let id = bench.shell(&format!(
+        "[RUN INPUT=CLIPBOARD]sleep 1; cat > {}; echo ok > {}[ENDRUN]",
+        bench.path("stdin"),
+        bench.path("eof")
+    ));
+    bench.ui.say(&[true]);
+    let began = Instant::now();
+    assert_eq!(bench.exec(&id), DONE);
+    assert!(began.elapsed() < Duration::from_millis(900), "held up");
+    eventually("no end of input", || bench.read("eof") == "ok\n");
+    assert!(bench.read("stdin") == clip, "not the whole clip");
 }
 
 #[test]

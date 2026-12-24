@@ -635,7 +635,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ("macro.warn_malformed", "[{name} is followed by something it does not take. It is pasted as it is."),
     ("macro.run_shell", "Run in a shell"),
     ("macro.run_stdin", "Clip text reaches a program only on its standard input (INPUT=CLIPBOARD), never on its command line."),
-    ("macro.run_limits", "A started program is ended after 30 seconds, together with what it started. Addresses and documents are handed to the desktop and are not ended. Output is taken only when asked (OUTPUT=…), at most 1 MiB."),
+    ("macro.run_limits", "If a macro waits for a program's output, the program and everything it started are ended after 30 seconds. A program a macro only starts stays open. Addresses and documents are handed to the desktop. Output is taken only when asked (OUTPUT=…), at most 1 MiB."),
     ("macro.run_asks", "Clipmonger asks before a command runs for the first time, and again after any change. Settings > Privacy can stop macros from starting programs."),
     ("macro.test_title", "Test result (nothing was pressed, started or changed)"),
     ("macro.test_running", "Testing…"),

@@ -816,16 +816,20 @@ impl Actions for Run {
             audit("end", Some(result.into()));
             return opened.map(|()| String::new()).map_err(|_| Stop::RunFailed);
         }
+        if spec.output == RunOutput::None {
+            // Only started: it stays open for as long as the user wants it.
+            let Ok(child) = program_run::start_free(&launch, &around, input) else {
+                audit("end", Some("failed to start".into()));
+                return Err(Stop::RunFailed);
+            };
+            program_run::when_ended(child, move |exit| audit("end", Some(exit_name(exit))));
+            return Ok(String::new());
+        }
         let deadline = Instant::now() + self.state.run_limit();
-        let wants_output = spec.output != RunOutput::None;
-        let Ok(mut tree) = program_run::start(&launch, &around, input, wants_output) else {
+        let Ok(mut tree) = program_run::start(&launch, &around, input) else {
             audit("end", Some("failed to start".into()));
             return Err(Stop::RunFailed);
         };
-        if !wants_output {
-            self.state.watch_program(tree, deadline, Some(audit));
-            return Ok(String::new());
-        }
         let cancel = Arc::clone(&self.cancel);
         let finished = tree.wait(deadline, &|| cancel.load(Ordering::SeqCst));
         let (exit, output) = match finished {
@@ -841,7 +845,7 @@ impl Actions for Run {
         };
         audit("end", Some(exit_name(exit)));
         // What it left behind still has only until the limit.
-        self.state.watch_program(tree, deadline, None);
+        self.state.watch_program(tree, deadline);
         if exit != Exit::Code(0) {
             return Err(Stop::RunFailed);
         }
@@ -1318,30 +1322,17 @@ impl DaemonState {
         })
     }
 
-    /// Keep `tree` until the limit or the daemon's end, then end it.
-    fn watch_program(&self, mut tree: Tree, deadline: Instant, audit: Option<RunAudit>) {
+    /// Keep what a waited-for program left behind until the limit or the
+    /// daemon's end, then end it.
+    fn watch_program(&self, tree: Tree, deadline: Instant) {
         let closing = Arc::clone(&self.macros.closing);
         let watcher = std::thread::Builder::new()
             .name("macro-program".into())
             .spawn(move || {
-                let mut audit = audit;
-                loop {
-                    let exit = audit.as_ref().and_then(|_| tree.exited());
-                    if let Some(exit) = exit {
-                        if let Some(audit) = audit.take() {
-                            audit("end", Some(exit_name(exit)));
-                        }
-                    }
-                    let closed = closing.load(Ordering::SeqCst);
-                    if closed || Instant::now() >= deadline {
-                        if let Some(audit) = audit.take() {
-                            let result = if closed { "killed" } else { "timeout" };
-                            audit("end", Some(result.into()));
-                        }
-                        return;
-                    }
+                while !closing.load(Ordering::SeqCst) && Instant::now() < deadline {
                     std::thread::sleep(POLL);
                 }
+                drop(tree);
             });
         if let Ok(watcher) = watcher {
             let mut watchers = lock(&self.macros.watchers);
