@@ -126,3 +126,47 @@ fn json_output_is_not_translated() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 }
+
+/// As gettext reads them: the C locale wins over `LANG` and `LANGUAGE`.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn follow_the_system_keeps_the_c_locale_english() {
+    let profile = profile();
+    std::fs::remove_file(profile.join("config.toml")).unwrap();
+    let said = |variables: &[(&str, &str)]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_clipmonger-cli"));
+        for name in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+            command.env_remove(name);
+        }
+        let output = command
+            .arg("--profile-dir")
+            .arg(&*profile)
+            .arg("status")
+            .envs(variables.iter().copied())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    for (variables, expected) in [
+        (&[("LANG", "sk_XX.UTF-8")][..], "služba nebeží\n"),
+        (
+            &[("LANG", "en_US.UTF-8"), ("LANGUAGE", "sk_XX:en")],
+            "služba nebeží\n",
+        ),
+        (
+            &[("LANG", "sk_XX.UTF-8"), ("LC_ALL", "C")],
+            "daemon not running\n",
+        ),
+        (
+            &[("LANG", "sk_XX.UTF-8"), ("LC_MESSAGES", "C.UTF-8")],
+            "daemon not running\n",
+        ),
+        (
+            &[("LC_ALL", "POSIX"), ("LANGUAGE", "sk_XX")],
+            "daemon not running\n",
+        ),
+        (&[("LANGUAGE", "sk_XX")], "daemon not running\n"),
+    ] {
+        assert_eq!(said(variables), expected, "{variables:?}");
+    }
+}
