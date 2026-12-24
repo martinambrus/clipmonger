@@ -110,6 +110,14 @@ impl PopupApp {
         });
     }
 
+    /// A macro that types needs the window gone, also one open before.
+    fn run_program(&mut self) {
+        if let Some(question) = self.macros.question.take() {
+            self.feed(Event::Dismiss);
+            self.send(UiCmd::MacroAnswer(question.id, true));
+        }
+    }
+
     /// Take the form away and leave the window as it was before it.
     fn close_question(&mut self) -> Option<String> {
         let question = self.macros.question.take()?;
@@ -121,15 +129,11 @@ impl PopupApp {
         Some(question.id)
     }
 
-    fn answer_program(&mut self, run: bool) {
-        if let Some(id) = self.close_question() {
-            self.send(UiCmd::MacroAnswer(id, run));
-        }
-    }
-
     /// Say no to an open question; nothing without one.
     pub(super) fn refuse_program(&mut self) {
-        self.answer_program(false);
+        if let Some(id) = self.close_question() {
+            self.send(UiCmd::MacroAnswer(id, false));
+        }
     }
 
     /// The form in place of the popup's contents. Enter and Escape cancel
@@ -191,9 +195,9 @@ impl PopupApp {
         if cancel {
             // The same Escape must not go on to close a popup that stays.
             self.qr.hold_escape();
-            self.answer_program(false);
+            self.refuse_program();
         } else if run {
-            self.answer_program(true);
+            self.run_program();
         }
     }
 
