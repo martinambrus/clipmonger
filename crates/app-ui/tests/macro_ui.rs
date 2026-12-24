@@ -29,6 +29,7 @@ struct Rig {
     input: Vec<egui::Event>,
     focused: Option<bool>,
     time: f64,
+    screen: egui::Vec2,
     cmds: mpsc::Receiver<UiCmd>,
     events: mpsc::Sender<UiEvent>,
     tray: Arc<Mutex<Vec<TrayAction>>>,
@@ -78,6 +79,7 @@ impl Rig {
             input: Vec::new(),
             focused: Some(true),
             time: 0.0,
+            screen: egui::vec2(480.0, 1200.0),
             cmds,
             events,
             tray,
@@ -147,10 +149,7 @@ impl Rig {
 
     fn frame(&mut self) {
         let mut raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(480.0, 1200.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
             events: std::mem::take(&mut self.input),
             time: Some(self.time),
             ..egui::RawInput::default()
@@ -733,6 +732,48 @@ fn characters_that_show_as_nothing_are_written_out() {
         assert_eq!(
             clipmonger_app_ui::macro_text::visible(&format!("a{c}b")),
             format!("a<U+{:04X}>b", u32::from(c))
+        );
+    }
+}
+
+/// The longest website and a long command leave both buttons in a small popup.
+#[test]
+fn a_small_popup_keeps_cancel_and_run_inside_it() {
+    let host = "a".repeat(253);
+    let command = format!("https://{host}/?q=[CLIPBRD]&x={}end", "word+".repeat(200));
+    for size in [egui::vec2(420.0, 500.0), egui::vec2(320.0, 160.0)] {
+        let mut rig = Rig::new(true);
+        rig.screen = size;
+        rig.push(
+            "macro.confirm",
+            json!({"id": "q1", "name": "Search", "command": command, "shell": true,
+                "input": true, "output": "paste", "site": host}),
+        );
+        rig.frame();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        for label in ["Cancel", "Run"] {
+            let inside = rig
+                .texts
+                .iter()
+                .any(|(text, rect)| text == label && screen.contains_rect(*rect));
+            assert!(inside, "{label} at {size:?}: {:?}", rig.texts);
+        }
+        rig.wait(ARMED);
+        rig.click("Run", egui::PointerButton::Primary);
+        assert_eq!(
+            rig.requests("macro.confirm_answer"),
+            Vec::<Value>::new(),
+            "armed before the end was shown at {size:?}"
+        );
+        for _ in 0..200 {
+            rig.key(egui::Key::PageDown);
+        }
+        rig.wait(ARMED);
+        rig.click("Run", egui::PointerButton::Primary);
+        assert_eq!(
+            rig.requests("macro.confirm_answer"),
+            answer(true),
+            "{size:?}"
         );
     }
 }

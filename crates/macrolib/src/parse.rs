@@ -593,11 +593,14 @@ pub fn clip_site(command: &str) -> Option<&str> {
         Some((host, port)) => (host, Some(port)),
         None => (site, None),
     };
+    // The longest a host name and a port number get: the question shows both.
     let named = !host.is_empty()
+        && host.len() <= 253
         && host
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
-    (clips && named && port.is_none_or(is_digits)).then_some(site)
+    let numbered = port.is_none_or(|port| port.len() <= 5 && is_digits(port));
+    (clips && named && numbered).then_some(site)
 }
 
 fn is_digits(text: &str) -> bool {

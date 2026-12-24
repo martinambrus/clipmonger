@@ -169,12 +169,6 @@ impl PopupApp {
         ui.strong(strings::text("macro.confirm_title"));
         let name = strings::text("macro.confirm_name").replace("{name}", &question.name);
         ui.add(egui::Label::new(name).truncate());
-        for effect in &question.effects {
-            ui.label(strings::text(effect));
-        }
-        if let Some(site) = &question.site {
-            ui.label(strings::text("macro.confirm_sends").replace("{host}", site));
-        }
         if command_view(ui, question) {
             question.end_seen.get_or_insert_with(Instant::now);
         }
@@ -368,8 +362,9 @@ impl PopupApp {
     }
 }
 
-/// The command, scrolled by the page and arrow keys too; whether its end is
-/// on screen.
+/// What the program does, then its command, scrolled together by the page and
+/// arrow keys too, so that the buttons stay inside a small popup; whether the
+/// end of the command is on screen.
 fn command_view(ui: &mut egui::Ui, question: &Question) -> bool {
     let buttons = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
     let view = egui::ScrollArea::vertical()
@@ -402,6 +397,12 @@ fn command_view(ui: &mut egui::Ui, question: &Question) -> bool {
                     egui::vec2(0.0, by),
                     egui::style::ScrollAnimation::none(),
                 );
+            }
+            for effect in &question.effects {
+                ui.label(strings::text(effect));
+            }
+            if let Some(site) = &question.site {
+                ui.label(strings::text("macro.confirm_sends").replace("{host}", site));
             }
             ui.add(
                 egui::Label::new(egui::RichText::new(&question.command).monospace())
