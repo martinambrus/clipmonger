@@ -196,3 +196,55 @@ fn a_change_of_a_list_prints_every_entry() {
         assert!(stdout.contains(line), "{line:?} in {stdout}");
     }
 }
+
+const UNSHOWN: &str = "privacy.denylist is too long to show, so this file cannot be applied. \
+     Shorten it or set it by hand.";
+
+fn unshown_plan() -> Value {
+    let mut reply = plan();
+    reply["changes"] = json!([{"key": "privacy.denylist", "weakens": false, "hidden": 1,
+        "added": [{"value": "one"}], "removed": []}]);
+    reply["unshown"] = json!(["privacy.denylist"]);
+    reply
+}
+
+#[test]
+fn a_setting_too_long_to_show_is_said_and_not_applied() {
+    for yes in [false, true] {
+        let mut args = vec!["config", "import", "s.toml"];
+        args.extend(yes.then_some("--yes"));
+        let (output, requests) = support::run(&args, &[], vec![("config.import", unshown_plan())]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stdout.contains(UNSHOWN), "{yes}: {stdout}");
+        assert!(!stderr.contains("run with --yes"), "{stderr}");
+        assert_eq!(output.status.code(), Some(if yes { 1 } else { 2 }));
+        assert_eq!(requests.len(), 2, "only the check: {requests:?}");
+    }
+}
+
+#[test]
+fn an_import_with_a_setting_too_long_to_show_starts_no_apply() {
+    for yes in [false, true] {
+        let mut args = vec!["import", "/tmp/a.zip", "--settings"];
+        args.extend(yes.then_some("--yes"));
+        let result = json!({"digest": "abc", "settings": unshown_plan()});
+        let (output, requests) = support::run(
+            &args,
+            &[],
+            vec![
+                ("transfer.plan", json!({"job": 1})),
+                (
+                    "transfer.status",
+                    json!({"state": "done", "result": result}),
+                ),
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stdout.contains(UNSHOWN), "{yes}: {stdout}");
+        assert!(!stderr.contains("run with --yes"), "{stderr}");
+        assert_eq!(output.status.code(), Some(if yes { 1 } else { 2 }));
+        assert_eq!(requests.len(), 3, "no apply: {requests:?}");
+    }
+}

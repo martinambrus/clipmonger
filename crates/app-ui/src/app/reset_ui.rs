@@ -99,6 +99,7 @@ fn confirmation(ui: &mut egui::Ui, panel: &mut Panel, tabs: &[(Tab, &str)], send
         ui.label(strings::text("transfer.checking"));
     } else if let Some((_, reply)) = &panel.preview {
         super::transfer_ui::settings_changes(ui, reply, false);
+        super::transfer_ui::unshown(ui, reply, "reset.unshown");
     }
     let ready = panel.confirm_request().is_some();
     ui.horizontal_wrapped(|ui| {

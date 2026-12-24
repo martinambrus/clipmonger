@@ -344,27 +344,50 @@ fn a_long_change_of_a_list_can_be_read_to_the_end_before_the_yes() {
 }
 
 #[test]
-fn a_change_that_cannot_be_shown_in_full_has_no_yes_when_it_weakens_privacy() {
-    let listed = |weakens: bool| {
-        json!({"changes": [{"key": "privacy.denylist", "weakens": weakens, "hidden": 1000,
-            "added": [], "removed": [{"value": "one"}]}], "digest": "d"})
-    };
+fn a_change_that_cannot_be_shown_in_full_has_no_yes() {
     for weakens in [true, false] {
-        let window = listing(listed(weakens));
+        let listed = json!({"changes": [{"key": "privacy.denylist", "weakens": weakens,
+            "hidden": 1000, "added": [], "removed": [{"value": "one"}]}],
+            "unshown": ["privacy.denylist"], "digest": "d"});
+        let window = listing(listed.clone());
         assert!(window.shows("1000 more entries are not shown."));
-        assert_eq!(
-            window.shows("Not every entry that weakens privacy can be shown"),
-            weakens
+        let message = format!(
+            "{} is too long to show, so this reset cannot be applied. \
+             Shorten it or set it by hand.",
+            super::transfer_ui::setting_name("privacy.denylist")
         );
+        assert!(window.shows(&message), "{:#?}", window.texts());
         let state = window.state.lock().unwrap();
-        assert_eq!(state.reset.confirm_request().is_none(), weakens);
+        assert!(state.reset.confirm_request().is_none());
 
         let mut panel = crate::transfer_panel::Panel::new("/home/u".into());
         panel.import_path = "/s.toml".into();
         let now = std::time::Instant::now();
         let request = panel.check_request().unwrap();
         let sent = panel.start(request, now).unwrap();
-        panel.reply(&sent, Ok(listed(weakens)), now);
-        assert_eq!(panel.import_request().is_none(), weakens);
+        panel.reply(&sent, Ok(listed), now);
+        assert!(panel.import_request().is_none());
     }
+}
+
+#[test]
+fn a_long_single_value_can_be_opened_in_full_before_the_yes() {
+    let long = format!("{}end", "x".repeat(400));
+    let window = listing(json!({"changes": [
+        {"key": "logging.level", "weakens": false, "old": long, "new": "info"},
+    ], "unshown": [], "digest": "d"}));
+    assert!(!window.shows(&long), "cut at first");
+    window.click("Show in full", 0);
+    // The box opens over some frames.
+    for _ in 0..30 {
+        window.frame(Vec::new());
+    }
+    assert!(window.shows(&long), "{:#?}", window.texts());
+    assert!(window
+        .state
+        .lock()
+        .unwrap()
+        .reset
+        .confirm_request()
+        .is_some());
 }

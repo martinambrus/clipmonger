@@ -78,6 +78,13 @@ fn import(client: &Client, file: &std::path::Path, yes: bool) -> Result<ExitCode
     let path = absolute(file)?;
     let checked = client.call("config.import", json!({"path": path}))?;
     print_plan(&checked);
+    if let Some(message) = unshown(&checked).next() {
+        if yes {
+            return Err(IpcError::new("too_large", message));
+        }
+        eprintln!("nothing was changed");
+        return Ok(ExitCode::from(2));
+    }
     if !yes {
         eprintln!("nothing was changed; run with --yes to apply");
         return Ok(ExitCode::from(2));
@@ -139,6 +146,18 @@ fn print_entries(change: &Value, mark: &str) {
     }
 }
 
+/// Why the settings of `reply` cannot be applied: one line for each setting
+/// whose change it does not show in full.
+pub(super) fn unshown(reply: &Value) -> impl Iterator<Item = String> + '_ {
+    rows(reply, "unshown").iter().map(|key| {
+        format!(
+            "{} is too long to show, so this file cannot be applied. \
+             Shorten it or set it by hand.",
+            printable(key.as_str().unwrap_or_default())
+        )
+    })
+}
+
 pub(super) fn print_plan(reply: &Value) {
     let text = |value: &Value| printable(value.as_str().unwrap_or_default());
     let shown = |value: &Value| {
@@ -180,6 +199,9 @@ pub(super) fn print_plan(reply: &Value) {
     }
     if let Some(clips) = reply["removes_clips"].as_u64().filter(|clips| *clips > 0) {
         println!("applying removes {clips} clips");
+    }
+    for message in unshown(reply) {
+        println!("{message}");
     }
 }
 

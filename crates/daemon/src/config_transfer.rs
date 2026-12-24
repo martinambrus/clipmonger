@@ -16,12 +16,13 @@ use serde_json::{json, Value};
 use super::transfer_jobs::normal_chord;
 use super::{apply_config_key, retention_limits, settle_load_problems, wire_size, DaemonState};
 
-/// Longer old or new values are left out of a reply, which must fit one line.
-const SHOWN_MAX: usize = 4096;
-/// Most added and removed entries of lists a reply names, and their bytes.
-/// Nobody reads more, and the reply must still fit one line.
+/// A longer old or new value is left out of a reply.
+const SHOWN_MAX: usize = 200 * 1024;
+/// Most bytes of values and list entries one reply holds, so that it fits one
+/// line with the rest of it.
+pub(super) const SHOWN_TOTAL: usize = 600 * 1024;
+/// Most added and removed entries of lists a reply names: nobody reads more.
 const ENTRIES_MAX: usize = 2000;
-const ENTRY_BYTES_MAX: usize = 200 * 1024;
 
 /// What one import or reset would do.
 #[derive(Default)]
@@ -35,19 +36,22 @@ struct Outcome {
 }
 
 impl Outcome {
-    /// The reply, and whether it leaves out entries of a change that weakens
-    /// privacy.
-    fn reply(mut self) -> (Value, bool) {
+    /// The reply, holding at most `bytes_left` of values and entries, and
+    /// the settings whose change it cannot show in full. What nobody could
+    /// read is not applied.
+    fn reply(mut self, mut bytes_left: usize) -> (Value, Vec<&'static str>) {
         let mut entries_left = ENTRIES_MAX;
-        let mut bytes_left = ENTRY_BYTES_MAX;
-        let mut unseen = false;
+        let mut unshown = Vec::new();
         let changes: Vec<Value> = self
             .changes
             .iter_mut()
             .map(|change| {
                 let Some((mut added, mut removed)) = settings::list_diff(change) else {
-                    shorten(&mut change.old);
-                    shorten(&mut change.new);
+                    let old = shorten(&mut change.old, &mut bytes_left);
+                    let new = shorten(&mut change.new, &mut bytes_left);
+                    if old || new {
+                        unshown.push(change.key);
+                    }
                     return json!(change);
                 };
                 let mut hidden = 0;
@@ -66,7 +70,9 @@ impl Outcome {
                     hidden += list.len() - fits;
                     list.truncate(fits);
                 }
-                unseen |= hidden > 0 && change.weakens;
+                if hidden > 0 {
+                    unshown.push(change.key);
+                }
                 json!({
                     "key": change.key,
                     "weakens": change.weakens,
@@ -78,28 +84,36 @@ impl Outcome {
             .collect();
         let reply = json!({
             "changes": changes,
+            "unshown": unshown,
             "ignored": self.ignored,
             "refused": self.refused,
             "env_skipped": self.env_skipped,
             "kept": self.kept,
             "removes_clips": self.removes_clips,
         });
-        (reply, unseen)
+        (reply, unshown)
     }
 }
 
-fn shorten(value: &mut Value) {
-    let bytes = value.to_string().len();
-    if bytes > SHOWN_MAX {
-        *value = Value::from(format!("({bytes} bytes, not shown)"));
+/// Replace a value too long for the reply by its size; `true` if it was.
+fn shorten(value: &mut Value, bytes_left: &mut usize) -> bool {
+    let bytes = wire_size(value);
+    if bytes <= SHOWN_MAX.min(*bytes_left) {
+        *bytes_left -= bytes;
+        return false;
     }
+    *value = Value::from(format!("({bytes} bytes, not shown)"));
+    true
 }
 
-/// What nobody could read in full is not applied if it weakens privacy.
-fn too_long_to_show() -> IpcError {
+/// Refuse to apply `what` while the change of `key` cannot be read.
+fn too_long_to_show(key: &str, what: &str) -> IpcError {
     IpcError::new(
         "too_large",
-        "not every entry that weakens privacy can be shown, so nothing was changed".into(),
+        format!(
+            "{key} is too long to show, so this {what} cannot be applied. \
+             Shorten it or set it by hand."
+        ),
     )
 }
 
@@ -316,15 +330,18 @@ impl DaemonState {
             &text,
             params.get("dry_run").and_then(Value::as_bool) != Some(false),
             params.get("digest").and_then(Value::as_str),
+            SHOWN_TOTAL,
         )
     }
 
-    /// Check, and unless `dry_run` apply, the settings in `text`.
+    /// Check, and unless `dry_run` apply, the settings in `text`, showing at
+    /// most `room` bytes of values.
     pub(super) fn import_settings_text(
         &self,
         text: &str,
         dry_run: bool,
         digest: Option<&str>,
+        room: usize,
     ) -> Result<Value, IpcError> {
         let file = settings::digest(text.as_bytes());
         if !dry_run && digest.and_then(|d| d.split('.').next()) != Some(file.as_str()) {
@@ -348,13 +365,13 @@ impl DaemonState {
             settings::plan_digest(&out.changes, out.removes_clips)
         );
         let changes = out.changes.clone();
-        let (mut reply, unseen) = out.reply();
+        let (mut reply, unshown) = out.reply(room);
         if !dry_run {
             if digest != Some(checked.as_str()) {
                 return Err(settings_changed());
             }
-            if unseen {
-                return Err(too_long_to_show());
+            if let Some(key) = unshown.first() {
+                return Err(too_long_to_show(key, "file"));
             }
             let retain = self.apply_settings(&current, candidate, &changes)?;
             if retain {
@@ -427,13 +444,13 @@ impl DaemonState {
         out.changes = settings::diff(&file, &candidate, &reset);
         let checked = settings::plan_digest(&out.changes, out.removes_clips);
         let changes = out.changes.clone();
-        let (mut reply, unseen) = out.reply();
+        let (mut reply, unshown) = out.reply(SHOWN_TOTAL);
         if flag("dry_run") == Some(false) {
             if params.get("digest").and_then(Value::as_str) != Some(checked.as_str()) {
                 return Err(settings_changed());
             }
-            if unseen {
-                return Err(too_long_to_show());
+            if let Some(key) = unshown.first() {
+                return Err(too_long_to_show(key, "reset"));
             }
             // No retention run: whatever the limits now allow can wait.
             self.apply_settings(&current, candidate, &changes)?;
