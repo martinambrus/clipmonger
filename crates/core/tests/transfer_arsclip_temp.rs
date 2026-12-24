@@ -39,6 +39,10 @@ fn no_copy_is_left_after_success_error_or_cancel() {
         clipmonger_core::transfer::import::plan(&to.store, &source, policy, &mut |_, _| {
             let there = copies();
             seen += there.len();
+            for copy in &there {
+                let lock = std::fs::File::open(copy.join("lock")).expect("a lock file");
+                assert!(lock.try_lock().is_err(), "the folder is in use");
+            }
             #[cfg(unix)]
             for copy in there {
                 use std::os::unix::fs::PermissionsExt as _;

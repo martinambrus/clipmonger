@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use clipmonger_core::temp_folder::TempFolder;
 use clipmonger_core::transfer::record::MAX_TOTAL_BYTES;
 use clipmonger_ipc::{client::Client, proto::IpcError};
 use serde_json::{json, Value};
@@ -62,23 +63,18 @@ fn local(code: &str, error: impl std::fmt::Display) -> IpcError {
 
 /// A folder only this user can read, for what passes through stdin or
 /// stdout; the daemon cannot use this process's pipes.
-struct PrivateDir(PathBuf);
+struct PrivateDir(TempFolder);
 
 impl PrivateDir {
     fn new() -> Result<Self, IpcError> {
-        let name = clipmonger_core::entropy::random_u64().map_err(|e| local("temp", e))?;
-        let path = std::env::temp_dir().join(format!("cm-transfer-{name:016x}"));
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&path).map_err(|e| local("temp", e))?;
-        Ok(Self(path))
+        TempFolder::new("cm-transfer-")
+            .map(Self)
+            .map_err(|e| local("temp", e))
     }
 
     /// Copy stdin into a new file of this folder.
     fn spool_stdin(&self) -> Result<PathBuf, IpcError> {
-        let path = self.0.join("import");
+        let path = self.0.path().join("import");
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -95,12 +91,6 @@ impl PrivateDir {
             return Err(local("stdin_failed", "the input is too large"));
         }
         Ok(path)
-    }
-}
-
-impl Drop for PrivateDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -197,7 +187,7 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> 
     };
     let private = stdout.then(PrivateDir::new).transpose()?;
     let path = match &private {
-        Some(dir) => absolute(&dir.0.join("export.jsonl"))?,
+        Some(dir) => absolute(&dir.0.path().join("export.jsonl"))?,
         None => absolute(&args.file)?,
     };
     let params = json!({
