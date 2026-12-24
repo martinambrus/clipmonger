@@ -33,6 +33,9 @@ pub const CODES: &[(&str, &str)] = &[
     ("bad_command", "macro.code_bad_command"),
     ("extension_outdated", "macro.code_extension_outdated"),
     ("not_allowed", "macro.code_not_allowed"),
+    ("elevated", "macro.code_elevated"),
+    ("secure_input", "macro.code_secure_input"),
+    ("accessibility", "macro.code_accessibility"),
 ];
 
 /// The sentence for `code`; a general one for a code this version lacks.

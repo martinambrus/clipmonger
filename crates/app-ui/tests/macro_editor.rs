@@ -202,6 +202,28 @@ fn a_template_lands_at_the_cursor() {
 }
 
 #[test]
+fn every_refusal_of_the_service_has_words() {
+    // The service's own codes, so that a new one cannot be forgotten.
+    let sources = [
+        include_str!("../../daemon/src/macro_run.rs"),
+        include_str!("../../daemon/src/macro_target.rs"),
+        include_str!("../../daemon/src/macro_target/native.rs"),
+    ];
+    let codes: Vec<&str> = sources
+        .iter()
+        .flat_map(|source| source.split("Fail::new(").skip(1))
+        .filter_map(|call| call.trim_start().strip_prefix('"')?.split('"').next())
+        .collect();
+    assert!(codes.len() > 20, "{codes:?}");
+    for code in codes {
+        assert!(
+            macro_text::CODES.iter().any(|(known, _)| *known == code),
+            "{code}"
+        );
+    }
+}
+
+#[test]
 fn every_code_has_its_own_words() {
     for (code, id) in macro_text::CODES {
         assert_ne!(strings::text(id), *id, "{code}");
