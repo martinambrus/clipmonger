@@ -20,6 +20,7 @@ name = "Skúška"
 "cli.plan_history" = "história: {new} nové, {duplicate} duplicitné, {deleted} zmazané, {refused} odmietnuté"
 "cli.refused" = { one = "odmietnutá {count}, {why}", few = "odmietnuté, {why}: {count}", other = "odmietnutých, {why}: {count}" }
 "cli.records_refused" = { one = "a", few = "záznamy odmietnuté, {why}: {count}", other = "b" }
+"cli.warning" = "pozor: {message}"
 "cli.why_not_allowed" = "nepovolené"
 "cli.new_group" = "nová skupina: {group}"
 "cli.more" = { one = "a ďalšia {count}", few = "a ďalšie {count}", other = "a ďalších {count}" }
@@ -172,4 +173,23 @@ fn follow_the_system_keeps_the_c_locale_english() {
     ] {
         assert_eq!(said(variables), expected, "{variables:?}");
     }
+}
+
+#[test]
+fn a_broken_catalog_is_said_on_stderr() {
+    let profile = profile();
+    std::fs::write(profile.join("locales/xx.toml"), "[catalog").unwrap();
+    let status = json!({"up": true});
+    let peer = serve(&profile, vec![status.clone()]);
+    let output = cli(&profile, &["status"]);
+    peer.join().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        status
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("pozor: locales/xx.toml: not valid TOML"),
+        "{stderr}"
+    );
 }

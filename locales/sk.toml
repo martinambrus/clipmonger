@@ -646,6 +646,7 @@ draft = true
 "cli.unknown_field" = "neznáme pole sa ignorovalo: {field}"
 "cli.unknown_types" = "vynechané záznamy neznámeho typu: {count}"
 "cli.note" = "poznámka: {message}"
+"cli.warning" = "upozornenie: {message}"
 "cli.note_only_listed" = "poznámka: voľba „iba uvedené programy“ sa na importované položky nevzťahuje"
 "cli.settings_refused" = "nastavenia sa nedajú importovať: {message}"
 "cli.settings_held" = "súbor obsahuje nastavenia; použijete ich pridaním --settings"

@@ -215,6 +215,12 @@ fn use_language(profile: &Path) {
     i18n::init(Some(profile), i18n::system_locales());
     let (locale, fallback) = i18n::saved_choice(&profile.join("config.toml"));
     i18n::apply(locale.as_deref(), fallback.as_deref());
+    for warning in i18n::take_warnings() {
+        eprintln!(
+            "{}",
+            messages::filled("cli.warning", &[("message", &warning)])
+        );
+    }
 }
 
 fn main() -> ExitCode {
