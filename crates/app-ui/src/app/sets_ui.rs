@@ -1793,6 +1793,60 @@ mod tests {
         }
     }
 
+    /// Clips `ids`, those in `again` copied once more since they were read.
+    fn copied(ids: &[u128], again: &[u128]) -> Vec<serde_json::Value> {
+        ids.iter()
+            .map(|&n| {
+                let mut clip = row(n, false);
+                if again.contains(&n) {
+                    clip["last_used_ms"] = 2.into();
+                }
+                clip
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_clip_from_below_copied_again_does_not_take_the_selection() {
+        // The selected row of page 2, the clips copied again, and the three
+        // pages listed afterwards.
+        type Case = (usize, &'static [u128], [&'static [u128]; 3]);
+        let cases: [Case; 4] = [
+            // The next one below: the selection stays on its page.
+            (1, &[9], [&[9, 1, 2], &[3, 7, 8], &[10, 11]]),
+            // It moves on to the next page.
+            (1, &[9], [&[9, 1, 2], &[3, 100, 7], &[8, 10, 11]]),
+            // Several news at once.
+            (0, &[8, 9], [&[9, 8, 100], &[1, 2, 3], &[7, 10, 11]]),
+            // Pins today's behaviour: from the page after, below the last row.
+            (2, &[10], [&[10, 1, 2], &[3, 7, 8], &[9, 11]]),
+        ];
+        for (selected, again, pages) in cases {
+            let (app, rx) = rig();
+            let mut app = app.with_tabs_layout();
+            let first = compact_request(&rx);
+            app.on_bridge(reply(&first, &plain(&[1, 2, 3]), false, None));
+            let page = next_request(&mut app);
+            app.on_bridge(reply(&page, &plain(&[7, 8, 9]), false, None));
+            app.vm.selected = selected;
+            let kept = listed_selection(&app);
+            app.on_bridge(UiEvent::HistoryChanged);
+            for (number, ids) in pages.iter().enumerate() {
+                let Some(asked) = std::iter::from_fn(|| rx.try_recv().ok())
+                    .filter_map(|cmd| match cmd {
+                        UiCmd::CompactHistory(tag) => Some(tag),
+                        _ => None,
+                    })
+                    .last()
+                else {
+                    break;
+                };
+                app.on_bridge(reply(&asked, &copied(ids, again), number == 2, None));
+            }
+            assert_eq!(listed_selection(&app), kept, "{pages:?}");
+        }
+    }
+
     #[test]
     fn a_push_returns_to_the_selected_search_result() {
         let (mut app, rx) = open_on(&[9], true);
