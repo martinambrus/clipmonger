@@ -19,7 +19,7 @@ use crate::foreground::{pid_of, MacForeground};
 use crate::keys::{self, KeyChord, Modifier};
 use crate::mime;
 use crate::os;
-use crate::transfer::MacTransfer;
+use crate::transfer::{sequence_of, MacTransfer};
 
 /// Dwell holding the clip on the clipboard before the guarded restore.
 const DWELL_MS: u64 = 1200;
@@ -254,6 +254,7 @@ impl MacPaste {
         payloads: &[(String, Vec<u8>)],
     ) -> Result<()> {
         self.paste_payloads_restoring(target, clip, payloads, true, &mut |_, write| write())
+            .map(drop)
     }
 
     /// Paste with a hook around each clipboard write, including guarded restore.
@@ -269,10 +270,13 @@ impl MacPaste {
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<()> {
         self.paste_payloads_restoring(target, clip, payloads, true, write)
+            .map(drop)
     }
 
     /// Paste `payloads` into `target`; `restore` false leaves the clip on
     /// the clipboard instead of saving and restoring the previous value.
+    /// Returns the number ([`sequence_of`]) the restore's own write was
+    /// given, when one was made.
     ///
     /// # Errors
     ///
@@ -286,12 +290,13 @@ impl MacPaste {
         payloads: &[(String, Vec<u8>)],
         restore: bool,
         write: &mut ClipboardWriteHook<'_>,
-    ) -> Result<()> {
+    ) -> Result<Option<u32>> {
         let _ = clip;
         if self.method == PasteMethod::None {
-            return write(payloads, &mut || {
+            write(payloads, &mut || {
                 self.transfer.write_counted(payloads).map(drop)
-            });
+            })?;
+            return Ok(None);
         }
         if payloads.is_empty() {
             return Err(Error::Unsupported("nothing to paste".to_string()));
@@ -335,7 +340,7 @@ impl MacPaste {
         }
 
         let Some(saved) = saved else {
-            return Ok(());
+            return Ok(None);
         };
         std::thread::sleep(Duration::from_millis(DWELL_MS));
         let indicator_same = self.transfer.change_count().ok() == Some(written);
@@ -346,11 +351,15 @@ impl MacPaste {
                 .map(|bytes| content_hash(&bytes))
                 == written_hash
         });
+        let mut restored = None;
         if guarded_restore_decision(indicator_same, hash_same) {
             let canonical = self.transfer.canonical(&saved);
-            write(&canonical, &mut || self.transfer.restore(&saved).map(drop))?;
+            write(&canonical, &mut || {
+                restored = Some(sequence_of(self.transfer.restore(&saved)?));
+                Ok(())
+            })?;
         }
-        Ok(())
+        Ok(restored)
     }
 
     /// Type `text` into the frontmost app (`UnicodeInject`), 20 UTF-16

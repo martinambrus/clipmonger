@@ -134,6 +134,13 @@ impl X11Paste {
         self.select_back.set(count);
     }
 
+    /// Names the window a restore writes `CLIPBOARD` from, as a token the
+    /// live clipboard's `holds` takes.
+    #[must_use]
+    pub fn restore_writer(&self) -> String {
+        self.transfer.owner_token()
+    }
+
     /// Formats a restore leaves out, by their canonical names.
     pub fn set_unrestored(&mut self, mimes: Vec<String>) {
         self.unrestored.replace(mimes);

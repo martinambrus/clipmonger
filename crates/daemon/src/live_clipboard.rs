@@ -123,18 +123,27 @@ pub(super) struct Live {
     restored_as: Mutex<RestoredAs>,
 }
 
-/// How to recall what the latest restore after a paste put back.
+/// How to recall what the latest restore after a paste put back, as told by
+/// that write itself: a later look alone may see a newer copy.
 #[derive(Default)]
 enum RestoredAs {
-    /// Ask the clipboard: the restore gave it no name.
+    /// The write gave it no name.
     #[default]
-    Ask,
-    /// The name the restore itself reported, if it had one.
+    Unnamed,
+    /// The name the write reported.
     #[cfg_attr(
-        not(any(all(windows, feature = "backend-windows"), all(test, linux_x11))),
+        not(any(
+            all(windows, feature = "backend-windows"),
+            macos_backend,
+            all(test, linux_x11)
+        )),
         allow(dead_code)
     )]
-    Named(Option<String>),
+    Token(String),
+    /// The window that wrote it, as a token [`LiveSelection::holds`] takes: a
+    /// look names it only while that window owns the clipboard.
+    #[cfg_attr(not(linux_x11), allow(dead_code))]
+    Writer(String),
 }
 
 /// Whether the extension can be handed `payloads` in one message.
@@ -472,7 +481,8 @@ impl DaemonState {
 
     /// Run `paste`, which writes a clip over the clipboard and may then
     /// restore what was there. A refused copy that comes back is still
-    /// refused, under the token the restore gave it.
+    /// refused, under the token the restore gave it; the offer stays
+    /// withdrawn when that is unknown.
     #[cfg_attr(
         not(any(all(windows, feature = "backend-windows"), linux_x11, macos_backend)),
         allow(dead_code)
@@ -491,9 +501,13 @@ impl DaemonState {
         if let Some(mut refused) = held.filter(|_| restored) {
             let restored_as = std::mem::take(&mut *lock(&self.live.restored_as));
             let token = match restored_as {
-                RestoredAs::Named(token) => token,
-                RestoredAs::Ask => self
-                    .with_live(|_, clipboard, deadline| clipboard.open(deadline).ok()??.token())
+                RestoredAs::Unnamed => None,
+                RestoredAs::Token(token) => Some(token),
+                RestoredAs::Writer(writer) => self
+                    .with_live(|_, clipboard, deadline| {
+                        let selection = clipboard.open(deadline).ok()??;
+                        selection.holds(&writer).then(|| selection.token())?
+                    })
                     .flatten(),
             };
             if let Some(token) = token {
@@ -521,8 +535,22 @@ impl DaemonState {
             return Ok(());
         }
         write()?;
-        self.remember_restored(hashes, text, clipboard.then_some(RestoredAs::Ask));
+        self.remember_restored(hashes, text, clipboard.then_some(RestoredAs::Unnamed));
         Ok(())
+    }
+
+    /// The write of the latest [`Self::restore_write`] was given the number
+    /// `sequence`.
+    #[cfg(any(macos_backend, all(test, linux_x11)))]
+    pub(super) fn restore_numbered(&self, sequence: u32) {
+        *lock(&self.live.restored_as) = RestoredAs::Token(sequence.to_string());
+    }
+
+    /// The latest [`Self::restore_write`] was made by the window `writer`
+    /// names, which nothing else writes from until the paste is over.
+    #[cfg(linux_x11)]
+    pub(super) fn restore_written_by(&self, writer: String) {
+        *lock(&self.live.restored_as) = RestoredAs::Writer(writer);
     }
 
     /// Whether a paste restore would put a removed clip back.
@@ -580,13 +608,15 @@ impl DaemonState {
     /// clipboard now has the number `sequence`.
     #[cfg(any(all(windows, feature = "backend-windows"), all(test, linux_x11)))]
     pub(super) fn restore_made(&self, payloads: &[(String, Vec<u8>)], sequence: Option<u32>) {
-        let token = sequence
+        let named = sequence
             .filter(|&sequence| sequence != 0)
-            .map(|sequence| sequence.to_string());
+            .map_or(RestoredAs::Unnamed, |sequence| {
+                RestoredAs::Token(sequence.to_string())
+            });
         self.remember_restored(
             self.written_hashes(payloads),
             text_identity(payloads),
-            Some(RestoredAs::Named(token)),
+            Some(named),
         );
     }
 

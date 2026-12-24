@@ -191,11 +191,13 @@ fn item_with(data: &[(String, Vec<u8>)]) -> Retained<NSPasteboardItem> {
 
 fn write_objects(objects: &[Retained<ProtocolObject<dyn NSPasteboardWriting>>]) -> Result<isize> {
     let pb = general()?;
-    pb.clearContents();
+    // The count of this write: asked for afterwards it could be that of a
+    // newer copy.
+    let count = pb.clearContents();
     if !objects.is_empty() && !pb.writeObjects(&NSArray::from_retained_slice(objects)) {
         return Err(Error::Io("pasteboard writeObjects failed".to_string()));
     }
-    Ok(pb.changeCount())
+    Ok(count)
 }
 
 pub(crate) fn clear() -> Result<()> {
