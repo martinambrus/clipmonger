@@ -126,6 +126,18 @@ pub enum UiCmd {
     PermGroups,
     /// Create one permanent group.
     PermGroupCreate(String),
+    /// Create a group whose clips never show in the popup.
+    PermGroupCreateHidden(String),
+    /// Move one permanent up (`true`) or down within its group.
+    PermMove(Uuid, bool),
+    /// Move one group up (`true`) or down.
+    PermGroupMove(String, bool),
+    /// What a macro would do; nothing is done. The number matches the reply.
+    MacroTest {
+        tag: u64,
+        body: String,
+        run_in_shell: bool,
+    },
     /// Delete one permanent group.
     PermGroupDelete(String),
     /// Execute one permanent: id, target window, pick time, gesture.
@@ -226,6 +238,8 @@ pub enum UiEvent {
     PermGroups(Value),
     /// Permanent group set changed.
     PermGroupsChanged,
+    /// Reply to `MacroTest`, with its number.
+    MacroTested(u64, Result<Value, IpcError>),
     /// Database diagnostics reply body.
     DbInfo(Value),
     /// Database compacted: sizes before and after.
@@ -481,7 +495,10 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::PermUpdate(_) => "permanent.update",
         UiCmd::PermDelete(_) => "permanent.delete",
         UiCmd::PermGroups => "permanent.groups",
-        UiCmd::PermGroupCreate(_) => "permanent.group_create",
+        UiCmd::PermGroupCreate(_) | UiCmd::PermGroupCreateHidden(_) => "permanent.group_create",
+        UiCmd::PermMove(..) => "permanent.move",
+        UiCmd::PermGroupMove(..) => "permanent.group_move",
+        UiCmd::MacroTest { .. } => "macro.test",
         UiCmd::PermGroupDelete(_) => "permanent.group_delete",
         UiCmd::ExecPermanent(..) | UiCmd::CopyPermanent(_) => "permanent.exec",
         UiCmd::DbInfo(_) => "db.info",
@@ -514,6 +531,7 @@ fn paste_params(
 
 /// Build the params object for one command.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn params_for(cmd: &UiCmd) -> Value {
     match cmd {
         UiCmd::Status
@@ -601,6 +619,14 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::PermGroupCreate(name) | UiCmd::PermGroupDelete(name) => {
             serde_json::json!({ "name": name })
         }
+        UiCmd::PermGroupCreateHidden(name) => {
+            serde_json::json!({ "name": name, "system": true })
+        }
+        UiCmd::PermMove(id, up) => serde_json::json!({ "id": id.to_string(), "up": up }),
+        UiCmd::PermGroupMove(name, up) => serde_json::json!({ "name": name, "up": up }),
+        UiCmd::MacroTest {
+            body, run_in_shell, ..
+        } => serde_json::json!({ "body": body, "run_in_shell": run_in_shell }),
         UiCmd::BackupCreate(dest) => serde_json::json!({ "dest": dest }),
         UiCmd::BackupRestore(src) => serde_json::json!({ "src": src }),
         UiCmd::LogsTail(lines) => serde_json::json!({ "lines": lines }),
@@ -705,7 +731,11 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
                 )
             }
         }
-        (UiCmd::PermGroupCreate(_), Ok(_)) => UiEvent::PermGroupsChanged,
+        (UiCmd::PermGroupCreate(_) | UiCmd::PermGroupCreateHidden(_), Ok(_)) => {
+            UiEvent::PermGroupsChanged
+        }
+        (UiCmd::PermMove(..) | UiCmd::PermGroupMove(..), Ok(_)) => UiEvent::PermanentsChanged,
+        (UiCmd::MacroTest { tag, .. }, outcome) => UiEvent::MacroTested(tag, outcome),
         (UiCmd::PermGroupDelete(_), Ok(body)) => {
             if body.get("deleted").and_then(Value::as_bool) == Some(true) {
                 UiEvent::PermGroupsChanged
@@ -833,6 +863,9 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             | UiCmd::PermUpdate(_)
             | UiCmd::PermDelete(_)
             | UiCmd::PermGroupCreate(_)
+            | UiCmd::PermGroupCreateHidden(_)
+            | UiCmd::PermMove(..)
+            | UiCmd::PermGroupMove(..)
             | UiCmd::PermGroupDelete(_),
             Err(error),
         ) => UiEvent::Error(error.message),

@@ -18,8 +18,12 @@ pub struct PermanentDraft {
     pub name: String,
     /// Chord text, empty for none.
     pub hotkey: String,
-    /// Paste body.
+    /// Paste body or macro source.
     pub body: String,
+    /// Paste or macro.
+    pub kind: PermanentKind,
+    /// A macro runs its programs through a shell.
+    pub run_in_shell: bool,
 }
 
 /// Pure permanents state for popup tabs and the config editor.
@@ -38,6 +42,9 @@ pub struct PermanentsVm {
     /// Clips listed without their body, which must not be saved over.
     pub body_omitted: std::collections::HashSet<Uuid>,
     groups: Vec<PermanentGroupInfo>,
+    // The editor's own selection: the popup's must never reach a hidden group.
+    editor_group: Option<String>,
+    editor_clip: Option<Uuid>,
 }
 
 impl PermanentsVm {
@@ -56,6 +63,61 @@ impl PermanentsVm {
     #[must_use]
     pub fn group_infos(&self) -> &[PermanentGroupInfo] {
         &self.groups
+    }
+
+    /// The group open in the editor, hidden ones included; the first one the
+    /// popup shows until another is chosen.
+    #[must_use]
+    pub fn editor_group(&self) -> Option<&PermanentGroupInfo> {
+        self.groups
+            .iter()
+            .find(|g| Some(&g.name) == self.editor_group.as_ref())
+            .or_else(|| self.groups.iter().find(|g| !g.system))
+            .or_else(|| self.groups.first())
+    }
+
+    /// Open `name` in the editor.
+    pub fn select_editor_group(&mut self, name: &str) {
+        self.editor_group = Some(name.to_string());
+        self.editor_clip = None;
+    }
+
+    /// The clips of the editor's group, in store order.
+    #[must_use]
+    pub fn editor_clips(&self) -> Vec<&PermanentClip> {
+        let Some(group) = self.editor_group() else {
+            return Vec::new();
+        };
+        self.permanents
+            .iter()
+            .filter(|clip| clip.group == group.name && clip.kind != PermanentKind::System)
+            .collect()
+    }
+
+    /// Select a clip of the editor's group.
+    pub fn select_editor_clip(&mut self, id: Uuid) {
+        self.editor_clip = Some(id);
+    }
+
+    /// The editor's selected clip; the first one until another is chosen.
+    #[must_use]
+    pub fn editor_selected(&self) -> Option<Uuid> {
+        let clips = self.editor_clips();
+        clips
+            .iter()
+            .find(|clip| Some(clip.id) == self.editor_clip)
+            .or_else(|| clips.first())
+            .map(|clip| clip.id)
+    }
+
+    /// Ids of the macros, for their marker in the popup.
+    #[must_use]
+    pub fn macro_ids(&self) -> std::collections::HashSet<Uuid> {
+        self.permanents
+            .iter()
+            .filter(|clip| clip.kind == PermanentKind::Macro)
+            .map(|clip| clip.id)
+            .collect()
     }
 
     /// Replace permanents from a `permanent.list` reply body.
@@ -158,17 +220,12 @@ impl PermanentsVm {
     #[must_use]
     pub fn search(&self, query: &str) -> Vec<&PermanentClip> {
         let q = query.to_lowercase();
-        let hidden: Vec<&str> = self
-            .groups
-            .iter()
-            .filter(|g| g.system)
-            .map(|g| g.name.as_str())
-            .collect();
+        let shown = self.group_names();
         self.permanents
             .iter()
             .filter(|clip| {
                 clip.kind != PermanentKind::System
-                    && !hidden.contains(&clip.group.as_str())
+                    && shown.contains(&clip.group)
                     && (clip.name.to_lowercase().contains(&q)
                         || clip.body.to_lowercase().contains(&q))
             })
@@ -181,17 +238,10 @@ impl PermanentsVm {
         &self,
         pattern: &clipmonger_core::search_matcher::SearchPattern,
     ) -> Vec<(&PermanentClip, u8)> {
-        let hidden: Vec<&str> = self
-            .groups
-            .iter()
-            .filter(|g| g.system)
-            .map(|g| g.name.as_str())
-            .collect();
+        let shown = self.group_names();
         self.permanents
             .iter()
-            .filter(|clip| {
-                clip.kind != PermanentKind::System && !hidden.contains(&clip.group.as_str())
-            })
+            .filter(|clip| clip.kind != PermanentKind::System && shown.contains(&clip.group))
             .filter_map(|clip| {
                 pattern
                     .rank_parts(&[&clip.name, &clip.body])
@@ -264,9 +314,8 @@ impl PermanentsVm {
     /// Start a draft for a new clip in the active group.
     pub fn begin_new(&mut self) {
         let group = self
-            .group_names()
-            .get(self.active_group)
-            .cloned()
+            .editor_group()
+            .map(|group| group.name.clone())
             .unwrap_or_default();
         self.draft = Some(PermanentDraft {
             id: None,
@@ -274,6 +323,8 @@ impl PermanentsVm {
             name: String::new(),
             hotkey: String::new(),
             body: String::new(),
+            kind: PermanentKind::Paste,
+            run_in_shell: false,
         });
     }
 
@@ -290,6 +341,8 @@ impl PermanentsVm {
                 name: clip.name.clone(),
                 hotkey: clip.hotkey.clone().unwrap_or_default(),
                 body: clip.body.clone(),
+                kind: clip.kind,
+                run_in_shell: clip.run_in_shell,
             });
         }
     }
@@ -338,14 +391,28 @@ impl PermanentsVm {
             }
             Some(normalised)
         };
+        let is_macro = draft.kind == PermanentKind::Macro;
         Ok(PermanentCreateParams {
-            kind: None,
-            run_in_shell: false,
+            kind: is_macro.then_some(PermanentKind::Macro),
+            run_in_shell: is_macro && draft.run_in_shell,
             group: draft.group.trim().to_string(),
             name: draft.name.trim().to_string(),
             hotkey,
             body: draft.body.clone(),
         })
+    }
+
+    /// The stored clip `id` with the validated draft's values.
+    #[must_use]
+    pub fn updated_clip(&self, id: Uuid, params: PermanentCreateParams) -> Option<PermanentClip> {
+        let mut clip = self.permanents.iter().find(|c| c.id == id)?.clone();
+        clip.group = params.group;
+        clip.name = params.name;
+        clip.hotkey = params.hotkey;
+        clip.body = params.body;
+        clip.kind = params.kind.unwrap_or(PermanentKind::Paste);
+        clip.run_in_shell = params.run_in_shell;
+        Some(clip)
     }
 
     /// Drop one clip after the server confirms the delete.

@@ -159,13 +159,25 @@ fn progress_text(busy: &Busy) -> String {
 }
 
 /// The whole of both parts.
-pub(super) fn show(ui: &mut egui::Ui, panel: &mut Panel, groups: &[String], send: &mut Vec<UiCmd>) {
-    export_part(ui, panel, groups, send);
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    panel: &mut Panel,
+    groups: &[String],
+    hidden: &[String],
+    send: &mut Vec<UiCmd>,
+) {
+    export_part(ui, panel, groups, hidden, send);
     ui.separator();
     import_part(ui, panel, send);
 }
 
-fn export_part(ui: &mut egui::Ui, panel: &mut Panel, groups: &[String], send: &mut Vec<UiCmd>) {
+fn export_part(
+    ui: &mut egui::Ui,
+    panel: &mut Panel,
+    groups: &[String],
+    hidden: &[String],
+    send: &mut Vec<UiCmd>,
+) {
     let heading = ui.strong(strings::text("transfer.export_title"));
     if std::mem::take(&mut panel.reveal) {
         heading.scroll_to_me(Some(egui::Align::TOP));
@@ -178,7 +190,12 @@ fn export_part(ui: &mut egui::Ui, panel: &mut Panel, groups: &[String], send: &m
             if !panel.all_groups {
                 for name in groups {
                     let mut on = panel.groups.contains(name);
-                    if ui.checkbox(&mut on, name).changed() {
+                    let label = if hidden.contains(name) {
+                        strings::text("perm.group_hidden").replace("{name}", name)
+                    } else {
+                        name.clone()
+                    };
+                    if ui.checkbox(&mut on, label).changed() {
                         if on {
                             panel.groups.insert(name.clone());
                         } else {

@@ -12,6 +12,8 @@ pub mod ipc_bridge;
 pub mod keymap;
 pub mod lifecycle;
 pub mod linux_tray;
+pub mod macro_editor;
+pub mod macro_text;
 pub mod opener;
 pub mod permanents;
 pub mod placement;

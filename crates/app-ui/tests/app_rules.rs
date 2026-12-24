@@ -5867,6 +5867,9 @@ fn compact_empty_exact_search_restarts_both_sources_and_paints_fallback_status()
         })
         .unwrap();
     rig.push(UiEvent::CompactHistory(first.clone(), Ok(json!({"owner":first.params.owner,"generation":first.params.generation,"rows":[],"cursor":null,"done":true,"bytes_read":0,"candidates":0}))));
+    rig.push(UiEvent::PermGroups(
+        json!({"groups":[{"name":"user","system":false,"count":1}]}),
+    ));
     rig.push(UiEvent::Permanents(json!({"permanents":[{"id":id(9),"group":"user","name":"Hello world","kind":"Paste","body":"body","rev":{"wall_ms":1,"dev":"test"}}]})));
     rig.show();
     let _ = rig.cmds();

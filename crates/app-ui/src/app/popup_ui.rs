@@ -1106,6 +1106,11 @@ impl PopupApp {
                     if rows.is_empty() {
                         ui.label(strings::text("popup.empty"));
                     }
+                    let macros = self
+                        .config
+                        .lock()
+                        .map(|config| config.perm_vm.macro_ids())
+                        .unwrap_or_default();
                     let room = content_bottom - ui.cursor().top();
                     let list_height = room.max(0.0);
                     let mut area = egui::ScrollArea::vertical()
@@ -1121,7 +1126,7 @@ impl PopupApp {
                     }
                     let permanents_area = area.show(ui, |ui| {
                         for (row, name, selected, id) in &rows {
-                            let hint = self.vm.row_key_hint(*row);
+                            let hint = strings::macro_hint(macros.contains(id), self.vm.row_key_hint(*row));
                             let response =
                                 hinted_row(ui, *selected, hint.as_deref(), |ui, color| {
                                     row_text(ui, name, color);

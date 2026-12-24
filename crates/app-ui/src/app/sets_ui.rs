@@ -317,6 +317,11 @@ impl PopupApp {
                 "popup.empty"
             }));
         }
+        let macros = self
+            .config
+            .lock()
+            .map(|config| config.perm_vm.macro_ids())
+            .unwrap_or_default();
         // Measured after the empty list's line, which takes room too.
         let room = bottom - ui.cursor().top();
         let mut area = egui::ScrollArea::vertical()
@@ -390,7 +395,7 @@ impl PopupApp {
                         response
                     }
                     Item::Permanent { group, clip } => {
-                        let Some((_, name)) = self
+                        let Some((id, name)) = self
                             .sets
                             .groups()
                             .get(group)
@@ -399,6 +404,7 @@ impl PopupApp {
                         else {
                             continue;
                         };
+                        let hint = strings::macro_hint(macros.contains(&id), hint);
                         hinted_row(ui, is_selected, hint.as_deref(), |ui, color| {
                             ui.add_space(ARROW_SLOT);
                             row_text(ui, &name, color);

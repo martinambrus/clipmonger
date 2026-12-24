@@ -362,6 +362,11 @@ fn a_permanent_search_result_has_no_editor() {
     for sets in [true, false] {
         let mut rig = rig(sets);
         rig.events
+            .send(UiEvent::PermGroups(json!({"groups": [
+                {"name": "Work", "system": false, "count": 1}
+            ]})))
+            .expect("app");
+        rig.events
             .send(UiEvent::Permanents(json!({"permanents": [{
                 "id": id(1001).to_string(), "group": "Work", "name": "Signature",
                 "hotkey": null, "kind": "Paste", "body": "x", "js": null,
