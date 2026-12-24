@@ -363,6 +363,8 @@ pub struct PermanentRef {
     pub id: Uuid,
     pub hotkey: Option<String>,
     pub body_bytes: u64,
+    /// Of the paste kind, the only one that pastes or is exported.
+    pub paste: bool,
 }
 
 /// SQLite-backed clip store.
@@ -3439,17 +3441,19 @@ impl Store {
         let conn = self.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT id, hotkey, octet_length(body) FROM permanents \
+                "SELECT id, hotkey, octet_length(body), kind='Paste' FROM permanents \
                  WHERE ?1 IS NULL OR grp=?1 ORDER BY grp ASC, name ASC, id ASC",
             )
             .map_err(|e| db_err(&e))?;
-        let rows: Vec<(String, Option<String>, i64)> = stmt
-            .query_map(params![group], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let rows: Vec<(String, Option<String>, i64, bool)> = stmt
+            .query_map(params![group], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .map_err(|e| db_err(&e))?
             .collect::<Result<_, _>>()
             .map_err(|e| db_err(&e))?;
         rows.into_iter()
-            .map(|(id, hotkey, bytes)| {
+            .map(|(id, hotkey, bytes, paste)| {
                 let id = Uuid::parse_str(&id).map_err(|e| CoreError::Corrupt {
                     message: format!("bad permanent id: {e}"),
                 })?;
@@ -3457,6 +3461,7 @@ impl Store {
                     id,
                     hotkey,
                     body_bytes: u64::try_from(bytes).unwrap_or(0),
+                    paste,
                 })
             })
             .collect()

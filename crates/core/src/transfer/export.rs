@@ -19,7 +19,7 @@ use super::record::{
     MAX_TOTAL_BYTES,
 };
 use super::TransferError;
-use crate::model::{PermanentClip, PermanentKind};
+use crate::store::PermanentRef;
 use crate::{CoreError, Store};
 
 /// Which permanent clips to export.
@@ -136,17 +136,17 @@ pub fn export(
     Ok(job.summary)
 }
 
-/// The group names and permanent clips that `chosen` names.
+/// The group names that `chosen` names, and their permanent clips without
+/// their content, which is read one clip at a time.
 fn chosen_permanents(
     store: &Store,
     chosen: &Permanents,
-) -> Result<(BTreeSet<String>, Vec<PermanentClip>), TransferError> {
+) -> Result<(BTreeSet<String>, Vec<PermanentRef>), TransferError> {
     if *chosen == Permanents::None {
         return Ok((BTreeSet::new(), Vec::new()));
     }
     let existing = store.list_perm_groups()?;
-    let mut permanents = store.list_permanents(None)?;
-    let groups: BTreeSet<String> = if let Permanents::Groups(names) = chosen {
+    if let Permanents::Groups(names) = chosen {
         if let Some(unknown) = names
             .iter()
             .find(|n| existing.iter().all(|g| g.name != **n))
@@ -154,22 +154,24 @@ fn chosen_permanents(
             return Err(TransferError::UnknownGroup(unknown.clone()));
         }
         let groups: BTreeSet<String> = names.iter().cloned().collect();
-        permanents.retain(|p| groups.contains(&p.group));
-        groups
-    } else {
+        let mut permanents = Vec::new();
+        for name in &groups {
+            permanents.extend(store.permanent_index(Some(name))?);
+        }
+        return Ok((groups, permanents));
+    }
+    let mut groups = BTreeSet::new();
+    let mut permanents = Vec::new();
+    let mut names: Vec<_> = existing.into_iter().map(|g| (g.name, g.system)).collect();
+    names.sort();
+    for (name, system) in names {
+        let rows = store.permanent_index(Some(&name))?;
         // A system group with nothing that travels is not worth a record.
-        existing
-            .into_iter()
-            .filter(|g| !g.system)
-            .map(|g| g.name)
-            .chain(
-                permanents
-                    .iter()
-                    .filter(|p| p.kind == PermanentKind::Paste)
-                    .map(|p| p.group.clone()),
-            )
-            .collect()
-    };
+        if !system || rows.iter().any(|row| row.paste) {
+            groups.insert(name);
+        }
+        permanents.extend(rows);
+    }
     Ok((groups, permanents))
 }
 
@@ -240,7 +242,7 @@ impl Job<'_> {
         &mut self,
         file: &mut File,
         groups: &BTreeSet<String>,
-        permanents: &[PermanentClip],
+        permanents: &[PermanentRef],
         ids: &[uuid::Uuid],
     ) -> Result<(), TransferError> {
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -290,24 +292,29 @@ impl Job<'_> {
         &mut self,
         out: &mut impl Write,
         groups: &BTreeSet<String>,
-        permanents: &[PermanentClip],
+        permanents: &[PermanentRef],
     ) -> Result<(), TransferError> {
         for name in groups {
             if self.put(out, &Record::Group(name.clone()))? {
                 self.summary.groups.push(name.clone());
             }
         }
-        for permanent in permanents {
+        for row in permanents {
+            // One body in memory, and a place to cancel before each.
             self.step(1)?;
-            if permanent.kind != PermanentKind::Paste {
+            if !row.paste {
                 self.summary.skipped.not_paste += 1;
                 continue;
             }
+            let Some(permanent) = self.store.get_permanent(row.id)? else {
+                self.summary.skipped.deleted += 1;
+                continue;
+            };
             let record = Record::Permanent(PermanentRecord {
-                group: permanent.group.clone(),
-                name: permanent.name.clone(),
-                hotkey: permanent.hotkey.clone(),
-                text: permanent.body.clone(),
+                group: permanent.group,
+                name: permanent.name,
+                hotkey: permanent.hotkey,
+                text: permanent.body,
             });
             if self.put(out, &record)? {
                 self.summary.permanents += 1;
