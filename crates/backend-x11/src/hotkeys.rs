@@ -444,7 +444,7 @@ fn base_mask(mods: &[String]) -> Result<u32> {
 }
 
 /// Canonical key name to keysym.
-fn keysym_for_key(key: &str) -> Result<u32> {
+pub(crate) fn keysym_for_key(key: &str) -> Result<u32> {
     if key.len() == 1 {
         let c = key.chars().next().unwrap_or('?');
         if c.is_ascii_lowercase() {

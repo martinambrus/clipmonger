@@ -462,6 +462,21 @@ pub fn validate_target(
     Ok(())
 }
 
+/// Like [`check_target`] without the title, which a macro's own keys and
+/// pastes change (an editor's "modified" mark, a browser tab).
+///
+/// # Errors
+///
+/// Returns [`Error::Unavailable`] for dead targets and [`Error::Denied`]
+/// for another app or window.
+pub fn check_target_window(captured: &PasteTarget, current: Option<&PasteTarget>) -> Result<()> {
+    let current = current.map(|current| PasteTarget {
+        window_title_hash: captured.window_title_hash,
+        ..current.clone()
+    });
+    check_target(captured, current.as_ref())
+}
+
 /// Map target validation into the platform error space.
 impl From<TargetError> for Error {
     fn from(e: TargetError) -> Self {

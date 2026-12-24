@@ -112,11 +112,21 @@ fn wait_modifier_state(
     }
 }
 
+/// CLIPBOARD as it was before a macro's first write, and what the macro has
+/// put there since.
+pub struct ClipboardSnapshot {
+    saved: Option<Vec<(String, Vec<u8>)>>,
+    written: Vec<u8>,
+    mime: String,
+    indicator: Option<String>,
+}
+
 /// X11 paste engine (`ClipboardRestore` only).
 pub struct X11Paste {
     method: std::cell::Cell<Option<PasteMethod>>,
     select_back: std::cell::Cell<Option<usize>>,
     unrestored: std::cell::RefCell<Vec<String>>,
+    chord_at: std::cell::Cell<Option<Instant>>,
     transfer: X11Transfer,
     primary: std::sync::Mutex<Option<X11Transfer>>,
     display: Option<String>,
@@ -164,8 +174,9 @@ impl X11Paste {
         );
     }
 
-    /// Whether keys sent now still reach `target`.
-    fn has_focus(&self, target: &PasteTarget) -> bool {
+    /// Whether keys sent now still reach `target`. The title is not compared.
+    #[must_use]
+    pub fn has_focus(&self, target: &PasteTarget) -> bool {
         let window = target_window(target);
         let active = X11Foreground::connect(self.display.as_deref())
             .and_then(|foreground| foreground.capture_target());
@@ -235,6 +246,7 @@ impl X11Paste {
                 method: std::cell::Cell::new(None),
                 select_back: std::cell::Cell::new(None),
                 unrestored: std::cell::RefCell::default(),
+                chord_at: std::cell::Cell::new(None),
                 transfer: X11Transfer::connect(display)?,
                 primary: std::sync::Mutex::new(None),
                 display: session::display_name(display),
@@ -285,6 +297,66 @@ impl X11Paste {
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<()> {
         self.paste_payloads_restoring(target, clip, payloads, true, write)
+    }
+
+    /// Save the CLIPBOARD once, for several writes made without a restore.
+    #[must_use]
+    pub fn snapshot_clipboard(&self) -> ClipboardSnapshot {
+        let skip = self.unrestored.borrow();
+        let before = SelectionPaste::snapshot(&self.transfer, &[], true, false, &skip);
+        ClipboardSnapshot {
+            saved: before.saved,
+            written: before.written,
+            mime: before.mime,
+            indicator: before.indicator,
+        }
+    }
+
+    /// Note that the CLIPBOARD now holds `payloads` on the macro's behalf:
+    /// its own write, or the copy it asked the target for. Call it after each,
+    /// or the restore takes the value for the user's and leaves it.
+    pub fn expect_clipboard(
+        &self,
+        snapshot: &mut ClipboardSnapshot,
+        payloads: &[(String, Vec<u8>)],
+    ) {
+        let mut next = SelectionPaste::snapshot(&self.transfer, payloads, false, false, &[]);
+        // Reading takes note of a new owner.
+        let _ = self.transfer.read(&next.mime, 64 << 20);
+        next.indicator = self.transfer.unchanged_indicator();
+        snapshot.written = next.written;
+        snapshot.mime = next.mime;
+        snapshot.indicator = next.indicator;
+    }
+
+    /// Wait until the target of the last paste chord has had time to read the
+    /// clipboard. Needed before writing it again.
+    pub fn wait_for_paste(&self) {
+        if let Some(sent) = self.chord_at.get() {
+            std::thread::sleep(Duration::from_millis(DWELL_MS).saturating_sub(sent.elapsed()));
+        }
+    }
+
+    /// Put the snapshot back, unless the clipboard no longer holds what was
+    /// last expected there.
+    ///
+    /// # Errors
+    /// Returns an error when the transfer or write hook fails.
+    pub fn restore_clipboard(
+        &self,
+        snapshot: ClipboardSnapshot,
+        write: &mut ClipboardWriteHook<'_>,
+    ) -> Result<()> {
+        self.wait_for_paste();
+        SelectionPaste {
+            transfer: &self.transfer,
+            primary: false,
+            saved: snapshot.saved,
+            written: snapshot.written,
+            mime: snapshot.mime,
+            indicator: snapshot.indicator,
+        }
+        .restore(write)
     }
 
     fn revalidate_target(&self, target: &PasteTarget) -> Result<()> {
@@ -380,6 +452,7 @@ impl X11Paste {
             }
         }
         let chord = send_paste_chord(self.display.as_deref(), method);
+        self.chord_at.set(Some(Instant::now()));
         if let (Ok(()), Some(count)) = (&chord, select) {
             self.select_pasted(target, &served, count);
         }
@@ -672,7 +745,7 @@ const XK_LEFT: u32 = 0xff51;
 
 /// The first keycode whose base keysym is `keysym` in a keyboard mapping
 /// that starts at `min` with `per` keysyms per keycode.
-fn keycode_in(min: u8, per: usize, keysyms: &[u32], keysym: u32) -> Option<u8> {
+pub(crate) fn keycode_in(min: u8, per: usize, keysyms: &[u32], keysym: u32) -> Option<u8> {
     if per == 0 {
         return None;
     }
