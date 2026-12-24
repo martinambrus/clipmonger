@@ -485,3 +485,22 @@ fn the_export_is_private() {
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+/// A row that cannot be read, of a group not asked for, shows that its
+/// content was never loaded.
+#[test]
+fn the_export_of_one_group_reads_no_other_one() {
+    let p = profile("one-group");
+    p.store.create_permanent("a", "one", None, "1").unwrap();
+    p.store.create_permanent("b", "two", None, "2").unwrap();
+    rusqlite::Connection::open(p.path("profile").join("clipstore.sqlite3"))
+        .unwrap()
+        .execute_batch("UPDATE permanents SET kind = 'unreadable' WHERE grp = 'b';")
+        .unwrap();
+    let options = ExportOptions {
+        permanents: Permanents::Groups(vec!["a".into()]),
+        ..ExportOptions::default()
+    };
+    let summary = p.export(&p.path("a.zip"), &options);
+    assert_eq!((summary.permanents, summary.groups), (1, vec!["a".into()]));
+}
