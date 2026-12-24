@@ -231,3 +231,29 @@ fn arsclip_macros_and_hidden_clips() {
         );
     }
 }
+
+/// The search macro `ArsClip` comes with runs as written.
+#[test]
+fn the_arsclip_search_macro_counts_as_working() {
+    let to = profile("macro-search");
+    let file = to.path("arsclip.db");
+    let db = create(&file);
+    add_group(&db, 0, "Macros");
+    let blob = u16z("[KEYS][COPYWAIT=2000][RUN]http://www.google.com/search?q=[CLIPBRDCURRENT]");
+    add(
+        &db,
+        Row {
+            state: 4,
+            place: "Macros",
+            format: 13,
+            blob: Some(&blob),
+            index: 0,
+            when: "2025-01-01 00:00:00",
+            caption: "search",
+            ..Row::default()
+        },
+    );
+    drop(db);
+    let done = rules().import(&to, &file);
+    assert_eq!(done.messages, ["permanent clips imported as macros: 1"]);
+}

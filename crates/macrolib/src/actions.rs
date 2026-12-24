@@ -110,6 +110,8 @@ pub enum Stop {
     FocusChanged,
     RunFailed,
     RunTimeout,
+    /// A web address with the clip text in it would pass the length limit.
+    AddressTooLong,
     /// An action could not be carried out.
     Failed,
 }
@@ -130,6 +132,7 @@ impl Stop {
             Stop::FocusChanged => "focus_changed",
             Stop::RunFailed => "run_failed",
             Stop::RunTimeout => "run_timeout",
+            Stop::AddressTooLong => "address_too_long",
             Stop::Failed => "failed",
         }
     }
@@ -196,4 +199,8 @@ pub trait Actions {
     /// Starts a program. Returns its output for [`RunOutput::Paste`]; the
     /// value is ignored otherwise.
     fn run(&mut self, spec: &RunSpec) -> Result<String, Stop>;
+    /// Opens a web address that has clip text in it, percent-encoded. `spec`
+    /// is the address as written; `address` must reach no log or message, and
+    /// no shell.
+    fn open(&mut self, spec: &RunSpec, address: &str) -> Result<(), Stop>;
 }

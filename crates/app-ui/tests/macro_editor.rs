@@ -282,3 +282,14 @@ fn a_test_reply_is_told_in_words_and_dies_with_the_source() {
     assert!(state.result_for("b[TAB=3]", false).is_none());
     assert!(state.result_for("b[TAB=2]", true).is_none());
 }
+
+#[test]
+fn a_web_search_step_names_the_website() {
+    let step = clipmonger_app_ui::macro_editor::step(&json!({
+        "action": "open", "command": "https://example.org/?q=[CLIPBRD]", "site": "example.org"
+    }));
+    assert_eq!(
+        step,
+        "Open: https://example.org/?q=[CLIPBRD]; the copied text is sent to the website example.org"
+    );
+}

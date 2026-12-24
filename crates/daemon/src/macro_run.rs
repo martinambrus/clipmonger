@@ -12,8 +12,8 @@ use clipmonger_core::config::FileFallback;
 use clipmonger_core::model::{PermanentClip, PermanentKind};
 use clipmonger_macrolib::jiff::ZonedDateTime;
 use clipmonger_macrolib::{
-    self as macrolib, Action, Actions, ClipRef, Key, Limits, Mods, Program, Recorder, RefusalCode,
-    RunOutput, RunSpec, Stop, Window,
+    self as macrolib, clip_site, Action, Actions, ClipRef, Key, Limits, Mods, Program, Recorder,
+    RefusalCode, RunOutput, RunSpec, Stop, Window,
 };
 use clipmonger_platform::keys::{self, KeyStroke};
 use serde_json::{json, Value};
@@ -270,6 +270,7 @@ fn sentence(stop: Stop) -> &'static str {
         Stop::FocusChanged => "Another window came to the front, so the macro stopped.",
         Stop::RunFailed => "A program the macro started failed.",
         Stop::RunTimeout => "A program the macro started took too long.",
+        Stop::AddressTooLong => "The web address with the copied text is too long.",
         Stop::Failed => "A step of the macro failed.",
     }
 }
@@ -807,14 +808,7 @@ impl Actions for Run {
             .run_audit(approval::hash(&machine, self.shell, spec));
         audit("start", None);
         if let Launch::Open(target) = &launch {
-            let opened = program_run::open(target, &around);
-            let result = if opened.is_ok() {
-                "opened"
-            } else {
-                "failed to start"
-            };
-            audit("end", Some(result.into()));
-            return opened.map(|()| String::new()).map_err(|_| Stop::RunFailed);
+            return hand_over(target, &around, &audit).map(|()| String::new());
         }
         if spec.output == RunOutput::None {
             // Only started: it stays open for as long as the user wants it.
@@ -856,6 +850,35 @@ impl Actions for Run {
         }
         Ok(output)
     }
+
+    fn open(&mut self, spec: &RunSpec, address: &str) -> Result<(), Stop> {
+        // Straight to the opener: neither a shell nor a program may get it.
+        if self.shell || self.state.programs_blocked() || !self.allowed.contains(spec) {
+            return Err(Stop::RunFailed);
+        }
+        let machine = self.state.machine().unwrap_or_default();
+        let audit = self
+            .state
+            .run_audit(approval::hash(&machine, self.shell, spec));
+        audit("start", None);
+        hand_over(&address.into(), &self.state.surroundings(), &audit)
+    }
+}
+
+/// Give an address or a document to the desktop.
+fn hand_over(
+    target: &std::ffi::OsString,
+    around: &program_run::Surroundings,
+    audit: &RunAudit,
+) -> Result<(), Stop> {
+    let opened = program_run::open(target, around);
+    let result = if opened.is_ok() {
+        "opened"
+    } else {
+        "failed to start"
+    };
+    audit("end", Some(result.into()));
+    opened.map_err(|_| Stop::RunFailed)
 }
 
 impl Run {
@@ -1260,6 +1283,14 @@ impl DaemonState {
         if self.programs_blocked() {
             return Some(PROGRAMS_OFF);
         }
+        // Clip text goes to the desktop's opener only, never to a shell.
+        if shell
+            && program
+                .runs()
+                .any(|spec| clip_site(&spec.command).is_some())
+        {
+            return Some(refusal(RefusalCode::RunHasInsert));
+        }
         let around = self.surroundings();
         program.runs().find_map(|spec| {
             match program_run::plan(&spec.command, shell, &around.home) {
@@ -1359,6 +1390,7 @@ impl DaemonState {
             "id": id,
             "name": name,
             "command": spec.command,
+            "site": clip_site(&spec.command),
             "shell": shell,
             "input": spec.input,
             "output": approval::output_name(spec.output),
@@ -1566,6 +1598,12 @@ fn action_value(action: &Action, shell: bool) -> Value {
             "shell": shell,
             "input": spec.input,
             "output": approval::output_name(spec.output),
+        }),
+        // Without the address: it has clip text in it.
+        Action::Open(spec, _) => json!({
+            "action": "open",
+            "command": spec.command,
+            "site": clip_site(&spec.command),
         }),
     }
 }

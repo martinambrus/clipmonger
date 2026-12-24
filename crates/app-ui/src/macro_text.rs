@@ -24,6 +24,7 @@ pub const CODES: &[(&str, &str)] = &[
     ("focus_changed", "macro.code_focus_changed"),
     ("run_failed", "macro.code_run_failed"),
     ("run_timeout", "macro.code_run_timeout"),
+    ("address_too_long", "macro.code_address_too_long"),
     ("failed", "macro.code_failed"),
     ("unavailable", "macro.code_unavailable"),
     ("unsupported", "macro.code_unsupported"),

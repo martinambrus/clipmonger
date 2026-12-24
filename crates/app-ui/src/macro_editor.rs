@@ -273,6 +273,9 @@ pub fn step(action: &Value) -> String {
             }
         }
         "stay_open" => say("macro.step_stay_open"),
+        "open" => say("macro.step_open")
+            .replace("{host}", &shown(field("site")))
+            .replace("{command}", &shown(field("command"))),
         "run" => {
             let mut parts =
                 vec![say("macro.step_run").replace("{command}", &shown(field("command")))];

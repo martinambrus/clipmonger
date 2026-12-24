@@ -18,7 +18,8 @@ pub use jiff;
 
 pub use actions::{Actions, ClipRef, Key, Mods, RunOutput, RunSpec, Stop, Window};
 pub use parse::{
-    parse, Needs, Pos, Problem, Program, RefusalCode, Warning, WarningKind, MAX_KEY_PRESSES,
+    clip_site, parse, Needs, Pos, Problem, Program, RefusalCode, Warning, WarningKind,
+    MAX_KEY_PRESSES,
 };
 pub use record::{Action, Recorder};
 pub use run::{run, Limits};

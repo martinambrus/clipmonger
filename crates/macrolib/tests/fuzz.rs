@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use clipmonger_macrolib::{parse, run, Limits, Recorder, Stop};
+use clipmonger_macrolib::{clip_site, parse, run, Action, Limits, Recorder, Stop};
 use jiff::ZonedDateTime;
 
 const PIECES: &[&str] = &[
@@ -84,6 +84,14 @@ const PIECES: &[&str] = &[
     "[KEY=\"",
     "[INDEX=$i]",
     "[TOCLIPBOARD=",
+    "[CLIPBRDCURRENT]",
+    "[RUN]https://example.com/?q=",
+    "[RUN]HtTp://h:8",
+    "http://",
+    ":",
+    "@",
+    "?",
+    "#",
 ];
 
 /// xorshift64.
@@ -125,6 +133,16 @@ fn exercise(random: &mut Random, source: &str, now: &ZonedDateTime) {
             "command not from the source"
         );
     }
+    for action in recorder.actions() {
+        if let Action::Open(spec, address) = action {
+            let site = clip_site(&spec.command).expect("a template");
+            assert!(address.len() <= 8000);
+            assert!(!address.contains(|c: char| c.is_whitespace() || c.is_control()));
+            // The clip cannot change where the address leads.
+            let (_, rest) = address.split_once("://").unwrap();
+            assert_eq!(rest.split(['/', '?', '#']).next(), Some(site));
+        }
+    }
     assert!(recorder.pasted_text().len() <= 2 << 16);
     let _ = (program.needs(), program.key_presses());
 }
@@ -154,6 +172,7 @@ fn very_long_macros_finish_quickly() {
         "[RUN]",
         "[RUN]x",
         "[RUN][",
+        "[RUN]http://a/[CLIPBRD]",
         "[ENDRUN",
         "[a",
         "]",
@@ -182,4 +201,33 @@ fn very_long_macros_finish_quickly() {
             started.elapsed()
         );
     }
+}
+
+#[test]
+fn any_clip_stays_data_in_a_web_address() {
+    let now = ZonedDateTime::now();
+    let mut random = Random(0x1234_5678_9abc_def1);
+    let source = "[RUN]https://example.com:81/a?q=[CLIPBRD]#[CLIPBRDCURRENT][ENDRUN]";
+    let program = parse(source);
+    let mut opened = 0;
+    for _ in 0..5_000 {
+        let pieces = random.below(40);
+        let clip = random.text(pieces) + " @\u{0}\u{2028}\u{1F600}";
+        let mut recorder = Recorder::new(Vec::new(), Some(clip), now.clone());
+        run(&program, &mut recorder, &Limits::default()).unwrap();
+        let [Action::Open(_, address)] = recorder.actions() else {
+            panic!("not opened");
+        };
+        let tail = address
+            .strip_prefix("https://example.com:81/a?q=")
+            .expect("the fixed start");
+        assert!(
+            tail.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~%#".contains(&b)),
+            "{tail}"
+        );
+        assert_eq!(tail.matches('#').count(), 1);
+        opened += 1;
+    }
+    assert_eq!(opened, 5_000);
 }

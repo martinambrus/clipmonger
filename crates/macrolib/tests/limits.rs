@@ -90,6 +90,9 @@ impl Actions for Slow {
     fn run(&mut self, spec: &RunSpec) -> Result<String, Stop> {
         self.0.run(spec)
     }
+    fn open(&mut self, spec: &RunSpec, address: &str) -> Result<(), Stop> {
+        self.0.open(spec, address)
+    }
 }
 
 #[test]

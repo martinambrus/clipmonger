@@ -1076,3 +1076,180 @@ async fn a_failure_no_window_hears_starts_one_and_waits_for_it() {
     assert_eq!(event["code"], "run_failed", "{event}");
     std::mem::forget(server);
 }
+
+const SEARCH: &str = "https://example.org:8443/s?q=[CLIPBRD]";
+
+/// The addresses handed to the opener, one a line.
+fn pretend_opener(bench: &Bench) {
+    let opener = bench.script(
+        "opener",
+        &format!("printf '%s\\n' \"$@\" >> {}", bench.path("opened")),
+    );
+    bench.desk.state.macros.seams.lock().unwrap().opener = Some(opener.into());
+}
+
+fn web(tag: &str) -> Bench {
+    let bench = Bench::new(tag);
+    pretend_opener(&bench);
+    bench
+}
+
+#[test]
+fn a_web_search_asks_once_and_sends_the_clip_encoded() {
+    let bench = web("web-asks");
+    let id = bench.desk.create(&format!("[RUN]{SEARCH}[ENDRUN]"));
+    let base = "https://example.org:8443/s?q=";
+    report(&bench.desk.state, "two words&a#b\nc", false);
+    bench.ui.say(&[false]);
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    assert_eq!(bench.read("opened"), "");
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    let mut listed = format!("{base}two%20words%26a%23b%0Ac\n");
+    eventually("not opened", || bench.read("opened") == listed);
+    let question = bench.ui.questions.lock().unwrap()[1].clone();
+    assert_eq!(question["command"], SEARCH);
+    assert_eq!(question["site"], "example.org:8443");
+
+    report(&bench.desk.state, "second", false);
+    assert_eq!(bench.exec(&id), DONE);
+    listed = format!("{listed}{base}second\n");
+    eventually("not opened again", || bench.read("opened") == listed);
+    assert_eq!(bench.ui.asked(), 2, "asked again");
+    assert_eq!(bench.approvals().lines().count(), 1);
+
+    bench.set(&id, "body", json!(format!("[RUN]{SEARCH}&l=en[ENDRUN]")));
+    bench.ui.say(&[false]);
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    assert_eq!(bench.ui.asked(), 3, "a changed address is asked about");
+}
+
+#[test]
+fn a_question_about_a_program_names_no_site() {
+    let bench = web("web-nosite");
+    let id = bench.desk.create("[RUN]https://example.org/[ENDRUN]");
+    bench.ui.say(&[false]);
+    assert_eq!(bench.exec(&id), NOT_ALLOWED);
+    assert_eq!(bench.ui.questions.lock().unwrap()[0]["site"], Value::Null);
+}
+
+#[test]
+fn the_privacy_switch_refuses_a_web_search() {
+    let bench = web("web-blocked");
+    let mut config = bench.desk.state.config.lock().unwrap().clone();
+    config.privacy.block_programs = true;
+    bench.desk.state.set_config(config);
+    assert_eq!(
+        bench.refused(&format!("[RUN]{SEARCH}[ENDRUN]")),
+        "programs_blocked"
+    );
+    assert_eq!(bench.ui.asked(), 0);
+    assert_eq!(bench.read("opened"), "");
+}
+
+#[test]
+fn the_shell_tick_refuses_a_web_search_up_front() {
+    let bench = web("web-shell");
+    let id = bench.shell(&format!("a[TAB][RUN]{SEARCH}[ENDRUN]"));
+    bench.ui.say(&[true]);
+    let refused = bench
+        .desk
+        .state
+        .handle("permanent.exec", &json!({ "id": id }))
+        .expect_err("refused");
+    assert_eq!(refused.code, "run_has_insert");
+    assert_eq!(bench.ui.asked(), 0);
+    bench.desk.assert_untouched();
+    let test = bench
+        .desk
+        .state
+        .handle(
+            "macro.test",
+            &json!({"body": format!("[RUN]{SEARCH}[ENDRUN]"), "run_in_shell": true}),
+        )
+        .unwrap();
+    assert_eq!(test["refused"]["code"], "run_has_insert", "{test}");
+    assert_eq!(bench.read("opened"), "");
+}
+
+#[test]
+fn an_address_over_the_limit_opens_nothing() {
+    let bench = web("web-long");
+    let base = "https://example.org/?q=";
+    report(&bench.desk.state, &"a".repeat(8001 - base.len()), false);
+    let id = bench.desk.create(&format!("[RUN]{base}[CLIPBRD][ENDRUN]"));
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), ["running", "failed address_too_long"]);
+    assert_eq!(bench.read("opened"), "");
+    assert_eq!(bench.read("audit.log"), "");
+}
+
+#[test]
+fn a_test_run_names_the_site_and_never_the_built_address() {
+    let bench = web("web-test");
+    let reply = bench
+        .desk
+        .state
+        .handle(
+            "macro.test",
+            &json!({"body": format!("[RUN]{SEARCH}[ENDRUN]")}),
+        )
+        .unwrap();
+    assert_eq!(reply["refused"], Value::Null, "{reply}");
+    assert_eq!(
+        reply["actions"],
+        json!([{"action": "open", "command": SEARCH, "site": "example.org:8443"}]),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains(CLIP), "{reply}");
+    assert_eq!(bench.ui.asked(), 0);
+    assert_eq!(bench.read("opened"), "");
+}
+
+/// Run again as a child, so that what the service prints can be read.
+#[test]
+fn the_clip_of_a_web_search_is_in_no_log() {
+    const CHILD: &str = "CLIPMONGER_TEST_WEB_LOG";
+    if std::env::var_os(CHILD).is_none() {
+        let name = std::thread::current().name().unwrap().to_string();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let printed = [child.stdout, child.stderr].concat();
+        let printed = String::from_utf8_lossy(&printed);
+        assert!(child.status.success(), "{printed}");
+        assert!(printed.contains("run_failed"), "{printed}");
+        assert!(!printed.contains(CLIP), "{printed}");
+        return;
+    }
+    let bench = web("web-log");
+    let id = bench.desk.create(&format!("[RUN]{SEARCH}[ENDRUN]"));
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&id), DONE);
+    eventually("not opened", || bench.read("opened").contains(CLIP));
+    let mut told = bench.ui.questions.lock().unwrap()[0].to_string();
+    let states = |bench: &Bench| {
+        let states = bench.desk.state.macros.states.lock().unwrap();
+        states.iter().map(Value::to_string).collect::<String>()
+    };
+    told += &states(&bench);
+    // Also when nothing can open it.
+    bench.desk.state.macros.seams.lock().unwrap().opener = Some(bench.path("missing").into());
+    assert_eq!(bench.exec(&id), ["running", "failed run_failed"]);
+    told += &states(&bench);
+    for name in ["audit.log", "run-approvals"] {
+        let kept = bench.read(name);
+        assert!(!kept.is_empty(), "{name}");
+        told += &kept;
+    }
+    for entry in std::fs::read_dir(bench.dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "log") {
+            told += &std::fs::read_to_string(path).unwrap();
+        }
+    }
+    assert!(!told.contains(CLIP), "{told}");
+    assert!(!told.contains("?q=CLIP"), "{told}");
+}

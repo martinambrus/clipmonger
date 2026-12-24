@@ -28,6 +28,8 @@ struct Question {
     command: String,
     /// What the program gets and does, as catalog ids.
     effects: Vec<&'static str>,
+    /// The website the copied text is sent to.
+    site: Option<String>,
     /// When the form was first painted, or the window got the focus.
     shown_at: Option<Instant>,
     /// When the end of the command was first on screen.
@@ -87,11 +89,14 @@ impl PopupApp {
         if flag("input") {
             effects.push("macro.confirm_input");
         }
-        effects.push(match text("output") {
-            "paste" => "macro.confirm_paste",
-            "clipboard" => "macro.confirm_clipboard",
-            _ => "macro.confirm_stays",
-        });
+        let site = Some(visible(text("site"))).filter(|site| !site.is_empty());
+        match text("output") {
+            "paste" => effects.push("macro.confirm_paste"),
+            "clipboard" => effects.push("macro.confirm_clipboard"),
+            // A web address is opened: nothing of it stays.
+            _ if site.is_some() => {}
+            _ => effects.push("macro.confirm_stays"),
+        }
         let was_open = self.shell.desired().popup_open;
         let opened = self
             .macros
@@ -106,6 +111,7 @@ impl PopupApp {
             name: visible(text("name")),
             command: visible(text("command")),
             effects,
+            site,
             shown_at: None,
             end_seen: None,
             had_focus: false,
@@ -165,6 +171,9 @@ impl PopupApp {
         ui.add(egui::Label::new(name).truncate());
         for effect in &question.effects {
             ui.label(strings::text(effect));
+        }
+        if let Some(site) = &question.site {
+            ui.label(strings::text("macro.confirm_sends").replace("{host}", site));
         }
         if command_view(ui, question) {
             question.end_seen.get_or_insert_with(Instant::now);
