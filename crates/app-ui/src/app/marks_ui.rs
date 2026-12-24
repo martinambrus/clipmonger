@@ -291,8 +291,10 @@ impl PopupApp {
         };
         let mut delete = false;
         let mut cancel = escape;
-        let count = question.ids.len().to_string();
-        ui.strong(strings::text("popup.delete_selected_title").replace("{count}", &count));
+        ui.strong(strings::counted(
+            "popup.delete_selected_title",
+            question.ids.len(),
+        ));
         ui.horizontal(|ui| {
             delete = ui
                 .button(strings::text("popup.delete_selected_yes"))

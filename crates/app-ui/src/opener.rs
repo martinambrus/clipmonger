@@ -55,7 +55,8 @@ pub fn human_bytes(bytes: u64) -> String {
     if unit == 0 {
         format!("{bytes} B")
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        let value = crate::strings::decimal(&format!("{value:.1}"));
+        format!("{value} {}", UNITS[unit])
     }
 }
 

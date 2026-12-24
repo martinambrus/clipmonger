@@ -628,22 +628,27 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             if body.get("deleted").and_then(Value::as_bool) == Some(true) {
                 UiEvent::Deleted(id)
             } else {
-                UiEvent::Error(format!("unconfirmed delete for {id}"))
+                UiEvent::Error(
+                    crate::strings::text("app.delete_unconfirmed_for")
+                        .replace("{id}", &id.to_string()),
+                )
             }
         }
-        (UiCmd::DeleteClip(id), Err(error)) => {
-            UiEvent::Error(format!("delete failed for {id}: {}", error.message))
-        }
+        (UiCmd::DeleteClip(id), Err(error)) => UiEvent::Error(
+            crate::strings::text("app.delete_failed_for")
+                .replace("{id}", &id.to_string())
+                .replace("{message}", &error.message),
+        ),
         (UiCmd::DeleteClips(ids), Ok(body)) => {
             if body.get("deleted").and_then(Value::as_bool) == Some(true) {
                 UiEvent::DeletedMany(ids)
             } else {
-                UiEvent::Error("unconfirmed delete".to_string())
+                UiEvent::Error(crate::strings::text("app.delete_unconfirmed").into())
             }
         }
-        (UiCmd::DeleteClips(_), Err(error)) => {
-            UiEvent::Error(format!("delete failed: {}", error.message))
-        }
+        (UiCmd::DeleteClips(_), Err(error)) => UiEvent::Error(
+            crate::strings::text("app.delete_failed").replace("{message}", &error.message),
+        ),
         (UiCmd::QueueStart(_), Ok(_)) => UiEvent::QueueStarted,
         (UiCmd::QueueCancel, Ok(_)) => UiEvent::QueueCancelled,
         (UiCmd::ClearRefused, Ok(body)) => UiEvent::RefusedCleared(
@@ -658,12 +663,16 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             if let Some(pinned) = body.get("pinned").and_then(Value::as_bool) {
                 UiEvent::Pinned(id, pinned)
             } else {
-                UiEvent::Error(format!("unconfirmed pin for {id}"))
+                UiEvent::Error(
+                    crate::strings::text("app.pin_unconfirmed").replace("{id}", &id.to_string()),
+                )
             }
         }
-        (UiCmd::PinClip(id, _), Err(error)) => {
-            UiEvent::Error(format!("pin failed for {id}: {}", error.message))
-        }
+        (UiCmd::PinClip(id, _), Err(error)) => UiEvent::Error(
+            crate::strings::text("app.pin_failed")
+                .replace("{id}", &id.to_string())
+                .replace("{message}", &error.message),
+        ),
         (UiCmd::ListPermanents, Ok(body)) => UiEvent::Permanents(body),
         (UiCmd::PermGroups, Ok(body)) => UiEvent::PermGroups(body),
         (UiCmd::PermCreate(_), Ok(_)) => UiEvent::PermanentSaved,
@@ -673,14 +682,17 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             if body.get("updated").and_then(Value::as_bool) == Some(true) {
                 UiEvent::PermanentSaved
             } else {
-                UiEvent::Error("unconfirmed permanent update".to_string())
+                UiEvent::Error(crate::strings::text("app.permanent_update_unconfirmed").into())
             }
         }
         (UiCmd::PermDelete(id), Ok(body)) => {
             if body.get("deleted").and_then(Value::as_bool) == Some(true) {
                 UiEvent::PermanentDeleted(id)
             } else {
-                UiEvent::Error(format!("unconfirmed permanent delete for {id}"))
+                UiEvent::Error(
+                    crate::strings::text("app.permanent_delete_unconfirmed")
+                        .replace("{id}", &id.to_string()),
+                )
             }
         }
         (UiCmd::PermGroupCreate(_), Ok(_)) => UiEvent::PermGroupsChanged,
@@ -688,7 +700,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             if body.get("deleted").and_then(Value::as_bool) == Some(true) {
                 UiEvent::PermGroupsChanged
             } else {
-                UiEvent::Error("unconfirmed permanent group delete".to_string())
+                UiEvent::Error(crate::strings::text("app.group_delete_unconfirmed").into())
             }
         }
         (
@@ -742,7 +754,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
                 body.get("after").and_then(Value::as_u64),
             ) {
                 (Some(before), Some(after)) => UiEvent::DbCompacted(before, after),
-                _ => UiEvent::DbError("unconfirmed db.compact".to_string()),
+                _ => UiEvent::DbError(crate::strings::text("app.db_compact_unconfirmed").into()),
             }
         }
         (UiCmd::DbInfo(_) | UiCmd::DbCompact, Err(error)) => UiEvent::DbError(error.message),
@@ -750,7 +762,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
             if let Some(path) = body.get("path").and_then(Value::as_str) {
                 UiEvent::BackupDone(path.to_string())
             } else {
-                UiEvent::ConfigError("unconfirmed backup.create".to_string())
+                UiEvent::ConfigError(crate::strings::text("app.backup_create_unconfirmed").into())
             }
         }
         (UiCmd::BackupRestore(_), Ok(body)) => {
@@ -769,7 +781,9 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
                 };
                 UiEvent::RestoreDone { warning }
             } else {
-                UiEvent::RestoreFailed("unconfirmed backup.restore".to_string())
+                UiEvent::RestoreFailed(
+                    crate::strings::text("app.backup_restore_unconfirmed").into(),
+                )
             }
         }
         (UiCmd::LogsTail(_), Ok(body)) => log_reply("audit".to_string(), &body),
@@ -833,13 +847,13 @@ fn log_reply(source: String, body: &Value) -> UiEvent {
     let Some(items) = body.get("lines").and_then(Value::as_array) else {
         return UiEvent::LogsTailError {
             source,
-            message: "unconfirmed logs.tail".into(),
+            message: crate::strings::text("app.logs_unconfirmed").into(),
         };
     };
     if items.iter().any(|item| !item.is_string()) {
         return UiEvent::LogsTailError {
             source,
-            message: "invalid logs.tail lines".into(),
+            message: crate::strings::text("app.logs_invalid").into(),
         };
     }
     let sink_error = if source == "ui" {

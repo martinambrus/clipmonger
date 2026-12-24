@@ -240,7 +240,7 @@ impl Keymap {
             let parsed = CONFIG_ACTIONS
                 .iter()
                 .find(|(known, _)| known == name)
-                .ok_or_else(|| format!("unknown popup action {name}"))
+                .ok_or_else(|| crate::strings::text("keys.unknown_action").replace("{name}", name))
                 .and_then(|(_, action)| {
                     crate::chord::parse_popup_chord(chord_text)
                         .map(|event| (*action, event))
@@ -337,7 +337,8 @@ impl Keymap {
     pub fn bind(&mut self, action: Action, chord: KeyEvent) -> Result<(), String> {
         let key = chord.chord();
         if self.bindings.contains_key(&key) {
-            return Err(format!("chord {:?} is already bound", chord.key));
+            return Err(crate::strings::text("keys.chord_bound")
+                .replace("{key}", &format!("{:?}", chord.key)));
         }
         self.bindings.insert(key, action);
         Ok(())

@@ -163,7 +163,21 @@ pub fn menu_entries(inputs: &TrayInputs) -> Vec<MenuEntry> {
 /// tray has a tooltip.
 #[must_use]
 pub fn entry_label(id: &str, inputs: &TrayInputs) -> String {
-    strings::text(id).replace("{count}", &inputs.queued.to_string())
+    if matches!(id, "tray.cancel_queue" | "popup.queue_left") {
+        strings::counted(id, inputs.queued)
+    } else {
+        strings::text(id).to_string()
+    }
+}
+
+/// Whether `label` is the queue's cancel entry, in whichever plural form.
+fn is_cancel_queue(label: &str) -> bool {
+    // A form may leave the number out, so small counts are tried as well.
+    label
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|digits| digits.parse().ok())
+        .chain(0..=101)
+        .any(|count: usize| strings::counted("tray.cancel_queue", count) == label)
 }
 
 /// What the tooltip says besides the program's name: paused, and the queue.
@@ -265,7 +279,7 @@ fn menu_label(name: &str) -> String {
 /// The disabled line that stands for `count` left-out entries.
 #[must_use]
 pub fn more_label(count: usize) -> String {
-    strings::text("tray.more").replace("{count}", &count.to_string())
+    strings::counted("tray.more", count)
 }
 
 /// `label` with the toolkit's mnemonic `marker` doubled, so it shows as typed.
@@ -376,10 +390,7 @@ impl TrayLogic {
                         TrayAction::PauseFor1h
                     } else if label == strings::text("tray.skip_next") {
                         TrayAction::SkipNextCopy
-                    } else if strings::text("tray.cancel_queue")
-                        .split_once("{count}")
-                        .is_some_and(|(start, _)| label.starts_with(start))
-                    {
+                    } else if is_cancel_queue(label) {
                         TrayAction::CancelQueue
                     } else if label == strings::text("tray.config") {
                         TrayAction::OpenConfig

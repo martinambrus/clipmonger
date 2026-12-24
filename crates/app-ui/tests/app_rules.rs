@@ -1559,7 +1559,7 @@ fn rule_bookkeeping_events_update_state_and_ask_for_refreshes() {
     rig.tick();
     assert_eq!(
         rig.config_error(),
-        format!("{} /tmp/b.zip", strings::text("config.backup_saved"))
+        strings::text("config.backup_saved").replace("{path}", "/tmp/b.zip")
     );
     assert_eq!(rig.cmds(), vec![]);
     rig.push(UiEvent::RestoreDone { warning: None });

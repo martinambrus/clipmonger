@@ -1,6 +1,7 @@
 //! Chord string parse/format and OS-reserved checks.
 
 use crate::keymap::KeyEvent;
+use crate::strings;
 
 /// Operating system family for reserved-chord checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,10 +22,21 @@ pub struct ChordError(pub String);
 
 impl std::fmt::Display for ChordError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "invalid chord: {}", self.0)
+        let message = strings::text("keys.chord_invalid").replace("{reason}", &self.0);
+        f.write_str(&message)
     }
 }
 impl std::error::Error for ChordError {}
+
+/// The error whose reason is the catalog text `id`.
+fn error(id: &str) -> ChordError {
+    ChordError(strings::text(id).to_string())
+}
+
+/// Like [`error`], for a reason that names what was wrong.
+fn error_naming(id: &str, name: &str) -> ChordError {
+    ChordError(strings::text(id).replace("{name}", name))
+}
 
 fn canonical_key(raw: &str) -> Option<String> {
     let lower = raw.to_lowercase();
@@ -118,43 +130,43 @@ pub fn parse_popup_chord(input: &str) -> Result<KeyEvent, ChordError> {
 fn parse_with(input: &str, name: fn(&str) -> Option<String>) -> Result<KeyEvent, ChordError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err(ChordError("empty".into()));
+        return Err(error("keys.chord_empty"));
     }
     let parts: Vec<&str> = trimmed.split('+').collect();
     if parts.iter().any(|p| p.trim().is_empty()) {
-        return Err(ChordError("empty part".into()));
+        return Err(error("keys.chord_empty_part"));
     }
     let (key_part, mod_parts) = parts
         .split_last()
-        .ok_or_else(|| ChordError("missing key".into()))?;
+        .ok_or_else(|| error("keys.chord_missing_key"))?;
     let mut ev = KeyEvent::new(String::new(), false, false, false);
     for part in mod_parts {
         match part.trim().to_lowercase().as_str() {
             "ctrl" | "control" => {
                 if ev.ctrl {
-                    return Err(ChordError("duplicate ctrl".into()));
+                    return Err(error("keys.chord_duplicate_ctrl"));
                 }
                 ev.ctrl = true;
             }
             "alt" => {
                 if ev.alt {
-                    return Err(ChordError("duplicate alt".into()));
+                    return Err(error("keys.chord_duplicate_alt"));
                 }
                 ev.alt = true;
             }
             "shift" => {
                 if ev.shift {
-                    return Err(ChordError("duplicate shift".into()));
+                    return Err(error("keys.chord_duplicate_shift"));
                 }
                 ev.shift = true;
             }
             "super" | "win" | "meta" | "cmd" | "command" => {
                 if ev.super_key {
-                    return Err(ChordError("duplicate super".into()));
+                    return Err(error("keys.chord_duplicate_super"));
                 }
                 ev.super_key = true;
             }
-            other => return Err(ChordError(format!("unknown modifier {other}"))),
+            other => return Err(error_naming("keys.chord_unknown_modifier", other)),
         }
     }
     let key_raw = key_part.trim();
@@ -163,12 +175,12 @@ fn parse_with(input: &str, name: fn(&str) -> Option<String>) -> Result<KeyEvent,
         key_raw.to_lowercase().as_str(),
         "ctrl" | "control" | "alt" | "shift" | "hyper"
     ) {
-        return Err(ChordError("modifier without key".into()));
+        return Err(error("keys.chord_modifier_only"));
     }
     if key_raw.to_lowercase() == "hyper" {
-        return Err(ChordError("unknown modifier hyper".into()));
+        return Err(error_naming("keys.chord_unknown_modifier", "hyper"));
     }
-    ev.key = name(key_raw).ok_or_else(|| ChordError(format!("unknown key {key_raw}")))?;
+    ev.key = name(key_raw).ok_or_else(|| error_naming("keys.chord_unknown_key", key_raw))?;
     Ok(ev)
 }
 
