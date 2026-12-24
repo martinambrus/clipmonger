@@ -909,3 +909,59 @@ fn a_test_run_lists_the_program_and_starts_nothing() {
     assert_eq!(bench.ui.asked(), 0);
     assert!(!bench.dir().join("audit.log").exists());
 }
+
+/// Ways a program leaves the process group it was started in. Each writes
+/// its own id to the file and stays.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_leaves_the_group_of_a_waited_for_program_ends_with_it() {
+    let mut survivors = Vec::new();
+    for way in ["limit", "stop", "shutdown"] {
+        for form in ["setsid", "daemon", "timeout", "script"] {
+            let tag = format!("{form}-{way}");
+            let mut bench = Bench::new(&format!("run-escape-{tag}"));
+            if way == "limit" {
+                bench.desk.state.macros.seams.lock().unwrap().run_limit =
+                    Some(Duration::from_millis(1500));
+            }
+            let stays = format!("sh -c 'echo $$ > {}; exec sleep 20'", bench.path("pid"));
+            let line = match form {
+                "setsid" => format!("setsid {stays} & sleep 20"),
+                "daemon" => format!("(setsid {stays} >/dev/null 2>&1 &); sleep 20"),
+                "timeout" => format!("timeout 60 {stays}; true"),
+                _ => bench.script("script", &format!("timeout 60 {stays}\ntrue")),
+            };
+            let body = format!("[RUN OUTPUT=PASTE]{line}[ENDRUN]after");
+            let id = if form == "script" {
+                bench.desk.create(&body)
+            } else {
+                bench.shell(&body)
+            };
+            bench.ui.say(&[true]);
+            bench.start(&id);
+            let pid = pid_in(&bench, "pid");
+            match way {
+                "stop" => {
+                    bench.desk.state.handle("macro.stop", &json!({})).unwrap();
+                }
+                "shutdown" => drop(bench.desk.runner.take()),
+                _ => {}
+            }
+            let expected = if way == "limit" {
+                "failed run_timeout"
+            } else {
+                "stopped cancelled"
+            };
+            assert_eq!(bench.desk.wait(), ["running", expected], "{tag}");
+            let until = Instant::now() + Duration::from_secs(2);
+            while alive(&pid) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if alive(&pid) {
+                let _ = Command::new("kill").args(["-KILL", &pid]).status();
+                survivors.push(tag);
+            }
+        }
+    }
+    assert!(survivors.is_empty(), "still running: {survivors:?}");
+}

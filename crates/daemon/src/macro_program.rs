@@ -294,6 +294,78 @@ fn detach(command: &mut Command) {
     }
 }
 
+/// A waited-for program adopts what its children leave behind, so that
+/// leaving its process group takes nothing out of its reach while it lives.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn adopt_orphans(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: between fork and exec only prctl is called, which is
+    // async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            let on: libc::c_ulong = 1;
+            if libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// The parent and the process group of every process.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<(libc::pid_t, libc::pid_t, libc::pid_t)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| {
+            let pid = entry.ok()?.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+            let stat = String::from_utf8_lossy(&stat);
+            // The name before may hold anything, also brackets.
+            let mut fields = stat.rsplit_once(") ")?.1.split(' ').skip(1);
+            let parent = fields.next()?.parse().ok()?;
+            let group = fields.next()?.parse().ok()?;
+            Some((pid, parent, group))
+        })
+        .collect()
+}
+
+/// Stop `child`, its group and everything they started, wherever it went,
+/// until nothing new is found; then kill it all. `child` leads its group and
+/// is not reaped. Stopped first, so that none can start another or lose one to
+/// a new parent meanwhile.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn end_descendants(child: libc::pid_t) {
+    // SAFETY: both are the caller's own until the child is reaped.
+    unsafe {
+        libc::kill(-child, libc::SIGSTOP);
+        libc::kill(child, libc::SIGSTOP);
+    }
+    let mut found = vec![child];
+    loop {
+        let before = found.len();
+        for (pid, parent, its_group) in processes() {
+            if !found.contains(&pid) && (its_group == child || found.contains(&parent)) {
+                // SAFETY: it is in the group or a child of one that is stopped.
+                unsafe { libc::kill(pid, libc::SIGSTOP) };
+                found.push(pid);
+            }
+        }
+        if found.len() == before {
+            break;
+        }
+    }
+    // The youngest first: a parent holds its children's ids while it is there.
+    for pid in found.into_iter().rev() {
+        // SAFETY: stopped above, so it is still the same process.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
 /// How a program ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Exit {
@@ -338,6 +410,8 @@ impl Tree {
     #[allow(unsafe_code)]
     fn end(&mut self) {
         if let Ok(group) = libc::pid_t::try_from(self.child.id()) {
+            #[cfg(target_os = "linux")]
+            end_descendants(group);
             // SAFETY: the child is not reaped, so the group is still its own.
             unsafe { libc::kill(-group, libc::SIGKILL) };
         }
@@ -491,6 +565,8 @@ pub(super) fn start(
         command.stdin(Stdio::piped());
     }
     command.stdout(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    adopt_orphans(&mut command);
     #[cfg(unix)]
     let mut tree = {
         use std::os::unix::process::CommandExt as _;
