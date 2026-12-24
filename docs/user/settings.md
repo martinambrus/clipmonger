@@ -56,7 +56,7 @@ What is captured and how much history is kept.
 | **Toggle monitoring with Scroll Lock** | The Scroll Lock key pauses and resumes monitoring. | Off | On or off | Windows only. Hidden on macOS; shown on Linux but has no effect there. |
 | **Monitor ignored apps** | Applications whose copies are never stored. Works the same way as **Privacy denylist**; both lists are combined. | Empty | Comma-separated app names | See [Privacy](privacy.md) for how names are matched. |
 | **Office picture split programs** | A copy from one of these programs that holds both a picture and visible text, such as cells from Excel or LibreOffice Calc, is stored as two entries: the picture first, the text as the newest entry. Without it such a copy is one text entry. The picture counts against the picture limits like any copied image. | Empty (off) | Comma-separated program names, such as `excel, powerpnt, winword, soffice` | Windows, macOS, X11 and GNOME. The example names are Windows and X11 program names (LibreOffice is `soffice` there); on macOS enter the app name instead, such as `Microsoft Excel` or `LibreOffice`. On GNOME, enter the app's window class (`libreoffice-calc` for LibreOffice Calc) or its program file (`soffice.bin`), with the extension supplied with this version; `soffice` does not match there. Not available on other Wayland desktops, which do not say which program copied. Off in strict privacy mode. |
-| **Capture primary selection** | Also records the Linux primary selection (text you select, pasted with the middle mouse button). | Off | On or off | Linux only. Hidden on macOS. |
+| **Capture primary selection** | Also records the Linux primary selection (text you select, pasted with the middle mouse button). | Off | On or off | Linux only, without effect on GNOME Wayland. Hidden on macOS. |
 | **History maximum items** | How many history entries are kept. When a new entry would exceed it, the oldest unpinned entries are removed. | `750` | 1 or more | Pinned entries and permanent clips are never removed by this limit. |
 | **History maximum store bytes** | Total size of stored history. The oldest unpinned entries are removed when it is exceeded. | `536870912` (512 MiB) | 1 or more, in bytes | |
 | **History retention days** | Entries not used for this many days are removed, checked at every copy and once an hour. `0` turns the age limit off. | `0` | 0 or more | |
@@ -175,9 +175,10 @@ you tick **Also reset my privacy lists**.
 
 **Capture primary selection**, **Primary debounce interval** and **Monitor
 poll interval** are read when Clipmonger starts. After changing one, quit
-Clipmonger (tray, **Quit**) and start it again. The GNOME extension follows
-**Monitor poll interval** at once. Everything on the Privacy tab and **Monitor
-ignored apps** apply to the next copy.
+Clipmonger (tray, **Quit**) and start it again. While such a change waits,
+Settings and the popup show **Restart Clipmonger to apply** with the names of the
+settings. The GNOME extension follows **Monitor poll interval** at once.
+Everything on the Privacy tab and **Monitor ignored apps** apply to the next copy.
 
 ## Permanent Clips
 
