@@ -5,7 +5,8 @@ use windows::core::{GUID, HSTRING};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_GUID, NIF_INFO, NIIF_INFO, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_GUID, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 
 /// Upper half of every tray identity: the ASCII bytes of "clipmong".
@@ -97,12 +98,11 @@ pub fn set_tray_window(hwnd: *mut std::ffi::c_void, identity: Identity) {
     TRAY_WINDOW.store(hwnd, Ordering::Relaxed);
 }
 
-fn balloon_data(hwnd: HWND, address: Address, message: &str) -> NOTIFYICONDATAW {
+/// A change to the icon at `address`, still without anything to change.
+fn icon_change(hwnd: HWND, address: Address) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or_default(),
         hWnd: hwnd,
-        uFlags: NIF_INFO,
-        dwInfoFlags: NIIF_INFO,
         ..Default::default()
     };
     match address {
@@ -112,6 +112,22 @@ fn balloon_data(hwnd: HWND, address: Address, message: &str) -> NOTIFYICONDATAW 
         }
         Address::Id(id) => data.uID = id,
     }
+    data
+}
+
+fn tip_data(hwnd: HWND, address: Address, tip: &str) -> NOTIFYICONDATAW {
+    let mut data = icon_change(hwnd, address);
+    data.uFlags |= NIF_TIP;
+    for (out, ch) in data.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
+        *out = ch;
+    }
+    data
+}
+
+fn balloon_data(hwnd: HWND, address: Address, message: &str) -> NOTIFYICONDATAW {
+    let mut data = icon_change(hwnd, address);
+    data.uFlags |= NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO;
     for (out, ch) in data.szInfo.iter_mut().take(255).zip(message.encode_utf16()) {
         *out = ch;
     }
@@ -126,8 +142,8 @@ fn balloon_data(hwnd: HWND, address: Address, message: &str) -> NOTIFYICONDATAW 
     data
 }
 
-/// Show a best-effort balloon without opening or focusing the popup.
-pub fn show(message: &str) {
+/// Send a best-effort change to the tray icon.
+fn change_icon(data: impl Fn(HWND, Address) -> NOTIFYICONDATAW) {
     let hwnd = TRAY_WINDOW.load(Ordering::Relaxed);
     if hwnd.is_null() {
         return;
@@ -138,14 +154,25 @@ pub fn show(message: &str) {
         Identity::WindowAndId
     };
     for address in tray_identity::addresses(identity) {
-        let data = balloon_data(HWND(hwnd), address, message);
+        let data = data(HWND(hwnd), address);
         // SAFETY: data is initialized, terminated and valid for this synchronous call.
         #[allow(unsafe_code)]
-        let shown = unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const data) };
-        if shown.as_bool() {
+        let changed = unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const data) };
+        if changed.as_bool() {
             break;
         }
     }
+}
+
+/// Show a best-effort balloon without opening or focusing the popup.
+pub fn show(message: &str) {
+    change_icon(|hwnd, address| balloon_data(hwnd, address, message));
+}
+
+/// Set the icon's tooltip. tray-icon's own `set_tooltip` leaves the GUID out,
+/// so the shell refuses it for an icon that was added with one.
+pub fn set_tip(tip: &str) {
+    change_icon(|hwnd, address| tip_data(hwnd, address, tip));
 }
 
 #[cfg(test)]
@@ -169,6 +196,22 @@ mod tests {
             balloon_data(HWND::default(), Address::Guid, &"é".repeat(500)).szInfo[255],
             0
         );
+    }
+
+    #[test]
+    fn a_tooltip_names_the_guid_icon_and_stays_terminated() {
+        let data = tip_data(HWND::default(), Address::Guid, "Clipmonger\nPaused");
+        assert_eq!(data.uFlags, NIF_GUID | NIF_TIP);
+        assert_eq!(data.guidItem, GUID::from_u128(tray_guid()));
+        let tip = data.szTip;
+        let end = tip.iter().position(|ch| *ch == 0).unwrap();
+        assert_eq!(
+            String::from_utf16(&tip[..end]).unwrap(),
+            "Clipmonger\nPaused"
+        );
+        let long = tip_data(HWND::default(), Address::Id(2), &"é".repeat(500));
+        assert_eq!((long.uFlags, long.uID), (NIF_TIP, 2));
+        assert_eq!(long.szTip[127], 0);
     }
 
     #[test]
