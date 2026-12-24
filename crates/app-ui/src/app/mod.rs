@@ -262,6 +262,7 @@ pub struct PopupApp {
     sets_layout: bool,
     /// The selection to return to when the rows of the daemon's news arrive.
     kept: Option<keep_ui::Kept>,
+    list_scroll: keep_ui::ListScroll,
     /// Scroll the selected line of the `sets` layout into view.
     sets_reveal: bool,
     auto_group: auto_group::AutoGroup,
@@ -356,6 +357,7 @@ impl PopupApp {
             sets: crate::clip_sets::ClipSets::default(),
             sets_layout: true,
             kept: None,
+            list_scroll: keep_ui::ListScroll::default(),
             sets_reveal: false,
             auto_group: auto_group::AutoGroup::default(),
             make_permanent: None,
@@ -604,7 +606,10 @@ impl PopupApp {
                     self.vm.query.clear();
                     self.vm.selected = 0;
                 }
-                Effect::SelectNewest => self.vm.selected = 0,
+                Effect::SelectNewest => {
+                    self.vm.selected = 0;
+                    self.list_scroll.open();
+                }
                 Effect::FocusSearch => self.focus_search = true,
                 Effect::ApplyTheme { dark, font_scale } => {
                     if let Ok(mut config) = self.config.lock() {
