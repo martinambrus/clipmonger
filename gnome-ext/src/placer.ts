@@ -13,6 +13,8 @@ const SETTLE_MS = 1500;
 export class PopupPlacer {
   placement: Placement = 'cursor';
   private handler: number | null = null;
+  /** Lets disable() drop what watch() connected and scheduled. */
+  private watches = new Set<() => void>();
 
   enable(): void {
     if (!isWaylandSession(Meta as any)) return;
@@ -41,7 +43,9 @@ export class PopupPlacer {
       }
       ids.length = 0;
       if (settle !== null) { GLib.source_remove(settle); settle = null; }
+      this.watches.delete(done);
     };
+    this.watches.add(done);
     const attempt = () => {
       const title = win.get_title?.();
       if (title !== POPUP_TITLE) { if (title) done(); return; }
@@ -97,5 +101,6 @@ export class PopupPlacer {
       try { (globalThis as any).global?.display?.disconnect(this.handler); } catch { /* shell gone */ }
       this.handler = null;
     }
+    for (const done of [...this.watches]) done();
   }
 }
