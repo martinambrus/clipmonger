@@ -147,7 +147,7 @@ pub(crate) fn platform_target(
 
 #[cfg(linux_x11)]
 pub(crate) mod x11 {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use clipmonger_backend_x11::paste::{wait_keys_released, wait_modifiers_released};
     use clipmonger_backend_x11::{ClipboardSnapshot, X11Foreground, X11Paste, XtestKeys};
@@ -174,11 +174,14 @@ pub(crate) mod x11 {
             display: Option<String>,
         ) -> Self {
             let target = X11Foreground::connect(display.as_deref())
+                .ok()
                 .and_then(|foreground| match window {
-                    Some(window) => foreground.target_for_window(window),
-                    None => foreground.capture_target(),
-                })
-                .ok();
+                    Some(window) => foreground.target_for_window(window).ok(),
+                    None => window_behind_ours(
+                        || foreground.capture_target().ok(),
+                        crate::X11_TARGET_SETTLE,
+                    ),
+                });
             let method = target
                 .as_ref()
                 .map_or(PasteMethod::CtrlV, |t| state.x11_paste_method(t));
@@ -223,6 +226,28 @@ pub(crate) mod x11 {
 
     fn failed<T>(result: Result<T>) -> Step<T> {
         result.map_err(|_| StepError::Failed)
+    }
+
+    /// The window in front, waiting up to `wait` for one of our own to leave:
+    /// the popup that started the macro may still be closing. One that stays
+    /// is the target after all, as for a hotkey pressed in Settings.
+    fn window_behind_ours(
+        mut front: impl FnMut() -> Option<PasteTarget>,
+        wait: Duration,
+    ) -> Option<PasteTarget> {
+        let deadline = Instant::now() + wait;
+        loop {
+            let window = front();
+            let other = window.as_ref().is_some_and(|window| {
+                !["clipmonger", "clipmonger-ui"]
+                    .iter()
+                    .any(|own| window.app.exe.eq_ignore_ascii_case(own))
+            });
+            if other || Instant::now() >= deadline {
+                return window;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     /// The window a paste goes into, with the title it has now, which the
@@ -407,9 +432,11 @@ pub(crate) mod x11 {
 
     #[cfg(test)]
     mod tests {
+        use std::time::Duration;
+
         use clipmonger_platform::types::{AppId, PasteTarget, PlatformHandle};
 
-        use super::{window_to_paste_into, StepError};
+        use super::{window_behind_ours, window_to_paste_into, StepError};
 
         fn window(handle: u64, title_hash: u64) -> PasteTarget {
             PasteTarget {
@@ -421,6 +448,20 @@ pub(crate) mod x11 {
                 handle: PlatformHandle::X11Window(handle),
                 captured_ms: 0,
             }
+        }
+
+        #[test]
+        fn a_popup_still_closing_is_not_the_macros_window() {
+            let ours = |handle| {
+                let mut ours = window(handle, 1);
+                ours.app.exe = "clipmonger".into();
+                ours
+            };
+            let mut seen = [Some(ours(1)), None, Some(window(2, 1))].into_iter();
+            let found = window_behind_ours(|| seen.next().flatten(), Duration::from_secs(5));
+            assert_eq!(found.map(|w| w.handle), Some(PlatformHandle::X11Window(2)));
+            let kept = window_behind_ours(|| Some(ours(3)), Duration::from_millis(50));
+            assert_eq!(kept.map(|w| w.handle), Some(PlatformHandle::X11Window(3)));
         }
 
         #[test]
