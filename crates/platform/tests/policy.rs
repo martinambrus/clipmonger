@@ -329,8 +329,10 @@ fn a_restore_is_known_by_its_number_alone() {
         reg.finalize_pending_span(id, 10, 3);
         assert_eq!(reg.expects_sequence(&state, 1001), ours, "{number}");
         assert_eq!(reg.consume_restore(&state, 1001), ours, "{number}");
-        assert!(!reg.consume_restore(&state, 1001), "consumed once");
-        assert_eq!(reg.suppressed_count(), u64::from(ours));
+        assert_eq!(reg.consume_restore(&state, 1001), ours, "{number} again");
+        assert_eq!(reg.suppressed_count(), u64::from(ours), "counted once");
+        assert_eq!(reg.pending_for("windows", 1001), !ours, "{number}");
+        assert!(!reg.consume_restore(&state, 1000 + SUPPRESSION_TTL_MS));
     }
     // A write known by its content is left to the content check.
     let mut reg = SuppressionRegistry::new();
