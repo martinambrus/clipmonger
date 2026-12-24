@@ -162,6 +162,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("cli.interrupted", "interrupted"),
     ("cli.interrupted_export", "interrupted; nothing was exported"),
     ("cli.interrupted_import", "interrupted; nothing was imported"),
+    ("cli.output_incomplete", "the output is not complete"),
     ("cli.late_export", "Ctrl+C came too late: the export had already finished"),
     ("cli.late_import", "Ctrl+C came too late: the import had already finished"),
     ("cli.exporting", "exporting: {progress}"),

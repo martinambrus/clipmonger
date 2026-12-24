@@ -639,6 +639,7 @@ draft = true
 "cli.interrupted" = "prerušené"
 "cli.interrupted_export" = "prerušené; nič sa neexportovalo"
 "cli.interrupted_import" = "prerušené; nič sa neimportovalo"
+"cli.output_incomplete" = "výstup nie je úplný"
 "cli.late_export" = "Ctrl+C prišlo neskoro: export sa už dokončil"
 "cli.late_import" = "Ctrl+C prišlo neskoro: import sa už dokončil"
 "cli.exporting" = "exportuje sa: {progress}"
