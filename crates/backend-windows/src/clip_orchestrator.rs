@@ -354,17 +354,24 @@ fn snapshot_opened<B: ClipBackend>(
     }
 }
 
-fn restore_opened<B: ClipBackend>(backend: &mut B, saved: &SnapshotKind) -> Result<()> {
-    if matches!(saved, SnapshotKind::Disabled) {
-        return Ok(());
-    }
-    backend.empty()?;
-    if let SnapshotKind::Available(formats) = saved {
-        for (id, bytes) in formats {
-            backend.set(*id, bytes)?;
+/// Puts `saved` back. The count is of the formats that were written, which
+/// stay on the clipboard when a later one fails.
+fn restore_opened<B: ClipBackend>(backend: &mut B, saved: &SnapshotKind) -> (usize, Result<()>) {
+    let mut written = 0;
+    let result = (|| {
+        if matches!(saved, SnapshotKind::Disabled) {
+            return Ok(());
         }
-    }
-    Ok(())
+        backend.empty()?;
+        if let SnapshotKind::Available(formats) = saved {
+            for (id, bytes) in formats {
+                backend.set(*id, bytes)?;
+                written += 1;
+            }
+        }
+        Ok(())
+    })();
+    (written, result)
 }
 
 #[cfg(test)]
@@ -531,21 +538,22 @@ fn restore_observed<B: ClipBackend>(
             .and_then(|o| o.begin_restore(formats, &|id| backend.format_name(id), saved_file_list)),
         _ => None,
     };
-    let result = restore_opened(backend, saved);
-    let synthesised = match saved {
-        SnapshotKind::Available(formats) => {
-            synthesised_on_close(&formats.iter().map(|op| op.0).collect::<Vec<_>>())
-        }
-        _ => 0,
+    let (count, result) = restore_opened(backend, saved);
+    let formats = match saved {
+        SnapshotKind::Available(formats) => &formats[..count],
+        _ => &[],
     };
+    // What a failed restore did write can be captured like the whole of it.
+    let came_back = result.is_ok() || count > 0;
+    let synthesised = synthesised_on_close(&formats.iter().map(|op| op.0).collect::<Vec<_>>());
     if let (Some(o), Some(id)) = (observer, id) {
-        if result.is_ok() {
+        if came_back {
             o.written(id, backend.seq().and_then(|s| s.parse().ok()), synthesised);
         } else {
             o.failed(id);
         }
     }
-    if let (Ok(()), Some(o), SnapshotKind::Available(formats)) = (&result, observer, saved) {
+    if let (true, Some(o), SnapshotKind::Available(_)) = (came_back, observer, saved) {
         let sequence = backend
             .seq()
             .and_then(|s| s.parse::<u32>().ok())
@@ -1462,6 +1470,7 @@ mod tests {
     struct Numbers {
         written: std::cell::RefCell<Vec<(u32, u32)>>,
         restored: Cell<Option<u32>>,
+        failed: Cell<u32>,
     }
     impl crate::paste::ClipboardWriteObserver for Numbers {
         fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
@@ -1473,7 +1482,7 @@ mod tests {
                 .push((sequence.unwrap(), synthesised));
         }
         fn failed(&self, _: u64) {
-            panic!("unexpected failure");
+            self.failed.set(self.failed.get() + 1);
         }
         fn begin_restore(
             &self,
@@ -1510,6 +1519,7 @@ mod tests {
     fn assert_numbers(backend: &mut Backend, numbers: &Numbers, label: &str) -> u32 {
         let (first, synthesised) = *numbers.written.borrow().last().unwrap();
         let closed = backend.sequence.get().unwrap();
+        assert_eq!(numbers.failed.get(), 0, "{label}");
         assert_eq!(first + synthesised, closed, "{label}");
         backend.foreign(true);
         assert!(backend.sequence.get().unwrap() > first + synthesised);
@@ -1563,6 +1573,49 @@ mod tests {
                 assert_eq!(backend.data, original, "{label}");
                 let closed = assert_numbers(&mut backend, &numbers, label);
                 assert_eq!(numbers.restored.get(), Some(closed), "{label}");
+            }
+        }
+    }
+
+    /// What a failed restore did write can be captured, so it stays expected.
+    #[test]
+    fn a_partial_restore_is_still_expected() {
+        let html = imp::register("HTML Format").unwrap();
+        // How many formats the restore writes; `None` fails at emptying.
+        for written in [None, Some(0), Some(1)] {
+            let mut backend = Backend::original();
+            backend.data.push((html, b"<b>old</b>".to_vec()));
+            let numbers = Numbers::default();
+            let swap = begin_transaction_observed(
+                &mut backend,
+                &payload(),
+                true,
+                &[CF_UNICODETEXT, html],
+                128,
+                Duration::from_secs(1),
+                Some(&numbers),
+            )
+            .unwrap();
+            match written {
+                None => backend.fail_empty = true,
+                Some(count) => backend.fail_sets = vec![backend.sets + count + 1],
+            }
+            assert!(!finish_transaction_observed(
+                &mut backend,
+                &swap.saved,
+                swap.seq.as_deref(),
+                swap.temp_text.as_deref(),
+                true,
+                Some(&numbers),
+                None,
+            ));
+            if written == Some(1) {
+                let closed = assert_numbers(&mut backend, &numbers, "partial");
+                assert_eq!(numbers.restored.get(), Some(closed));
+            } else {
+                assert_eq!(numbers.failed.get(), 1, "{written:?}");
+                assert_eq!(numbers.written.borrow().len(), 1, "{written:?}");
+                assert_eq!(numbers.restored.get(), None, "{written:?}");
             }
         }
     }

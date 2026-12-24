@@ -404,8 +404,9 @@ pub trait ClipboardWriteObserver {
     ) -> bool {
         true
     }
-    /// The snapshot [`Self::allows_restore`] let through is on the clipboard
-    /// again, under `sequence` once the clipboard, still open here, is closed.
+    /// The snapshot [`Self::allows_restore`] let through, or what of it could
+    /// be written, is on the clipboard again, under `sequence` once the
+    /// clipboard, still open here, is closed.
     #[cfg(any(windows, test))]
     fn restored(
         &self,
