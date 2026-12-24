@@ -8494,8 +8494,9 @@ impl DaemonState {
                             clipmonger_core::PasteDelivery::ClipboardRestore
                         };
                     let helper_settings = (settings.0, settings.1, helper_delivery, settings.3);
-                    let res =
-                        self.paste_via_helper(&target, payloads, deadline_ms, helper_settings);
+                    let res = self.keeping_refusal(|| {
+                        self.paste_via_helper(&target, payloads, deadline_ms, helper_settings)
+                    });
                     if res.is_err() {
                         daemon_runtime_emit(
                             clipmonger_core::runtime_log::Severity::Warn,
@@ -8516,24 +8517,25 @@ impl DaemonState {
                 }
             }
             let observer = WindowsWriteObserver(self);
-            paste
-                .paste_payloads_with(&target, &clip, payloads, Some(&observer))
-                .map_err(|e| {
-                    daemon_runtime_emit(
-                        clipmonger_core::runtime_log::Severity::Warn,
-                        "paste.failed",
-                        &[
-                            ("operation", "paste_delivery"),
-                            ("class", runtime_platform_class(&e)),
-                        ],
-                    );
-                    let message = e.to_string();
-                    if message.starts_with("denied") || message.contains("refused") {
-                        IpcError::new("denied", format!("paste.execute: {e}"))
-                    } else {
-                        IpcError::new("backend", format!("paste.execute: {e}"))
-                    }
-                })?;
+            self.keeping_refusal(|| {
+                paste.paste_payloads_with(&target, &clip, payloads, Some(&observer))
+            })
+            .map_err(|e| {
+                daemon_runtime_emit(
+                    clipmonger_core::runtime_log::Severity::Warn,
+                    "paste.failed",
+                    &[
+                        ("operation", "paste_delivery"),
+                        ("class", runtime_platform_class(&e)),
+                    ],
+                );
+                let message = e.to_string();
+                if message.starts_with("denied") || message.contains("refused") {
+                    IpcError::new("denied", format!("paste.execute: {e}"))
+                } else {
+                    IpcError::new("backend", format!("paste.execute: {e}"))
+                }
+            })?;
             let _ = self
                 .store_read()?
                 .as_ref()
@@ -8570,7 +8572,7 @@ impl DaemonState {
         // Only a daemon running the live macOS backend pastes through it.
         #[cfg(macos_backend)]
         if self.caps.has_backend("macos") {
-            return self.paste_macos_popup(clip, payloads, params);
+            return self.keeping_refusal(|| self.paste_macos_popup(clip, payloads, params));
         }
         #[cfg(not(any(all(windows, feature = "backend-windows"), linux_wayland)))]
         {
