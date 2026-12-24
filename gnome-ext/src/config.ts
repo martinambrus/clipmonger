@@ -79,7 +79,9 @@ export function isDenylisted(appId: AppIds, denylist: string[]): boolean {
   return ids.some((target) => target !== '' && denylist.some((entry) => programName(entry) === target));
 }
 /** A focused window's identities at one poll. */
-export interface FocusIds { ids: string[]; appId: string | null; popup?: boolean }
+export interface FocusIds { ids: string[]; appId: string | null; popup?: boolean;
+  /** Noted while a program that has since quit still ran; no identity means unknown. */
+  afterQuit?: boolean }
 
 /**
  * The app a detected clipboard change came from. A poll may notice a copy

@@ -7765,3 +7765,42 @@ test('t34 the daemon setting reaches the capture poll', async () => {
     }
   } finally { extension.disable(); }
 });
+
+// A copy judged only after its program quit: the focus has moved on by then.
+function focusProgram(name: string | null): void {
+  focusWindow = name === null ? null : { get_wm_class: () => name };
+}
+const t39Sources = (frames: Envelope[]): unknown[] => frames.filter(f => f.method === 'capture.report')
+  .map(f => (f.params as any).event).filter(event => event.refused !== 'app')
+  .map(event => event.source_app ?? event.source_apps ?? null);
+const t39Named = (frames: Envelope[]): string[] => frames.filter(f => f.method === 'capture.report')
+  .flatMap(f => (f.params as any).event.source_apps ?? []);
+const t39Denylist = () => new PollDiff({ denylist: ['private-editor'] });
+
+t26Test('t39 a copy of an ignored program that quit unjudged is not stored', async f => {
+  focusProgram('private-editor'); t26Copy([T26_TEXT]);
+  focusProgram('allowed-editor'); t26Quit(); await f.poll(); await f.poll();
+  assert.equal(t34Sent(f.frames).length, 0);
+}, t39Denylist);
+t26Test('t39 a copy of a program that quit unjudged is stored under its name', async f => {
+  focusProgram('writer'); t26Copy([T26_TEXT]);
+  focusProgram('other'); t26Quit(); await f.poll(); await f.poll();
+  assert.deepEqual(t26Reports(f.frames), [{ 'text/plain': text }]);
+  assert.deepEqual(t39Named(f.frames), ['writer']);
+}, t39Denylist);
+for (const [name, ignored, stored] of [
+  ['with an ignore list is not stored', ['private-editor'], 0],
+  ['without an ignore list is stored without a name', [], 1],
+] as Array<[string, string[], number]>) t26Test(`t39 a quit copy of an unknown program ${name}`, async f => {
+  focusProgram(null); t26Copy([T26_TEXT]);
+  focusProgram('allowed-editor'); t26Quit(); await f.poll(); await f.poll();
+  assert.equal(t26Reports(f.frames.filter(frame => (frame.params as any).event.refused !== 'app')).length, stored);
+  assert.deepEqual(t39Named(f.frames), []);
+  assert.equal(t39Sources(f.frames).includes('allowed-editor'), false);
+}, () => new PollDiff({ denylist: ignored }));
+t26Test('t39 a handled copy of an unknown program adds no refusal when it quits', async f => {
+  focusProgram(null); t26Copy([T26_TEXT]); (f.relay as any).diff.denylist = []; await f.poll();
+  (f.relay as any).diff.denylist = ['private-editor'];
+  t26Quit(); await f.poll(); await f.poll();
+  assert.equal(f.frames.length, 1);
+});
