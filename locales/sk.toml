@@ -82,6 +82,7 @@ draft = true
 "skip.allow_list" = "posledná kópia sa neuložila: nepochádza z uvedeného programu"
 "skip.extension_old" = "posledná kópia sa neuložila: jej program nie je známy, kým sa neodhlásite a znova neprihlásite"
 "popup.degraded" = "Niektoré funkcie sú obmedzené"
+"popup.retention_failed" = "Limity histórie sa nepodarilo použiť, preto môžu zostať staré položky."
 "popup.offline" = "Spojenie sa prerušilo. Pripája sa znova."
 "popup.hotkey_conflict" = "Skratka vyskakovacieho okna {chord} sa už používa. Priraďte inú v Nastaveniach."
 "popup.paste_ok" = "Prilepené"

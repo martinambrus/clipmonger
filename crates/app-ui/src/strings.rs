@@ -98,6 +98,10 @@ const ENTRIES: &[(&str, &str)] = &[
         "last copy not stored: its program is unknown until you log out and in again",
     ),
     ("popup.degraded", "Some features limited"),
+    (
+        "popup.retention_failed",
+        "History limits could not be applied, so old clips may remain.",
+    ),
     ("popup.offline", "Connection lost. Reconnecting."),
     (
         "popup.hotkey_conflict",
@@ -1257,6 +1261,7 @@ pub const IDS: &[&str] = &[
     "skip.rule",
     "skip.allow_list",
     "skip.extension_old",
+    "popup.retention_failed",
 ];
 
 /// A normalised colour value for the popup row's hover tooltip.

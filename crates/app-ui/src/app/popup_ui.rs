@@ -831,6 +831,9 @@ impl PopupApp {
         if let Some(update) = extension {
             ui.label(strings::text(update.text_id()));
         }
+        if self.retention_failed {
+            ui.label(strings::text("popup.retention_failed"));
+        }
         if let Some(message) = self
             .compact
             .search_status()

@@ -95,6 +95,7 @@ draft = false
 "skip.allow_list" = "last copy not stored: not from a listed program"
 "skip.extension_old" = "last copy not stored: its program is unknown until you log out and in again"
 "popup.degraded" = "Some features limited"
+"popup.retention_failed" = "History limits could not be applied, so old clips may remain."
 "popup.offline" = "Connection lost. Reconnecting."
 "popup.hotkey_conflict" = "Popup shortcut {chord} is already in use. Reassign it in Settings."
 "popup.paste_ok" = "Pasted"
