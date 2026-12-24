@@ -541,8 +541,8 @@ impl DaemonState {
 
     /// History lost content, so a copy of it made right away is not a
     /// duplicate of the one captured before.
-    #[allow(clippy::unused_self)] // nothing merges without Wayland
     pub(super) fn release_merge_window(&self) {
+        self.end_stub_bridge();
         #[cfg(linux_wayland)]
         if let Ok(mut merger) = self.merger.lock() {
             merger.release();

@@ -375,6 +375,11 @@ impl ClipSets {
             .and_then(|index| selectable.iter().position(|&s| s == index))
             .unwrap_or(0);
         let target = current.saturating_add_signed(delta).min(last);
+        // Naming the only line there is, a header while the clips load,
+        // would keep the selection on it when they arrive.
+        if target == current {
+            return;
+        }
         self.select(&items, selectable[target]);
     }
 
@@ -625,6 +630,15 @@ mod tests {
             Some(Uuid::from_u128(101)),
             "the newest clip starts selected, not a pinned one"
         );
+    }
+
+    #[test]
+    fn down_while_the_first_set_loads_leaves_the_newest_clip_selected() {
+        let mut sets = ClipSets::new(5);
+        sets.reset(false);
+        sets.move_by(1);
+        sets.extend(vec![row(101, false), row(102, false)], false);
+        assert_eq!(sets.selected_clip(), Some(Uuid::from_u128(101)));
     }
 
     #[test]
