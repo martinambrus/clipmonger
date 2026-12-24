@@ -153,7 +153,7 @@ impl PopupApp {
             self.sets.set_groups(groups);
         }
         if !self.sets.searching()
-            && self.sets.rows_wanted().is_some()
+            && (self.sets.rows_wanted().is_some() || self.kept.is_some())
             && !self.compact.loading
             && !self.compact.done
         {
@@ -508,6 +508,7 @@ impl PopupApp {
     /// Act on what the `sets` list reported.
     pub(super) fn apply_sets_clicks(&mut self, ctx: &egui::Context, clicks: SetsClicks) {
         if let Some((index, click)) = clicks.activate {
+            self.drop_place();
             // A Ctrl or Shift click never ends in a paste, whatever it hit.
             if ctx.input(|input| input.modifiers.command || input.modifiers.shift) {
                 self.cycle = super::HotkeyCycle::Off;
@@ -1584,5 +1585,300 @@ mod tests {
             Ok(serde_json::json!({ "clips": [] })),
         ));
         assert!(asked(&rx).is_some_and(|new| new != old));
+    }
+
+    /// The popup on the history `ids` (newest first), all of it loaded.
+    fn open_on(ids: &[u128], tabs: bool) -> (PopupApp, mpsc::Receiver<UiCmd>) {
+        let (mut app, rx) = rig();
+        if tabs {
+            app = app.with_tabs_layout();
+        }
+        let first = compact_request(&rx);
+        app.on_bridge(reply(&first, &plain(ids), true, Some(ids.len() as u64)));
+        (app, rx)
+    }
+
+    fn plain(ids: &[u128]) -> Vec<serde_json::Value> {
+        ids.iter().map(|&n| row(n, false)).collect()
+    }
+
+    /// Clip 100 captured on top of clips 1 to `last`.
+    fn newer(last: u128) -> Vec<u128> {
+        std::iter::once(100).chain(1..=last).collect()
+    }
+
+    /// The daemon says the history changed; the answer to the new listing.
+    fn push_and_answer(app: &mut PopupApp, rx: &mpsc::Receiver<UiCmd>, ids: &[u128]) {
+        app.on_bridge(UiEvent::HistoryChanged);
+        let again = compact_request(rx);
+        app.on_bridge(reply(&again, &plain(ids), true, Some(ids.len() as u64)));
+    }
+
+    /// Select clip `n` of set `set` with the keys' own moves.
+    fn walk_to(app: &mut PopupApp, set: usize, n: u128) {
+        app.sets.open_set_at(set);
+        while app.sets.selected_clip() != Some(id(n)) {
+            app.sets_action(keymap::Action::NavigateDown);
+        }
+    }
+
+    /// The request that waited for a late reply to be taken.
+    fn follow_up(app: &mut PopupApp) -> CompactRequest {
+        match app.compact.command() {
+            Some(UiCmd::CompactHistory(tag)) => tag,
+            _ => panic!("a request waits to be sent"),
+        }
+    }
+
+    fn listed_selection(app: &PopupApp) -> uuid::Uuid {
+        listed(app)[app.vm.selected]
+    }
+
+    fn press(app: &mut PopupApp, key: egui::Key) {
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..egui::RawInput::default()
+        };
+        let mut output = egui::Context::default().run_ui(raw, |ui| {
+            app.ui(ui, crate::runner::WindowKind::Popup);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_push_keeps_the_selected_clip_and_opens_the_set_it_moved_to() {
+        let (mut app, rx) = open_on(&(1..=40).collect::<Vec<_>>(), false);
+        walk_to(&mut app, 1, 30);
+        push_and_answer(&mut app, &rx, &newer(40));
+        assert_eq!(selected_row(&app), id(30));
+        assert_eq!(app.sets.open_set(), 2, "it is the 31st clip now");
+    }
+
+    #[test]
+    fn a_push_loads_rows_until_the_selected_clip_is_there() {
+        let (mut app, rx) = open_on(&(1..=40).collect::<Vec<_>>(), false);
+        walk_to(&mut app, 1, 30);
+        app.on_bridge(UiEvent::HistoryChanged);
+        let again = compact_request(&rx);
+        let ids = newer(40);
+        app.on_bridge(reply(&again, &plain(&ids[..20]), false, Some(41)));
+        app.sync_sets();
+        let Some(UiCmd::CompactHistory(more)) = app.compact.command() else {
+            panic!("more rows are asked for");
+        };
+        app.on_bridge(reply(&more, &plain(&ids[20..]), true, None));
+        assert_eq!(selected_row(&app), id(30));
+        assert_eq!(app.sets.open_set(), 2);
+    }
+
+    #[test]
+    fn a_push_that_removes_the_selected_clip_selects_its_neighbour() {
+        for (selected, set, neighbour) in [(17, 1, 18), (40, 2, 39)] {
+            let (mut app, rx) = open_on(&(1..=40).collect::<Vec<_>>(), false);
+            walk_to(&mut app, set, selected);
+            let left: Vec<_> = (1..=40).filter(|&n| n != selected).collect();
+            push_and_answer(&mut app, &rx, &left);
+            assert_eq!(selected_row(&app), id(neighbour), "removed {selected}");
+            assert_eq!(app.sets.open_set(), set, "removed {selected}");
+        }
+    }
+
+    #[test]
+    fn a_push_keeps_a_selected_set_header() {
+        let (mut app, rx) = open_on(&(1..=40).collect::<Vec<_>>(), false);
+        let items = app.sets.items();
+        let header = items
+            .iter()
+            .position(|item| *item == Item::SetHeader(2))
+            .unwrap();
+        app.sets.activate(&items, header);
+        push_and_answer(&mut app, &rx, &newer(40));
+        assert_eq!(app.sets.open_set(), 2);
+        assert_eq!(app.sets.selected(), Some(Item::SetHeader(2)));
+    }
+
+    #[test]
+    fn a_push_keeps_the_selected_row_of_the_tabs_layout() {
+        let (mut app, rx) = open_on(&[1, 2, 3, 4, 5], true);
+        app.vm.selected = 2;
+        push_and_answer(&mut app, &rx, &newer(5));
+        assert_eq!(listed_selection(&app), id(3));
+        // A second push before the first one's rows keeps it just the same.
+        app.on_bridge(UiEvent::HistoryChanged);
+        let late = compact_request(&rx);
+        app.on_bridge(UiEvent::HistoryChanged);
+        app.on_bridge(reply(&late, &plain(&newer(5)), true, Some(6)));
+        let again = follow_up(&mut app);
+        app.on_bridge(reply(&again, &plain(&newer(5)), true, Some(6)));
+        assert_eq!(listed_selection(&app), id(3), "two pushes");
+    }
+
+    #[test]
+    fn a_push_that_removes_the_selected_row_of_the_tabs_layout_selects_its_neighbour() {
+        for (row, neighbour) in [(2, 4), (4, 4)] {
+            let (mut app, rx) = open_on(&[1, 2, 3, 4, 5], true);
+            app.vm.selected = row;
+            let gone = row as u128 + 1;
+            let left: Vec<_> = (1..=5).filter(|&n| n != gone).collect();
+            push_and_answer(&mut app, &rx, &left);
+            assert_eq!(listed_selection(&app), id(neighbour), "row {row}");
+        }
+    }
+
+    #[test]
+    fn a_push_returns_to_the_history_page_of_the_tabs_layout() {
+        // Clip 8 is on the second page; after the push it is still there, or
+        // has moved to the third.
+        for moved in [false, true] {
+            let (app, rx) = rig();
+            let mut app = app.with_tabs_layout();
+            let first = compact_request(&rx);
+            app.on_bridge(reply(&first, &plain(&[1, 2, 3]), false, None));
+            let page = next_request(&mut app);
+            app.on_bridge(reply(&page, &plain(&[7, 8, 9]), false, None));
+            app.vm.selected = 1;
+            app.on_bridge(UiEvent::HistoryChanged);
+            let again = compact_request(&rx);
+            app.on_bridge(reply(&again, &plain(&[100, 1, 2]), false, None));
+            let page = compact_request(&rx);
+            if moved {
+                app.on_bridge(reply(&page, &plain(&[3, 4, 7]), false, None));
+                let third = compact_request(&rx);
+                app.on_bridge(reply(&third, &plain(&[8, 9, 10]), true, None));
+            } else {
+                app.on_bridge(reply(&page, &plain(&[3, 8, 9]), false, None));
+            }
+            assert_eq!(listed_selection(&app), id(8), "moved {moved}");
+            assert_eq!(app.compact.page_index(), 1 + u64::from(moved));
+        }
+    }
+
+    #[test]
+    fn a_push_returns_to_the_selected_search_result() {
+        let (mut app, rx) = open_on(&[9], true);
+        app.vm.query = "clip".into();
+        app.reset_compact(false);
+        let search = compact_request(&rx);
+        let ids: Vec<u128> = (1..=40).collect();
+        app.on_bridge(reply(&search, &plain(&ids), true, None));
+        let rows = app.compact.turn_results(1).expect("a second page");
+        app.vm.set_compact_rows(rows);
+        app.vm.selected = 2;
+        let kept = listed_selection(&app);
+        push_and_answer(&mut app, &rx, &newer(40));
+        assert_eq!(listed_selection(&app), kept);
+        assert_eq!(app.compact.page_index(), 1);
+    }
+
+    #[test]
+    fn a_listing_dropped_by_the_daemon_still_returns_to_the_selection() {
+        let (mut app, rx) = open_on(&(1..=40).collect::<Vec<_>>(), false);
+        walk_to(&mut app, 1, 30);
+        app.on_bridge(UiEvent::HistoryChanged);
+        let again = compact_request(&rx);
+        let ids = newer(40);
+        app.on_bridge(reply(&again, &plain(&ids[..20]), false, Some(41)));
+        app.sync_sets();
+        let Some(UiCmd::CompactHistory(more)) = app.compact.command() else {
+            panic!("more rows are asked for");
+        };
+        app.on_bridge(UiEvent::CompactHistory(
+            more,
+            Err(clipmonger_ipc::proto::IpcError::new(
+                "stale_cursor",
+                "gone".into(),
+            )),
+        ));
+        let anew = compact_request(&rx);
+        app.on_bridge(reply(&anew, &plain(&ids), true, Some(41)));
+        assert_eq!(selected_row(&app), id(30));
+    }
+
+    // Holds without the remembered place too: it must not override the user.
+    #[test]
+    fn a_key_press_before_the_rows_wins_over_the_remembered_selection() {
+        for tabs in [false, true] {
+            let (mut app, rx) = open_on(&[1, 2, 3, 4, 5], tabs);
+            if tabs {
+                app.vm.selected = 2;
+            } else {
+                walk_to(&mut app, 0, 3);
+            }
+            app.on_bridge(UiEvent::HistoryChanged);
+            let again = compact_request(&rx);
+            press(&mut app, egui::Key::ArrowDown);
+            app.on_bridge(reply(&again, &plain(&newer(5)), true, Some(6)));
+            if tabs {
+                assert_eq!(app.vm.selected, 0);
+            } else {
+                // The key on the list still loading chose the set's header.
+                assert_eq!(app.sets.selected(), Some(Item::SetHeader(0)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_press_while_later_pages_are_read_shows_the_first_page() {
+        let (app, rx) = rig();
+        let mut app = app.with_tabs_layout();
+        let first = compact_request(&rx);
+        app.on_bridge(reply(&first, &plain(&[1, 2, 3]), false, None));
+        let page = next_request(&mut app);
+        app.on_bridge(reply(&page, &plain(&[7, 8, 9]), false, None));
+        app.on_bridge(UiEvent::HistoryChanged);
+        let again = compact_request(&rx);
+        app.on_bridge(reply(&again, &plain(&[100, 1, 2]), false, None));
+        let late = compact_request(&rx);
+        press(&mut app, egui::Key::ArrowDown);
+        app.on_bridge(reply(&late, &plain(&[3, 8, 9]), false, None));
+        let anew = follow_up(&mut app);
+        app.on_bridge(reply(&anew, &plain(&[100, 1, 2]), false, None));
+        assert_eq!(app.compact.page_index(), 0);
+        assert_eq!(listed_selection(&app), id(100));
+    }
+
+    // Pins today's behaviour: only a push keeps the place.
+    #[test]
+    fn a_new_opening_or_query_selects_the_newest_clip() {
+        let (mut app, rx) = open_on(&[1, 2, 3, 4, 5], false);
+        walk_to(&mut app, 0, 3);
+        app.on_bridge(UiEvent::HistoryChanged);
+        // The query changes before the push is answered.
+        let late = compact_request(&rx);
+        app.vm.query = "clip".into();
+        app.reset_compact(false);
+        app.on_bridge(reply(&late, &plain(&[1, 2, 3]), true, Some(3)));
+        let search = follow_up(&mut app);
+        app.on_bridge(reply(&search, &plain(&[1, 2, 3]), true, None));
+        assert_eq!(app.sets.selected_clip(), Some(id(1)), "a new query");
+        app.sets_action(keymap::Action::NavigateDown);
+        app.on_bridge(UiEvent::HistoryChanged);
+        let late = compact_request(&rx);
+        app.feed(crate::shell::Event::Dismiss);
+        app.vm.query.clear();
+        app.feed(crate::shell::Event::TrayToggle);
+        app.on_bridge(reply(&late, &plain(&[1, 2, 3]), true, Some(3)));
+        let opened = follow_up(&mut app);
+        app.on_bridge(reply(&opened, &plain(&[1, 2, 3]), true, Some(3)));
+        assert_eq!(app.sets.selected_clip(), Some(id(1)), "a new opening");
+    }
+
+    // Pins today's behaviour: a new listing leaves the marks alone.
+    #[test]
+    fn a_push_keeps_the_marked_clips() {
+        for tabs in [false, true] {
+            let (mut app, rx) = open_on(&[1, 2, 3], tabs);
+            app.mark_click(false);
+            assert_eq!(app.marks.len(), 1, "tabs {tabs}");
+            push_and_answer(&mut app, &rx, &newer(3));
+            assert_eq!(app.marks.len(), 1, "tabs {tabs}");
+            assert!(app.marks.number(id(1)).is_some(), "tabs {tabs}");
+        }
     }
 }
