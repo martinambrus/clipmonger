@@ -484,7 +484,8 @@ fn translated(
 
 fn find<'a>(id: &str, count: Option<&str>, english: &'a str) -> &'a str {
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
-    if state.pseudo {
+    // A format symbol, such as the decimal point, is not prose to lengthen.
+    if state.pseudo && !id.starts_with("format.") {
         let mut cache = lock(&PSEUDO_CACHE);
         if let Some(known) = cache.get(english) {
             return known;
