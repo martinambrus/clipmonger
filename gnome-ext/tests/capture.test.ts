@@ -3335,7 +3335,7 @@ test('fix3 item3 extension wiring shares privacy memory across enable cycles and
     Hotkeys: Stub, PasteAssist: Stub, PopupPlacer: Stub, PermanentHotkeys: Stub,
     DEFAULT_POPUP_HOTKEY: '', mergeConfig: () => {}, nativeSha256: () => '',
     pasteAssistChunkRequest: () => {}, pasteAssistDoneRequest: () => {}, permanentListRequest: () => {},
-    useNativeBase64: () => {}, useNativeSha256: () => {}, GLib: {}, parsePermanents: () => [],
+    useNativeBase64: () => {}, useNativeSha256: () => {}, useLanguage: () => {}, useSystemLanguages: () => {}, GLib: {}, parsePermanents: () => [],
   };
   const ExtensionClass = new Function(...Object.keys(dependencies), source + '\nreturn ClipmongerExtension;')(...Object.values(dependencies));
   const first = new ExtensionClass(); first.enable();
@@ -3522,7 +3522,7 @@ for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
       Hotkeys: Stub, PasteAssist: Stub, PopupPlacer: Stub, PermanentHotkeys: Stub,
       DEFAULT_POPUP_HOTKEY: '', mergeConfig, nativeSha256: () => '', GLib: {},
       pasteAssistChunkRequest: () => {}, pasteAssistDoneRequest: () => {}, permanentListRequest: () => {},
-      useNativeBase64: () => {}, useNativeSha256: () => {}, parsePermanents: () => [],
+      useNativeBase64: () => {}, useNativeSha256: () => {}, useLanguage: () => {}, useSystemLanguages: () => {}, parsePermanents: () => [],
     };
     const compiled = readFileSync(new URL('../src/extension.js', import.meta.url), 'utf8')
       .replace(/^import .*;\n/gm, '').replace('export default class', 'class');
@@ -3704,7 +3704,7 @@ async function extensionFixture() {
       }, createCapturePrivacyMemory, PollDiff, Hotkeys: Stub, PasteAssist: Stub,
       PopupPlacer: Stub, PermanentHotkeys: Stub, DEFAULT_POPUP_HOTKEY: '', mergeConfig,
       nativeSha256: () => '', GLib: {}, pasteAssistChunkRequest: () => {}, pasteAssistDoneRequest: () => {},
-      permanentListRequest: () => {}, useNativeBase64: () => {}, useNativeSha256: () => {}, parsePermanents: () => [],
+      permanentListRequest: () => {}, useNativeBase64: () => {}, useNativeSha256: () => {}, useLanguage: () => {}, useSystemLanguages: () => {}, parsePermanents: () => [],
     };
     const compiled = readFileSync(new URL('../src/extension.js', import.meta.url), 'utf8')
       .replace(/^import .*;\n/gm, '').replace('export default class', 'class');

@@ -108,6 +108,8 @@ impl Cli {
                 .arg(&**folder)
                 .args(args)
                 .env("TMPDIR", folder.join("tmp"))
+                .env("LC_ALL", "C")
+                .env_remove("LANGUAGE")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
+use clipmonger_core::i18n::messages;
 use clipmonger_core::temp_folder::TempFolder;
 use clipmonger_core::transfer::record::MAX_TOTAL_BYTES;
 use clipmonger_ipc::{client::Client, proto::IpcError};
@@ -88,7 +89,7 @@ impl PrivateDir {
         .ok_or_else(stopped)?
         .map_err(|e| local("stdin_failed", e))?;
         if copied > MAX_TOTAL_BYTES {
-            return Err(local("stdin_failed", "the input is too large"));
+            return Err(local("stdin_failed", messages::text("cli.input_too_large")));
         }
         Ok(path)
     }
@@ -108,14 +109,18 @@ enum End {
 }
 
 /// The exit of a command that may have been asked to stop. One that finished
-/// all the same did what was asked before, so it succeeds. `what` and `done`
-/// name the command: "export" and "exported".
-fn stoppable(result: Result<End, IpcError>, what: &str, done: &str) -> Result<ExitCode, IpcError> {
+/// all the same did what was asked before, so it succeeds. `late` and `nothing`
+/// are the messages for one that had finished and one that did nothing.
+fn stoppable(
+    result: Result<End, IpcError>,
+    late: &'static str,
+    nothing: &'static str,
+) -> Result<ExitCode, IpcError> {
     let asked = interrupt::asked();
     match result {
         Ok(End::Finished) => {
             if asked {
-                eprintln!("Ctrl+C came too late: the {what} had already finished");
+                eprintln!("{}", messages::text(late));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -125,17 +130,18 @@ fn stoppable(result: Result<End, IpcError>, what: &str, done: &str) -> Result<Ex
             match stopped.err().filter(|error| error.message != "cancelled") {
                 Some(error) => {
                     eprintln!("{error}");
-                    eprintln!("interrupted");
+                    eprintln!("{}", messages::text("cli.interrupted"));
                 }
-                None => eprintln!("interrupted; nothing was {done}"),
+                None => eprintln!("{}", messages::text(nothing)),
             }
             Ok(ExitCode::from(interrupt::EXIT_CODE))
         }
     }
 }
 
-/// Start a job and wait for its result, showing progress on stderr. Ctrl+C
-/// cancels the job; its end is still waited for, as it may hold our files.
+/// Start a job and wait for its result, showing progress on stderr with the
+/// text `doing`. Ctrl+C cancels the job; its end is still waited for, as it
+/// may hold our files.
 fn run_job(client: &Client, method: &str, params: Value, doing: &str) -> Result<Value, IpcError> {
     if interrupt::asked() {
         return Err(stopped());
@@ -158,13 +164,14 @@ fn run_job(client: &Client, method: &str, params: Value, doing: &str) -> Result<
         } else {
             format!("{done}/{total}")
         };
+        let progress = || messages::filled(doing, &[("progress", &count)]);
         if terminal {
-            eprint!("\r{doing}: {count}");
+            eprint!("\r{}", progress());
             if !running {
                 eprintln!();
             }
         } else if !running || shown.elapsed() >= Duration::from_secs(1) {
-            eprintln!("{doing}: {count}");
+            eprintln!("{}", progress());
             shown = Instant::now();
         }
         if running {
@@ -181,7 +188,11 @@ fn run_job(client: &Client, method: &str, params: Value, doing: &str) -> Result<
 
 pub(super) fn export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> {
     interrupt::watch();
-    stoppable(run_export(client, args), "export", "exported")
+    stoppable(
+        run_export(client, args),
+        "cli.late_export",
+        "cli.interrupted_export",
+    )
 }
 
 fn run_export(client: &Client, args: &ExportArgs) -> Result<End, IpcError> {
@@ -198,7 +209,7 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<End, IpcError> {
         }
     });
     if stdout && format != "jsonl" {
-        eprintln!("only JSON Lines can be written to stdout");
+        eprintln!("{}", messages::text("cli.stdout_needs_jsonl"));
         return Ok(End::Without(2));
     }
     let everything = !(args.history || args.permanent || args.settings) && args.group.is_empty();
@@ -222,12 +233,13 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<End, IpcError> {
         "format": format,
         "overwrite": args.overwrite,
     });
-    let result = run_job(client, "transfer.export", params, "exporting").map_err(|mut error| {
-        if error.code == "target_exists" {
-            error.message = "the file already exists; use --overwrite to replace it".into();
-        }
-        error
-    })?;
+    let result =
+        run_job(client, "transfer.export", params, "cli.exporting").map_err(|mut error| {
+            if error.code == "target_exists" {
+                error.message = messages::text("cli.target_exists").into();
+            }
+            error
+        })?;
     if private.is_some() {
         if interrupt::asked() {
             return Err(stopped());
@@ -243,36 +255,55 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<End, IpcError> {
         .map_err(|e| local("write", e))?;
     }
     let number = |value: &Value| value.as_u64().unwrap_or(0);
-    let settings = if result["settings"] == true {
-        " and the settings"
+    let id = if result["settings"] == true {
+        "cli.exported_with_settings"
     } else {
-        ""
+        "cli.exported"
     };
     eprintln!(
-        "exported {} history clips, {} permanent clips{settings}",
-        number(&result["history"]),
-        number(&result["permanents"])
+        "{}",
+        clip_counts(
+            id,
+            number(&result["history"]),
+            number(&result["permanents"])
+        )
     );
-    for (key, why) in [
-        ("deleted", "deleted meanwhile"),
-        ("unreadable", "unreadable"),
-        ("without_content", "without stored content"),
-        ("over_limit", "too large to import again"),
-        ("not_paste", "not a paste clip"),
-        ("changed", "changed during the export"),
+    for (key, id) in [
+        ("deleted", "cli.skipped_deleted"),
+        ("unreadable", "cli.skipped_unreadable"),
+        ("without_content", "cli.skipped_without_content"),
+        ("over_limit", "cli.skipped_over_limit"),
+        ("not_paste", "cli.skipped_not_paste"),
+        ("changed", "cli.skipped_changed"),
     ] {
         let count = number(&result["skipped"][key]);
         if count > 0 {
-            eprintln!("skipped {count}: {why}");
+            eprintln!("{}", messages::counted(id, count));
         }
     }
-    eprintln!("warning: anyone who gets the exported file can read everything in it");
+    eprintln!("{}", messages::text("cli.export_warning"));
     Ok(End::Finished)
+}
+
+/// The sentence `id` about so many history and permanent clips; each count
+/// has its own plural.
+fn clip_counts(
+    id: &str,
+    history: impl std::fmt::Display,
+    permanents: impl std::fmt::Display,
+) -> String {
+    let history = messages::counted("cli.history_clips", history);
+    let permanents = messages::counted("cli.permanent_clips", permanents);
+    messages::filled(id, &[("history", &history), ("permanents", &permanents)])
 }
 
 pub(super) fn import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> {
     interrupt::watch();
-    stoppable(run_import(client, args), "import", "imported")
+    stoppable(
+        run_import(client, args),
+        "cli.late_import",
+        "cli.interrupted_import",
+    )
 }
 
 fn run_import(client: &Client, args: &ImportArgs) -> Result<End, IpcError> {
@@ -287,18 +318,18 @@ fn run_import(client: &Client, args: &ImportArgs) -> Result<End, IpcError> {
         client,
         "transfer.plan",
         json!({"path": path, "settings": args.settings}),
-        "checking",
+        "cli.checking",
     )?;
     print_summary(&plan, args.settings);
     if let Some(message) = unshown(&plan["settings"]).next().filter(|_| args.settings) {
         if args.yes {
             return Err(local("too_large", message));
         }
-        eprintln!("nothing was imported; without --settings the clips can be imported");
+        eprintln!("{}", messages::text("cli.nothing_imported_settings"));
         return Ok(End::Without(2));
     }
     if !args.yes {
-        eprintln!("nothing was imported; run with --yes to import");
+        eprintln!("{}", messages::text("cli.nothing_imported"));
         return Ok(End::Without(2));
     }
     let applied = run_job(
@@ -310,113 +341,162 @@ fn run_import(client: &Client, args: &ImportArgs) -> Result<End, IpcError> {
             "settings": args.settings,
             "settings_digest": plan["settings"]["digest"],
         }),
-        "importing",
+        "cli.importing",
     )?;
-    println!(
-        "imported {} history clips, {} permanent clips",
-        applied["history"]["new"], applied["permanents"]["new"]
-    );
+    let (history, permanents) = (&applied["history"]["new"], &applied["permanents"]["new"]);
+    println!("{}", clip_counts("cli.imported", history, permanents));
     if applied.get("settings").is_some() {
-        println!(
-            "changed {} settings",
-            rows(&applied["settings"], "changes").len()
-        );
+        let changed = rows(&applied["settings"], "changes").len();
+        println!("{}", messages::counted("cli.changed_settings", changed));
     }
     Ok(End::Finished)
 }
 
-/// What the import would do, without any clip content.
-fn print_summary(plan: &Value, settings: bool) {
-    let text = |value: &Value| printable(value.as_str().unwrap_or_default());
+/// The number of records of each kind, and why any were refused.
+fn print_counts(plan: &Value) {
     let reasons = |value: &Value| -> Vec<(String, u64)> {
         value
             .as_object()
             .into_iter()
             .flatten()
-            .map(|(why, count)| (why.replace('_', " "), count.as_u64().unwrap_or(0)))
+            .map(|(why, count)| (why.clone(), count.as_u64().unwrap_or(0)))
             .collect()
     };
-    for (key, what) in [("history", "history"), ("permanents", "permanent clips")] {
+    for (key, id) in [
+        ("history", "cli.plan_history"),
+        ("permanents", "cli.plan_permanents"),
+    ] {
         let counts = &plan[key];
         let refused = reasons(&counts["refused"]);
-        println!(
-            "{what}: {} new, {} already there, {} deleted here, {} refused",
-            counts["new"],
-            counts["duplicate"],
-            counts["deleted"],
-            refused.iter().map(|(_, count)| count).sum::<u64>()
-        );
-        for (why, count) in refused {
-            println!("  refused, {why}: {count}");
-            if why == "history limit" && count > 0 {
-                println!(
-                    "  Imported clips never push out yours. Raise History maximum items \
-                     (or the other history limits) first to import them."
-                );
+        let total = refused.iter().map(|(_, count)| count).sum::<u64>();
+        let values: [(&str, &dyn std::fmt::Display); 4] = [
+            ("new", &counts["new"]),
+            ("duplicate", &counts["duplicate"]),
+            ("deleted", &counts["deleted"]),
+            ("refused", &total),
+        ];
+        println!("{}", messages::filled(id, &values));
+        for (why, count) in &refused {
+            let (why, count) = (why.as_str(), *count);
+            let words = refusal_words(why);
+            let values: [(&str, &dyn std::fmt::Display); 2] = [("why", &words), ("count", &count)];
+            println!("  {}", messages::filled("cli.refused", &values));
+            if why == "history_limit" && count > 0 {
+                println!("  {}", messages::text("cli.history_limit_hint"));
             }
         }
     }
     for (why, count) in reasons(&plan["lines_refused"]) {
-        println!("records refused, {why}: {count}");
+        let why = refusal_words(&why);
+        let values: [(&str, &dyn std::fmt::Display); 2] = [("why", &why), ("count", &count)];
+        println!("{}", messages::filled("cli.records_refused", &values));
     }
+}
+
+/// What the import would do, without any clip content.
+fn print_summary(plan: &Value, settings: bool) {
+    let text = |value: &Value| printable(value.as_str().unwrap_or_default());
+    print_counts(plan);
     let more = |list: &str| {
         let count = plan[list]["count"].as_u64().unwrap_or(0);
         let shown = rows(&plan[list], "items").len() as u64;
         if count > shown {
-            println!("  and {} more", count - shown);
+            println!("  {}", messages::counted("cli.more", count - shown));
         }
     };
     for group in rows(&plan["new_groups"], "items") {
-        println!("new group: {}", text(group));
+        let group = text(group);
+        println!(
+            "{}",
+            messages::filled("cli.new_group", &[("group", &group)])
+        );
     }
     more("new_groups");
     for item in rows(&plan["renamed"], "items") {
-        println!(
-            "renamed in {}: {} -> {}",
-            text(&item["group"]),
-            text(&item["from"]),
-            text(&item["to"])
-        );
+        let (group, from, to) = (text(&item["group"]), text(&item["from"]), text(&item["to"]));
+        let values: [(&str, &dyn std::fmt::Display); 3] =
+            [("group", &group), ("from", &from), ("to", &to)];
+        println!("{}", messages::filled("cli.renamed", &values));
     }
     more("renamed");
-    for item in rows(&plan["hotkeys_added"], "items") {
-        println!(
-            "hotkey added to {}/{}: {}",
-            text(&item["group"]),
-            text(&item["name"]),
-            text(&item["hotkey"])
-        );
-    }
-    for item in rows(&plan["hotkeys_dropped"], "items") {
-        println!(
-            "hotkey dropped from {}/{}: {} ({})",
-            text(&item["group"]),
-            text(&item["name"]),
-            text(&item["hotkey"]),
-            reason_words(&text(&item["why"])).replace('_', " ")
-        );
+    for (list, id) in [
+        ("hotkeys_added", "cli.hotkey_added"),
+        ("hotkeys_dropped", "cli.hotkey_dropped"),
+    ] {
+        for item in rows(&plan[list], "items") {
+            let (group, name, hotkey) = (
+                text(&item["group"]),
+                text(&item["name"]),
+                text(&item["hotkey"]),
+            );
+            // Only a dropped hotkey says why.
+            let why = hotkey_words(&text(&item["why"]));
+            let values: [(&str, &dyn std::fmt::Display); 4] = [
+                ("group", &group),
+                ("name", &name),
+                ("hotkey", &hotkey),
+                ("why", &why),
+            ];
+            println!("{}", messages::filled(id, &values));
+        }
     }
     more("hotkeys_dropped");
     for field in rows(plan, "unknown_fields") {
-        println!("unknown field ignored: {}", text(field));
+        let field = text(field);
+        println!(
+            "{}",
+            messages::filled("cli.unknown_field", &[("field", &field)])
+        );
     }
     if let Some(count) = plan["unknown_types"].as_u64().filter(|count| *count > 0) {
-        println!("records of an unknown type skipped: {count}");
+        println!("{}", messages::counted("cli.unknown_types", count));
     }
     for message in rows(plan, "messages") {
-        println!("note: {}", text(message));
+        let message = text(message);
+        println!("{}", messages::filled("cli.note", &[("message", &message)]));
     }
     if plan["only_listed_programs_not_applied"] == true {
-        println!("note: \"only listed programs\" does not apply to imported clips");
+        println!("{}", messages::text("cli.note_only_listed"));
     }
     if let Some(error) = plan.get("settings_error") {
-        println!("settings cannot be imported: {}", text(&error["message"]));
+        let message = text(&error["message"]);
+        println!(
+            "{}",
+            messages::filled("cli.settings_refused", &[("message", &message)])
+        );
     } else if let Some(reply) = plan.get("settings") {
         if settings {
             print_plan(reply);
         } else {
-            println!("the file holds settings; add --settings to apply them");
+            println!("{}", messages::text("cli.settings_held"));
         }
+    }
+}
+
+/// The words for why records were refused; a code without any is shown as is.
+fn refusal_words(code: &str) -> String {
+    let id = match code {
+        "not_allowed" => "cli.why_not_allowed",
+        "ignore_pattern" => "cli.why_ignore_pattern",
+        "excluded_app" => "cli.why_excluded_app",
+        "program_rule" => "cli.why_program_rule",
+        "rule_pattern" => "cli.why_rule_pattern",
+        "history_limit" => "cli.why_history_limit",
+        "invalid" => "cli.why_invalid",
+        _ => match code.strip_prefix("over_cap_") {
+            Some(what) => return messages::filled("cli.why_over_cap", &[("what", &what)]),
+            None => return printable(&code.replace('_', " ")),
+        },
+    };
+    messages::text(id).to_string()
+}
+
+/// Like [`refusal_words`], for why a hotkey was left out.
+fn hotkey_words(code: &str) -> String {
+    match code {
+        "invalid" => messages::text("cli.why_invalid").to_string(),
+        "in_use" => messages::text("cli.why_in_use").to_string(),
+        other => reason_words(other).replace('_', " "),
     }
 }
 

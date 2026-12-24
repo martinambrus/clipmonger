@@ -40,7 +40,10 @@ pub(crate) fn watch() {
                 if ASKED.swap(true, Ordering::Relaxed) {
                     std::process::exit(EXIT_CODE.into());
                 }
-                eprintln!("\nstopping; press Ctrl+C again to end at once");
+                eprintln!(
+                    "\n{}",
+                    clipmonger_core::i18n::messages::text("cli.stopping")
+                );
             }
         });
     });

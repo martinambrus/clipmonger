@@ -5,6 +5,7 @@ import { wm, notify } from 'resource:///org/gnome/shell/ui/main.js';
 import { chordToAccel, POPUP_TITLE } from './config.js';
 import { hotkeyFiredRequest, hotkeyConflictRequest, hotkeyConflictClearedRequest } from './codec.js';
 import type { IpcClient } from './ipc.js';
+import { text } from './i18n.js';
 import { windowAppIds } from './capture.js';
 
 /** Process of the focused window when it is titled like the popup; the
@@ -36,7 +37,7 @@ export class Hotkeys {
   registerPopup(chord: string): boolean {
     const accel = chordToAccel(chord);
     if (!accel) {
-      notify('Clipmonger', `Unparseable shortcut: ${chord}`);
+      notify('Clipmonger', text('gext.shortcut_unparseable', { chord }));
       this.ipc.notify(hotkeyConflictRequest(this.ipc.nextId(), chord, 'unparseable chord'));
       this.conflicted = true;
       return false;
@@ -47,7 +48,7 @@ export class Hotkeys {
     const previous = this.currentAccel;
     this.unbindPopup();
     if (!this.bindPopup(accel)) {
-      notify('Clipmonger', `Shortcut ${chord} is already in use`);
+      notify('Clipmonger', text('gext.shortcut_in_use', { chord }));
       // G-F4: hotkey.conflict {chord, reason}
       this.ipc.notify(hotkeyConflictRequest(this.ipc.nextId(), chord, 'accel already grabbed'));
       this.conflicted = true;

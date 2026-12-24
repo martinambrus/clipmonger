@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use clipmonger_core::i18n::{self, messages};
 use serde_json::Value;
 
 mod add;
@@ -132,7 +133,7 @@ enum Cmd {
 
 /// Exit-1 refusal used whenever the daemon cannot be reached.
 fn daemon_down() -> ! {
-    eprintln!("daemon not running");
+    eprintln!("{}", messages::text("cli.daemon_down"));
     std::process::exit(1);
 }
 
@@ -208,14 +209,23 @@ fn connect(profile: &Path) -> clipmonger_ipc::client::Client {
         .unwrap_or_else(|_| daemon_down())
 }
 
+/// Speak the language the profile asks for. Its `config.toml` is only read,
+/// so this works without the service.
+fn use_language(profile: &Path) {
+    i18n::init(Some(profile), i18n::system_locales());
+    let (locale, fallback) = i18n::saved_choice(&profile.join("config.toml"));
+    i18n::apply(locale.as_deref(), fallback.as_deref());
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let profile = cli.profile_dir;
+    use_language(&profile);
     if let Cmd::Uninstall { delete_history } = cli.cmd {
         return uninstall(&profile, delete_history);
     }
     if matches!(cli.cmd, Cmd::ClearHistory { yes: false }) {
-        eprintln!("clear-history deletes every clip that is not pinned; run it with --yes");
+        eprintln!("{}", messages::text("cli.clear_needs_yes"));
         return ExitCode::from(2);
     }
 
@@ -295,10 +305,7 @@ fn main() -> ExitCode {
         match takes_deliver(&client) {
             Ok(true) => {}
             Ok(false) => {
-                eprintln!(
-                    "the running Clipmonger service is older and would paste instead of copying; \
-                     restart Clipmonger"
-                );
+                eprintln!("{}", messages::text("cli.service_too_old"));
                 return ExitCode::from(1);
             }
             // Send nothing, and say what went wrong.
@@ -398,39 +405,38 @@ fn uninstall(profile: &Path, delete_history: bool) -> ExitCode {
             .stderr(std::process::Stdio::null())
             .status();
         if let Err(e) = std::fs::remove_file(&agent) {
-            eprintln!("could not remove {}: {e}", agent.display());
+            let values: [(&str, &dyn std::fmt::Display); 2] =
+                [("path", &agent.display()), ("error", &e)];
+            eprintln!("{}", messages::filled("cli.could_not_remove", &values));
             return ExitCode::from(1);
         }
-        println!("Removed the start-on-login agent.");
+        println!("{}", messages::text("cli.agent_removed"));
     }
     if delete_history {
         if !is_profile(profile) {
-            eprintln!(
-                "{} is not a Clipmonger profile; nothing deleted",
-                profile.display()
-            );
+            let path = [("path", &profile.display() as &dyn std::fmt::Display)];
+            eprintln!("{}", messages::filled("cli.not_a_profile", &path));
             return ExitCode::from(1);
         }
         if let Err(e) = std::fs::remove_dir_all(profile) {
-            eprintln!("could not delete {}: {e}", profile.display());
+            let values: [(&str, &dyn std::fmt::Display); 2] =
+                [("path", &profile.display()), ("error", &e)];
+            eprintln!("{}", messages::filled("cli.could_not_delete", &values));
             return ExitCode::from(1);
         }
-        println!("Deleted the profile {}.", profile.display());
+        let path = [("path", &profile.display() as &dyn std::fmt::Display)];
+        println!("{}", messages::filled("cli.profile_deleted", &path));
     } else {
-        println!("Kept your history in {}.", profile.display());
+        let path = [("path", &profile.display() as &dyn std::fmt::Display)];
+        println!("{}", messages::filled("cli.history_kept", &path));
     }
-    println!(
-        "Clipmonger is stopped. Drag Clipmonger.app from Applications to the Trash to finish."
-    );
+    println!("{}", messages::text("cli.stopped_drag"));
     ExitCode::SUCCESS
 }
 
 #[cfg(not(target_os = "macos"))]
 fn uninstall(profile: &Path, delete_history: bool) -> ExitCode {
     let _ = (profile, delete_history);
-    eprintln!(
-        "uninstall is for macOS; use the Windows uninstaller, your package manager, \
-         or install.sh --uninstall on Linux"
-    );
+    eprintln!("{}", messages::text("cli.uninstall_elsewhere"));
     ExitCode::from(2)
 }

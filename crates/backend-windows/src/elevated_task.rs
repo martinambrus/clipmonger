@@ -617,14 +617,14 @@ pub fn uninstall() -> Result<(), String> {
 }
 
 #[must_use]
-pub fn prompt_consent(installed: bool) -> bool {
+pub fn prompt_consent(text: &str) -> bool {
     #[cfg(windows)]
     {
-        crate::sys::task::prompt(installed)
+        crate::sys::task::prompt(text)
     }
     #[cfg(not(windows))]
     {
-        let _ = installed;
+        let _ = text;
         false
     }
 }

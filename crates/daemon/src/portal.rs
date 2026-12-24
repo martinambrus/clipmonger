@@ -38,7 +38,7 @@ pub fn spawn_portal_session(state: Arc<crate::DaemonState>, _capture_primary: bo
 }
 
 /// One shortcut the portal session holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct Binding {
     /// Portal shortcut id (stable per popup chord or per permanent clip).
     pub id: String,
@@ -46,9 +46,25 @@ pub(crate) struct Binding {
     pub chord: String,
     /// Description the desktop shows in its shortcut settings.
     pub label: String,
+    /// The permanent clip's name, empty for the popup.
+    pub name: String,
     /// What a press does.
     pub action: Action,
 }
+
+/// The label is left out: it follows the language, and binding again only to
+/// reword it could show the desktop's permission dialog once more. The next
+/// bind carries the new words.
+impl PartialEq for Binding {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.chord == other.chord
+            && self.name == other.name
+            && self.action == other.action
+    }
+}
+
+impl Eq for Binding {}
 
 /// What a portal shortcut does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +104,8 @@ pub(crate) fn plan_bindings(
         out.push(Binding {
             id: clipmonger_backend_wayland::portal::shortcut_id(popup),
             chord: popup.to_string(),
-            label: "Clipmonger popup".to_string(),
+            label: crate::texts::popup_shortcut().to_string(),
+            name: String::new(),
             action: Action::Popup,
         });
     }
@@ -101,15 +118,21 @@ pub(crate) fn plan_bindings(
         out.push(Binding {
             id: permanent_id(*id, chord),
             chord: chord.clone(),
-            label: if *id == crate::IGNORE_NEXT_ID {
-                "Clipmonger: ignore next copy".to_string()
-            } else {
-                format!("Clipmonger: paste {name}")
-            },
+            label: crate::texts::permanent_shortcut(*id, name),
+            name: name.clone(),
             action: Action::Permanent(*id),
         });
     }
     out
+}
+
+/// The descriptions [`plan_bindings`] gives the desktop.
+#[must_use]
+pub fn shortcut_labels(popup: &str, permanents: &[(uuid::Uuid, String, String)]) -> Vec<String> {
+    plan_bindings(popup, permanents)
+        .into_iter()
+        .map(|binding| binding.label)
+        .collect()
 }
 
 /// What the portal thread does next.
@@ -439,6 +462,33 @@ fn publish_hotkey(state: &crate::DaemonState, failure: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
+    /// A change of language only rewords the labels: binding again could
+    /// show the desktop's permission dialog once more.
+    #[test]
+    fn a_reworded_label_alone_binds_nothing_again() {
+        use super::{plan_bindings, portal_step, PortalStep};
+        let rows = [(uuid::Uuid::from_u128(1), "ctrl+alt+1".into(), "Sig".into())];
+        let bound = plan_bindings("ctrl+alt+h", &rows);
+        let mut wanted = bound.clone();
+        for binding in &mut wanted {
+            binding.label.push_str(" (sk)");
+        }
+        assert_eq!(
+            portal_step(&wanted, false, Some(&bound), None),
+            PortalStep::Idle
+        );
+        assert_eq!(
+            portal_step(&wanted, false, None, Some(&bound)),
+            PortalStep::Idle
+        );
+        let renamed = [(rows[0].0, rows[0].1.clone(), "Sig 2".into())];
+        let renamed = plan_bindings("ctrl+alt+h", &renamed);
+        assert_eq!(
+            portal_step(&renamed, false, Some(&bound), None),
+            PortalStep::Bind(renamed.clone())
+        );
+    }
+
     #[test]
     fn portal_step_binds_follows_changes_and_yields_to_the_extension() {
         use super::{plan_bindings, portal_step, PortalStep};

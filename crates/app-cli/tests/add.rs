@@ -7,6 +7,8 @@ fn add_arguments_and_empty_stdin() {
         vec!["add", "--mime", "image/png", "--help"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_clipmonger-cli"))
+            .env("LC_ALL", "C")
+            .env_remove("LANGUAGE")
             .args(["--profile-dir", "/nonexistent/cli-add-test"])
             .args(args)
             .output()
@@ -18,6 +20,8 @@ fn add_arguments_and_empty_stdin() {
         );
     }
     let output = Command::new(env!("CARGO_BIN_EXE_clipmonger-cli"))
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
         .args(["--profile-dir", "/nonexistent/cli-add-test", "add"])
         .stdin(Stdio::null())
         .output()
@@ -86,6 +90,8 @@ fn add_oversize_uploads_metadata_without_bytes() {
 #[test]
 fn bad_mime_is_rejected_before_connecting_or_uploading() {
     let output = Command::new(env!("CARGO_BIN_EXE_clipmonger-cli"))
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
         .args([
             "--profile-dir",
             "/nonexistent/cli-add-test",

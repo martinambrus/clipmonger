@@ -93,6 +93,8 @@ pub fn run_with_replies(
         .arg("--profile-dir")
         .arg(&*profile)
         .args(args)
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

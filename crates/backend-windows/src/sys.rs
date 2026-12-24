@@ -2723,19 +2723,14 @@ pub(crate) mod task {
             native(unsafe { folder.DeleteTask(&BSTR::from(NAME), 0) })
         })
     }
-    pub(crate) fn prompt(installed: bool) -> bool {
+    pub(crate) fn prompt(text: &str) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             MessageBoxW, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_SYSTEMMODAL,
             MB_TOPMOST, MB_YESNO,
         };
-        let text = if installed {
-            "Enable Clipmonger in admin windows?\n\nYes = one-time Windows UAC prompt to install the admin helper; it then starts silently at logon.\nNo = ask again next time Clipmonger starts."
-        } else {
-            "Enable Clipmonger in admin windows?\n\nYes = Windows UAC prompt to start the admin helper until Clipmonger exits (portable mode: nothing is installed).\nNo = ask again next time Clipmonger starts."
-        };
         let text = to_wide(text);
         let caption = to_wide("Clipmonger");
-        // Safety: fixed NUL-terminated message strings, no owner window; return IDYES only.
+        // Safety: NUL-terminated message strings, no owner window; return IDYES only.
         unsafe {
             MessageBoxW(
                 std::ptr::null_mut(),

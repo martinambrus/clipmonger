@@ -30,7 +30,7 @@ done
 
 reload=
 if [ -d "$EXT" ]; then
-    for file in extension.js placer.js placement.js; do
+    for file in extension.js placer.js placement.js catalog.js i18n.js; do
         cmp -s "gnome-ext/dist/$file" "$EXT/$file" || reload=1
     done
     cp -R gnome-ext/dist/. "$EXT/"

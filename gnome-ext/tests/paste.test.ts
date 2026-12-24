@@ -34,7 +34,7 @@ function harness(previous: string | null = 'previous selection', ids = ['kitty']
     Meta: { SelectionType: { SELECTION_PRIMARY: 1 } },
     GLib: { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, Bytes: { new: (b: Uint8Array) => b },
       timeout_add: (_: number, _ms: number, callback: () => void) => { queueMicrotask(callback); return 1; }, source_remove: () => {} },
-    Clutter: { ModifierType: { CONTROL_MASK: 1, MOD1_MASK: 2, SHIFT_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16 } }, notify: (_: string, body: string) => { notices.push(body); }, POPUP_TITLE: 'Clipmonger', windowAppIds: () => ids,
+    Clutter: { ModifierType: { CONTROL_MASK: 1, MOD1_MASK: 2, SHIFT_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16 } }, notify: (_: string, body: string) => { notices.push(body); }, POPUP_TITLE: 'Clipmonger', windowAppIds: () => ids, text: (id: string) => id,
     base64Decode: (b: string) => new Uint8Array(Buffer.from(b, 'base64')),
   };
   const source = readFileSync(new URL('../../src/paste.ts', import.meta.url), 'utf8');

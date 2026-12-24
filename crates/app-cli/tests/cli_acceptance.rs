@@ -92,6 +92,8 @@ fn daemon_command() -> Command {
 
 fn run_cli(profile: &Path, args: &[&str]) -> Output {
     Command::new(cli_bin())
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
         .arg("--profile-dir")
         .arg(profile)
         .args(args)
@@ -318,6 +320,8 @@ fn cli_stop_stops_the_daemon() {
 
 fn run_cli_with_input(profile: &Path, args: &[&str], input: &[u8]) -> Output {
     let mut child = Command::new(cli_bin())
+        .env("LC_ALL", "C")
+        .env_remove("LANGUAGE")
         .arg("--profile-dir")
         .arg(profile)
         .args(args)
@@ -384,7 +388,7 @@ fn cli_export_and_import_a_zip() {
     let stderr = String::from_utf8_lossy(&exported.stderr);
     assert!(stderr.contains("exporting: 3/3"), "{stderr}");
     assert!(
-        stderr.contains("exported 2 history clips, 1 permanent clips and the settings"),
+        stderr.contains("exported 2 history clips, 1 permanent clip and the settings"),
         "{stderr}"
     );
     assert!(stderr.contains("can read everything"), "{stderr}");
@@ -406,7 +410,7 @@ fn cli_export_and_import_a_zip() {
     exits(&imported, 0);
     let stdout = String::from_utf8_lossy(&imported.stdout);
     assert!(
-        stdout.contains("imported 2 history clips, 1 permanent clips"),
+        stdout.contains("imported 2 history clips, 1 permanent clip\n"),
         "{stdout}"
     );
     holds_it_all(&to);
@@ -426,6 +430,8 @@ fn cli_export_and_import_jsonl_through_pipes() {
     let tmp = fresh_profile("pipe-tmp");
     let piped = |profile: &Path, args: &[&str], input: &[u8]| {
         let mut child = Command::new(cli_bin())
+            .env("LC_ALL", "C")
+            .env_remove("LANGUAGE")
             .arg("--profile-dir")
             .arg(profile)
             .args(args)
