@@ -580,6 +580,7 @@ dependencies = [
  "clipmonger-backend-macos",
  "clipmonger-core",
  "clipmonger-ipc",
+ "clipmonger-macrolib",
  "clipmonger-platform",
  "egui",
  "egui-winit",

@@ -22,6 +22,7 @@ required-features = ["gui"]
 clipmonger-core = { path = "../core" }
 clipmonger-platform = { path = "../platform" }
 clipmonger-ipc = { path = "../ipc" }
+clipmonger-macrolib = { path = "../macrolib" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }
 uuid = { version = "1.28", features = ["v7", "serde"] }

@@ -15,6 +15,9 @@ mod marks_ui;
 mod paste_as_ui;
 mod paste_methods_ui;
 #[cfg(test)]
+mod perm_editor_tests;
+mod perm_editor_ui;
+#[cfg(test)]
 mod popup_header_tests;
 mod popup_keys_ui;
 mod popup_ui;
@@ -1098,6 +1101,11 @@ impl PopupApp {
                 self.refresh_search();
                 self.groups_arrived();
             }
+            UiEvent::MacroTested(tag, outcome) => {
+                if let Ok(mut config) = self.config.lock() {
+                    config.perm_editor.tested(tag, outcome);
+                }
+            }
             UiEvent::PermanentMade => self.make_permanent_done(None),
             UiEvent::MakePermanentFailed(message) => self.make_permanent_done(Some(message)),
             UiEvent::PermanentSaved => {
@@ -1139,6 +1147,7 @@ impl PopupApp {
             UiEvent::PermGroupsChanged => {
                 if let Ok(mut config) = self.config.lock() {
                     config.perm_group_new.clear();
+                    config.perm_editor.new_group_hidden = false;
                 }
                 self.send(UiCmd::ListPermanents);
                 self.send(UiCmd::PermGroups);

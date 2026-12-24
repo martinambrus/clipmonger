@@ -197,6 +197,8 @@ fn a_clip_listed_without_its_body_is_not_offered_for_editing() {
         name: "Big one".into(),
         hotkey: String::new(),
         body: "typed".into(),
+        kind: clipmonger_core::model::PermanentKind::Paste,
+        run_in_shell: false,
     });
     assert!(state.perm_vm.validate_draft().is_err());
 }

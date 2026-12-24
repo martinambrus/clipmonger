@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use clipmonger_core::i18n;
 use serde_json::Value;
 
-use crate::{config_model, ipc_bridge, permanents, strings};
+use crate::{config_model, ipc_bridge, macro_editor, permanents, strings};
 
 pub(crate) const DEFAULT_DARK: bool = true;
 pub(crate) const DEFAULT_FONT_SCALE: f32 = 1.0;
@@ -48,6 +48,7 @@ pub struct ConfigWindowState {
     pub perm_source: Option<usize>,
     pub perm_group_new: String,
     pub perm_confirm_delete: Option<uuid::Uuid>,
+    pub perm_editor: macro_editor::EditorState,
     /// The Databases tab is asking to confirm "Clear history".
     pub clear_history_confirm: bool,
     /// The daemon runs portable, where Start on login is unavailable.
@@ -122,6 +123,7 @@ impl ConfigWindowState {
             perm_source: None,
             perm_group_new: String::new(),
             perm_confirm_delete: None,
+            perm_editor: macro_editor::EditorState::default(),
             clear_history_confirm: false,
             autostart_portable: false,
             paste_select_unavailable: false,
@@ -259,13 +261,6 @@ pub fn render_config_viewport(
     let mut theme_changed = false;
     // Settings whose new value cannot be saved and says so itself.
     let mut unstage: Vec<String> = Vec::new();
-    let mut perm_send: Vec<ipc_bridge::UiCmd> = Vec::new();
-    let mut perm_save = false;
-    let mut perm_cancel = false;
-    let mut perm_begin_new = false;
-    let mut perm_begin_edit: Option<uuid::Uuid> = None;
-    let mut perm_select: Option<usize> = None;
-    let mut perm_confirm: Option<uuid::Uuid> = None;
     let mut perm_export: Option<String> = None;
     let mut panel_cmds: Vec<ipc_bridge::UiCmd> = Vec::new();
     let send = |cmd: ipc_bridge::UiCmd| {
@@ -389,8 +384,20 @@ pub fn render_config_viewport(
                         do_restore = true;
                     }
                     ui.separator();
-                    let groups = config.perm_vm.group_names();
-                    super::transfer_ui::show(ui, &mut config.transfer, &groups, &mut panel_cmds);
+                    let infos = config.perm_vm.group_infos();
+                    let groups: Vec<String> = infos.iter().map(|g| g.name.clone()).collect();
+                    let hidden: Vec<String> = infos
+                        .iter()
+                        .filter(|g| g.system)
+                        .map(|g| g.name.clone())
+                        .collect();
+                    super::transfer_ui::show(
+                        ui,
+                        &mut config.transfer,
+                        &groups,
+                        &hidden,
+                        &mut panel_cmds,
+                    );
                 });
         } else if config.tab == "about" && !filtering {
             ui.label(strings::text("config.help_title"));
@@ -488,124 +495,12 @@ pub fn render_config_viewport(
                     }
                     ui.label(strings::text("config.non_atomic_note"));
                     if config.tab == "PermanentClips" && !filtering {
-                        ui.label(strings::text("perm.immediate_note"));
-                        if config.hotkey_command.is_some() {
-                            ui.label(strings::text("perm.hotkey_manual"));
-                        } else {
-                            ui.label(strings::text("perm.hotkey_note"));
-                        }
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut config.perm_group_new));
-                            if ui.button(strings::text("perm.new_group")).clicked() {
-                                perm_send.push(ipc_bridge::UiCmd::PermGroupCreate(
-                                    config.perm_group_new.clone(),
-                                ));
-                            }
-                        });
-                        let group_names = config.perm_vm.group_names();
-                        for (index, name) in group_names.iter().enumerate() {
-                            if ui
-                                .selectable_label(config.perm_vm.active_group == index, name)
-                                .clicked()
-                            {
-                                perm_select = Some(index);
-                            }
-                        }
-                        let active_count = config
-                            .perm_vm
-                            .group_infos()
-                            .iter()
-                            .find(|g| group_names.get(config.perm_vm.active_group) == Some(&g.name))
-                            .map_or(0, |g| g.count);
-                        if active_count > 0 {
-                            ui.label(strings::text("perm.group_not_empty"));
-                        }
-                        if let Some(name) = group_names.get(config.perm_vm.active_group).cloned() {
-                            if ui
-                                .add_enabled(
-                                    active_count == 0,
-                                    egui::Button::new(strings::text("perm.delete_group")),
-                                )
-                                .clicked()
-                            {
-                                perm_send.push(ipc_bridge::UiCmd::PermGroupDelete(name.clone()));
-                            }
-                            if ui.button(strings::text("perm.export_group")).clicked() {
-                                perm_export = Some(name);
-                            }
-                        }
-                        let oversized = config.perm_vm.oversized;
-                        if oversized > 0 {
-                            ui.label(strings::counted("perm.oversized", oversized));
-                        }
-                        let visible_rows: Vec<(uuid::Uuid, String, String)> = config
-                            .perm_vm
-                            .visible("")
-                            .iter()
-                            .map(|&i| {
-                                let clip = &config.perm_vm.permanents[i];
-                                (
-                                    clip.id,
-                                    clip.name.clone(),
-                                    clip.hotkey.clone().unwrap_or_default(),
-                                )
-                            })
-                            .collect();
-                        if visible_rows.is_empty() {
-                            ui.label(strings::text("perm.empty_group"));
-                        }
-                        for (row, (id, name, hotkey)) in visible_rows.iter().enumerate() {
-                            let label = if hotkey.is_empty() {
-                                name.clone()
-                            } else {
-                                format!("{name} {hotkey}")
-                            };
-                            if ui
-                                .selectable_label(config.perm_vm.selected == row, label)
-                                .clicked()
-                            {
-                                config.perm_vm.selected = row;
-                                perm_begin_edit = Some(*id);
-                            }
-                        }
-                        if ui.button(strings::text("perm.new_clip")).clicked() {
-                            perm_begin_new = true;
-                        }
-                        if let Some(id) = config.perm_vm.activate_selected() {
-                            if config.perm_vm.body_omitted.contains(&id) {
-                                ui.label(strings::text("perm.body_omitted"));
-                            }
-                            if ui.button(strings::text("perm.delete_clip")).clicked() {
-                                perm_confirm = Some(id);
-                            }
-                            if let Some(command) = config.hotkey_command.as_deref() {
-                                if ui.button(strings::text("perm.copy_command")).clicked() {
-                                    ui.ctx().copy_text(permanent_command(command, id));
-                                }
-                            }
-                            if config.perm_confirm_delete == Some(id) {
-                                ui.label(strings::text("perm.delete_confirm"));
-                                if ui.button(strings::text("perm.delete_clip")).clicked() {
-                                    perm_send.push(ipc_bridge::UiCmd::PermDelete(id));
-                                }
-                            }
-                        }
-                        if let Some(draft) = &mut config.perm_vm.draft {
-                            ui.label(strings::text("perm.name"));
-                            ui.add(egui::TextEdit::singleline(&mut draft.name));
-                            ui.label(strings::text("perm.group"));
-                            ui.add(egui::TextEdit::singleline(&mut draft.group));
-                            ui.label(strings::text("perm.hotkey"));
-                            ui.add(egui::TextEdit::singleline(&mut draft.hotkey));
-                            ui.label(strings::text("perm.body"));
-                            ui.add(egui::TextEdit::multiline(&mut draft.body));
-                            if ui.button(strings::text("perm.save")).clicked() {
-                                perm_save = true;
-                            }
-                            if ui.button(strings::text("perm.cancel_edit")).clicked() {
-                                perm_cancel = true;
-                            }
-                        }
+                        super::perm_editor_ui::show(
+                            ui,
+                            &mut config,
+                            &mut panel_cmds,
+                            &mut perm_export,
+                        );
                     }
                     let Some(doc) = &config.doc else {
                         ui.label(strings::text("popup.offline"));
@@ -854,54 +749,13 @@ pub fn render_config_viewport(
             ui.expand_to_include_rect(actions.min_rect());
         }
     });
-    if let Some(index) = perm_select {
-        config.perm_vm.select_group(index);
-    }
     if let Some(name) = perm_export {
         config.tab = "databases".to_string();
         config.filter.clear();
         config.transfer.export_group(&name);
         db_cmd = Some(ipc_bridge::UiCmd::DbInfo(false));
     }
-    if perm_begin_new {
-        config.perm_vm.begin_new();
-    }
-    if let Some(id) = perm_begin_edit {
-        config.perm_vm.begin_edit(id);
-    }
-    if let Some(id) = perm_confirm {
-        config.perm_confirm_delete = Some(id);
-    }
-    if perm_cancel {
-        config.perm_vm.draft = None;
-    }
-    if perm_save {
-        match config.perm_vm.validate_draft() {
-            Ok(params) => {
-                config.error.clear();
-                let draft_id = config.perm_vm.draft.as_ref().and_then(|d| d.id);
-                if let Some(id) = draft_id {
-                    if let Some(mut clip) = config
-                        .perm_vm
-                        .permanents
-                        .iter()
-                        .find(|c| c.id == id)
-                        .cloned()
-                    {
-                        clip.group = params.group;
-                        clip.name = params.name;
-                        clip.hotkey = params.hotkey;
-                        clip.body = params.body;
-                        send(ipc_bridge::UiCmd::PermUpdate(clip));
-                    }
-                } else {
-                    send(ipc_bridge::UiCmd::PermCreate(params));
-                }
-            }
-            Err(id) => config.error = strings::text(id).to_string(),
-        }
-    }
-    for cmd in perm_send.into_iter().chain(panel_cmds) {
+    for cmd in panel_cmds {
         send(cmd);
     }
     if theme_changed && !config.restore_pending && !do_restore {
@@ -1028,7 +882,7 @@ fn manual_hotkey_hint(ui: &mut egui::Ui, note: &str, command: &str) {
 }
 
 /// The shortcut command for one permanent clip, from the popup command.
-fn permanent_command(popup_command: &str, id: uuid::Uuid) -> String {
+pub(super) fn permanent_command(popup_command: &str, id: uuid::Uuid) -> String {
     popup_command.replace(" show-popup", &format!(" exec-permanent {id}"))
 }
 
