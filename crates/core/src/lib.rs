@@ -23,7 +23,9 @@ pub mod uri_search;
 
 pub use config::{AppPaths, Config, PasteDelivery};
 pub use error::{BackendKind, CoreError};
-pub use store::{EditError, GcReport, InsertOutcome, PayloadSnapshot, PermGroup, Store};
+pub use store::{
+    EditError, GcReport, InsertOutcome, PayloadSnapshot, PermGroup, PermanentRef, Store,
+};
 
 pub const APP_IDENTITY: &str = "clipmonger";
 

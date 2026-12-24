@@ -7481,14 +7481,15 @@ impl DaemonState {
         let group = params.get("group").and_then(Value::as_str);
         let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
         let offset = usize::try_from(offset).unwrap_or(usize::MAX);
-        let permanents = self
-            .store_read()?
+        let failed = |e: CoreError| IpcError::new(e.code(), e.to_string());
+        let guard = self.store_read()?;
+        let store = guard
             .as_ref()
-            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-            .list_permanents(group)
-            .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+        // Without the content, which does not fit in memory for every page.
+        let index = store.permanent_index(group).map_err(failed)?;
         let mut extra = self.extra_hotkeys();
-        let hotkeys: Vec<(usize, Value)> = permanents
+        let hotkeys: Vec<(usize, Value)> = index
             .iter()
             .enumerate()
             .filter(|_| offset == 0 && group.is_none())
@@ -7503,10 +7504,22 @@ impl DaemonState {
                 .map(|(_, entry)| wire_size(entry) + 1)
                 .sum::<usize>();
         let mut page = Vec::new();
-        let mut next = offset.min(permanents.len());
+        let mut next = offset.min(index.len());
         let mut oversized = 0_u64;
-        for permanent in &permanents[next..] {
-            let size = wire_size(permanent) + 1;
+        for row in &index[next..] {
+            // Too large on the body alone: not worth reading.
+            let permanent = if row.body_bytes > PERMANENT_ROW_MAX as u64 {
+                None
+            } else {
+                let found = store.get_permanent(row.id).map_err(failed)?;
+                // Deleted since the index was read.
+                if found.is_none() {
+                    next += 1;
+                    continue;
+                }
+                found
+            };
+            let size = permanent.as_ref().map_or(usize::MAX, |p| wire_size(p) + 1);
             // No page could carry it, and failing would hide all the others.
             if size > PERMANENT_ROW_MAX {
                 oversized += 1;
@@ -7514,7 +7527,7 @@ impl DaemonState {
                 break;
             } else {
                 bytes += size;
-                page.push((next, permanent));
+                page.extend(permanent.map(|permanent| (next, permanent)));
             }
             next += 1;
         }
@@ -7524,7 +7537,7 @@ impl DaemonState {
                 .filter(|(index, _)| !page.iter().any(|(listed, _)| listed == index))
                 .map(|(_, entry)| entry),
         );
-        let truncated = next < permanents.len();
+        let truncated = next < index.len();
         let page: Vec<_> = page.into_iter().map(|(_, permanent)| permanent).collect();
         Ok(serde_json::json!({
             "permanents": page,
