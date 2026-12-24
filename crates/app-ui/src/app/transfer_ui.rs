@@ -554,7 +554,7 @@ fn worded_value(key: &str, value: &Value) -> String {
     match value {
         Value::Null => strings::text("transfer.not_set").to_string(),
         Value::String(choice) if !choice.is_empty() => {
-            settings_ui::choice_label(key, choice).to_string()
+            settings_ui::choice_label(key, choice).into_owned()
         }
         Value::Object(fields) if !fields.is_empty() => fields
             .iter()

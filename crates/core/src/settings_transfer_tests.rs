@@ -96,7 +96,10 @@ fn everything() -> Config {
         extra: BTreeMap::from([
             (
                 "ui".into(),
-                table("theme = { mode = 'light', font_scale = 1.5 }"),
+                table(
+                    "theme = { mode = 'light', font_scale = 1.5 }\n\
+                     locale = 'sk'\nfallback_locale = 'de'",
+                ),
             ),
             ("tray".into(), table("enabled = false")),
             ("logging".into(), table("level = 'warn'")),
@@ -367,6 +370,21 @@ fn reset_plan_keeps_privacy_lists_unless_asked() {
     assert_eq!(plan.targets, [("popup.keys", Some(json!({})))]);
     assert_eq!(plan.privacy_kept, ["privacy.rules"]);
     assert_eq!(plan.ignored.len(), 2);
+}
+
+#[test]
+fn the_language_settings_travel_and_reset() {
+    let mut config = everything();
+    let parsed = parse(&export_toml(&config).unwrap()).unwrap();
+    for (key, tag) in [("ui.locale", "sk"), ("ui.fallback_locale", "de")] {
+        assert!(parsed.entries.contains(&(key, json!(tag))), "{key}");
+        let plan = reset_plan(Some(&[key.to_string()]), false);
+        assert_eq!(plan.targets, [(key, None)]);
+        remove(&mut config, key);
+    }
+    assert!(config.extra["ui"].get("locale").is_none());
+    assert!(config.extra["ui"].get("fallback_locale").is_none());
+    assert!(config.extra["ui"].get("theme").is_some());
 }
 
 #[test]

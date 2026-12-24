@@ -487,7 +487,7 @@ fn u9_perm_strings_exist() {
 fn u10_config_tab_excludes_legacy_groups_row() {
     assert_eq!(
         config_model::ROWS.len(),
-        52,
+        54,
         "T-909 matrix includes the AutoSwitch, Scroll Lock, ignore-pattern, capture, plain-paste, ignore-next, queue, layout, search, Office picture split, mouse, put-back and per-program rules rows"
     );
     assert!(
@@ -523,7 +523,7 @@ fn u10_config_tab_excludes_legacy_groups_row() {
         .iter()
         .filter(|row| config_model::applies_here(row.key))
         .count();
-    assert_eq!(config_model::ROWS.len(), 52, "the 52-row matrix");
+    assert_eq!(config_model::ROWS.len(), 54, "the 54-row matrix");
     assert_eq!(
         total, applicable,
         "visible_rows partitions the rows for this platform"

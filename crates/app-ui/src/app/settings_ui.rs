@@ -1,8 +1,10 @@
 //! The Settings window: the state it shares with the popup and its egui body.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 
+use clipmonger_core::i18n;
 use serde_json::Value;
 
 use crate::{config_model, ipc_bridge, permanents, strings};
@@ -159,8 +161,10 @@ const SETTINGS_TABS: &[(config_model::Tab, &str)] = &[
 ];
 
 /// The text shown for one choice of an enum setting.
-pub(super) fn choice_label<'a>(key: &str, choice: &'a str) -> &'a str {
+pub(super) fn choice_label<'a>(key: &str, choice: &'a str) -> Cow<'a, str> {
     let id = match (key, choice) {
+        ("ui.locale", i18n::SYSTEM) => "locale.system",
+        ("ui.locale" | "ui.fallback_locale", _) => return language_name(choice),
         ("popup.search_mode", "substring") => "search_mode.substring",
         ("popup.search_mode", "words") => "search_mode.words",
         ("popup.search_mode", "fuzzy") => "search_mode.fuzzy",
@@ -188,9 +192,28 @@ pub(super) fn choice_label<'a>(key: &str, choice: &'a str) -> &'a str {
         ("popup.middle_click" | "popup.double_click", "pin") => "action.pin",
         ("popup.middle_click" | "popup.double_click", "edit") => "action.edit",
         ("popup.middle_click" | "popup.double_click", "remove") => "action.remove",
-        _ => return choice,
+        _ => return choice.into(),
     };
-    strings::text(id)
+    strings::text(id).into()
+}
+
+/// A language's name in that language, else its tag.
+fn language_name(tag: &str) -> Cow<'_, str> {
+    if tag == i18n::ENGLISH {
+        return "English".into();
+    }
+    i18n::languages()
+        .into_iter()
+        .find(|language| language.tag.eq_ignore_ascii_case(tag))
+        .map_or(tag.into(), |language| {
+            if language.draft {
+                strings::text("locale.draft")
+                    .replace("{name}", &language.name)
+                    .into()
+            } else {
+                language.name.into()
+            }
+        })
 }
 
 /// Render the action row identically for measurement and interaction.
@@ -713,19 +736,20 @@ pub fn render_config_viewport(
                                 None => {}
                             }
                         } else if *kind == config_model::Kind::Enum {
-                            let mut picked = current.clone();
+                            let shown = match config_model::enum_default(key) {
+                                Some(default) if current.is_empty() => default,
+                                _ => current.as_str(),
+                            };
+                            let mut picked = shown.to_string();
                             egui::ComboBox::from_id_salt(("cfg_enum", key.as_str()))
-                                .selected_text(choice_label(key, current))
+                                .selected_text(choice_label(key, shown))
                                 .show_ui(ui, |ui| {
                                     for choice in config_model::enum_choices(key) {
-                                        ui.selectable_value(
-                                            &mut picked,
-                                            (*choice).to_string(),
-                                            choice_label(key, choice),
-                                        );
+                                        let label = choice_label(key, &choice).into_owned();
+                                        ui.selectable_value(&mut picked, choice, label);
                                     }
                                 });
-                            if picked != *current {
+                            if picked != shown {
                                 stage_edits.push((key.clone(), Value::String(picked)));
                             }
                         } else {
@@ -1086,10 +1110,10 @@ mod choice_label_tests {
         for row in ROWS.iter().filter(|row| row.kind == Kind::Enum) {
             let choices = enum_choices(row.key);
             assert!(!choices.is_empty(), "{} has no choices", row.key);
-            for &choice in choices {
+            for choice in &choices {
                 let label = super::choice_label(row.key, choice);
                 // A missing string comes back as its dotted id.
-                if label == choice || label.contains('.') {
+                if label == choice.as_str() || label.contains('.') {
                     raw.push(format!("{}={choice}", row.key));
                 }
             }

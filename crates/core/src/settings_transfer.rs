@@ -62,6 +62,8 @@ pub const SETTINGS: &[&str] = &[
     "privacy.skip_unlisted_types",
     "updates.check",
     "ui.theme",
+    "ui.locale",
+    "ui.fallback_locale",
     "tray.enabled",
     "logging.level",
     "permanents.groups",

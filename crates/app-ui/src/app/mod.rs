@@ -33,6 +33,7 @@ pub mod trace;
 mod transfer_tests;
 mod transfer_ui;
 
+use clipmonger_core::i18n;
 use std::any::Any;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
@@ -1297,6 +1298,10 @@ impl PopupApp {
                 }
                 let old_search_settings = self.search_settings();
                 let doc = config_model::ConfigDoc::from_snapshot(&body);
+                let generation = i18n::generation();
+                let language = |key| doc.get(key).and_then(Value::as_str);
+                strings::apply_language(language("ui.locale"), language("ui.fallback_locale"));
+                let language_changed = i18n::generation() != generation;
                 if doc.get("updates.check").and_then(Value::as_bool) == Some(false)
                     || doc.get("updates.notice_shown").and_then(Value::as_bool) == Some(true)
                 {
@@ -1335,6 +1340,11 @@ impl PopupApp {
                         errors.contains_key(key)
                             || old.as_ref().is_some_and(|old| typed_over(old, key, text))
                     });
+                    // Written out, so still in the old language. Field errors
+                    // stay: they explain why a row was not saved.
+                    if language_changed {
+                        config.error.clear();
+                    }
                 }
                 self.preview_width = width;
                 self.preview_lines = lines;
@@ -2173,6 +2183,10 @@ impl runner::App for PopupApp {
             }
             WindowKind::Settings => render_config_viewport(ui, &self.config, &self.cmds),
         }
+    }
+
+    fn settings_title(&self) -> Option<&str> {
+        Some(strings::text("config.title"))
     }
 
     fn desired(&self) -> runner::Desired {
