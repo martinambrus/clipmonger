@@ -46,6 +46,12 @@ jobs:
         env:
           CLIPMONGER_XVFB_REQUIRED: "1"
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Translation catalogs
+        # Shows each language's coverage; bash sets pipefail.
+        shell: bash
+        run: |
+          cargo test --locked -p clipmonger-app-ui --test i18n_catalogs -- --nocapture 2>&1 | tee i18n.log
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' i18n.log; then echo "::error::no translation catalog test ran"; exit 1; fi
       - name: Xvfb tests ran (not skipped)
         env:
           CLIPMONGER_XVFB_REQUIRED: "1"

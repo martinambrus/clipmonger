@@ -7,6 +7,7 @@ pub mod config_stage;
 pub mod entropy;
 pub mod error;
 pub mod hash;
+pub mod i18n;
 pub mod ignore_patterns;
 pub mod model;
 pub mod plain_text;

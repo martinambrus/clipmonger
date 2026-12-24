@@ -1,9 +1,9 @@
 //! Frozen v1 string catalog with a locale fallback rule.
 
+use clipmonger_core::i18n::{self, messages};
 use clipmonger_core::store::ClipFacts;
 
 const ENTRIES: &[(&str, &str)] = &[
-    ("paste.manual", "Copied — paste it yourself"),
     ("config.paste_program", "Program"),
     ("config.paste_empty_program", "Enter a program name or * before saving."),
     ("config.paste_precedence", "Specific programs first, then a * row other than Ctrl+V, then the built-in terminal rule."),
@@ -94,7 +94,6 @@ const ENTRIES: &[(&str, &str)] = &[
     ),
     ("popup.paste_ok", "Pasted"),
     ("popup.paste_blocked", "Paste is not available right now"),
-    ("paste.press_ctrl_v", "Copied to clipboard. Press Ctrl+V to paste."),
     ("popup.selected", "{count} selected"),
     ("popup.paste_together", "Paste together"),
     ("popup.paste_queue", "Paste one by one"),
@@ -1285,27 +1284,41 @@ fn age(then_ms: i64, now_ms: i64) -> String {
     }
 }
 
-/// Look up the English text for an id, echoing unknown ids back.
-#[must_use]
-pub fn text(id: &str) -> &str {
-    for (known, value) in ENTRIES {
-        if *known == id {
-            return value;
-        }
-    }
-    id
+fn entry(id: &str) -> Option<&'static str> {
+    ENTRIES
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map(|(_, value)| *value)
+        .or_else(|| messages::english(id))
 }
 
-/// `id` with `{count}` filled in; a count of one uses the `<id>_one` text.
+/// The English text for an id, echoing unknown ids back.
+#[must_use]
+pub fn english(id: &str) -> &str {
+    entry(id).unwrap_or(id)
+}
+
+/// Every id with its English text: the windows' strings, then core's.
+#[must_use]
+pub fn english_entries() -> Vec<(&'static str, &'static str)> {
+    [ENTRIES, messages::ENTRIES].concat()
+}
+
+/// The text for an id in the selected language, echoing unknown ids back.
+#[must_use]
+pub fn text(id: &str) -> &str {
+    i18n::lookup(id, english(id))
+}
+
+/// `id` with `{count}` filled in, in the plural form the language uses for it.
+/// The English for a count of one is the `<id>_one` text.
 #[must_use]
 pub fn counted<N: std::fmt::Display>(id: &str, count: N) -> String {
     let count = count.to_string();
-    let message = if count == "1" {
-        text(&format!("{id}_one")).to_owned()
-    } else {
-        text(id).to_owned()
-    };
-    message.replace("{count}", &count)
+    let one = (count == "1")
+        .then(|| entry(&format!("{id}_one")))
+        .flatten();
+    i18n::plural(id, &count, one.unwrap_or_else(|| english(id))).replace("{count}", &count)
 }
 
 #[cfg(test)]
