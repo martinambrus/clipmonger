@@ -252,6 +252,24 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - The background service also shuts down cleanly when the system ends it.
 
+- **A damaged `config.toml` no longer drops your ignore list and rules.**
+  Clipmonger uses the last readable settings, or stores nothing, until the file
+  is repaired, and says so in the popup and Settings.
+
+- A clip that you delete and copy again right away is stored. A paste no longer
+  puts back something you have deleted.
+
+- The popup keeps your selection when the history changes while it is open.
+
+- Permanent clips are pasted into the window the popup was opened from.
+
+- Copies refused as private or by the ignore list stay out in more cases: when
+  their program quits at once, when they are larger than 1 MiB, and when another
+  program offers them again.
+
+- On X11, a paste no longer hangs when the X server stops answering. A refused
+  mouse selection no longer blocks the plain paste hotkey.
+
 - **Windows: the ignore list.** A copy from an ignored program was left out
   only until that program closed or was taken off the list, and then stored.
   It now stays out until you copy it again.

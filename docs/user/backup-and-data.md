@@ -29,6 +29,7 @@ path**.
 | `clipstore.sqlite3-wal`, `clipstore.sqlite3-shm` | SQLite working files. They belong to the database; never copy the database without them while Clipmonger runs. |
 | `blobs/` | Large payloads (over 256 KiB), such as images, stored as separate files. |
 | `config.toml` | Your settings (see [Settings](settings.md#the-configuration-file)). |
+| `config.toml.last-good` | A copy of the last readable settings, used while `config.toml` is damaged. |
 | `audit.log` | Security events, such as paste refusals. Metadata only. |
 | `logs/daemon.log`, `logs/ui.log` | Diagnostic logs. Each is rotated to a `.1` file at 1 MiB. Metadata only, never clip contents. |
 | `token`, `rendezvous.json`, `clipmonger.sock`, `*.lock` | Connection details and locks of the running program. `token` is the secret the UI and the CLI use to talk to the background service. |

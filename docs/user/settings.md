@@ -293,14 +293,16 @@ Hand-editing is possible, with these rules:
    daemon log has a `config.value_invalid` line for each (an entry in
    `popup.paste_chords` with an unknown paste method logs
    `paste.method_invalid`), with the setting's name only, never its value.
-4. A file that is not valid TOML, or cannot be read, is not used: Clipmonger
-   starts with the default settings, **without your ignore list and rules**, and
-   Settings says so. Changes in Settings
-   are refused, and the file is left alone, while `config.toml` cannot be
+4. A file that is not valid TOML, is suddenly empty, or cannot be read is not
+   used. Clipmonger then keeps your last readable settings, including the ignore
+   list and rules, from the copy in `config.toml.last-good`. Without such a copy
+   it stores nothing. The popup and Settings say so and name the file. Once you
+   have repaired the file, Clipmonger uses it within a few seconds. If you delete
+   it, the default settings apply. Changes in Settings are refused, and the file is left alone, while `config.toml` cannot be
    read, is a link to another file, is not a normal file (for example a
    folder), or cannot be written (because of its permissions, or, mostly on
-   Windows, because another program has it open); Settings says which. Make the file readable and writable again, edit the link's target
-   by hand, or replace the link with a normal file, then restart Clipmonger.
+   Windows, because another program has it open); Settings says which. Make the file readable and writable again, edit the link's
+   target by hand, or replace the link with a normal file.
 5. Before the first **Apply** replaces a file that did not load cleanly,
    Clipmonger keeps a copy of the original next to it as
    `config.toml.broken-<number>`. Settings shows its name until Clipmonger
