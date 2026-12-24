@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::{AppParts, PopupApp, UiCmd, UiEvent, WindowKind, STATUS_PERIOD};
+use crate::config_model;
 use crate::runner::App;
 use crate::strings;
 
@@ -181,7 +182,9 @@ fn settings_that_need_a_restart_are_named_until_none_do() {
     assert_eq!(shown(&mut app), 0, "changed back");
     app.on_bridge(reply(&listed));
     assert_eq!(shown(&mut app), 1, "from the settings reply");
-    assert_eq!(in_settings(&mut app, "History"), 1);
+    // macOS has no primary selection, so its row is not on the page there.
+    let on_history = usize::from(config_model::applies_here("monitor.capture_primary"));
+    assert_eq!(in_settings(&mut app, "History"), on_history);
     assert_eq!(in_settings(&mut app, "Advanced"), 1);
     assert_eq!(in_settings(&mut app, "Popup"), 0, "no such setting there");
     app.on_bridge(reply(&json!([])));
