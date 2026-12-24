@@ -231,8 +231,12 @@ fn hwnd_of(
 /// Wait briefly for `hwnd` to be the foreground window, activating it when
 /// Windows has not settled on it after the popup hid (the popup grants
 /// foreground rights before hiding). Never types into a different window.
+///
+/// # Errors
+///
+/// [`Error::Denied`] when another window stays in front.
 #[cfg(windows)]
-fn settle_foreground(hwnd: windows_sys::Win32::Foundation::HWND) -> Result<()> {
+pub fn settle_foreground(hwnd: windows_sys::Win32::Foundation::HWND) -> Result<()> {
     use std::time::{Duration, Instant};
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut next_activate = Instant::now();
@@ -321,8 +325,13 @@ pub fn chord_plan(method: PasteMethod) -> ChordPlan {
     }
 }
 
+/// Press the paste chord of `method` once the user's modifiers are up.
+///
+/// # Errors
+///
+/// Returns a message when modifiers stay held or the chord is refused.
 #[cfg(windows)]
-fn press_method(method: PasteMethod) -> std::result::Result<(), String> {
+pub fn press_method(method: PasteMethod) -> std::result::Result<(), String> {
     crate::sys::wait_modifiers_released(std::time::Duration::from_millis(1500))
         .map_err(|e| e.to_string())?;
     match chord_plan(method) {
@@ -487,6 +496,92 @@ impl ClipboardSwap {
         #[cfg(not(windows))]
         {
             let _ = (payloads, restore, observer);
+            Err(Error::Unavailable(
+                "clipboard swap needs a Windows session".to_string(),
+            ))
+        }
+    }
+
+    /// Save the current clipboard without writing to it, for several writes
+    /// with one restore. Nothing is restored until [`Self::adopt`] or
+    /// [`Self::expect`] says what to find there.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the clipboard cannot be read whole.
+    pub fn save(observer: Option<&dyn ClipboardWriteObserver>) -> Result<Self> {
+        #[cfg(windows)]
+        {
+            let ids = restore_ids()?;
+            let mut backend = crate::clip_orchestrator::WinBackend::new()?;
+            let (saved, saved_file_list) = crate::clip_orchestrator::snapshot_clipboard(
+                &mut backend,
+                &ids,
+                RESTORE_MAX_BYTES,
+                RESTORE_BUDGET,
+                observer.and_then(ClipboardWriteObserver::snapshot_file_limit),
+            )?;
+            Ok(Self {
+                saved,
+                expected_seq: None,
+                saved_file_list,
+                temp_text: None,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = observer;
+            Err(Error::Unavailable(
+                "clipboard swap needs a Windows session".to_string(),
+            ))
+        }
+    }
+
+    /// Expect the clipboard to hold what `write`, a later swap, put there.
+    #[cfg_attr(not(windows), allow(clippy::needless_pass_by_value))]
+    pub fn adopt(&mut self, write: Self) {
+        #[cfg(windows)]
+        {
+            self.expected_seq = write.expected_seq;
+            self.temp_text = write.temp_text;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = write;
+        }
+    }
+
+    /// Expect the clipboard as it is now to hold `payloads`, which another
+    /// program copied for us. Different text is left alone.
+    pub fn expect(&mut self, payloads: &[(String, Vec<u8>)]) {
+        #[cfg(windows)]
+        {
+            self.expected_seq = clipboard_win::raw::seq_num().map(|n| n.get().to_string());
+            self.temp_text = crate::clip_orchestrator::guard_text(payloads);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = payloads;
+        }
+    }
+
+    /// Have the restore put `payloads` there instead of the saved value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `payloads` cannot be written.
+    pub fn put_back(&mut self, payloads: &[(String, Vec<u8>)]) -> Result<()> {
+        #[cfg(windows)]
+        {
+            self.saved = crate::clip_orchestrator::SnapshotKind::Available(
+                crate::clip_orchestrator::prepare_ops(payloads)?,
+            );
+            self.saved_file_list = None;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = payloads;
             Err(Error::Unavailable(
                 "clipboard swap needs a Windows session".to_string(),
             ))

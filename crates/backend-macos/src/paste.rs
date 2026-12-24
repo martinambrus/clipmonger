@@ -259,7 +259,11 @@ impl MacPaste {
     }
 
     /// Reactivate `pid` and wait until it is frontmost.
-    fn bring_to_front(&self, pid: i32) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Denied`] when it does not come to the front in time.
+    pub fn bring_to_front(&self, pid: i32) -> Result<()> {
         if MacForeground::focused_pid() == Some(pid) {
             return Ok(());
         }

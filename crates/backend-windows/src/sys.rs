@@ -604,6 +604,15 @@ pub fn is_window(hwnd: HWND) -> bool {
     }
 }
 
+/// Whether `hwnd` names a window that is shown; a dead handle is not.
+#[must_use]
+#[cfg(windows)]
+pub fn is_visible(hwnd: i64) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    // Safety: IsWindowVisible only queries the handle value.
+    unsafe { IsWindowVisible(hwnd as HWND) != 0 }
+}
+
 /// Request foreground without joining another thread's input queue. Windows
 /// may complete a cross-thread request asynchronously, so confirm it with a
 /// bounded message before checking the foreground.
