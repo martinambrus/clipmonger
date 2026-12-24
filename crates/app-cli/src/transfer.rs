@@ -236,6 +236,7 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> 
         ("without_content", "without stored content"),
         ("over_limit", "too large to import again"),
         ("not_paste", "not a paste clip"),
+        ("changed", "changed during the export"),
     ] {
         let count = number(&result["skipped"][key]);
         if count > 0 {
