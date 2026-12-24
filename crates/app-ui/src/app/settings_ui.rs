@@ -982,15 +982,19 @@ pub fn render_config_viewport(
 fn manual_hotkey_hint(ui: &mut egui::Ui, note: &str, command: &str) {
     ui.label(strings::text(note));
     ui.horizontal(|ui| {
-        let mut text = command.to_string();
-        ui.add(
-            egui::TextEdit::singleline(&mut text)
-                .code_editor()
-                .desired_width(f32::INFINITY.min(ui.available_width() - 60.0)),
-        );
-        if ui.button(strings::text("config.copy_command")).clicked() {
-            ui.ctx().copy_text(command.to_string());
-        }
+        // The button first, from the right: the field takes what it leaves,
+        // however long the button's word is.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(strings::text("config.copy_command")).clicked() {
+                ui.ctx().copy_text(command.to_string());
+            }
+            let mut text = command.to_string();
+            ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .code_editor()
+                    .desired_width(f32::INFINITY),
+            );
+        });
     });
 }
 
