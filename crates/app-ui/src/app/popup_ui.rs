@@ -557,6 +557,8 @@ impl PopupApp {
             // Stopping comes before closing.
             if name == "Escape" && unmodified && !repeat && self.macros.running.is_some() {
                 self.send(ipc_bridge::UiCmd::MacroStop);
+                // A missed state push must not keep Escape from closing.
+                self.macros.running = None;
                 continue;
             }
             if name == "Backspace" && unmodified {
