@@ -8150,6 +8150,22 @@ impl DaemonState {
         )
     }
 
+    /// One of the PRIMARY writes of a paste; `written` says that an earlier
+    /// one was made.
+    #[cfg(linux_wayland)]
+    fn primary_paste_write<E>(
+        &self,
+        written: &mut bool,
+        payloads: &[(String, Vec<u8>)],
+        write: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), E> {
+        if std::mem::replace(written, true) {
+            self.restore_write(payloads, write)
+        } else {
+            write()
+        }
+    }
+
     fn route_permanent(backend: &str, windows: impl FnOnce(), x11: impl FnOnce()) {
         match backend {
             "windows" => windows(),
@@ -8769,6 +8785,8 @@ impl DaemonState {
             })?;
         let restore = self.paste_budget().3;
         let mut primary_window = None;
+        // The second write to PRIMARY is the restore.
+        let mut written = false;
         let mut primary_write = |payload: &[(String, Vec<u8>)],
                                  write: &mut dyn FnMut()
             -> clipmonger_platform::types::Result<()>| {
@@ -8778,8 +8796,10 @@ impl DaemonState {
             let alternate = Some(projected.as_slice());
             #[cfg(not(linux_x11))]
             let alternate = None;
-            self.primary_write_window(&mut primary_window, || {
-                self.self_write_with(payload, alternate, "wayland-primary", write)
+            self.primary_paste_write(&mut written, payload, || {
+                self.primary_write_window(&mut primary_window, || {
+                    self.self_write_with(payload, alternate, "wayland-primary", write)
+                })
             })
         };
         let primary_write = std::cell::RefCell::new(&mut primary_write);

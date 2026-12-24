@@ -824,3 +824,36 @@ fn a_denylist_change_applies_to_the_next_x11_copy() {
         assert!(!live_ignores(), "{key}");
     }
 }
+
+/// An office-like copy is stored as a text clip and a picture clip; removing
+/// the picture must also stop a restore of the whole copy.
+#[test]
+fn a_pending_paste_restore_does_not_bring_a_removed_companion_picture_back() {
+    let Some(mut desk) = desk("live-restore-companion") else {
+        return;
+    };
+    let mut config = clipmonger_core::Config::default();
+    config.popup.restore_clipboard = true;
+    desk.state.set_config(config);
+    let picture = vec![(
+        "image/png".to_string(),
+        b"\x89PNG\r\n\x1a\ncompanion".to_vec(),
+    )];
+    desk.copy(&text("pasted"));
+    let removed = desk.copy(&picture);
+    let mut saved = text("office");
+    saved.extend(picture);
+    let state = Arc::new(desk.state);
+    let during = Arc::clone(&state);
+    paste_and_restore(&state, &desk.app, text("pasted"), saved, move || {
+        during
+            .handle("history.delete", &json!({ "clip": removed }))
+            .unwrap();
+    });
+    assert_eq!(desk.reader.read(TEXT, 64).unwrap(), b"pasted");
+    let formats = desk.reader.formats().unwrap();
+    assert!(
+        !formats.iter().any(|mime| mime == "image/png"),
+        "{formats:?}"
+    );
+}
