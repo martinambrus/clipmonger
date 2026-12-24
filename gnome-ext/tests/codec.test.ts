@@ -14,7 +14,7 @@ test('envelope roundtrip: hello keys are exactly the wire shape', () => {
   assert.deepEqual(Object.keys(obj).sort(), ['id', 'kind', 'method', 'params', 'v']);
   assert.equal(obj.v, 'ipc/v1'); assert.equal(obj.kind, 'req'); assert.equal(obj.method, 'hello');
   assert.deepEqual(obj.params, { min: 1, max: 1, token: 'tok123', client: 'gnome-ext', build: EXTENSION_BUILD });
-  assert.equal(EXTENSION_BUILD, 3);
+  assert.equal(EXTENSION_BUILD, 4);
   assert.deepEqual(decodeEnvelope(line), obj);
 });
 

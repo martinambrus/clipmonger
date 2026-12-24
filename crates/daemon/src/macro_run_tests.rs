@@ -157,7 +157,7 @@ impl MacroTarget for Fake {
         };
         let value = value.map_or(saved, |payloads| text_of(&payloads));
         let payloads = vec![("text/plain;charset=utf-8".to_string(), value.clone().into())];
-        let _ = state.restore_write(&payloads, || {
+        let _ = state.restore_write(&payloads, true, || {
             let mut world = world(&self.0);
             world.clipboard.clone_from(&value);
             world.note(format!("restore {value}"));
@@ -391,6 +391,47 @@ fn a_changed_macro_clipboard_is_what_stays() {
     assert_eq!(desk.log(), ["write older", "paste older"]);
     // Neither write reordered or added to the history.
     assert_eq!(desk.history(), ["new", "older"]);
+}
+
+#[test]
+fn a_pick_reaches_the_target_under_either_name_of_the_window() {
+    let desk = Desk::new("macro-window", &["kept"]);
+    let asked: Arc<Mutex<Vec<Option<u64>>>> = Arc::default();
+    let (seen, shared) = (Arc::clone(&asked), Arc::clone(&desk.world));
+    *desk.state.macros.factory.lock().unwrap() = Some(Arc::new(move |_, window| {
+        seen.lock().unwrap().push(window);
+        Ok(Box::new(Fake(Arc::clone(&shared))) as Box<dyn MacroTarget>)
+    }));
+    let id = desk.create("[TAB]");
+    // What the popup sends on Windows and macOS, and what the CLI sends.
+    for params in [
+        json!({"id": id, "target_hwnd": 41, "picked_ms": 1, "gesture": 7}),
+        json!({"id": id, "target": 42}),
+        json!({"id": id}),
+    ] {
+        desk.state.macros.states.lock().unwrap().clear();
+        desk.state.handle("permanent.exec", &params).unwrap();
+        assert_eq!(desk.wait(), ["running", "done"]);
+    }
+    assert_eq!(*asked.lock().unwrap(), [Some(41), Some(42), None]);
+}
+
+#[test]
+fn a_clipboard_unknown_for_want_of_settings_is_not_read() {
+    let desk = Desk::new("macro-nothing", &["older"]);
+    let mut config = desk.state.config.lock().unwrap().clone();
+    config.file_fallback = Some(clipmonger_core::config::FileFallback::Nothing);
+    desk.state.set_config(config);
+    let error = desk
+        .exec("[CLIPBRDCURRENT]")
+        .expect_err("the latest copy may not have been stored");
+    assert_eq!(error.code, "no_clipboard");
+    desk.assert_untouched();
+    let test = desk
+        .state
+        .handle("macro.test", &json!({"body": "[CLIPBRDCURRENT]"}))
+        .unwrap();
+    assert_eq!(test["text"], "", "{test}");
 }
 
 #[test]
@@ -932,6 +973,50 @@ mod x11 {
         assert_eq!(screen.clipboard(), "original");
         assert_eq!(screen.desk.history(), ["original"]);
         assert!(screen.no_key_down());
+    }
+
+    #[test]
+    fn a_refused_copy_that_a_macro_puts_back_is_still_refused() {
+        let Some(mut screen) = Screen::new("macro-x11-refused", &["original"]) else {
+            return;
+        };
+        screen
+            .app
+            .write(&[(TEXT.to_string(), b"private".to_vec())])
+            .unwrap();
+        // Refused, as for an ignored program: the daemon never stores it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let event = loop {
+            let mut seen = screen.monitor.poll(Duration::from_millis(50)).unwrap();
+            if let Some(event) = seen.pop() {
+                break event;
+            }
+            assert!(Instant::now() < deadline, "the copy was not seen");
+        };
+        let live = X11Live::new(Some(&screen._server.1), screen.desk.state.native_denylist());
+        let open = || {
+            clipmonger_platform::live::LiveClipboard::open(
+                &live,
+                Instant::now() + Duration::from_secs(2),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        screen.desk.state.note_refused("x11", &event);
+        assert_eq!(screen.run("a[TAB]b"), ["running", "done"]);
+        assert_eq!(screen.clipboard(), "private");
+        let token = screen
+            .desk
+            .state
+            .refusal()
+            .and_then(|refused| refused.token)
+            .expect("the refused copy is no longer offered for clearing");
+        let held = open().holds(&token);
+        assert!(
+            held,
+            "the offer names another selection than the restored one"
+        );
+        assert_eq!(screen.desk.history(), ["original"]);
     }
 
     #[test]

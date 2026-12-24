@@ -12,7 +12,7 @@ use x11rb14::protocol::xtest::ConnectionExt as _;
 use x11rb14::rust_connection::RustConnection;
 
 use crate::hotkeys::keysym_for_key;
-use crate::paste::{keycode_in, wait_modifiers_released};
+use crate::paste::{keycode_in, query_xtest, wait_modifiers_released};
 use crate::session;
 
 /// One connection for one key sequence, with the keymap as it was at the
@@ -45,6 +45,7 @@ impl XtestKeys {
             .map_err(|e| Error::Io(format!("x11 keymap query failed: {e}")))?;
         let map = session::answered(&conn, "keymap", || cookie.reply())?
             .map_err(|e| Error::Io(format!("x11 keymap reply failed: {e}")))?;
+        query_xtest(&conn)?;
         Ok(Self {
             root,
             min,
@@ -102,5 +103,29 @@ impl KeyInjector for XtestKeys {
             Err(Error::Denied(_)) => Ok(Some(true)),
             Err(error) => Err(error),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod silent_server_tests {
+    use super::*;
+    use crate::session::silent_server::{finishes, reply, SilentDisplay};
+
+    #[test]
+    fn connecting_gives_up_when_the_server_stops_before_the_first_key() {
+        // XTEST is there, then a keymap of one keysym for each keycode.
+        let mut replies = reply(1, u32::from_ne_bytes([1, 140, 0, 0])).to_vec();
+        let mut map = reply(2, 0).to_vec();
+        map[1] = 1;
+        map[4..8].copy_from_slice(&248_u32.to_ne_bytes());
+        map.extend([0_u8; 248 * 4]);
+        replies.extend(map);
+        let server = SilentDisplay::after_setup_answering(&replies);
+        let name = server.name.clone();
+        let outcome = finishes(move || XtestKeys::connect(Some(&name)).map(drop));
+        assert!(
+            matches!(outcome, Some(Err(Error::Timeout(_)))),
+            "{outcome:?}"
+        );
     }
 }

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::SeqCst;
 
-const CURRENT: Option<&str> = Some(r#"{"version": 3}"#);
+const CURRENT: Option<&str> = Some(r#"{"version": 4}"#);
 const OLD: Option<&str> = Some(r#"{"version": 2}"#);
 
 fn install(data_dir: &Path, metadata: &str) {
@@ -134,7 +134,7 @@ fn status_says_what_finishes_the_update() {
         // extensions.gnome.org numbers `version` itself.
         (
             "numbered-by-the-site",
-            Some(r#"{"version": 1, "clipmonger-build": 3}"#),
+            Some(r#"{"version": 1, "clipmonger-build": 4}"#),
             None,
             "login",
         ),

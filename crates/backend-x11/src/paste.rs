@@ -801,7 +801,7 @@ fn mapped_chord(mut method: PasteMethod, min: u8, per: usize, map: &[u32]) -> Re
 
 /// Ask for XTEST while the wait can still be bounded: otherwise the first
 /// synthetic key asks for it and waits for the answer for ever.
-fn query_xtest(conn: &RustConnection) -> Result<()> {
+pub(crate) fn query_xtest(conn: &RustConnection) -> Result<()> {
     use x11rb14::connection::RequestConnection as _;
 
     session::answered(conn, "XTEST", || {

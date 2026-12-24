@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use clipmonger_core::config::FileFallback;
 use clipmonger_core::model::{PermanentClip, PermanentKind};
 use clipmonger_macrolib::jiff::ZonedDateTime;
 use clipmonger_macrolib::{
@@ -931,13 +932,17 @@ impl Run {
     }
 
     fn drive(mut self, program: &Program, name: &str, running: Done) {
-        let begun = self.begin(program, name);
-        let refused = begun.as_ref().err().copied();
-        let result = begun
-            .unwrap_or(Err(Stop::Cancelled))
-            .and_then(|()| macrolib::run(program, &mut self, &Limits::default()));
-        self.finish();
         let state = Arc::clone(&self.state);
+        // The restore at the end may put a refused copy back.
+        let (refused, result) = state.keeping_refusal(|| {
+            let begun = self.begin(program, name);
+            let refused = begun.as_ref().err().copied();
+            let result = begun
+                .unwrap_or(Err(Stop::Cancelled))
+                .and_then(|()| macrolib::run(program, &mut self, &Limits::default()));
+            self.finish();
+            (refused, result)
+        });
         if let Some(target) = self.target.as_mut() {
             target.end(&state);
         }
@@ -1197,7 +1202,7 @@ impl DaemonState {
             ));
         }
         // The clipboard is known only while the latest copy was stored.
-        let stored = !state.paused()
+        let stored = !state.capture_paused().unwrap_or(true)
             && state
                 .last_skip
                 .lock()
@@ -1237,10 +1242,11 @@ impl DaemonState {
         })
     }
 
+    /// Also while nothing says what the user chose.
     fn programs_blocked(&self) -> bool {
-        self.config
-            .lock()
-            .map_or(true, |config| config.privacy.block_programs)
+        self.config.lock().map_or(true, |config| {
+            config.privacy.block_programs || config.file_fallback == Some(FileFallback::Nothing)
+        })
     }
 
     /// Why the programs of `program` cannot be started at all.
@@ -1494,7 +1500,7 @@ impl DaemonState {
                 text
             })
             .collect();
-        let stored = !self.paused()
+        let stored = !self.capture_paused()?
             && self
                 .last_skip
                 .lock()

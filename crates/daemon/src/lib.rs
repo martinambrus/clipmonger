@@ -8497,9 +8497,8 @@ impl DaemonState {
                 restore,
                 &mut |primary, payload, write| {
                     let restoring = std::mem::replace(&mut written[usize::from(primary)], true);
-                    let write = &mut || {
-                        self.x11_hooked_write(primary, &mut primary_window, payload, write)
-                    };
+                    let write =
+                        &mut || self.x11_hooked_write(primary, &mut primary_window, payload, write);
                     if restoring {
                         self.restore_write(payload, !primary, write)
                     } else {

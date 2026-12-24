@@ -544,6 +544,28 @@ fn the_privacy_switch_refuses_before_anything_is_asked() {
 }
 
 #[test]
+fn unknown_privacy_settings_refuse_programs() {
+    let bench = Bench::new("run-unknown");
+    let profile = std::path::PathBuf::from(bench.path("broken-profile"));
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(profile.join("config.toml"), "[privacy\n").unwrap();
+    // No copy of a readable file beside it, so nothing says what was chosen.
+    let config = DaemonState::load_profile_config(&profile);
+    assert_eq!(
+        config.file_fallback,
+        Some(clipmonger_core::config::FileFallback::Nothing)
+    );
+    bench.desk.state.set_config(config);
+    let error = bench
+        .desk
+        .exec("a[TAB][RUN]true[ENDRUN]")
+        .expect_err("blocked");
+    assert_eq!(error.code, "programs_blocked");
+    assert_eq!(bench.ui.asked(), 0);
+    bench.desk.assert_untouched();
+}
+
+#[test]
 fn clip_text_reaches_standard_input_and_nothing_else() {
     let bench = Bench::new("run-stdin");
     let out = |name: &str| bench.path(name);
