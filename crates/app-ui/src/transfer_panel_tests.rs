@@ -4,6 +4,11 @@ fn panel() -> Panel {
     Panel::new(PathBuf::from("/home/u"))
 }
 
+/// A file the panel proposes in the home folder, with this system's separator.
+fn home_file(name: &str) -> String {
+    PathBuf::from("/home/u").join(name).display().to_string()
+}
+
 fn fail(code: &str, message: &str) -> Result<Value, IpcError> {
     Err(IpcError::new(code, message.to_string()))
 }
@@ -46,7 +51,7 @@ fn export_sends_exactly_the_choices_and_never_replaces_unasked() {
     assert_eq!(all.method(), "transfer.export");
     assert_eq!(
         all.params(),
-        json!({"path": "/home/u/clipmonger-export.zip", "history": true, "permanents": true,
+        json!({"path": home_file("clipmonger-export.zip"), "history": true, "permanents": true,
             "settings": true, "sources": false, "overwrite": false})
     );
     panel.history = false;
@@ -81,7 +86,7 @@ fn an_existing_file_is_replaced_only_after_a_yes() {
     panel.reply(&sent, fail("target_exists", "exists"), now);
     assert_eq!(
         panel.overwrite.as_ref().unwrap().params(),
-        json!({"path": "/home/u/clipmonger-settings.toml", "overwrite": true})
+        json!({"path": home_file("clipmonger-settings.toml"), "overwrite": true})
     );
 }
 
@@ -247,7 +252,7 @@ fn a_group_is_exported_alone_to_a_file_named_after_it() {
     let params = panel.export_request(&names).unwrap().params();
     assert_eq!(
         params,
-        json!({"path": "/home/u/clipmonger-Work_ a_b.zip", "history": false,
+        json!({"path": home_file("clipmonger-Work_ a_b.zip"), "history": false,
             "permanents": ["Work: a/b"], "settings": false, "sources": false, "overwrite": false})
     );
     assert!(panel.reveal);
