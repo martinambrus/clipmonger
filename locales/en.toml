@@ -659,6 +659,7 @@ draft = false
 "cli.unknown_field" = "unknown field ignored: {field}"
 "cli.unknown_types" = "records of an unknown type skipped: {count}"
 "cli.note" = "note: {message}"
+"cli.warning" = "warning: {message}"
 "cli.note_only_listed" = "note: \"only listed programs\" does not apply to imported clips"
 "cli.settings_refused" = "settings cannot be imported: {message}"
 "cli.settings_held" = "the file holds settings; add --settings to apply them"

@@ -235,6 +235,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "records of an unknown type skipped: {count}",
     ),
     ("cli.note", "note: {message}"),
+    ("cli.warning", "warning: {message}"),
     (
         "cli.note_only_listed",
         "note: \"only listed programs\" does not apply to imported clips",
