@@ -172,6 +172,36 @@ fn the_permanent_editor_exports_its_group_and_counts_the_clips_it_cannot_list() 
 }
 
 #[test]
+fn a_clip_listed_without_its_body_is_not_offered_for_editing() {
+    let window = window("PermanentClips");
+    let id = uuid::Uuid::from_u128(7);
+    window
+        .state
+        .lock()
+        .unwrap()
+        .perm_vm
+        .apply_list(&json!({"permanents": [
+            {"id": id, "group": "Work", "name": "Big one", "kind": "Paste", "body": "",
+             "body_omitted": true, "rev": {"wall_ms": 1, "dev": "d", "ctr": 1}}
+        ]}));
+    window.click("Big one", 0);
+    window.frame(Vec::new());
+    assert!(window.shows("Too large to edit here. It can still be pasted, copied and deleted."));
+    assert!(window.shows("Delete permanent clip"));
+    let mut state = window.state.lock().unwrap();
+    assert!(state.perm_vm.draft.is_none());
+    // A form opened before the body grew must not save over it.
+    state.perm_vm.draft = Some(crate::permanents::PermanentDraft {
+        id: Some(id),
+        group: "Work".into(),
+        name: "Big one".into(),
+        hotkey: String::new(),
+        body: "typed".into(),
+    });
+    assert!(state.perm_vm.validate_draft().is_err());
+}
+
+#[test]
 fn the_databases_tab_starts_a_job_and_asks_about_it_on_any_tab() {
     let window = window("databases");
     window.click("Export", 1);

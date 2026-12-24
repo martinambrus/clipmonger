@@ -386,6 +386,7 @@ draft = false
 "perm.body" = "Text to paste"
 "perm.new_clip" = "New permanent clip"
 "perm.new_group" = "New group"
+"perm.body_omitted" = "Too large to edit here. It can still be pasted, copied and deleted."
 "perm.delete_clip" = "Delete permanent clip"
 "perm.delete_group" = "Delete group"
 "transfer.export_title" = "Export"

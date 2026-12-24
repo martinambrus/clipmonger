@@ -569,6 +569,9 @@ pub fn render_config_viewport(
                             perm_begin_new = true;
                         }
                         if let Some(id) = config.perm_vm.activate_selected() {
+                            if config.perm_vm.body_omitted.contains(&id) {
+                                ui.label(strings::text("perm.body_omitted"));
+                            }
                             if ui.button(strings::text("perm.delete_clip")).clicked() {
                                 perm_confirm = Some(id);
                             }

@@ -373,6 +373,7 @@ draft = true
 "perm.body" = "Text na prilepenie"
 "perm.new_clip" = "Nová trvalá položka"
 "perm.new_group" = "Nová skupina"
+"perm.body_omitted" = "Na úpravu je tu príliš veľká. Stále ju možno prilepiť, skopírovať a odstrániť."
 "perm.delete_clip" = "Odstrániť trvalú položku"
 "perm.delete_group" = "Odstrániť skupinu"
 "transfer.export_title" = "Export"
