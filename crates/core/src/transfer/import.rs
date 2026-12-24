@@ -201,7 +201,7 @@ impl Staged<'_> {
                 now_ms(),
             );
             for group in &decisions.groups {
-                tx.add_group(group)?;
+                tx.add_group(group, incoming.system_groups.contains(group))?;
             }
             let history: HashMap<usize, &HistoryCandidate> =
                 incoming.history.iter().map(|c| (c.ord, c)).collect();
@@ -217,10 +217,16 @@ impl Staged<'_> {
                     Record::Permanent(record) => {
                         if let Some((name, hotkey)) = decisions.permanents.get(&ord) {
                             let group = clean_name(&record.group);
-                            tx.add_permanent(&group, name, hotkey.as_deref(), &record.text)?;
+                            tx.add_permanent(
+                                &group,
+                                name,
+                                hotkey.as_deref(),
+                                record.is_macro,
+                                &record.text,
+                            )?;
                         }
                     }
-                    Record::Group(_) => {}
+                    Record::Group(_) | Record::SystemGroup(_) => {}
                 }
                 Ok(())
             })?;

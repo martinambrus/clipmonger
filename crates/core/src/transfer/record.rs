@@ -75,13 +75,15 @@ pub struct HistoryRecord {
     pub source_os: Option<String>,
 }
 
-/// A permanent clip of the `Paste` kind.
+/// A permanent clip of the paste or macro kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PermanentRecord {
     pub group: String,
     pub name: String,
     pub hotkey: Option<String>,
     pub text: String,
+    /// Of the macro kind; a paste clip otherwise.
+    pub is_macro: bool,
 }
 
 /// One line.
@@ -91,6 +93,8 @@ pub enum Record {
     Permanent(PermanentRecord),
     /// A permanent group, so that an empty one travels too.
     Group(String),
+    /// A group whose clips are for hotkeys only.
+    SystemGroup(String),
 }
 
 /// A decoded line.
@@ -135,7 +139,7 @@ impl Record {
             Self::Permanent(permanent) if permanent.text.len() > MAX_PERMANENT_BYTES => {
                 return Err(Cap::Permanent);
             }
-            Self::Permanent(_) | Self::Group(_) => {}
+            Self::Permanent(_) | Self::Group(_) | Self::SystemGroup(_) => {}
         }
         // Strings, integers and string-keyed maps always serialize.
         let line = serde_json::to_string(&Line::from(self)).map_err(|_| Cap::Line)?;
@@ -216,7 +220,7 @@ impl Record {
                     Cap::Hotkey,
                 )
             }
-            Self::Group(name) => within(name, MAX_NAME_CHARS, Cap::Name),
+            Self::Group(name) | Self::SystemGroup(name) => within(name, MAX_NAME_CHARS, Cap::Name),
         }
     }
 }
@@ -227,6 +231,10 @@ struct Line<'a> {
     v: u8,
     #[serde(rename = "type")]
     kind: &'static str,
+    #[serde(rename = "kind", skip_serializing_if = "Option::is_none")]
+    clip_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     created_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -291,10 +299,16 @@ impl<'a> From<&'a Record> for Line<'a> {
                 line.name = Some(&permanent.name);
                 line.hotkey = permanent.hotkey.as_deref();
                 line.text = Some(Cow::Borrowed(&permanent.text));
+                line.clip_kind = permanent.is_macro.then_some("macro");
             }
             Record::Group(name) => {
                 line.kind = "group";
                 line.name = Some(name);
+            }
+            Record::SystemGroup(name) => {
+                line.kind = "group";
+                line.name = Some(name);
+                line.system = Some(true);
             }
         }
         line
@@ -425,6 +439,8 @@ struct Body {
     group: Option<String>,
     name: Option<String>,
     hotkey: Option<String>,
+    clip_kind: Option<String>,
+    system: Option<bool>,
     text_mime: Option<String>,
     text: Option<String>,
     formats: Option<Formats>,
@@ -474,6 +490,8 @@ impl<'de> Visitor<'de> for BodyVisitor {
                 "text" if history || permanent => once(&mut body.text, &mut map)?,
                 "group" if permanent => once(&mut body.group, &mut map)?,
                 "hotkey" if permanent => once(&mut body.hotkey, &mut map)?,
+                "kind" if permanent => once(&mut body.clip_kind, &mut map)?,
+                "system" if kind == Tag::Group => once(&mut body.system, &mut map)?,
                 "name" if !history => once(&mut body.name, &mut map)?,
                 _ => {
                     map.next_value::<IgnoredAny>()?;
@@ -506,7 +524,15 @@ impl Body {
                 name: self.name.ok_or(MISSING)?,
                 hotkey: self.hotkey,
                 text: self.text.ok_or(MISSING)?,
+                is_macro: match self.clip_kind.as_deref() {
+                    None | Some("paste") => false,
+                    Some("macro") => true,
+                    Some(_) => return Err(DecodeError::Invalid("unknown clip kind")),
+                },
             }),
+            Tag::Group if self.system == Some(true) => {
+                Record::SystemGroup(self.name.ok_or(MISSING)?)
+            }
             Tag::Group => Record::Group(self.name.ok_or(MISSING)?),
             _ => {
                 let mut payloads = Vec::new();
@@ -721,6 +747,7 @@ mod tests {
             name: "n".into(),
             hotkey: Some("ctrl+alt+1".into()),
             text: "body".into(),
+            is_macro: false,
         }));
         round_trip(&Record::Group("empty".into()));
     }
@@ -809,6 +836,7 @@ mod tests {
                 name,
                 hotkey,
                 text,
+                is_macro: false,
             })
         };
         let one = || long(1);

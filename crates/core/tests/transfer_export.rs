@@ -210,6 +210,7 @@ fn zip_holds_history_permanents_and_a_manifest() {
             Record::Group("empty".into()),
             Record::Group("work".into()),
             Record::Permanent(PermanentRecord {
+                is_macro: false,
                 group: "work".into(),
                 name: "sig".into(),
                 hotkey: Some("ctrl+alt+1".into()),
@@ -306,7 +307,7 @@ fn chosen_groups_and_other_kinds() {
     let macro_clip = p.store.create_permanent("a", "mac", None, "m").unwrap();
     let db = rusqlite::Connection::open(p.path("profile").join("clipstore.sqlite3")).unwrap();
     db.execute(
-        "UPDATE permanents SET kind='Macro' WHERE id=?1",
+        "UPDATE permanents SET kind='System' WHERE id=?1",
         [macro_clip.id.to_string()],
     )
     .unwrap();

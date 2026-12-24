@@ -56,6 +56,8 @@ pub(crate) enum PermItem {
 pub(crate) struct Incoming {
     pub history: Vec<HistoryCandidate>,
     pub permanents: Vec<PermItem>,
+    /// Groups a record marks as for hotkeys only, wherever it stands.
+    pub system_groups: HashSet<String>,
     /// One digest per item.
     pub digests: Vec<ItemDigest>,
     /// The part of the summary that does not depend on the store.
@@ -81,7 +83,7 @@ pub(crate) struct StoredPermanent {
     pub group: String,
     pub name: String,
     pub hotkey: Option<String>,
-    /// `None` for a kind other than paste: it only takes up its name.
+    /// `None` for the system kind: it only takes up its name.
     pub body: Option<ItemDigest>,
 }
 
@@ -95,8 +97,12 @@ pub(crate) struct Decisions {
     pub summary: Summary,
 }
 
-pub(crate) fn body_digest(body: &str) -> ItemDigest {
-    Sha256::digest(body.as_bytes()).into()
+/// What tells two permanent clips of one name apart.
+pub(crate) fn permanent_digest(is_macro: bool, body: &str) -> ItemDigest {
+    let mut digest = Sha256::new();
+    digest.update([u8::from(is_macro)]);
+    digest.update(body.as_bytes());
+    digest.finalize().into()
 }
 
 /// Drop the NUL terminators capture drops from text.
@@ -209,16 +215,21 @@ impl Incoming {
                     .and_then(|()| permanent_item(ord, &permanent));
                 self.add_permanent(item);
             }
-            Record::Group(name) => {
-                let item = capped.map_err(Refusal::OverCap).and_then(|()| {
-                    Some(clean_name(&name))
-                        .filter(|name| !name.is_empty())
-                        .map(PermItem::Group)
-                        .ok_or(Refusal::Invalid)
-                });
-                self.add_permanent(item);
-            }
+            Record::Group(name) => self.add_group(capped, &name, false),
+            Record::SystemGroup(name) => self.add_group(capped, &name, true),
         }
+    }
+
+    fn add_group(&mut self, capped: Result<(), Cap>, name: &str, system: bool) {
+        let item = capped.map_err(Refusal::OverCap).and_then(|()| {
+            Some(clean_name(name))
+                .filter(|name| !name.is_empty())
+                .ok_or(Refusal::Invalid)
+        });
+        if let (Ok(name), true) = (&item, system) {
+            self.system_groups.insert(name.clone());
+        }
+        self.add_permanent(item.map(PermItem::Group));
     }
 
     fn add_permanent(&mut self, item: Result<PermItem, Refusal>) {
@@ -248,7 +259,7 @@ fn permanent_item(ord: usize, record: &PermanentRecord) -> Result<PermItem, Refu
             .map(str::trim)
             .filter(|h| !h.is_empty())
             .map(str::to_string),
-        body: body_digest(&record.text),
+        body: permanent_digest(record.is_macro, &record.text),
     })
 }
 

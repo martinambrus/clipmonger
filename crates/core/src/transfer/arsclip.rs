@@ -598,9 +598,18 @@ fn refuse(each: &mut Each<'_>, row: i64, cap: Cap) -> Result<(), TransferError> 
     )
 }
 
-/// Whether text holds a macro tag such as `[DATE]`.
-fn tags() -> Result<regex::Regex, TransferError> {
-    regex::Regex::new(r"\[[A-Z]{2,}[^\[\]\r\n]*\]").map_err(|_| DAMAGED)
+/// The group `ArsClip` shows nowhere: its clips are for hotkeys.
+const SYSTEM_GROUP: &str = "_System";
+/// The group whose clips are macros offered on a history clip.
+const CLIP_MENU_GROUP: &str = "_Clip Menu";
+
+/// Whether `ArsClip` runs a permanent clip of `group` as a macro.
+fn is_macro(group: &str, text: &str) -> bool {
+    let starts = |marker: &str| {
+        text.get(..marker.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(marker))
+    };
+    group == CLIP_MENU_GROUP || starts("[KEYS]") || starts("[KEYS=\"IGNORENL\"]")
 }
 
 /// The user's own name for a permanent clip, else its first line.
@@ -613,6 +622,16 @@ fn name(caption: Option<&str>, text: &str) -> String {
         .chars()
         .take(MAX_NAME_CHARS)
         .collect()
+}
+
+fn emit_group(each: &mut Each<'_>, name: String) -> Result<(), TransferError> {
+    let digest = digest(&[b"group", name.as_bytes()]);
+    let record = if name == SYSTEM_GROUP {
+        Record::SystemGroup(name)
+    } else {
+        Record::Group(name)
+    };
+    emit(each, digest, record)
 }
 
 /// The group names, in their order, and where each one comes in it.
@@ -636,11 +655,7 @@ fn groups(db: &Connection, each: &mut Each<'_>) -> Result<BTreeMap<String, usize
             let name = String::from_utf8_lossy(name).into_owned();
             let next = order.len();
             order.entry(name.clone()).or_insert(next);
-            emit(
-                each,
-                digest(&[b"group", name.as_bytes()]),
-                Record::Group(name),
-            )?;
+            emit_group(each, name)?;
         }
     }
     Ok(order)
@@ -651,8 +666,12 @@ fn groups(db: &Connection, each: &mut Each<'_>) -> Result<BTreeMap<String, usize
 struct Tally {
     /// Rows of a kind that cannot be imported.
     skipped: u64,
-    /// Permanent clips with macro tags.
-    tagged: u64,
+    /// Permanent clips that are macros.
+    macros: u64,
+    /// Macros with commands that are not run as written.
+    unrunnable: u64,
+    /// Permanent clips of the hotkey-only group.
+    hidden: u64,
     /// Bytes fetched.
     total: u64,
 }
@@ -661,6 +680,7 @@ fn permanent_record(
     place: &Place,
     caption: Option<&str>,
     text: String,
+    tally: &mut Tally,
     each: &mut Each<'_>,
 ) -> Result<(), TransferError> {
     let Some(group) = place.location.clone() else {
@@ -673,11 +693,21 @@ fn permanent_record(
         name.as_bytes(),
         text.as_bytes(),
     ]);
+    let is_macro = is_macro(&group, &text);
+    if is_macro {
+        tally.macros += 1;
+        let program = clipmonger_macrolib::parse(&text);
+        let clicked = group == CLIP_MENU_GROUP;
+        tally.unrunnable +=
+            u64::from(!program.warnings().is_empty() || program.refusal(clicked).is_some());
+    }
+    tally.hidden += u64::from(group == SYSTEM_GROUP);
     let record = PermanentRecord {
         group,
         name,
         hotkey: None,
         text,
+        is_macro,
     };
     emit(each, digest, Record::Permanent(record))
 }
@@ -718,7 +748,6 @@ fn history_record(
 fn read_row(
     db: &Connection,
     place: &Place,
-    tags: &regex::Regex,
     tally: &mut Tally,
     each: &mut Each<'_>,
 ) -> Result<(), TransferError> {
@@ -743,8 +772,7 @@ fn read_row(
     };
     if permanent {
         let text = found.text.take().unwrap_or_default();
-        tally.tagged += u64::from(tags.is_match(&text));
-        permanent_record(place, fetched.caption.as_deref(), text, each)
+        permanent_record(place, fetched.caption.as_deref(), text, tally, each)
     } else {
         history_record(place, found, each)
     }
@@ -767,10 +795,14 @@ fn report(db: &Connection, tally: &Tally, each: &mut Each<'_>) -> Result<(), Tra
     for (count, what) in [
         (removed, "removed in ArsClip and not imported"),
         (tally.skipped, "not text, RTF or HTML and skipped"),
+        (tally.macros, "permanent clips imported as macros"),
         (
-            tally.tagged,
-            "permanent clips with [tags], imported unchanged and pasted as plain text until \
-             macros exist",
+            tally.unrunnable,
+            "macros using commands that Clipmonger does not run as written",
+        ),
+        (
+            tally.hidden,
+            "hotkey-only permanent clips imported without a hotkey",
         ),
     ] {
         if count > 0 {
@@ -817,14 +849,19 @@ fn read_database(path: &Path, written_ms: i64, each: &mut Each<'_>) -> Result<()
         _ => (2, 0),
     });
 
-    let tags = tags()?;
+    // A group that is not in the list still hides its clips.
+    let hidden = |p: &Place| p.state == PERMANENT && p.location.as_deref() == Some(SYSTEM_GROUP);
+    if !order.contains_key(SYSTEM_GROUP) && places.iter().any(hidden) {
+        emit_group(each, SYSTEM_GROUP.to_string())?;
+    }
+
     let mut tally = Tally::default();
     for (read, place) in places.iter().enumerate() {
         // Rows that are skipped give no item to cancel at.
         if read % ROWS_BETWEEN == 0 {
             pause(each)?;
         }
-        read_row(&db, place, &tags, &mut tally, each)?;
+        read_row(&db, place, &mut tally, each)?;
     }
     report(&db, &tally, each)
 }

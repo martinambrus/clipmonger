@@ -23,6 +23,7 @@ regex = { version = "1.12", default-features = false, features = ["std", "unicod
 
 regex-syntax = "0.8"
 sys-locale = "0.3"
+clipmonger-macrolib = { path = "../macrolib" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -1,6 +1,6 @@
 //! Method Params/Result pairs for every v1 IPC method.
 
-use clipmonger_core::model::{Clip, PermanentClip};
+use clipmonger_core::model::{Clip, PermanentClip, PermanentKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -503,7 +503,7 @@ pub struct PermanentListResult {
     #[serde(default)]
     pub permanents: Vec<PermanentClip>,
 }
-/// Create request for `permanent.create` (id/kind/js/rev are server-owned).
+/// Create request for `permanent.create` (id/js/rev are server-owned).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermanentCreateParams {
     pub group: String,
@@ -511,6 +511,11 @@ pub struct PermanentCreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
     pub body: String,
+    /// Paste or macro; a paste clip when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<PermanentKind>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_in_shell: bool,
 }
 /// Create output for `permanent.create`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -553,10 +558,30 @@ pub struct PermanentGroupsResult {
     #[serde(default)]
     pub groups: Vec<PermanentGroupInfo>,
 }
+/// One step up or down within its group, for `permanent.move`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermanentMoveParams {
+    pub id: Uuid,
+    pub up: bool,
+}
+/// One step up or down among the groups, for `permanent.group_move`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermanentGroupMoveParams {
+    pub name: String,
+    pub up: bool,
+}
+/// Output of both moves; `false` when there was nowhere to go.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermanentMoveResult {
+    pub moved: bool,
+}
 /// Group create for `permanent.group_create`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermanentGroupCreateParams {
     pub name: String,
+    /// The group is for hotkeys only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub system: bool,
 }
 /// Group create output for `permanent.group_create`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

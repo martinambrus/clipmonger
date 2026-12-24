@@ -7869,20 +7869,7 @@ impl DaemonState {
         let perm_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
         match method {
             "permanent.list" => self.handle_permanent_list(params),
-            "permanent.create" => {
-                let created = self
-                    .store_read()?
-                    .as_ref()
-                    .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-                    .create_permanent(
-                        params.get("group").and_then(Value::as_str).unwrap_or(""),
-                        params.get("name").and_then(Value::as_str).unwrap_or(""),
-                        params.get("hotkey").and_then(Value::as_str),
-                        params.get("body").and_then(Value::as_str).unwrap_or(""),
-                    )
-                    .map_err(perm_err)?;
-                Ok(serde_json::json!({"permanent": created}))
-            }
+            "permanent.create" => self.handle_permanent_create(params),
             "permanent.update" => {
                 let Some(raw) = params.get("permanent") else {
                     return Err(IpcError::new(
@@ -7938,7 +7925,10 @@ impl DaemonState {
                     .store_read()?
                     .as_ref()
                     .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-                    .create_perm_group(params.get("name").and_then(Value::as_str).unwrap_or(""))
+                    .create_perm_group_as(
+                        params.get("name").and_then(Value::as_str).unwrap_or(""),
+                        params.get("system").and_then(Value::as_bool) == Some(true),
+                    )
                     .map_err(perm_err)?;
                 Ok(serde_json::json!({"created": created}))
             }
@@ -7956,6 +7946,7 @@ impl DaemonState {
                 }
                 Ok(serde_json::json!({"deleted": deleted}))
             }
+            "permanent.move" | "permanent.group_move" => self.handle_permanent_move(method, params),
             "permanent.exec" => self.handle_permanent_exec(params),
             "permanent.from_clip" => self.handle_permanent_from_clip(params),
             other => Err(IpcError::new(
@@ -7963,6 +7954,55 @@ impl DaemonState {
                 format!("unknown method: {other}"),
             )),
         }
+    }
+
+    /// `permanent.create`: a paste clip unless `kind` says otherwise.
+    fn handle_permanent_create(&self, params: &Value) -> Result<Value, IpcError> {
+        let kind = match params.get("kind") {
+            None | Some(Value::Null) => clipmonger_core::model::PermanentKind::Paste,
+            Some(kind) => serde_json::from_value(kind.clone())
+                .map_err(|e| IpcError::new("backend", format!("permanent.create: {e}")))?,
+        };
+        let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
+        let created = self
+            .store_read()?
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
+            .create_permanent_as(
+                text("group"),
+                text("name"),
+                params.get("hotkey").and_then(Value::as_str),
+                text("body"),
+                kind,
+                params.get("run_in_shell").and_then(Value::as_bool) == Some(true),
+            )
+            .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        Ok(serde_json::json!({"permanent": created}))
+    }
+
+    /// `permanent.move` and `permanent.group_move`: one step up or down.
+    fn handle_permanent_move(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
+        let required = |what: &str| IpcError::new("backend", format!("{method}: {what} required"));
+        let up = params
+            .get("up")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| required("up"))?;
+        let guard = self.store_read()?;
+        let store = guard
+            .as_ref()
+            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+        let moved = if method == "permanent.move" {
+            let id = params
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<uuid::Uuid>().ok())
+                .ok_or_else(|| required("id"))?;
+            store.move_permanent(id, up)
+        } else {
+            store.move_perm_group(params.get("name").and_then(Value::as_str).unwrap_or(""), up)
+        }
+        .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        Ok(serde_json::json!({"moved": moved}))
     }
 
     /// `permanent.from_clip`: copy a history clip's plain text (a file list
@@ -9361,6 +9401,8 @@ impl DaemonState {
                             | "permanent.update"
                             | "permanent.delete"
                             | "permanent.group_delete"
+                            | "permanent.move"
+                            | "permanent.group_move"
                     ) || method == "permanent.group_create"
                         && result.as_ref().is_ok_and(|r| r["created"] == true))
                 {
