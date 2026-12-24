@@ -660,6 +660,12 @@ impl DaemonState {
             let Some(mut selection) = clipboard.open(deadline)? else {
                 return Ok(KEPT);
             };
+            // Nothing may be written over a refused copy: that withdraws the
+            // refusal, and macOS and Windows recall any token, so the copy
+            // would be read once the write failed.
+            if self.holds_refused(selection.event()) {
+                return Ok(KEPT);
+            }
             if selection.recall(&token) {
                 match self.replace(origin, clipboard, selection, doomed, &ids) {
                     (Replaced::Changed, _) => break,
@@ -807,6 +813,12 @@ impl DaemonState {
         written.map_or_else(|other| other, |()| Replaced::Done)
     }
 
+    /// Whether the clipboard looked at as `event` is the refused copy.
+    fn holds_refused(&self, event: &clipmonger_platform::types::CaptureEvent) -> bool {
+        let token = super::event_token(event);
+        token.is_some() && self.refusal().is_some_and(|r| r.token == token)
+    }
+
     /// The content identity a capture of `selection` would store; `None` for
     /// content that must not be read or cannot be compared.
     fn live_identity(
@@ -821,9 +833,7 @@ impl DaemonState {
             .any(|offer| offer.mime.ends_with(CLEARED_MARKER));
         // A refused copy stays unread, also when the clipboard looked at
         // here does not say again that it is private.
-        let token = super::event_token(&event);
-        let refused = token.is_some() && self.refusal().is_some_and(|r| r.token == token);
-        if event.sensitive || cleared || refused {
+        if event.sensitive || cleared || self.holds_refused(&event) {
             return Ok(None);
         }
         let cfg = self
