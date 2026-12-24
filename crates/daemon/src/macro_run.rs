@@ -845,7 +845,8 @@ impl Actions for Run {
         };
         audit("end", Some(exit_name(exit)));
         // What it left behind still has only until the limit.
-        self.state.watch_program(tree, deadline);
+        self.state
+            .watch_program(tree, deadline, Arc::clone(&self.cancel));
         if exit != Exit::Code(0) {
             return Err(Stop::RunFailed);
         }
@@ -1322,14 +1323,15 @@ impl DaemonState {
         })
     }
 
-    /// Keep what a waited-for program left behind until the limit or the
-    /// daemon's end, then end it.
-    fn watch_program(&self, tree: Tree, deadline: Instant) {
+    /// Keep what a waited-for program left behind until the limit, a stop of
+    /// its macro or the daemon's end, then end it.
+    fn watch_program(&self, tree: Tree, deadline: Instant, cancel: Arc<AtomicBool>) {
         let closing = Arc::clone(&self.macros.closing);
         let watcher = std::thread::Builder::new()
             .name("macro-program".into())
             .spawn(move || {
-                while !closing.load(Ordering::SeqCst) && Instant::now() < deadline {
+                let stopped = || closing.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst);
+                while !stopped() && Instant::now() < deadline {
                     std::thread::sleep(POLL);
                 }
                 drop(tree);
