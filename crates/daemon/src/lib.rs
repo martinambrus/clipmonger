@@ -1526,20 +1526,40 @@ fn repeat_stub(last: Option<&StubSeen>, next: &StubSeen) -> bool {
     })
 }
 
-fn stub_preview(entries: &[OversizeEntry], max_bytes: u64, bounded_input: bool) -> String {
+fn stub_preview(
+    entries: &[OversizeEntry],
+    max_bytes: u64,
+    bounded_input: bool,
+    translated: bool,
+) -> String {
+    use clipmonger_core::i18n::messages;
+    let message = |id: &'static str, values: &[(&str, &dyn std::fmt::Display)]| {
+        let text = if translated {
+            messages::text(id)
+        } else {
+            messages::english(id).unwrap_or(id)
+        };
+        messages::fill(text, values)
+    };
     let details = entries
         .iter()
         .take(3)
         .map(|entry| match entry.bytes_hint {
-            Some(_) if bounded_input => format!("{} (over {max_bytes} B)", entry.mime),
-            Some(bytes) => format!("{} ({bytes} B)", entry.mime),
-            None => format!("{} (size unknown)", entry.mime),
+            Some(_) if bounded_input => message(
+                "daemon.stub_over",
+                &[("mime", &entry.mime), ("max", &max_bytes)],
+            ),
+            Some(bytes) => message(
+                "daemon.stub_sized",
+                &[("mime", &entry.mime), ("bytes", &bytes)],
+            ),
+            None => message("daemon.stub_unknown", &[("mime", &entry.mime)]),
         })
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "Too large — not saved ({} limit): {details}",
-        format_bytes(max_bytes)
+    message(
+        "daemon.stub_preview",
+        &[("limit", &format_bytes(max_bytes)), ("details", &details)],
     )
     .chars()
     .take(200)
@@ -1563,7 +1583,8 @@ fn matches_startup_stub(
     entries: &[OversizeEntry],
     max_bytes: u64,
 ) -> Result<bool, IpcError> {
-    let preview = stub_preview(entries, max_bytes, false);
+    // Versions that stored these stubs wrote the label in English.
+    let preview = stub_preview(entries, max_bytes, false, false);
     // A three-format legacy label cannot reveal whether more formats were
     // omitted; a full-length label may also have been truncated.
     let legacy_identity =
@@ -1720,7 +1741,7 @@ fn store_stub(
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let id = uuid::Uuid::from_bytes(bytes);
-    let preview = stub_preview(entries, max_bytes, bounded_input);
+    let preview = stub_preview(entries, max_bytes, bounded_input, true);
     // The same bounded label is searchable; formats are reconstructed from
     // payload rows by Store, so a true stub has formats=[], including in IPC.
     let clip_json = serde_json::json!({

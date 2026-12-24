@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use clipmonger_core::{i18n, Store};
-use clipmonger_daemon::{texts, DaemonState};
+use clipmonger_daemon::{texts, DaemonState, OversizeEntry};
 use serde_json::json;
 
 struct TestDir(PathBuf);
@@ -36,6 +36,9 @@ name = "Skúška"
 "daemon.shortcut_paste_queued" = "Clipmonger: ďalší"
 "daemon.admin_consent_install" = "Povoliť a nainštalovať?"
 "daemon.admin_consent_portable" = "Povoliť dočasne?"
+"daemon.stub_preview" = "Priveľké ({limit}): {details}"
+"daemon.stub_sized" = "{mime} [{bytes} B]"
+"daemon.stub_unknown" = "{mime} [veľkosť neznáma]"
 "#,
     )
     .unwrap();
@@ -53,6 +56,30 @@ name = "Skúška"
     assert_eq!(texts::press_ctrl_v_body(), "Stlačte Ctrl+V");
     assert_eq!(texts::admin_consent(true), "Povoliť a nainštalovať?");
     assert_eq!(texts::admin_consent(false), "Povoliť dočasne?");
+    for (mime, bytes_hint) in [("image/png", Some(5)), ("text/html", None)] {
+        assert!(state.ingest_oversize(
+            "windows",
+            &[OversizeEntry {
+                mime: mime.to_string(),
+                bytes_hint,
+            }],
+        ));
+    }
+    let history = state.handle("history.list", &json!({})).unwrap();
+    let previews: Vec<&str> = history["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|clip| clip["preview"].as_str())
+        .collect();
+    for wanted in ["image/png [5 B]", "text/html [veľkosť neznáma]"] {
+        assert!(
+            previews
+                .iter()
+                .any(|preview| preview.starts_with("Priveľké (") && preview.ends_with(wanted)),
+            "{wanted}: {previews:?}"
+        );
+    }
     #[cfg(linux_wayland)]
     {
         let clip = |id, chord: &str, name: &str| (id, chord.to_string(), name.to_string());
