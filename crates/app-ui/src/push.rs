@@ -8,7 +8,8 @@ use std::sync::Arc;
 use clipmonger_ipc::client::Client;
 use clipmonger_ipc::proto::methods::{
     ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
-    PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
+    MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
+    UI_OPEN_TOPIC,
 };
 use serde_json::Value;
 
@@ -19,14 +20,20 @@ use crate::lifecycle::next_backoff;
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Topics the listener subscribes to. A daemon that answers `unknown_topic`
-/// (one without the change topics) gets the popup topic alone.
+/// gets [`CHANGE_TOPICS`] of them (one without macros), then the popup topic
+/// alone (one without the change topics).
 const TOPICS: &[&str] = &[
     SHOW_POPUP_TOPIC,
     HISTORY_CHANGED_TOPIC,
     CAPS_CHANGED_TOPIC,
     PERMANENTS_CHANGED_TOPIC,
     CONFIG_CHANGED_TOPIC,
+    MACRO_CONFIRM_TOPIC,
+    MACRO_STATE_TOPIC,
+    UI_OPEN_TOPIC,
 ];
+/// How many of [`TOPICS`] a daemon without macros knows.
+const CHANGE_TOPICS: usize = 5;
 
 /// The shell event for one pushed frame, if the UI handles that topic.
 #[must_use]
@@ -46,6 +53,9 @@ pub fn push_event(topic: &str, params: Value) -> Option<UiEvent> {
         CAPS_CHANGED_TOPIC => Some(UiEvent::CapsChanged),
         PERMANENTS_CHANGED_TOPIC => Some(UiEvent::PermanentsChanged),
         CONFIG_CHANGED_TOPIC => Some(UiEvent::ConfigChanged),
+        MACRO_CONFIRM_TOPIC => Some(UiEvent::MacroConfirm(params)),
+        MACRO_STATE_TOPIC => Some(UiEvent::MacroState(params)),
+        UI_OPEN_TOPIC => Some(UiEvent::UiOpen(params)),
         _ => None,
     }
 }
@@ -100,7 +110,12 @@ pub fn spawn_listener(
                     return;
                 }
                 Err(e) if e.code == "unknown_topic" && topics.len() > 1 => {
-                    topics = &TOPICS[..1];
+                    let fewer = if topics.len() > CHANGE_TOPICS {
+                        CHANGE_TOPICS
+                    } else {
+                        1
+                    };
+                    topics = &TOPICS[..fewer];
                     continue;
                 }
                 Err(_) => {}

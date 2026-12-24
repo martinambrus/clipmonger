@@ -142,6 +142,14 @@ pub enum UiCmd {
     PermGroupDelete(String),
     /// Execute one permanent: id, target window, pick time, gesture.
     ExecPermanent(Uuid, Option<u64>, i64, Option<u64>),
+    /// Run a macro on a history clip: macro, clip, then as `ExecPermanent`.
+    ExecOnClip(Uuid, Uuid, Option<u64>, i64, Option<u64>),
+    /// Run one macro from the tray menu, into whatever is in front.
+    RunPermanent(Uuid),
+    /// Answer the question whether a macro may start a program.
+    MacroAnswer(String, bool),
+    /// Stop the running macro.
+    MacroStop,
     /// Put one permanent on the clipboard without pasting it (the tray menu).
     CopyPermanent(Uuid),
     /// Fetch database diagnostics; `true` also runs the integrity check.
@@ -273,6 +281,15 @@ pub enum UiEvent {
         key: String,
         message: String,
     },
+    /// Daemon push: may a macro start this program.
+    MacroConfirm(Value),
+    /// Daemon push: a macro runs or has ended.
+    MacroState(Value),
+    /// Daemon push: a macro asks for one of the windows.
+    UiOpen(Value),
+    /// `MacroAnswer` or `MacroStop` was answered. A question that is over
+    /// needs nothing more.
+    MacroReplied,
     /// Daemon push: show the popup (hotkey press or `popup.open`).
     ShowPopup(clipmonger_ipc::proto::methods::ShowPopupEvent),
     /// Another UI instance owns the popup; this one should exit.
@@ -425,8 +442,16 @@ fn params_supported(
         // An older service ignores the list and deletes nothing.
         "history.delete" => (&["clip"], "popup.several_daemon_old"),
         // A service that ignores where to paste still pastes into the front.
+        // A service too old for `clip` refuses every macro, so none runs on the wrong one.
         "permanent.exec" => (
-            &["id", "notify", "picked_ms", "target_hwnd", "gesture"],
+            &[
+                "id",
+                "notify",
+                "picked_ms",
+                "target_hwnd",
+                "gesture",
+                "clip",
+            ],
             "tray.copy_daemon_old",
         ),
         _ => return Ok(()),
@@ -500,7 +525,12 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::PermGroupMove(..) => "permanent.group_move",
         UiCmd::MacroTest { .. } => "macro.test",
         UiCmd::PermGroupDelete(_) => "permanent.group_delete",
-        UiCmd::ExecPermanent(..) | UiCmd::CopyPermanent(_) => "permanent.exec",
+        UiCmd::ExecPermanent(..)
+        | UiCmd::ExecOnClip(..)
+        | UiCmd::RunPermanent(_)
+        | UiCmd::CopyPermanent(_) => "permanent.exec",
+        UiCmd::MacroAnswer(..) => "macro.confirm_answer",
+        UiCmd::MacroStop => "macro.stop",
         UiCmd::DbInfo(_) => "db.info",
         UiCmd::DbCompact => "db.compact",
         UiCmd::BackupCreate(_) => "backup.create",
@@ -545,7 +575,14 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         | UiCmd::DbCompact
         | UiCmd::PermGroups
         | UiCmd::QueueCancel
-        | UiCmd::ClearRefused => serde_json::json!({}),
+        | UiCmd::ClearRefused
+        | UiCmd::MacroStop => serde_json::json!({}),
+        UiCmd::RunPermanent(id) => serde_json::json!({ "id": id.to_string() }),
+        UiCmd::MacroAnswer(id, run) => serde_json::json!({ "id": id, "run": run }),
+        UiCmd::ExecOnClip(id, clip, target, picked_ms, gesture) => {
+            let permanent = serde_json::json!({ "id": id.to_string(), "clip": clip.to_string() });
+            paste_params(permanent, *target, *picked_ms, *gesture)
+        }
         UiCmd::DbInfo(check) => serde_json::json!({ "check": check }),
         UiCmd::CompactHistory(request) => {
             serde_json::to_value(&request.params).unwrap_or(Value::Null)
@@ -745,6 +782,8 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         }
         (
             UiCmd::ExecPermanent(..)
+            | UiCmd::ExecOnClip(..)
+            | UiCmd::RunPermanent(_)
             | UiCmd::PasteClipTo(..)
             | UiCmd::PasteClipsTo(..)
             | UiCmd::PasteClipAs(..),
@@ -752,7 +791,12 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         ) if body.get("toast").and_then(Value::as_str) == Some("paste.manual") => {
             UiEvent::PasteNotice(crate::strings::text("paste.manual").into())
         }
-        (UiCmd::ExecPermanent(id, ..), Ok(_)) => UiEvent::PasteDone(id),
+        (
+            UiCmd::ExecPermanent(id, ..) | UiCmd::ExecOnClip(id, ..) | UiCmd::RunPermanent(id),
+            Ok(_),
+        ) => UiEvent::PasteDone(id),
+        // The state push says how the macro went on.
+        (UiCmd::MacroAnswer(..) | UiCmd::MacroStop, _) => UiEvent::MacroReplied,
         (UiCmd::CopyPermanent(_), Ok(_)) => UiEvent::PermanentCopied,
         (UiCmd::PasteClipTo(id, ..) | UiCmd::PasteClipAs(id, ..), Ok(_)) => UiEvent::PasteDone(id),
         // No single clip was pasted.
@@ -881,7 +925,10 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::PasteClipTo(..) | UiCmd::PasteClipsTo(..) | UiCmd::PasteClipAs(..), Err(error)) => {
             UiEvent::PasteFailed(error.message)
         }
-        (UiCmd::ExecPermanent(id, ..), Err(error)) => UiEvent::ExecFailed(id, error),
+        (
+            UiCmd::ExecPermanent(id, ..) | UiCmd::ExecOnClip(id, ..) | UiCmd::RunPermanent(id),
+            Err(error),
+        ) => UiEvent::ExecFailed(id, error),
         (UiCmd::CopyPermanent(_), Err(error)) => UiEvent::PermanentCopyFailed(error),
     }
 }

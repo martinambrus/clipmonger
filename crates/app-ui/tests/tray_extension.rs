@@ -37,6 +37,7 @@ fn an_old_extension_has_a_tooltip_line_and_an_entry_that_opens_settings() {
         let reply = json!({"extension_update": {"action": action}});
         let inputs = TrayInputs {
             extension_update: ExtensionUpdate::from_status(&reply),
+            macro_running: false,
             ..TrayInputs::default()
         };
         assert_eq!(status_tip(&inputs), line);

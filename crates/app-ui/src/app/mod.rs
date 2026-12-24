@@ -11,6 +11,7 @@ mod edit_ui;
 #[cfg(test)]
 mod extension_update_tests;
 mod keep_ui;
+mod macro_ui;
 mod marks_ui;
 mod paste_as_ui;
 mod paste_methods_ui;
@@ -288,6 +289,8 @@ pub struct PopupApp {
     /// A click waiting to see whether it is half of a double click.
     pending_click: Option<popup_ui::PendingClick>,
     qr: qr_ui::QrState,
+    /// The question, the running macro and what the popup started.
+    macros: macro_ui::MacroState,
     /// A layout fixed regardless of `popup.layout` (`true`: sets).
     layout_pin: Option<bool>,
     current_generation: Option<u64>,
@@ -381,6 +384,7 @@ impl PopupApp {
             edit_tag: 0,
             pending_click: None,
             qr: qr_ui::QrState::default(),
+            macros: macro_ui::MacroState::default(),
             layout_pin: None,
             current_generation: Some(0),
             current_pending: None,
@@ -556,6 +560,8 @@ impl PopupApp {
             self.make_permanent = None;
             self.edit = None;
             self.qr.clear();
+            // However the popup was closed, nobody can answer any more.
+            self.refuse_program();
             self.hide_unconfirmed = true;
             self.focus.reset();
         }
@@ -582,7 +588,8 @@ impl PopupApp {
                 UiCmd::PasteClipTo(_, target, _, _)
                 | UiCmd::PasteClipsTo(_, target, _, _)
                 | UiCmd::PasteClipAs(_, target, _, _, _)
-                | UiCmd::ExecPermanent(_, target, _, _),
+                | UiCmd::ExecPermanent(_, target, _, _)
+                | UiCmd::ExecOnClip(_, _, target, _, _),
             ) => *target,
             _ => None,
         });
@@ -593,7 +600,8 @@ impl PopupApp {
                         UiCmd::PasteClipTo(_, target, _, _)
                         | UiCmd::PasteClipsTo(_, target, _, _)
                         | UiCmd::PasteClipAs(_, target, _, _, _)
-                        | UiCmd::ExecPermanent(_, target, _, _) => {
+                        | UiCmd::ExecPermanent(_, target, _, _)
+                        | UiCmd::ExecOnClip(_, _, target, _, _) => {
                             self.record(&TraceEvent::Paste {
                                 target: target.is_some(),
                             });
@@ -1000,7 +1008,7 @@ impl PopupApp {
                     self.reset_compact(false);
                 }
             }
-            UiEvent::CompactCancelled | UiEvent::PasteDone(_) => {}
+            UiEvent::CompactCancelled | UiEvent::PasteDone(_) | UiEvent::MacroReplied => {}
             UiEvent::Purged(count) => {
                 if self.shell.desired().settings_open {
                     if let Ok(mut config) = self.config.lock() {
@@ -1428,6 +1436,9 @@ impl PopupApp {
                     self.refresh_keeping_place();
                 }
             }
+            UiEvent::MacroConfirm(question) => self.ask_about_program(&question),
+            UiEvent::MacroState(state) => self.macro_state(&state),
+            UiEvent::UiOpen(request) => self.open_for_macro(&request),
             UiEvent::ShowPopup(push) if !self.qr.visible() && self.cycles_on(&push) => {
                 if !self.auto_repeat(self.millis()) {
                     self.cycle_down();
@@ -1442,10 +1453,14 @@ impl PopupApp {
                 crate::windows_notice::show(&message);
                 self.feed(Event::Bridge(UiEvent::PasteNotice(message)));
             }
+            UiEvent::ExecFailed(id, error) => self.exec_failed(id, error),
+            UiEvent::Offline(message) => {
+                // A service that is gone took its macro with it.
+                self.macros.running = None;
+                self.feed(Event::Bridge(UiEvent::Offline(message)));
+            }
             event @ (UiEvent::ShowPopup(_)
             | UiEvent::PasteFailed(_)
-            | UiEvent::ExecFailed(..)
-            | UiEvent::Offline(_)
             | UiEvent::StopFailed(_)
             | UiEvent::Stopped
             | UiEvent::AnotherInstance) => self.feed(Event::Bridge(event)),
@@ -1510,6 +1525,7 @@ impl PopupApp {
     ///   from now and send `MonitorToggle`.
     /// - `SkipNextCopy`: send `SkipNextCopy` (the daemon drops the next copy).
     /// - `CopyPermanent`: send `CopyPermanent` (copies, never pastes).
+    /// - `RunPermanent`: send `RunPermanent`. `StopMacro`: send `MacroStop`.
     /// - `OpenConfig`: `open_settings(None)`. `About`: `open_settings(Some("about"))`.
     /// - `Quit`: `feed(Event::Quit)`.
     fn on_tray(&mut self, action: &TrayAction) {
@@ -1539,6 +1555,11 @@ impl PopupApp {
             TrayAction::About => self.open_settings(Some("about")),
             TrayAction::CopyPermanent(id) => self.send(UiCmd::CopyPermanent(*id)),
             TrayAction::CancelQueue => self.send(UiCmd::QueueCancel),
+            TrayAction::RunPermanent(id) => {
+                self.macros.picked = false;
+                self.send(UiCmd::RunPermanent(*id));
+            }
+            TrayAction::StopMacro => self.send(UiCmd::MacroStop),
             TrayAction::Quit => self.feed(Event::Quit),
         }
     }
@@ -1588,9 +1609,17 @@ impl PopupApp {
                 .and_then(|info| info.focused)
         });
         self.popup_focused = open && focused == Some(true);
+        if self.popup_focused {
+            self.macros.focused();
+        }
         // Unsaved typing must survive a look at another window.
-        if self.focus.observe(open, focused, self.millis()) && self.edit.is_none() {
-            self.feed(Event::FocusLost);
+        if self.focus.observe(open, focused, self.millis()) {
+            // The question does not outlive the focus, whatever the setting.
+            let asked = self.macros.asking();
+            self.refuse_program();
+            if self.edit.is_none() && (!asked || self.shell.desired().popup_open) {
+                self.feed(Event::FocusLost);
+            }
         }
     }
 
@@ -1604,6 +1633,7 @@ impl PopupApp {
             && self.popup_focused
             && !self.permanent_view()
             && self.edit.is_none()
+            && !self.macros.asking()
     }
 
     /// Note a hotkey push at `now`: `true` when it follows the last one
@@ -1665,6 +1695,7 @@ impl PopupApp {
             || !self.popup_focused
             || self.qr.visible()
             || self.edit.is_some()
+            || self.macros.asking()
         {
             self.cycle = HotkeyCycle::Off;
             return;
@@ -1950,7 +1981,7 @@ impl PopupApp {
         self.qr
             .fit(ppp)
             .or(self.popup_fit)
-            .or_else(|| self.edit.is_some().then_some(edit_ui::MIN_SIZE))
+            .or_else(|| self.needs_room().then_some(edit_ui::MIN_SIZE))
     }
 
     /// Physical popup size for `fit`: the QR view and the editor may pass the
@@ -1966,11 +1997,16 @@ impl PopupApp {
             return qr_ui::popup_size(work, scale, fit);
         }
         let (width, height) = PopupFrame::size_for(work, scale, top, fit);
-        if self.edit.is_none() {
+        if !self.needs_room() {
             return (width, height);
         }
         let least = qr_ui::popup_size(work, scale, edit_ui::MIN_SIZE);
         (width.max(least.0), height.max(least.1))
+    }
+
+    /// Whether what the popup shows needs more than a short list does.
+    fn needs_room(&self) -> bool {
+        self.edit.is_some() || self.macros.asking()
     }
 
     /// Grow the open popup when its unfiltered clips need more room than it
@@ -2155,6 +2191,7 @@ impl runner::App for PopupApp {
                         .ok()
                         .and_then(|config| config.extension_update)
                         .filter(|_| !self.shell.offline()),
+                    macro_running: self.macros.running.is_some(),
                 };
                 for action in (self.tray)(tray_inputs, &self.tray_permanents) {
                     self.on_tray(&action);
@@ -2249,7 +2286,7 @@ impl runner::App for PopupApp {
         key: egui::Key,
         modifiers: egui::Modifiers,
     ) -> bool {
-        if kind != runner::WindowKind::Popup {
+        if kind != runner::WindowKind::Popup || self.macros.asking() {
             return false;
         }
         let Some(key) = Self::egui_key_to_chord_name(key) else {

@@ -1,5 +1,7 @@
 //! Tray state logic over the platform tray controller.
 
+use std::collections::HashSet;
+
 use clipmonger_core::model::{PermanentClip, PermanentKind};
 use clipmonger_ipc::proto::methods::PermanentGroupInfo;
 use clipmonger_platform::traits::TrayController;
@@ -104,6 +106,10 @@ pub enum TrayAction {
     About,
     /// Copy one permanent clip to the clipboard; the tray has no paste target.
     CopyPermanent(uuid::Uuid),
+    /// Run one macro.
+    RunPermanent(uuid::Uuid),
+    /// Stop the running macro.
+    StopMacro,
     /// Empty the paste queue.
     CancelQueue,
     /// Stop the daemon and exit.
@@ -127,6 +133,7 @@ impl Default for TrayInputs {
             attached: true,
             queued: 0,
             extension_update: None,
+            macro_running: false,
         }
     }
 }
@@ -157,6 +164,9 @@ pub fn menu_entries(inputs: &TrayInputs) -> Vec<MenuEntry> {
             .position(|entry| *entry == MenuEntry::Item("tray.skip_next"))
             .map_or(entries.len(), |at| at + 1);
         entries.insert(after, MenuEntry::Item("tray.cancel_queue"));
+    }
+    if inputs.macro_running {
+        entries.insert(1, MenuEntry::Item("tray.stop_macro"));
     }
     if let Some(update) = inputs.extension_update {
         let after = entries
@@ -225,6 +235,8 @@ pub const MENU_CLIPS: usize = 20;
 pub const MENU_LABEL_CHARS: usize = 48;
 /// Start of a clip item's menu id; the clip's own id follows.
 pub const CLIP_MENU_PREFIX: &str = "permanent:";
+/// The same for a macro, which is run and not copied.
+pub const MACRO_MENU_PREFIX: &str = "macro:";
 
 /// What the "Permanent clips" submenu lists; no submenu when `groups` is empty.
 /// Labels are not yet escaped for a menu toolkit.
@@ -234,6 +246,8 @@ pub struct PermanentsMenu {
     pub groups: Vec<PermanentsGroup>,
     /// Groups left out for length.
     pub more: usize,
+    /// Which of the listed clips are macros.
+    pub macros: HashSet<Uuid>,
 }
 
 /// One group submenu.
@@ -247,15 +261,37 @@ pub struct PermanentsGroup {
     pub more: usize,
 }
 
+impl PermanentsMenu {
+    /// Menu id of one listed clip.
+    #[must_use]
+    pub fn clip_menu_id(&self, id: Uuid) -> String {
+        let prefix = if self.macros.contains(&id) {
+            MACRO_MENU_PREFIX
+        } else {
+            CLIP_MENU_PREFIX
+        };
+        format!("{prefix}{id}")
+    }
+}
+
+/// Whether the tray, which has no clicked clip, can use `clip`.
+fn in_tray(clip: &PermanentClip) -> bool {
+    match clip.kind {
+        PermanentKind::Paste => true,
+        PermanentKind::Macro => !clipmonger_macrolib::parse(&clip.body).needs().clicked,
+        PermanentKind::System => false,
+    }
+}
+
 /// The submenu for the loaded permanents: what the popup's groups show, less
-/// the empty groups and the kinds `permanent.exec` cannot deliver.
+/// the empty groups and the clips the tray cannot use.
 #[must_use]
 pub fn permanents_menu(groups: &[PermanentGroupInfo], clips: &[PermanentClip]) -> PermanentsMenu {
     let mut menu = PermanentsMenu::default();
     for group in groups.iter().filter(|group| !group.system) {
         let mut members = clips
             .iter()
-            .filter(|clip| clip.group == group.name && clip.kind == PermanentKind::Paste)
+            .filter(|clip| clip.group == group.name && in_tray(clip))
             .peekable();
         if members.peek().is_none() {
             continue;
@@ -267,7 +303,12 @@ pub fn permanents_menu(groups: &[PermanentGroupInfo], clips: &[PermanentClip]) -
         let shown = members
             .by_ref()
             .take(MENU_CLIPS)
-            .map(|clip| (clip.id, menu_label(&clip.name)))
+            .map(|clip| {
+                if clip.kind == PermanentKind::Macro {
+                    menu.macros.insert(clip.id);
+                }
+                (clip.id, menu_label(&clip.name))
+            })
             .collect();
         menu.groups.push(PermanentsGroup {
             label: menu_label(&group.name),
@@ -322,12 +363,16 @@ pub fn menu_id_action(id: &str) -> Option<TrayAction> {
     if let Some(clip) = id.strip_prefix(CLIP_MENU_PREFIX) {
         return Uuid::parse_str(clip).ok().map(TrayAction::CopyPermanent);
     }
+    if let Some(clip) = id.strip_prefix(MACRO_MENU_PREFIX) {
+        return Uuid::parse_str(clip).ok().map(TrayAction::RunPermanent);
+    }
     Some(match id {
         "tray.show" => TrayAction::OpenPopup,
         "tray.pause" | "tray.resume" => TrayAction::TogglePause,
         "tray.pause_1h" => TrayAction::PauseFor1h,
         "tray.skip_next" => TrayAction::SkipNextCopy,
         "tray.cancel_queue" => TrayAction::CancelQueue,
+        "tray.stop_macro" => TrayAction::StopMacro,
         "tray.config" => TrayAction::OpenConfig,
         id if extension_updates().any(|update| update.text_id() == id) => TrayAction::OpenConfig,
         "tray.about" => TrayAction::About,
@@ -338,6 +383,7 @@ pub fn menu_id_action(id: &str) -> Option<TrayAction> {
 
 /// Inputs driving one tray sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts about the tray.
 pub struct TrayInputs {
     /// Monitoring paused flag.
     pub paused: bool,
@@ -349,6 +395,8 @@ pub struct TrayInputs {
     pub queued: usize,
     /// The GNOME extension still runs an old version.
     pub extension_update: Option<ExtensionUpdate>,
+    /// A macro runs and can be stopped.
+    pub macro_running: bool,
 }
 
 /// Menu labels for the current inputs, all from the string catalog.
@@ -421,6 +469,8 @@ impl TrayLogic {
                         TrayAction::PauseFor1h
                     } else if label == strings::text("tray.skip_next") {
                         TrayAction::SkipNextCopy
+                    } else if label == strings::text("tray.stop_macro") {
+                        TrayAction::StopMacro
                     } else if is_cancel_queue(label) {
                         TrayAction::CancelQueue
                     } else if label == strings::text("tray.config")
@@ -470,6 +520,7 @@ mod tip_tests {
             attached: true,
             queued: 0,
             extension_update: None,
+            macro_running: false,
         };
         let paused = TrayInputs {
             paused: true,
