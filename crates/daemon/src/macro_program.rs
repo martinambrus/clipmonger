@@ -257,22 +257,17 @@ pub(super) fn open(target: &OsString, around: &Surroundings) -> std::io::Result<
     }
 }
 
-/// Nothing of ours goes with a program that is only started: a session of its
-/// own has neither our process group nor our terminal, and it gets no
-/// descriptor but its three streams.
+/// A program gets no descriptor of ours but its three streams.
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn detach(command: &mut Command) {
+fn close_ours(command: &mut Command) {
     use std::os::unix::process::CommandExt as _;
     // SAFETY: getdtablesize only reads a limit.
     let table = unsafe { libc::getdtablesize() }.min(1 << 16);
-    // SAFETY: between fork and exec only setsid, close_range and fcntl are
-    // called, which are async-signal-safe, and nothing is allocated.
+    // SAFETY: between fork and exec only close_range and fcntl are called,
+    // which are async-signal-safe, and nothing is allocated.
     unsafe {
         command.pre_exec(move || {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
             // Marked, not closed: the standard library still reports a failed
             // exec through one of them.
             #[cfg(target_os = "linux")]
@@ -292,6 +287,25 @@ fn detach(command: &mut Command) {
             Ok(())
         });
     }
+}
+
+/// Nothing of ours goes with a program that is only started: a session of its
+/// own has neither our process group nor our terminal.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: between fork and exec only setsid is called, which is
+    // async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    close_ours(command);
 }
 
 /// A waited-for program adopts what its children leave behind, so that
@@ -567,6 +581,8 @@ pub(super) fn start(
     command.stdout(Stdio::piped());
     #[cfg(target_os = "linux")]
     adopt_orphans(&mut command);
+    #[cfg(unix)]
+    close_ours(&mut command);
     #[cfg(unix)]
     let mut tree = {
         use std::os::unix::process::CommandExt as _;
