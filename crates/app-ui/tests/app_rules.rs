@@ -2466,6 +2466,21 @@ fn rule_tray_open_config_and_about_open_settings() {
     assert_eq!(rig.app.config().lock().expect("settings").tab, "about");
 }
 
+// A tray click does not activate the app, so the window has to ask for it
+#[test]
+fn a_tray_action_that_opens_settings_asks_for_a_raise() {
+    for action in [TrayAction::OpenConfig, TrayAction::About] {
+        let mut rig = Rig::closed();
+        rig.tray(std::slice::from_ref(&action));
+        rig.tick();
+        assert!(rig.app.take_settings_raise(), "{action:?}");
+        // A second ask raises the window that is already open.
+        rig.tray(std::slice::from_ref(&action));
+        rig.tick();
+        assert!(rig.app.take_settings_raise(), "open: {action:?}");
+    }
+}
+
 // rule 10: OpenConfig keeps the tab that is selected; each open sends the commands again
 #[test]
 fn rule_tray_open_config_keeps_the_selected_tab() {

@@ -1511,11 +1511,13 @@ impl PopupApp {
         }
     }
 
-    /// Open the Settings window: `feed(Event::SettingsOpen)`, select the tab
-    /// when one is given, send `ConfigGet`, `CapsGet`, `ListPermanents` and
-    /// `PermGroups`.
+    /// Open the Settings window and ask for it to be raised: a tray click does
+    /// not activate the app, so the window would stay behind the program in
+    /// front. `feed(Event::SettingsOpen)`, select the tab when one is given,
+    /// send `ConfigGet`, `CapsGet`, `ListPermanents` and `PermGroups`.
     fn open_settings(&mut self, tab: Option<&str>) {
         self.feed(Event::SettingsOpen);
+        self.settings_raise = true;
         if let Some(tab) = tab {
             if let Ok(mut config) = self.config.lock() {
                 config.tab = tab.to_string();
