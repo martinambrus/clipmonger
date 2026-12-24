@@ -63,6 +63,8 @@ pub enum Event {
     Bridge(UiEvent),
     /// The dismiss key (Esc by default) was pressed in the popup.
     Dismiss,
+    /// The popup closes because the user moves on to the Settings window.
+    ToSettings,
     /// The popup lost the keyboard focus.
     FocusLost,
     /// The window manager asked the popup window to close.
@@ -115,6 +117,9 @@ pub enum Effect {
     /// with `ASFW_ANY`, nothing elsewhere). Runs while the popup is still the
     /// foreground window, so before [`Effect::Hide`].
     AllowForeground,
+    /// Activate the program of the press again (macOS: its process id). Runs
+    /// while the UI is still the active app, so before [`Effect::Hide`].
+    ReturnTo(u64),
     /// The popup was hidden (the state already says so, see [`Shell::desired`]).
     Hide,
     /// The popup was already open: bring it to the front again.
@@ -174,6 +179,7 @@ pub struct Shell {
     pending_paste: Option<PendingPaste>,
     pending_exec: Option<PendingExec>,
     quit_at: Option<Millis>,
+    toggle_opens: bool,
 }
 
 impl Shell {
@@ -196,7 +202,17 @@ impl Shell {
             pending_paste: None,
             pending_exec: None,
             quit_at: None,
+            toggle_opens: false,
         }
+    }
+
+    /// Make a toggle push that finds the popup closed open it. macOS needs
+    /// this: its daemon sends a toggle whenever the UI is the active app,
+    /// which it also is with only the Settings window in front.
+    #[must_use]
+    pub fn with_toggle_opening(mut self, on: bool) -> Self {
+        self.toggle_opens = on;
+        self
     }
 
     /// The commands to send at start, in this order: `Status`, `ConfigGet`,
@@ -240,19 +256,29 @@ impl Shell {
         vec![Effect::Hide]
     }
 
+    /// A hide the user asked for: go back to the program of the press first.
+    /// Not for a focus loss, where the user has already gone elsewhere.
+    fn close_popup(&mut self) -> Vec<Effect> {
+        let back = self.context.target.map(Effect::ReturnTo);
+        back.into_iter().chain(self.hide(None)).collect()
+    }
+
     /// Apply a daemon `ui.show_popup` push.
     fn on_push(&mut self, event: &ShowPopupEvent) -> Vec<Effect> {
+        let context = Context {
+            target: event.target,
+            gesture: event.gesture,
+        };
         if event.toggle {
             if self.want.popup_open {
-                return self.hide(None);
+                return self.close_popup();
+            }
+            if self.toggle_opens {
+                return self.open_popup(context);
             }
             return Vec::new();
         }
         if event.source == "hotkey" {
-            let context = Context {
-                target: event.target,
-                gesture: event.gesture,
-            };
             if self.want.popup_open {
                 let mut effects = vec![Effect::Raise];
                 effects.extend(self.open_popup(context));
@@ -357,8 +383,18 @@ impl Shell {
         }
     }
 
-    /// Hide an open popup.
+    /// Hide an open popup on the dismiss key.
     fn on_dismiss(&mut self) -> Vec<Effect> {
+        if self.want.popup_open {
+            self.close_popup()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Hide an open popup that makes way for Settings: the old program must
+    /// not come back in front of the window the user asked for.
+    fn on_to_settings(&mut self) -> Vec<Effect> {
         if self.want.popup_open {
             self.hide(None)
         } else {
@@ -378,7 +414,7 @@ impl Shell {
     /// Hide an open popup the window manager asked to close.
     fn on_close_request(&mut self) -> Vec<Effect> {
         if self.want.popup_open {
-            self.hide(None)
+            self.close_popup()
         } else {
             Vec::new()
         }
@@ -388,7 +424,7 @@ impl Shell {
     /// focus-loss hide.
     fn on_tray_toggle(&mut self, now: Millis) -> Vec<Effect> {
         if self.want.popup_open {
-            return self.hide(None);
+            return self.close_popup();
         }
         if let Some(at) = self.focus_hide_at {
             if now.saturating_sub(at) <= TRAY_GUARD_MS {
@@ -431,8 +467,10 @@ impl Shell {
             return Vec::new();
         }
         let context = self.context;
+        // The exec is sent once the popup is gone, too late for the UI to
+        // hand the program the focus with it.
         let mut effects = vec![Effect::AllowForeground];
-        effects.extend(self.hide(None));
+        effects.extend(self.close_popup());
         self.pending_exec = Some(PendingExec {
             id,
             picked_ms,
@@ -489,11 +527,14 @@ impl Shell {
     /// time, and drops a pending paste. Hide: the popup closes, the context is
     /// cleared, the effect `Hide` is returned, the confirmed-hidden time is
     /// cleared; the stored focus-loss hide time is cleared too, except for a
-    /// focus-loss hide, which stores `now`.
+    /// focus-loss hide, which stores `now`. Return and hide: a hide, with
+    /// `ReturnTo(target)` before `Hide` when the context has a target.
     ///
     /// Per event (what is not listed changes nothing and returns no effects):
-    /// - `Bridge(ShowPopup(p))` with `p.toggle`: open, hide; closed, nothing.
-    ///   Its gesture is never stored.
+    /// - `Bridge(ShowPopup(p))` with `p.toggle`: open: return and hide, its
+    ///   gesture is never stored. Closed: nothing; after
+    ///   [`Shell::with_toggle_opening`] instead open with the context
+    ///   `{p.target, p.gesture}` and the open sequence.
     /// - `Bridge(ShowPopup(p))` with `p.source == "hotkey"` and no toggle:
     ///   open if closed, else `Raise` first; the context becomes
     ///   `{p.target, p.gesture}` (replacing any old one); then the open sequence.
@@ -522,11 +563,12 @@ impl Shell {
     ///   (an empty map included). Keys are dotted paths in the
     ///   `{"config": ..}` snapshot, see `config_model::ConfigDoc`.
     /// - `Bridge(Stopped | StopFailed(_) | AnotherInstance)`: exit.
-    /// - `Dismiss`, `CloseRequest`: open: hide.
+    /// - `Dismiss`, `CloseRequest`: open: return and hide.
+    /// - `ToSettings`: open: hide.
     /// - `FocusLost`: open and the focus-loss flag on: hide, storing `now` as
     ///   the focus-loss hide time.
-    /// - `TrayToggle`: open: hide. Closed: if a focus-loss hide time is stored
-    ///   and `now - time <= TRAY_GUARD_MS`, nothing (the stored time stays);
+    /// - `TrayToggle`: open: return and hide. Closed: if a focus-loss hide
+    ///   time is stored and `now - time <= TRAY_GUARD_MS`, nothing (the stored time stays);
     ///   else open with an empty context and the open sequence.
     /// - `Pick { id, picked_ms }`: only while open. The context is captured
     ///   first, then the effects `AllowForeground`, `Hide` (a hide as above),
@@ -539,8 +581,8 @@ impl Shell {
     /// - `PickMany { ids, picked_ms }`: follows `Pick`, sending
     ///   `PasteClipsTo`.
     /// - `PickPermanent { id, picked_ms }`: only while open. The context is
-    ///   captured, then the effects `AllowForeground` and `Hide` (a hide as
-    ///   above), nothing more now, also with a target: the exec waits as
+    ///   captured, then the effects `AllowForeground` and a return and hide,
+    ///   nothing more now, also with a target: the exec waits as
     ///   pending and [`Shell::tick`] sends
     ///   `ExecPermanent(id, target, picked_ms, gesture)` (without a target the
     ///   daemon pastes into the foreground window). Any open drops it, like a
@@ -557,6 +599,7 @@ impl Shell {
         match event {
             Event::Bridge(bridge) => self.on_bridge(bridge),
             Event::Dismiss => self.on_dismiss(),
+            Event::ToSettings => self.on_to_settings(),
             Event::FocusLost => self.on_focus_lost(now),
             Event::CloseRequest => self.on_close_request(),
             Event::TrayToggle => self.on_tray_toggle(now),

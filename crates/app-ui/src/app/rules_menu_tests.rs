@@ -2,6 +2,7 @@
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+use clipmonger_ipc::proto::methods::ShowPopupEvent;
 use serde_json::{json, Value};
 
 use super::rules_test_rig::Window;
@@ -245,4 +246,34 @@ fn a_clip_without_a_source_or_a_permanent_clip_offers_no_rules() {
             "tabs={tabs}"
         );
     }
+}
+
+/// Open the popup as a hotkey press over program 7 would.
+fn press(popup: &mut Popup) {
+    popup.app.on_bridge(UiEvent::ShowPopup(ShowPopupEvent {
+        source: "hotkey".into(),
+        target: Some(7),
+        ..ShowPopupEvent::default()
+    }));
+}
+
+#[test]
+fn moving_to_settings_does_not_return_to_the_old_program() {
+    let mut popup = Popup::with_clip(true, Some("Firefox"));
+    press(&mut popup);
+    popup.app.open_program_rules("Firefox".into());
+    assert!(!popup.app.desired().popup_open);
+    assert_eq!(popup.app.returned_to, None, "program rules");
+
+    let mut popup = Popup::with_clip(true, None);
+    press(&mut popup);
+    popup.app.open_group_export("Work");
+    assert!(!popup.app.desired().popup_open);
+    assert_eq!(popup.app.returned_to, None, "group export");
+
+    // A started paste queue closes the popup to paste into that program.
+    let mut popup = Popup::with_clip(true, None);
+    press(&mut popup);
+    popup.app.on_bridge(UiEvent::QueueStarted);
+    assert_eq!(popup.app.returned_to, Some(7), "queue started");
 }

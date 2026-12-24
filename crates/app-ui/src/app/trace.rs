@@ -81,7 +81,7 @@ pub fn open_source(event: &Event) -> &'static str {
 #[must_use]
 pub fn hide_reason(event: &Event) -> &'static str {
     match event {
-        Event::Dismiss => "dismiss",
+        Event::Dismiss | Event::ToSettings => "dismiss",
         Event::FocusLost => "focus_lost",
         Event::CloseRequest => "close_request",
         Event::Bridge(UiEvent::ShowPopup(_)) => "toggle",
