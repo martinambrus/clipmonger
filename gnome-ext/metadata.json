@@ -1,7 +1,8 @@
 {
   "uuid": "clipmonger@extensions.clipmonger.dev",
   "name": "Clipmonger",
-  "description": "Clipmonger capture/hotkey relay (history lives in the daemon)",
+  "description": "Clipboard history with Clipmonger. The extension reads and writes your clipboard and passes what it reads only to the Clipmonger program on the same computer. It needs that program.",
+  "url": "https://github.com/martinambrus/clipmonger",
   "shell-version": ["46", "47", "48", "49", "50", "51"],
   "settings-schema": "org.gnome.shell.extensions.clipmonger",
   "version": 2
