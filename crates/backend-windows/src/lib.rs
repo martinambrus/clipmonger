@@ -26,6 +26,7 @@ pub mod formats;
 pub mod helper;
 pub mod hotkeys;
 pub mod html;
+pub mod keys;
 #[cfg(windows)]
 pub mod live;
 pub mod monitor;
@@ -43,6 +44,8 @@ pub use autostart::WinAutostart;
 pub use capture_policy::CapturePolicy;
 pub use foreground::{current_process_integrity, target_integrity, Integrity};
 pub use hotkeys::WinHotkeys;
+#[cfg(windows)]
+pub use keys::WinKeys;
 pub use monitor::{SelfWriteProbe, WinMonitor};
 pub use paste::WinPaste;
 /// Elevated-helper spawn/auth primitives (Windows only; the runas served

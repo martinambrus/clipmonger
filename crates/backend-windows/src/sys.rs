@@ -2883,6 +2883,23 @@ pub(crate) mod task {
     }
 }
 
+/// `VkKeyScanExW` for `ch` in the keyboard layout of `hwnd`'s thread: the
+/// virtual key in the low byte, the shift state it needs in the high byte, or
+/// -1 when the layout lacks the character.
+#[cfg(windows)]
+pub(crate) fn key_for_char(ch: char, hwnd: i64) -> i16 {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, VkKeyScanExW};
+    let Ok(unit) = u16::try_from(u32::from(ch)) else {
+        return -1;
+    };
+    // Safety: both calls only query; a stale handle yields thread 0, which
+    // names the calling thread's layout.
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd as HWND, std::ptr::null_mut());
+        VkKeyScanExW(unit, GetKeyboardLayout(thread))
+    }
+}
+
 /// Send virtual-key edges with explicit flags, including extended Insert.
 /// Release any keys left down if Windows accepts only part of the batch.
 #[cfg(windows)]
@@ -2924,7 +2941,7 @@ pub(crate) fn send_key_events(events: &[(u16, u32)]) -> std::result::Result<(), 
             }
         }
     }
-    Err("SendInput refused paste chord".into())
+    Err("SendInput refused the keys".into())
 }
 
 #[cfg(windows)]

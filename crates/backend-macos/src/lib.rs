@@ -46,7 +46,7 @@ pub use live::MacLive;
 pub use monitor::{MacMonitor, MonitorOpts};
 pub use paste::{
     accessibility_trusted, secure_input_enabled, wait_modifiers_released, ClipboardWriteHook,
-    MacPaste,
+    MacKeys, MacPaste,
 };
 pub use transfer::MacTransfer;
 
