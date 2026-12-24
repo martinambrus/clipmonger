@@ -404,6 +404,7 @@ pub(crate) fn guard_text(payloads: &[(String, Vec<u8>)]) -> Option<Vec<u8>> {
 }
 
 /// What a restore would put back, taken without writing.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn snapshot_clipboard<B: ClipBackend>(
     backend: &mut B,
     ids: &[u32],
