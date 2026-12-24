@@ -274,7 +274,10 @@ fn import_part(ui: &mut egui::Ui, panel: &mut Panel, send: &mut Vec<UiCmd>) {
     }
     progress(ui, panel, false, send);
     if let Some(outcome) = &panel.import_outcome {
-        show_outcome(ui, outcome);
+        let shown = ui.scope(|ui| show_outcome(ui, outcome)).response;
+        if std::mem::take(&mut panel.reveal_import) {
+            shown.scroll_to_me(Some(egui::Align::TOP));
+        }
     }
 }
 
@@ -285,7 +288,11 @@ fn summary(ui: &mut egui::Ui, panel: &mut Panel, checked: &Checked, send: &mut V
         .as_str()
         .unwrap_or_default()
         .to_string();
-    ui.label(strings::text("transfer.summary_of").replace("{path}", &path));
+    let heading = ui.label(strings::text("transfer.summary_of").replace("{path}", &path));
+    // A result takes the place of the summary it came from.
+    if panel.import_outcome.is_none() && std::mem::take(&mut panel.reveal_import) {
+        heading.scroll_to_me(Some(egui::Align::TOP));
+    }
     let clips = matches!(checked.request, Request::Plan { .. });
     if clips {
         clip_summary(ui, &checked.reply, false);
@@ -389,6 +396,9 @@ fn refusals(ui: &mut egui::Ui, title: &str, reasons: &Value) {
         for (reason, count) in reasons {
             let count = count.as_u64().unwrap_or(0);
             ui.label(format!("{}: {count}", refusal_text(reason)));
+            if reason == "history_limit" && count > 0 {
+                ui.label(strings::text("transfer.history_limit_hint"));
+            }
         }
     });
 }
