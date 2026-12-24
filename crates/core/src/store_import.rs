@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use super::{
     db_err, enforce_limits, i64_from_u64, i64_from_usize, native_id_of, now_ms, put_title,
-    readonly_err, validate_db_keys, Connection, CoreError, Store, TransactionBehavior,
+    readonly_err, validate_db_keys, write_tx, Connection, CoreError, Store, TransactionBehavior,
     INLINE_LIMIT, LEFTOVER_INTENTS, PICTURE_ONLY, TOMBSTONE_MS,
 };
 use crate::policy::Limits;
@@ -63,9 +63,9 @@ impl Store {
         }
         // Loads the old identities without holding the lock throughout.
         self.import_snapshot(legacy)?;
-        let mut conn = self.lock();
+        let conn = self.lock();
         // Dropped without a commit, which rolls the trial run back.
-        let tx = conn.transaction().map_err(|e| db_err(&e))?;
+        let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
         validate_db_keys(&tx)?;
         enforce_limits(&tx, limits)?;
         self.read_snapshot(&tx, legacy)
