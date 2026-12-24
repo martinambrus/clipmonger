@@ -104,6 +104,12 @@ impl LiveSelection for WatchedSelection<'_> {
         self.probe.read.fetch_add(1, Ordering::SeqCst);
         self.inner.read(mime, max)
     }
+    fn holds(&self, token: &str) -> bool {
+        match self.probe.sequence {
+            Some(sequence) => sequence.to_string() == token,
+            None => self.inner.holds(token),
+        }
+    }
     fn recall(&mut self, token: &str) -> bool {
         if self.probe.any_token {
             self.stale = super::event_token(&self.event).as_deref() != Some(token);
@@ -389,6 +395,27 @@ fn a_refused_clipboard_is_not_read_when_a_clip_is_removed() {
         .unwrap()
         .event()
         .clone();
+    desk.state.note_refused("x11", &event);
+    let reply = desk.delete(id);
+    assert_eq!(desk.probe.read.load(Ordering::SeqCst), 0);
+    desk.assert_kept(&reply, "secret");
+}
+
+/// An X11 look names no change: the window owning the clipboard says that it
+/// still holds the copy a rule refused.
+#[test]
+fn a_copy_refused_on_x11_is_not_read_when_a_clip_is_removed() {
+    let Some(mut desk) = desk("live-refused-x11") else {
+        return;
+    };
+    let id = desk.copy(&text("secret"));
+    desk.copy(&text("other"));
+    desk.app.write(&text("secret")).unwrap();
+    let event = loop {
+        if let Some(event) = desk.monitor.poll(Duration::from_secs(2)).unwrap().pop() {
+            break event;
+        }
+    };
     desk.state.note_refused("x11", &event);
     let reply = desk.delete(id);
     assert_eq!(desk.probe.read.load(Ordering::SeqCst), 0);

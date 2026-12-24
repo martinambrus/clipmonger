@@ -74,6 +74,17 @@ pub trait LiveSelection {
         false
     }
 
+    /// Whether this is the content an earlier observation named `token`. A
+    /// look that reads nothing: `true` keeps the content unread.
+    fn holds(&self, token: &str) -> bool {
+        let event = self.event();
+        match (&event.selection_indicator, event.native_sequence) {
+            (Some(indicator), _) => indicator == token,
+            (None, Some(sequence)) => sequence.to_string() == token,
+            (None, None) => false,
+        }
+    }
+
     /// Put `with` on the clipboard only while it still holds this content.
     fn replace_if_unchanged(self: Box<Self>, with: Replacement<'_>) -> Replaced;
 }
