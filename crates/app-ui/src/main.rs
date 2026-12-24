@@ -499,11 +499,15 @@ fn windows_tray_poll(
         if tray_logic::tip_changed(&shown, &now, relabel) {
             let tip = tray_logic::status_tip(&now);
             let name = strings::text("tray.tooltip");
-            let _ = tray.set_tooltip(Some(if tip.is_empty() {
+            let tip = if tip.is_empty() {
                 name.to_string()
             } else {
                 format!("{name}\n{tip}")
-            }));
+            };
+            #[cfg(windows)]
+            clipmonger_app_ui::windows_notice::set_tip(&tip);
+            #[cfg(target_os = "macos")]
+            let _ = tray.set_tooltip(Some(tip));
         }
         if *permanents != listed || now.queued != shown.queued || update || relabel {
             let (menu, item) = native_menu(now, permanents);
