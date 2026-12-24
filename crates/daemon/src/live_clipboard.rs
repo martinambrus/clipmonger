@@ -256,6 +256,21 @@ impl DaemonState {
         self.offer_clear(origin, event, text, false);
     }
 
+    /// A refused copy offered again without its mark: without a token, only
+    /// its own text can tell that it is still there.
+    pub(super) fn note_offered_again(
+        &self,
+        origin: &str,
+        event: &clipmonger_platform::types::CaptureEvent,
+        payloads: &[(String, Vec<u8>)],
+    ) {
+        let text = ["text/plain;charset=utf-8", "text/plain"]
+            .iter()
+            .find_map(|mime| payloads.iter().find(|(name, _)| name == mime))
+            .map(|(_, bytes)| sensitive_text_hash(bytes));
+        self.offer_clear(origin, event, text, false);
+    }
+
     fn offer_clear(
         &self,
         origin: &str,
