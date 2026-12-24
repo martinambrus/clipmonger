@@ -41,6 +41,8 @@ pub(super) struct SetsClicks {
     pub edit: Option<Uuid>,
     /// Copy a clip into a permanent group.
     pub make_permanent: Option<Uuid>,
+    /// Run this macro on this clip.
+    pub run_macro: Option<(Uuid, Uuid)>,
     /// Export the permanent group of this name alone.
     pub export_group: Option<String>,
     /// Show the text fetched for the context menu.
@@ -442,6 +444,12 @@ impl PopupApp {
             |group| format!("[{group}] {}", row.preview),
         );
         let (truncated, cut) = row.display_label(self.preview_width, self.preview_lines);
+        // A search lists permanent clips as rows too.
+        let marked = row
+            .group
+            .is_some()
+            .then(|| self.macro_row_hint(row.id, hint.map(str::to_owned)));
+        let hint = marked.as_ref().map_or(hint, Option::as_deref);
         let image = row.kind == clipmonger_core::store::CompactKind::Image;
         let swatch = super::colour_ui::compact_colour(row);
         let number = self.marks.number(row.id);
@@ -504,6 +512,7 @@ impl PopupApp {
                     clicks.make_permanent = Some(row.id);
                     ui.close();
                 }
+                clicks.run_macro = self.macro_menu(ui, row.id).or(clicks.run_macro);
                 clicks.show_qr |= self.qr_menu_item(ui, row.id, super::qr_ui::picture_only(row));
                 clicks.paste_as = self.paste_as_menu(ui, row.id).or(clicks.paste_as);
                 let source = row.facts.source_app.as_deref();
@@ -559,6 +568,9 @@ impl PopupApp {
         }
         if let Some(id) = clicks.edit {
             self.open_editor(id);
+        }
+        if let Some((id, clip)) = clicks.run_macro {
+            self.pick_macro(id, clip);
         }
     }
 }

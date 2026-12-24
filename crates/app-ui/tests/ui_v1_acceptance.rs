@@ -843,6 +843,7 @@ fn tray_menu_entries_match_seg09_s7_with_separators() {
     // Label-swap pause is kept (U1-F6): paused shows the resume id.
     let paused = tray_logic::TrayInputs {
         queued: 0,
+        macro_running: false,
         paused: true,
         degraded: false,
         attached: true,
@@ -885,6 +886,7 @@ fn tray_paused_maps_to_platform_paused_state() {
         &mut tray,
         &tray_logic::TrayInputs {
             queued: 0,
+            macro_running: false,
             paused: true,
             degraded: false,
             attached: true,

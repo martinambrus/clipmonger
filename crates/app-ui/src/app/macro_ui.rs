@@ -1,0 +1,375 @@
+//! Macros in the running UI: the question before a program starts, the macro
+//! that runs, what a macro asks the windows to do, and the popup's ways to
+//! start one.
+
+use std::time::{Duration, Instant};
+
+use clipmonger_core::model::PermanentKind;
+use clipmonger_ipc::proto::methods::ShowPopupEvent;
+use clipmonger_ipc::proto::IpcError;
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::{now_ms, HotkeyCycle, PopupApp};
+use crate::ipc_bridge::{UiCmd, UiEvent};
+use crate::macro_text::{reason, visible};
+use crate::shell::Event;
+use crate::strings;
+
+/// Run takes no click or key for this long, so that input meant for what was
+/// there before starts nothing.
+const ARM_DELAY: Duration = Duration::from_millis(500);
+
+/// The daemon's question about one program.
+#[derive(Debug)]
+struct Question {
+    id: String,
+    name: String,
+    command: String,
+    /// What the program gets and does, as catalog ids.
+    effects: Vec<&'static str>,
+    /// When the form was first painted, or the window got the focus.
+    shown_at: Option<Instant>,
+    had_focus: bool,
+    /// The popup was hidden before the question.
+    opened: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct MacroState {
+    question: Option<Question>,
+    /// Name of the macro that runs.
+    pub(super) running: Option<String>,
+    /// The popup asked for a macro that has not started yet.
+    pub(super) picked: bool,
+    /// The macro that runs was picked in the popup.
+    from_popup: bool,
+}
+
+impl MacroState {
+    pub(super) fn asking(&self) -> bool {
+        self.question.is_some()
+    }
+
+    /// The popup has the keyboard focus.
+    pub(super) fn focused(&mut self) {
+        if let Some(question) = &mut self.question {
+            if !question.had_focus {
+                question.had_focus = true;
+                question.shown_at = Some(Instant::now());
+            }
+        }
+    }
+}
+
+impl PopupApp {
+    /// Show the popup as a request does, or bring the open one forward.
+    fn show_for_macro(&mut self) {
+        self.feed(Event::Bridge(UiEvent::ShowPopup(ShowPopupEvent {
+            source: "request".to_string(),
+            ..ShowPopupEvent::default()
+        })));
+    }
+
+    /// The `macro.confirm` push.
+    pub(super) fn ask_about_program(&mut self, params: &Value) {
+        let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
+        let flag = |key: &str| params.get(key).and_then(Value::as_bool) == Some(true);
+        if text("id").is_empty() {
+            return;
+        }
+        let mut effects = Vec::new();
+        if flag("shell") {
+            effects.push("macro.confirm_shell");
+        }
+        if flag("input") {
+            effects.push("macro.confirm_input");
+        }
+        effects.push(match text("output") {
+            "paste" => "macro.confirm_paste",
+            "clipboard" => "macro.confirm_clipboard",
+            _ => "macro.confirm_stays",
+        });
+        let was_open = self.shell.desired().popup_open;
+        let opened = self
+            .macros
+            .question
+            .take()
+            .map_or(!was_open, |question| question.opened);
+        self.show_for_macro();
+        self.pending_click = None;
+        self.cycle = HotkeyCycle::Off;
+        self.macros.question = Some(Question {
+            id: text("id").to_string(),
+            name: visible(text("name")),
+            command: visible(text("command")),
+            effects,
+            shown_at: None,
+            had_focus: false,
+            opened,
+        });
+    }
+
+    /// Take the form away and leave the window as it was before it.
+    fn close_question(&mut self) -> Option<String> {
+        let question = self.macros.question.take()?;
+        if question.opened {
+            self.feed(Event::Dismiss);
+        } else {
+            self.focus_search = true;
+        }
+        Some(question.id)
+    }
+
+    fn answer_program(&mut self, run: bool) {
+        if let Some(id) = self.close_question() {
+            self.send(UiCmd::MacroAnswer(id, run));
+        }
+    }
+
+    /// Say no to an open question; nothing without one.
+    pub(super) fn refuse_program(&mut self) {
+        self.answer_program(false);
+    }
+
+    /// The form in place of the popup's contents. Enter and Escape cancel
+    /// wherever the focus is; Run needs a click, or Tab and Space.
+    pub(super) fn render_confirm(&mut self, ui: &mut egui::Ui) {
+        let cancel_key = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Escape,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })
+        });
+        let Some(question) = &mut self.macros.question else {
+            return;
+        };
+        let first = question.shown_at.is_none();
+        let shown_at = *question.shown_at.get_or_insert_with(Instant::now);
+        let left = ARM_DELAY.saturating_sub(shown_at.elapsed());
+        ui.strong(strings::text("macro.confirm_title"));
+        ui.label(strings::text("macro.confirm_name").replace("{name}", &question.name));
+        for effect in &question.effects {
+            ui.label(strings::text(effect));
+        }
+        let buttons = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
+        egui::ScrollArea::vertical()
+            .id_salt("macro_command")
+            .max_height((ui.available_height() - buttons).max(40.0))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&question.command).monospace())
+                        .wrap()
+                        .selectable(false),
+                );
+            });
+        let (mut cancel, mut run) = (cancel_key, false);
+        ui.horizontal_wrapped(|ui| {
+            let button = ui.button(strings::text("macro.confirm_cancel"));
+            if first || ui.memory(|memory| memory.focused().is_none()) {
+                button.request_focus();
+            }
+            focus_ring(ui, &button);
+            cancel |= button.clicked();
+            let button = ui.add_enabled(
+                left.is_zero(),
+                egui::Button::new(strings::text("macro.confirm_run")),
+            );
+            focus_ring(ui, &button);
+            run = button.clicked();
+        });
+        if !left.is_zero() {
+            ui.ctx().request_repaint_after(left);
+        }
+        if cancel {
+            // The same Escape must not go on to close a popup that stays.
+            self.qr.hold_escape();
+            self.answer_program(false);
+        } else if run {
+            self.answer_program(true);
+        }
+    }
+
+    /// The `macro.state` push.
+    pub(super) fn macro_state(&mut self, params: &Value) {
+        let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
+        let (name, code) = (text("name"), text("code"));
+        match text("state") {
+            "running" => {
+                self.macros.running = Some(name.to_string());
+                self.macros.from_popup = std::mem::take(&mut self.macros.picked);
+            }
+            state => {
+                self.macros.running = None;
+                // The macro is over, so there is nothing to answer.
+                self.close_question();
+                if state == "failed" {
+                    self.macros.picked = false;
+                    let notice = notice(name, code);
+                    self.feed(Event::Bridge(UiEvent::PasteFailed(notice)));
+                } else if state == "stopped" && self.shell.desired().popup_open {
+                    let notice = notice(name, code);
+                    self.feed(Event::Bridge(UiEvent::Error(notice)));
+                }
+            }
+        }
+    }
+
+    /// A refused `permanent.exec`: a macro's reason comes from the catalog.
+    pub(super) fn exec_failed(&mut self, id: Uuid, error: IpcError) {
+        let name = self.config.lock().ok().and_then(|config| {
+            config
+                .perm_vm
+                .permanents
+                .iter()
+                .find(|clip| clip.id == id && clip.kind == PermanentKind::Macro)
+                .map(|clip| clip.name.clone())
+        });
+        match name {
+            Some(name) => {
+                self.macros.picked = false;
+                let notice = notice(&name, &error.code);
+                self.feed(Event::Bridge(UiEvent::PasteFailed(notice)));
+            }
+            None => self.feed(Event::Bridge(UiEvent::ExecFailed(id, error))),
+        }
+    }
+
+    /// The `ui.open` push.
+    pub(super) fn open_for_macro(&mut self, params: &Value) {
+        let text = |key: &str| params.get(key).and_then(Value::as_str);
+        match text("window") {
+            Some("settings") => {
+                let tab = if text("tab") == Some("permanent") {
+                    "PermanentClips"
+                } else {
+                    "History"
+                };
+                self.open_settings(Some(tab));
+                self.settings_raise = true;
+            }
+            Some("editor") => {
+                if let Some(clip) = text("clip").and_then(|id| Uuid::parse_str(id).ok()) {
+                    self.show_for_macro();
+                    self.open_editor(clip);
+                }
+            }
+            Some("popup") => {
+                // A macro that a hotkey started had no popup to keep open.
+                if params.get("stay_open").and_then(Value::as_bool) == Some(true)
+                    && !std::mem::take(&mut self.macros.from_popup)
+                {
+                    return;
+                }
+                self.show_for_macro();
+                if let Some(search) = text("search") {
+                    self.vm.query = search.to_string();
+                    self.reconcile_query();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the macro `id` works on a clicked history clip.
+    fn needs_clip(&self, id: Uuid) -> Option<bool> {
+        let config = self.config.lock().ok()?;
+        let clip = config
+            .perm_vm
+            .permanents
+            .iter()
+            .find(|clip| clip.id == id && clip.kind == PermanentKind::Macro)?;
+        Some(clipmonger_macrolib::parse(&clip.body).needs().clicked)
+    }
+
+    /// A permanent picked in one of the popup's lists.
+    pub(super) fn pick_permanent(&mut self, id: Uuid) {
+        match self.needs_clip(id) {
+            // Only a history clip's menu has a clip to give it.
+            Some(true) => {
+                let why = reason("needs_clip").to_string();
+                self.feed(Event::Bridge(UiEvent::Error(why)));
+            }
+            is_macro => {
+                self.macros.picked = is_macro.is_some();
+                self.feed(Event::PickPermanent {
+                    id,
+                    picked_ms: now_ms(),
+                });
+            }
+        }
+    }
+
+    pub(super) fn pick_macro(&mut self, id: Uuid, clip: Uuid) {
+        self.macros.picked = true;
+        self.feed(Event::PickMacro {
+            id,
+            clip,
+            picked_ms: now_ms(),
+        });
+    }
+
+    /// The "Run macro" submenu of the history clip `clip`: the macros that
+    /// work on a clicked clip. Returns the macro and clip picked.
+    pub(super) fn macro_menu(&self, ui: &mut egui::Ui, clip: Uuid) -> Option<(Uuid, Uuid)> {
+        let macros: Vec<(Uuid, String)> = {
+            let config = self.config.lock().ok()?;
+            let shown = config.perm_vm.group_names();
+            config
+                .perm_vm
+                .permanents
+                .iter()
+                .filter(|entry| {
+                    entry.kind == PermanentKind::Macro
+                        && shown.contains(&entry.group)
+                        && clipmonger_macrolib::parse(&entry.body).needs().clicked
+                })
+                .map(|entry| (entry.id, entry.name.clone()))
+                .collect()
+        };
+        if macros.is_empty() {
+            return None;
+        }
+        let mut picked = None;
+        ui.menu_button(strings::text("popup.run_macro"), |ui| {
+            for (id, name) in &macros {
+                if ui.button(name).clicked() {
+                    picked = Some((*id, clip));
+                    ui.close();
+                }
+            }
+        });
+        picked
+    }
+
+    /// The hint of a search result that is a permanent clip.
+    pub(super) fn macro_row_hint(&self, id: Uuid, key: Option<String>) -> Option<String> {
+        let is_macro = self.needs_clip(id).is_some();
+        strings::macro_hint(is_macro, key)
+    }
+}
+
+/// egui's own focus style is too faint to tell which button a key would press.
+fn focus_ring(ui: &egui::Ui, button: &egui::Response) {
+    if button.has_focus() {
+        ui.painter().rect_stroke(
+            button.rect.expand(2.0),
+            4.0,
+            egui::Stroke::new(1.5, ui.visuals().strong_text_color()),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+fn notice(name: &str, code: &str) -> String {
+    strings::text("macro.notice")
+        .replace("{name}", &visible(name))
+        .replace("{reason}", reason(code))
+}

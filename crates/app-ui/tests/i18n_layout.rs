@@ -362,6 +362,23 @@ fn popup(scale: f32, sets: bool) -> BTreeSet<String> {
 
     let mut rig = Rig::new(WindowKind::Popup, scale, sets);
     rig.fill();
+    let name = "a macro with a very long name ".repeat(4);
+    rig.push(UiEvent::MacroState(
+        json!({"state": "running", "name": name}),
+    ));
+    rig.check(&format!("popup {layout} macro running"));
+    rig.push(UiEvent::MacroState(
+        json!({"state": "stopped", "code": "extension_outdated", "name": name}),
+    ));
+    rig.check(&format!("popup {layout} macro stopped"));
+    rig.push(UiEvent::MacroConfirm(json!({
+        "id": "q", "name": name, "shell": true, "input": true, "output": "clipboard",
+        "command": format!("a-program {}", "--a-long-option=/a/long/path ".repeat(40)),
+    })));
+    rig.check(&format!("popup {layout} macro question"));
+
+    let mut rig = Rig::new(WindowKind::Popup, scale, sets);
+    rig.fill();
     rig.input.push(egui::Event::Text("word".to_string()));
     rig.frame();
     rig.check(&format!("popup {layout} searching"));

@@ -570,15 +570,16 @@ impl DaemonState {
         self.publish_event_with(MACRO_STATE_TOPIC, state);
     }
 
-    /// Held for a UI that is still starting.
+    /// Starts the UI like the popup when none listens, and holds the event
+    /// for it.
     pub(crate) fn publish_ui_open(&self, window: serde_json::Value) {
         let hub = self
             .popup
             .lock()
             .ok()
             .and_then(|trigger| trigger.hub.clone());
-        if let Some(hub) = hub {
-            let _ = hub.publish_or_hold(UI_OPEN_TOPIC, window);
+        if hub.is_some_and(|hub| hub.publish_or_hold(UI_OPEN_TOPIC, window) == 0) {
+            self.spawn_ui();
         }
     }
 
@@ -1668,6 +1669,13 @@ mod tests {
             state.trigger_popup(PopupSource::Request),
             "the UI is there now"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_window_a_macro_asks_for_without_a_ui_starts_one() {
+        let (state, _sock, launches) = served("ui-open").await;
+        state.publish_ui_open(json!({"window": "settings"}));
+        assert_eq!(launches.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

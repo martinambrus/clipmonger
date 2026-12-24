@@ -7,6 +7,7 @@ use clipmonger_platform::types::TrayEvent;
 fn inputs_for(paused: bool) -> tray_logic::TrayInputs {
     tray_logic::TrayInputs {
         queued: 0,
+        macro_running: false,
         paused,
         degraded: false,
         attached: true,
@@ -138,6 +139,7 @@ fn linux_icon_pixmaps_are_square_argb_and_differ_by_state() {
     assert_ne!(paused, normal);
     let degraded = linux_tray::icon_pixmaps(&tray_logic::TrayInputs {
         queued: 0,
+        macro_running: false,
         paused: false,
         degraded: true,
         attached: true,
@@ -147,6 +149,7 @@ fn linux_icon_pixmaps_are_square_argb_and_differ_by_state() {
     assert_ne!(degraded, paused);
     let detached = linux_tray::icon_pixmaps(&tray_logic::TrayInputs {
         queued: 0,
+        macro_running: false,
         paused: false,
         degraded: false,
         attached: false,

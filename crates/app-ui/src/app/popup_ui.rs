@@ -369,10 +369,7 @@ impl PopupApp {
                     config.perm_source = Some(config.perm_vm.active_group);
                 }
             }
-            popup::VmEffect::ExecPermanent(id) => self.feed(Event::PickPermanent {
-                id,
-                picked_ms: now_ms(),
-            }),
+            popup::VmEffect::ExecPermanent(id) => self.pick_permanent(id),
             popup::VmEffect::Edit(id) => self.open_editor(id),
         }
     }
@@ -496,6 +493,7 @@ impl PopupApp {
     }
 
     /// Forward special keys to the view-model; typing stays in the field.
+    #[allow(clippy::too_many_lines)]
     fn handle_keys(
         &mut self,
         ctx: &egui::Context,
@@ -556,6 +554,11 @@ impl PopupApp {
                 continue;
             }
             let permanent = self.permanent_view();
+            // Stopping comes before closing.
+            if name == "Escape" && unmodified && !repeat && self.macros.running.is_some() {
+                self.send(ipc_bridge::UiCmd::MacroStop);
+                continue;
+            }
             if name == "Backspace" && unmodified {
                 self.vm.query.pop();
                 self.reconcile_query();
@@ -733,7 +736,7 @@ impl PopupApp {
         }
     }
 
-    fn reconcile_query(&mut self) {
+    pub(super) fn reconcile_query(&mut self) {
         if self.permanent_view() {
             if let Ok(mut config) = self.config.lock() {
                 config.perm_vm.selected = 0;
@@ -844,6 +847,12 @@ impl PopupApp {
         if !self.marks.is_empty() {
             ui.label(strings::counted("popup.selected", self.marks.len()));
         }
+        if let Some(name) = &self.macros.running {
+            ui.label(
+                strings::text("popup.macro_running")
+                    .replace("{name}", &crate::macro_text::visible(name)),
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(self.vm.status_line());
             if self.vm.clear_offered() {
@@ -911,6 +920,12 @@ impl PopupApp {
     #[allow(clippy::too_many_lines)]
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
         self.qr.begin_frame();
+        if self.macros.asking() {
+            self.pending_click = None;
+            egui::CentralPanel::default().show(ui, |ui| self.render_confirm(ui));
+            self.grow_popup(ui.ctx());
+            return;
+        }
         if self.qr.visible() {
             self.pending_click = None;
             egui::CentralPanel::default().show(ui, |ui| self.render_qr(ui));
@@ -955,6 +970,7 @@ impl PopupApp {
         let mut edit_row: Option<uuid::Uuid> = None;
         let mut show_qr = false;
         let mut paste_as = None;
+        let mut run_macro = None;
         // List content height minus the room above the footer. The room is
         // negative when what stands above the list already reaches the footer.
         let mut list_overflow: Option<f32> = None;
@@ -1287,7 +1303,10 @@ impl PopupApp {
                                 || legacy.as_ref().and_then(super::colour_ui::legacy_colour),
                                 super::colour_ui::compact_colour,
                             );
-                            let hint = self.vm.row_key_hint(row);
+                            let mut hint = self.vm.row_key_hint(row);
+                            if permanent_result {
+                                hint = self.macro_row_hint(clip_id, hint);
+                            }
                             let response =
                                 hinted_row(ui, selected, hint.as_deref(), |ui, color| {
                                     super::marks_ui::mark_number(ui, number, color);
@@ -1393,6 +1412,7 @@ impl PopupApp {
                                     make_permanent_row = Some(clip_id);
                                     ui.close();
                                 }
+                                run_macro = self.macro_menu(ui, clip_id).or(run_macro);
                                 let no_text = compact.as_ref().map_or_else(
                                     || {
                                         legacy.as_ref().is_some_and(|clip| {
@@ -1610,6 +1630,9 @@ impl PopupApp {
         }
         if let Some((id, transform)) = paste_as {
             self.pick_transformed(id, transform);
+        }
+        if let Some((id, clip)) = run_macro {
+            self.pick_macro(id, clip);
         }
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.

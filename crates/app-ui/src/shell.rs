@@ -94,6 +94,12 @@ pub enum Event {
         /// Wall-clock unix time of the pick, in milliseconds.
         picked_ms: i64,
     },
+    /// The user picked a macro to run on a history clip.
+    PickMacro {
+        id: Uuid,
+        clip: Uuid,
+        picked_ms: i64,
+    },
     /// The host confirms the popup window is hidden now.
     Hidden,
     /// Any key press in the popup.
@@ -162,6 +168,8 @@ enum Picked {
 #[derive(Clone, Copy, Debug)]
 struct PendingExec {
     id: Uuid,
+    /// The history clip a macro runs on.
+    clip: Option<Uuid>,
     picked_ms: i64,
     context: Context,
 }
@@ -462,7 +470,7 @@ impl Shell {
 
     /// Hide the popup and execute the picked permanent once the popup is
     /// confirmed hidden (see [`Shell::tick`]).
-    fn on_pick_permanent(&mut self, id: Uuid, picked_ms: i64) -> Vec<Effect> {
+    fn on_pick_permanent(&mut self, id: Uuid, clip: Option<Uuid>, picked_ms: i64) -> Vec<Effect> {
         if !self.want.popup_open {
             return Vec::new();
         }
@@ -473,6 +481,7 @@ impl Shell {
         effects.extend(self.close_popup());
         self.pending_exec = Some(PendingExec {
             id,
+            clip,
             picked_ms,
             context,
         });
@@ -587,6 +596,8 @@ impl Shell {
     ///   `ExecPermanent(id, target, picked_ms, gesture)` (without a target the
     ///   daemon pastes into the foreground window). Any open drops it, like a
     ///   pending paste.
+    /// - `PickMacro { id, clip, picked_ms }`: follows `PickPermanent`, sending
+    ///   `ExecOnClip` with the clip.
     /// - `Hidden`: only while closed; stores `now` as the confirmed-hidden time
     ///   unless one is stored already (the first confirmation counts).
     /// - `Key`: clears the error line.
@@ -610,7 +621,12 @@ impl Shell {
                 transform,
             } => self.on_pick(Picked::One(id, Some(transform)), picked_ms),
             Event::PickMany { ids, picked_ms } => self.on_pick(Picked::Many(ids), picked_ms),
-            Event::PickPermanent { id, picked_ms } => self.on_pick_permanent(id, picked_ms),
+            Event::PickPermanent { id, picked_ms } => self.on_pick_permanent(id, None, picked_ms),
+            Event::PickMacro {
+                id,
+                clip,
+                picked_ms,
+            } => self.on_pick_permanent(id, Some(clip), picked_ms),
             Event::Hidden => self.on_hidden(now),
             Event::Key => self.on_key(),
             Event::Refresh => Self::on_refresh(),
@@ -650,12 +666,15 @@ impl Shell {
             if let Some(hidden_at) = self.hidden_at {
                 if !self.want.popup_open && now >= hidden_at.saturating_add(PASTE_DELAY_MS) {
                     self.pending_exec = None;
-                    effects.push(Effect::Send(UiCmd::ExecPermanent(
-                        pending.id,
-                        pending.context.target,
-                        pending.picked_ms,
-                        pending.context.gesture,
-                    )));
+                    let Context { target, gesture } = pending.context;
+                    effects.push(Effect::Send(match pending.clip {
+                        Some(clip) => {
+                            UiCmd::ExecOnClip(pending.id, clip, target, pending.picked_ms, gesture)
+                        }
+                        None => {
+                            UiCmd::ExecPermanent(pending.id, target, pending.picked_ms, gesture)
+                        }
+                    }));
                 }
             }
         }

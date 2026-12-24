@@ -78,7 +78,11 @@ pub fn linux_menu_with(inputs: &TrayInputs, permanents: &PermanentsMenu) -> Vec<
                 .iter()
                 .map(|(id, label)| LinuxMenuRow::Clip {
                     label: escape_mnemonic(label, '_'),
-                    action: TrayAction::CopyPermanent(*id),
+                    action: if permanents.macros.contains(id) {
+                        TrayAction::RunPermanent(*id)
+                    } else {
+                        TrayAction::CopyPermanent(*id)
+                    },
                 })
                 .collect();
             if group.more > 0 {

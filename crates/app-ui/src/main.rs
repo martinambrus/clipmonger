@@ -291,6 +291,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         attached: online,
         queued: 0,
         extension_update: None,
+        macro_running: false,
     };
     let (tx, rx) = mpsc::channel::<TrayAction>();
     let (menu, pause_item) = native_menu(inputs, &tray_logic::PermanentsMenu::default());
@@ -439,7 +440,7 @@ fn permanents_submenu(permanents: &tray_logic::PermanentsMenu) -> tray_icon::men
         let sub = Submenu::new(tray_logic::escape_mnemonic(&group.label, '&'), true);
         for (id, label) in &group.clips {
             let _ = sub.append(&MenuItem::with_id(
-                format!("{}{id}", tray_logic::CLIP_MENU_PREFIX),
+                permanents.clip_menu_id(*id),
                 tray_logic::escape_mnemonic(label, '&'),
                 true,
                 None,
@@ -509,7 +510,12 @@ fn windows_tray_poll(
             #[cfg(target_os = "macos")]
             let _ = tray.set_tooltip(Some(tip));
         }
-        if *permanents != listed || now.queued != shown.queued || update || relabel {
+        if *permanents != listed
+            || now.queued != shown.queued
+            || now.macro_running != shown.macro_running
+            || update
+            || relabel
+        {
             let (menu, item) = native_menu(now, permanents);
             tray.set_menu(Some(Box::new(menu)));
             pause_item = item;
@@ -537,6 +543,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         attached: online,
         queued: 0,
         extension_update: None,
+        macro_running: false,
     };
     let mut tray = linux_tray::LinuxTray::spawn(&inputs, wake);
     TrayParts {
@@ -669,6 +676,7 @@ mod quit_request_tests {
         degraded: false,
         attached: true,
         extension_update: None,
+        macro_running: false,
     };
 
     #[test]
