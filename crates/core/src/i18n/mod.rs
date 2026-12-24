@@ -114,7 +114,42 @@ pub fn valid_tag(tag: &str) -> bool {
 /// The user's languages, most wanted first.
 #[must_use]
 pub fn system_locales() -> Vec<String> {
-    sys_locale::get_locales().collect()
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        posix_locales(|name| std::env::var(name).ok())
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        sys_locale::get_locales().collect()
+    }
+}
+
+/// The languages of a Unix session, read as gettext does. Under the C locale
+/// nothing is translated, whatever `LANGUAGE` holds: scripts set it to get
+/// English.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn posix_locales(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let set = |name| var(name).filter(|value| !value.is_empty());
+    // `sk_SK.UTF-8@euro` is the tag sk-SK.
+    let tag = |locale: &str| {
+        let name = locale.split(['.', '@']).next().unwrap_or_default();
+        name.replace('_', "-")
+    };
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(set)
+        .map(|locale| tag(&locale))
+        .filter(|locale| !matches!(locale.as_str(), "" | "C" | "POSIX"));
+    let Some(locale) = locale else {
+        return vec![ENGLISH.to_owned()];
+    };
+    let preferred = set("LANGUAGE").unwrap_or_default();
+    preferred
+        .split(':')
+        .map(tag)
+        .filter(|wanted| !wanted.is_empty())
+        .chain([locale])
+        .collect()
 }
 
 fn shipped_usable(draft: bool, debug_build: bool) -> bool {

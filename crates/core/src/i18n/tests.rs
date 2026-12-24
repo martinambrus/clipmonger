@@ -38,6 +38,39 @@ fn language_tags() {
 }
 
 #[test]
+fn unix_locale_variables() {
+    let read = |variables: &[(&str, &str)]| {
+        posix_locales(|name| {
+            let found = variables.iter().find(|(known, _)| *known == name);
+            found.map(|(_, value)| (*value).to_owned())
+        })
+    };
+    assert_eq!(read(&[("LANG", "sk_SK.UTF-8@euro")]), ["sk-SK"]);
+    assert_eq!(
+        read(&[
+            ("LC_ALL", ""),
+            ("LC_MESSAGES", "de_AT"),
+            ("LANG", "sk_SK"),
+            ("LANGUAGE", "pt_BR::fr"),
+        ]),
+        ["pt-BR", "fr", "de-AT"]
+    );
+    assert_eq!(
+        read(&[("LC_ALL", "sk_SK"), ("LC_MESSAGES", "C")]),
+        ["sk-SK"]
+    );
+    for variables in [
+        &[][..],
+        &[("LANGUAGE", "sk")],
+        &[("LC_ALL", "C"), ("LANG", "sk_SK"), ("LANGUAGE", "sk")],
+        &[("LC_MESSAGES", "C.UTF-8"), ("LANG", "sk_SK")],
+        &[("LANG", "POSIX")],
+    ] {
+        assert_eq!(read(variables), ["en"], "{variables:?}");
+    }
+}
+
+#[test]
 fn resolution() {
     let catalogs = [
         ("sk", false),
