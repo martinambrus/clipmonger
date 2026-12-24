@@ -242,8 +242,12 @@ fn a_captured_key_is_staged_and_the_default_key_removes_the_override() {
 #[test]
 fn a_key_of_another_action_is_refused_with_its_name() {
     let mut editor = Editor::new(&json!({}));
-    editor.capture("Edit", egui::Key::P, CTRL);
-    assert!(editor.says("Ctrl+P is already used by Pin or unpin. Change that key first."));
+    // A default that no system's search field also acts on: Ctrl+P, say,
+    // moves the caret on macOS and is refused for that first.
+    editor.capture("Edit", egui::Key::Enter, CTRL);
+    assert!(
+        editor.says("Ctrl+Enter is already used by Paste as plain text. Change that key first.")
+    );
     assert_eq!(editor.staged(), None);
     assert!(editor.shows("Edit", "Ctrl+E"));
     // A row key counts as used too.
