@@ -98,6 +98,17 @@ impl Merger {
         self.last.remove(key);
     }
 
+    /// Clips were removed or edited: whoever saw a copy may report it again
+    /// as a new one. The records stay, so that another bridge's late report
+    /// cannot bring the old content back.
+    pub fn release(&mut self) {
+        for (origin, _, _) in self.last.values_mut() {
+            if !origin.starts_with(HELD) {
+                origin.insert_str(0, HELD);
+            }
+        }
+    }
+
     /// Offer one observation: `origin` is `"x11"`/`"wayland"`, `key` is
     /// [`MergeKey::of`] the payloads, `payload_mimes` the offered MIME list,
     /// `at_ms` the observation clock.
@@ -326,6 +337,20 @@ mod tests {
             merger.offer("x11", "k", &mimes(&["text/plain"]), 2001),
             MergeDecision::Emit
         );
+    }
+
+    #[test]
+    fn a_released_key_is_emitted_again_only_for_who_saw_it() {
+        let mut merger = Merger::new(2000);
+        let plain = mimes(&["text/plain"]);
+        assert_eq!(merger.offer("x11", "k", &plain, 0), MergeDecision::Emit);
+        merger.hold("gnome", "skipped", &plain, 0);
+        merger.release();
+        assert!(merger.suppresses("wayland", "k", &plain, 100));
+        assert_eq!(merger.offer("x11", "k", &plain, 100), MergeDecision::Emit);
+        // A skipped copy stays held for the same observer.
+        assert!(!merger.suppresses("gnome", "skipped", &plain, 100));
+        assert!(merger.suppresses("x11", "skipped", &plain, 100));
     }
 
     #[test]

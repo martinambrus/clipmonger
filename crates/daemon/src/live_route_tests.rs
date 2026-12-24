@@ -277,3 +277,33 @@ fn a_secret_offered_again_without_its_mark_can_still_be_cleared() {
         assert_eq!(clear_refused(&state), expected, "{held}");
     }
 }
+
+/// Deleted and then copied again within the merge window: the user wants it back.
+#[cfg(linux_wayland)]
+#[test]
+fn a_clip_copied_again_right_after_its_removal_is_stored() {
+    for removal in ["delete", "several", "clear", "edit"] {
+        let (_dir, state) = fresh_state(&format!("recopy-{removal}"));
+        let copy = [("text/plain".to_string(), b"again".to_vec())];
+        assert!(state.ingest_capture("gnome", false, &copy));
+        let (method, params) = match removal {
+            "delete" => ("history.delete", json!({"clip": newest(&state)})),
+            "several" => ("history.delete", json!({"clips": [newest(&state)]})),
+            "clear" => ("history.clear", json!({})),
+            _ => (
+                "history.update",
+                json!({"clip": newest(&state), "text": "edited"}),
+            ),
+        };
+        state.handle(method, &params).unwrap();
+        // The other bridge's late report must not bring the clip back.
+        assert!(
+            !state.ingest_capture("wayland", false, &copy),
+            "{removal}: late report"
+        );
+        assert!(
+            state.ingest_capture("gnome", false, &copy),
+            "{removal}: copied again"
+        );
+    }
+}
