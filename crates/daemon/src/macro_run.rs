@@ -1397,6 +1397,7 @@ impl DaemonState {
             std::thread::sleep(POLL);
         };
         *lock(&self.macros.question) = None;
+        self.drop_confirm();
         answer
     }
 

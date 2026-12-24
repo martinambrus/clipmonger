@@ -254,6 +254,13 @@ impl EventHub {
         self.send(topic, params, true)
     }
 
+    /// Forget the event held for the next subscriber of `topic`.
+    pub fn drop_held(&self, topic: &str) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.held.remove(topic);
+        }
+    }
+
     /// Live subscribers of `topic`.
     #[must_use]
     pub fn subscribers(&self, topic: &str) -> Vec<SubscriberInfo> {
