@@ -82,6 +82,21 @@ test('a needed line the generator cannot read stops the build', () => {
   assert.throws(() => build({ 'sk.toml': '[catalog]\ndraft = "yes"\n[messages]\n' }), /sk\.toml:2/);
 });
 
+test('a header or key line the generator would not see stops the build', () => {
+  for (const source of [
+    '[ catalog ]\ndraft = true\n[messages]\n',
+    'catalog = { draft = true }\n[messages]\n',
+    'catalog.draft = true\n[messages]\n',
+    'catalog . draft = true\n[messages]\n',
+    '["catalog"]\ndraft = true\n[messages]\n',
+    '[[messages]]\n',
+    '[other]\n',
+  ]) {
+    assert.throws(() => build({ 'sk.toml': source }), /sk\.toml:1/, source);
+  }
+  assert.deepEqual(Object.keys(build({ 'sk.toml': '# x\n\n[catalog] # a\n[messages] # b\n' })), ['en', 'sk']);
+});
+
 const catalogs = {
   en: { 'paste.manual': 'manual', 'gext.shortcut_in_use': '{chord} in use', 'gext.prefs_profile_dir': 'folder' },
   sk: { 'paste.manual': 'ručne', 'gext.shortcut_in_use': '{chord} obsadená' },
