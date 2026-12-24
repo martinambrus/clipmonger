@@ -685,3 +685,67 @@ fn shift_insert_primary_transaction_restores_and_respects_user_changes() {
     transaction.finish(&mut write).unwrap();
     assert!(peer_read("text/plain", true).is_err());
 }
+
+/// Macro keys reach a real window: every byte below is what a terminal reads
+/// for the stroke. Skips without `foot` too.
+#[test]
+fn macro_keys_type_into_a_terminal() {
+    use clipmonger_backend_wayland::virtual_keyboard::VirtualKeyboard;
+    use clipmonger_platform::chord::parse;
+    use clipmonger_platform::keys::{send_strokes, KeyStroke};
+
+    let Some((_guard, _sway)) = fixture("macro_keys") else {
+        return;
+    };
+    if !have_binary("foot") {
+        eprintln!("SKIP ALL (macro_keys): foot binary not found on PATH");
+        return;
+    }
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap();
+    let (ready, typed) = (dir.join("ready"), dir.join("typed"));
+    let script = format!(
+        "stty raw -echo; : > '{}'; exec head -c 11 > '{}'",
+        ready.display(),
+        typed.display()
+    );
+    let mut foot = Command::new("foot")
+        .args(["sh", "-c", &script])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let shown = poll_until(Duration::from_secs(10), || ready.exists().then_some(()));
+    thread::sleep(Duration::from_millis(500));
+    let strokes: Vec<KeyStroke> = [
+        "a", "q", "shift+z", "Digit1", "Period", "Tab", "ctrl+c", "Enter", "ArrowUp",
+    ]
+    .iter()
+    .map(|chord| KeyStroke::from(&parse(chord).unwrap()))
+    .collect();
+    // A headless seat starts without a keyboard, so the first one uploads the
+    // built-in keymap. The second reads that back from the seat, as the
+    // compositor serialises it, and has to find the same keys there.
+    let sent = VirtualKeyboard::connect()
+        .map_err(|e| e.to_string())
+        .and_then(|mut first| {
+            let head =
+                send_strokes(&mut first, &strokes[..1], || true).map_err(|e| e.to_string())?;
+            let mut second = VirtualKeyboard::connect().map_err(|e| e.to_string())?;
+            let rest =
+                send_strokes(&mut second, &strokes[1..], || true).map_err(|e| e.to_string())?;
+            Ok(head + rest)
+        });
+    let expected = b"aqZ1.\t\x03\r\x1b[A".to_vec();
+    let got = poll_until(Duration::from_secs(5), || {
+        std::fs::read(&typed)
+            .ok()
+            .filter(|bytes| bytes.len() >= expected.len())
+    });
+    let _ = foot.kill();
+    let _ = foot.wait();
+    assert!(shown.is_some(), "foot did not start");
+    assert_eq!(sent, Ok(strokes.len()));
+    assert_eq!(got.or_else(|| std::fs::read(&typed).ok()), Some(expected));
+}

@@ -8,16 +8,22 @@
 //! [`Error::Unavailable`].
 //!
 //! The chord uses Linux evdev key codes; `KWin` maps them through the
-//! active keymap, like a real keyboard.
+//! active keymap, like a real keyboard. Macro keys are looked up in the first
+//! layout of the seat's keymap ([`crate::keys`]): which layout is active
+//! cannot be seen, so with several of them letters follow the first.
 
 use std::time::Duration;
 
+use clipmonger_platform::keys::KeyInjector;
 use clipmonger_platform::paste_policy::PasteMethod;
 use clipmonger_platform::types::{Error, Result};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput;
+
+use crate::keys::KeyTable;
+use crate::virtual_keyboard::seat_key_table;
 
 /// evdev `KEY_LEFTCTRL`.
 const KEY_LEFTCTRL: u32 = 29;
@@ -110,6 +116,8 @@ fn reason() -> String {
 pub struct FakeInput {
     queue: EventQueue<State>,
     input: OrgKdeKwinFakeInput,
+    /// Read on the first macro key; the paste chord does not need it.
+    keys: Option<KeyTable>,
 }
 
 impl FakeInput {
@@ -131,7 +139,11 @@ impl FakeInput {
         queue
             .roundtrip(&mut State)
             .map_err(|e| Error::Unavailable(format!("kwin fake input: {e}")))?;
-        Ok(Self { queue, input })
+        Ok(Self {
+            queue,
+            input,
+            keys: None,
+        })
     }
 
     /// Press and release the paste chord (`Ctrl+V`, or `Ctrl+Shift+V`).
@@ -164,6 +176,39 @@ impl FakeInput {
             .roundtrip(&mut State)
             .map_err(|e| Error::Unavailable(format!("kwin fake input: {e}")))?;
         Ok(())
+    }
+}
+
+impl FakeInput {
+    fn code(&mut self, key: &str) -> Result<u32> {
+        let keys = match self.keys.take() {
+            Some(keys) => keys,
+            None => seat_key_table()?,
+        };
+        self.keys.insert(keys).code(key)
+    }
+}
+
+/// Macro keys. As with the paste chord, `KWin` drops them without an error
+/// when it does not trust us.
+impl KeyInjector for FakeInput {
+    fn check(&mut self, key: &str) -> Result<()> {
+        self.code(key).map(drop)
+    }
+
+    fn set_key(&mut self, key: &str, down: bool) -> Result<()> {
+        let code = self.code(key)?;
+        self.input
+            .keyboard_key(code, if down { PRESSED } else { RELEASED });
+        self.queue
+            .roundtrip(&mut State)
+            .map_err(|e| Error::Unavailable(format!("kwin fake input: {e}")))?;
+        std::thread::sleep(KEY_GAP);
+        Ok(())
+    }
+
+    fn modifiers_held(&mut self) -> Result<Option<bool>> {
+        Ok(None)
     }
 }
 

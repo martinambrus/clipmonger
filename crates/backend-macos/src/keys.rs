@@ -150,6 +150,39 @@ pub fn key_code(key: &str) -> Result<u16> {
     })
 }
 
+/// The key code of a canonical key name or modifier.
+///
+/// # Errors
+///
+/// [`Error::Unsupported`] for keys without a macOS code.
+pub fn code_of(key: &str) -> Result<u16> {
+    modifier(key).map(|m| m.code).or_else(|_| key_code(key))
+}
+
+/// The modifiers held by macro keys, which every event has to carry.
+#[derive(Debug, Default)]
+pub struct KeyState {
+    flags: u64,
+}
+
+impl KeyState {
+    /// The key code and flags of one edge of `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] for keys without a macOS code.
+    pub fn event(&mut self, key: &str, down: bool) -> Result<(u16, u64)> {
+        let code = code_of(key)?;
+        let flag = modifier(key).map_or(0, |m| m.flag);
+        if down {
+            self.flags |= flag;
+        } else {
+            self.flags &= !flag;
+        }
+        Ok((code, self.flags))
+    }
+}
+
 /// Resolve a parsed chord.
 ///
 /// # Errors
@@ -242,6 +275,91 @@ mod tests {
         }
         assert!(key_code("F21").is_err());
         assert!(key_code("Digit").is_err());
+    }
+
+    #[test]
+    fn every_canonical_key_has_a_key_code() {
+        let mut keys: Vec<String> = ('a'..='z').map(String::from).collect();
+        keys.extend((0..10).map(|n| format!("Digit{n}")));
+        keys.extend((1..=20).map(|n| format!("F{n}")));
+        keys.extend(
+            [
+                "Space",
+                "Tab",
+                "Enter",
+                "Escape",
+                "Backspace",
+                "Delete",
+                "Insert",
+                "Home",
+                "End",
+                "PageUp",
+                "PageDown",
+                "ArrowUp",
+                "ArrowDown",
+                "ArrowLeft",
+                "ArrowRight",
+                "Comma",
+                "Period",
+                "Slash",
+                "Semicolon",
+                "Quote",
+                "Backquote",
+                "Backslash",
+                "Minus",
+                "Equal",
+                "BracketLeft",
+                "BracketRight",
+            ]
+            .map(String::from),
+        );
+        let mut seen = std::collections::HashSet::new();
+        for key in keys {
+            assert_eq!(parse(&key).unwrap().key, key, "not canonical");
+            let code = code_of(&key).unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert!(seen.insert(code), "{key} shares a code");
+        }
+        for name in ["ctrl", "alt", "shift", "super"] {
+            assert!(seen.insert(code_of(name).unwrap()), "{name}");
+        }
+    }
+
+    #[test]
+    fn macro_keys_carry_the_flags_held_around_them() {
+        use clipmonger_platform::keys::{send_strokes, KeyInjector, KeyStroke};
+
+        #[derive(Default)]
+        struct Fake(KeyState, Vec<(u16, bool, u64)>);
+
+        impl KeyInjector for Fake {
+            fn check(&mut self, key: &str) -> Result<()> {
+                code_of(key).map(drop)
+            }
+
+            fn set_key(&mut self, key: &str, down: bool) -> Result<()> {
+                let (code, flags) = self.0.event(key, down)?;
+                self.1.push((code, down, flags));
+                Ok(())
+            }
+
+            fn modifiers_held(&mut self) -> Result<Option<bool>> {
+                Ok(Some(false))
+            }
+        }
+
+        let mut fake = Fake::default();
+        let stroke = KeyStroke::from(&parse("ctrl+shift+v").unwrap());
+        send_strokes(&mut fake, &[stroke], || true).unwrap();
+        let mut chord = Vec::new();
+        press_sequence(
+            &resolve(&parse("ctrl+shift+v").unwrap()).unwrap(),
+            |code, down, flags| {
+                chord.push((code, down, flags));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(fake.1, chord);
     }
 
     #[test]

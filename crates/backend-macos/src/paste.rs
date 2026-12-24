@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use clipmonger_platform::chord::Chord;
+use clipmonger_platform::keys::KeyInjector;
 use clipmonger_platform::paste_policy::{guarded_restore_decision, PasteMethod};
 use clipmonger_platform::select_back::select_back;
 use clipmonger_platform::traits::{ClipboardTransfer as _, PasteEngine};
@@ -96,6 +97,40 @@ fn input_allowed() -> Result<()> {
 /// Post `chord` (modifiers down, key, release in reverse).
 fn post_chord(chord: &KeyChord) -> Result<()> {
     keys::press_sequence(chord, os::post_key)
+}
+
+/// Macro keys. The window in front gets them, so the caller watches the focus.
+#[derive(Debug, Default)]
+pub struct MacKeys {
+    held: keys::KeyState,
+}
+
+impl MacKeys {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl KeyInjector for MacKeys {
+    fn check(&mut self, key: &str) -> Result<()> {
+        keys::code_of(key)?;
+        input_allowed()
+    }
+
+    fn set_key(&mut self, key: &str, down: bool) -> Result<()> {
+        // A release is always posted: it must not leave a key down because
+        // secure input came on in between.
+        if down {
+            input_allowed()?;
+        }
+        let (code, flags) = self.held.event(key, down)?;
+        os::post_key(code, down, flags)
+    }
+
+    fn modifiers_held(&mut self) -> Result<Option<bool>> {
+        Ok(Some(os::held_modifier_flags() != 0))
+    }
 }
 
 /// Cmd+V.
@@ -433,6 +468,17 @@ mod tests {
         let chord = paste_chord();
         assert_eq!(chord.key, 9);
         assert_eq!(chord.flags(), keys::FLAG_COMMAND);
+    }
+
+    // Off macOS the stub reports no Accessibility trust.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn macro_keys_without_accessibility_press_nothing() {
+        use clipmonger_platform::keys::{send_strokes, KeyStroke};
+        let stroke = KeyStroke::from(&clipmonger_platform::chord::parse("a").unwrap());
+        let error = send_strokes(&mut MacKeys::new(), &[stroke], || true).unwrap_err();
+        assert_eq!(error.sent, 0);
+        assert!(matches!(error.error, Error::Denied(_)), "{}", error.error);
     }
 
     #[cfg(not(target_os = "macos"))]

@@ -6,28 +6,34 @@
 //! (read from a `wl_keyboard`): a different keymap makes the compositor send
 //! the focused client a new one in the middle of the chord, and GTK3 then
 //! drops the modified key. Only when the seat sends no keymap does it fall
-//! back to [`keymap_text`], which maps just the three keys of the chord.
+//! back to [`keymap_text`], a US keymap with every key a macro can name.
 //! Compositors that do not advertise the global make
 //! [`VirtualKeyboard::connect`] fail with [`Error::Unavailable`].
 //!
 //! Key codes are Linux evdev codes; the keymap names them by XKB keycode
-//! (evdev + 8), as `wl_keyboard` does.
+//! (evdev + 8), as `wl_keyboard` does. The paste chord sends fixed codes;
+//! macro keys are looked up in the uploaded keymap ([`crate::keys`]).
 
 use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::unix::fs::FileExt as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use clipmonger_platform::keys::KeyInjector;
 use clipmonger_platform::paste_policy::PasteMethod;
 use clipmonger_platform::types::{Error, Result};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_keyboard::{self, KeymapFormat, WlKeyboard};
 use wayland_client::protocol::wl_registry::WlRegistry;
-use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_seat::{self, WlSeat};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle, WEnum};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1;
+
+pub use crate::keys::keymap_text;
+use crate::keys::KeyTable;
 
 /// Interface name of the manager global.
 const MANAGER_INTERFACE: &str = "zwp_virtual_keyboard_manager_v1";
@@ -39,8 +45,6 @@ const KEY_LEFTSHIFT: u32 = 42;
 const KEY_V: u32 = 47;
 /// evdev `KEY_INSERT`.
 const KEY_INSERT: u32 = 110;
-/// XKB keycodes are evdev codes plus this offset.
-const XKB_OFFSET: u32 = 8;
 /// `wl_keyboard` key state: released.
 const RELEASED: u32 = 0;
 /// `wl_keyboard` key state: pressed.
@@ -51,6 +55,10 @@ const PRESSED: u32 = 1;
 pub const SHIFT_MASK: u32 = 1;
 /// XKB `Control` modifier mask (see [`SHIFT_MASK`]).
 pub const CONTROL_MASK: u32 = 4;
+/// XKB `Mod1` mask, which Alt sets.
+const ALT_MASK: u32 = 8;
+/// XKB `Mod4` mask, which Super sets.
+const SUPER_MASK: u32 = 64;
 /// Roundtrips to wait for the seat keyboard's `keymap` event.
 const KEYMAP_ROUNDTRIPS: usize = 3;
 /// Longest wait for the seat keyboard's `keymap` event.
@@ -68,39 +76,6 @@ pub enum Step {
     Key(u32, u32),
     /// `modifiers(depressed mask, 0, 0, 0)`.
     Modifiers(u32),
-}
-
-/// The XKB keymap the virtual keyboard uploads: `Control_L`, `Shift_L` and
-/// `v` on their usual evdev keys. The compositor compiles it, resolving the
-/// `complete` types and compatibility includes.
-#[must_use]
-pub fn keymap_text() -> String {
-    let ctrl = KEY_LEFTCTRL + XKB_OFFSET;
-    let shift = KEY_LEFTSHIFT + XKB_OFFSET;
-    let v = KEY_V + XKB_OFFSET;
-    let insert = KEY_INSERT + XKB_OFFSET;
-    format!(
-        "xkb_keymap {{\n\
-         \x20   xkb_keycodes \"clipmonger\" {{\n\
-         \x20       minimum = 8;\n\
-         \x20       maximum = 255;\n\
-         \x20       <LCTL> = {ctrl};\n\
-         \x20       <LFSH> = {shift};\n\
-         \x20       <AB04> = {v};\n\
-         \x20       <INS> = {insert};\n\
-         \x20   }};\n\
-         \x20   xkb_types \"clipmonger\" {{ include \"complete\" }};\n\
-         \x20   xkb_compatibility \"clipmonger\" {{ include \"complete\" }};\n\
-         \x20   xkb_symbols \"clipmonger\" {{\n\
-         \x20       key <LCTL> {{ [ Control_L ] }};\n\
-         \x20       key <LFSH> {{ [ Shift_L ] }};\n\
-         \x20       key <AB04> {{ [ v, V ] }};\n\
-         \x20       key <INS> {{ [ Insert ] }};\n\
-         \x20       modifier_map Control {{ <LCTL> }};\n\
-         \x20       modifier_map Shift {{ <LFSH> }};\n\
-         \x20   }};\n\
-         }};\n"
-    )
 }
 
 /// The requests for one paste chord, in order: each modifier key followed
@@ -152,10 +127,40 @@ pub fn method_steps(method: PasteMethod) -> Vec<Step> {
     steps
 }
 
+/// The requests for one edge of a macro key. A modifier also reports the
+/// mask it leaves, kept in `mask`.
+fn key_steps(
+    keys: &KeyTable,
+    mask: &mut u32,
+    key: &str,
+    down: bool,
+) -> Result<(Step, Option<Step>)> {
+    let code = keys.code(key)?;
+    let bit = match key {
+        "shift" => SHIFT_MASK,
+        "ctrl" => CONTROL_MASK,
+        "alt" => ALT_MASK,
+        "super" => SUPER_MASK,
+        _ => 0,
+    };
+    let state = if down { PRESSED } else { RELEASED };
+    if down {
+        *mask |= bit;
+    } else {
+        *mask &= !bit;
+    }
+    Ok((
+        Step::Key(code, state),
+        (bit != 0).then_some(Step::Modifiers(*mask)),
+    ))
+}
+
 /// Connection state: the seat keymap once `wl_keyboard.keymap` arrived.
 #[derive(Default)]
 struct State {
     keymap: Option<(OwnedFd, u32)>,
+    /// Whether the seat has a keyboard to ask for.
+    has_keyboard: bool,
 }
 
 impl Dispatch<WlKeyboard, ()> for State {
@@ -189,13 +194,19 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 
 impl Dispatch<WlSeat, ()> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &WlSeat,
-        _: <WlSeat as wayland_client::Proxy>::Event,
+        event: wl_seat::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
+        {
+            state.has_keyboard = capabilities.contains(wl_seat::Capability::Keyboard);
+        }
     }
 }
 
@@ -268,12 +279,17 @@ fn keymap_file(text: &str) -> std::io::Result<(File, u32)> {
 }
 
 /// The seat's current XKB keymap (fd and size), read from a temporary
-/// `wl_keyboard`; `None` when none arrives within [`KEYMAP_WAIT`].
+/// `wl_keyboard`; `None` when the seat has no keyboard (asking for one is a
+/// protocol error) or none arrives within [`KEYMAP_WAIT`].
 fn seat_keymap(
     seat: &WlSeat,
     queue: &mut EventQueue<State>,
     state: &mut State,
 ) -> Option<(OwnedFd, u32)> {
+    queue.roundtrip(state).ok()?;
+    if !state.has_keyboard {
+        return None;
+    }
     let keyboard = seat.get_keyboard(&queue.handle(), ());
     let deadline = Instant::now() + KEYMAP_WAIT;
     for _ in 0..KEYMAP_ROUNDTRIPS {
@@ -290,11 +306,37 @@ fn seat_keymap(
     state.keymap.take()
 }
 
+/// The text of a keymap the seat sent.
+fn keymap_string(fd: &OwnedFd, size: u32) -> Option<String> {
+    let file = File::from(fd.try_clone().ok()?);
+    let mut bytes = vec![0; usize::try_from(size).ok()?];
+    file.read_exact_at(&mut bytes, 0).ok()?;
+    bytes.truncate(bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len()));
+    String::from_utf8(bytes).ok()
+}
+
+/// The keys of the seat's current keymap, else of [`keymap_text`], for a
+/// sender that uploads no keymap of its own.
+pub(crate) fn seat_key_table() -> Result<KeyTable> {
+    let conn = Connection::connect_to_env().map_err(unavailable)?;
+    let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(unavailable)?;
+    let seat: WlSeat = globals
+        .bind(&queue.handle(), 1..=5, ())
+        .map_err(unavailable)?;
+    let text = seat_keymap(&seat, &mut queue, &mut State::default())
+        .and_then(|(fd, size)| keymap_string(&fd, size));
+    Ok(KeyTable::parse(&text.unwrap_or_else(keymap_text)))
+}
+
 /// One virtual keyboard with a keymap uploaded.
 pub struct VirtualKeyboard {
     queue: EventQueue<State>,
     keyboard: ZwpVirtualKeyboardV1,
     started: Instant,
+    keys: KeyTable,
+    /// Modifiers held by macro keys.
+    mask: u32,
+    warmed: bool,
 }
 
 impl VirtualKeyboard {
@@ -319,19 +361,51 @@ impl VirtualKeyboard {
         let seat_keymap = seat_keymap(&seat, &mut queue, &mut state);
         let keyboard = manager.create_virtual_keyboard(&seat, &qh, ());
         let format = u32::from(KeymapFormat::XkbV1);
-        if let Some((fd, size)) = seat_keymap {
+        let keys = if let Some((fd, size)) = seat_keymap {
             keyboard.keymap(format, fd.as_fd(), size);
             queue.roundtrip(&mut state).map_err(unavailable)?;
+            KeyTable::parse(&keymap_string(&fd, size).unwrap_or_default())
         } else {
-            let (file, size) = keymap_file(&keymap_text()).map_err(unavailable)?;
+            let text = keymap_text();
+            let (file, size) = keymap_file(&text).map_err(unavailable)?;
             keyboard.keymap(format, file.as_fd(), size);
             queue.roundtrip(&mut state).map_err(unavailable)?;
-        }
+            KeyTable::parse(&text)
+        };
         Ok(Self {
             queue,
             keyboard,
             started: Instant::now(),
+            keys,
+            mask: 0,
+            warmed: false,
         })
+    }
+
+    fn send(&self, step: Step) {
+        match step {
+            Step::Key(key, state) => {
+                let time = u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX);
+                self.keyboard.key(time, key, state);
+            }
+            Step::Modifiers(mask) => self.keyboard.modifiers(mask, 0, 0, 0),
+        }
+    }
+
+    /// The first keys from a keyboard the seat has just switched to reach GTK3
+    /// (native Wayland) before it has taken the switch in, and it drops them.
+    /// A lone Shift tap (no text, no shortcut) makes the switch; what follows
+    /// is sent once the client has settled.
+    fn warm_up(&mut self) -> Result<()> {
+        for state in [PRESSED, RELEASED] {
+            self.send(Step::Key(KEY_LEFTSHIFT, state));
+        }
+        self.keyboard.modifiers(0, 0, 0, 0);
+        self.queue
+            .roundtrip(&mut State::default())
+            .map_err(unavailable)?;
+        std::thread::sleep(WARM_UP);
+        Ok(())
     }
 
     /// Press and release the paste chord (`Ctrl+V`, or `Ctrl+Shift+V`),
@@ -355,28 +429,9 @@ impl VirtualKeyboard {
         if method == PasteMethod::None {
             return Ok(());
         }
-        // Warm-up: the first keys from a keyboard the seat has just switched
-        // to reach GTK3 (native Wayland) before it has taken the switch in,
-        // and it drops that chord. A lone Shift tap (no text, no shortcut)
-        // makes the switch; the chord follows once the client has settled.
-        for (key, state) in [(KEY_LEFTSHIFT, PRESSED), (KEY_LEFTSHIFT, RELEASED)] {
-            let time = u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX);
-            self.keyboard.key(time, key, state);
-        }
-        self.keyboard.modifiers(0, 0, 0, 0);
-        self.queue
-            .roundtrip(&mut State::default())
-            .map_err(unavailable)?;
-        std::thread::sleep(WARM_UP);
+        self.warm_up()?;
         for step in method_steps(method) {
-            match step {
-                Step::Key(key, state) => {
-                    let time =
-                        u32::try_from(self.started.elapsed().as_millis()).unwrap_or(u32::MAX);
-                    self.keyboard.key(time, key, state);
-                }
-                Step::Modifiers(mask) => self.keyboard.modifiers(mask, 0, 0, 0),
-            }
+            self.send(step);
             self.queue.flush().map_err(unavailable)?;
             if matches!(step, Step::Key(..)) {
                 std::thread::sleep(KEY_GAP);
@@ -386,6 +441,34 @@ impl VirtualKeyboard {
             .roundtrip(&mut State::default())
             .map_err(unavailable)?;
         Ok(())
+    }
+}
+
+/// Macro keys. The focused window gets them, so the caller watches the focus.
+impl KeyInjector for VirtualKeyboard {
+    fn check(&mut self, key: &str) -> Result<()> {
+        self.keys.code(key).map(drop)
+    }
+
+    fn set_key(&mut self, key: &str, down: bool) -> Result<()> {
+        if !self.warmed {
+            self.warm_up()?;
+            self.warmed = true;
+        }
+        let (edge, mods) = key_steps(&self.keys, &mut self.mask, key, down)?;
+        self.send(edge);
+        if let Some(mods) = mods {
+            self.send(mods);
+        }
+        self.queue
+            .roundtrip(&mut State::default())
+            .map_err(unavailable)?;
+        std::thread::sleep(KEY_GAP);
+        Ok(())
+    }
+
+    fn modifiers_held(&mut self) -> Result<Option<bool>> {
+        Ok(None)
     }
 }
 
@@ -399,25 +482,6 @@ impl Drop for VirtualKeyboard {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn keymap_names_the_chord_keys_by_xkb_keycode() {
-        let text = keymap_text();
-        assert!(text.contains("<LCTL> = 37;"));
-        assert!(text.contains("<LFSH> = 50;"));
-        assert!(text.contains("<AB04> = 55;"));
-        assert!(text.contains("key <LCTL> { [ Control_L ] };"));
-        assert!(text.contains("key <LFSH> { [ Shift_L ] };"));
-        assert!(text.contains("key <AB04> { [ v, V ] };"));
-        assert!(text.contains("modifier_map Control { <LCTL> };"));
-        assert!(text.contains("modifier_map Shift { <LFSH> };"));
-        assert!(text.contains("include \"complete\""));
-        assert_eq!(
-            text.matches('{').count(),
-            text.matches('}').count(),
-            "balanced braces"
-        );
-    }
 
     #[test]
     fn chord_reports_modifier_masks_around_the_keys() {
@@ -481,5 +545,62 @@ mod method_tests {
         );
         assert_eq!(method_steps(PasteMethod::None), Vec::<Step>::new());
         assert!(keymap_text().contains("Insert"));
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use clipmonger_platform::chord::parse;
+    use clipmonger_platform::keys::{send_strokes, KeyStroke};
+
+    struct Fake {
+        keys: KeyTable,
+        mask: u32,
+        sent: Vec<Step>,
+    }
+
+    impl KeyInjector for Fake {
+        fn check(&mut self, key: &str) -> Result<()> {
+            self.keys.code(key).map(drop)
+        }
+
+        fn set_key(&mut self, key: &str, down: bool) -> Result<()> {
+            let (edge, mods) = key_steps(&self.keys, &mut self.mask, key, down)?;
+            self.sent.push(edge);
+            self.sent.extend(mods);
+            Ok(())
+        }
+
+        fn modifiers_held(&mut self) -> Result<Option<bool>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn modifiers_are_reported_as_masks_around_the_key() {
+        use Step::{Key, Modifiers};
+        let mut fake = Fake {
+            keys: KeyTable::parse(&keymap_text()),
+            mask: 0,
+            sent: Vec::new(),
+        };
+        let stroke = KeyStroke::from(&parse("alt+super+ArrowLeft").unwrap());
+        assert_eq!(send_strokes(&mut fake, &[stroke], || true).unwrap(), 1);
+        assert_eq!(
+            fake.sent,
+            [
+                Key(56, 1),
+                Modifiers(8),
+                Key(125, 1),
+                Modifiers(72),
+                Key(105, 1),
+                Key(105, 0),
+                Key(125, 0),
+                Modifiers(8),
+                Key(56, 0),
+                Modifiers(0),
+            ]
+        );
     }
 }

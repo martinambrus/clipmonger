@@ -9,6 +9,7 @@
 //! stays `tokio`-free (seg-02 S8); the portal session lives in the daemon.
 
 pub mod caps;
+pub mod keys;
 pub mod merge;
 pub mod paste_logic;
 pub mod portal;
