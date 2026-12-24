@@ -9983,6 +9983,9 @@ mod tests {
             .begin_restore(&[(2, vec![0; 4])], &|_| None, None)
             .unwrap();
         observer.written(id, Some(10), 2);
+        state
+            .skip_next_copy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         assert_all_limited_echo(&state, "windows", Some(12));
         assert_eq!(state.self_writes.lock().unwrap().suppressed_count(), 1);
     }
