@@ -70,13 +70,6 @@ fn canonical_key(raw: &str) -> Option<String> {
             return Some((*canon).to_string());
         }
     }
-    if lower.len() == 2 && lower.starts_with('f') {
-        if let Ok(n) = lower[1..].parse::<u8>() {
-            if (1..=24).contains(&n) {
-                return Some(format!("F{n}"));
-            }
-        }
-    }
     if lower.len() > 1 && lower.starts_with('f') {
         if let Ok(n) = lower[1..].parse::<u8>() {
             if (1..=24).contains(&n) {

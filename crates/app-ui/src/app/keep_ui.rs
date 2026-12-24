@@ -20,6 +20,11 @@ pub(super) enum Kept {
         page: u64,
         row: usize,
     },
+    /// The last row of a history page of the `tabs` layout, which is being
+    /// read again from the first one.
+    LastOf {
+        page: u64,
+    },
 }
 
 /// Where the history list is scrolled to. The toolkit would keep a closed
@@ -147,8 +152,10 @@ impl PopupApp {
         self.list_scroll.moved();
         // A later history page still being read was not asked for by the
         // user: show the first one instead of it.
-        if matches!(self.kept.take(), Some(Kept::Page { .. }))
-            && !self.compact.searching()
+        if matches!(
+            self.kept.take(),
+            Some(Kept::Page { .. } | Kept::LastOf { .. })
+        ) && !self.compact.searching()
             && !self.compact.on_first_page()
             && self.compact.loading
         {
@@ -176,6 +183,9 @@ impl PopupApp {
             }) => {
                 if self.compact.searching() {
                     self.return_to_result(id, page, row);
+                    return;
+                }
+                if self.turned_back() {
                     return;
                 }
                 let rows = self.vm.compact_rows().unwrap_or_default();
@@ -221,7 +231,31 @@ impl PopupApp {
                     };
                 }
             }
+            Some(Kept::LastOf { page }) => {
+                if self.turned_back() {
+                } else if self.compact.page_index() < page && !self.compact.done {
+                    self.kept = Some(Kept::LastOf { page });
+                    self.read_next_page();
+                } else {
+                    let rows = self.vm.compact_rows().unwrap_or_default();
+                    self.vm.selected = rows.len().saturating_sub(1);
+                }
+            }
         }
+    }
+
+    /// Whether a later history page has nothing on it, as after its only clip
+    /// was removed. History is read forwards only, so the page before it is
+    /// reached by listing again.
+    fn turned_back(&mut self) -> bool {
+        let empty = self.vm.compact_rows().is_none_or(<[_]>::is_empty);
+        let page = self.compact.page_index();
+        if !(empty && self.compact.done && page > 0) {
+            return false;
+        }
+        self.reset_compact(false);
+        self.kept = Some(Kept::LastOf { page: page - 1 });
+        true
     }
 
     /// Every match of a finished search is at hand: turn to the clip's page.

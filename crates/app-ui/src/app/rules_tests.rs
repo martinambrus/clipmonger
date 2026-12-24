@@ -121,7 +121,7 @@ fn the_only_listed_switch_writes_its_key() {
     assert!(window.shows(
         "Programs without a rule of their own, and copies whose program is unknown, are not stored."
     ));
-    window.click("Store copies only from listed programs", 1);
+    window.click("Store copies only from listed programs", 0);
     assert_eq!(
         window.apply(),
         vec![("privacy.only_listed_programs".to_string(), json!(true))]
@@ -183,9 +183,21 @@ fn the_unlisted_types_checkbox_writes_its_key() {
     assert!(window.shows(
         "GNOME sometimes does not say what kind of data was copied, so it could be a password marked as private. Skipping such copies is safer."
     ));
-    window.click("Skip copies whose type GNOME doesn't report", 1);
+    window.click("Skip copies whose type GNOME doesn't report", 0);
     assert_eq!(
         window.apply(),
         vec![("privacy.skip_unlisted_types".to_string(), json!(true))]
+    );
+}
+
+#[test]
+fn a_yes_or_no_setting_is_named_once() {
+    let window = Window::privacy(json!({}));
+    let label = crate::strings::text("config.privacy_strict");
+    let texts = window.texts();
+    assert_eq!(
+        texts.iter().filter(|text| *text == label).count(),
+        1,
+        "{texts:#?}"
     );
 }

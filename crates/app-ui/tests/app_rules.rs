@@ -1495,7 +1495,7 @@ fn databases_tab_replies_fill_the_settings_state() {
     rig.tick();
     assert_eq!(
         rig.app.config().lock().expect("settings").error,
-        "Compacted: 3.0 MiB → 1.0 MiB"
+        "Compacted: 3.0 MB → 1.0 MB"
     );
     assert_eq!(rig.cmds(), vec![UiCmd::DbInfo(false)]);
     rig.push(UiEvent::DbError("database is locked".to_string()));

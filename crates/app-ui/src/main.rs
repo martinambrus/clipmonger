@@ -496,7 +496,7 @@ fn windows_tray_poll(
             }
         }
         let update = now.extension_update != shown.extension_update;
-        if now.queued != shown.queued || update || relabel {
+        if tray_logic::tip_changed(&shown, &now, relabel) {
             let tip = tray_logic::status_tip(&now);
             let name = strings::text("tray.tooltip");
             let _ = tray.set_tooltip(Some(if tip.is_empty() {

@@ -551,6 +551,7 @@ pub fn enum_default(key: &str) -> Option<&'static str> {
     match key {
         "ui.locale" => Some(i18n::SYSTEM),
         "ui.fallback_locale" => Some(i18n::ENGLISH),
+        "logging.level" => Some("info"),
         _ => None,
     }
 }
@@ -1209,5 +1210,13 @@ mod settings_file_tests {
             "Clipmonger cannot read /p/config.toml. No copies are stored until the file is \
              fixed. Changes are not saved until the file can be read; check its permissions."
         );
+    }
+}
+
+#[cfg(test)]
+mod enum_default_tests {
+    #[test]
+    fn an_unset_logging_level_reads_as_the_normal_one() {
+        assert_eq!(super::enum_default("logging.level"), Some("info"));
     }
 }
