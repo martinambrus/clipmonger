@@ -17,6 +17,8 @@ Install Clipmonger and get it running on your system:
 - [The popup](popup.md): opening it, searching, keyboard shortcuts, tabs.
 - [Permanent clips](permanent-clips.md): saved snippets, groups and
   per-clip hotkeys.
+- [Macros](macros.md): permanent clips that press keys, insert dates and
+  clips, and start programs.
 - [Paste modes](paste-modes.md): how a picked clip reaches the target
   application, and which mode to use when.
 - [Privacy](privacy.md): what is and is not recorded, the app denylist,

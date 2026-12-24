@@ -7,6 +7,20 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Permanent clips can be macros: commands in square brackets insert dates and
+  clips, press keys, wait for a copy, start programs and search the web for the
+  copied text. Settings has an editor with an Insert menu, a check and a test.
+  Macros run from a hotkey, the popup, a clip's menu and the tray, and can be
+  stopped. Clipmonger asks before a macro starts a program for the first time,
+  and again after any change. ArsClip imports mark its macros. See the macros
+  guide.
+
+- Settings › Privacy › **Never let macros start programs**. It blocks web
+  searches too.
+
+- Groups of permanent clips can be **Hotkey only**, never shown in the popup.
+  Groups and clips can be reordered with Alt+Up and Alt+Down.
+
 - Export history, permanent clips and settings to a file (Settings › Databases,
   or `clipmonger-cli export`), and import them after a check that lists what
   would change. An import adds to what you have. The file is not encrypted.
@@ -245,6 +259,8 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- Hotkeys and paste keys that use `[` or `]` are accepted.
 
 - A very long list of permanent clips no longer fails to load, and a very large
   clip no longer hides the older history after it.

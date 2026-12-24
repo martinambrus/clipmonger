@@ -11,7 +11,9 @@ Each permanent clip has:
 - optionally a **Hotkey** that pastes it without opening the popup,
 - the **Text to paste**.
 
-Permanent clips paste plain text.
+Permanent clips paste plain text. A permanent clip can also be a macro that
+presses keys, inserts dates and other clips, or starts programs; see
+[Macros](macros.md).
 
 ## Managing permanent clips
 
@@ -65,6 +67,16 @@ disabled.
 
 1. Select the empty group.
 2. Click **Delete group**.
+
+### Change the order
+
+Click a group or a clip in its list and press **Alt+Up** or **Alt+Down**, or use
+the move buttons. The popup and the tray menu show the same order.
+
+### Keep a group out of the popup
+
+Tick **Hotkey only (never shown in the popup)** when you create the group. Its
+clips can then only be pasted with their hotkeys.
 
 ### Share a group
 

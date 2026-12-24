@@ -256,6 +256,18 @@ For a private or blocked copy, the popup also offers **Clear clipboard**, which
 removes it from the clipboard. If you have copied something else since, that
 stays.
 
+## What macros can do with your clips
+
+A [macro](macros.md) can start programs and open web addresses, so Clipmonger
+shows you the whole command before it runs for the first time, and again after
+any change. Copied text is never put into a command. A program gets it only on
+its standard input, and only when the macro says so. A web search sends the
+copied text to the website named in the question.
+
+**Never let macros start programs** on the Privacy tab turns all of this off.
+The audit log records that a program was started and how it ended, never the
+command or any text.
+
 ## Other settings that affect what is recorded
 
 All on the History tab of Settings:

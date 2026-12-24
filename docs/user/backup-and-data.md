@@ -281,7 +281,7 @@ A damaged or unsafe file is refused as a whole.
 Give the path of ArsClip's program folder, of a ZIP file of that folder, or of
 one of its `clips*.dat` databases. Clipmonger only reads the files. It imports
 text clips from the history and the permanent groups; the summary counts what it
-leaves out. Quit ArsClip first, so that its latest clips are in the file.
+leaves out. ArsClip's macros become [macros](macros.md). Quit ArsClip first, so that its latest clips are in the file.
 
 ### From the command line
 
