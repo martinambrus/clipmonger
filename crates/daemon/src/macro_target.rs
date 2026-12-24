@@ -1,9 +1,9 @@
 //! The platform half of a macro: the window it types into and the clipboard
-//! it writes. X11 only so far; elsewhere a macro that needs either is refused
-//! before it starts.
+//! it writes: X11, the GNOME extension, and Wayland compositors that take keys.
+//! Elsewhere a macro that needs either is refused before it starts.
 
-// Without X11 nothing implements the trait outside the tests.
-#![cfg_attr(not(linux_x11), allow(dead_code))]
+// Elsewhere nothing implements the trait outside the tests.
+#![cfg_attr(not(any(linux_x11, linux_wayland)), allow(dead_code))]
 
 use clipmonger_platform::keys::KeyStroke;
 
@@ -80,19 +80,68 @@ pub(crate) trait MacroTarget: Send {
     /// Put `value`, or what [`Self::save`] kept, on the clipboard, unless it
     /// has changed since the macro wrote it or that is a removed clip.
     fn restore(&mut self, state: &DaemonState, value: Option<Payloads>);
+    /// The macro has ended.
+    fn end(&mut self, _state: &DaemonState) {}
+}
+
+#[cfg(any(linux_x11, linux_wayland))]
+const PASTE_OFF: Fail = Fail::new("paste_off", "Pasting is turned off for this program.");
+#[cfg(any(linux_x11, linux_wayland))]
+const NO_TARGET: Fail = Fail::new("no_target", "There is no window to type into.");
+#[cfg(any(linux_x11, linux_wayland))]
+const BAD_KEY: Fail = Fail::new("bad_key", "This keyboard cannot send one of the keys.");
+
+/// Refuse a key of `strokes` that `injector` cannot send.
+#[cfg(any(linux_x11, linux_wayland))]
+fn check_keys<'a>(
+    injector: &mut impl clipmonger_platform::keys::KeyInjector,
+    strokes: impl IntoIterator<Item = &'a KeyStroke>,
+) -> Result<(), Fail> {
+    for stroke in strokes {
+        let mods = stroke.mods;
+        let names = [
+            (mods.ctrl, "ctrl"),
+            (mods.alt, "alt"),
+            (mods.shift, "shift"),
+            (mods.super_key, "super"),
+        ];
+        let held = names.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
+        for name in held.chain([stroke.key.as_str()]) {
+            injector.check(name).map_err(|_| BAD_KEY)?;
+        }
+    }
+    Ok(())
 }
 
 /// The target of this desktop. `window` is the one the caller picked in; the
-/// one in front otherwise.
+/// one in front otherwise. `picked` is set for a popup pick and the clip's own
+/// hotkey, whose target the GNOME extension holds.
 pub(crate) fn platform_target(
     state: &DaemonState,
     window: Option<u64>,
+    picked: bool,
 ) -> Result<Box<dyn MacroTarget>, Fail> {
     #[cfg(linux_x11)]
     if super::x11_session() && state.caps.has_backend("x11") {
         return Ok(Box::new(x11::X11Target::new(state, window, None)));
     }
-    let _ = (state, window);
+    #[cfg(linux_wayland)]
+    {
+        if state.extension_macro_ops().is_some() {
+            return Ok(Box::new(gnome::ExtensionTarget::new(picked)));
+        }
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            if state.caps.gnome_session() {
+                return Err(gnome::NO_EXTENSION);
+            }
+            return Ok(Box::new(wayland::WaylandTarget::new(Box::new(
+                wayland::Compositor {
+                    kwin: crate::kwin::is_kwin_wayland(),
+                },
+            ))));
+        }
+    }
+    let _ = (state, window, picked);
     Err(UNSUPPORTED)
 }
 
@@ -102,11 +151,13 @@ pub(crate) mod x11 {
 
     use clipmonger_backend_x11::paste::{wait_keys_released, wait_modifiers_released};
     use clipmonger_backend_x11::{ClipboardSnapshot, X11Foreground, X11Paste, XtestKeys};
-    use clipmonger_platform::keys::{copy_chord, send_strokes, KeyInjector as _, KeyStroke};
+    use clipmonger_platform::keys::{copy_chord, send_strokes, KeyStroke};
     use clipmonger_platform::paste_policy::{check_target_window, PasteMethod};
     use clipmonger_platform::types::{ClipRef, Error, PasteTarget, Result};
 
-    use super::{Demands, Fail, MacroTarget, Payloads, Step, StepError};
+    use super::{
+        check_keys, Demands, Fail, MacroTarget, Payloads, Step, StepError, NO_TARGET, PASTE_OFF,
+    };
     use crate::{DaemonState, PermanentX11Engine};
 
     pub(crate) struct X11Target {
@@ -200,33 +251,15 @@ pub(crate) mod x11 {
                 return Ok(());
             }
             if self.target.is_none() {
-                return Err(Fail::new("no_target", "There is no window to type into."));
+                return Err(NO_TARGET);
             }
             if (demands.paste || demands.copy) && self.method == PasteMethod::None {
-                return Err(Fail::new(
-                    "paste_off",
-                    "Pasting is turned off for this program.",
-                ));
+                return Err(PASTE_OFF);
             }
             let mut injector = XtestKeys::connect(self.display.as_deref())
                 .map_err(|_| Fail::new("unavailable", "Keys cannot be sent on this X server."))?;
             let copy = demands.copy.then(|| self.copy_stroke());
-            for stroke in demands.keys.iter().chain(&copy) {
-                let mods = stroke.mods;
-                let names = [
-                    (mods.ctrl, "ctrl"),
-                    (mods.alt, "alt"),
-                    (mods.shift, "shift"),
-                    (mods.super_key, "super"),
-                ];
-                let held = names.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
-                for name in held.chain([stroke.key.as_str()]) {
-                    injector.check(name).map_err(|_| {
-                        Fail::new("bad_key", "This keyboard cannot send one of the keys.")
-                    })?;
-                }
-            }
-            Ok(())
+            check_keys(&mut injector, demands.keys.iter().chain(&copy))
         }
 
         fn ready(&mut self, state: &DaemonState) -> Step {
@@ -402,5 +435,493 @@ pub(crate) mod x11 {
             let unknown = window_to_paste_into(window(1, 1), None);
             assert_eq!(unknown.map(|t| t.handle), Ok(PlatformHandle::X11Window(1)));
         }
+    }
+}
+
+#[cfg(linux_wayland)]
+pub(crate) mod gnome {
+    //! GNOME Wayland: the extension holds the window, watches its focus and
+    //! presses the keys (gnome-ext/src/keys.ts).
+
+    use std::time::Duration;
+
+    use clipmonger_platform::keys::{copy_chord, KeyStroke, SEND_LIMIT};
+    use clipmonger_platform::paste_policy::PasteMethod;
+    use serde_json::{json, Value};
+
+    use super::{
+        Demands, Fail, MacroTarget, Payloads, Step, StepError, BAD_KEY, NO_TARGET, PASTE_OFF,
+    };
+    use crate::DaemonState;
+
+    /// How long an op that presses no keys may take.
+    const ANSWER_WAIT: Duration = Duration::from_secs(3);
+
+    pub(crate) const NO_EXTENSION: Fail = Fail::new(
+        "unavailable",
+        "Macros need the Clipmonger GNOME extension on this desktop.",
+    );
+    const OLD_EXTENSION: Fail = Fail::new(
+        "extension_outdated",
+        "Update the Clipmonger GNOME extension to run this macro.",
+    );
+    const NO_ANSWER: Fail = Fail::new("unavailable", "The GNOME extension did not answer.");
+    const OTHER_WINDOW: Fail = Fail::new(
+        "no_target",
+        "Another window came to the front before the macro started.",
+    );
+
+    /// The keys keys.ts has a keyval for.
+    fn extension_sends(key: &str) -> bool {
+        const NAMED: [&str; 26] = [
+            "Space",
+            "Tab",
+            "Enter",
+            "Escape",
+            "Backspace",
+            "Delete",
+            "Insert",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "ArrowUp",
+            "ArrowDown",
+            "ArrowLeft",
+            "ArrowRight",
+            "Comma",
+            "Period",
+            "Slash",
+            "Semicolon",
+            "Quote",
+            "Backquote",
+            "Backslash",
+            "Minus",
+            "Equal",
+            "BracketLeft",
+            "BracketRight",
+        ];
+        let digit = key
+            .strip_prefix("Digit")
+            .is_some_and(|d| d.len() == 1 && d.bytes().all(|b| b.is_ascii_digit()));
+        let function = key
+            .strip_prefix('F')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=12).contains(&n));
+        let letter = key.len() == 1 && key.bytes().all(|b| b.is_ascii_lowercase());
+        digit || function || letter || NAMED.contains(&key)
+    }
+
+    fn wire(stroke: &KeyStroke) -> Value {
+        let mods = stroke.mods;
+        let held: Vec<&str> = [
+            (mods.ctrl, "ctrl"),
+            (mods.alt, "alt"),
+            (mods.shift, "shift"),
+            (mods.super_key, "super"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+        json!({"key": stroke.key, "mods": held})
+    }
+
+    pub(crate) struct ExtensionTarget {
+        picked: bool,
+        /// The session window, as `begin` named it.
+        window: Option<u64>,
+        program: Option<String>,
+        method: PasteMethod,
+    }
+
+    impl ExtensionTarget {
+        pub(crate) fn new(picked: bool) -> Self {
+            Self {
+                picked,
+                window: None,
+                program: None,
+                method: PasteMethod::CtrlV,
+            }
+        }
+
+        fn begin(&mut self, state: &DaemonState) -> Result<(), Fail> {
+            let done = state
+                .macro_op(
+                    json!({"op": "begin", "picked": self.picked}),
+                    ANSWER_WAIT,
+                    &mut || true,
+                )
+                .ok_or(NO_ANSWER)?;
+            if done["ok"] != true {
+                return Err(match done["reason"].as_str() {
+                    Some("focus") => OTHER_WINDOW,
+                    Some("no_window" | "refused_window") => NO_TARGET,
+                    _ => NO_ANSWER,
+                });
+            }
+            self.window = Some(done["target"].as_u64().ok_or(NO_ANSWER)?);
+            let programs: Vec<&str> = done["programs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            self.method = state.resolved_paste_method(&programs, false);
+            self.program = programs
+                .first()
+                .filter(|id| !id.is_empty())
+                .map(ToString::to_string);
+            Ok(())
+        }
+    }
+
+    impl MacroTarget for ExtensionTarget {
+        fn check(&mut self, state: &DaemonState, demands: &Demands<'_>) -> Result<(), Fail> {
+            let takes_keys = state.extension_macro_ops().ok_or(NO_EXTENSION)?;
+            if !demands.input {
+                return Ok(());
+            }
+            // An older extension cannot keep a paste in one window either.
+            if !takes_keys {
+                return Err(OLD_EXTENSION);
+            }
+            if !demands
+                .keys
+                .iter()
+                .all(|stroke| extension_sends(&stroke.key))
+            {
+                return Err(BAD_KEY);
+            }
+            self.begin(state)?;
+            if (demands.paste || demands.copy) && self.method == PasteMethod::None {
+                return Err(PASTE_OFF);
+            }
+            Ok(())
+        }
+
+        // The extension waits for held modifiers before each key and paste.
+        fn ready(&mut self, _: &DaemonState) -> Step {
+            Ok(())
+        }
+
+        // The extension looks before every key and paste.
+        fn focused(&mut self, _: &DaemonState) -> bool {
+            true
+        }
+
+        fn program(&self) -> Option<String> {
+            self.program.clone()
+        }
+
+        fn save(&mut self, _: &DaemonState) -> Step {
+            Ok(())
+        }
+
+        fn write(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+            state
+                .copy_via_extension(payloads)
+                .and_then(Result::ok)
+                .map(drop)
+                .ok_or(StepError::Failed)
+        }
+
+        fn paste(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+            let window = self.window.ok_or(StepError::Failed)?;
+            let done = state
+                .macro_paste_via_extension(payloads, window)
+                .ok_or(StepError::Failed)?;
+            match done["reason"].as_str() {
+                _ if done["ok"] == true && done["injected"] == true => Ok(()),
+                Some("focus") => Err(StepError::Focus),
+                _ => Err(StepError::Failed),
+            }
+        }
+
+        fn settle(&mut self, _: &DaemonState) {}
+
+        fn send(
+            &mut self,
+            state: &DaemonState,
+            strokes: &[KeyStroke],
+            keep_going: &mut dyn FnMut() -> bool,
+        ) -> Step<usize> {
+            let window = self.window.ok_or(StepError::Failed)?;
+            if !keep_going() {
+                return Ok(0);
+            }
+            let strokes_sent: Vec<Value> = strokes.iter().map(wire).collect();
+            let done = state
+                .macro_op(
+                    json!({"op": "keys", "target": window, "strokes": strokes_sent}),
+                    SEND_LIMIT + ANSWER_WAIT,
+                    keep_going,
+                )
+                .ok_or(StepError::Failed)?;
+            let sent = done["sent"]
+                .as_u64()
+                .and_then(|sent| usize::try_from(sent).ok())
+                .unwrap_or(0);
+            match done["reason"].as_str() {
+                _ if done["ok"] == true => Ok(sent),
+                Some("focus") => Err(StepError::Focus),
+                Some("stopped") => Ok(sent),
+                _ => Err(StepError::Failed),
+            }
+        }
+
+        fn copy_stroke(&self) -> KeyStroke {
+            copy_chord(self.method)
+        }
+
+        fn copied(&mut self, _: &DaemonState, _: &[(String, Vec<u8>)]) {}
+
+        // Wayland never puts the clipboard back.
+        fn restore(&mut self, _: &DaemonState, _: Option<Payloads>) {}
+
+        fn end(&mut self, state: &DaemonState) {
+            if let Some(window) = self.window.take() {
+                state.tell_macro("end", &Value::from(window));
+            }
+        }
+    }
+}
+
+#[cfg(linux_wayland)]
+pub(crate) mod wayland {
+    //! `KWin` and wlroots-family compositors: keys through fake input or a
+    //! virtual keyboard. No window has an identity, so the target is the
+    //! program in front, for as long as no other window is activated.
+
+    use clipmonger_platform::keys::{copy_chord, send_strokes, KeyInjector, KeyStroke};
+    use clipmonger_platform::paste_policy::PasteMethod;
+    use clipmonger_platform::types::Result;
+
+    use super::{
+        check_keys, Demands, Fail, MacroTarget, Payloads, Step, StepError, NO_TARGET, PASTE_OFF,
+    };
+    use crate::DaemonState;
+
+    const NO_KEYS: Fail = Fail::new("unavailable", "Keys cannot be sent on this desktop.");
+    const NO_CLIPBOARD: Fail = Fail::new(
+        "unavailable",
+        "The clipboard cannot be written on this desktop.",
+    );
+    const NO_TRACKING: Fail = Fail::new(
+        "unavailable",
+        "Clipmonger cannot see which window is in front on this desktop.",
+    );
+    /// Panels and the desktop, where a compositor lists them as windows.
+    const SHELL_IDS: [&str; 2] = ["plasmashell", "org.kde.plasmashell"];
+
+    /// What the target needs of the compositor.
+    pub(crate) trait Desktop: Send {
+        fn keys(&mut self) -> Result<Box<dyn KeyInjector>>;
+        /// `false` when the keys that started the macro stay held.
+        fn modifiers_released(&mut self) -> bool;
+        fn writable(&mut self, state: &DaemonState) -> bool;
+        fn write(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> bool;
+        /// Write and press the paste chord, unless `still` says no.
+        fn paste(
+            &mut self,
+            state: &DaemonState,
+            payloads: &[(String, Vec<u8>)],
+            still: &dyn Fn() -> bool,
+        ) -> bool;
+    }
+
+    pub(crate) struct Compositor {
+        pub(crate) kwin: bool,
+    }
+
+    impl Desktop for Compositor {
+        fn keys(&mut self) -> Result<Box<dyn KeyInjector>> {
+            Ok(if self.kwin {
+                Box::new(clipmonger_backend_wayland::fake_input::FakeInput::connect()?)
+            } else {
+                Box::new(clipmonger_backend_wayland::virtual_keyboard::VirtualKeyboard::connect()?)
+            })
+        }
+
+        fn modifiers_released(&mut self) -> bool {
+            crate::wait_portal_modifiers()
+        }
+
+        fn writable(&mut self, state: &DaemonState) -> bool {
+            state.caps.has_backend("wayland")
+                && clipmonger_backend_wayland::probe_current().protocol
+                    != clipmonger_backend_wayland::probe::Protocol::None
+        }
+
+        fn write(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> bool {
+            state.copy_payloads(payloads).is_ok()
+        }
+
+        fn paste(
+            &mut self,
+            state: &DaemonState,
+            payloads: &[(String, Vec<u8>)],
+            still: &dyn Fn() -> bool,
+        ) -> bool {
+            state
+                .paste_wayland_macro(payloads, still)
+                .is_ok_and(|injected| injected)
+        }
+    }
+
+    struct Injector(Box<dyn KeyInjector>);
+
+    impl KeyInjector for Injector {
+        fn check(&mut self, key: &str) -> Result<()> {
+            self.0.check(key)
+        }
+
+        fn set_key(&mut self, key: &str, down: bool) -> Result<()> {
+            self.0.set_key(key, down)
+        }
+
+        fn modifiers_held(&mut self) -> Result<Option<bool>> {
+            self.0.modifiers_held()
+        }
+    }
+
+    /// The window in front, unless it is ours, a panel or the desktop.
+    fn front(state: &DaemonState) -> Option<(Vec<String>, u64)> {
+        let focus = state.focus.lock().ok()?;
+        let ids = &focus.active;
+        let usable = !focus.own_active
+            && ids.iter().any(|id| !id.is_empty())
+            && !ids.iter().any(|id| SHELL_IDS.contains(&id.as_str()));
+        usable.then(|| (ids.clone(), focus.changes))
+    }
+
+    /// [`front`] once a popup that started the macro has closed.
+    fn settled_front(state: &DaemonState) -> Option<(Vec<String>, u64)> {
+        crate::kwin::wait_focus_left(&state.focus).ok()?;
+        front(state)
+    }
+
+    pub(crate) struct WaylandTarget {
+        desktop: Box<dyn Desktop>,
+        /// The program's identities when the macro was started.
+        ids: Vec<String>,
+        /// The activation count the window in front must still have.
+        since: Option<u64>,
+        method: PasteMethod,
+    }
+
+    impl WaylandTarget {
+        pub(crate) fn new(desktop: Box<dyn Desktop>) -> Self {
+            Self {
+                desktop,
+                ids: Vec::new(),
+                since: None,
+                method: PasteMethod::CtrlV,
+            }
+        }
+    }
+
+    fn unmoved(state: &DaemonState, since: Option<u64>) -> bool {
+        front(state).is_some_and(|(_, changes)| since == Some(changes))
+    }
+
+    impl MacroTarget for WaylandTarget {
+        fn check(
+            &mut self,
+            state: &DaemonState,
+            demands: &Demands<'_>,
+        ) -> std::result::Result<(), Fail> {
+            if !self.desktop.writable(state) {
+                return Err(NO_CLIPBOARD);
+            }
+            if !demands.input {
+                return Ok(());
+            }
+            if !state.focus.lock().is_ok_and(|focus| focus.tracking) {
+                return Err(NO_TRACKING);
+            }
+            let mut injector = Injector(self.desktop.keys().map_err(|_| NO_KEYS)?);
+            let (ids, _) = settled_front(state).ok_or(NO_TARGET)?;
+            let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            self.method = state.resolved_paste_method(&refs, false);
+            self.ids = ids;
+            if (demands.paste || demands.copy) && self.method == PasteMethod::None {
+                return Err(PASTE_OFF);
+            }
+            let copy = demands.copy.then(|| self.copy_stroke());
+            check_keys(&mut injector, demands.keys.iter().chain(&copy))
+        }
+
+        fn ready(&mut self, state: &DaemonState) -> Step {
+            if !self.desktop.modifiers_released() {
+                return Err(StepError::Failed);
+            }
+            let (ids, changes) = settled_front(state).ok_or(StepError::Focus)?;
+            if ids != self.ids {
+                return Err(StepError::Focus);
+            }
+            self.since = Some(changes);
+            Ok(())
+        }
+
+        fn focused(&mut self, state: &DaemonState) -> bool {
+            unmoved(state, self.since)
+        }
+
+        fn program(&self) -> Option<String> {
+            self.ids.iter().find(|id| !id.is_empty()).cloned()
+        }
+
+        fn save(&mut self, _: &DaemonState) -> Step {
+            Ok(())
+        }
+
+        fn write(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+            self.desktop
+                .write(state, payloads)
+                .then_some(())
+                .ok_or(StepError::Failed)
+        }
+
+        fn paste(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]) -> Step {
+            let since = self.since;
+            if !unmoved(state, since) {
+                return Err(StepError::Focus);
+            }
+            if self
+                .desktop
+                .paste(state, payloads, &|| unmoved(state, since))
+            {
+                Ok(())
+            } else if unmoved(state, since) {
+                Err(StepError::Failed)
+            } else {
+                Err(StepError::Focus)
+            }
+        }
+
+        fn settle(&mut self, _: &DaemonState) {}
+
+        fn send(
+            &mut self,
+            state: &DaemonState,
+            strokes: &[KeyStroke],
+            keep_going: &mut dyn FnMut() -> bool,
+        ) -> Step<usize> {
+            let mut injector = Injector(self.desktop.keys().map_err(|_| StepError::Failed)?);
+            let since = self.since;
+            send_strokes(&mut injector, strokes, || {
+                keep_going() && unmoved(state, since)
+            })
+            .map_err(|_| StepError::Failed)
+        }
+
+        fn copy_stroke(&self) -> KeyStroke {
+            copy_chord(self.method)
+        }
+
+        fn copied(&mut self, _: &DaemonState, _: &[(String, Vec<u8>)]) {}
+
+        // Wayland never puts the clipboard back.
+        fn restore(&mut self, _: &DaemonState, _: Option<Payloads>) {}
     }
 }

@@ -154,6 +154,59 @@ impl DaemonState {
         clipboard_only: bool,
     ) -> Option<Result<serde_json::Value, clipmonger_ipc::proto::IpcError>> {
         use clipmonger_ipc::proto::IpcError;
+        let (mime, answer) = self.assist_exchange(payloads, clipboard_only, None)?;
+        let operation = if clipboard_only {
+            "copy"
+        } else {
+            "paste.execute"
+        };
+        let Some(answer) = answer else {
+            return Some(Err(IpcError::new(
+                "unavailable",
+                format!("{operation}: the GNOME extension did not answer"),
+            )));
+        };
+        if answer["ok"] != true {
+            let why = answer
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(if clipboard_only {
+                    "extension clipboard write failed"
+                } else {
+                    "extension paste failed"
+                });
+            return Some(Err(IpcError::new(
+                "unavailable",
+                format!("{operation}: {why}"),
+            )));
+        }
+        Some(Ok(Self::assist_delivery_result(
+            &answer,
+            &mime,
+            clipboard_only,
+        )))
+    }
+
+    /// A macro's paste into the session window `window`: the extension's
+    /// answer.
+    #[cfg(linux_wayland)]
+    pub(crate) fn macro_paste_via_extension(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        window: u64,
+    ) -> Option<serde_json::Value> {
+        self.assist_exchange(payloads, false, Some(window))?.1
+    }
+
+    /// Send a clip on `paste.assist` and wait for the answer; returns the
+    /// format sent with it. `None` when nothing can be sent.
+    #[cfg(linux_wayland)]
+    fn assist_exchange(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        clipboard_only: bool,
+        session: Option<u64>,
+    ) -> Option<(String, Option<serde_json::Value>)> {
         let hub = self
             .popup
             .lock()
@@ -167,19 +220,7 @@ impl DaemonState {
             .then(|| assist_files(payloads, mime))
             .flatten();
         let chunked = bytes.len() > ASSIST_INLINE_BYTES;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let id = {
-            let mut trigger = self.popup.lock().ok()?;
-            trigger.next_assist = trigger.next_assist.wrapping_add(1);
-            let id = trigger.next_assist;
-            trigger.assists.insert(id, tx);
-            if chunked {
-                trigger
-                    .assist_data
-                    .insert(id, std::sync::Arc::new(bytes.to_vec()));
-            }
-            id
-        };
+        let (id, rx) = self.expect_assist(chunked.then_some(bytes))?;
         let mut params = serde_json::json!({"id": id, "mime": mime, "inject": !clipboard_only});
         if !clipboard_only {
             params["methods"] = self.extension_paste_rules();
@@ -187,6 +228,10 @@ impl DaemonState {
         }
         if clipboard_only {
             params["clipboard_only"] = serde_json::Value::Bool(true);
+        }
+        if let Some(window) = session {
+            params["op"] = serde_json::Value::from("paste");
+            params["target"] = serde_json::Value::from(window);
         }
         if chunked {
             params["size"] = serde_json::Value::from(bytes.len());
@@ -205,53 +250,126 @@ impl DaemonState {
                     .ok()
             })
             .flatten();
+        self.forget_assist(id);
+        // A macro's paste can fail after the clipboard was written.
+        if let Some(answer) = answer.as_ref().filter(|answer| {
+            answer["ok"] == true || (session.is_some() && answer["token"].is_string())
+        }) {
+            if let Some(token) = answer.get("token").and_then(serde_json::Value::as_str) {
+                self.name_written(&[(mime.to_string(), bytes.to_vec())], token);
+            }
+            let files = files.filter(|_| answer["clipboard_only"] != true);
+            let hashes = self.assist_capture_hashes(mime, bytes, files);
+            self.warn_extension_outdated(answer, &EXTENSION_WARNED);
+            if let Ok(mut trigger) = self.popup.lock() {
+                trigger.last_assist = Some((hashes, Instant::now()));
+            }
+        }
+        Some((mime.to_string(), answer))
+    }
+
+    /// A new request id and where its `paste.assist_done` will arrive.
+    #[cfg(linux_wayland)]
+    fn expect_assist(
+        &self,
+        chunks: Option<&[u8]>,
+    ) -> Option<(u64, std::sync::mpsc::Receiver<serde_json::Value>)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut trigger = self.popup.lock().ok()?;
+        trigger.next_assist = trigger.next_assist.wrapping_add(1);
+        let id = trigger.next_assist;
+        trigger.assists.insert(id, tx);
+        if let Some(bytes) = chunks {
+            trigger
+                .assist_data
+                .insert(id, std::sync::Arc::new(bytes.to_vec()));
+        }
+        Some((id, rx))
+    }
+
+    #[cfg(linux_wayland)]
+    fn forget_assist(&self, id: u64) {
         if let Ok(mut trigger) = self.popup.lock() {
             trigger.assists.remove(&id);
             trigger.assist_data.remove(&id);
         }
-        let operation = if clipboard_only {
-            "copy"
-        } else {
-            "paste.execute"
+    }
+
+    /// Ask the extension for the macro op in `params` (keys.ts) and wait for
+    /// its answer. The session is told to stop once `keep_going` says no.
+    #[cfg(linux_wayland)]
+    pub(crate) fn macro_op(
+        &self,
+        mut params: serde_json::Value,
+        wait: Duration,
+        keep_going: &mut dyn FnMut() -> bool,
+    ) -> Option<serde_json::Value> {
+        use std::sync::mpsc::RecvTimeoutError;
+        let hub = self
+            .popup
+            .lock()
+            .ok()
+            .and_then(|trigger| trigger.hub.clone())?;
+        let (id, rx) = self.expect_assist(None)?;
+        params["id"] = serde_json::Value::from(id);
+        let window = params["target"].clone();
+        let deadline = Instant::now() + wait;
+        let mut stopping = false;
+        let mut answer = None;
+        if hub.publish(PASTE_ASSIST_TOPIC, params) > 0 {
+            while Instant::now() < deadline {
+                match rx.recv_timeout(Duration::from_millis(10)) {
+                    Ok(done) => {
+                        answer = Some(done);
+                        break;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+                if !stopping && !keep_going() {
+                    stopping = true;
+                    self.tell_macro("stop", &window);
+                }
+            }
+        }
+        self.forget_assist(id);
+        if answer.is_none() {
+            self.tell_macro("stop", &window);
+        }
+        answer
+    }
+
+    /// A macro op whose answer nobody waits for.
+    #[cfg(linux_wayland)]
+    pub(crate) fn tell_macro(&self, op: &str, window: &serde_json::Value) {
+        if window.is_null() {
+            return;
+        }
+        let Some((id, _)) = self.expect_assist(None) else {
+            return;
         };
-        let Some(answer) = answer else {
-            return Some(Err(IpcError::new(
-                "unavailable",
-                format!("{operation}: the GNOME extension did not answer"),
-            )));
-        };
-        if !answer
-            .get("ok")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-        {
-            let why = answer
-                .get("error")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or(if clipboard_only {
-                    "extension clipboard write failed"
-                } else {
-                    "extension paste failed"
-                });
-            return Some(Err(IpcError::new(
-                "unavailable",
-                format!("{operation}: {why}"),
-            )));
-        }
-        if let Some(token) = answer.get("token").and_then(serde_json::Value::as_str) {
-            self.name_written(&[(mime.to_string(), bytes.to_vec())], token);
-        }
-        let files = files.filter(|_| answer["clipboard_only"] != true);
-        let hashes = self.assist_capture_hashes(mime, bytes, files);
-        self.warn_extension_outdated(&answer, &EXTENSION_WARNED);
-        if let Ok(mut trigger) = self.popup.lock() {
-            trigger.last_assist = Some((hashes, Instant::now()));
-        }
-        Some(Ok(Self::assist_delivery_result(
-            &answer,
-            mime,
-            clipboard_only,
-        )))
+        self.forget_assist(id);
+        self.publish_event_with(
+            PASTE_ASSIST_TOPIC,
+            serde_json::json!({"id": id, "op": op, "target": window}),
+        );
+    }
+
+    /// `None` without a connected extension, else whether it takes the macro
+    /// ops.
+    #[cfg(linux_wayland)]
+    pub(crate) fn extension_macro_ops(&self) -> Option<bool> {
+        let hub = self
+            .popup
+            .lock()
+            .ok()
+            .and_then(|trigger| trigger.hub.clone())?;
+        let extensions = hub.subscribers(PASTE_ASSIST_TOPIC);
+        (!extensions.is_empty()).then(|| {
+            extensions
+                .iter()
+                .all(|extension| extension.params["keys"] == 1)
+        })
     }
 
     #[cfg(linux_wayland)]
@@ -366,6 +484,13 @@ impl DaemonState {
             trigger.last_assist = None;
         }
         echo
+    }
+
+    #[cfg(linux_wayland)]
+    pub(crate) fn forget_assist_echo(&self) {
+        if let Ok(mut trigger) = self.popup.lock() {
+            trigger.last_assist = None;
+        }
     }
 
     /// Whether a connected extension says which program is in front.

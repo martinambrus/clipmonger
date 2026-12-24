@@ -46,12 +46,19 @@ pub struct Focus {
     pub own_active: bool,
     /// Whether the tracker has reported at all.
     pub tracking: bool,
+    /// Identities of the window activated last, ours and none at all included.
+    pub active: Vec<String>,
+    /// Activations so far: an unchanged count means the same window is in
+    /// front.
+    pub changes: u64,
 }
 
 impl Focus {
     /// Record one activation.
     pub fn activated(&mut self, ids: Vec<String>) {
         self.tracking = true;
+        self.changes += 1;
+        self.active.clone_from(&ids);
         let own = ids
             .iter()
             .any(|id| OWN_IDS.iter().any(|own| id.eq_ignore_ascii_case(own)));
@@ -183,7 +190,7 @@ pub fn settle_for(payloads: &[(String, Vec<u8>)]) -> Duration {
 ///
 /// When focus is still on our own window after [`FOCUS_WAIT`]: pasting
 /// then would type into the popup.
-fn wait_focus_left(focus: &Mutex<Focus>) -> Result<Focus, String> {
+pub(crate) fn wait_focus_left(focus: &Mutex<Focus>) -> Result<Focus, String> {
     let deadline = Instant::now() + FOCUS_WAIT;
     let read = || focus.lock().map(|f| f.clone()).unwrap_or_default();
     let mut now = read();
@@ -206,15 +213,19 @@ fn wait_focus_left(focus: &Mutex<Focus>) -> Result<Focus, String> {
 /// the active window (the caller then shows the press-Ctrl+V toast
 /// instead).
 ///
+/// `still` is asked after the settle, right before the chord.
+///
 /// # Errors
 ///
-/// When focus is still on our own window after [`FOCUS_WAIT`]: pasting
-/// then would type into the popup.
+/// When focus is still on our own window after [`FOCUS_WAIT`] (pasting
+/// then would type into the popup), or `still` says no.
 pub fn auto_paste(
     focus: &Mutex<Focus>,
     payloads: &[(String, Vec<u8>)],
     method: clipmonger_platform::paste_policy::PasteMethod,
+    still: &dyn Fn() -> bool,
 ) -> Result<bool, String> {
+    let gone = || "another window came to the front".to_string();
     if method == clipmonger_platform::paste_policy::PasteMethod::None {
         return Ok(false);
     }
@@ -224,6 +235,9 @@ pub fn auto_paste(
         let Ok(mut input) = clipmonger_backend_wayland::fake_input::FakeInput::connect() else {
             return Ok(false);
         };
+        if !still() {
+            return Err(gone());
+        }
         input.paste_method(method).map_err(|e| e.to_string())?;
         return Ok(true);
     }
@@ -241,6 +255,9 @@ pub fn auto_paste(
     };
     let _now = wait_focus_left(focus)?;
     std::thread::sleep(settle_for(payloads));
+    if !still() {
+        return Err(gone());
+    }
     keyboard.paste_method(method).map_err(|e| e.to_string())?;
     Ok(true)
 }
@@ -258,7 +275,8 @@ mod tests {
         assert!(!auto_paste(
             &Mutex::new(Focus::default()),
             &[],
-            clipmonger_platform::paste_policy::PasteMethod::None
+            clipmonger_platform::paste_policy::PasteMethod::None,
+            &|| true
         )
         .unwrap());
     }
