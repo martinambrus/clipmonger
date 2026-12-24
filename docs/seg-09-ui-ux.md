@@ -128,7 +128,7 @@ editor (§8), pins/headers toggles. Permanents: group manager, clip
 editor (v1 basic; macro UI in v2), per-clip hotkeys. Tray: icon set,
 menu toggles. Startup: autostart toggle (+ elevation note on Windows).
 Privacy: strict mode, denylist, audit viewer. General (v2 addition):
-locale selector (`ui.locale`, ADR-002; hidden while English-only v1).
+locale selector (`ui.locale`, ADR-002).
 Advanced: poll intervals,
 timeouts, IPC/bit toggles, profile folder + config file openers,
 backup-to-ZIP / restore, "reset to defaults" (with confirm).
@@ -188,16 +188,16 @@ before claiming support. Focus-visible styling everywhere.
 
 - String ids (FROZEN v1): ALL user strings via a `strings` module under
   STABLE ids; zero inline literals in views (enforced by T-910). Ids never
-  change meaning (rename = new id + ADR note). ICU-style placeholders;
+  change meaning (rename = new id + ADR note). Placeholders are `{name}`;
   no sentence concatenation.
 - Catalogs (v2): one versioned file per locale (BCP-47), pinned to a
-  string-id-set version; format decided at v2 implementation (VERIFY
-  against M-11 criteria; requirements: CLDR plurals, RTL-safe layout,
-  per-key fallback). English ships in-tree.
+  string-id-set version; TOML files in `locales/`, or in the profile's
+  `locales` folder (CLDR plurals, per-key fallback; right-to-left text is not
+  shaped yet). English ships in-tree.
 - Fallback chain: `ui.locale` → `ui.fallback_locale` → `en`. Missing key
-  renders English + bumps a coverage counter (never blank, never crash).
-  OS locale seeds `ui.locale` at first run; date/number formatting follows
-  the OS locale (mechanism VERIFY at v2).
+  renders English (never blank, never crash). `ui.locale = "system"`, the
+  default, follows the OS locale at each start. The decimal separator comes
+  from the catalog.
 - Community flow: catalog PRs carry translator, id-set version, coverage %;
   CI checks id-set match + placeholder consistency. No catalog ever blocks
   a release. Expected first: Slovak (`sk`), user-supplied, best-effort.

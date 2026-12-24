@@ -200,6 +200,8 @@ Full instructions: [Permanent clips](permanent-clips.md).
 
 | Label | What it does | Default | Valid values | Platform notes |
 |---|---|---|---|---|
+| **Language** | The language of the popup, Settings, the tray, notifications and `clipmonger-cli`. Changes at once, without a restart. | Follow the system | Follow the system, or a language Clipmonger has texts for | Without texts for the system's language, Clipmonger is in English. To add a language, see [Translating](translating.md). |
+| **Fallback language** | Used for texts that the chosen language lacks. What this one lacks too is shown in English. | English | A language Clipmonger has texts for | |
 | **Permanent clip groups** | Older group list kept for compatibility. | Not set | Comma-separated names | Not used as of 0.5.0. Manage groups on the **Permanent Clips** tab. |
 | **Check for updates** | Once a day, asks GitHub whether a newer Clipmonger exists and says so at the bottom of the popup, with a **Download** button that opens the release page. Nothing is downloaded or installed. | On | On or off | The first check waits until the popup has shown its notice once. Uses the system `curl` or `wget`; without both, or offline, the check is skipped silently. |
 
