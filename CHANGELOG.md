@@ -276,6 +276,10 @@ reserved for the release that passes all seg-11 §5 gates.
   program offers them again, and after a paste on macOS and Windows that puts
   back the previous clipboard.
 
+- GNOME extension: locking the screen or turning the extension off stops a paste
+  that is still running. The system log no longer names the programs you copy
+  from, and the extension's description says what it does with the clipboard.
+
 - On X11, a paste no longer hangs when the X server stops answering. A refused
   mouse selection no longer blocks the plain paste hotkey.
 
