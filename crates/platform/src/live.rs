@@ -87,4 +87,15 @@ pub trait LiveSelection {
 
     /// Put `with` on the clipboard only while it still holds this content.
     fn replace_if_unchanged(self: Box<Self>, with: Replacement<'_>) -> Replaced;
+
+    /// [`Self::replace_if_unchanged`] where the system numbers its clipboard:
+    /// `numbered` gets, before the new content can be seen, its number then
+    /// and how many more finishing the write adds to it.
+    fn replace_numbered(
+        self: Box<Self>,
+        with: Replacement<'_>,
+        _numbered: &dyn Fn(u32, u32),
+    ) -> Replaced {
+        self.replace_if_unchanged(with)
+    }
 }

@@ -104,6 +104,14 @@ impl LiveSelection for Selection<'_> {
     }
 
     fn replace_if_unchanged(self: Box<Self>, with: Replacement<'_>) -> Replaced {
+        self.replace_numbered(with, &|_, _| {})
+    }
+
+    fn replace_numbered(
+        self: Box<Self>,
+        with: Replacement<'_>,
+        numbered: &dyn Fn(u32, u32),
+    ) -> Replaced {
         let Some(expected) = self.sequence.filter(|_| self.in_time().is_ok()) else {
             return Replaced::Unknown;
         };
@@ -111,13 +119,22 @@ impl LiveSelection for Selection<'_> {
             Replacement::Empty => &[][..],
             Replacement::Content(payloads) => payloads,
         };
-        let outcome = crate::transfer::WinTransfer::new().replace_at(expected, payloads, |seq| {
+        let mut closed_as = None;
+        let outcome = crate::transfer::WinTransfer::new().replace_at(
+            expected,
+            payloads,
+            |open, synthesised| {
+                numbered(open, synthesised);
+                closed_as = Some(open.wrapping_add(synthesised));
+            },
+        );
+        if matches!(outcome, Ok(true)) {
             *self
                 .live
                 .written
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner) = seq;
-        });
+                .unwrap_or_else(PoisonError::into_inner) = closed_as;
+        }
         match outcome {
             Ok(true) => Replaced::Done,
             Ok(false) => Replaced::Changed,

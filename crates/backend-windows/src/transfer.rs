@@ -401,24 +401,13 @@ impl WinTransfer {
     /// [`Error::Timeout`] when the shared lock cannot be opened, or
     /// [`Error::Unavailable`] without a Windows session.
     pub fn write(&self, payload: &[(String, Vec<u8>)]) -> Result<()> {
-        self.write_with_sequence(payload, |_| {})
-    }
-
-    /// Write and observe the resulting sequence before releasing the clipboard.
-    ///
-    /// # Errors
-    /// Returns the same errors as [`Self::write`].
-    pub fn write_with_sequence(
-        &self,
-        payload: &[(String, Vec<u8>)],
-        done: impl FnOnce(Option<u32>),
-    ) -> Result<()> {
-        self.write_when(None, payload, done).map(drop)
+        self.write_when(None, payload, |_, _| {}).map(drop)
     }
 
     /// Replace the content only while the sequence number is `expected`; an
     /// empty `payload` leaves the clipboard empty. `false` when something
-    /// else was copied since.
+    /// else was copied since. `numbered` is that of
+    /// [`crate::clip_orchestrator::replace_opened`].
     ///
     /// # Errors
     /// Returns the same errors as [`Self::write`].
@@ -427,9 +416,9 @@ impl WinTransfer {
         &self,
         expected: u32,
         payload: &[(String, Vec<u8>)],
-        done: impl FnOnce(Option<u32>),
+        numbered: impl FnOnce(u32, u32),
     ) -> Result<bool> {
-        self.write_when(Some(expected), payload, done)
+        self.write_when(Some(expected), payload, numbered)
     }
 
     #[allow(clippy::unused_self)]
@@ -437,64 +426,27 @@ impl WinTransfer {
         &self,
         expected: Option<u32>,
         payload: &[(String, Vec<u8>)],
-        done: impl FnOnce(Option<u32>),
+        numbered: impl FnOnce(u32, u32),
     ) -> Result<bool> {
         #[cfg(windows)]
         {
-            use std::borrow::Cow;
-            // Pre-validate every MIME (and build the bitmap for a PNG) before
-            // touching the clipboard so a bad entry fails without clobbering
-            // the current content.
-            let mut ops: Vec<(u32, &str, Cow<'_, [u8]>)> = Vec::with_capacity(payload.len() + 1);
-            for (mime, bytes) in payload {
-                let id = imp::id_for_mime(mime)?;
-                ops.push((id, mime.as_str(), Cow::Borrowed(bytes.as_slice())));
-                if mime == "image/png" {
-                    // Apps without PNG support paste the bitmap instead;
-                    // an image over the decode guard goes out as PNG only.
-                    if let Ok(dib) = crate::dib::png_to_dib(bytes) {
-                        ops.push((imp::CF_DIB, mime.as_str(), Cow::Owned(dib)));
-                    }
-                }
-                if mime == "text/uri-list" {
-                    if std::str::from_utf8(bytes)
-                        .map(crate::uri::uri_list_to_paths)
-                        .unwrap_or_default()
-                        .is_empty()
-                    {
-                        return Err(Error::Unsupported(
-                            "text/uri-list names no Windows file".to_string(),
-                        ));
-                    }
-                    // Pair the file list with its drop effect like Explorer
-                    // does: a lone CF_HDROP overflows the clipboard sync of
-                    // FreeRDP-based tools (RustDesk 1.4.9). Paste copies.
-                    if !payload.iter().any(|(m, _)| m == imp::DROP_EFFECT_MIME) {
-                        ops.push((
-                            imp::register(imp::DROP_EFFECT_FORMAT)?,
-                            imp::DROP_EFFECT_MIME,
-                            Cow::Owned(imp::DROPEFFECT_COPY.to_le_bytes().to_vec()),
-                        ));
-                    }
-                }
-            }
+            use crate::clip_orchestrator::{replace_opened, WinBackend};
+            // Everything is validated and encoded before the clipboard is
+            // touched, so a bad entry fails without clobbering the content.
+            let ops = write_ops(payload)?;
             imp::with_open("write", || {
                 let current = clipboard_win::raw::seq_num().map(std::num::NonZeroU32::get);
                 if expected.is_some() && !crate::clip_orchestrator::same_sequence(expected, current)
                 {
                     return Ok(false);
                 }
-                clipboard_win::raw::empty().map_err(|e| imp::clip_error("empty", e))?;
-                for (id, mime, bytes) in &ops {
-                    imp::write_one(*id, mime, bytes)?;
-                }
-                done(clipboard_win::raw::seq_num().map(std::num::NonZeroU32::get));
+                replace_opened(&mut WinBackend::new()?, &ops, numbered)?;
                 Ok(true)
             })
         }
         #[cfg(not(windows))]
         {
-            let _ = (expected, payload, done);
+            let _ = (expected, payload, numbered);
             Err(Error::Unavailable(
                 "clipboard transfer needs a Windows session".to_string(),
             ))
@@ -746,11 +698,32 @@ pub(crate) mod imp {
         }
         read_native_bounded(id, max_bytes)
     }
+}
 
-    pub(crate) fn write_one(id: u32, mime: &str, bytes: &[u8]) -> Result<()> {
-        let native = super::encode_native(mime, bytes)?;
-        raw::set_without_clear(id, &native).map_err(|e| clip_error("write", e))
+/// The native formats a write of `payload` puts on the clipboard.
+#[cfg(any(windows, test))]
+pub(crate) fn write_ops(payload: &[(String, Vec<u8>)]) -> Result<Vec<(u32, Vec<u8>)>> {
+    let mut ops = Vec::with_capacity(payload.len() + 1);
+    for (mime, bytes) in payload {
+        ops.push((imp::id_for_mime(mime)?, encode_native(mime, bytes)?));
+        if mime == "image/png" {
+            // Apps without PNG support paste the bitmap instead; an image
+            // over the decode guard goes out as PNG only.
+            if let Ok(dib) = crate::dib::png_to_dib(bytes) {
+                ops.push((imp::CF_DIB, dib));
+            }
+        }
+        // Pair the file list with its drop effect like Explorer does: a lone
+        // CF_HDROP overflows the clipboard sync of FreeRDP-based tools
+        // (RustDesk 1.4.9). Paste copies.
+        if mime == "text/uri-list" && !payload.iter().any(|(m, _)| m == imp::DROP_EFFECT_MIME) {
+            ops.push((
+                imp::register(imp::DROP_EFFECT_FORMAT)?,
+                imp::DROPEFFECT_COPY.to_le_bytes().to_vec(),
+            ));
+        }
     }
+    Ok(ops)
 }
 
 /// Prepare bytes for the native format before destructive swap publication.
