@@ -359,6 +359,7 @@ fn skip_reason_text_id(reason: &str) -> Option<&'static str> {
         "skip_next" => "skip.skip_next",
         "rule" => "skip.rule",
         "allow_list" => "skip.allow_list",
+        "extension_old" => "skip.extension_old",
         _ => return None,
     })
 }
@@ -1118,6 +1119,10 @@ mod whitespace_row_tests {
             (
                 "allow_list",
                 "last copy not stored: not from a listed program",
+            ),
+            (
+                "extension_old",
+                "last copy not stored: its program is unknown until you log out and in again",
             ),
         ] {
             let id = super::skip_reason_text_id(reason);

@@ -10,6 +10,7 @@ fn inputs_for(paused: bool) -> tray_logic::TrayInputs {
         paused,
         degraded: false,
         attached: true,
+        extension_update: None,
     }
 }
 
@@ -140,6 +141,7 @@ fn linux_icon_pixmaps_are_square_argb_and_differ_by_state() {
         paused: false,
         degraded: true,
         attached: true,
+        extension_update: None,
     });
     assert_ne!(degraded, normal);
     assert_ne!(degraded, paused);
@@ -148,6 +150,7 @@ fn linux_icon_pixmaps_are_square_argb_and_differ_by_state() {
         paused: false,
         degraded: false,
         attached: false,
+        extension_update: None,
     });
     assert_eq!(detached, degraded);
 }

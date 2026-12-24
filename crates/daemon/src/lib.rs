@@ -28,6 +28,7 @@ mod capture_skips;
 mod clip_files;
 mod config_safety;
 mod config_transfer;
+mod extension_update;
 mod temp_sweep;
 pub mod texts;
 mod transfer_jobs;
@@ -3356,6 +3357,7 @@ pub struct DaemonState {
     /// Replies survive reconnects so a lost response cannot repeat a copy.
     capture_reports: Mutex<VecDeque<CaptureReportReply>>,
     capture_skips: Mutex<capture_skips::CaptureSkips>,
+    extension_build: extension_update::ExtensionBuild,
     #[cfg(test)]
     restore_hook: Mutex<Option<RestoreHook>>,
     #[cfg(test)]
@@ -3785,6 +3787,7 @@ impl DaemonState {
             live: live_clipboard::Live::default(),
             capture_reports: Mutex::new(VecDeque::new()),
             capture_skips: Mutex::new(capture_skips::CaptureSkips::default()),
+            extension_build: extension_update::ExtensionBuild::default(),
             #[cfg(test)]
             restore_hook: Mutex::new(None),
             #[cfg(test)]
@@ -6905,12 +6908,18 @@ impl DaemonState {
             );
         let mut oversize = report_oversize_entries(&meta, &cfg)?;
         oversize.retain(|entry| !rules.skips(&entry.mime));
+        // Acted on only where the report would be stored, so that our own
+        // paste coming back stays unremarked.
+        let unnamed = self.old_extension_hides_the_program(&meta.source_apps, &cfg);
         if !oversize.is_empty()
             && (!office_text
                 || oversize
                     .iter()
                     .any(|entry| !entry.mime.starts_with("image/")))
         {
+            if unnamed {
+                return self.skip_unnamed_report(initial);
+            }
             let accepted = self.ingest_oversize_observation("gnome", &oversize, observation)?;
             return Ok(serde_json::json!({"accepted": accepted}));
         }
@@ -6951,6 +6960,9 @@ impl DaemonState {
         }
         if payloads.is_empty() {
             return Ok(serde_json::json!({"accepted": false}));
+        }
+        if unnamed {
+            return self.skip_unnamed_report(initial);
         }
         self.ingest_office_report(
             (params, &meta),
@@ -9119,6 +9131,7 @@ impl DaemonState {
             "monitoring_paused": self.paused(),
             "settings_file": self.settings_file_status(),
             "restart_needed": self.restart_needed(),
+            "extension_update": self.extension_update_status(),
             "skip_next": self.skip_next_armed(),
             "paste_queue": self.refresh_paste_queue(now_ms()),
             "clear_refused": self.refusal().is_some(),

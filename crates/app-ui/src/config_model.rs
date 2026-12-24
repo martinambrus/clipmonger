@@ -793,6 +793,37 @@ pub fn settings_file_warning(path: &str, using: &str) -> Option<String> {
     Some(strings::text(id).replace("{path}", path))
 }
 
+/// What finishes an update of the GNOME extension that is still running its
+/// old code, as `status` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtensionUpdate {
+    /// The installed copy is current; the next login loads it.
+    Login,
+    /// The installed copy is old too.
+    Install,
+}
+
+impl ExtensionUpdate {
+    /// The state a `status` reply names, if any.
+    #[must_use]
+    pub fn from_status(reply: &Value) -> Option<Self> {
+        match reply["extension_update"]["action"].as_str()? {
+            "login" => Some(Self::Login),
+            "install" => Some(Self::Install),
+            _ => None,
+        }
+    }
+
+    /// The catalog id of the words for it, shared with the service.
+    #[must_use]
+    pub fn text_id(self) -> &'static str {
+        match self {
+            Self::Login => "extension.update_login",
+            Self::Install => "extension.update_install",
+        }
+    }
+}
+
 /// The settings the service needs a restart for, as its replies list them.
 #[must_use]
 pub fn restart_needed(reply: &Value) -> Vec<String> {

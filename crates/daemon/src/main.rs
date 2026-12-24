@@ -1451,15 +1451,15 @@ async fn async_main(args: Vec<String>) {
     let lifecycle: clipmonger_ipc::server::LifecycleCb = Arc::new(move |event| {
         use clipmonger_ipc::server::LifecycleEvent;
         match event {
-            LifecycleEvent::Hello { client } if client == "gnome-ext" => {
+            LifecycleEvent::Hello { client, build } if client == "gnome-ext" => {
                 ext_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                lifecycle_state.set_extension_connected(true);
+                lifecycle_state.gnome_extension_hello(build);
             }
             LifecycleEvent::Disconnected { client } if client == "gnome-ext" => {
                 let prev = ext_count.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 if prev <= 1 {
                     ext_count.store(0, std::sync::atomic::Ordering::SeqCst);
-                    lifecycle_state.set_extension_connected(false);
+                    lifecycle_state.gnome_extension_gone();
                 }
             }
             _ => {}

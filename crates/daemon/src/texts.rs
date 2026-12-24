@@ -25,7 +25,7 @@ fn log_warnings() {
 
 /// A broken string is only found when it is asked for, so warnings are
 /// logged here too.
-fn shown(id: &'static str) -> &'static str {
+pub(crate) fn shown(id: &'static str) -> &'static str {
     let text = messages::text(id);
     log_warnings();
     text

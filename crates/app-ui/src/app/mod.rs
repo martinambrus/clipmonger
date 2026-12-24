@@ -8,6 +8,8 @@ mod auto_group_tests;
 mod colour_ui;
 mod compact;
 mod edit_ui;
+#[cfg(test)]
+mod extension_update_tests;
 mod keep_ui;
 mod marks_ui;
 mod paste_as_ui;
@@ -853,6 +855,7 @@ impl PopupApp {
                     config.target_program_unknown =
                         body.get("target_program").and_then(Value::as_bool) == Some(false);
                     config.restart_needed = config_model::restart_needed(&body);
+                    config.extension_update = config_model::ExtensionUpdate::from_status(&body);
                     config.hotkey_command = body
                         .pointer("/caps/popup_hotkey_command")
                         .and_then(Value::as_str)
@@ -2113,6 +2116,12 @@ impl runner::App for PopupApp {
                     } else {
                         self.queue_left
                     },
+                    extension_update: self
+                        .config
+                        .lock()
+                        .ok()
+                        .and_then(|config| config.extension_update)
+                        .filter(|_| !self.shell.offline()),
                 };
                 for action in (self.tray)(tray_inputs, &self.tray_permanents) {
                     self.on_tray(&action);

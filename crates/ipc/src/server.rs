@@ -42,6 +42,9 @@ pub enum LifecycleEvent {
     Hello {
         /// Free-form client name from the hello params.
         client: String,
+        /// The `build` hello param, the client's build number; older clients
+        /// send none.
+        build: Option<u64>,
     },
     /// A hello-completed connection ended.
     Disconnected {
@@ -909,9 +912,15 @@ async fn serve_conn_with_context<S>(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let build = hello
+        .params
+        .as_ref()
+        .and_then(|params| params.get("build"))
+        .and_then(Value::as_u64);
     if let Some(cb) = &lifecycle {
         cb(LifecycleEvent::Hello {
             client: client.clone(),
+            build,
         });
     }
     let hub = options.hub;
@@ -1606,7 +1615,7 @@ mod tests {
             id: "h1".to_string(),
             kind: FrameKind::Req,
             method: Some("hello".to_string()),
-            params: Some(serde_json::json!({"token": "tok", "client": "gnome-ext"})),
+            params: Some(serde_json::json!({"token": "tok", "client": "gnome-ext", "build": 3})),
             result: None,
             error: None,
             seq: None,
@@ -1650,7 +1659,8 @@ mod tests {
         assert_eq!(
             guard.first(),
             Some(&LifecycleEvent::Hello {
-                client: "gnome-ext".to_string()
+                client: "gnome-ext".to_string(),
+                build: Some(3),
             }),
             "hello must fire first, got {guard:?}"
         );

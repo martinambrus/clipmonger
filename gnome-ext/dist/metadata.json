@@ -5,5 +5,6 @@
   "url": "https://github.com/martinambrus/clipmonger",
   "shell-version": ["46", "47", "48", "49", "50", "51"],
   "settings-schema": "org.gnome.shell.extensions.clipmonger",
-  "version": 2
+  "version": 3,
+  "clipmonger-build": 3
 }

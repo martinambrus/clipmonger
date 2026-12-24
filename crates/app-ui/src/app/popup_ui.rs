@@ -823,6 +823,14 @@ impl PopupApp {
         if let Some(line) = restart {
             ui.label(line);
         }
+        let extension = self
+            .config
+            .lock()
+            .ok()
+            .and_then(|config| config.extension_update);
+        if let Some(update) = extension {
+            ui.label(strings::text(update.text_id()));
+        }
         if let Some(message) = self
             .compact
             .search_status()

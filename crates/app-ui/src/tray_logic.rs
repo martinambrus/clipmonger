@@ -6,6 +6,7 @@ use clipmonger_platform::traits::TrayController;
 use clipmonger_platform::types::{TrayEvent, TrayState};
 use uuid::Uuid;
 
+use crate::config_model::ExtensionUpdate;
 use crate::strings;
 
 /// Local tray presentation state.
@@ -125,6 +126,7 @@ impl Default for TrayInputs {
             degraded: false,
             attached: true,
             queued: 0,
+            extension_update: None,
         }
     }
 }
@@ -156,6 +158,13 @@ pub fn menu_entries(inputs: &TrayInputs) -> Vec<MenuEntry> {
             .map_or(entries.len(), |at| at + 1);
         entries.insert(after, MenuEntry::Item("tray.cancel_queue"));
     }
+    if let Some(update) = inputs.extension_update {
+        let after = entries
+            .iter()
+            .position(|entry| *entry == MenuEntry::Item("tray.config"))
+            .map_or(entries.len(), |at| at + 1);
+        entries.insert(after, MenuEntry::Item(update.text_id()));
+    }
     entries
 }
 
@@ -180,14 +189,18 @@ fn is_cancel_queue(label: &str) -> bool {
         .any(|count: usize| strings::counted("tray.cancel_queue", count) == label)
 }
 
-/// What the tooltip says besides the program's name: paused, and the queue.
+/// What the tooltip says besides the program's name: paused, the queue, and an
+/// old GNOME extension.
 #[must_use]
 pub fn status_tip(inputs: &TrayInputs) -> String {
     let paused = inputs
         .paused
         .then(|| strings::text("tray.paused_tip").to_string());
     let queued = (inputs.queued > 0).then(|| entry_label("popup.queue_left", inputs));
-    [paused, queued]
+    let update = inputs
+        .extension_update
+        .map(|update| strings::text(update.text_id()).to_string());
+    [paused, queued, update]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -288,6 +301,11 @@ pub fn escape_mnemonic(label: &str, marker: char) -> String {
     label.replace(marker, &String::from_iter([marker, marker]))
 }
 
+/// Every extension entry the menu can carry.
+fn extension_updates() -> impl Iterator<Item = ExtensionUpdate> {
+    [ExtensionUpdate::Login, ExtensionUpdate::Install].into_iter()
+}
+
 /// Shell action of one menu id; `None` for anything that is not clickable.
 #[must_use]
 pub fn menu_id_action(id: &str) -> Option<TrayAction> {
@@ -301,6 +319,7 @@ pub fn menu_id_action(id: &str) -> Option<TrayAction> {
         "tray.skip_next" => TrayAction::SkipNextCopy,
         "tray.cancel_queue" => TrayAction::CancelQueue,
         "tray.config" => TrayAction::OpenConfig,
+        id if extension_updates().any(|update| update.text_id() == id) => TrayAction::OpenConfig,
         "tray.about" => TrayAction::About,
         "tray.quit" => TrayAction::Quit,
         _ => return None,
@@ -318,6 +337,8 @@ pub struct TrayInputs {
     pub attached: bool,
     /// Clips waiting in the paste queue.
     pub queued: usize,
+    /// The GNOME extension still runs an old version.
+    pub extension_update: Option<ExtensionUpdate>,
 }
 
 /// Menu labels for the current inputs, all from the string catalog.
@@ -392,7 +413,10 @@ impl TrayLogic {
                         TrayAction::SkipNextCopy
                     } else if is_cancel_queue(label) {
                         TrayAction::CancelQueue
-                    } else if label == strings::text("tray.config") {
+                    } else if label == strings::text("tray.config")
+                        || extension_updates()
+                            .any(|update| label == strings::text(update.text_id()))
+                    {
                         TrayAction::OpenConfig
                     } else if label == strings::text("tray.about") {
                         TrayAction::About
