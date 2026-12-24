@@ -35,6 +35,8 @@ pub struct PermanentsVm {
     pub draft: Option<PermanentDraft>,
     /// Clips the service left out of the list: too large for one reply.
     pub oversized: u64,
+    /// Clips listed without their body, which must not be saved over.
+    pub body_omitted: std::collections::HashSet<Uuid>,
     groups: Vec<PermanentGroupInfo>,
 }
 
@@ -64,6 +66,12 @@ impl PermanentsVm {
         let Ok(list) = serde_json::from_value::<Vec<PermanentClip>>(raw.clone()) else {
             return false;
         };
+        self.body_omitted = list
+            .iter()
+            .zip(raw.as_array().into_iter().flatten())
+            .filter(|(_, row)| row["body_omitted"] == true)
+            .map(|(clip, _)| clip.id)
+            .collect();
         self.permanents = list;
         self.oversized = body.get("oversized").and_then(Value::as_u64).unwrap_or(0);
         self.clamp();
@@ -271,6 +279,10 @@ impl PermanentsVm {
 
     /// Start a draft editing the clip with `id`, if loaded.
     pub fn begin_edit(&mut self, id: Uuid) {
+        if self.body_omitted.contains(&id) {
+            self.draft = None;
+            return;
+        }
         if let Some(clip) = self.permanents.iter().find(|c| c.id == id) {
             self.draft = Some(PermanentDraft {
                 id: Some(id),
@@ -292,6 +304,9 @@ impl PermanentsVm {
         let Some(draft) = &self.draft else {
             return Err("perm.invalid_name");
         };
+        if draft.id.is_some_and(|id| self.body_omitted.contains(&id)) {
+            return Err("perm.body_omitted");
+        }
         if draft.name.trim().is_empty() {
             return Err("perm.invalid_name");
         }

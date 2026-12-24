@@ -339,14 +339,17 @@ impl Bridge {
             while let Ok(cmd) = cmd_rx.recv() {
                 let method = method_for(&cmd);
                 let params = params_for(&cmd);
-                let outcome =
-                    params_supported(transport.as_mut(), method, &params).and_then(|()| {
-                        if cmd == UiCmd::ListPermanents {
-                            list_permanents(transport.as_mut())
-                        } else {
-                            transport.call(method, &params)
+                let outcome = params_supported(transport.as_mut(), method, &params).and_then(
+                    |()| match cmd {
+                        UiCmd::ListPermanents => {
+                            all_pages(transport.as_mut(), method, &params, "permanents")
                         }
-                    });
+                        UiCmd::PermGroups => {
+                            all_pages(transport.as_mut(), method, &params, "groups")
+                        }
+                        _ => transport.call(method, &params),
+                    },
+                );
                 let _ = evt_tx.send(handle(cmd, outcome));
                 if let Some(wake) = &wake {
                     wake();
@@ -357,19 +360,26 @@ impl Bridge {
     }
 }
 
-/// Every permanent clip: `permanent.list` answers one page at a time.
-fn list_permanents(transport: &mut dyn Transport) -> Result<Value, IpcError> {
-    let mut reply = transport.call("permanent.list", &serde_json::json!({}))?;
+/// Every row under `rows`: `method` answers one page at a time.
+fn all_pages(
+    transport: &mut dyn Transport,
+    method: &str,
+    params: &Value,
+    rows: &str,
+) -> Result<Value, IpcError> {
+    let mut reply = transport.call(method, params)?;
     let mut next = reply.get("next_offset").and_then(Value::as_u64);
     let mut offset = 0;
     // An offset that does not advance would ask for the same page for ever.
     while let Some(wanted) = next.filter(|wanted| *wanted > offset) {
         offset = wanted;
-        let mut page = transport.call("permanent.list", &serde_json::json!({"offset": offset}))?;
+        let mut paged = params.clone();
+        paged["offset"] = Value::from(offset);
+        let mut page = transport.call(method, &paged)?;
         next = page.get("next_offset").and_then(Value::as_u64);
         if let (Some(all), Some(more)) = (
-            reply.get_mut("permanents").and_then(Value::as_array_mut),
-            page.get_mut("permanents").and_then(Value::as_array_mut),
+            reply.get_mut(rows).and_then(Value::as_array_mut),
+            page.get_mut(rows).and_then(Value::as_array_mut),
         ) {
             all.append(more);
         }
@@ -515,7 +525,6 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         | UiCmd::PurgeRemoved
         | UiCmd::ClearHistory
         | UiCmd::DbCompact
-        | UiCmd::ListPermanents
         | UiCmd::PermGroups
         | UiCmd::QueueCancel
         | UiCmd::ClearRefused => serde_json::json!({}),
@@ -530,6 +539,7 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::ConfigSet(key, value) => serde_json::json!({ "key": key, "value": value }),
         UiCmd::MonitorToggle => serde_json::json!({ "toggle": true }),
         UiCmd::SkipNextCopy => serde_json::json!({ "skip_next": true }),
+        UiCmd::ListPermanents => serde_json::json!({ "omit_large_bodies": true }),
         UiCmd::HistoryGet(id) => serde_json::json!({ "clip": id.to_string() }),
         UiCmd::QrText(id, _) => {
             serde_json::json!({ "clip": id.to_string(), "plain_text": true, "plain_text_max_bytes": QR_MAX_BYTES })
@@ -907,6 +917,53 @@ mod tests {
             serde_json::json!(3),
             "summed over the pages"
         );
+    }
+
+    #[test]
+    fn listing_permanents_asks_for_rows_without_their_large_bodies() {
+        struct Echo(mpsc::Sender<Value>);
+        impl Transport for Echo {
+            fn call(&mut self, _method: &str, params: &Value) -> Result<Value, IpcError> {
+                self.0.send(params.clone()).unwrap();
+                let next = params.get("offset").is_none().then_some(1);
+                Ok(serde_json::json!({"permanents": [], "next_offset": next}))
+            }
+        }
+        let (seen_tx, seen) = mpsc::channel();
+        let (cmd_tx, events) = Bridge::spawn(Box::new(Echo(seen_tx)));
+        cmd_tx.send(UiCmd::ListPermanents).unwrap();
+        events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(
+            seen.try_iter().collect::<Vec<_>>(),
+            [
+                serde_json::json!({"omit_large_bodies": true}),
+                serde_json::json!({"omit_large_bodies": true, "offset": 1})
+            ]
+        );
+    }
+
+    #[test]
+    fn listing_permanent_groups_reads_every_page() {
+        struct Pages;
+        impl Transport for Pages {
+            fn call(&mut self, method: &str, params: &Value) -> Result<Value, IpcError> {
+                assert_eq!(method, "permanent.groups");
+                let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                let next = (offset < 2).then_some(offset + 1);
+                Ok(serde_json::json!({"groups": [offset], "next_offset": next}))
+            }
+        }
+        let (cmd_tx, events) = Bridge::spawn(Box::new(Pages));
+        cmd_tx.send(UiCmd::PermGroups).unwrap();
+        let event = events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let UiEvent::PermGroups(body) = event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(body["groups"], serde_json::json!([0, 1, 2]));
     }
 
     #[test]

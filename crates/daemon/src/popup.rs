@@ -2345,6 +2345,36 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn creating_a_group_pushes_permanents_changed_once() {
+        let (state, sock, _) = served("group-changed").await;
+        let mut stream = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[PERMANENTS_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+        for created in [true, false] {
+            let reply = state
+                .handle("permanent.group_create", &json!({"name": "Work"}))
+                .expect("group");
+            assert_eq!(reply["created"], created);
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let _ = tx.send(stream.next_event().map(|(method, _)| method));
+            }
+        });
+        let method = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("a new group pushes permanents.changed")
+            .expect("event");
+        assert_eq!(method, PERMANENTS_CHANGED_TOPIC);
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "an existing group changes nothing"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_restore_pushes_permanents_changed() {
         let (state, sock, _) = served("restore-permanents").await;
         let dir = std::env::temp_dir().join(format!(

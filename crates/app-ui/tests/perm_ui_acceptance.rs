@@ -178,7 +178,10 @@ fn u2_bridge_wire_shapes() {
         ipc_bridge::method_for(&UiCmd::ListPermanents),
         "permanent.list"
     );
-    assert_eq!(ipc_bridge::params_for(&UiCmd::ListPermanents), json!({}));
+    assert_eq!(
+        ipc_bridge::params_for(&UiCmd::ListPermanents),
+        json!({ "omit_large_bodies": true })
+    );
     assert_eq!(
         ipc_bridge::method_for(&UiCmd::PermGroups),
         "permanent.groups"

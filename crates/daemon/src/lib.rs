@@ -137,6 +137,15 @@ const HISTORY_LIST_BUDGET: usize = 768 * 1024;
 /// room left on the line for every hotkey.
 const PERMANENT_ROW_MAX: usize = 900 * 1024;
 
+/// Largest `history.get` reply body: the line, less room for the envelope.
+const REPLY_MAX: usize = clipmonger_ipc::proto::MAX_LINE_BYTES - 4096;
+
+/// What each long string keeps in a clip too large to send whole.
+const LONG_FIELD_MAX: usize = 4 * 1024;
+
+/// What the format names keep in such a clip.
+const FORMATS_MAX: usize = 64 * 1024;
+
 /// The bytes `value` takes on the IPC line.
 fn wire_size(value: &impl serde::Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |v| v.len())
@@ -169,6 +178,99 @@ fn cut_search_text(clip: &mut Value) -> Option<usize> {
     text.truncate(end);
     clip.insert("search_text".into(), text.into());
     Some(wire_size(clip))
+}
+
+/// Shorten `value`, when a string, to at most [`LONG_FIELD_MAX`] bytes.
+fn cut_string(value: &mut Value) -> bool {
+    let Value::String(text) = value else {
+        return false;
+    };
+    if text.len() <= LONG_FIELD_MAX {
+        return false;
+    }
+    let mut end = LONG_FIELD_MAX;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    true
+}
+
+/// Shorten every long field of a clip except `search_text`, and drop the
+/// format names past [`FORMATS_MAX`]. Returns whether anything was lost.
+fn cut_fields(clip: &mut Value) -> bool {
+    let mut cut = false;
+    for key in [
+        "source_app",
+        "source_os",
+        "preview",
+        "content_hash",
+        "origin_dev",
+        "origin",
+    ] {
+        cut |= clip.get_mut(key).is_some_and(cut_string);
+    }
+    cut |= clip
+        .get_mut("rev")
+        .and_then(|rev| rev.get_mut("dev"))
+        .is_some_and(cut_string);
+    if let Some(formats) = clip.get_mut("formats").and_then(Value::as_array_mut) {
+        let before = formats.len();
+        let mut bytes = 0_usize;
+        formats.retain(|format| {
+            bytes = bytes.saturating_add(wire_size(format) + 1);
+            // The editor decides from these two what it may offer.
+            bytes <= FORMATS_MAX
+                || format.as_str().is_some_and(|mime| {
+                    mime.len() <= 64 && (mime.starts_with("text/plain") || mime == "text/uri-list")
+                })
+        });
+        cut |= formats.len() < before;
+    }
+    cut
+}
+
+/// Bring a serialized clip within [`HISTORY_LIST_BUDGET`]: the search text
+/// is cut first, and the other fields only when they are too large without
+/// it. Returns whether those were cut.
+fn fit_clip(clip: &mut Value) -> bool {
+    let size = wire_size(clip);
+    if size <= HISTORY_LIST_BUDGET {
+        return false;
+    }
+    let text = clip.get("search_text").map_or(0, wire_size);
+    let cut = size.saturating_sub(text) > HISTORY_LIST_BUDGET && cut_fields(clip);
+    if wire_size(clip) > HISTORY_LIST_BUDGET {
+        cut_search_text(clip);
+    }
+    cut
+}
+
+/// `permanent.groups {offset?}`: one page of the groups. `next_offset` is
+/// there only when more follow.
+fn groups_page(groups: &[clipmonger_core::store::PermGroup], params: &Value) -> Value {
+    let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let mut next = usize::try_from(offset).map_or(groups.len(), |at| at.min(groups.len()));
+    let mut page = Vec::new();
+    let mut bytes = 0_usize;
+    for g in &groups[next..] {
+        let entry = serde_json::json!({"name": g.name, "system": g.system, "count": g.count});
+        let size = wire_size(&entry) + 1;
+        // A name no line could carry would stop the paging for ever.
+        if size <= PERMANENT_ROW_MAX {
+            if !page.is_empty() && bytes + size > HISTORY_LIST_BUDGET {
+                break;
+            }
+            bytes += size;
+            page.push(entry);
+        }
+        next += 1;
+    }
+    let mut reply = serde_json::json!({"groups": page});
+    if next < groups.len() {
+        reply["next_offset"] = next.into();
+    }
+    reply
 }
 
 /// Protocol tag written to the rendezvous file.
@@ -6420,8 +6522,11 @@ impl DaemonState {
             .clip_title(found)
             .map_err(|e| IpcError::new("backend", e.to_string()))?;
         let mut reply = serde_json::json!({"clip": clip, "title": title});
-        if !plain_text && wire_size(&reply["clip"]) > HISTORY_LIST_BUDGET {
-            cut_search_text(&mut reply["clip"]);
+        let mut fields_cut = fit_clip(&mut reply["clip"]);
+        // No edit stores a title this long, but the line must hold any row.
+        fields_cut |= cut_string(&mut reply["title"]);
+        if fields_cut {
+            reply["fields_cut"] = true.into();
         }
         if plain_text {
             let text = clipmonger_core::plain_text::plain_text(&payloads);
@@ -6433,6 +6538,13 @@ impl DaemonState {
                 reply["plain_text_len"] = serde_json::json!(len);
             } else {
                 reply["plain_text"] = serde_json::json!(text);
+                // Escapes can make a text within the cap too long to send.
+                if wire_size(&reply) > REPLY_MAX {
+                    if let Some(reply) = reply.as_object_mut() {
+                        reply.remove("plain_text");
+                    }
+                    reply["plain_text_len"] = serde_json::json!(text.map(|text| text.len()));
+                }
             }
         }
         Ok(reply)
@@ -6525,7 +6637,10 @@ impl DaemonState {
                     // Too large even for an empty page: paging by offset could
                     // never get past it.
                     if size > HISTORY_LIST_BUDGET && page.is_empty() {
-                        size = cut_search_text(&mut value).unwrap_or(size);
+                        if fit_clip(&mut value) {
+                            value["fields_cut"] = true.into();
+                        }
+                        size = wire_size(&value);
                     }
                     if bytes.saturating_add(size) > HISTORY_LIST_BUDGET {
                         truncated = true;
@@ -7657,13 +7772,16 @@ impl DaemonState {
             .collect()
     }
 
-    /// `permanent.list {group?, offset?}`: one page of the permanent clips
-    /// and the chords the GNOME extension binds with them. The extension
-    /// reads the first page only, so that one carries every hotkey.
+    /// `permanent.list {group?, offset?, omit_large_bodies?}`: one page of
+    /// the permanent clips and the chords the GNOME extension binds with
+    /// them. The extension reads the first page only, so that one carries
+    /// every hotkey. A clip too large for any page is left out and counted,
+    /// or with `omit_large_bodies` listed with `body_omitted` and no body.
     fn handle_permanent_list(&self, params: &Value) -> Result<Value, IpcError> {
         let group = params.get("group").and_then(Value::as_str);
         let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
         let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+        let omit = params.get("omit_large_bodies").and_then(Value::as_bool) == Some(true);
         let failed = |e: CoreError| IpcError::new(e.code(), e.to_string());
         let guard = self.store_read()?;
         let store = guard
@@ -7690,8 +7808,8 @@ impl DaemonState {
         let mut next = offset.min(index.len());
         let mut oversized = 0_u64;
         for row in &index[next..] {
-            // Too large on the body alone: not worth reading.
-            let permanent = if row.body_bytes > PERMANENT_ROW_MAX as u64 {
+            // Too large on the body alone: only worth reading for the rest.
+            let permanent = if !omit && row.body_bytes > PERMANENT_ROW_MAX as u64 {
                 None
             } else {
                 let found = store.get_permanent(row.id).map_err(failed)?;
@@ -7702,7 +7820,20 @@ impl DaemonState {
                 }
                 found
             };
-            let size = permanent.as_ref().map_or(usize::MAX, |p| wire_size(p) + 1);
+            let mut permanent = permanent
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|e| IpcError::new("internal", e.to_string()))?;
+            let mut size = permanent.as_ref().map_or(usize::MAX, |p| wire_size(p) + 1);
+            if let Some(permanent) = permanent
+                .as_mut()
+                .filter(|_| omit && size > PERMANENT_ROW_MAX)
+            {
+                permanent["body"] = "".into();
+                permanent["js"] = Value::Null;
+                permanent["body_omitted"] = true.into();
+                size = wire_size(permanent) + 1;
+            }
             // No page could carry it, and failing would hide all the others.
             if size > PERMANENT_ROW_MAX {
                 oversized += 1;
@@ -7757,6 +7888,13 @@ impl DaemonState {
                         "permanent.update: permanent required".to_string(),
                     ));
                 };
+                // Such a row carries an empty body in place of the stored one.
+                if raw.get("body_omitted").and_then(Value::as_bool) == Some(true) {
+                    return Err(IpcError::new(
+                        "bad_params",
+                        "permanent.update: the body was left out of the list".to_string(),
+                    ));
+                }
                 let clip: clipmonger_core::model::PermanentClip =
                     serde_json::from_value(raw.clone())
                         .map_err(|e| IpcError::new("backend", format!("permanent.update: {e}")))?;
@@ -7791,13 +7929,7 @@ impl DaemonState {
                     .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
                     .list_perm_groups()
                     .map_err(perm_err)?;
-                let list: Vec<Value> = groups
-                    .iter()
-                    .map(|g| {
-                        serde_json::json!({"name": g.name, "system": g.system, "count": g.count})
-                    })
-                    .collect();
-                Ok(serde_json::json!({"groups": list}))
+                Ok(groups_page(&groups, params))
             }
             "permanent.group_create" => {
                 let created = self
@@ -9220,14 +9352,15 @@ impl DaemonState {
             method if method.starts_with("permanent.") => {
                 let result = self.handle_permanent(method, params);
                 if result.is_ok()
-                    && matches!(
+                    && (matches!(
                         method,
                         "permanent.create"
                             | "permanent.from_clip"
                             | "permanent.update"
                             | "permanent.delete"
                             | "permanent.group_delete"
-                    )
+                    ) || method == "permanent.group_create"
+                        && result.as_ref().is_ok_and(|r| r["created"] == true))
                 {
                     self.notify_permanents_changed();
                 }
@@ -13382,7 +13515,8 @@ mod tests {
     #[test]
     fn history_get_plain_text_cap_bounds_reply_and_preserves_legacy_shape() {
         let (_dir, state) = fresh_state("qr-history-cap");
-        let text = "é".repeat(600_000);
+        // Short enough that the line holds it whole.
+        let text = "é".repeat(450_000);
         let payloads = [("text/plain".to_string(), text.as_bytes().to_vec())];
         assert!(state
             .ingest_capture_checked("x11", false, &payloads)
@@ -15517,6 +15651,213 @@ mod tests {
         let size = serde_json::to_vec(&reply).unwrap().len();
         assert!(size < 1_048_576, "{size} bytes");
         assert_cut_row(&reply["clip"], &text);
+    }
+
+    /// Bytes of the response line carrying `result`.
+    fn line_len(result: &serde_json::Value) -> usize {
+        serde_json::to_vec(&clipmonger_ipc::proto::Envelope {
+            v: "ipc/v1".into(),
+            id: uuid::Uuid::nil().to_string(),
+            kind: clipmonger_ipc::proto::FrameKind::Res,
+            method: None,
+            params: None,
+            result: Some(result.clone()),
+            error: None,
+            seq: Some(u64::MAX),
+        })
+        .unwrap()
+        .len()
+    }
+
+    fn assert_fits(reply: &serde_json::Value) {
+        let size = line_len(reply);
+        assert!(
+            size <= clipmonger_ipc::proto::MAX_LINE_BYTES,
+            "{size} bytes"
+        );
+    }
+
+    #[test]
+    fn permanent_groups_are_paged_under_the_frame_limit() {
+        let (_dir, state) = fresh_state("group-pages");
+        let groups = |params: serde_json::Value| state.handle("permanent.groups", &params).unwrap();
+        state
+            .handle("permanent.group_create", &serde_json::json!({"name": "a"}))
+            .unwrap();
+        assert_eq!(
+            groups(serde_json::json!({})),
+            serde_json::json!({"groups": [{"name": "a", "system": false, "count": 0}]})
+        );
+        for n in 0..40 {
+            let name = format!("g{n:02}{}", "x".repeat(30 * 1024));
+            state
+                .handle("permanent.group_create", &serde_json::json!({"name": name}))
+                .unwrap();
+        }
+        let mut reply = groups(serde_json::json!({}));
+        let mut names = Vec::new();
+        let mut offset = 0;
+        loop {
+            assert_fits(&reply);
+            let page = reply["groups"].as_array().unwrap();
+            names.extend(page.iter().map(|g| g["name"].as_str().unwrap().to_string()));
+            let Some(next) = reply["next_offset"].as_u64() else {
+                break;
+            };
+            assert!(next > offset);
+            offset = next;
+            reply = groups(serde_json::json!({"offset": offset}));
+        }
+        assert!(offset > 0);
+        assert_eq!(names.len(), 41);
+        names.dedup();
+        assert_eq!(names.len(), 41);
+    }
+
+    #[test]
+    fn a_body_too_large_to_list_is_omitted_on_request_and_never_overwritten() {
+        // Too large as stored, and only once escaped.
+        for (tag, body) in [
+            ("omit-plain", "x".repeat(2 * 1024 * 1024)),
+            ("omit-escaped", "\u{1}".repeat(200 * 1024)),
+        ] {
+            let (_dir, state) = fresh_state(tag);
+            let created = state
+                .handle(
+                    "permanent.create",
+                    &serde_json::json!({
+                        "group": "Work", "name": "Big", "hotkey": "ctrl+alt+1", "body": body
+                    }),
+                )
+                .unwrap();
+            let id = created["permanent"]["id"].as_str().unwrap().to_string();
+            let old = state
+                .handle("permanent.list", &serde_json::json!({}))
+                .unwrap();
+            assert_eq!(old["permanents"], serde_json::json!([]), "{tag}");
+            assert_eq!(old["oversized"], 1);
+
+            let listed = state
+                .handle(
+                    "permanent.list",
+                    &serde_json::json!({"omit_large_bodies": true}),
+                )
+                .unwrap();
+            assert_fits(&listed);
+            assert_eq!(listed["oversized"], 0, "{tag}");
+            let row = &listed["permanents"][0];
+            assert_eq!(row["id"], id.as_str());
+            assert_eq!(row["name"], "Big");
+            assert_eq!(row["body"], "");
+            assert_eq!(row["body_omitted"], true);
+            assert_eq!(listed["extra_hotkeys"], serde_json::json!([]));
+
+            let mut edited = row.clone();
+            edited["body"] = "replaced".into();
+            state
+                .handle(
+                    "permanent.update",
+                    &serde_json::json!({"permanent": edited}),
+                )
+                .expect_err("the body was never sent");
+            let stored = state
+                .store_read()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .get_permanent(id.parse().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(stored.body, body, "{tag}");
+            let deleted = state
+                .handle("permanent.delete", &serde_json::json!({"id": id}))
+                .unwrap();
+            assert_eq!(deleted["deleted"], true);
+        }
+    }
+
+    /// A clip whose metadata alone is too large for one line.
+    fn store_huge_metadata(state: &super::DaemonState) -> uuid::Uuid {
+        let id = uuid::Uuid::now_v7();
+        let clip: clipmonger_core::model::Clip = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "created_ms": 1,
+            "source_app": "\u{1}".repeat(300 * 1024),
+            "source_os": "linux",
+            "preview": "p",
+            "search_text": "hello",
+            "rev": {"wall_ms": 1, "dev": "d", "ctr": 1},
+            "last_used_ms": i64::MAX,
+        }))
+        .unwrap();
+        let mut payloads = vec![("text/plain".to_string(), b"hello".to_vec())];
+        payloads.extend((0..2000).map(|n| {
+            (
+                format!("application/x-{n:04}-{}", "f".repeat(600)),
+                b"z".to_vec(),
+            )
+        }));
+        state
+            .store_read()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .insert_clip(&clip, &payloads)
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn history_get_and_list_answer_for_a_clip_with_huge_metadata() {
+        let (_dir, state) = fresh_state("huge-metadata");
+        store_texts(&state, &["older"]);
+        let id = store_huge_metadata(&state);
+        for params in [
+            serde_json::json!({"clip": id}),
+            serde_json::json!({"clip": id, "plain_text": true}),
+        ] {
+            let reply = state.handle("history.get", &params).unwrap();
+            assert_fits(&reply);
+            assert_eq!(reply["fields_cut"], true);
+            assert_eq!(reply["clip"]["id"], serde_json::json!(id));
+            let formats = reply["clip"]["formats"].as_array().unwrap();
+            assert!(!formats.is_empty() && formats.len() < 2001);
+            assert!(formats.iter().any(|f| f == "text/plain"));
+            serde_json::from_value::<clipmonger_core::model::Clip>(reply["clip"].clone()).unwrap();
+        }
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        assert_fits(&listed);
+        let row = &listed["clips"][0];
+        assert_eq!(row["id"], serde_json::json!(id));
+        assert_eq!(row["fields_cut"], true);
+        assert_eq!(row["search_text"], "hello");
+        assert_eq!(listed["clips"][1]["search_text"], "older");
+        assert!(listed["clips"][1].get("fields_cut").is_none());
+    }
+
+    #[test]
+    fn history_get_reports_the_length_of_a_text_that_escapes_past_the_line() {
+        let (_dir, state) = fresh_state("get-escaped-text");
+        let text = "\u{1}".repeat(200 * 1024);
+        store_texts(&state, &[&text]);
+        let listed = state
+            .handle("history.list", &serde_json::json!({}))
+            .unwrap();
+        let reply = state
+            .handle(
+                "history.get",
+                &serde_json::json!({
+                    "clip": listed["clips"][0]["id"],
+                    "plain_text": true,
+                    "plain_text_max_bytes": 256 * 1024
+                }),
+            )
+            .unwrap();
+        assert_fits(&reply);
+        assert_eq!(reply["plain_text_len"], text.len());
+        assert!(reply.get("plain_text").is_none());
     }
 
     #[test]

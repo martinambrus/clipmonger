@@ -466,6 +466,10 @@ const ENTRIES: &[(&str, &str)] = &[
     ("perm.body", "Text to paste"),
     ("perm.new_clip", "New permanent clip"),
     ("perm.new_group", "New group"),
+    (
+        "perm.body_omitted",
+        "Too large to edit here. It can still be pasted, copied and deleted.",
+    ),
     ("perm.delete_clip", "Delete permanent clip"),
     ("perm.delete_group", "Delete group"),
     ("transfer.export_title", "Export"),
@@ -1046,6 +1050,7 @@ pub const IDS: &[&str] = &[
     "perm.body",
     "perm.new_clip",
     "perm.new_group",
+    "perm.body_omitted",
     "perm.delete_clip",
     "perm.delete_group",
     "transfer.export_title",
