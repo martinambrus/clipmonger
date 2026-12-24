@@ -108,7 +108,8 @@ export const pingRequest = (id) => req(id, 'ping', {});
 export const configGetRequest = (id) => req(id, 'config.get', {});
 export const eventsSubscribeRequest = (id) => 
 // `programs`: presses and pastes name the program in front.
-req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'], programs: true });
+// `keys`: `paste.assist` takes the macro ops of keys.ts.
+req(id, 'events.subscribe', { topics: ['config.changed', 'paste.assist', 'permanents.changed', 'clipboard.clear_if'], programs: true, keys: 1 });
 export const permanentListRequest = (id) => req(id, 'permanent.list', {});
 export const permanentExecRequest = (id, permanent) => req(id, 'permanent.exec', { id: permanent });
 /** Answer to the daemon's `paste.assist` (pasteplan.ts AssistDone). */

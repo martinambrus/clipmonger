@@ -11,10 +11,20 @@ import { windowAppIds, type CaptureRelay } from './capture.js';
 import { base64Decode } from './codec.js';
 import { POPUP_TITLE } from './config.js';
 import { text } from './i18n.js';
+import { MacroKeys, isMacroOp, type MacroHost, type PasteInto } from './keys.js';
 import { withMethodCapability, parseAssist, isTextMime, assistStep, resolvePasteMethod, requestedPasteMethod, pasteKeys, pasteWantsFiles, copiedFiles, COPIED_FILES_MIME, joinChunks, injectSettleMs, PRESS_TARGET_MAX_AGE_MS, type AssistDone, type ClearDone, type ClearRequest } from './pasteplan.js';
 
 /** Pause between the focus settling and the injected Ctrl+V. */
 const POLL_MS = 25;
+
+function modifiersHeld(): boolean {
+  const held = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK
+    | Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
+  try {
+    const [, , mods] = (globalThis as any).global.get_pointer();
+    return (mods & held) !== 0;
+  } catch { return false; }
+}
 
 /** Module memory: every screen unlock makes a new PasteAssist. */
 let primaryWarned = false;
@@ -33,6 +43,7 @@ export class PasteAssist {
   private disabled = false;
   /** disable() ends the pending waits and drops their sources and handlers. */
   private cleanups = new Set<() => void>();
+  private macros = new MacroKeys(this.macroHost());
   constructor(capture: CaptureRelay | null = null) { this.capture = capture; }
 
   /** Track the focus so each popup knows the window it was opened over
@@ -66,8 +77,13 @@ export class PasteAssist {
   /** Handle one daemon `paste.assist`; never throws. `fetchChunk` pulls
    * chunk `seq` of a clip too large to arrive inline (base64). */
   async assist(params: unknown, fetchChunk?: (id: number, seq: number) => Promise<string>): Promise<AssistDone> {
+    if (isMacroOp(params)) return withMethodCapability(await this.macros.handle(params, fetchChunk));
+    return this.assistClip(params, fetchChunk);
+  }
+
+  private async assistClip(params: unknown, fetchChunk?: (id: number, seq: number) => Promise<string>, into?: PasteInto): Promise<AssistDone> {
     const wrote: { token?: string } = {};
-    const done = await this.assistRequest(params, wrote, fetchChunk);
+    const done = await this.assistRequest(params, wrote, fetchChunk, into);
     return withMethodCapability(done.ok && wrote.token !== undefined ? { ...done, token: wrote.token } : done);
   }
 
@@ -86,7 +102,7 @@ export class PasteAssist {
     } catch { return { id, result: 'failed' }; }
   }
 
-  private async assistRequest(params: unknown, wrote: { token?: string }, fetchChunk?: (id: number, seq: number) => Promise<string>): Promise<AssistDone> {
+  private async assistRequest(params: unknown, wrote: { token?: string }, fetchChunk?: (id: number, seq: number) => Promise<string>, into?: PasteInto): Promise<AssistDone> {
     const req = parseAssist(params);
     const id = req?.id ?? 0;
     if (!req) return { id, ok: false, injected: false, error: 'malformed paste request' };
@@ -107,7 +123,8 @@ export class PasteAssist {
     }
     if (this.disabled) return { id, ok: false, injected: false, error: 'extension disabled' };
     // A target left by an old popup says nothing about where this goes.
-    const recent = this.popupTarget && Date.now() - this.popupTarget.at <= PRESS_TARGET_MAX_AGE_MS ? this.popupTarget.ids : [];
+    const recent = into ? into.ids
+      : this.popupTarget && Date.now() - this.popupTarget.at <= PRESS_TARGET_MAX_AGE_MS ? this.popupTarget.ids : [];
     const method = resolvePasteMethod(req.methods, recent);
     const unsupported = requestedPasteMethod(req.methods, recent) === 'type';
     const clipboardOnly = req.clipboard_only || method === 'none';
@@ -115,6 +132,8 @@ export class PasteAssist {
     // holds one format, and the paths as text paste nothing there.
     const files = !clipboardOnly && req.files_b64 && pasteWantsFiles(recent)
       ? copiedFiles(new TextDecoder().decode(base64Decode(req.files_b64))) : null;
+    // A macro's paste may have been stopped while its data was on the way.
+    if (into && !into.alive()) return { id, ok: true, injected: false };
     try {
       if (files !== null) this.write(COPIED_FILES_MIME, new TextEncoder().encode(files));
       else this.write(req.mime, bytes);
@@ -124,12 +143,13 @@ export class PasteAssist {
     }
     // A copy must leave a pending popup target intact and never touch focus.
     if (clipboardOnly) {
-      if (!req.clipboard_only) notify('Clipmonger', text('paste.manual'));
+      // A macro's pastes are reported by the daemon.
+      if (!req.clipboard_only && !into) notify('Clipmonger', text('paste.manual'));
       return { id, ok: true, injected: false, ...(method === 'none' ? { clipboard_only: true } : {}) };
     }
-    // Each popup's target serves one paste.
-    const target = this.popupTarget;
-    this.popupTarget = null;
+    // Each popup's target serves one paste. A macro's paste leaves it alone.
+    const target = into ?? this.popupTarget;
+    if (!into) this.popupTarget = null;
     for (let waited = 0; ; waited += POLL_MS) {
       // Every wait below ends early on disable(): no key, no notice.
       if (this.disabled) return { id, ok: true, injected: false };
@@ -152,23 +172,24 @@ export class PasteAssist {
         // The focus may have moved during the waits: no key for another window.
         const focused = (globalThis as any).global?.display?.get_focus_window?.()?.get_stable_sequence?.();
         if (!released || focused !== target?.id) {
-          notify('Clipmonger', text('gext.copied_press_ctrl_v'));
+          if (!into) notify('Clipmonger', text('gext.copied_press_ctrl_v'));
           return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
         }
+        if (into && !into.alive()) return { id, ok: true, injected: false };
         // Terminals paste with Ctrl+Shift+V; Ctrl+V would do nothing there.
         try {
-          if (method === 'shift+insert') await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null, requestedPasteMethod(undefined, target?.ids ?? []));
+          if (method === 'shift+insert') await this.pressWithPrimary(req.mime, bytes, req.restore_primary !== false, target?.id ?? null, requestedPasteMethod(undefined, target?.ids ?? []), into?.alive);
           else this.pressKeys(pasteKeys(method));
           return { id, ok: true, injected: true, programs: target?.ids ?? [], ...(unsupported ? { method_unsupported: true } : {}) };
         } catch { /* fall back to the toast */ }
         if (this.disabled) continue;
       }
-      notify('Clipmonger', text('gext.copied_press_ctrl_v'));
+      if (!into) notify('Clipmonger', text('gext.copied_press_ctrl_v'));
       return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
     }
   }
 
-  private async pressWithPrimary(mime: string, bytes: Uint8Array, restore: boolean, target: number | null, fallback: ReturnType<typeof resolvePasteMethod>): Promise<void> {
+  private async pressWithPrimary(mime: string, bytes: Uint8Array, restore: boolean, target: number | null, fallback: ReturnType<typeof resolvePasteMethod>, alive: () => boolean = () => true): Promise<void> {
     let selection: any;
     let type: number;
     let currentOwner: any = null;
@@ -195,7 +216,7 @@ export class PasteAssist {
         console.warn('paste.primary_unsupported: using the program clipboard shortcut');
       }
       const focused = (globalThis as any).global.display.get_focus_window?.()?.get_stable_sequence?.();
-      if (focused !== target) throw new Error('paste target changed');
+      if (focused !== target || !alive()) throw new Error('paste target changed');
       this.pressKeys(pasteKeys(fallback));
       return;
     }
@@ -204,7 +225,7 @@ export class PasteAssist {
       await this.sleep(injectSettleMs(mime, bytes.length));
       if (this.disabled) throw new Error('extension disabled');
       const focused = (globalThis as any).global.display.get_focus_window?.()?.get_stable_sequence?.();
-      if (focused !== target) throw new Error('paste target changed');
+      if (focused !== target || !alive()) throw new Error('paste target changed');
       this.pressKeys(pasteKeys('shift+insert'));
       if (restore) await this.sleep(1200);
     } finally {
@@ -251,13 +272,8 @@ export class PasteAssist {
 
   /** Wait up to a second for Ctrl/Alt/Shift/Super to be released. */
   private async modifiersReleased(): Promise<boolean> {
-    const held = Clutter.ModifierType.CONTROL_MASK | Clutter.ModifierType.MOD1_MASK
-      | Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
     for (let waited = 0; waited <= 1000 && !this.disabled; waited += POLL_MS) {
-      try {
-        const [, , mods] = (globalThis as any).global.get_pointer();
-        if ((mods & held) === 0) return true;
-      } catch { return true; }
+      if (!modifiersHeld()) return true;
       await this.sleep(POLL_MS);
     }
     return false;
@@ -298,9 +314,36 @@ export class PasteAssist {
     if (failure !== null) throw failure;
   }
 
+  private macroHost(): MacroHost {
+    const window = () => (globalThis as any).global?.display?.get_focus_window?.() ?? null;
+    return {
+      now: () => GLib.get_monotonic_time() / 1000,
+      sleep: (ms) => this.sleep(ms),
+      focused: () => {
+        const win = window();
+        if (!win) return null;
+        const type = win.get_window_type?.();
+        return {
+          id: win.get_stable_sequence(), title: win.get_title?.() ?? '', ids: windowAppIds(win),
+          shell: type !== undefined && (type === Meta.WindowType?.DOCK || type === Meta.WindowType?.DESKTOP),
+        };
+      },
+      focusedId: () => window()?.get_stable_sequence?.() ?? null,
+      modifiersHeld,
+      press: (keyvals) => this.pressKeys(keyvals),
+      takeTarget: () => {
+        const target = this.popupTarget;
+        this.popupTarget = null;
+        return target && Date.now() - target.at <= PRESS_TARGET_MAX_AGE_MS ? target : null;
+      },
+      paste: (params, into, fetchChunk) => this.assistClip(params, fetchChunk, into),
+    };
+  }
+
   disable(): void {
     this.disabled = true;
     for (const cleanup of [...this.cleanups]) cleanup();
+    this.macros.disable();
     if (this.focusHandler !== null) {
       try { (globalThis as any).global?.display?.disconnect(this.focusHandler); } catch { /* shell gone */ }
       this.focusHandler = null;

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import * as plan from '../src/pasteplan.js';
+import * as macro from '../src/keys.js';
 
 // Run the actual Shell glue with a private clipboard and keyboard, never a
 // session clipboard. GI imports are supplied by the harness.
@@ -30,9 +31,9 @@ function harness(previous: string | null = 'previous selection', ids = ['kitty']
   };
   const notices: string[] = [];
   const mocks: Record<string, unknown> = {
-    ...plan, St: { Clipboard: { get_default: () => clipboard }, ClipboardType: { CLIPBOARD: 0, PRIMARY: failure === 'unsupported' ? undefined : 1 } },
+    ...plan, ...macro, St: { Clipboard: { get_default: () => clipboard }, ClipboardType: { CLIPBOARD: 0, PRIMARY: failure === 'unsupported' ? undefined : 1 } },
     Meta: { SelectionType: { SELECTION_PRIMARY: 1 } },
-    GLib: { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, Bytes: { new: (b: Uint8Array) => b },
+    GLib: { get_monotonic_time: () => Date.now() * 1000, PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, Bytes: { new: (b: Uint8Array) => b },
       timeout_add: (_: number, _ms: number, callback: () => void) => { queueMicrotask(callback); return 1; }, source_remove: () => {} },
     Clutter: { ModifierType: { CONTROL_MASK: 1, MOD1_MASK: 2, SHIFT_MASK: 4, SUPER_MASK: 8, MOD4_MASK: 16 } }, notify: (_: string, body: string) => { notices.push(body); }, POPUP_TITLE: 'Clipmonger', windowAppIds: () => ids, text: (id: string) => id,
     base64Decode: (b: string) => new Uint8Array(Buffer.from(b, 'base64')),
@@ -321,4 +322,84 @@ test('a focus change while the paste waits sends no key into the other window', 
     assert.deepEqual(h.keys, [], wait);
     assert.deepEqual(h.notices, ['gext.copied_press_ctrl_v'], wait);
   }
+});
+
+// A macro session over the real Shell glue: the window 7 the user works in.
+async function macroSession(ids = ['editor']) {
+  const h = popupHarness(ids);
+  h.focus('popup');
+  h.focus('app');
+  const begun = await h.assist.assist({ id: 1, op: 'begin' });
+  assert.deepEqual([begun.ok, begun.target, begun.programs, begun.paste_methods], [true, 7, ids, 1]);
+  return h;
+}
+const clip = { op: 'paste', target: 7, mime: 'text/plain', data_b64: 'aGk=' };
+
+test('macro ops send keys and pastes into the session window', async () => {
+  const { assist, keys, writes } = await macroSession();
+  const sent = await assist.assist({ id: 2, op: 'keys', target: 7, strokes: [{ key: 'a', mods: ['ctrl'] }, { key: 'Tab' }] });
+  assert.deepEqual([sent.ok, sent.sent], [true, 2]);
+  const chord = await assist.assist({ id: 3, op: 'paste', target: 7 });
+  assert.deepEqual([chord.ok, chord.sent], [true, 1]);
+  for (const id of [4, 5]) {
+    const pasted = await assist.assist({ id, ...clip });
+    assert.deepEqual([pasted.ok, pasted.injected, pasted.sent], [true, true, 1]);
+  }
+  assert.deepEqual(keys, [[0xffe3, 0x61], [0xff09], [0xffe3, 0x76], [0xffe3, 0x76], [0xffe3, 0x76]]);
+  assert.deepEqual(writes, [{ selection: 0, text: 'hi' }, { selection: 0, text: 'hi' }]);
+  assert.equal((await assist.assist({ id: 6, op: 'end', target: 7 })).ok, true);
+  assert.equal((await assist.assist({ id: 7, ...clip })).reason, 'unknown_session');
+});
+
+test('a macro paste leaves the popup target to the next paste', async () => {
+  const { assist, keys, focus } = await macroSession();
+  focus('popup');
+  focus('app');
+  await assist.assist({ id: 2, ...clip });
+  const later = await assist.assist({ id: 3, mime: 'text/plain', data_b64: 'aGk=', inject: true });
+  assert.equal(later.injected, true);
+  assert.equal(keys.length, 2);
+});
+
+test('a macro paste stopped while its data is fetched writes and presses nothing', async () => {
+  for (const how of ['stop', 'focus', 'disable'] as const) {
+    const { assist, keys, writes, focus } = await macroSession();
+    const done = await assist.assist({ id: 2, op: 'paste', target: 7, mime: 'text/plain', size: 2, chunks: 1 }, async () => {
+      if (how === 'stop') await assist.assist({ id: 3, op: 'stop', target: 7 });
+      else if (how === 'focus') focus('popup');
+      else assist.disable();
+      return 'aGk=';
+    });
+    assert.deepEqual([done.ok, done.reason], [false, how === 'focus' ? 'focus' : 'stopped'], how);
+    assert.deepEqual([keys, writes], [[], []], how);
+  }
+});
+
+test('a macro paste is not pressed after a stop during the settle wait', async () => {
+  for (const chord of ['ctrl+v', 'shift+insert']) {
+    const { assist, keys } = await macroSession();
+    const pending = assist.assist({ id: 2, ...clip, methods: [{ app: '*', chord }] });
+    await assist.assist({ id: 3, op: 'stop', target: 7 });
+    const done = await pending;
+    assert.deepEqual([done.ok, done.reason, keys], [false, 'stopped', []], chord);
+  }
+});
+
+test('a macro paste follows the paste method of the session window', async () => {
+  const off = await macroSession();
+  for (const request of [{ op: 'paste', target: 7 }, clip]) {
+    const done = await off.assist.assist({ id: 2, ...request, methods: [{ app: '*', chord: 'none' }] });
+    assert.deepEqual([done.ok, done.reason], [false, 'paste_off']);
+  }
+  assert.deepEqual(off.keys, []);
+  const terminal = await macroSession(['kitty']);
+  await terminal.assist.assist({ id: 2, op: 'paste', target: 7, methods: [{ app: '*', chord: 'shift+insert' }] });
+  assert.deepEqual(terminal.keys, [plan.pasteKeys('ctrl+shift+v')]);
+});
+
+test('a macro paste that cannot be pressed leaves the telling to the daemon', async () => {
+  const { assist, keys, notices } = await macroSession();
+  (globalThis as any).global.get_pointer = () => [0, 0, 4];
+  const done = await assist.assist({ id: 2, ...clip });
+  assert.deepEqual([done.ok, done.reason, keys, notices], [false, 'not_pasted', [], []]);
 });
