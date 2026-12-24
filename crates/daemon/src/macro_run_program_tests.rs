@@ -655,10 +655,18 @@ fn programs_start_at_home_without_our_variables() {
     assert_eq!(bench.exec(&id), DONE);
     let env = bench.read("env");
     assert!(env.contains("T5_KEPT=theirs"), "{env}");
-    assert!(
-        !env.contains("\nCLIPMONGER_") && !env.contains("\nCM_"),
-        "{env}"
-    );
+    // All that is ours is the mark that finds the run's processes again.
+    let ours: Vec<&str> = env
+        .lines()
+        .filter(|line| line.starts_with("CLIPMONGER_") || line.starts_with("CM_"))
+        .filter_map(|line| line.split('=').next())
+        .collect();
+    let mark: &[&str] = if cfg!(target_os = "linux") {
+        &["CLIPMONGER_RUN_TREE"]
+    } else {
+        &[]
+    };
+    assert_eq!(ours, mark);
     let home = std::fs::canonicalize(std::env::home_dir().unwrap()).unwrap();
     assert_eq!(bench.desk.clipboard(), home.display().to_string());
 }
@@ -1252,4 +1260,78 @@ fn the_clip_of_a_web_search_is_in_no_log() {
     }
     assert!(!told.contains(CLIP), "{told}");
     assert!(!told.contains("?q=CLIP"), "{told}");
+}
+
+/// Ends what a test's `sleep` marks left behind, also when the test fails.
+#[cfg(target_os = "linux")]
+struct Sleeps(Vec<String>);
+
+#[cfg(target_os = "linux")]
+impl Sleeps {
+    /// A sleep length no other test and no other test process uses.
+    fn mark(&mut self) -> String {
+        let mark = format!("31.{}{:02}", std::process::id(), self.0.len());
+        self.0.push(mark.clone());
+        mark
+    }
+
+    fn running(mark: &str) -> Vec<String> {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|pid| {
+                std::fs::read(format!("/proc/{pid}/cmdline"))
+                    .is_ok_and(|line| line.split(|b| *b == 0).any(|a| a == mark.as_bytes()))
+            })
+            .filter(|pid| alive(pid))
+            .collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Sleeps {
+    fn drop(&mut self) {
+        for pid in self.0.iter().flat_map(|mark| Self::running(mark)) {
+            let _ = Command::new("kill").args(["-KILL", &pid]).status();
+        }
+    }
+}
+
+/// Once the program has ended, what left its group is no child of it any more.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_outlives_a_waited_for_program_outside_its_group_ends_too() {
+    use crate::macro_program::{start, start_free, Launch, Surroundings};
+
+    let around = Surroundings::of_user();
+    let mut sleeps = Sleeps(Vec::new());
+    let free = sleeps.mark();
+    let started = start_free(&Launch::Shell(format!("exec sleep {free}")), &around, None).unwrap();
+    crate::macro_program::when_ended(started, |_| {});
+    let mut survivors = Vec::new();
+    for (form, line) in [
+        ("setsid", "setsid sleep MARK >/dev/null 2>&1 &"),
+        ("double fork", "(setsid sleep MARK >/dev/null 2>&1 &);"),
+        ("timeout", "timeout 40 sleep MARK >/dev/null 2>&1 &"),
+        ("holds the output", "setsid sleep MARK &"),
+    ] {
+        let mark = sleeps.mark();
+        let script = format!("{} sleep 0.3; echo ok", line.replace("MARK", &mark));
+        let mut tree = start(&Launch::Shell(script), &around, None).unwrap();
+        let _ = tree.wait(Instant::now() + Duration::from_secs(2), &|| false);
+        drop(tree);
+        let until = Instant::now() + Duration::from_secs(2);
+        while !Sleeps::running(&mark).is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !Sleeps::running(&mark).is_empty() {
+            survivors.push(form);
+        }
+    }
+    assert!(survivors.is_empty(), "still running: {survivors:?}");
+    assert_eq!(
+        Sleeps::running(&free).len(),
+        1,
+        "a started program was ended"
+    );
 }
