@@ -566,19 +566,28 @@ impl DaemonState {
         serde_json::json!({"ok": known})
     }
 
+    /// A failure must be heard, so it starts a UI when none listens.
     pub(crate) fn publish_macro_state(&self, state: serde_json::Value) {
-        self.publish_event_with(MACRO_STATE_TOPIC, state);
+        if state["state"] == "failed" {
+            self.publish_to_ui(MACRO_STATE_TOPIC, state);
+        } else {
+            self.publish_event_with(MACRO_STATE_TOPIC, state);
+        }
+    }
+
+    pub(crate) fn publish_ui_open(&self, window: serde_json::Value) {
+        self.publish_to_ui(UI_OPEN_TOPIC, window);
     }
 
     /// Starts the UI like the popup when none listens, and holds the event
     /// for it.
-    pub(crate) fn publish_ui_open(&self, window: serde_json::Value) {
+    fn publish_to_ui(&self, topic: &str, event: serde_json::Value) {
         let hub = self
             .popup
             .lock()
             .ok()
             .and_then(|trigger| trigger.hub.clone());
-        if hub.is_some_and(|hub| hub.publish_or_hold(UI_OPEN_TOPIC, window) == 0) {
+        if hub.is_some_and(|hub| hub.publish_or_hold(topic, event) == 0) {
             self.spawn_ui();
         }
     }
