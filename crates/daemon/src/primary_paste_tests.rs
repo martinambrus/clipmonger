@@ -469,8 +469,7 @@ fn a_restored_rich_clipboard_does_not_enter_history() {
         return;
     };
     let (_conn, window) = scratch_window(&display);
-    // A format name the settings can ask to have captured: a write that
-    // holds it cannot be told apart from a new copy.
+    // A format name the settings can ask to have captured.
     let native = "x-os/text/_moz_htmlcontext";
     for capture_native in [false, true] {
         let owner = X11Transfer::connect(Some(&display)).unwrap();

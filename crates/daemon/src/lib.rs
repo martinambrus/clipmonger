@@ -1644,6 +1644,24 @@ fn limited_mime_identity(payloads: &[(String, Vec<u8>)]) -> String {
     )
 }
 
+/// The identity by which a capture of our own write is recognised.
+fn write_identity(payloads: &[(String, Vec<u8>)]) -> String {
+    let native = |mime: &str| mime.starts_with("x-os/") || mime.starts_with("x-os:");
+    if !payloads.iter().any(|(mime, _)| native(mime)) {
+        return clipmonger_core::hash::content_hash(payloads);
+    }
+    // A content hash leaves native formats out. Renamed, they count: a copy
+    // with the same text and other native bytes is not our write.
+    let renamed: Vec<_> = payloads
+        .iter()
+        .map(|(mime, bytes)| {
+            let prefix = if native(mime) { "native:" } else { "" };
+            (format!("{prefix}{mime}"), bytes.clone())
+        })
+        .collect();
+    clipmonger_core::hash::content_hash(&renamed)
+}
+
 #[cfg(any(
     all(windows, feature = "backend-windows"),
     linux_x11,
@@ -1659,7 +1677,7 @@ fn filtered_write_hash(
     if payloads.is_empty() {
         before
     } else {
-        clipmonger_core::hash::content_hash(payloads)
+        write_identity(payloads)
     }
 }
 
@@ -3517,23 +3535,21 @@ impl DaemonState {
                     {
                         continue;
                     }
-                    if mime.starts_with("x-os/")
-                        || mime.starts_with("x-os:")
-                        || bytes.len() as u64 > cfg.monitor.max_bytes
+                    if bytes.len() as u64 > cfg.monitor.max_bytes
                         || wanted.iter().any(|(prior, _)| prior == mime)
                     {
                         return None;
                     }
                     wanted.push((mime.clone(), bytes.clone()));
                 }
-                let identity = clipmonger_core::hash::content_hash(&wanted);
+                let identity = write_identity(&wanted);
                 // A capture leaves the picture of office text out.
                 let mut text_only = wanted.clone();
                 text_only.retain(|(mime, _)| !mime.starts_with("image/"));
                 let without_picture = (text_only.len() < wanted.len()
                     && items.iter().any(|(mime, _)| office_document_offer(mime))
                     && has_text_beside_picture(&text_only, cfg.monitor.drop_blank))
-                .then(|| clipmonger_core::hash::content_hash(&text_only));
+                .then(|| write_identity(&text_only));
                 Some((identity, without_picture))
             };
             Some((hash(payloads)?, alternate.and_then(hash)))
@@ -3622,7 +3638,7 @@ impl DaemonState {
     }
 
     /// The native formats the settings ask to capture. A restore leaves them
-    /// out, as a write holding one cannot be told apart from a new copy.
+    /// out.
     #[cfg(linux_x11)]
     fn captured_native_formats(&self) -> Vec<String> {
         self.config.lock().map_or_else(
@@ -5749,17 +5765,7 @@ impl DaemonState {
         event: &clipmonger_platform::types::CaptureEvent,
         payloads: &[(String, Vec<u8>)],
     ) -> bool {
-        if payloads
-            .iter()
-            .any(|(mime, _)| mime.starts_with("x-os/") || mime.starts_with("x-os:"))
-        {
-            return false;
-        }
-        self.suppress_capture_hash(
-            origin,
-            event,
-            &clipmonger_core::hash::content_hash(payloads),
-        )
+        self.suppress_capture_hash(origin, event, &write_identity(payloads))
     }
 
     fn suppress_capture_hash(
