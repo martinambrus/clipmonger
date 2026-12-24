@@ -3402,6 +3402,26 @@ pub struct DaemonState {
 struct WindowsWriteObserver<'a>(&'a DaemonState);
 
 #[cfg(all(windows, feature = "backend-windows"))]
+impl WindowsWriteObserver<'_> {
+    /// Every format of a saved snapshot, as a paste restore judges it.
+    fn saved_payloads(
+        &self,
+        saved: &[(u32, Vec<u8>)],
+        name_for_id: &dyn Fn(u32) -> Option<String>,
+        saved_file_list: Option<&[u8]>,
+    ) -> Option<Vec<(String, Vec<u8>)>> {
+        let max_bytes = self.0.config.lock().ok()?.monitor.max_bytes;
+        clipmonger_backend_windows::transfer::project_saved_snapshot_with_file(
+            saved,
+            name_for_id,
+            max_bytes,
+            |_| true,
+            saved_file_list,
+        )
+    }
+}
+
+#[cfg(all(windows, feature = "backend-windows"))]
 impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteObserver<'_> {
     fn begin(&self, payloads: &[(String, Vec<u8>)]) -> Option<u64> {
         self.0.forget_last_capture();
@@ -3446,17 +3466,20 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         name_for_id: &dyn Fn(u32) -> Option<String>,
         saved_file_list: Option<&[u8]>,
     ) -> bool {
-        let Ok(max_bytes) = self.0.config.lock().map(|cfg| cfg.monitor.max_bytes) else {
-            return true;
-        };
-        clipmonger_backend_windows::transfer::project_saved_snapshot_with_file(
-            saved,
-            name_for_id,
-            max_bytes,
-            |_| true,
-            saved_file_list,
-        )
-        .is_none_or(|projected| self.0.restore_allowed(&projected))
+        self.saved_payloads(saved, name_for_id, saved_file_list)
+            .is_none_or(|projected| self.0.restore_allowed(&projected))
+    }
+
+    fn restored(
+        &self,
+        saved: &[(u32, Vec<u8>)],
+        name_for_id: &dyn Fn(u32) -> Option<String>,
+        saved_file_list: Option<&[u8]>,
+        sequence: Option<u32>,
+    ) {
+        if let Some(projected) = self.saved_payloads(saved, name_for_id, saved_file_list) {
+            self.0.restore_made(&projected, sequence);
+        }
     }
 
     fn snapshot_file_limit(&self) -> Option<u64> {
