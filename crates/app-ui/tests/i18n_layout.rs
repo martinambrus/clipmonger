@@ -287,7 +287,8 @@ impl Rig {
                 json!({
                     "id": id(1000 + n).to_string(), "group": "Work",
                     "name": format!("Permanent {n}"), "hotkey": "ctrl+alt+9",
-                    "kind": "Paste", "body": "Regards", "js": null,
+                    "kind": if n == 2 { "Macro" } else { "Paste" }, "body": "Regards",
+                    "js": null,
                     "rev": {"wall_ms": 1, "dev": "test-dev", "ctr": 0}
                 })
             })
@@ -298,6 +299,7 @@ impl Rig {
         self.push(UiEvent::PermGroups(json!({"groups": [
             {"name": "Work", "system": false, "count": 3},
             {"name": "Empty", "system": false, "count": 0},
+            {"name": "A group of clips that run by hotkey", "system": true, "count": 0},
         ]})));
         self.frame();
     }
@@ -425,6 +427,7 @@ fn settings(scale: f32) -> BTreeSet<String> {
         c.perm_confirm_delete = c.perm_vm.activate_selected();
     });
     rig.check("settings permanent clip editor");
+    macros(&mut rig);
 
     databases(&mut rig);
     reset(&mut rig);
@@ -437,6 +440,78 @@ fn settings(scale: f32) -> BTreeSet<String> {
     rig.config(|c| c.log_error = "a long error from the service ".repeat(8));
     rig.check("settings about with a log error");
     rig.found
+}
+
+/// The permanent editor in Macro kind: its menus, checks and test result.
+fn macros(rig: &mut Rig) {
+    // Every kind of check line, and a program for the shell tick and notes.
+    let body = "[NOPE] [TAB=x] [ [WAITFOR] [RUN][DATE][ENDRUN] [KEYS";
+    rig.config(|c| {
+        c.perm_confirm_delete = None;
+        let draft = c.perm_vm.draft.as_mut().expect("a draft");
+        draft.kind = clipmonger_core::model::PermanentKind::Macro;
+        draft.body = body.to_string();
+    });
+    rig.check("settings macro editor");
+
+    for (section, commands) in clipmonger_app_ui::macro_editor::INSERTS {
+        rig.click(strings::text("macro.insert"), egui::PointerButton::Primary);
+        rig.check("settings insert menu");
+        let entry = submenu(rig, strings::text(section));
+        rig.click(&entry, egui::PointerButton::Primary);
+        rig.check(&format!("settings insert menu {section}"));
+        let command = commands[0].0;
+        assert!(
+            rig.frame().0.iter().any(|p| p.text.contains(command)),
+            "{section}: the submenu did not open"
+        );
+        rig.key(egui::Key::Escape);
+    }
+    rig.click(
+        strings::text("macro.examples"),
+        egui::PointerButton::Primary,
+    );
+    rig.check("settings examples menu");
+    rig.key(egui::Key::Escape);
+
+    let tag = rig.config(|c| match c.perm_editor.test(body, false) {
+        UiCmd::MacroTest { tag, .. } => tag,
+        other => panic!("{other:?}"),
+    });
+    rig.check("settings macro test running");
+    let text = "a long line of pasted text ".repeat(20);
+    let run = json!({"action": "run", "command": text, "shell": true, "input": true,
+        "output": "clipboard"});
+    rig.push(UiEvent::MacroTested(
+        tag,
+        Ok(json!({
+            "refused": {"code": "accessibility"}, "text": text,
+            "actions": [
+                {"action": "paste", "text": text},
+                {"action": "key", "key": "Tab", "mods": ["ctrl", "alt", "shift", "super"],
+                    "repeat": 12},
+                {"action": "select_word_left", "repeat": 5},
+                {"action": "copy_wait", "ms": 10000},
+                {"action": "move_clip_top", "clip": 3},
+                {"action": "window", "window": "pasteselected", "search": text},
+                run,
+                {"action": "run", "command": "a-program", "output": "paste"},
+            ]
+        })),
+    ));
+    rig.check("settings macro test result");
+    rig.config(|c| c.perm_vm.draft = None);
+}
+
+/// The text of the menu entry that starts with `label`: a submenu button also
+/// paints an arrow.
+fn submenu(rig: &mut Rig, label: &str) -> String {
+    let painted = rig.frame().0;
+    painted
+        .into_iter()
+        .map(|p| p.text)
+        .find(|text| text.starts_with(label))
+        .unwrap_or_else(|| panic!("{label:?} is painted"))
 }
 
 /// The diagnostics, the history question and every state of export and import.
