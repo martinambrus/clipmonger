@@ -248,11 +248,13 @@ exported.
    import would do: how many clips are new or already there, what is refused and
    why, new groups, and every hotkey that would work afterwards.
 3. If the file holds settings, tick **Also import the settings** to apply them
-   too. Each change is listed with its old and new value, and changes that
-   weaken your privacy settings are marked. If a new limit would remove clips,
-   the list says how many.
+   too. Each change is listed with its old and new value, a list such as your
+   rules with every entry that is added or removed. Changes that weaken your
+   privacy settings are marked. If a new limit would remove clips, the list says
+   how many.
 4. Click **Import**. If it fails or you cancel it, no clip is imported. Settings
-   that were already applied stay, and Clipmonger says so.
+   that were already applied stay, and Clipmonger says so. If your settings
+   changed after the check, nothing is applied and you are asked to check again.
 
 What an import does with your clips:
 
