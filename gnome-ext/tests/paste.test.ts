@@ -403,3 +403,16 @@ test('a macro paste that cannot be pressed leaves the telling to the daemon', as
   const done = await assist.assist({ id: 2, ...clip });
   assert.deepEqual([done.ok, done.reason, keys, notices], [false, 'not_pasted', [], []]);
 });
+
+test('disable ends a macro that waits for held modifiers and leaves no timer', async () => {
+  const h = await macroSession();
+  const { timers, settle } = manualTimers(h);
+  (globalThis as any).global.get_pointer = () => [0, 0, 4];
+  const running = h.assist.assist({ id: 2, op: 'keys', target: 7, strokes: [{ key: 'Tab' }] });
+  await settle();
+  assert.equal(timers.size, 1);
+  h.assist.disable();
+  assert.equal(timers.size, 0);
+  assert.equal((await running).reason, 'stopped');
+  assert.deepEqual(h.keys, []);
+});

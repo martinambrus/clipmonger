@@ -190,19 +190,26 @@ impl Desktop for Mac {
             return;
         }
         // A failed restore leaves the macro's value on the clipboard.
+        let mut sequence = None;
         if let Some(value) = value {
-            let _ = state.restore_write(&value, || {
+            let _ = state.restore_write(&value, true, || {
                 state.self_write_with(&value, None, "macos", || {
-                    transfer.write_counted(&value).map(drop)
+                    sequence = Some(transfer.write_counted(&value)?);
+                    Ok::<_, clipmonger_platform::types::Error>(())
                 })
             });
         } else if let Some(saved) = saved {
             let canonical = transfer.canonical(&saved);
-            let _ = state.restore_write(&canonical, || {
+            let _ = state.restore_write(&canonical, true, || {
                 state.self_write_with(&canonical, None, "macos", || {
-                    transfer.restore(&saved).map(drop)
+                    sequence = Some(transfer.restore(&saved)?);
+                    Ok::<_, clipmonger_platform::types::Error>(())
                 })
             });
+        }
+        // Names the restore, for a refused copy that came back.
+        if let Some(sequence) = sequence.and_then(|count| u32::try_from(count).ok()) {
+            state.restore_numbered(sequence);
         }
     }
 }

@@ -1126,7 +1126,10 @@ impl PopupApp {
                     }
                     let permanents_area = area.show(ui, |ui| {
                         for (row, name, selected, id) in &rows {
-                            let hint = strings::macro_hint(macros.contains(id), self.vm.row_key_hint(*row));
+                            let hint = strings::macro_hint(
+                                macros.contains(id),
+                                self.vm.row_key_hint(*row),
+                            );
                             let response =
                                 hinted_row(ui, *selected, hint.as_deref(), |ui, color| {
                                     row_text(ui, name, color);

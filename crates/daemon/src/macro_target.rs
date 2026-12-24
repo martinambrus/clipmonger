@@ -509,9 +509,16 @@ pub(crate) mod x11 {
                 snapshot.put_back(value);
             }
             let _ = self.engine(state, |engine| {
-                engine.restore_clipboard(snapshot, &mut |_, payload, write| {
-                    state.restore_write(payload, || state.x11_self_write(payload, write))
-                })
+                let writer = engine.restore_writer();
+                let restored =
+                    engine.restore_clipboard(snapshot, &mut |primary, payload, write| {
+                        state.restore_write(payload, !primary, || {
+                            state.x11_self_write(payload, write)
+                        })
+                    });
+                // Also after a failure part way.
+                state.restore_written_by(writer);
+                restored
             });
         }
     }

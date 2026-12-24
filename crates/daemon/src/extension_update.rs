@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 /// The build of the GNOME extension this service belongs with: the `build` of
 /// its hello and `clipmonger-build` in its metadata.json.
-const GNOME_EXTENSION_BUILD: u64 = 3;
+const GNOME_EXTENSION_BUILD: u64 = 4;
 
 const INSTALLED_METADATA: &str =
     "gnome-shell/extensions/clipmonger@extensions.clipmonger.dev/metadata.json";

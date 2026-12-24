@@ -11,7 +11,7 @@ test('envelope roundtrip: hello keys are exactly the wire shape', () => {
     assert.equal(obj.kind, 'req');
     assert.equal(obj.method, 'hello');
     assert.deepEqual(obj.params, { min: 1, max: 1, token: 'tok123', client: 'gnome-ext', build: EXTENSION_BUILD });
-    assert.equal(EXTENSION_BUILD, 3);
+    assert.equal(EXTENSION_BUILD, 4);
     assert.deepEqual(decodeEnvelope(line), obj);
 });
 test('builders: ping / hotkey.fired / hotkey.conflict / capture.report (G-F3/G-F4)', () => {

@@ -90,7 +90,7 @@ const req = (id: string, method: string, params: unknown): Envelope => ({ v: IPC
 /** Sent with `hello`: GNOME keeps running the old code after an update until
  * the next login, and the daemon tells that by this number. It equals
  * `clipmonger-build` in metadata.json; raise both together with the daemon's. */
-export const EXTENSION_BUILD = 3;
+export const EXTENSION_BUILD = 4;
 
 export const helloRequest = (id: string, token: string): Envelope =>
   req(id, 'hello', { min: 1, max: 1, token, client: 'gnome-ext', build: EXTENSION_BUILD });
