@@ -67,6 +67,8 @@ pub struct Skipped {
     pub over_limit: u64,
     /// Permanent clips of a kind other than paste.
     pub not_paste: u64,
+    /// Permanent clips moved out of the chosen groups while the export ran.
+    pub changed: u64,
 }
 
 /// What an export wrote.
@@ -310,6 +312,13 @@ impl Job<'_> {
                 self.summary.skipped.deleted += 1;
                 continue;
             };
+            // The clips were chosen by the group they were in then.
+            let group = permanent.group.clone();
+            let listed = groups.contains(&group);
+            if !listed && self.options.permanents != Permanents::All {
+                self.summary.skipped.changed += 1;
+                continue;
+            }
             let record = Record::Permanent(PermanentRecord {
                 group: permanent.group,
                 name: permanent.name,
@@ -318,6 +327,13 @@ impl Job<'_> {
             });
             if self.put(out, &record)? {
                 self.summary.permanents += 1;
+                // Moved to a group made since: it travels with the clip.
+                if !listed
+                    && !self.summary.groups.contains(&group)
+                    && self.put(out, &Record::Group(group.clone()))?
+                {
+                    self.summary.groups.push(group);
+                }
             }
         }
         Ok(())

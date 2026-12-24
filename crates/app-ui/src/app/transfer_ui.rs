@@ -786,6 +786,7 @@ fn export_result(ui: &mut egui::Ui, request: &Request, result: &Value) {
         ("without_content", "transfer.skipped_without_content"),
         ("over_limit", "transfer.skipped_over_limit"),
         ("not_paste", "transfer.skipped_not_paste"),
+        ("changed", "transfer.skipped_changed"),
     ] {
         let count = &result["skipped"][key];
         if count.as_u64().unwrap_or(0) > 0 {

@@ -504,3 +504,51 @@ fn the_export_of_one_group_reads_no_other_one() {
     let summary = p.export(&p.path("a.zip"), &options);
     assert_eq!((summary.permanents, summary.groups), (1, vec!["a".into()]));
 }
+
+/// Export the groups `chosen`, moving the one permanent clip of "shared" to
+/// `to` after the clips were chosen and before its text is read.
+fn export_while_moving(p: &Profile, chosen: Permanents, to: &str) -> (ExportSummary, PathBuf) {
+    let mut moved = p
+        .store
+        .create_permanent("shared", "n", None, "body")
+        .unwrap();
+    moved.group = to.to_string();
+    let target = p.path("moved.zip");
+    let options = ExportOptions {
+        permanents: chosen,
+        ..ExportOptions::default()
+    };
+    let summary = export(&p.store, &target, &options, &mut |_, _| {
+        assert!(p.store.update_permanent(&moved).unwrap());
+        true
+    })
+    .unwrap();
+    (summary, target)
+}
+
+#[test]
+fn a_clip_moved_out_of_the_chosen_groups_during_the_export_stays_behind() {
+    let p = profile("moved-out");
+    let chosen = Permanents::Groups(vec!["shared".into()]);
+    let (summary, target) = export_while_moving(&p, chosen, "private");
+    assert_eq!((summary.permanents, summary.skipped.changed), (0, 1));
+    assert_eq!(summary.groups, ["shared"]);
+    let written = entry(&zip_entries(&target), "permanents.jsonl");
+    assert_eq!(records(&written), [Record::Group("shared".into())]);
+}
+
+#[test]
+fn a_clip_moved_to_a_new_group_during_a_whole_export_takes_the_group_along() {
+    let p = profile("moved-new");
+    let (summary, target) = export_while_moving(&p, Permanents::All, "later");
+    assert_eq!((summary.permanents, summary.skipped.changed), (1, 0));
+    assert!(summary.groups.contains(&"later".to_string()), "{summary:?}");
+    let entries = zip_entries(&target);
+    let written = records(&entry(&entries, "permanents.jsonl"));
+    assert!(
+        written.contains(&Record::Group("later".into())),
+        "{written:?}"
+    );
+    let manifest: Manifest = toml::from_str(&entry(&entries, "manifest.toml")).unwrap();
+    assert_eq!(manifest.groups, summary.groups);
+}

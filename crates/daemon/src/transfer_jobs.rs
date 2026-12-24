@@ -655,6 +655,7 @@ impl DaemonState {
                 "without_content": done.skipped.without_content,
                 "over_limit": done.skipped.over_limit,
                 "not_paste": done.skipped.not_paste,
+                "changed": done.skipped.changed,
             },
         }))
     }
