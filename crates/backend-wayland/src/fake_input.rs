@@ -101,6 +101,11 @@ impl Dispatch<OrgKdeKwinFakeInput, ()> for State {
     }
 }
 
+/// What `KWin` shows when it asks whether to allow the input.
+fn reason() -> String {
+    clipmonger_core::i18n::messages::text("daemon.kwin_paste_reason").to_string()
+}
+
 /// One authenticated fake-input connection.
 pub struct FakeInput {
     queue: EventQueue<State>,
@@ -122,10 +127,7 @@ impl FakeInput {
         let input: OrgKdeKwinFakeInput = globals
             .bind(&queue.handle(), MIN_VERSION..=MAX_VERSION, ())
             .map_err(|e| Error::Unavailable(format!("kwin fake input: {e}")))?;
-        input.authenticate(
-            "Clipmonger".to_string(),
-            "Paste the clipboard item you picked".to_string(),
-        );
+        input.authenticate("Clipmonger".to_string(), reason());
         queue
             .roundtrip(&mut State)
             .map_err(|e| Error::Unavailable(format!("kwin fake input: {e}")))?;
@@ -199,5 +201,23 @@ mod method_tests {
             [(42, 1), (110, 1), (110, 0), (42, 0)]
         );
         assert_eq!(method_events(PasteMethod::None), Vec::<(u32, u32)>::new());
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    #[test]
+    fn the_reason_kwin_shows_is_translated() {
+        let profile = std::env::temp_dir().join(format!("cm-kwin-reason-{}", std::process::id()));
+        std::fs::create_dir_all(profile.join("locales")).unwrap();
+        std::fs::write(
+            profile.join("locales/sk-XX.toml"),
+            "[catalog]\n[messages]\n\"daemon.kwin_paste_reason\" = \"Prilepenie položky\"\n",
+        )
+        .unwrap();
+        clipmonger_core::i18n::init(Some(&profile), Vec::new());
+        clipmonger_core::i18n::apply(Some("sk-XX"), None);
+        let _ = std::fs::remove_dir_all(&profile);
+        assert_eq!(super::reason(), "Prilepenie položky");
     }
 }

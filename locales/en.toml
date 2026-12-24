@@ -580,6 +580,7 @@ draft = false
 "daemon.stub_over" = "{mime} (over {max} B)"
 "daemon.stub_sized" = "{mime} ({bytes} B)"
 "daemon.stub_unknown" = "{mime} (size unknown)"
+"daemon.kwin_paste_reason" = "Paste the clipboard item you picked"
 "cli.daemon_down" = "daemon not running"
 "cli.clear_needs_yes" = "clear-history deletes every clip that is not pinned; run it with --yes"
 "cli.service_too_old" = "the running Clipmonger service is older and would paste instead of copying; restart Clipmonger"
