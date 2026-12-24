@@ -7,6 +7,8 @@ use super::tray_logic::{
     entry_label, escape_mnemonic, icon_sizes, icon_state, menu_entries, menu_id_action, more_label,
     MenuEntry, PermanentsMenu, TrayAction, TrayInputs,
 };
+#[cfg(target_os = "linux")]
+use clipmonger_core::i18n;
 
 /// One clickable Linux tray menu item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,6 +255,8 @@ pub struct LinuxTray {
     /// Inputs the tray shows, and the latest the app reported.
     shown: TrayInputs,
     wanted: TrayInputs,
+    /// The language generation of the labels the tray shows.
+    language: u64,
     /// The latest permanents, and whether the tray has yet to get them.
     permanents: PermanentsMenu,
     permanents_pending: bool,
@@ -268,6 +272,8 @@ impl LinuxTray {
         let (tx, rx) = std::sync::mpsc::channel();
         let (ready_tx, ready) = std::sync::mpsc::channel();
         let snapshot = *inputs;
+        // Read first: a change while the service starts is then applied.
+        let language = i18n::generation();
         std::thread::spawn(move || {
             use ksni::blocking::TrayMethods as _;
             let tray = KsniTray {
@@ -287,6 +293,7 @@ impl LinuxTray {
             degraded_reported: false,
             shown: snapshot,
             wanted: snapshot,
+            language,
             permanents: PermanentsMenu::default(),
             permanents_pending: false,
         }
@@ -304,19 +311,27 @@ impl LinuxTray {
         self.apply();
     }
 
+    /// Whether the tray has yet to be given what it should show.
+    #[must_use]
+    pub fn is_stale(&self) -> bool {
+        self.wanted != self.shown || self.permanents_pending || i18n::generation() != self.language
+    }
+
     fn apply(&mut self) {
-        if self.wanted == self.shown && !self.permanents_pending {
+        if !self.is_stale() {
             return;
         }
         if let Some(handle) = &self.handle {
             let wanted = self.wanted;
             let permanents = &self.permanents;
+            let language = i18n::generation();
             let updated = handle.update(|tray| {
                 tray.inputs = wanted;
                 tray.permanents.clone_from(permanents);
             });
             if updated.is_some() {
                 self.shown = wanted;
+                self.language = language;
                 self.permanents_pending = false;
             }
         }

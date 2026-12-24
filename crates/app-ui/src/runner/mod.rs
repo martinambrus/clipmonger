@@ -74,6 +74,12 @@ pub trait App {
     /// The logical state the app wants, read after every tick.
     fn desired(&self) -> Desired;
 
+    /// The Settings window's title, read after every tick; None keeps
+    /// [`Config::settings_title`].
+    fn settings_title(&self) -> Option<&str> {
+        None
+    }
+
     /// Next required logic pass, independent of repaint requests or frame callbacks.
     /// A pending repaint can coalesce egui's delayed requests into an immediate
     /// request that the runner must defer while a Wayland frame is outstanding.
@@ -1106,6 +1112,15 @@ impl<A: App> Runner<A> {
         let Some(app) = self.app.as_mut() else {
             return;
         };
+        // Not a viewport command: those are dropped (see `window::allows`).
+        if let Some(title) = app.settings_title() {
+            if title != self.config.settings_title {
+                if let Some(host) = self.settings.as_ref().and_then(|slot| slot.host.as_ref()) {
+                    host.window.set_title(title);
+                }
+                self.config.settings_title = title.to_string();
+            }
+        }
         let desired = app.desired();
         let request = app.take_popup_activation();
         let metadata = app.take_popup_activation_metadata();

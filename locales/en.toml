@@ -21,6 +21,10 @@ coverage = 100
 draft = false
 
 [messages]
+"config.ui_locale" = "Language"
+"config.ui_fallback_locale" = "Fallback language"
+"locale.system" = "Follow the system"
+"locale.draft" = "{name} (draft)"
 "config.paste_program" = "Program"
 "config.paste_empty_program" = "Enter a program name or * before saving."
 "config.paste_precedence" = "Specific programs first, then a * row other than Ctrl+V, then the built-in terminal rule."

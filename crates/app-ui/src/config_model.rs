@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use clipmonger_core::i18n;
 use serde_json::Value;
 
 use crate::{chord, strings};
@@ -383,6 +384,18 @@ pub const ROWS: &[Row] = &[
         kind: Kind::Enum,
         label: "config.popup_paste_separator",
     },
+    Row {
+        key: "ui.locale",
+        tab: Tab::General,
+        kind: Kind::Enum,
+        label: "config.ui_locale",
+    },
+    Row {
+        key: "ui.fallback_locale",
+        tab: Tab::General,
+        kind: Kind::Enum,
+        label: "config.ui_fallback_locale",
+    },
 ];
 
 /// Row indices the config window renders for `tab` (P-F1): the
@@ -495,8 +508,14 @@ pub fn validate(key: &str, value: &Value) -> ValidateResult {
 
 /// The allowed values of an enum row, in display order; empty for other keys.
 #[must_use]
-pub fn enum_choices(key: &str) -> &'static [&'static str] {
-    match key {
+pub fn enum_choices(key: &str) -> Vec<String> {
+    let fixed: &[&str] = match key {
+        "ui.locale" => {
+            let mut choices = vec![i18n::SYSTEM.to_string()];
+            choices.extend(language_choices());
+            return choices;
+        }
+        "ui.fallback_locale" => return language_choices(),
         "popup.placement" => &["cursor", "center"],
         "popup.search_mode" => &["substring", "words", "fuzzy", "regex"],
         "popup.layout" => &["sets", "tabs"],
@@ -507,6 +526,32 @@ pub fn enum_choices(key: &str) -> &'static [&'static str] {
         "popup.paste_separator" => &["newline", "blank_line", "space", "tab", "comma", "nothing"],
         "logging.level" => &["trace", "debug", "info", "warn", "error"],
         _ => &[],
+    };
+    fixed.iter().map(ToString::to_string).collect()
+}
+
+/// English and every language there is a catalog for.
+fn language_choices() -> Vec<String> {
+    let mut choices = vec![i18n::ENGLISH.to_string()];
+    choices.extend(
+        i18n::languages()
+            .into_iter()
+            .map(|language| language.tag)
+            .filter(|tag| {
+                !tag.eq_ignore_ascii_case(i18n::ENGLISH) && !tag.eq_ignore_ascii_case(i18n::PSEUDO)
+            }),
+    );
+    choices
+}
+
+/// What an enum row stands for while its key is absent and has no default in
+/// the configuration.
+#[must_use]
+pub fn enum_default(key: &str) -> Option<&'static str> {
+    match key {
+        "ui.locale" => Some(i18n::SYSTEM),
+        "ui.fallback_locale" => Some(i18n::ENGLISH),
+        _ => None,
     }
 }
 
@@ -614,7 +659,13 @@ fn validate_inner(key: &str, value: &Value) -> Result<(), String> {
             let Some(text) = value.as_str() else {
                 return Err("config.invalid_type".to_string());
             };
-            if enum_choices(key).contains(&text) {
+            let known = match key {
+                // A saved language need not be installed here.
+                "ui.locale" => text == i18n::SYSTEM || i18n::valid_tag(text),
+                "ui.fallback_locale" => i18n::valid_tag(text),
+                _ => enum_choices(key).iter().any(|choice| choice == text),
+            };
+            if known {
                 Ok(())
             } else {
                 Err("config.invalid_enum".to_string())

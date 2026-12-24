@@ -2541,6 +2541,19 @@ fn validated_config_value(key: &str, value: &Value) -> Result<Value, String> {
     if let Some(class) = key.strip_prefix("monitor.format_limits.") {
         format_limit_entry(class, value)?;
     }
+    match key {
+        "ui.locale" => locale_value(value, true)?,
+        "ui.fallback_locale" => locale_value(value, false)?,
+        "ui" => {
+            if let Some(locale) = value.get("locale") {
+                locale_value(locale, true)?;
+            }
+            if let Some(fallback) = value.get("fallback_locale") {
+                locale_value(fallback, false)?;
+            }
+        }
+        _ => {}
+    }
     let mut value = value.clone();
     if key == "monitor" {
         if let Some(limits) = value.get_mut("format_limits") {
@@ -2548,6 +2561,16 @@ fn validated_config_value(key: &str, value: &Value) -> Result<Value, String> {
         }
     }
     Ok(value)
+}
+
+/// A language tag, or "system" where following the system makes sense.
+fn locale_value(value: &Value, system_allowed: bool) -> Result<(), String> {
+    use clipmonger_core::i18n::{valid_tag, SYSTEM};
+    match value.as_str() {
+        Some(tag) if valid_tag(tag) || system_allowed && tag == SYSTEM => Ok(()),
+        _ if system_allowed => Err("expected \"system\" or a language tag".to_string()),
+        _ => Err("expected a language tag".to_string()),
+    }
 }
 
 fn format_limits_value(value: &Value) -> Result<Value, String> {
@@ -12043,6 +12066,31 @@ mod tests {
         assert!(state.handle("status", &serde_json::json!({})).unwrap()["last_skip"].is_null());
         drop(state);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn language_settings_take_only_language_tags() {
+        let set = |key: &str, value: Value| {
+            super::apply_config_key(&mut clipmonger_core::Config::default(), key, &value)
+        };
+        for (key, value) in [
+            ("ui.locale", serde_json::json!("system")),
+            ("ui.locale", serde_json::json!("sk")),
+            ("ui.fallback_locale", serde_json::json!("de-AT")),
+            ("ui", serde_json::json!({"locale": "sk", "other": 1})),
+        ] {
+            assert_eq!(set(key, value.clone()), Ok(()), "{key} = {value}");
+        }
+        for (key, value) in [
+            ("ui.locale", serde_json::json!(5)),
+            ("ui.locale", serde_json::json!("not a tag")),
+            ("ui.fallback_locale", serde_json::json!("system")),
+            ("ui.fallback_locale", serde_json::json!(5)),
+            ("ui", serde_json::json!({"locale": 5})),
+            ("ui", serde_json::json!({"fallback_locale": "a b"})),
+        ] {
+            assert!(set(key, value.clone()).is_err(), "{key} = {value}");
+        }
     }
 
     fn keyed_report(key: Option<&str>, text: &[u8]) -> Value {

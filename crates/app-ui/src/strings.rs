@@ -1,9 +1,17 @@
 //! Frozen v1 string catalog with a locale fallback rule.
 
+use std::path::Path;
+
+use clipmonger_core::config::Config;
 use clipmonger_core::i18n::{self, messages};
+use clipmonger_core::runtime_log;
 use clipmonger_core::store::ClipFacts;
 
 const ENTRIES: &[(&str, &str)] = &[
+    ("config.ui_locale", "Language"),
+    ("config.ui_fallback_locale", "Fallback language"),
+    ("locale.system", "Follow the system"),
+    ("locale.draft", "{name} (draft)"),
     ("config.paste_program", "Program"),
     ("config.paste_empty_program", "Enter a program name or * before saving."),
     ("config.paste_precedence", "Specific programs first, then a * row other than Ctrl+V, then the built-in terminal rule."),
@@ -628,6 +636,10 @@ const ENTRIES: &[(&str, &str)] = &[
 
 /// Every view string id shipped in v1.
 pub const IDS: &[&str] = &[
+    "config.ui_locale",
+    "config.ui_fallback_locale",
+    "locale.system",
+    "locale.draft",
     "popup.colour_opaque",
     "popup.colour_alpha",
     "popup.fact_size",
@@ -1308,6 +1320,33 @@ pub fn english_entries() -> Vec<(&'static str, &'static str)> {
 #[must_use]
 pub fn text(id: &str) -> &str {
     i18n::lookup(id, english(id))
+}
+
+/// Show the language `ui.locale` and `ui.fallback_locale` ask for. A value
+/// that is not a language stands for the default, as an absent one does.
+pub fn apply_language(locale: Option<&str>, fallback: Option<&str>) {
+    let tag = |tag: &&str| i18n::valid_tag(tag);
+    i18n::apply(
+        locale.filter(|locale| *locale == i18n::SYSTEM || tag(locale)),
+        fallback.filter(tag),
+    );
+    for warning in i18n::take_warnings() {
+        let _ = runtime_log::global_emit(
+            runtime_log::Role::Ui,
+            runtime_log::Severity::Warn,
+            "i18n.catalog",
+            &[("code", &warning)],
+        );
+    }
+}
+
+/// [`apply_language`] with what the profile's `config.toml` says, for what is
+/// shown before the service has answered. The file is only read.
+pub fn apply_saved_language(profile: &Path) {
+    let config = Config::load(&profile.join("config.toml")).ok();
+    let ui = config.as_ref().and_then(|config| config.extra.get("ui"));
+    let saved = |key| ui.and_then(|ui| ui.get(key)).and_then(|tag| tag.as_str());
+    apply_language(saved("locale"), saved("fallback_locale"));
 }
 
 /// `id` with `{count}` filled in, in the plural form the language uses for it.

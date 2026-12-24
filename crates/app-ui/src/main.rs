@@ -20,6 +20,7 @@ use clipmonger_app_ui::{app, foreground, ipc_bridge, lifecycle, placement, push,
 #[cfg(target_os = "linux")]
 use clipmonger_app_ui::{linux_tray, tray_logic};
 use clipmonger_core::config::Config;
+use clipmonger_core::i18n;
 use clipmonger_ipc::client::Client;
 use clipmonger_ipc::proto::IpcError;
 use serde_json::Value;
@@ -483,14 +484,17 @@ fn windows_tray_poll(
     rx: mpsc::Receiver<TrayAction>,
 ) -> TrayPoll {
     let mut listed = tray_logic::PermanentsMenu::default();
+    let mut language = i18n::generation();
     Box::new(move |now, permanents| {
+        let relabel = i18n::generation() != language;
+        language = i18n::generation();
         let state = tray_logic::icon_state(&now);
         if state != tray_logic::icon_state(&shown) {
             if let Some(icon) = native_tray_icon(state) {
                 let _ = tray.set_icon(Some(icon));
             }
         }
-        if now.queued != shown.queued {
+        if now.queued != shown.queued || relabel {
             let tip = tray_logic::status_tip(&now);
             let name = strings::text("tray.tooltip");
             let _ = tray.set_tooltip(Some(if tip.is_empty() {
@@ -499,7 +503,7 @@ fn windows_tray_poll(
                 format!("{name}\n{tip}")
             }));
         }
-        if *permanents != listed || now.queued != shown.queued {
+        if *permanents != listed || now.queued != shown.queued || relabel {
             let (menu, item) = native_menu(now, permanents);
             tray.set_menu(Some(Box::new(menu)));
             pause_item = item;
@@ -617,6 +621,9 @@ fn main() -> ExitCode {
     let online = lifecycle::start_mode(client.is_some()) == lifecycle::StartMode::Attached;
     let transport: Box<dyn ipc_bridge::Transport> =
         Box::new(DaemonTransport::new(profile.clone(), client));
+    // Before the tray and the window titles are built.
+    i18n::init(Some(&profile), i18n::system_locales());
+    strings::apply_saved_language(&profile);
     let (popup_w, popup_h) = placement::window_size_for(false);
     let (settings_w, settings_h) = placement::window_size_for(true);
     let config = runner::Config {
