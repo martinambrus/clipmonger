@@ -363,6 +363,8 @@ export class PasteAssist {
             catch { /* shell gone */ }
             this.focusHandler = null;
         }
+        // Disposing releases any key a failed release left down and removes the
+        // device from the seat now, not whenever the garbage collector gets to it.
         try {
             this.keyboard?.run_dispose?.();
         }

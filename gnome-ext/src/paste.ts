@@ -302,6 +302,8 @@ export class PasteAssist {
       try { (globalThis as any).global?.display?.disconnect(this.focusHandler); } catch { /* shell gone */ }
       this.focusHandler = null;
     }
+    // Disposing releases any key a failed release left down and removes the
+    // device from the seat now, not whenever the garbage collector gets to it.
     try { this.keyboard?.run_dispose?.(); } catch { /* already gone */ }
     this.keyboard = null;
   }

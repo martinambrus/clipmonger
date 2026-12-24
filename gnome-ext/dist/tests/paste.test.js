@@ -276,3 +276,11 @@ test('a paste asked of a disabled assist writes nothing', async () => {
     assert.deepEqual(writes, []);
     assert.deepEqual(keys, []);
 });
+test('disable disposes the virtual keyboard at once', () => {
+    const { assist } = harness();
+    let disposed = 0;
+    assist.keyboard = { run_dispose: () => { disposed++; } };
+    assist.disable();
+    assert.equal(disposed, 1);
+    assert.equal(assist.keyboard, null);
+});
