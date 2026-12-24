@@ -49,11 +49,15 @@ function readCatalog(file, source) {
       return;
     }
     if (line.startsWith('#') || line === '') return;
+    // Other spellings of a table would hide `draft` or a message from here.
     if (line.startsWith('[')) {
       table = line.replace(/[ \t]*#.*$/, '');
-      if (/(gext\.|paste\.manual)/.test(table)) fail('write the message as one line');
+      if (table !== '[catalog]' && table !== '[messages]') {
+        fail('the only tables are [catalog] and [messages], written like this');
+      }
       return;
     }
+    if (table === '') fail('write keys under [catalog] or [messages]');
     const entry = /^(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_.-]+))[ \t]*=[ \t]*(.*)$/.exec(line);
     if (entry) {
       const [, basic, literal, bare, value] = entry;
