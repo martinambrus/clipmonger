@@ -1766,6 +1766,34 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_last_row_of_a_page_selects_the_row_above() {
+        // Removed, or pushed to the next page by a new clip.
+        for removed in [true, false] {
+            let (app, rx) = rig();
+            let mut app = app.with_tabs_layout();
+            let first = compact_request(&rx);
+            app.on_bridge(reply(&first, &plain(&[1, 2, 3]), false, None));
+            let page = next_request(&mut app);
+            app.on_bridge(reply(&page, &plain(&[7, 8, 9]), false, None));
+            app.vm.selected = 2;
+            app.on_bridge(UiEvent::HistoryChanged);
+            let again = compact_request(&rx);
+            let top: &[u128] = if removed { &[1, 2, 3] } else { &[100, 1, 2] };
+            app.on_bridge(reply(&again, &plain(top), false, None));
+            let page = compact_request(&rx);
+            let next: &[u128] = if removed { &[7, 8, 10] } else { &[3, 7, 8] };
+            app.on_bridge(reply(&page, &plain(next), false, None));
+            if !removed {
+                let third = compact_request(&rx);
+                app.on_bridge(reply(&third, &plain(&[9, 10, 11]), true, None));
+            }
+            let expected = if removed { id(8) } else { id(9) };
+            assert_eq!(listed_selection(&app), expected, "removed {removed}");
+            assert_eq!(app.compact.page_index(), 1 + u64::from(!removed));
+        }
+    }
+
+    #[test]
     fn a_push_returns_to_the_selected_search_result() {
         let (mut app, rx) = open_on(&[9], true);
         app.vm.query = "clip".into();
@@ -1823,8 +1851,8 @@ mod tests {
             if tabs {
                 assert_eq!(app.vm.selected, 0);
             } else {
-                // The key on the list still loading chose the set's header.
-                assert_eq!(app.sets.selected(), Some(Item::SetHeader(0)));
+                // The key found nothing to move to on the list still loading.
+                assert_eq!(selected_row(&app), id(100));
             }
         }
     }

@@ -14,6 +14,8 @@ pub(super) enum Kept {
         id: Uuid,
         /// The clips that were listed below it on its page.
         below: Vec<Uuid>,
+        /// The clip listed above it on its page.
+        above: Option<Uuid>,
         page: u64,
         row: usize,
     },
@@ -130,6 +132,7 @@ impl PopupApp {
         Some(Kept::Page {
             id: rows.get(row)?.id,
             below: rows[row + 1..].iter().map(|row| row.id).collect(),
+            above: row.checked_sub(1).map(|row| rows[row].id),
             page: self.compact.page_index(),
             row,
         })
@@ -163,6 +166,7 @@ impl PopupApp {
             Some(Kept::Page {
                 id,
                 below,
+                above,
                 page,
                 row,
             }) => {
@@ -177,12 +181,25 @@ impl PopupApp {
                 // History keeps its order, so a clip from below it shows
                 // that it is gone, and is its neighbour.
                 let found = at(id).or_else(|| below.iter().find_map(|&id| at(id)));
+                // The last of its page, and nothing above it has moved, as a
+                // newer clip would have made it: it was removed.
+                let removed_last = below.is_empty()
+                    && now == page
+                    && above.is_some()
+                    && row
+                        .checked_sub(1)
+                        .and_then(|row| rows.get(row))
+                        .map(|row| row.id)
+                        == above;
                 if let Some(found) = found {
                     self.vm.selected = found;
+                } else if removed_last {
+                    self.vm.selected = row - 1;
                 } else if now <= page && !self.compact.done {
                     self.kept = Some(Kept::Page {
                         id,
                         below,
+                        above,
                         page,
                         row,
                     });

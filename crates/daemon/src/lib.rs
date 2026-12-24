@@ -5849,6 +5849,16 @@ impl DaemonState {
         }
     }
 
+    /// The other capture path's report no longer counts as a repeat of the
+    /// last stub: its clip may be the one removed, and then it is a new copy.
+    fn end_stub_bridge(&self) {
+        if let Ok(mut last) = self.last_stub.lock() {
+            if let Some(seen) = last.as_mut() {
+                seen.at_ms = i64::MIN;
+            }
+        }
+    }
+
     fn ingest_oversize_id(
         &self,
         origin: &str,
@@ -15417,6 +15427,31 @@ mod oversize_source_controls {
             mime: mime.to_string(),
             bytes_hint: Some(5),
         }]
+    }
+
+    #[test]
+    fn a_removed_oversized_copy_made_again_is_stored() {
+        let (_path, state) = state();
+        let copy = |origin: &str, now: i64| {
+            state
+                .ingest_oversize_with(origin, &entry("image/png"), now, || {
+                    clipmonger_core::entropy::random_u64()
+                })
+                .unwrap()
+        };
+        assert!(copy("x11", 1_000));
+        let list = state
+            .handle("history.list", &serde_json::json!({"limit": 10}))
+            .unwrap();
+        state
+            .handle(
+                "history.delete",
+                &serde_json::json!({"clip": list["clips"][0]["id"]}),
+            )
+            .unwrap();
+        // The other capture path reports the new copy first.
+        assert!(copy("gnome", 1_500));
+        assert!(!copy("x11", 1_600), "one row for one copy");
     }
 
     #[test]
