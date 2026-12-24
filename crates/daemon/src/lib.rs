@@ -5937,7 +5937,9 @@ impl DaemonState {
         let seen = StubSeen::new(origin, &bounded, copy, now);
         // Before Ignore next: the other path's report of a delivered copy
         // must not use it up.
+        // Only clipboard stubs are remembered, so a selection is not one of them.
         if capture
+            && !primary
             && self
                 .last_stub
                 .lock()
@@ -11209,6 +11211,33 @@ mod tests {
             "{between}"
         );
         assert!(state.skip_next_armed(), "{between}");
+    }
+
+    #[test]
+    fn a_clipboard_stub_does_not_hide_an_oversized_selection() {
+        let (_dir, state) = fresh_state("stub-hides-selection");
+        oversize_report(&state, "x11", 1_000, false);
+        // The same formats as the clipboard stub, from the other capture path.
+        let outcome = state
+            .ingest_oversize_observed_id(
+                "gnome",
+                &[super::OversizeEntry {
+                    mime: "text/plain".into(),
+                    bytes_hint: Some(1 << 40),
+                }],
+                1_150,
+                clipmonger_core::entropy::random_u64,
+                true,
+                super::OversizeObservation {
+                    primary: true,
+                    ..super::OversizeObservation::default()
+                },
+            )
+            .unwrap();
+        assert!(!matches!(
+            outcome,
+            super::IngestOutcome::Skipped("duplicate monitor observation")
+        ));
     }
 
     // Pins today's behaviour.
