@@ -57,6 +57,8 @@ mod live_clipboard_marker_tests;
 mod live_clipboard_tests;
 #[cfg(test)]
 mod live_route_tests;
+mod macro_approval;
+mod macro_program;
 mod macro_run;
 #[cfg(test)]
 mod macro_run_tests;
@@ -7640,7 +7642,12 @@ impl DaemonState {
                 .clone();
             self.preserve_invalid_config(&current, &profile.join("config.toml"))?;
         }
-        let mut result = self.install_prepared_restore(prepared)?;
+        // Approvals were given for the macros that are about to be replaced.
+        self.forget_approvals()?;
+        let installed = self.install_prepared_restore(prepared);
+        // And one given meanwhile is for those too.
+        let _ = self.forget_approvals();
+        let mut result = installed?;
         self.load_auto_switch();
         self.end_paste_queue();
         if let Some(cfg) = candidate {
@@ -9478,6 +9485,7 @@ impl DaemonState {
             "paste.assist_done" => Ok(self.assist_done(params)),
             "macro.stop" => Ok(self.stop_macro()),
             "macro.test" => self.test_macro(params),
+            "macro.confirm_answer" => self.answer_macro(params),
             _ if method.starts_with("clipboard.") => self.handle_clipboard(method, params),
             #[cfg(linux_wayland)]
             "paste.assist_chunk" => self.assist_chunk(params),

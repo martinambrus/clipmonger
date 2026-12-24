@@ -771,6 +771,8 @@ impl DaemonState {
         listed: Option<&str>,
         progress: &mut dyn FnMut(u64, u64) -> bool,
     ) -> Result<Value, IpcError> {
+        // Imported macros never come with a yes.
+        self.forget_approvals()?;
         // Before the clips: they are admitted and kept by these settings.
         // Outside the ingest lock, which applying them must not hold.
         let applied = if settings {
@@ -806,6 +808,7 @@ impl DaemonState {
                                 .into(),
                         ));
                     }
+                    self.forget_approvals()?;
                     staged.commit(policy, progress).map_err(transfer_error)
                 })?
             })
@@ -819,6 +822,8 @@ impl DaemonState {
                 }
                 error
             })?;
+        // One given while the job ran is not for what it added.
+        let _ = self.forget_approvals();
         if summary.history.new > 0 {
             self.notify_history_changed();
         }

@@ -60,6 +60,7 @@ pub const SETTINGS: &[&str] = &[
     "privacy.rules",
     "privacy.only_listed_programs",
     "privacy.skip_unlisted_types",
+    "privacy.block_programs",
     "updates.check",
     "ui.theme",
     "ui.locale",
@@ -84,6 +85,7 @@ pub const PRIVACY_LISTS: &[&str] = &[
     "privacy.ignore_patterns",
     "privacy.rules",
     "privacy.only_listed_programs",
+    "privacy.block_programs",
 ];
 
 /// Settings whose lowering deletes clips at the next retention run.
@@ -486,6 +488,7 @@ fn weakens(key: &str, from: &Value, to: &Value, old: &PrivacyConfig, new: &Priva
         "privacy.strict"
         | "privacy.only_listed_programs"
         | "privacy.skip_unlisted_types"
+        | "privacy.block_programs"
         | "popup.hide_from_capture" => from == &Value::Bool(true),
         "monitor.capture_primary" => to == &Value::Bool(true),
         "privacy.denylist" | "privacy.ignore_patterns" | "monitor.ignores" => adds(to, from),

@@ -171,7 +171,7 @@ struct Desk {
     world: Shared,
     runner: Option<MacroRunner>,
     // Dropped last: the store above holds files open.
-    _dir: TestDir,
+    dir: TestDir,
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -238,7 +238,7 @@ impl Desk {
             state,
             world: shared,
             runner,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -469,7 +469,6 @@ fn what_is_known_to_fail_is_refused_before_anything_happens() {
         err.code
     };
     assert_eq!(refused("[TAB=201]"), "too_many_keys");
-    assert_eq!(refused("[RUN]true[ENDRUN]"), "run_unsupported");
     assert_eq!(refused("[INDEX=$i][DELETECLIP=$i]"), "needs_clip");
     world(&desk.world).refuse = Some(Fail::new("bad_key", "no"));
     assert_eq!(refused("[TAB]"), "bad_key");
@@ -623,7 +622,7 @@ fn a_test_run_reports_and_changes_nothing() {
         .state
         .handle("macro.test", &json!({"body": "[RUN]x[ENDRUN]"}))
         .unwrap();
-    assert_eq!(reply["refused"]["code"], "run_unsupported", "{reply}");
+    assert_eq!(reply["actions"][0]["command"], "x", "{reply}");
     assert_eq!(desk.history(), ["new", "older"]);
     assert!(desk.state.macros.states.lock().unwrap().is_empty());
     desk.assert_untouched();
@@ -979,6 +978,10 @@ mod x11 {
         assert_eq!(screen.desk.history(), Vec::<String>::new());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "macro_run_program_tests.rs"]
+mod programs;
 
 #[cfg(linux_wayland)]
 #[path = "macro_target_tests.rs"]

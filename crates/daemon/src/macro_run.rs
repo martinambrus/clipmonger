@@ -2,6 +2,7 @@
 //! refused before the first step; nothing here logs or returns macro or clip
 //! text.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::JoinHandle;
@@ -11,11 +12,13 @@ use clipmonger_core::model::{PermanentClip, PermanentKind};
 use clipmonger_macrolib::jiff::ZonedDateTime;
 use clipmonger_macrolib::{
     self as macrolib, Action, Actions, ClipRef, Key, Limits, Mods, Program, Recorder, RefusalCode,
-    Stop, Window,
+    RunOutput, RunSpec, Stop, Window,
 };
 use clipmonger_platform::keys::{self, KeyStroke};
 use serde_json::{json, Value};
 
+use super::macro_approval as approval;
+use super::macro_program::{self as program_run, BadCommand, Exit, Launch, Tree, Unfinished};
 use super::macro_target::{self, Demands, Fail, MacroTarget, Payloads, StepError};
 use super::{DaemonState, IpcError};
 
@@ -36,6 +39,10 @@ const POLL: Duration = Duration::from_millis(10);
 /// Most history rows, and bytes of their text, a test run looks at.
 const TEST_ROWS: u64 = 1000;
 const TEST_BYTES: usize = 16 << 20;
+/// How long a question about a program waits for a window to show it, and
+/// for its answer.
+const UI_WAIT: Duration = Duration::from_secs(10);
+const ANSWER_WAIT: Duration = Duration::from_secs(120);
 
 #[cfg(test)]
 pub(crate) type TargetFactory =
@@ -54,6 +61,34 @@ enum CopyWatch {
     Off,
     Waiting,
     Came(Copied),
+}
+
+/// The one question waiting for the user.
+struct Question {
+    id: String,
+    answer: Option<bool>,
+}
+
+enum Answer {
+    Run,
+    Cancel,
+    Stopped,
+}
+
+#[cfg(test)]
+type PretendUi = dyn Fn(&DaemonState, Value) + Send + Sync;
+
+/// What tests replace: the window that asks, the clocks and the computer.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Seams {
+    pub(crate) asked: Option<Arc<PretendUi>>,
+    pub(crate) ui_wait: Option<Duration>,
+    pub(crate) answer_wait: Option<Duration>,
+    pub(crate) run_limit: Option<Duration>,
+    /// The computer's id, `Some("")` for one without.
+    pub(crate) machine: Option<String>,
+    pub(crate) opener: Option<std::ffi::OsString>,
 }
 
 struct Job {
@@ -82,6 +117,14 @@ pub(super) struct Macros {
     owner: OnceLock<Weak<DaemonState>>,
     slot: Mutex<Slot>,
     copy: Mutex<CopyWatch>,
+    question: Mutex<Option<Question>>,
+    /// Counts the times every approval was dropped, and guards their file.
+    approvals: Mutex<u64>,
+    /// The daemon is ending: so do the programs still running.
+    closing: Arc<AtomicBool>,
+    watchers: Mutex<Vec<JoinHandle<()>>>,
+    #[cfg(test)]
+    pub(crate) seams: Mutex<Seams>,
     #[cfg(test)]
     pub(crate) factory: Mutex<Option<Arc<TargetFactory>>>,
     #[cfg(test)]
@@ -165,6 +208,11 @@ impl Drop for MacroRunner {
         if let Some(worker) = worker {
             let _ = worker.join();
         }
+        state.macros.closing.store(true, Ordering::SeqCst);
+        let watchers = std::mem::take(&mut *lock(&state.macros.watchers));
+        for watcher in watchers {
+            let _ = watcher.join();
+        }
     }
 }
 
@@ -192,9 +240,13 @@ fn refusal(code: RefusalCode) -> Fail {
     Fail::new(code.as_str(), message)
 }
 
-const PROGRAMS: Fail = Fail::new(
-    "run_unsupported",
-    "This macro starts a program, which Clipmonger cannot do yet.",
+const PROGRAMS_OFF: Fail = Fail::new(
+    "programs_blocked",
+    "This macro starts a program, which your privacy settings do not allow.",
+);
+const NOT_ALLOWED: Fail = Fail::new(
+    "not_allowed",
+    "The macro was not run: starting its program was not allowed.",
 );
 const NOT_STORED: Fail = Fail::new(
     "no_clipboard",
@@ -218,6 +270,24 @@ fn sentence(stop: Stop) -> &'static str {
         Stop::RunFailed => "A program the macro started failed.",
         Stop::RunTimeout => "A program the macro started took too long.",
         Stop::Failed => "A step of the macro failed.",
+    }
+}
+
+fn bad_command(bad: BadCommand) -> Fail {
+    match bad {
+        BadCommand::Empty => Fail::new("bad_command", "The macro has a [RUN] without a command."),
+        BadCommand::Quote => Fail::new(
+            "bad_command",
+            "A command in [RUN] has a quote that is not closed.",
+        ),
+        BadCommand::Scheme => Fail::new(
+            "bad_scheme",
+            "Only http, https, mailto and file addresses can be opened.",
+        ),
+        BadCommand::Document => Fail::new(
+            "bad_command",
+            "A document in [RUN] cannot be given arguments.",
+        ),
     }
 }
 
@@ -295,6 +365,7 @@ enum Clipboard {
 }
 
 /// What a macro changes and types, on its thread.
+#[allow(clippy::struct_excessive_bools)] // What happened, one fact each.
 struct Run {
     state: Arc<DaemonState>,
     target: Option<Box<dyn MacroTarget>>,
@@ -314,6 +385,10 @@ struct Run {
     /// When the window was last asked to copy or cut.
     copied_at: Option<Instant>,
     stay_open: bool,
+    /// The macro's "run in a shell" tick.
+    shell: bool,
+    /// The programs this run may start.
+    allowed: Vec<RunSpec>,
 }
 
 impl Run {
@@ -713,9 +788,67 @@ impl Actions for Run {
         Ok(())
     }
 
-    fn run(&mut self, _spec: &macrolib::RunSpec) -> Result<String, Stop> {
-        // Refused up front until programs can be approved and started.
-        Err(Stop::RunFailed)
+    fn run(&mut self, spec: &RunSpec) -> Result<String, Stop> {
+        if self.state.programs_blocked() || !self.allowed.contains(spec) {
+            return Err(Stop::RunFailed);
+        }
+        let around = self.state.surroundings();
+        let launch = program_run::plan(&spec.command, self.shell, &around.home)
+            .map_err(|_| Stop::RunFailed)?;
+        let input = if spec.input {
+            Some(self.clipboard()?.ok_or(Stop::NoClipboard)?)
+        } else {
+            None
+        };
+        let machine = self.state.machine().unwrap_or_default();
+        let audit = self
+            .state
+            .run_audit(approval::hash(&machine, self.shell, spec));
+        audit("start", None);
+        if let Launch::Open(target) = &launch {
+            let opened = program_run::open(target, &around);
+            let result = if opened.is_ok() {
+                "opened"
+            } else {
+                "failed to start"
+            };
+            audit("end", Some(result.into()));
+            return opened.map(|()| String::new()).map_err(|_| Stop::RunFailed);
+        }
+        let deadline = Instant::now() + self.state.run_limit();
+        let wants_output = spec.output != RunOutput::None;
+        let Ok(mut tree) = program_run::start(&launch, &around, input, wants_output) else {
+            audit("end", Some("failed to start".into()));
+            return Err(Stop::RunFailed);
+        };
+        if !wants_output {
+            self.state.watch_program(tree, deadline, Some(audit));
+            return Ok(String::new());
+        }
+        let cancel = Arc::clone(&self.cancel);
+        let finished = tree.wait(deadline, &|| cancel.load(Ordering::SeqCst));
+        let (exit, output) = match finished {
+            Ok(finished) => finished,
+            Err(Unfinished::TimedOut) => {
+                audit("end", Some("timeout".into()));
+                return Err(Stop::RunTimeout);
+            }
+            Err(Unfinished::Stopped) => {
+                audit("end", Some("killed".into()));
+                return Err(Stop::Cancelled);
+            }
+        };
+        audit("end", Some(exit_name(exit)));
+        // What it left behind still has only until the limit.
+        self.state.watch_program(tree, deadline, None);
+        if exit != Exit::Code(0) {
+            return Err(Stop::RunFailed);
+        }
+        let output = program_run::text(output);
+        if spec.output == RunOutput::Clipboard {
+            self.set_clipboard(&output)?;
+        }
+        Ok(output)
     }
 }
 
@@ -737,17 +870,72 @@ impl Run {
         }
     }
 
+    /// Ask about every program not approved before. Nothing of the macro has
+    /// happened yet, and on a "no" nothing does.
+    fn approve(&mut self, program: &Program, name: &str) -> Result<bool, Answer> {
+        let machine = self.state.machine();
+        let profile = self.state.profile_path();
+        let generation = *lock(&self.state.macros.approvals);
+        let mut asked = false;
+        let mut fresh = Vec::new();
+        for spec in program.runs() {
+            if self.allowed.contains(spec) {
+                continue;
+            }
+            let hash = approval::hash(machine.as_deref().unwrap_or_default(), self.shell, spec);
+            let known = machine.is_some() && {
+                let _file = lock(&self.state.macros.approvals);
+                approval::approved(&profile, &hash)
+            };
+            if !known {
+                match self.state.ask(name, self.shell, spec, &self.cancel) {
+                    Answer::Run => {}
+                    no => return Err(no),
+                }
+                asked = true;
+                fresh.push(hash);
+            }
+            self.allowed.push(spec.clone());
+        }
+        if machine.is_some() && !fresh.is_empty() {
+            let now = lock(&self.state.macros.approvals);
+            // A restore or import since the question drops this answer too.
+            if *now == generation && approval::remember(&profile, &fresh).is_err() {
+                eprintln!("daemon: the approval could not be kept");
+            }
+        }
+        Ok(asked)
+    }
+
+    /// Approve the programs and bring the window back to the front.
+    fn begin(&mut self, program: &Program, name: &str) -> Result<Result<(), Stop>, Fail> {
+        let asked = match self.approve(program, name) {
+            Ok(asked) => asked,
+            Err(Answer::Stopped) => return Ok(Err(Stop::Cancelled)),
+            Err(_) => return Err(NOT_ALLOWED),
+        };
+        let needs = program.needs();
+        if self.target.is_none() || !(needs.keys || needs.paste || needs.copy_chord) {
+            return Ok(self.cancelled());
+        }
+        if asked {
+            let cancel = Arc::clone(&self.cancel);
+            let returned = self.step(|target, state| {
+                target.returned(state, &mut || !cancel.load(Ordering::SeqCst))
+            });
+            if let Err(stop) = self.cancelled().and(returned) {
+                return Ok(Err(stop));
+            }
+        }
+        Ok(self.step(|target, state| target.ready(state)))
+    }
+
     fn drive(mut self, program: &Program, name: &str, running: Done) {
-        let typed = self.target.is_some() && {
-            let needs = program.needs();
-            needs.keys || needs.paste || needs.copy_chord
-        };
-        let ready = if typed {
-            self.step(|target, state| target.ready(state))
-        } else {
-            Ok(())
-        };
-        let result = ready.and_then(|()| macrolib::run(program, &mut self, &Limits::default()));
+        let begun = self.begin(program, name);
+        let refused = begun.as_ref().err().copied();
+        let result = begun
+            .unwrap_or(Err(Stop::Cancelled))
+            .and_then(|()| macrolib::run(program, &mut self, &Limits::default()));
         self.finish();
         let state = Arc::clone(&self.state);
         if let Some(target) = self.target.as_mut() {
@@ -755,6 +943,11 @@ impl Run {
         }
         // Free before anyone is told, so that the next trigger is taken.
         drop(running);
+        if let Some(fail) = refused {
+            self.state
+                .macro_state("stopped", Some((fail.code, fail.message)), name);
+            return;
+        }
         match result {
             Ok(()) => {
                 self.state.macro_state("done", None, name);
@@ -903,8 +1096,8 @@ impl DaemonState {
         if let Some(problem) = program.refusal(clicked.is_some()) {
             return Err(refuse(refusal(problem.code)));
         }
-        if program.runs().next().is_some() {
-            return Err(refuse(PROGRAMS));
+        if let Some(fail) = self.program_refusal(&program, clip.run_in_shell) {
+            return Err(refuse(fail));
         }
         let state = self
             .macros
@@ -933,7 +1126,12 @@ impl DaemonState {
             });
         }
         let finished = Done(Arc::clone(&done));
-        let prepared = Self::prepare_macro(state, program, (window, picked), clicked, cancel);
+        let prepared = Self::prepare_macro(state, program, (window, picked), clicked, cancel).map(
+            |mut prepared| {
+                prepared.run.shell = clip.run_in_shell;
+                prepared
+            },
+        );
         let Prepared { program, run } = prepared.map_err(refuse)?;
         if let Some(exe) = run.target.as_ref().and_then(|target| target.program()) {
             self.remember_group_paste(clip.id, exe);
@@ -1033,7 +1231,208 @@ impl DaemonState {
                 written_at: None,
                 copied_at: None,
                 stay_open: false,
+                shell: false,
+                allowed: Vec::new(),
             },
+        })
+    }
+
+    fn programs_blocked(&self) -> bool {
+        self.config
+            .lock()
+            .map_or(true, |config| config.privacy.block_programs)
+    }
+
+    /// Why the programs of `program` cannot be started at all.
+    fn program_refusal(&self, program: &Program, shell: bool) -> Option<Fail> {
+        program.runs().next()?;
+        if self.programs_blocked() {
+            return Some(PROGRAMS_OFF);
+        }
+        let around = self.surroundings();
+        program.runs().find_map(|spec| {
+            match program_run::plan(&spec.command, shell, &around.home) {
+                Err(bad) => Some(bad_command(bad)),
+                Ok(Launch::Open(_)) if spec.input || spec.output != RunOutput::None => {
+                    Some(Fail::new(
+                        "bad_command",
+                        "An address or document cannot take input or give output.",
+                    ))
+                }
+                Ok(_) => None,
+            }
+        })
+    }
+
+    #[cfg_attr(not(test), allow(clippy::unused_self))] // Tests replace it.
+    fn surroundings(&self) -> program_run::Surroundings {
+        #[allow(unused_mut)]
+        let mut around = program_run::Surroundings::of_user();
+        #[cfg(test)]
+        if let Some(opener) = lock(&self.macros.seams).opener.clone() {
+            around.opener = opener;
+        }
+        around
+    }
+
+    #[cfg_attr(not(test), allow(clippy::unused_self))] // Tests replace it.
+    fn machine(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(machine) = lock(&self.macros.seams).machine.clone() {
+            return Some(machine).filter(|id| !id.is_empty());
+        }
+        approval::machine_id()
+    }
+
+    #[cfg_attr(not(test), allow(clippy::unused_self))] // Tests replace it.
+    fn run_limit(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(limit) = lock(&self.macros.seams).run_limit {
+            return limit;
+        }
+        program_run::LIMIT
+    }
+
+    fn profile_path(&self) -> PathBuf {
+        self.profile_dir
+            .lock()
+            .map_or_else(|_| PathBuf::new(), |dir| dir.clone())
+    }
+
+    /// Writes the audit lines of one program: its hash and how it ended,
+    /// never its command or any text.
+    fn run_audit(&self, hash: String) -> RunAudit {
+        let profile = self.profile_path();
+        Box::new(move |action, result| {
+            let mut event = json!({"kind": "macro_run", "action": action, "hash": hash});
+            if let Some(result) = result {
+                event["result"] = Value::from(result);
+            }
+            super::append_audit(&profile, event);
+        })
+    }
+
+    /// Keep `tree` until the limit or the daemon's end, then end it.
+    fn watch_program(&self, mut tree: Tree, deadline: Instant, audit: Option<RunAudit>) {
+        let closing = Arc::clone(&self.macros.closing);
+        let watcher = std::thread::Builder::new()
+            .name("macro-program".into())
+            .spawn(move || {
+                let mut audit = audit;
+                loop {
+                    let exit = audit.as_ref().and_then(|_| tree.exited());
+                    if let Some(exit) = exit {
+                        if let Some(audit) = audit.take() {
+                            audit("end", Some(exit_name(exit)));
+                        }
+                    }
+                    let closed = closing.load(Ordering::SeqCst);
+                    if closed || Instant::now() >= deadline {
+                        if let Some(audit) = audit.take() {
+                            let result = if closed { "killed" } else { "timeout" };
+                            audit("end", Some(result.into()));
+                        }
+                        return;
+                    }
+                    std::thread::sleep(POLL);
+                }
+            });
+        if let Ok(watcher) = watcher {
+            let mut watchers = lock(&self.macros.watchers);
+            watchers.retain(|watcher| !watcher.is_finished());
+            watchers.push(watcher);
+        }
+    }
+
+    /// Show the command to the user and wait for the answer. Only a window
+    /// that may see `macro.confirm` learns the id an answer needs.
+    fn ask(&self, name: &str, shell: bool, spec: &RunSpec, cancel: &AtomicBool) -> Answer {
+        let random = clipmonger_core::entropy::random_u64;
+        let (Ok(high), Ok(low)) = (random(), random()) else {
+            return Answer::Cancel;
+        };
+        let id = format!("{high:016x}{low:016x}");
+        *lock(&self.macros.question) = Some(Question {
+            id: id.clone(),
+            answer: None,
+        });
+        let event = json!({
+            "id": id,
+            "name": name,
+            "command": spec.command,
+            "shell": shell,
+            "input": spec.input,
+            "output": approval::output_name(spec.output),
+        });
+        #[allow(unused_mut)]
+        let (mut ui_wait, mut answer_wait) = (UI_WAIT, ANSWER_WAIT);
+        #[cfg(test)]
+        let pretend = {
+            let seams = lock(&self.macros.seams);
+            ui_wait = seams.ui_wait.unwrap_or(ui_wait);
+            answer_wait = seams.answer_wait.unwrap_or(answer_wait);
+            seams.asked.clone()
+        };
+        #[cfg(not(test))]
+        let pretend: Option<fn(&Self, Value)> = None;
+        let mut shown = if let Some(ui) = pretend {
+            ui(self, event);
+            true
+        } else {
+            self.publish_confirm(event)
+        };
+        let asked = Instant::now();
+        let answer = loop {
+            if cancel.load(Ordering::SeqCst) {
+                break Answer::Stopped;
+            }
+            match lock(&self.macros.question).as_ref().and_then(|q| q.answer) {
+                Some(true) => break Answer::Run,
+                Some(false) => break Answer::Cancel,
+                None => {}
+            }
+            shown = shown || self.confirm_listened();
+            if (!shown && asked.elapsed() >= ui_wait) || asked.elapsed() >= answer_wait {
+                break Answer::Cancel;
+            }
+            std::thread::sleep(POLL);
+        };
+        *lock(&self.macros.question) = None;
+        answer
+    }
+
+    /// `macro.confirm_answer`.
+    pub(super) fn answer_macro(&self, params: &Value) -> Result<Value, IpcError> {
+        let (Some(id), Some(run)) = (
+            params.get("id").and_then(Value::as_str),
+            params.get("run").and_then(Value::as_bool),
+        ) else {
+            return Err(IpcError::new(
+                "invalid_params",
+                "id and run required".to_string(),
+            ));
+        };
+        match lock(&self.macros.question).as_mut() {
+            Some(question) if question.id == id && question.answer.is_none() => {
+                question.answer = Some(run);
+                Ok(json!({"ok": true}))
+            }
+            _ => Err(IpcError::new(
+                "unknown_confirm",
+                "There is no such question.".to_string(),
+            )),
+        }
+    }
+
+    /// Drop every approval: what comes next is not what the user saw.
+    pub(super) fn forget_approvals(&self) -> Result<(), IpcError> {
+        let mut generation = lock(&self.macros.approvals);
+        *generation += 1;
+        approval::forget(&self.profile_path()).map_err(|_| {
+            IpcError::new(
+                "unavailable",
+                "The list of approved programs could not be removed.".to_string(),
+            )
         })
     }
 
@@ -1059,10 +1458,11 @@ impl DaemonState {
             .iter()
             .map(|w| json!({"line": w.pos.line, "column": w.pos.column, "name": w.name}))
             .collect();
+        let shell = params["run_in_shell"] == true;
         let refused = program
             .refusal(clicked.is_some())
             .map(|problem| refusal(problem.code))
-            .or_else(|| program.runs().next().map(|_| PROGRAMS));
+            .or_else(|| self.program_refusal(&program, shell));
         let reply = |actions: Vec<Value>, text: &str, refused: Option<Fail>, stop: Option<Stop>| {
             json!({
                 "actions": actions,
@@ -1105,12 +1505,25 @@ impl DaemonState {
             recorder = recorder.with_clicked(at);
         }
         let stopped = macrolib::run(&program, &mut recorder, &Limits::default()).err();
-        let actions = recorder.actions().iter().map(action_value).collect();
+        let actions = recorder
+            .actions()
+            .iter()
+            .map(|action| action_value(action, shell))
+            .collect();
         Ok(reply(actions, recorder.pasted_text(), None, stopped))
     }
 }
 
-fn action_value(action: &Action) -> Value {
+type RunAudit = Box<dyn Fn(&str, Option<String>) + Send>;
+
+fn exit_name(exit: Exit) -> String {
+    match exit {
+        Exit::Code(code) => format!("exit {code}"),
+        Exit::Signal => "killed".into(),
+    }
+}
+
+fn action_value(action: &Action, shell: bool) -> Value {
     let clip = |clip: &ClipRef| match clip {
         ClipRef::Index(n) => json!(n),
         ClipRef::Clicked => json!("clicked"),
@@ -1147,6 +1560,12 @@ fn action_value(action: &Action) -> Value {
             "search": search,
         }),
         Action::StayOpen => json!({"action": "stay_open"}),
-        Action::Run(_) => json!({"action": "run"}),
+        Action::Run(spec) => json!({
+            "action": "run",
+            "command": spec.command,
+            "shell": shell,
+            "input": spec.input,
+            "output": approval::output_name(spec.output),
+        }),
     }
 }

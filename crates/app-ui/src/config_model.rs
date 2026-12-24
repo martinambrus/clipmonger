@@ -331,6 +331,12 @@ pub const ROWS: &[Row] = &[
         label: "config.privacy_only_listed",
     },
     Row {
+        key: "privacy.block_programs",
+        tab: Tab::Privacy,
+        kind: Kind::Bool,
+        label: "config.privacy_block_programs",
+    },
+    Row {
         key: "tray.enabled",
         tab: Tab::Tray,
         kind: Kind::Bool,

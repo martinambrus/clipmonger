@@ -482,6 +482,7 @@ impl Default for PopupConfig {
 
 /// `[privacy]` section.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent switches, one TOML key each.
 pub struct PrivacyConfig {
     #[serde(default)]
     pub strict: bool,
@@ -504,6 +505,9 @@ pub struct PrivacyConfig {
     /// extension asks for the password mark and the formats by name.
     #[serde(default)]
     pub skip_unlisted_types: bool,
+    /// Never let a macro start a program.
+    #[serde(default)]
+    pub block_programs: bool,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -1152,9 +1156,14 @@ fn safer_fallback(path: &str) -> Option<toml::Value> {
         "privacy.strict"
         | "privacy.only_listed_programs"
         | "privacy.skip_unlisted_types"
+        | "privacy.block_programs"
         | "popup.hide_from_capture" => return Some(toml::Value::Boolean(true)),
         "updates.check" => return Some(toml::Value::Boolean(false)),
-        "privacy" => ("strict", true),
+        "privacy" => {
+            return Some(toml::Value::Table(toml::Table::from_iter(
+                ["strict", "block_programs"].map(|key| (key.into(), toml::Value::Boolean(true))),
+            )))
+        }
         "popup" => ("hide_from_capture", true),
         "updates" => ("check", false),
         _ => return None,

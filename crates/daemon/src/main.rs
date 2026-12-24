@@ -133,10 +133,10 @@ fn process_runs(pid: u32, exe: &Path) -> bool {
 /// Only the sibling UI binary may receive popup pushes (they carry gesture
 /// tokens), and only with a popup window it owns.
 fn ui_subscribe_guard() -> clipmonger_ipc::server::SubscribeGuard {
-    use clipmonger_ipc::proto::methods::{SHOW_POPUP_TOPIC, UI_OPEN_TOPIC};
+    use clipmonger_ipc::proto::methods::{MACRO_CONFIRM_TOPIC, SHOW_POPUP_TOPIC, UI_OPEN_TOPIC};
     let ui_exe = sibling_ui_exe();
     Arc::new(move |topic, peer_pid, params| {
-        if topic != SHOW_POPUP_TOPIC && topic != UI_OPEN_TOPIC {
+        if ![SHOW_POPUP_TOPIC, UI_OPEN_TOPIC, MACRO_CONFIRM_TOPIC].contains(&topic) {
             return true;
         }
         let Some(pid) = peer_pid else {
@@ -1384,6 +1384,10 @@ async fn async_main(args: Vec<String>) {
             topic: clipmonger_ipc::proto::methods::UI_OPEN_TOPIC.to_string(),
             exclusive: false,
         },
+        clipmonger_ipc::server::TopicRule {
+            topic: clipmonger_ipc::proto::methods::MACRO_CONFIRM_TOPIC.to_string(),
+            exclusive: false,
+        },
     ])
     .with_guard(ui_subscribe_guard());
     state.attach_event_hub(hub.clone());
@@ -1644,5 +1648,23 @@ mod token_tests {
                 "cannot get random bytes from the operating system, so no safe login token can be made"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use clipmonger_ipc::proto::methods::{
+        MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, SHOW_POPUP_TOPIC, UI_OPEN_TOPIC,
+    };
+
+    #[test]
+    fn only_the_ui_program_is_shown_what_a_macro_wants_to_start() {
+        let guard = super::ui_subscribe_guard();
+        let params = serde_json::json!({});
+        for topic in [SHOW_POPUP_TOPIC, UI_OPEN_TOPIC, MACRO_CONFIRM_TOPIC] {
+            assert!(!guard(topic, None, &params), "{topic}");
+            assert!(!guard(topic, Some(std::process::id()), &params), "{topic}");
+        }
+        assert!(guard(MACRO_STATE_TOPIC, None, &params));
     }
 }
