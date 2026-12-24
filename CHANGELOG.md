@@ -191,6 +191,9 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Changed
 
+- Settings and the popup say when a changed capture setting needs a restart,
+  and name the setting.
+
 - Deleting a clip or clearing the history also empties the clipboard when it
   still holds that clip. **Put the next clip back after deleting the newest**
   puts the next clip there instead.
