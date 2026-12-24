@@ -23,6 +23,10 @@ pub(super) struct RefusedTexts {
     pub private: [Option<String>; 2],
     /// Capture rules.
     pub ruled: [Option<String>; 2],
+    /// The latest refusal had no text, so the hash above is not what the
+    /// clipboard holds now.
+    pub private_textless: [bool; 2],
+    pub ruled_textless: [bool; 2],
 }
 
 pub(super) fn slot(origin: CaptureOrigin) -> usize {
@@ -249,13 +253,10 @@ impl DaemonState {
         let _push = self.hold_note_push();
         // The Windows clipboard has no keepers that offer a copy again.
         if origin != "windows" {
+            let limit = self.refused_text_limit();
             let text = ["text/plain;charset=utf-8", "text/plain"]
                 .iter()
-                .find_map(|mime| {
-                    transfer
-                        .read_capture(event.origin, mime, SENSITIVE_TEXT_MAX)
-                        .ok()
-                })
+                .find_map(|mime| transfer.read_capture(event.origin, mime, limit).ok())
                 .filter(|bytes| !bytes.is_empty());
             self.remember_ruled_text(event.origin, text.as_deref());
         }
@@ -272,9 +273,22 @@ impl DaemonState {
         Ok(())
     }
 
+    /// How much of a refused copy's text is read to recognise it again: at
+    /// least what a capture could store.
+    pub(super) fn refused_text_limit(&self) -> u64 {
+        self.config.lock().map_or(SENSITIVE_TEXT_MAX, |config| {
+            config.monitor.max_bytes.max(SENSITIVE_TEXT_MAX)
+        })
+    }
+
+    /// A refusal without a text, such as a picture, keeps the earlier one: a
+    /// keeper may still offer that again.
     fn remember_ruled_text(&self, origin: CaptureOrigin, text: Option<&[u8]>) {
         if let Ok(mut slots) = self.sensitive_text.lock() {
-            slots.ruled[slot(origin)] = text.map(sensitive_text_hash);
+            slots.ruled_textless[slot(origin)] = text.is_none();
+            if let Some(text) = text {
+                slots.ruled[slot(origin)] = Some(sensitive_text_hash(text));
+            }
         }
     }
 
@@ -333,7 +347,7 @@ impl DaemonState {
             .iter()
             .find(|(mime, _)| mime.split(';').next().map(str::trim) == Some("text/plain"))
             .map(|(_, bytes)| bytes.clone())
-            .filter(|bytes| !bytes.is_empty() && bytes.len() as u64 <= SENSITIVE_TEXT_MAX);
+            .filter(|bytes| !bytes.is_empty());
         self.remember_ruled_text(CaptureOrigin::Clipboard, text.as_deref());
         self.record_rule_refusal(refusal, initial, false)?;
         if !initial {
