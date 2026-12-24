@@ -18,7 +18,8 @@ name = "Skúška"
 [messages]
 "cli.daemon_down" = "služba nebeží"
 "cli.plan_history" = "história: {new} nové, {duplicate} duplicitné, {deleted} zmazané, {refused} odmietnuté"
-"cli.refused" = "odmietnuté, {why}: {count}"
+"cli.refused" = { one = "odmietnutá {count}, {why}", few = "odmietnuté, {why}: {count}", other = "odmietnutých, {why}: {count}" }
+"cli.records_refused" = { one = "a", few = "záznamy odmietnuté, {why}: {count}", other = "b" }
 "cli.why_not_allowed" = "nepovolené"
 "cli.new_group" = "nová skupina: {group}"
 "cli.more" = { one = "a ďalšia {count}", few = "a ďalšie {count}", other = "a ďalších {count}" }
@@ -84,6 +85,7 @@ fn an_import_listing_is_translated() {
     let plan = json!({
         "digest": "abc",
         "history": {"new": 3, "duplicate": 1, "deleted": 0, "refused": {"not_allowed": 2, "odd_code": 1}},
+        "lines_refused": {"not_allowed": 3},
         "new_groups": {"items": ["Work"], "count": 3},
     });
     let peer = serve(
@@ -97,7 +99,8 @@ fn an_import_listing_is_translated() {
         "história: 3 nové, 1 duplicitné, 0 zmazané, 3 odmietnuté\n",
         "  odmietnuté, nepovolené: 2\n",
         // A code this program does not know is shown as it is.
-        "  odmietnuté, odd code: 1\n",
+        "  odmietnutá 1, odd code\n",
+        "záznamy odmietnuté, nepovolené: 3\n",
         "nová skupina: Work\n",
         "  a ďalšie 2\n",
         // Not in the catalog.
