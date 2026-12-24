@@ -965,3 +965,22 @@ fn what_leaves_the_group_of_a_waited_for_program_ends_with_it() {
     }
     assert!(survivors.is_empty(), "still running: {survivors:?}");
 }
+
+#[test]
+fn stop_ends_what_an_earlier_program_left_behind() {
+    let bench = Bench::new("run-stop-left");
+    let id = bench.shell(&format!(
+        "[RUN OUTPUT=CLIPBOARD]sleep 60 >/dev/null & echo $! > {}[ENDRUN]\
+         [RUN OUTPUT=PASTE]echo $$ > {}; exec sleep 60[ENDRUN]",
+        bench.path("left"),
+        bench.path("second")
+    ));
+    bench.ui.say(&[true, true]);
+    bench.start(&id);
+    pid_in(&bench, "second");
+    let pid = pid_in(&bench, "left");
+    assert!(alive(&pid));
+    bench.desk.state.handle("macro.stop", &json!({})).unwrap();
+    assert_eq!(bench.desk.wait(), ["running", "stopped cancelled"]);
+    eventually("the leftover lives", || !alive(&pid));
+}
