@@ -215,20 +215,39 @@ impl DaemonState {
         None
     }
 
+    fn remember_kept_config(&self, bytes: Option<Vec<u8>>) {
+        if let Ok(mut kept) = self.config_kept.lock() {
+            *kept = bytes;
+        }
+    }
+
+    /// Whether saving over `target` would lose settings that cannot be used
+    /// and are not kept yet. A file that may not be read cannot be judged, and
+    /// does not block a save of clean settings.
+    fn broken_on_disk(&self, target: &Path) -> bool {
+        let Ok(bytes) = fs::read(target) else {
+            return false;
+        };
+        let kept = self.config_kept.lock();
+        if is_blank(&bytes) || kept.is_ok_and(|kept| kept.as_ref() == Some(&bytes)) {
+            return false;
+        }
+        Config::load(target).map_or(true, |config| !config.load_problems.is_empty())
+    }
+
     pub(super) fn preserve_invalid_config(
         &self,
         config: &Config,
         target: &Path,
     ) -> Result<(), IpcError> {
-        if config.load_problems.is_empty() {
-            return Ok(());
-        }
         let mut backup = self
             .config_backup
             .lock()
             .map_err(|_| IpcError::new("internal", "config backup state poisoned".into()))?;
-        if matches!(*backup, ConfigBackup::Pending) {
-            let name = backup_original(target).map_err(|error| {
+        let first = matches!(*backup, ConfigBackup::Pending) && !config.load_problems.is_empty();
+        // The file may have been broken since it was last read.
+        if first || self.broken_on_disk(target) {
+            let (name, original) = backup_original(target).map_err(|error| {
                 let error = clipmonger_core::CoreError::Io(error);
                 let _ = global_emit(
                     Role::Daemon,
@@ -240,6 +259,7 @@ impl DaemonState {
             })?;
             // Remember completion even when the file was removed or the later save fails.
             *backup = ConfigBackup::Done(name);
+            self.remember_kept_config(original);
         }
         Ok(())
     }
@@ -263,9 +283,11 @@ impl DaemonState {
             .map_err(|error| IpcError::new("backend", format!("config.set: {error}")))?;
         self.preserve_invalid_config(candidate, target)?;
         if key != "autostart.enabled" {
-            return candidate
+            candidate
                 .save(target)
-                .map_err(|e| IpcError::new("backend", format!("config.set: {e}")));
+                .map_err(|e| IpcError::new("backend", format!("config.set: {e}")))?;
+            self.remember_kept_config(fs::read(target).ok());
+            return Ok(());
         }
         let text = candidate
             .to_toml()
@@ -286,6 +308,7 @@ impl DaemonState {
                 "config.set: commit failed; OS state may differ".into(),
             ));
         }
+        self.remember_kept_config(fs::read(target).ok());
         Ok(())
     }
 }
@@ -330,10 +353,11 @@ fn last_good(path: &Path) -> Option<Config> {
         .filter(|config| file_problem(config).is_none())
 }
 
-fn backup_original(target: &Path) -> std::io::Result<Option<String>> {
+/// The name of the copy and what it holds; neither when there is no file.
+fn backup_original(target: &Path) -> std::io::Result<(Option<String>, Option<Vec<u8>>)> {
     let original = match fs::read(target) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
         Err(error) => return Err(error),
     };
     let parent = target
@@ -366,7 +390,7 @@ fn backup_original(target: &Path) -> std::io::Result<Option<String>> {
                     let _ = fs::remove_file(&path);
                     return Err(error);
                 }
-                return Ok(Some(name));
+                return Ok((Some(name), Some(original)));
             }
             // A prior backup is never replaced, even within the same second.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

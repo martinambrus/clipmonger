@@ -3279,6 +3279,8 @@ pub struct DaemonState {
     /// Loaded config served by `config.get`/`config.set`.
     config: Mutex<clipmonger_core::Config>,
     config_backup: Mutex<config_safety::ConfigBackup>,
+    /// config.toml as last kept beside or written by us: nothing to keep again.
+    config_kept: Mutex<Option<Vec<u8>>>,
     /// What the previous poll of an unreadable config.toml saw.
     config_poll: Mutex<Option<config_safety::ConfigSeen>>,
     /// Serialize profile operations (backup.create, backup.restore, config.set)
@@ -3705,6 +3707,7 @@ impl DaemonState {
             portal_bind_pending: Mutex::new(false),
             config: Mutex::new(config),
             config_backup: Mutex::new(config_safety::ConfigBackup::Pending),
+            config_kept: Mutex::new(None),
             config_poll: Mutex::new(None),
             profile_op: Mutex::new(()),
             capture_ingest: Mutex::new(()),
