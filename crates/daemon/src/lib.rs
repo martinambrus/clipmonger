@@ -232,7 +232,7 @@ fn cut_fields(clip: &mut Value) -> bool {
 
 /// Bring a serialized clip within [`HISTORY_LIST_BUDGET`]: the search text
 /// is cut first, and the other fields only when they are too large without
-/// it. Returns whether those were cut.
+/// it, which marks the clip `fields_cut`. Returns whether those were cut.
 fn fit_clip(clip: &mut Value) -> bool {
     let size = wire_size(clip);
     if size <= HISTORY_LIST_BUDGET {
@@ -240,6 +240,10 @@ fn fit_clip(clip: &mut Value) -> bool {
     }
     let text = clip.get("search_text").map_or(0, wire_size);
     let cut = size.saturating_sub(text) > HISTORY_LIST_BUDGET && cut_fields(clip);
+    if cut {
+        // Before the text is fitted, so that the mark is part of the size.
+        clip["fields_cut"] = true.into();
+    }
     if wire_size(clip) > HISTORY_LIST_BUDGET {
         cut_search_text(clip);
     }
@@ -6637,13 +6641,7 @@ impl DaemonState {
                     // Too large even for an empty page: paging by offset could
                     // never get past it.
                     if size > HISTORY_LIST_BUDGET && page.is_empty() {
-                        // Marked first, so that the mark is part of the size.
-                        value["fields_cut"] = true.into();
-                        if !fit_clip(&mut value) {
-                            if let Some(clip) = value.as_object_mut() {
-                                clip.remove("fields_cut");
-                            }
-                        }
+                        fit_clip(&mut value);
                         size = wire_size(&value);
                     }
                     if bytes.saturating_add(size) > HISTORY_LIST_BUDGET {
