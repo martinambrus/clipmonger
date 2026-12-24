@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clipmonger_ipc::client::Client;
-use clipmonger_ipc::proto::methods::MACRO_CONFIRM_TOPIC;
+use clipmonger_ipc::proto::methods::{MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC};
 use clipmonger_ipc::server::{EventHub, ServeOptions, Server, TopicRule};
 
 use super::super::test_dir::TestDir;
@@ -1047,5 +1047,32 @@ async fn a_question_nobody_answered_in_time_is_not_kept_for_a_later_window() {
     let events = late_events(&sock, MACRO_CONFIRM_TOPIC);
     let late = events.recv_timeout(Duration::from_secs(1));
     assert!(late.is_err(), "{late:?}");
+    std::mem::forget(server);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_no_window_hears_starts_one_and_waits_for_it() {
+    let bench = Bench::new("run-unheard");
+    let (server, sock) = unheard(&bench, MACRO_STATE_TOPIC).await;
+    let spawned = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&spawned);
+    bench.desk.state.set_ui_launcher(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        true
+    }));
+    let good = bench.desk.create("[RUN OUTPUT=CLIPBOARD]true[ENDRUN]");
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&good), DONE);
+    let bad = bench.desk.create("[RUN OUTPUT=CLIPBOARD]false[ENDRUN]");
+    bench.ui.say(&[true]);
+    assert_eq!(bench.exec(&bad), ["running", "failed run_failed"]);
+    eventually("no window", || spawned.load(Ordering::SeqCst) > 0);
+    assert_eq!(spawned.load(Ordering::SeqCst), 1);
+    let events = late_events(&sock, MACRO_STATE_TOPIC);
+    let event = events
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the failure was lost");
+    assert_eq!(event["state"], "failed", "{event}");
+    assert_eq!(event["code"], "run_failed", "{event}");
     std::mem::forget(server);
 }
