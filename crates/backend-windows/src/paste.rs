@@ -389,7 +389,8 @@ pub trait ClipboardWriteObserver {
     /// Register the projected capture before a native write.
     fn begin(&self, payloads: &[(String, Vec<u8>)]) -> Option<u64>;
     /// Finalize the sequence while the native clipboard is still open.
-    fn written(&self, id: u64, sequence: Option<u32>);
+    /// Closing it adds up to `synthesised` more numbers, all of this write.
+    fn written(&self, id: u64, sequence: Option<u32>, synthesised: u32);
     /// Cancel a failed write.
     fn failed(&self, id: u64);
     /// Whether a saved snapshot may be put back; `false` leaves the
@@ -404,7 +405,7 @@ pub trait ClipboardWriteObserver {
         true
     }
     /// The snapshot [`Self::allows_restore`] let through is on the clipboard
-    /// again, under `sequence`; the clipboard is still open.
+    /// again, under `sequence` once the clipboard, still open here, is closed.
     #[cfg(any(windows, test))]
     fn restored(
         &self,

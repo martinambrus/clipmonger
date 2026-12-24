@@ -451,11 +451,14 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
             close: backend.close().err(),
         });
     }
-    // This in-open observation is deliberately never promoted to a later
-    // value: a legitimate close-side change can conservatively refuse finish.
-    let seq = backend
+    let open = backend
         .seq()
-        .filter(|s| s.parse::<u32>().is_ok_and(|n| n != 0));
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&n| n != 0);
+    let synthesised = synthesised_on_close(&ops.iter().map(|op| op.0).collect::<Vec<_>>());
+    // Computed, never read back after closing: a number read then could be a
+    // foreign copy's.
+    let seq = open.map(|n| n.wrapping_add(synthesised).to_string());
     if seq.is_none() {
         let primary = Error::Io("clipboard sequence unavailable after publish".into());
         if let (Some(o), Some(id)) = (observer, id) {
@@ -473,7 +476,8 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
         });
     }
     if let (Some(o), Some(id)) = (observer, id) {
-        o.written(id, seq.as_deref().and_then(|s| s.parse().ok()));
+        // Before closing: the event of this write can arrive at once.
+        o.written(id, open, synthesised);
     }
     backend.close().map_err(before_open_error)?;
     Ok(BeginSuccess {
@@ -482,6 +486,27 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
         temp_text,
         saved_file_list,
     })
+}
+
+/// How many numbers `CloseClipboard` adds after these formats were written:
+/// Windows then adds the rest of each family it can convert between, one
+/// number per format. No other program can get one of them, as the clipboard
+/// is ours until it is closed.
+fn synthesised_on_close(written: &[u32]) -> u32 {
+    const TEXT: [u32; 4] = [1, 7, 13, 16]; // TEXT, OEMTEXT, UNICODETEXT, LOCALE
+    const BITMAP: [u32; 3] = [2, 8, 17]; // BITMAP, DIB, DIBV5
+    let mut added = 0;
+    // A locale alone brings no text.
+    for (sources, family) in [(&TEXT[..3], &TEXT[..]), (&BITMAP[..], &BITMAP[..])] {
+        if sources.iter().any(|id| written.contains(id)) {
+            added += family
+                .iter()
+                .filter(|id| !written.contains(id))
+                .map(|_| 1)
+                .sum::<u32>();
+        }
+    }
+    added
 }
 
 /// Whether the clipboard still has the sequence number it was looked at
@@ -507,15 +532,24 @@ fn restore_observed<B: ClipBackend>(
         _ => None,
     };
     let result = restore_opened(backend, saved);
+    let synthesised = match saved {
+        SnapshotKind::Available(formats) => {
+            synthesised_on_close(&formats.iter().map(|op| op.0).collect::<Vec<_>>())
+        }
+        _ => 0,
+    };
     if let (Some(o), Some(id)) = (observer, id) {
         if result.is_ok() {
-            o.written(id, backend.seq().and_then(|s| s.parse().ok()));
+            o.written(id, backend.seq().and_then(|s| s.parse().ok()), synthesised);
         } else {
             o.failed(id);
         }
     }
     if let (Ok(()), Some(o), SnapshotKind::Available(formats)) = (&result, observer, saved) {
-        let sequence = backend.seq().and_then(|s| s.parse().ok());
+        let sequence = backend
+            .seq()
+            .and_then(|s| s.parse::<u32>().ok())
+            .map(|open| open.wrapping_add(synthesised));
         o.restored(
             formats,
             &|id| backend.format_name(id),
@@ -634,6 +668,8 @@ mod tests {
         fail_empty: bool,
         fail_close: bool,
         close_bump: bool,
+        /// Emptied or written since it was opened.
+        dirty: bool,
         read_bump: bool,
         attempt_writer_on_read: bool,
         writer_blocked: bool,
@@ -732,6 +768,21 @@ mod tests {
             if self.attempt_writer_on_read && self.events.iter().rev().nth(1) == Some(&"get") {
                 self.foreign(true);
             }
+            // Windows adds the formats it synthesises on closing, one number
+            // each (measured on Windows 10).
+            if std::mem::take(&mut self.dirty) {
+                let has = |id: u32| self.data.iter().any(|(key, _)| *key == id);
+                let mut added = 0;
+                if has(1) || has(7) || has(13) {
+                    added += [1, 7, 13, 16].into_iter().filter(|&id| !has(id)).count();
+                }
+                if has(2) || has(8) || has(17) {
+                    added += [2, 8, 17].into_iter().filter(|&id| !has(id)).count();
+                }
+                for _ in 0..added {
+                    self.bump();
+                }
+            }
             if self.close_bump {
                 self.bump();
             }
@@ -748,6 +799,7 @@ mod tests {
                 return Err(Error::Io("empty".into()));
             }
             self.data.clear();
+            self.dirty = true;
             self.bump();
             Ok(())
         }
@@ -756,6 +808,7 @@ mod tests {
             self.events.push("set");
             self.set_ids.push(id);
             self.sets += 1;
+            self.dirty = true;
             if self.fail_sets.contains(&self.sets) {
                 return Err(Error::Io(format!("set {}", self.sets)));
             }
@@ -834,7 +887,7 @@ mod tests {
                 events.push(("begin", id, None));
                 Some(id)
             }
-            fn written(&self, id: u64, seq: Option<u32>) {
+            fn written(&self, id: u64, seq: Option<u32>, _: u32) {
                 assert!(self.1.get());
                 self.0.borrow_mut().push(("written", id, seq));
             }
@@ -957,7 +1010,7 @@ mod tests {
             fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
                 Some(1)
             }
-            fn written(&self, _: u64, _: Option<u32>) {
+            fn written(&self, _: u64, _: Option<u32>, _: u32) {
                 assert!(self.0.get());
             }
             fn failed(&self, _: u64) {
@@ -1354,7 +1407,7 @@ mod tests {
             fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
                 Some(1)
             }
-            fn written(&self, _: u64, _: Option<u32>) {}
+            fn written(&self, _: u64, _: Option<u32>, _: u32) {}
             fn failed(&self, _: u64) {}
             fn restored(
                 &self,
@@ -1403,6 +1456,117 @@ mod tests {
         }
     }
 
+    /// The numbers each write was registered with, and the one the last
+    /// restore was reported under.
+    #[derive(Default)]
+    struct Numbers {
+        written: std::cell::RefCell<Vec<(u32, u32)>>,
+        restored: Cell<Option<u32>>,
+    }
+    impl crate::paste::ClipboardWriteObserver for Numbers {
+        fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
+            Some(1)
+        }
+        fn written(&self, _: u64, sequence: Option<u32>, synthesised: u32) {
+            self.written
+                .borrow_mut()
+                .push((sequence.unwrap(), synthesised));
+        }
+        fn failed(&self, _: u64) {
+            panic!("unexpected failure");
+        }
+        fn begin_restore(
+            &self,
+            _: &[(u32, Vec<u8>)],
+            _: &dyn Fn(u32) -> Option<String>,
+            _: Option<&[u8]>,
+        ) -> Option<u64> {
+            Some(2)
+        }
+        fn restored(
+            &self,
+            _: &[(u32, Vec<u8>)],
+            _: &dyn Fn(u32) -> Option<String>,
+            _: Option<&[u8]>,
+            sequence: Option<u32>,
+        ) {
+            self.restored.set(sequence);
+        }
+    }
+
+    fn picture() -> Vec<(String, Vec<u8>)> {
+        let mut dib = vec![0; 44];
+        dib[0] = 40;
+        dib[4] = 1;
+        dib[8] = 1;
+        dib[12] = 1;
+        dib[14] = 32;
+        let png = crate::dib::dib_to_png(&dib).unwrap();
+        vec![("image/png".into(), png)]
+    }
+
+    /// The last registered numbers must be exactly the one while written up to
+    /// the one after closing, which no later copy can have.
+    fn assert_numbers(backend: &mut Backend, numbers: &Numbers, label: &str) -> u32 {
+        let (first, synthesised) = *numbers.written.borrow().last().unwrap();
+        let closed = backend.sequence.get().unwrap();
+        assert_eq!(first + synthesised, closed, "{label}");
+        backend.foreign(true);
+        assert!(backend.sequence.get().unwrap() > first + synthesised);
+        closed
+    }
+
+    #[test]
+    fn a_write_is_registered_up_to_its_number_after_closing() {
+        let html = imp::register("HTML Format").unwrap();
+        let text = (CF_UNICODETEXT, native("old"));
+        let markup = (html, b"<b>old</b>".to_vec());
+        let bitmap = (imp::CF_DIB, vec![0; 44]);
+        for (label, original) in [
+            ("text and HTML", vec![text.clone(), markup.clone()]),
+            ("text", vec![text.clone()]),
+            ("picture", vec![bitmap.clone()]),
+            ("text and picture", vec![text.clone(), bitmap]),
+            ("HTML", vec![markup]),
+        ] {
+            for pasted in [payload(), picture()] {
+                let mut backend = Backend::original();
+                backend.data = original.clone();
+                let numbers = Numbers::default();
+                let swap = begin_transaction_observed(
+                    &mut backend,
+                    &pasted,
+                    true,
+                    &[CF_UNICODETEXT, imp::CF_DIB, html],
+                    128,
+                    Duration::from_secs(1),
+                    Some(&numbers),
+                )
+                .unwrap();
+                let (first, synthesised) = numbers.written.borrow()[0];
+                let closed = backend.sequence.get().unwrap();
+                assert_eq!(first + synthesised, closed, "{label}: paste");
+                assert_eq!(swap.seq, Some(closed.to_string()), "{label}: paste");
+                assert!(
+                    finish_transaction_observed(
+                        &mut backend,
+                        &swap.saved,
+                        swap.seq.as_deref(),
+                        swap.temp_text.as_deref(),
+                        true,
+                        Some(&numbers),
+                        None,
+                    ),
+                    "{label}: {} is put back",
+                    pasted[0].0
+                );
+                assert_eq!(backend.data, original, "{label}");
+                let closed = assert_numbers(&mut backend, &numbers, label);
+                assert_eq!(numbers.restored.get(), Some(closed), "{label}");
+            }
+        }
+    }
+
     #[test]
     fn a_vetoed_snapshot_is_not_put_back() {
         struct Veto;
@@ -1410,7 +1574,7 @@ mod tests {
             fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
                 Some(1)
             }
-            fn written(&self, _: u64, _: Option<u32>) {}
+            fn written(&self, _: u64, _: Option<u32>, _: u32) {}
             fn failed(&self, _: u64) {}
             fn allows_restore(
                 &self,

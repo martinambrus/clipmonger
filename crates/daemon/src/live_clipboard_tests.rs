@@ -509,6 +509,77 @@ fn a_refused_copy_takes_the_token_of_a_restore_that_was_written() {
     }
 }
 
+/// Windows numbers a restore higher on closing than it had while written, and
+/// its capture names no source program.
+#[test]
+fn a_refused_copy_put_back_after_a_paste_is_not_stored() {
+    // `described` is empty when the put back content has no identity.
+    for (name, described) in [("text", text("private")), ("unnamed", Vec::new())] {
+        let probe = Probe {
+            sequence: Some(7),
+            ..Probe::default()
+        };
+        let Some(mut desk) = desk_with(&format!("live-refused-number-{name}"), probe) else {
+            return;
+        };
+        desk.copy(&text("older"));
+        desk.put(&text("private"));
+        let live = Watched {
+            inner: X11Live::new(Some(&desk.display.1), desk.state.native_denylist()),
+            probe: Arc::clone(&desk.probe),
+        };
+        let mut event = live
+            .open(Instant::now() + Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .event()
+            .clone();
+        desk.state.note_refused("x11", &event);
+        desk.state.keeping_refusal(|| {
+            let id = desk.state.expect_restore().unwrap();
+            desk.state
+                .self_writes
+                .lock()
+                .unwrap()
+                .finalize_pending_span(id, 10, 3);
+            desk.state.restore_made(&described, Some(13));
+        });
+        let refused_as = |desk: &Desk| desk.state.refusal().and_then(|refused| refused.token);
+        assert_eq!(refused_as(&desk).as_deref(), Some("13"), "{name}");
+
+        let transfer = clipmonger_platform::fakes::FakeTransfer::new(
+            vec![TEXT.to_string()],
+            text("private").into_iter().collect(),
+            None,
+        );
+        event.native_sequence = Some(13);
+        event.source_apps = Vec::new();
+        event.ignored_app = false;
+        event.sensitive = false;
+        event.selection_indicator = None;
+        let history = |desk: &Desk| {
+            desk.state.handle("history.list", &json!({})).unwrap()["clips"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert!(!desk
+            .state
+            .capture_event("windows", &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(history(&desk), 1, "{name}");
+        assert_eq!(refused_as(&desk).as_deref(), Some("13"), "{name}");
+
+        // The same text copied again by the user is judged as any copy.
+        event.native_sequence = Some(14);
+        assert!(desk
+            .state
+            .capture_event("windows", &event, &transfer, |_| {})
+            .unwrap());
+        assert_eq!(history(&desk), 2, "{name}");
+    }
+}
+
 /// A recalled token that is stale must not lead to a write: that would
 /// withdraw the refusal, and the refused copy would then be read.
 #[test]

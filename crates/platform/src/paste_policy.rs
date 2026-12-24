@@ -26,12 +26,29 @@ struct Expectation {
     bridge: bool,
     primary_origin: Option<String>,
     alternate_hash: Option<String>,
-    /// Canonical content hash registered before the write.
+    /// Canonical content hash registered before the write; empty for a write
+    /// known by its number alone ([`SuppressionRegistry::register_restore`]).
     hash: String,
     /// Backend pre-state (sequence number / changeCount / ...).
     pre_state: Option<String>,
+    /// How many numbers above `pre_state` are this write too.
+    span: u32,
     /// Expiry time in ms (injected clock).
     expires_ms: u64,
+}
+
+impl Expectation {
+    /// Whether `state` is one this write was bound to.
+    fn numbered(&self, state: &str) -> bool {
+        let Some(first) = self.pre_state.as_deref() else {
+            return false;
+        };
+        first == state
+            || matches!(
+                (first.parse::<u32>(), state.parse::<u32>()),
+                (Ok(first), Ok(state)) if state.wrapping_sub(first) <= self.span
+            )
+    }
 }
 
 /// Register-before-write suppression registry.
@@ -119,6 +136,7 @@ impl SuppressionRegistry {
             alternate_hash: None,
             hash: content_hash,
             pre_state,
+            span: 0,
             expires_ms: now_ms.saturating_add(SUPPRESSION_TTL_MS),
         });
         id
@@ -216,6 +234,36 @@ impl SuppressionRegistry {
         }
     }
 
+    /// Bind a pending write to the number it had while being written and the
+    /// `span` numbers above it that finishing the write can take.
+    pub fn finalize_pending_span(&mut self, id: u64, first: u32, span: u32) {
+        if let Some(entry) = self.expectations.iter_mut().find(|entry| entry.id == id) {
+            entry.pre_state = Some(first.to_string());
+            entry.span = span;
+            entry.ready = true;
+        }
+    }
+
+    /// Register, pending, a write that puts earlier content back. Only its
+    /// number names it: content that cannot be described is ours as well.
+    pub fn register_restore(&mut self, now_ms: u64) -> u64 {
+        self.register_pending(String::new(), now_ms)
+    }
+
+    /// Consume the restore that was given the number `state`.
+    pub fn consume_restore(&mut self, state: &str, now_ms: u64) -> bool {
+        self.prune(now_ms);
+        let found = self
+            .expectations
+            .iter()
+            .position(|e| e.ready && e.hash.is_empty() && e.numbered(state));
+        if let Some(pos) = found {
+            self.expectations.remove(pos);
+            self.suppressed += 1;
+        }
+        found.is_some()
+    }
+
     /// Drop an expectation after a failed write (failed writes must not
     /// suppress later user copies).
     pub fn cancel(&mut self, content_hash: &str, pre_state: Option<&str>) {
@@ -271,7 +319,7 @@ impl SuppressionRegistry {
                     !origin.is_some_and(|origin| origin.ends_with("-primary"))
                         && matches_hash(e.id, &e.hash)
                 })
-                && (e.pre_state.is_none() || e.pre_state.as_deref() == pre_state)
+                && (e.pre_state.is_none() || pre_state.is_some_and(|state| e.numbered(state)))
         }) {
             let entry = self.expectations.remove(pos);
             if entry.bridge {
@@ -324,9 +372,9 @@ impl SuppressionRegistry {
     /// gets suppressed.
     #[must_use]
     pub fn expects_sequence(&self, state: &str, now_ms: u64) -> bool {
-        self.expectations.iter().any(|e| {
-            e.ready && !e.bridge && e.expires_ms > now_ms && e.pre_state.as_deref() == Some(state)
-        })
+        self.expectations
+            .iter()
+            .any(|e| e.ready && !e.bridge && e.expires_ms > now_ms && e.numbered(state))
     }
 
     /// Suppressed-event count for diagnostics (events are counted, not stored).

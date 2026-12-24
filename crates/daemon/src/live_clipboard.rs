@@ -852,6 +852,7 @@ impl DaemonState {
                         clipboard
                             .written_token()
                             .and_then(|sequence| sequence.parse().ok()),
+                        0,
                     );
                 } else {
                     observer.failed(id);
