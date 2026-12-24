@@ -284,6 +284,17 @@ impl LiveSelection for Selection<'_> {
         crate::mime::text_from_x11(mime, value, max_bytes)
     }
 
+    /// A look has no token of its own here, so the window that owned the
+    /// clipboard then has to own it now. A later copy of that window has
+    /// been captured, and that withdraws the token.
+    fn holds(&self, token: &str) -> bool {
+        token
+            .strip_prefix("owner:")
+            .and_then(|rest| rest.split_once("-ts:"))
+            .and_then(|(owner, _)| owner.parse::<Window>().ok())
+            == Some(self.owner)
+    }
+
     fn recall(&mut self, token: &str) -> bool {
         let recorded = token
             .strip_prefix("owner:")
