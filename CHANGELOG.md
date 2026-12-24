@@ -654,6 +654,37 @@ reserved for the release that passes all seg-11 §5 gates.
   it now checks that the process still exists and asks again on the main
   thread before giving up.
 
+- Copying A, then B, then A again quickly keeps the last A. It was dropped when
+  the repeat came within two seconds.
+
+- On GNOME, Clipmonger says when an update still needs you to log out and in:
+  until then GNOME runs the old extension, which can miss privacy settings.
+  Meanwhile, copies whose program is unknown are not stored if you have an
+  ignore list or rules per program.
+
+- On GNOME, a paste no longer goes into another window when you switch windows
+  while it waits. The clip stays on the clipboard for you to paste.
+
+- On macOS, Settings opened from the menu bar comes to the front. Closing the
+  popup returns to your program, and the shortcut opens the popup while
+  Settings is open.
+
+- On Windows, a copy Clipmonger refused stays out of the history after a paste
+  that failed halfway. On all systems, the offer to store a refused copy is no
+  longer replaced by an older one.
+
+- Saving a clip waits when another Clipmonger program writes to the history,
+  instead of failing with "database is locked". The popup and
+  `clipmonger-cli status` say when the history limits could not be applied.
+
+- Very large permanent clips are listed again. You can paste, copy and delete
+  them, but not edit them.
+
+- Smaller corrections: **Logging level** shows its default, yes/no settings show
+  their name once, sizes are in KB and MB everywhere, long entries in the import
+  list are shortened, the tray tooltip follows a pause on Windows and macOS, and
+  deleting the only permanent clip on a later page goes back one page.
+
 ## [0.5.0] — 2026-11-15
 
 ### Added

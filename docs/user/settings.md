@@ -165,7 +165,7 @@ See [Privacy](privacy.md) for what these options protect against.
 | **Primary debounce interval** | How long, in milliseconds, a primary selection must stay unchanged before it is stored, so dragging a selection does not store every step. | `500` | 0 or more | Linux only, with **Capture primary selection** on. |
 | **Popup unicode limit** | Longest text that **Type the text** types as keystrokes. Longer text is pasted through the clipboard. | `65536` | 1 or more | Windows and macOS. Counted in characters. |
 | **Popup delivery dwell** | With **Restore clipboard after paste** on, how long, in milliseconds, the clip stays on the clipboard before the previous content is restored. | `1000` | 0 or more | Windows. |
-| **Logging level** | Intended log detail level. | Not set | **Everything** (`trace`), **Debugging details** (`debug`), **Normal** (`info`), **Warnings and errors** (`warn`), **Errors only** (`error`) | As of 0.5.0, the value is saved but not used. |
+| **Logging level** | Intended log detail level. | **Normal** | **Everything** (`trace`), **Debugging details** (`debug`), **Normal** (`info`), **Warnings and errors** (`warn`), **Errors only** (`error`) | As of 0.5.0, the value is saved but not used. |
 
 **Reset to defaults** resets one page, or every page with **Reset everything…**.
 Clipmonger first lists each setting with its old and new value and asks. No clip

@@ -302,7 +302,10 @@ Your history and settings are kept.
   own key bindings. If something works on X11 but not on Wayland, check your
   desktop's section above.
 - **GNOME needs a new login.** After installing or updating, the extension
-  only loads after you log out and back in.
+  only loads after you log out and back in. After an update, the popup,
+  Settings, the tray and `clipmonger-cli status` say so until you have. With an
+  ignore list or rules per program, copies whose program is unknown are not
+  stored in the meantime.
 - **glibc too old.** On distros older than Ubuntu 22.04 or Debian 12 the
   programs do not start. There is no build for older systems.
 - **Hotkey already taken.** If another program owns **Ctrl+Alt+H**, the
