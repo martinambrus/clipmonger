@@ -99,17 +99,39 @@ fn stopped() -> IpcError {
     local("cancelled", "cancelled")
 }
 
-/// The end of a command that may have been asked to stop. What it did all the
-/// same, or left undone, has been said by then or is in the error.
-fn stoppable(result: Result<ExitCode, IpcError>) -> Result<ExitCode, IpcError> {
-    if !interrupt::asked() {
-        return result;
+/// How a command that did not fail ended.
+enum End {
+    /// The export or import was carried out.
+    Finished,
+    /// Nothing was written or imported; the exit code says why.
+    Without(u8),
+}
+
+/// The exit of a command that may have been asked to stop. One that finished
+/// all the same did what was asked before, so it succeeds. `what` and `done`
+/// name the command: "export" and "exported".
+fn stoppable(result: Result<End, IpcError>, what: &str, done: &str) -> Result<ExitCode, IpcError> {
+    let asked = interrupt::asked();
+    match result {
+        Ok(End::Finished) => {
+            if asked {
+                eprintln!("Ctrl+C came too late: the {what} had already finished");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Ok(End::Without(code)) if !asked => Ok(ExitCode::from(code)),
+        Err(error) if !asked => Err(error),
+        stopped => {
+            match stopped.err().filter(|error| error.message != "cancelled") {
+                Some(error) => {
+                    eprintln!("{error}");
+                    eprintln!("interrupted");
+                }
+                None => eprintln!("interrupted; nothing was {done}"),
+            }
+            Ok(ExitCode::from(interrupt::EXIT_CODE))
+        }
     }
-    if let Some(error) = result.err().filter(|error| error.message != "cancelled") {
-        eprintln!("{error}");
-    }
-    eprintln!("interrupted");
-    Ok(ExitCode::from(interrupt::EXIT_CODE))
 }
 
 /// Start a job and wait for its result, showing progress on stderr. Ctrl+C
@@ -159,10 +181,10 @@ fn run_job(client: &Client, method: &str, params: Value, doing: &str) -> Result<
 
 pub(super) fn export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> {
     interrupt::watch();
-    stoppable(run_export(client, args))
+    stoppable(run_export(client, args), "export", "exported")
 }
 
-fn run_export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> {
+fn run_export(client: &Client, args: &ExportArgs) -> Result<End, IpcError> {
     let stdout = args.file.as_os_str() == "-";
     let format = args.format.as_deref().unwrap_or_else(|| {
         let jsonl = args
@@ -177,7 +199,7 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> 
     });
     if stdout && format != "jsonl" {
         eprintln!("only JSON Lines can be written to stdout");
-        return Ok(ExitCode::from(2));
+        return Ok(End::Without(2));
     }
     let everything = !(args.history || args.permanent || args.settings) && args.group.is_empty();
     let permanents = if args.group.is_empty() {
@@ -216,7 +238,8 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> 
             std::io::copy(&mut file, &mut out)?;
             out.flush()
         })
-        .ok_or_else(stopped)?
+        // Part of it may be out by now, so this is not "nothing".
+        .ok_or_else(|| local("cancelled", "the output is not complete"))?
         .map_err(|e| local("write", e))?;
     }
     let number = |value: &Value| value.as_u64().unwrap_or(0);
@@ -244,15 +267,15 @@ fn run_export(client: &Client, args: &ExportArgs) -> Result<ExitCode, IpcError> 
         }
     }
     eprintln!("warning: anyone who gets the exported file can read everything in it");
-    Ok(ExitCode::SUCCESS)
+    Ok(End::Finished)
 }
 
 pub(super) fn import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> {
     interrupt::watch();
-    stoppable(run_import(client, args))
+    stoppable(run_import(client, args), "import", "imported")
 }
 
-fn run_import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> {
+fn run_import(client: &Client, args: &ImportArgs) -> Result<End, IpcError> {
     let private = (args.file.as_os_str() == "-")
         .then(PrivateDir::new)
         .transpose()?;
@@ -272,11 +295,11 @@ fn run_import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> 
             return Err(local("too_large", message));
         }
         eprintln!("nothing was imported; without --settings the clips can be imported");
-        return Ok(ExitCode::from(2));
+        return Ok(End::Without(2));
     }
     if !args.yes {
         eprintln!("nothing was imported; run with --yes to import");
-        return Ok(ExitCode::from(2));
+        return Ok(End::Without(2));
     }
     let applied = run_job(
         client,
@@ -299,7 +322,7 @@ fn run_import(client: &Client, args: &ImportArgs) -> Result<ExitCode, IpcError> 
             rows(&applied["settings"], "changes").len()
         );
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(End::Finished)
 }
 
 /// What the import would do, without any clip content.
