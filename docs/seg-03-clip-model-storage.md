@@ -223,7 +223,7 @@ MUST NOT be promised in v1.
   | popup.queue_hotkey | chord | "" | Popup | v2 |
   | popup.auto_switch | bool | false | Popup | v2 (F-304) |
   | popup.middle_click, popup.double_click | none/paste/paste_plain/pin/edit/remove | none, paste | Popup | v2 |
-  | ui.locale | string (BCP-47) | en | General | v2 (ADR-002) |
+  | ui.locale | `system` or string (BCP-47) | system | General | v2 (ADR-002) |
   | ui.fallback_locale | string (BCP-47) | en | General | v2 (ADR-002) |
   | plugins.enabled | bool | true | Plugins | v2 (ADR-001) |
   | plugins.<id>.enabled | bool (managed in UI) | true | Plugins | v2 (ADR-001) |

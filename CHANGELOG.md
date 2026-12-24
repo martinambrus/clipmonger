@@ -15,6 +15,11 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - Share a group of permanent clips with **Export this group…**.
 
+- Clipmonger can be shown in other languages: Settings › General › **Language**,
+  no restart needed. Translators can add or change a language in the profile's
+  `locales` folder. A Slovak draft exists; releases do not offer it until it is
+  reviewed.
+
 - Reset one settings page or all settings to their defaults (Settings ›
   Advanced). Clips stay, and privacy lists are kept unless you choose otherwise.
 
