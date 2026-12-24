@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use arsclip_sample::{add, cf_html, create, sample, u16z, Row, PC, RTF};
 use clipmonger_core::transfer::import::{Refusal, Summary};
 use clipmonger_core::transfer::record::Cap;
+use clipmonger_core::transfer::source::{FileSource, ImportSource as _, Item};
 use clipmonger_core::transfer::TransferError;
 use rusqlite::Connection;
 use transfer_rig::{profile, rules, Profile, UTF8};
@@ -583,4 +584,49 @@ fn rows_left_in_a_wal_file_are_said() {
     assert!(said(&database));
     assert!(said(&folder));
     assert!(said(&zipped("open.zip", b"rows")));
+}
+
+/// A database may be a gigabyte: the copy and the look through its rows are
+/// both places to cancel, before the first clip comes out.
+#[test]
+fn a_large_database_can_be_cancelled_while_it_is_copied_and_looked_through() {
+    let to = profile("ars-cancel");
+    let file = to.path("clips.dat");
+    arsclip_sample::sample(&file);
+    rusqlite::Connection::open(&file)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE PAD(b BLOB); INSERT INTO PAD VALUES(zeroblob(12582912));
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000)
+             INSERT INTO CLIPS(CLIP_PINNED, CLIP_LOCATION, CLIP_FORMAT, CLIP_HASH, CLIP_TIMESTAMP,
+                 CLIP_ICONCRC, CLIP_PLAINTEXTSIZE, CLIP_THUMBSIZE, CLIP_RICHSHADOWSIZE,
+                 CLIP_MENUCAPTIONSIZE, CLIP_ICONSIZE, CLIP_CLIPSIZE, CLIP_PLAINTEXT, CLIP_INDEX)
+             SELECT 1, '', 1, 0, '', 0, 0, 0, 0, 0, 0, 0, 'row ' || i, i + 100 FROM n;",
+        )
+        .unwrap();
+    let source = FileSource::new(&file);
+    // Places to cancel before the first item, and after each item.
+    let mut places = vec![0_u32];
+    source
+        .read(&mut |_, item| {
+            match item {
+                Item::Blank => *places.last_mut().unwrap() += 1,
+                _ => places.push(0),
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(places[0] >= 3, "while copying 12 MiB: {}", places[0]);
+    assert!(
+        places[1..].iter().any(|&blank| blank >= 3),
+        "while looking through 10000 rows"
+    );
+
+    let mut calls = 0;
+    let stopped = source.read(&mut |_, _| {
+        calls += 1;
+        Err(TransferError::Cancelled)
+    });
+    assert!(matches!(stopped, Err(TransferError::Cancelled)));
+    assert_eq!(calls, 1);
 }

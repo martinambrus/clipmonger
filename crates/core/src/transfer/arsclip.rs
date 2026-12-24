@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -44,6 +44,10 @@ const MAX_NAME_BYTES: usize = MAX_NAME_CHARS * 4;
 const MAX_CAPTION_BYTES: usize = 64 * 1024;
 /// Largest content of a permanent clip: its text may be UTF-16.
 const MAX_PERMANENT_STORED: usize = MAX_PERMANENT_BYTES * 2 + 2;
+/// How much is copied, and how many rows are looked at, between two places
+/// where the import can be cancelled.
+const COPY_CHUNK: usize = 1024 * 1024;
+const ROWS_BETWEEN: usize = 1000;
 
 /// `CLIP_PINNED`.
 const PINNED: i64 = 2;
@@ -61,6 +65,11 @@ fn damaged(_: rusqlite::Error) -> TransferError {
     DAMAGED
 }
 
+/// A place to cancel; see [`Item::Blank`].
+fn pause(each: &mut Each<'_>) -> Result<(), TransferError> {
+    each(ItemDigest::default(), Item::Blank)
+}
+
 /// The folder of the copy.
 struct Scratch(TempFolder);
 
@@ -71,7 +80,12 @@ impl Scratch {
     }
 
     /// Copy `input`, of at most `cap` bytes, into the folder.
-    fn copy(&self, input: impl Read, cap: u64) -> Result<PathBuf, TransferError> {
+    fn copy(
+        &self,
+        input: impl Read,
+        cap: u64,
+        each: &mut Each<'_>,
+    ) -> Result<PathBuf, TransferError> {
         let path = self.0.path().join("clips.db");
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut options = std::fs::OpenOptions::new();
@@ -79,8 +93,22 @@ impl Scratch {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut file = options.open(&path)?;
-        if std::io::copy(&mut input.take(cap.saturating_add(1)), &mut file)? > cap {
-            return Err(TOO_LARGE);
+        let mut input = input.take(cap.saturating_add(1));
+        let mut chunk = vec![0; COPY_CHUNK];
+        let mut copied = 0;
+        loop {
+            pause(each)?;
+            let read = match input.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            };
+            copied += read as u64;
+            if copied > cap {
+                return Err(TOO_LARGE);
+            }
+            file.write_all(&chunk[..read])?;
         }
         Ok(path)
     }
@@ -109,7 +137,7 @@ fn say_wal(each: &mut Each<'_>) -> Result<(), TransferError> {
 /// Read the database file at `path`.
 pub(super) fn read_file(path: &Path, each: &mut Each<'_>) -> Result<(), TransferError> {
     let scratch = Scratch::new()?;
-    let copy = scratch.copy(File::open(path)?, MAX_ENTRY_BYTES)?;
+    let copy = scratch.copy(File::open(path)?, MAX_ENTRY_BYTES, each)?;
     read_database(&copy, written_ms(path), each)?;
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
@@ -217,7 +245,7 @@ pub(super) fn read_zip<R: Read + Seek>(
     let wal = format!("{}-wal", entry.name().map_err(|_| BROKEN)?).to_ascii_lowercase();
     // The declared size was checked above; hold the content to it.
     let declared = entry.size();
-    let copy = scratch.copy(entry, declared)?;
+    let copy = scratch.copy(entry, declared, each)?;
     read_database(&copy, written_ms(path), each)?;
     if wals.contains(&wal) {
         say_wal(each)?;
@@ -374,7 +402,7 @@ struct Place {
 }
 
 /// Every row that may be imported, in the order of its list.
-fn places(db: &Connection) -> Result<Vec<Place>, TransferError> {
+fn places(db: &Connection, each: &mut Each<'_>) -> Result<Vec<Place>, TransferError> {
     // CLIP_TIMESTAMP is local time without a zone.
     let mut stmt = db
         .prepare(
@@ -392,6 +420,9 @@ fn places(db: &Connection) -> Result<Vec<Place>, TransferError> {
     while let Some(row) = rows.next().map_err(damaged)? {
         if places.len() >= MAX_RECORDS {
             return Err(TransferError::BadFile("too many records"));
+        }
+        if places.len() % ROWS_BETWEEN == 0 {
+            pause(each)?;
         }
         let long: Option<bool> = row.get(2).map_err(damaged)?;
         let location = row.get_ref(3).map_err(damaged)?;
@@ -768,7 +799,7 @@ fn read_database(path: &Path, written_ms: i64, each: &mut Each<'_>) -> Result<()
     check_schema(&db)?;
     let order = groups(&db, each)?;
 
-    let mut places = places(&db)?;
+    let mut places = places(&db, each)?;
     for list in places.chunk_by_mut(|a, b| (a.state, &a.location) == (b.state, &b.location)) {
         set_times(list, written_ms);
     }
@@ -788,7 +819,11 @@ fn read_database(path: &Path, written_ms: i64, each: &mut Each<'_>) -> Result<()
 
     let tags = tags()?;
     let mut tally = Tally::default();
-    for place in &places {
+    for (read, place) in places.iter().enumerate() {
+        // Rows that are skipped give no item to cancel at.
+        if read % ROWS_BETWEEN == 0 {
+            pause(each)?;
+        }
         read_row(&db, place, &tags, &mut tally, each)?;
     }
     report(&db, &tally, each)
