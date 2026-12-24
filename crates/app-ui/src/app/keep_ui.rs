@@ -12,8 +12,9 @@ pub(super) enum Kept {
     /// A row of a history or result page of the `tabs` layout.
     Page {
         id: Uuid,
-        /// The clips that were listed below it on its page.
-        below: Vec<Uuid>,
+        /// The clips that were listed below it on its page, each with when
+        /// it was last used.
+        below: Vec<(Uuid, i64)>,
         /// The clip listed above it on its page.
         above: Option<Uuid>,
         page: u64,
@@ -131,7 +132,10 @@ impl PopupApp {
         let row = self.vm.selected;
         Some(Kept::Page {
             id: rows.get(row)?.id,
-            below: rows[row + 1..].iter().map(|row| row.id).collect(),
+            below: rows[row + 1..]
+                .iter()
+                .map(|row| (row.id, row.last_used_ms))
+                .collect(),
             above: row.checked_sub(1).map(|row| rows[row].id),
             page: self.compact.page_index(),
             row,
@@ -179,8 +183,13 @@ impl PopupApp {
                 let last = rows.len().saturating_sub(1);
                 let now = self.compact.page_index();
                 // History keeps its order, so a clip from below it shows
-                // that it is gone, and is its neighbour.
-                let found = at(id).or_else(|| below.iter().find_map(|&id| at(id)));
+                // that it is gone, and is its neighbour. One used since has
+                // moved to the top and shows nothing.
+                let unmoved = |&(id, used): &(Uuid, i64)| {
+                    rows.iter()
+                        .position(|row| row.id == id && row.last_used_ms == used)
+                };
+                let found = at(id).or_else(|| below.iter().find_map(unmoved));
                 // The last of its page, and nothing above it has moved, as a
                 // newer clip would have made it: it was removed.
                 let removed_last = below.is_empty()
