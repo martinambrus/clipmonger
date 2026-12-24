@@ -987,3 +987,34 @@ fn another_change_during_an_import_does_not_stop_it() {
     assert_eq!(finish(&to, &job)["state"], "done");
     assert_eq!(previews(&to), ["kept"]);
 }
+
+/// The bodies of a whole set do not fit in memory for every page: a row that
+/// cannot be read, far behind the first page, shows that it was not.
+#[test]
+fn a_page_of_permanent_clips_reads_no_other_rows() {
+    let (dir, state, _jobs) = daemon("one-page", "");
+    let body = "x".repeat(400 * 1024);
+    let ids: Vec<Value> = (0..4)
+        .map(|i| {
+            let hotkey = format!("ctrl+alt+f{}", i + 1);
+            permanent(&state, &format!("clip {i}"), &body, Some(&hotkey))["permanent"]["id"].clone()
+        })
+        .collect();
+    rusqlite::Connection::open(dir.0.join("clipstore.sqlite3"))
+        .unwrap()
+        .execute_batch("UPDATE permanents SET kind = 'unreadable' WHERE name = 'clip 3';")
+        .unwrap();
+    let reply = call(&state, "permanent.list", &json!({}));
+    assert_eq!(reply["permanents"].as_array().unwrap().len(), 1, "{ids:?}");
+    assert_eq!(reply["permanents"][0]["id"], ids[0]);
+    assert_eq!(reply["next_offset"], 1);
+    // The first page names the hotkeys of the clips it does not carry.
+    let extra: Vec<&Value> = reply["extra_hotkeys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| &entry["id"])
+        .filter(|id| ids.contains(id))
+        .collect();
+    assert_eq!(extra, [&ids[1], &ids[2], &ids[3]]);
+}

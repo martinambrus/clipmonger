@@ -357,6 +357,14 @@ pub struct DbInfo {
     pub read_only: bool,
 }
 
+/// One permanent clip as [`Store::permanent_index`] names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermanentRef {
+    pub id: Uuid,
+    pub hotkey: Option<String>,
+    pub body_bytes: u64,
+}
+
 /// SQLite-backed clip store.
 #[derive(Debug)]
 pub struct Store {
@@ -3416,6 +3424,40 @@ impl Store {
                     message: format!("bad permanent id: {e}"),
                 })?;
                 Ok((id, chord))
+            })
+            .collect()
+    }
+
+    /// The permanents [`Store::list_permanents`] would list, in its order,
+    /// without their content.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Corrupt`] for a bad identifier, or a backend
+    /// error when the read fails.
+    pub fn permanent_index(&self, group: Option<&str>) -> Result<Vec<PermanentRef>, CoreError> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, hotkey, octet_length(body) FROM permanents \
+                 WHERE ?1 IS NULL OR grp=?1 ORDER BY grp ASC, name ASC, id ASC",
+            )
+            .map_err(|e| db_err(&e))?;
+        let rows: Vec<(String, Option<String>, i64)> = stmt
+            .query_map(params![group], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(|e| db_err(&e))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| db_err(&e))?;
+        rows.into_iter()
+            .map(|(id, hotkey, bytes)| {
+                let id = Uuid::parse_str(&id).map_err(|e| CoreError::Corrupt {
+                    message: format!("bad permanent id: {e}"),
+                })?;
+                Ok(PermanentRef {
+                    id,
+                    hotkey,
+                    body_bytes: u64::try_from(bytes).unwrap_or(0),
+                })
             })
             .collect()
     }
