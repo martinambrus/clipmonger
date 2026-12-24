@@ -17,6 +17,11 @@ const LIST_SHOWN: usize = 20;
 /// Longest old or new value shown in a list of settings changes.
 const VALUE_SHOWN: usize = 200;
 
+/// Entries of a list change shown before the rest is opened, and the height
+/// the opened rest takes at most.
+const ENTRIES_SHOWN: usize = 5;
+const ENTRIES_HEIGHT: f32 = 200.0;
+
 impl PopupApp {
     pub(super) fn on_transfer(&mut self, request: &Request, outcome: Result<Value, IpcError>) {
         let Ok(mut config) = self.config.lock() else {
@@ -555,6 +560,90 @@ fn shown(key: &str, value: &Value) -> String {
     }
 }
 
+/// An added or removed entry in words, in full.
+fn entry_text(entry: &Value) -> String {
+    let plain = |value: &Value| match value {
+        Value::String(text) if !text.is_empty() => text.clone(),
+        other => other.to_string(),
+    };
+    let value = &entry["value"];
+    let text = match value {
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| format!("{name} {}", plain(value)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => plain(other),
+    };
+    match entry["at"].as_u64() {
+        Some(at) => strings::text("transfer.entry_at")
+            .replace("{at}", &at.to_string())
+            // Last: the entry is the user's text.
+            .replace("{entry}", &text),
+        None => text,
+    }
+}
+
+/// The change of a list: what it adds and removes, the first entries at once
+/// and all of them on demand.
+fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
+    let key = change["key"].as_str().unwrap_or_default();
+    let weakens = change["weakens"] == true;
+    let name = format!("{}:", setting_name(key));
+    if weakens {
+        warn(ui, format!("{name} {}", strings::text("transfer.weakens")));
+    } else {
+        ui.label(name);
+    }
+    let lines: Vec<String> = [
+        ("removed", "transfer.entry_removed"),
+        ("added", "transfer.entry_added"),
+    ]
+    .into_iter()
+    .flat_map(|(side, id)| {
+        let entries = change[side].as_array().into_iter().flatten();
+        entries.map(move |entry| strings::text(id).replace("{entry}", &entry_text(entry)))
+    })
+    .collect();
+    let hidden = change["hidden"].as_u64().unwrap_or(0);
+    ui.indent((key, done), |ui| {
+        if lines.is_empty() && hidden == 0 {
+            ui.label(strings::text("transfer.order_only"));
+        }
+        for line in lines.iter().take(ENTRIES_SHOWN) {
+            ui.label(line);
+        }
+        let rest = lines.get(ENTRIES_SHOWN..).unwrap_or_default();
+        if !rest.is_empty() {
+            let title =
+                strings::text("transfer.entries_more").replace("{count}", &rest.len().to_string());
+            egui::CollapsingHeader::new(title)
+                .id_salt((key, done))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt((key, done))
+                        .max_height(ENTRIES_HEIGHT)
+                        // Not only what is left of the window.
+                        .min_scrolled_height(ENTRIES_HEIGHT)
+                        .show(ui, |ui| {
+                            for line in rest {
+                                ui.label(line);
+                            }
+                        });
+                });
+        }
+        if hidden > 0 {
+            warn(
+                ui,
+                strings::text("transfer.hidden").replace("{count}", &hidden.to_string()),
+            );
+            if weakens && !done {
+                warn(ui, strings::text("transfer.hidden_weakens"));
+            }
+        }
+    });
+}
+
 /// A list of settings changes with everything else the service says about
 /// them, for an import and for a reset, before it or once `done`.
 pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
@@ -574,6 +663,10 @@ pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
         )));
         ui.indent("changes", |ui| {
             for change in &changes {
+                if change.get("added").is_some() {
+                    list_change(ui, change, done);
+                    continue;
+                }
                 let key = word(change, "key");
                 let line = format!(
                     "{}: {} → {}",

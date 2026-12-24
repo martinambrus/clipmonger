@@ -296,3 +296,75 @@ fn a_list_of_setting_changes_uses_the_words_of_the_settings() {
         window.texts()
     );
 }
+
+/// A reset window showing the list `reply`.
+fn listing(reply: Value) -> Window {
+    let window = window("Advanced");
+    window.click("Reset everything…", 0);
+    let sent: Vec<UiCmd> = window.sent.try_iter().collect();
+    let [UiCmd::ConfigReset(preview)] = sent.as_slice() else {
+        panic!("{sent:?}");
+    };
+    window.state.lock().unwrap().reset.reply(preview, Ok(reply));
+    window
+}
+
+#[test]
+fn a_long_change_of_a_list_can_be_read_to_the_end_before_the_yes() {
+    // Longer than a single value is shown.
+    let long = format!("{}end", "x".repeat(400));
+    let mut added: Vec<Value> = (1..=11)
+        .map(|n| json!({"value": format!("word {n}")}))
+        .collect();
+    added.push(json!({"value": long}));
+    let window = listing(json!({"changes": [
+        {"key": "privacy.ignore_patterns", "weakens": false, "hidden": 0,
+            "added": added, "removed": [{"value": "old word"}]},
+        {"key": "privacy.rules", "weakens": true, "hidden": 0, "removed": [],
+            "added": [{"at": 2, "value": {"app": "bank", "store": false}}]},
+    ], "digest": "d"}));
+    for shown in [
+        "Added: word 1",
+        "Removed: old word",
+        "app bank, store false (position 2)",
+    ] {
+        assert!(window.shows(shown), "{shown}: {:#?}", window.texts());
+    }
+    assert!(!window.shows(&long), "only the first ones at first");
+    window.click("8 more", 0);
+    // The list opens over some frames.
+    for _ in 0..30 {
+        window.frame(Vec::new());
+    }
+    assert!(
+        window.shows(&format!("Added: {long}")),
+        "{:#?}",
+        window.texts()
+    );
+}
+
+#[test]
+fn a_change_that_cannot_be_shown_in_full_has_no_yes_when_it_weakens_privacy() {
+    let listed = |weakens: bool| {
+        json!({"changes": [{"key": "privacy.denylist", "weakens": weakens, "hidden": 1000,
+            "added": [], "removed": [{"value": "one"}]}], "digest": "d"})
+    };
+    for weakens in [true, false] {
+        let window = listing(listed(weakens));
+        assert!(window.shows("1000 more entries are not shown."));
+        assert_eq!(
+            window.shows("Not every entry that weakens privacy can be shown"),
+            weakens
+        );
+        let state = window.state.lock().unwrap();
+        assert_eq!(state.reset.confirm_request().is_none(), weakens);
+
+        let mut panel = crate::transfer_panel::Panel::new("/home/u".into());
+        panel.import_path = "/s.toml".into();
+        let now = std::time::Instant::now();
+        let request = panel.check_request().unwrap();
+        let sent = panel.start(request, now).unwrap();
+        panel.reply(&sent, Ok(listed(weakens)), now);
+        assert_eq!(panel.import_request().is_none(), weakens);
+    }
+}

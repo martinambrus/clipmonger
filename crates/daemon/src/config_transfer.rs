@@ -14,10 +14,14 @@ use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
 
 use super::transfer_jobs::normal_chord;
-use super::{apply_config_key, retention_limits, settle_load_problems, DaemonState};
+use super::{apply_config_key, retention_limits, settle_load_problems, wire_size, DaemonState};
 
 /// Longer old or new values are left out of a reply, which must fit one line.
 const SHOWN_MAX: usize = 4096;
+/// Most added and removed entries of lists a reply names, and their bytes.
+/// Nobody reads more, and the reply must still fit one line.
+const ENTRIES_MAX: usize = 2000;
+const ENTRY_BYTES_MAX: usize = 200 * 1024;
 
 /// What one import or reset would do.
 #[derive(Default)]
@@ -31,19 +35,56 @@ struct Outcome {
 }
 
 impl Outcome {
-    fn reply(mut self) -> Value {
-        for change in &mut self.changes {
-            shorten(&mut change.old);
-            shorten(&mut change.new);
-        }
-        json!({
-            "changes": self.changes,
+    /// The reply, and whether it leaves out entries of a change that weakens
+    /// privacy.
+    fn reply(mut self) -> (Value, bool) {
+        let mut entries_left = ENTRIES_MAX;
+        let mut bytes_left = ENTRY_BYTES_MAX;
+        let mut unseen = false;
+        let changes: Vec<Value> = self
+            .changes
+            .iter_mut()
+            .map(|change| {
+                let Some((mut added, mut removed)) = settings::list_diff(change) else {
+                    shorten(&mut change.old);
+                    shorten(&mut change.new);
+                    return json!(change);
+                };
+                let mut hidden = 0;
+                for list in [&mut added, &mut removed] {
+                    let fits = list
+                        .iter()
+                        .take(entries_left)
+                        .take_while(|entry| {
+                            let bytes = wire_size(entry);
+                            let fits = bytes <= bytes_left;
+                            bytes_left = bytes_left.saturating_sub(bytes);
+                            fits
+                        })
+                        .count();
+                    entries_left -= fits;
+                    hidden += list.len() - fits;
+                    list.truncate(fits);
+                }
+                unseen |= hidden > 0 && change.weakens;
+                json!({
+                    "key": change.key,
+                    "weakens": change.weakens,
+                    "added": added,
+                    "removed": removed,
+                    "hidden": hidden,
+                })
+            })
+            .collect();
+        let reply = json!({
+            "changes": changes,
             "ignored": self.ignored,
             "refused": self.refused,
             "env_skipped": self.env_skipped,
             "kept": self.kept,
             "removes_clips": self.removes_clips,
-        })
+        });
+        (reply, unseen)
     }
 }
 
@@ -52,6 +93,14 @@ fn shorten(value: &mut Value) {
     if bytes > SHOWN_MAX {
         *value = Value::from(format!("({bytes} bytes, not shown)"));
     }
+}
+
+/// What nobody could read in full is not applied if it weakens privacy.
+fn too_long_to_show() -> IpcError {
+    IpcError::new(
+        "too_large",
+        "not every entry that weakens privacy can be shown, so nothing was changed".into(),
+    )
 }
 
 /// What was confirmed is not what would be done any more.
@@ -298,16 +347,20 @@ impl DaemonState {
             "{file}.{}",
             settings::plan_digest(&out.changes, out.removes_clips)
         );
+        let changes = out.changes.clone();
+        let (mut reply, unseen) = out.reply();
         if !dry_run {
             if digest != Some(checked.as_str()) {
                 return Err(settings_changed());
             }
-            let retain = self.apply_settings(&current, candidate, &out.changes)?;
+            if unseen {
+                return Err(too_long_to_show());
+            }
+            let retain = self.apply_settings(&current, candidate, &changes)?;
             if retain {
                 self.retain_after_config_set();
             }
         }
-        let mut reply = out.reply();
         reply["digest"] = Value::from(checked);
         Ok(reply)
     }
@@ -373,14 +426,18 @@ impl DaemonState {
         self.keep_history_limits(&file, &mut candidate, &reset, &mut out.kept)?;
         out.changes = settings::diff(&file, &candidate, &reset);
         let checked = settings::plan_digest(&out.changes, out.removes_clips);
+        let changes = out.changes.clone();
+        let (mut reply, unseen) = out.reply();
         if flag("dry_run") == Some(false) {
             if params.get("digest").and_then(Value::as_str) != Some(checked.as_str()) {
                 return Err(settings_changed());
             }
+            if unseen {
+                return Err(too_long_to_show());
+            }
             // No retention run: whatever the limits now allow can wait.
-            self.apply_settings(&current, candidate, &out.changes)?;
+            self.apply_settings(&current, candidate, &changes)?;
         }
-        let mut reply = out.reply();
         reply["digest"] = Value::from(checked);
         Ok(reply)
     }
