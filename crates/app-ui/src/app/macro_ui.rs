@@ -30,6 +30,8 @@ struct Question {
     effects: Vec<&'static str>,
     /// When the form was first painted, or the window got the focus.
     shown_at: Option<Instant>,
+    /// When the end of the command was first on screen.
+    end_seen: Option<Instant>,
     had_focus: bool,
     /// The popup was hidden before the question.
     opened: bool,
@@ -105,6 +107,7 @@ impl PopupApp {
             command: visible(text("command")),
             effects,
             shown_at: None,
+            end_seen: None,
             had_focus: false,
             opened,
         });
@@ -157,23 +160,19 @@ impl PopupApp {
         };
         let first = question.shown_at.is_none();
         let shown_at = *question.shown_at.get_or_insert_with(Instant::now);
-        let left = ARM_DELAY.saturating_sub(shown_at.elapsed());
         ui.strong(strings::text("macro.confirm_title"));
-        ui.label(strings::text("macro.confirm_name").replace("{name}", &question.name));
+        let name = strings::text("macro.confirm_name").replace("{name}", &question.name);
+        ui.add(egui::Label::new(name).truncate());
         for effect in &question.effects {
             ui.label(strings::text(effect));
         }
-        let buttons = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
-        egui::ScrollArea::vertical()
-            .id_salt("macro_command")
-            .max_height((ui.available_height() - buttons).max(40.0))
-            .show(ui, |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&question.command).monospace())
-                        .wrap()
-                        .selectable(false),
-                );
-            });
+        if command_view(ui, question) {
+            question.end_seen.get_or_insert_with(Instant::now);
+        }
+        // Time to read it all, from when all of it could be read.
+        let left = question
+            .end_seen
+            .map(|seen| ARM_DELAY.saturating_sub(shown_at.max(seen).elapsed()));
         let (mut cancel, mut run) = (cancel_key, false);
         ui.horizontal_wrapped(|ui| {
             let button = ui.button(strings::text("macro.confirm_cancel"));
@@ -183,13 +182,13 @@ impl PopupApp {
             focus_ring(ui, &button);
             cancel |= button.clicked();
             let button = ui.add_enabled(
-                left.is_zero(),
+                left.is_some_and(|left| left.is_zero()),
                 egui::Button::new(strings::text("macro.confirm_run")),
             );
             focus_ring(ui, &button);
             run = button.clicked();
         });
-        if !left.is_zero() {
+        if let Some(left) = left.filter(|left| !left.is_zero()) {
             ui.ctx().request_repaint_after(left);
         }
         if cancel {
@@ -358,6 +357,51 @@ impl PopupApp {
         let is_macro = self.needs_clip(id).is_some();
         strings::macro_hint(is_macro, key)
     }
+}
+
+/// The command, scrolled by the page and arrow keys too; whether its end is
+/// on screen.
+fn command_view(ui: &mut egui::Ui, question: &Question) -> bool {
+    let buttons = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
+    let view = egui::ScrollArea::vertical()
+        // A new question starts at its top.
+        .id_salt(("macro_command", &question.id))
+        .max_height((ui.available_height() - buttons).max(40.0))
+        .show(ui, |ui| {
+            let line = ui.text_style_height(&egui::TextStyle::Monospace);
+            let page = (ui.clip_rect().height() - line).max(line);
+            let by: f32 = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Key {
+                            key, pressed: true, ..
+                        } => match key {
+                            egui::Key::ArrowUp => Some(line),
+                            egui::Key::ArrowDown => Some(-line),
+                            egui::Key::PageUp => Some(page),
+                            egui::Key::PageDown => Some(-page),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .sum()
+            });
+            if by != 0.0 {
+                ui.scroll_with_delta_animation(
+                    egui::vec2(0.0, by),
+                    egui::style::ScrollAnimation::none(),
+                );
+            }
+            ui.add(
+                egui::Label::new(egui::RichText::new(&question.command).monospace())
+                    .wrap()
+                    .selectable(false),
+            );
+        });
+    // Less than a point is rounding.
+    view.state.clamped_offset().y + view.inner_rect.height() >= view.content_size.y - 1.0
 }
 
 /// egui's own focus style is too faint to tell which button a key would press.
