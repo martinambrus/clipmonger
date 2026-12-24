@@ -307,6 +307,22 @@ fn the_question_opens_the_popup_and_says_what_the_program_does() {
 }
 
 #[test]
+fn the_question_about_a_web_search_says_where_the_copied_text_goes() {
+    let mut rig = Rig::new(true);
+    rig.push(
+        "macro.confirm",
+        json!({"id": "q1", "name": "Search", "command": "https://example.org/?q=[CLIPBRD]",
+            "shell": false, "input": false, "output": "none", "site": "example.org"}),
+    );
+    assert!(
+        rig.shows("The copied text is sent to the website example.org."),
+        "{:?}",
+        rig.painted()
+    );
+    assert!(!rig.shows("stays open"), "{:?}", rig.painted());
+}
+
+#[test]
 fn cancel_answers_no_and_hides_the_popup_again() {
     let mut rig = Rig::new(true);
     rig.ask("sort");

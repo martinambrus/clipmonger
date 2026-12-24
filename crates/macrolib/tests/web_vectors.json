@@ -1,0 +1,1189 @@
+{
+ "cases": [
+  {
+   "name": "web_arsclip_search",
+   "source": "[KEYS][COPYWAIT=2000][RUN]http://www.google.com/search?q=[CLIPBRDCURRENT]",
+   "history": [],
+   "clipboard": "red fox",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "copy_wait",
+      2000
+     ],
+     [
+      "open",
+      "http://www.google.com/search?q=[CLIPBRDCURRENT]",
+      "http://www.google.com/search?q=red%20fox"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_https",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=clip"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_path",
+   "source": "[RUN]https://example.com/wiki/[CLIPBRD]/edit[ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/wiki/[CLIPBRD]/edit",
+      "https://example.com/wiki/clip/edit"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_fragment",
+   "source": "[RUN]https://example.com#[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com#[CLIPBRD]",
+      "https://example.com#clip"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_port",
+   "source": "[RUN]http://localhost:8080/find?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "http://localhost:8080/find?q=[CLIPBRD]",
+      "http://localhost:8080/find?q=clip"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_unreserved_stay",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "AZaz09-._~",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=AZaz09-._~"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_two_clip_commands",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD]&r=[CLIPBRDCURRENT][ENDRUN]",
+   "history": [],
+   "clipboard": "a/b",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]&r=[CLIPBRDCURRENT]",
+      "https://example.com/?q=a%2Fb&r=a%2Fb"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_names_any_case",
+   "source": "[RUN]HTTPS://Example.COM/?q=[ClipBrd]+[clipbrdcurrent][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "HTTPS://Example.COM/?q=[ClipBrd]+[clipbrdcurrent]",
+      "HTTPS://Example.COM/?q=clip+clip"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_run_tags_any_case_slash_end",
+   "source": "[run]  https://example.com/?q=[CLIPBRD] \n[/EndRun]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=clip"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_text_around",
+   "source": "before[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]after",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "paste",
+      "before"
+     ],
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=clip"
+     ],
+     [
+      "paste",
+      "after"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_after_upper",
+   "source": "[CLIPBOARDUPPER][RUN]https://example.com/?q=[CLIPBRDCURRENT]&o=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "straße",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "set_clipboard",
+      "STRASSE"
+     ],
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRDCURRENT]&o=[CLIPBRD]",
+      "https://example.com/?q=STRASSE&o=stra%C3%9Fe"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_literal_brackets_in_template",
+   "source": "[RUN]https://example.com/?a[0]=[CLIPBRD]&[x][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?a[0]=[CLIPBRD]&[x]",
+      "https://example.com/?a[0]=clip&[x]"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_at_and_backslash_after_slash",
+   "source": "[RUN]https://example.com/u@x\\y/[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/u@x\\y/[CLIPBRD]",
+      "https://example.com/u@x\\y/clip"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_literal_address_still_runs",
+   "source": "[RUN]https://example.com/a[ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "run",
+      "https://example.com/a",
+      {
+       "input": false,
+       "output": "none"
+      }
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_quotes",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "say \"hi\" 'there'",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=say%20%22hi%22%20%27there%27"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_spaces",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "  two  words  ",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=%20%20two%20%20words%20%20"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_amp_hash_percent",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "a&b=c#d%20e",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=a%26b%3Dc%23d%2520e"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_dots_at",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "../../x@host",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=..%2F..%2Fx%40host"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_line_breaks",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "a\rb\nc\r\nd",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=a%0Db%0Ac%0D%0Ad"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_tabs",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "a\tb\t",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=a%09b%09"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_non_latin",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "žltý кот 猫",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=%C5%BElt%C3%BD%20%D0%BA%D0%BE%D1%82%20%E7%8C%AB"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_emoji",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "ok 😀",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=ok%20%F0%9F%98%80"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_javascript",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "javascript:alert(1)",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=javascript%3Aalert%281%29"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_file_url",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "file:///etc/passwd",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=file%3A%2F%2F%2Fetc%2Fpasswd"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_looks_like_command",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "[TAB][RUN]x[ENDRUN]",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=%5BTAB%5D%5BRUN%5Dx%5BENDRUN%5D"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_other_address",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "x://evil.example/?a",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=x%3A%2F%2Fevil.example%2F%3Fa"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_backslash",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "C:\\tmp\\a",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=C%3A%5Ctmp%5Ca"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_other_reserved",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "!$'()*+,;:?[]{}<>|^`=",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=%21%24%27%28%29%2A%2B%2C%3B%3A%3F%5B%5D%7B%7D%3C%3E%7C%5E%60%3D"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_value_empty",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q="
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_scheme_whole",
+   "source": "[TAB][RUN][CLIPBRD]://example.com/[ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_host",
+   "source": "[TAB][RUN]https://[CLIPBRD]/x[ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_right_after_host",
+   "source": "[TAB][RUN]https://example.com[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_port",
+   "source": "[TAB][RUN]https://example.com:[CLIPBRD]/[ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_after_at",
+   "source": "[TAB][RUN]https://example.com@[CLIPBRD]/[ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_userinfo_fixed",
+   "source": "[TAB][RUN]https://user@example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_backslash_in_authority",
+   "source": "[TAB][RUN]https://example.com\\[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_empty_host",
+   "source": "[TAB][RUN]https:///x?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_space_in_fixed",
+   "source": "[TAB][RUN]https://example.com/a b?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_newline_in_fixed",
+   "source": "[TAB][RUN]https://example.com/?q=\n[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_no_break_space_in_fixed",
+   "source": "[TAB][RUN]https://example.com/?q= [CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_second_argument",
+   "source": "[TAB][RUN]https://example.com/?q=[CLIPBRD] --new-window[ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_non_ascii_host",
+   "source": "[TAB][RUN]https://exämple.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_scheme_ftp",
+   "source": "[TAB][RUN]ftp://example.com/[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_scheme_file",
+   "source": "[TAB][RUN]file:///tmp/[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_scheme_javascript",
+   "source": "[TAB][RUN]javascript:x=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_scheme_mailto",
+   "source": "[TAB][RUN]mailto:a@example.com?body=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_program",
+   "source": "[TAB][RUN]notepad [CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_quoted_address",
+   "source": "[TAB][RUN]\"https://example.com/?q=[CLIPBRD]\"[ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_clip_with_parameter",
+   "source": "[TAB][RUN]https://example.com/?q=[CLIPBRD=1][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_clip_without_bracket",
+   "source": "[TAB][RUN]https://example.com/?q=[CLIPBRD",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_popupitem_inside",
+   "source": "[TAB][RUN]https://example.com/?q=[CLIPBRD]&p=[POPUPITEM=0][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_date_inside",
+   "source": "[TAB][RUN]https://example.com/?q=[CLIPBRD]&d=[DATE=\"yyyy\"][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_input_attribute",
+   "source": "[RUN INPUT=CLIPBOARD]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_output_attribute",
+   "source": "[RUN OUTPUT=PASTE]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_refused_later_program_blocks_all",
+   "source": "a[RUN]https://example.com/?q=[CLIPBRD][ENDRUN][RUN]prog [CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "clip",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [],
+    "warnings": [],
+    "refused": "run_has_insert",
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_limit_exactly_8000",
+   "source": "[RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "open",
+      "https://example.com/?q=[CLIPBRD]",
+      "https://example.com/?q=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": null
+   }
+  },
+  {
+   "name": "web_limit_8001",
+   "source": "[TAB][RUN]https://example.com/?q=[CLIPBRD][ENDRUN][ENTER]",
+   "history": [],
+   "clipboard": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "key",
+      "Tab",
+      "",
+      1
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": "address_too_long"
+   }
+  },
+  {
+   "name": "web_limit_only_after_encoding",
+   "source": "[TAB][RUN]https://example.com/?q=[CLIPBRD][ENDRUN]",
+   "history": [],
+   "clipboard": "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя",
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "key",
+      "Tab",
+      "",
+      1
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": "address_too_long"
+   }
+  },
+  {
+   "name": "web_no_clipboard_clipbrd",
+   "source": "[TAB][RUN]https://example.com/?q=[CLIPBRD][ENDRUN][ENTER]",
+   "history": [],
+   "clipboard": null,
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "key",
+      "Tab",
+      "",
+      1
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": "no_clipboard"
+   }
+  },
+  {
+   "name": "web_no_clipboard_current_after_copywait",
+   "source": "[COPYWAIT=2000][RUN]https://example.com/?q=[CLIPBRDCURRENT][ENDRUN]",
+   "history": [],
+   "clipboard": null,
+   "now": "2026-03-05T14:07:09",
+   "clicked": null,
+   "run_output": "out",
+   "limit": 1048576,
+   "expect": {
+    "actions": [
+     [
+      "copy_wait",
+      2000
+     ]
+    ],
+    "warnings": [],
+    "refused": null,
+    "stopped": "no_clipboard"
+   }
+  }
+ ]
+}

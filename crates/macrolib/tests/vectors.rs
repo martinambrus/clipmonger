@@ -8,8 +8,16 @@ use jiff::tz::TimeZone;
 use serde_json::{json, Value};
 
 fn cases() -> Vec<Value> {
-    let file: Value = serde_json::from_str(include_str!("vectors.json")).unwrap();
-    file["cases"].as_array().unwrap().clone()
+    [
+        include_str!("vectors.json"),
+        include_str!("web_vectors.json"),
+    ]
+    .into_iter()
+    .flat_map(|file| {
+        let file: Value = serde_json::from_str(file).unwrap();
+        file["cases"].as_array().unwrap().clone()
+    })
+    .collect()
 }
 
 fn key_name(key: Key) -> String {
@@ -77,6 +85,7 @@ fn to_json(action: &Action) -> Value {
             };
             json!(["run", spec.command, {"input": spec.input, "output": output}])
         }
+        Action::Open(spec, address) => json!(["open", spec.command, address]),
     }
 }
 
@@ -163,7 +172,12 @@ fn injection_inserted_text_is_never_parsed() {
 
 #[test]
 fn injection_run_refuses_every_insert() {
-    check(&["run_insert_refused", "run_factory_search"]);
+    check(&["run_insert_refused", "web_refused_"]);
+}
+
+#[test]
+fn clip_text_in_web_addresses() {
+    check(&["web_"]);
 }
 
 #[test]

@@ -234,6 +234,8 @@ pub(crate) enum Step {
     StayOpen,
     Window(Window, Option<Vec<SearchPart>>),
     Run(RunSpec),
+    /// A web address that takes clip text. The spec holds it as written.
+    Open(RunSpec, Vec<SearchPart>),
 }
 
 /// A parsed macro.
@@ -278,10 +280,11 @@ impl Program {
             .find(|p| !has_clicked || p.code != RefusalCode::NeedsClip)
     }
 
-    /// The programs the macro starts, in source order.
+    /// The programs the macro starts and the web addresses with clip text it
+    /// opens, in source order.
     pub fn runs(&self) -> impl Iterator<Item = &RunSpec> {
         self.steps.iter().filter_map(|step| match step {
-            Step::Run(spec) => Some(spec),
+            Step::Run(spec) | Step::Open(spec, _) => Some(spec),
             _ => None,
         })
     }
@@ -342,7 +345,7 @@ impl Program {
         for step in &self.steps {
             let current = match step {
                 Step::Clipbrd => return true,
-                Step::Window(_, Some(parts)) => {
+                Step::Window(_, Some(parts)) | Step::Open(_, parts) => {
                     if parts.iter().any(|p| matches!(p, SearchPart::Clipbrd)) {
                         return true;
                     }
@@ -400,7 +403,9 @@ impl Program {
                 Step::ToClipboard(_) | Step::DeleteClip(_) | Step::MoveClipTop(_) => {
                     needs.history = true;
                 }
-                Step::Find { .. } | Step::Transform(_) => needs.clipboard_text = true,
+                Step::Find { .. } | Step::Transform(_) | Step::Open(..) => {
+                    needs.clipboard_text = true;
+                }
                 Step::Window(_, search) => {
                     needs.windows = true;
                     needs.clipboard_text |= search
@@ -558,6 +563,41 @@ fn has_command(text: &str) -> bool {
         let name = &rest[..letters(rest)];
         SUPPORTED.iter().any(|s| s.eq_ignore_ascii_case(name))
     })
+}
+
+/// The host, with its port as written, of a web address that takes clip text;
+/// `None` for every other command. Scheme, host and port must be fixed text,
+/// so that no clip can choose where it is sent.
+#[must_use]
+pub fn clip_site(command: &str) -> Option<&str> {
+    let parts = search_parts(command);
+    let mut clips = false;
+    for part in &parts {
+        match part {
+            SearchPart::Text(text) => {
+                if has_command(text) || text.contains(|c: char| c.is_whitespace() || c.is_control())
+                {
+                    return None;
+                }
+            }
+            SearchPart::Clipbrd | SearchPart::Current => clips = true,
+        }
+    }
+    let rest = ["http://", "https://"].into_iter().find_map(|scheme| {
+        let head = command.get(..scheme.len())?;
+        head.eq_ignore_ascii_case(scheme)
+            .then(|| &command[scheme.len()..])
+    })?;
+    let site = &rest[..rest.find(['/', '?', '#'])?];
+    let (host, port) = match site.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (site, None),
+    };
+    let named = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
+    (clips && named && port.is_none_or(is_digits)).then_some(site)
 }
 
 fn is_digits(text: &str) -> bool {
@@ -948,7 +988,20 @@ impl<'a> Parser<'a> {
             .as_deref()
             .is_none_or(|v| v.eq_ignore_ascii_case("CLIPBOARD"));
         if has_command(command) {
-            self.refuse(pos, "RUN", RefusalCode::RunHasInsert);
+            let plain = input.is_none()
+                && matches!(output, Some(RunOutput::None))
+                && found.value.is_none()
+                && found.named.is_empty();
+            if plain && clip_site(command).is_some() {
+                let spec = RunSpec {
+                    command: command.to_string(),
+                    input: false,
+                    output: RunOutput::None,
+                };
+                self.step(Step::Open(spec, search_parts(command)));
+            } else {
+                self.refuse(pos, "RUN", RefusalCode::RunHasInsert);
+            }
         } else if let (Some(output), true, true, None, true) = (
             output,
             input_ok,

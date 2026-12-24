@@ -24276,7 +24276,7 @@
    }
   },
   {
-   "name": "run_factory_search_macro_refused",
+   "name": "run_factory_search_macro_opens",
    "source": "[KEYS][COPYWAIT=2000][RUN]http://www.google.com/search?q=[CLIPBRDCURRENT]",
    "history": [],
    "clipboard": "clip",
@@ -24285,9 +24285,19 @@
    "run_output": "out",
    "limit": 1048576,
    "expect": {
-    "actions": [],
+    "actions": [
+     [
+      "copy_wait",
+      2000
+     ],
+     [
+      "open",
+      "http://www.google.com/search?q=[CLIPBRDCURRENT]",
+      "http://www.google.com/search?q=clip"
+     ]
+    ],
     "warnings": [],
-    "refused": "run_has_insert",
+    "refused": null,
     "stopped": null
    }
   },

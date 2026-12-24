@@ -1,6 +1,7 @@
 //! Runs a parsed macro against [`Actions`].
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use jiff::ZonedDateTime;
@@ -8,6 +9,9 @@ use jiff::ZonedDateTime;
 use crate::actions::{Actions, ClipRef, RunOutput, Stop};
 use crate::parse::{Program, SearchPart, Step, Transform};
 use crate::transform;
+
+/// Most bytes of a web address with clip text in it.
+const MAX_ADDRESS: usize = 8000;
 
 /// Limits of one run. The key press limit is checked when parsing.
 #[derive(Debug, Clone, Copy)]
@@ -103,7 +107,7 @@ impl Runner<'_> {
                     self.now = Some(self.call(|a| a.now()));
                 }
                 Step::Clipbrd => self.fix_start()?,
-                Step::Window(_, Some(parts))
+                Step::Window(_, Some(parts)) | Step::Open(_, parts)
                     if parts.iter().any(|p| matches!(p, SearchPart::Clipbrd)) =>
                 {
                     self.fix_start()?;
@@ -242,6 +246,10 @@ impl Runner<'_> {
             }
             Step::Clear => self.call(|a| a.clear_clipboard()),
             Step::StayOpen => self.call(|a| a.stay_open()),
+            Step::Open(spec, parts) => {
+                let address = self.address(parts)?;
+                self.call(|a| a.open(spec, &address))
+            }
             Step::Window(window, parts) => {
                 let search = match parts {
                     Some(parts) => Some(self.search_text(parts)?),
@@ -268,6 +276,42 @@ impl Runner<'_> {
             return Err(Stop::TooLarge);
         }
         self.call(|a| a.set_clipboard(new))
+    }
+
+    /// The fixed text as written and the clip text percent-encoded, so that
+    /// a clip can add nothing but data to the address.
+    fn address(&mut self, parts: &[SearchPart]) -> Result<String, Stop> {
+        let mut out = String::new();
+        for part in parts {
+            let current;
+            let (piece, fixed) = match part {
+                SearchPart::Text(text) => (text, true),
+                SearchPart::Clipbrd => (self.start.as_ref().ok_or(Stop::NoClipboard)?, false),
+                SearchPart::Current => {
+                    current = self.current()?;
+                    (&current, false)
+                }
+            };
+            if fixed {
+                out.push_str(piece);
+            } else {
+                for byte in piece.bytes() {
+                    if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                        out.push(char::from(byte));
+                    } else {
+                        let _ = write!(out, "%{byte:02X}");
+                    }
+                    // A clip may be large: stop as soon as it is too long.
+                    if out.len() > MAX_ADDRESS {
+                        break;
+                    }
+                }
+            }
+            if out.len() > MAX_ADDRESS {
+                return Err(Stop::AddressTooLong);
+            }
+        }
+        Ok(out)
     }
 
     fn search_text(&mut self, parts: &[SearchPart]) -> Result<String, Stop> {

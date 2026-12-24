@@ -30,6 +30,8 @@ pub enum Action {
     Window(Window, Option<String>),
     StayOpen,
     Run(RunSpec),
+    /// The address as written and as it would be opened.
+    Open(RunSpec, String),
 }
 
 impl fmt::Debug for Action {
@@ -53,6 +55,7 @@ impl fmt::Debug for Action {
             Action::Window(window, _) => write!(f, "Window({window:?})"),
             Action::StayOpen => f.write_str("StayOpen"),
             Action::Run(spec) => write!(f, "Run({spec:?})"),
+            Action::Open(_, address) => write!(f, "Open({} bytes)", address.len()),
         }
     }
 }
@@ -259,5 +262,10 @@ impl Actions for Recorder {
         }
         self.record(Action::Run(spec.clone()))?;
         Ok(self.run_output.clone())
+    }
+
+    fn open(&mut self, spec: &RunSpec, address: &str) -> Result<(), Stop> {
+        self.keep(spec.command.len() + address.len())?;
+        self.record(Action::Open(spec.clone(), address.to_string()))
     }
 }
