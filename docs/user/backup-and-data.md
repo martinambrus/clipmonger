@@ -251,7 +251,7 @@ exported.
    too. Each change is listed with its old and new value, a list such as your
    rules with every entry that is added or removed. Changes that weaken your
    privacy settings are marked. If a new limit would remove clips, the list says
-   how many.
+   how many. A file with a value too long to show in full is not applied.
 4. Click **Import**. If it fails or you cancel it, no clip is imported. Settings
    that were already applied stay, and Clipmonger says so. If your settings
    changed after the check, nothing is applied and you are asked to check again.
@@ -267,7 +267,8 @@ What an import does with your clips:
   program a clip came from. Permanent clips are not checked, just like the ones
   you create yourself.
 - The history limits apply. When there is not enough room, the newest clips of
-  the file are taken and none of yours are removed.
+  the file are taken and none of yours are removed. To import more, raise
+  **History maximum items** (or the other history limits) first.
 - A permanent clip with the same name but other text is added as "Name (2)".
 - A hotkey is left out if it is already in use, or if it would take over a key
   you type or paste with, such as a single letter or Ctrl+V.
