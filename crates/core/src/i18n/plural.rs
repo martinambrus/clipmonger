@@ -38,22 +38,70 @@ impl Category {
 
 /// The category of `n` in the language of `tag`.
 // One arm per rule of each language reads as the CLDR table does.
-#[allow(clippy::match_same_arms)]
+#[allow(clippy::match_same_arms, clippy::too_many_lines)]
 pub(super) fn category(tag: &str, n: u128) -> Category {
     use Category::{Few, Many, One, Other, Two, Zero};
     let mut subtags = tag.split('-');
     let language = subtags.next().unwrap_or_default().to_ascii_lowercase();
+    // Older and alternative codes follow the rule of the current one.
+    let language = match language.as_str() {
+        "sh" => "sr",
+        "mo" => "ro",
+        "ars" => "ar",
+        "iw" => "he",
+        "in" => "id",
+        "prg" => "lv",
+        other => other,
+    };
     let european_portuguese =
         language == "pt" && subtags.any(|subtag| subtag.eq_ignore_ascii_case("PT"));
     let (ten, hundred) = (n % 10, n % 100);
     let ends_in_one = ten == 1 && hundred != 11;
     let ends_in_few = (2..=4).contains(&ten) && !(12..=14).contains(&hundred);
-    match language.as_str() {
-        "ja" | "zh" | "ko" | "vi" | "th" | "id" | "ms" | "lo" | "my" | "km" => Other,
+    match language {
+        "ja" | "zh" | "ko" | "vi" | "th" | "id" | "ms" | "lo" | "my" | "km" | "yue" | "jv"
+        | "jbo" | "bo" | "dz" | "ig" | "ii" | "kde" | "kea" | "lkt" | "nqo" | "sah" | "ses"
+        | "sg" | "su" | "to" | "tpi" | "wo" | "yo" => Other,
         "pt" if european_portuguese && n == 1 => One,
         "pt" if european_portuguese => Other,
-        "fr" | "pt" | "hi" | "bn" | "fa" if n <= 1 => One,
-        "fr" | "pt" | "hi" | "bn" | "fa" => Other,
+        "fr" | "pt" | "hi" | "bn" | "fa" | "am" | "as" | "doi" | "gu" | "kn" | "pcm" | "zu"
+        | "ff" | "hy" | "kab" | "ak" | "bho" | "guw" | "ln" | "mg" | "nso" | "pa" | "ti" | "wa"
+        | "si" => {
+            if n <= 1 {
+                One
+            } else {
+                Other
+            }
+        }
+        "fil" | "tl" | "ceb" if (1..=3).contains(&n) || ![4, 6, 9].contains(&ten) => One,
+        "fil" | "tl" | "ceb" => Other,
+        "dsb" | "hsb" => match hundred {
+            1 => One,
+            2 => Two,
+            3 | 4 => Few,
+            _ => Other,
+        },
+        "gd" => match n {
+            1 | 11 => One,
+            2 | 12 => Two,
+            3..=10 | 13..=19 => Few,
+            _ => Other,
+        },
+        "br" if ten == 1 && ![11, 71, 91].contains(&hundred) => One,
+        "br" if ten == 2 && ![12, 72, 92].contains(&hundred) => Two,
+        "br" if [3, 4, 9].contains(&ten) && !matches!(hundred, 10..=19 | 70..=79 | 90..=99) => Few,
+        "br" if n > 0 && n.is_multiple_of(1_000_000) => Many,
+        "br" => Other,
+        "se" | "sma" | "smi" | "smj" | "smn" | "sms" | "iu" | "naq" | "sat" => match n {
+            1 => One,
+            2 => Two,
+            _ => Other,
+        },
+        "ksh" | "lag" => match n {
+            0 => Zero,
+            1 => One,
+            _ => Other,
+        },
         "cs" | "sk" => match n {
             1 => One,
             2..=4 => Few,
@@ -128,7 +176,11 @@ pub(super) fn category(tag: &str, n: u128) -> Category {
 
 /// The categories a catalog of this language has to write.
 pub(super) fn required(tag: &str) -> Vec<Category> {
-    let mut found: Vec<Category> = (0..=200).map(|n| category(tag, n)).collect();
+    // Small numbers, and a million for the languages that treat it apart.
+    let mut found: Vec<Category> = (0..=200)
+        .chain([1_000_000])
+        .map(|n| category(tag, n))
+        .collect();
     found.sort_unstable();
     found.dedup();
     found
@@ -181,6 +233,59 @@ mod tests {
             ("lv", 10, Zero),
             ("ro", 101, Few),
             ("ro", 20, Other),
+            ("yue", 1, Other),
+            ("wo", 1, Other),
+            ("am", 0, One),
+            ("am", 1, One),
+            ("am", 2, Other),
+            ("hy", 0, One),
+            ("pa", 0, One),
+            ("si", 1, One),
+            ("si", 2, Other),
+            ("fil", 0, One),
+            ("fil", 3, One),
+            ("fil", 4, Other),
+            ("tl", 16, Other),
+            ("ceb", 19, Other),
+            ("ceb", 11, One),
+            ("dsb", 101, One),
+            ("hsb", 2, Two),
+            ("hsb", 104, Few),
+            ("hsb", 5, Other),
+            ("hsb", 0, Other),
+            ("gd", 11, One),
+            ("gd", 12, Two),
+            ("gd", 3, Few),
+            ("gd", 19, Few),
+            ("gd", 20, Other),
+            ("gd", 0, Other),
+            ("br", 1, One),
+            ("br", 11, Other),
+            ("br", 71, Other),
+            ("br", 91, Other),
+            ("br", 21, One),
+            ("br", 2, Two),
+            ("br", 12, Other),
+            ("br", 72, Other),
+            ("br", 3, Few),
+            ("br", 9, Few),
+            ("br", 13, Other),
+            ("br", 79, Other),
+            ("br", 99, Other),
+            ("br", 1_000_000, Many),
+            ("br", 0, Other),
+            ("se", 1, One),
+            ("naq", 2, Two),
+            ("sat", 3, Other),
+            ("ksh", 0, Zero),
+            ("lag", 1, One),
+            ("lag", 2, Other),
+            ("sh", 22, Few),
+            ("mo", 101, Few),
+            ("ars", 11, Many),
+            ("iw", 2, Two),
+            ("in", 1, Other),
+            ("prg", 10, Zero),
         ] {
             assert_eq!(category(tag, n), expected, "{tag} {n}");
         }
@@ -193,5 +298,6 @@ mod tests {
         assert_eq!(required("sk"), [One, Few, Other]);
         assert_eq!(required("pl"), [One, Few, Many]);
         assert_eq!(required("ar"), [Zero, One, Two, Few, Many, Other]);
+        assert_eq!(required("br"), [One, Two, Few, Many, Other]);
     }
 }
