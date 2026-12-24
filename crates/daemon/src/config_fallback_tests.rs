@@ -184,6 +184,43 @@ fn setting_a_value_keeps_the_last_good_settings_and_the_broken_original() {
     assert!(!copy(&state, "a secret text"));
 }
 
+/// Check a settings change by `method`, then apply it.
+fn check_and_apply(state: &DaemonState, method: &str, mut params: Value) {
+    let checked = state.handle(method, &params).unwrap();
+    params["dry_run"] = json!(false);
+    params["digest"] = checked["digest"].clone();
+    state.handle(method, &params).unwrap();
+}
+
+#[test]
+fn an_import_replaces_the_broken_file_and_keeps_the_last_good_settings() {
+    let dir = profile("import");
+    write_config(&dir, GOOD);
+    drop(start(&dir));
+    write_config(&dir, BROKEN);
+    let state = start(&dir);
+    let file = dir.join("imported.toml");
+    std::fs::write(&file, "[history]\nmax_items = 900\n").unwrap();
+    check_and_apply(&state, "config.import", json!({"path": file}));
+    assert_eq!(status(&state)["settings_file"], Value::Null);
+    assert!(read_config(&dir).contains("max_items = 900"));
+    assert!(!copy(&state, "a secret text"));
+    assert!(copy(&state, "ordinary"));
+}
+
+#[test]
+fn a_reset_that_only_removes_a_setting_ends_the_fallback() {
+    let dir = profile("reset");
+    write_config(&dir, &format!("{GOOD}[logging]\nlevel = \"warn\"\n"));
+    drop(start(&dir));
+    write_config(&dir, BROKEN);
+    let state = start(&dir);
+    check_and_apply(&state, "config.reset", json!({"keys": ["logging.level"]}));
+    assert_eq!(status(&state)["settings_file"], Value::Null);
+    assert!(read_config(&dir).contains("secret"));
+    assert!(!copy(&state, "a secret text"));
+}
+
 #[test]
 fn retention_purges_nothing_while_the_limits_are_unknown() {
     let dir = profile("retention");

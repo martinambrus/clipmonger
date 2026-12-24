@@ -253,15 +253,9 @@ impl DaemonState {
         Ok((candidate, retains))
     }
 
-    fn config_profile(&self) -> Result<PathBuf, IpcError> {
-        let profile = self
-            .profile_dir
-            .lock()
-            .map_or_else(|_| PathBuf::new(), |dir| dir.clone());
-        if profile.as_os_str().is_empty() {
-            return Err(IpcError::new("unavailable", "no profile dir".into()));
-        }
-        Ok(profile)
+    fn saved_profile(&self) -> Result<PathBuf, IpcError> {
+        self.config_profile()
+            .ok_or_else(|| IpcError::new("unavailable", "no profile dir".into()))
     }
 
     fn clips_removed_by(&self, limits: &clipmonger_core::policy::Limits) -> Result<u64, IpcError> {
@@ -279,7 +273,7 @@ impl DaemonState {
             .ok_or_else(|| failed("not a file path"))?
             .canonicalize()
             .map_err(|e| failed(format!("cannot write there: {e}")))?;
-        let profile = self.config_profile()?.canonicalize().map_err(failed)?;
+        let profile = self.saved_profile()?.canonicalize().map_err(failed)?;
         if folder.starts_with(&profile) {
             return Err(IpcError::new(
                 "refused_path",
@@ -523,7 +517,7 @@ impl DaemonState {
         if changes.is_empty() {
             return Ok(false);
         }
-        let target = self.config_profile()?.join("config.toml");
+        let target = self.saved_profile()?.join("config.toml");
         self.save_config_candidate(
             &candidate,
             &target,

@@ -148,7 +148,7 @@ impl DaemonState {
         self.config.lock().ok()?.file_fallback
     }
 
-    fn config_profile(&self) -> Option<PathBuf> {
+    pub(super) fn config_profile(&self) -> Option<PathBuf> {
         let profile = self.profile_dir.lock().ok()?.clone();
         (!profile.as_os_str().is_empty()).then_some(profile)
     }
