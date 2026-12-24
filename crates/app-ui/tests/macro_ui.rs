@@ -329,14 +329,25 @@ fn run_is_inactive_at_first_and_then_answers_yes() {
 }
 
 #[test]
-fn a_popup_that_was_open_stays_open_after_the_answer() {
+fn a_popup_that_was_open_stays_open_after_a_cancel() {
+    let mut rig = Rig::new(true);
+    rig.open();
+    rig.ask("sort");
+    rig.click("Cancel", egui::PointerButton::Primary);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(false));
+    assert!(rig.open_now());
+}
+
+/// A macro that types needs the window out of the way.
+#[test]
+fn run_hides_a_popup_that_was_open() {
     let mut rig = Rig::new(true);
     rig.open();
     rig.ask("sort");
     rig.wait(ARMED);
     rig.click("Run", egui::PointerButton::Primary);
     assert_eq!(rig.requests("macro.confirm_answer"), answer(true));
-    assert!(rig.open_now());
+    assert!(!rig.open_now());
 }
 
 #[test]
