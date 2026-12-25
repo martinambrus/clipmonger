@@ -31,7 +31,8 @@ An unknown key or capability makes the plugin unusable.
 
 The folder may hold at most 500 files, 500 folders, 64 MiB and 8 levels, and no
 links. **Never write into it:** any change turns the plugin off until the user
-allows it again.
+allows it again. Files named `.DS_Store` are passed over: they do not count as a
+change and are not copied by an install.
 
 | Capability | Allows |
 |---|---|
