@@ -46,11 +46,7 @@ impl DaemonState {
         copy: impl FnOnce() -> Result<Value, IpcError>,
     ) -> Result<Value, IpcError> {
         let result = copy()?;
-        let _ = self.store_read().ok().and_then(|store| {
-            store
-                .as_ref()
-                .and_then(|store| store.bump_clip(clip.0, super::recency_ms()).ok())
-        });
+        self.bump_recency(clip.0);
         Ok(result)
     }
 
