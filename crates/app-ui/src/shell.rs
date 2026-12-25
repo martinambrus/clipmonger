@@ -14,6 +14,7 @@ use clipmonger_ipc::proto::methods::ShowPopupEvent;
 
 use crate::config_model::ConfigDoc;
 use crate::ipc_bridge::{UiCmd, UiEvent};
+use crate::plugin_panel;
 use crate::popup;
 use crate::strings;
 use crate::theme::ThemeMode;
@@ -101,6 +102,12 @@ pub enum Event {
         clip: Uuid,
         picked_ms: i64,
     },
+    /// The user picked a plugin's entry in the menu of a history clip.
+    PickPlugin {
+        plugin: String,
+        item: String,
+        clip: Uuid,
+    },
     /// The host confirms the popup window is hidden now.
     Hidden,
     /// Any key press in the popup.
@@ -187,6 +194,8 @@ pub struct Shell {
     hidden_at: Option<Millis>,
     pending_paste: Option<PendingPaste>,
     pending_exec: Option<PendingExec>,
+    /// A picked plugin entry that waits for the popup to be hidden.
+    pending_plugin: Option<plugin_panel::Request>,
     quit_at: Option<Millis>,
     toggle_opens: bool,
 }
@@ -210,6 +219,7 @@ impl Shell {
             hidden_at: None,
             pending_paste: None,
             pending_exec: None,
+            pending_plugin: None,
             quit_at: None,
             toggle_opens: false,
         }
@@ -247,6 +257,7 @@ impl Shell {
         self.hidden_at = None;
         self.pending_paste = None;
         self.pending_exec = None;
+        self.pending_plugin = None;
         vec![
             Effect::ClearSearch,
             Effect::Send(UiCmd::ListHistory),
@@ -489,6 +500,24 @@ impl Shell {
         effects
     }
 
+    /// Hide the popup and name the chosen plugin entry once it is hidden, so
+    /// that what the plugin does happens in the window the popup was over.
+    fn on_pick_plugin(&mut self, plugin: String, item: String, clip: Uuid) -> Vec<Effect> {
+        if !self.want.popup_open {
+            return Vec::new();
+        }
+        let target = self.context.target;
+        let mut effects = vec![Effect::AllowForeground];
+        effects.extend(self.close_popup());
+        self.pending_plugin = Some(plugin_panel::Request::Invoke {
+            plugin,
+            item,
+            clip: Some(clip),
+            target,
+        });
+        effects
+    }
+
     /// Store the first confirmation that the closed popup is hidden.
     fn on_hidden(&mut self, now: Millis) -> Vec<Effect> {
         if !self.want.popup_open && self.hidden_at.is_none() {
@@ -599,6 +628,8 @@ impl Shell {
     ///   pending paste.
     /// - `PickMacro { id, clip, picked_ms }`: follows `PickPermanent`, sending
     ///   `ExecOnClip` with the clip.
+    /// - `PickPlugin { plugin, item, clip }`: follows `PickPermanent`, sending
+    ///   `Plugin(Invoke)` with the target and no gesture.
     /// - `Hidden`: only while closed; stores `now` as the confirmed-hidden time
     ///   unless one is stored already (the first confirmation counts).
     /// - `Key`: clears the error line.
@@ -628,6 +659,7 @@ impl Shell {
                 clip,
                 picked_ms,
             } => self.on_pick_permanent(id, Some(clip), picked_ms),
+            Event::PickPlugin { plugin, item, clip } => self.on_pick_plugin(plugin, item, clip),
             Event::Hidden => self.on_hidden(now),
             Event::Key => self.on_key(),
             Event::Refresh => Self::on_refresh(),
@@ -679,6 +711,13 @@ impl Shell {
                 }
             }
         }
+        if let Some(hidden_at) = self.hidden_at {
+            if !self.want.popup_open && now >= hidden_at.saturating_add(PASTE_DELAY_MS) {
+                if let Some(invoke) = self.pending_plugin.take() {
+                    effects.push(Effect::Send(UiCmd::Plugin(invoke)));
+                }
+            }
+        }
         if let Some(quit_at) = self.quit_at {
             if !self.want.exit && now >= quit_at.saturating_add(QUIT_TIMEOUT_MS) {
                 self.want.exit = true;
@@ -699,7 +738,10 @@ impl Shell {
                 deadlines.push(quit_at.saturating_add(QUIT_TIMEOUT_MS));
             }
         }
-        if self.pending_paste.is_some() || self.pending_exec.is_some() {
+        if self.pending_paste.is_some()
+            || self.pending_exec.is_some()
+            || self.pending_plugin.is_some()
+        {
             if let Some(hidden_at) = self.hidden_at {
                 deadlines.push(hidden_at.saturating_add(PASTE_DELAY_MS));
             }

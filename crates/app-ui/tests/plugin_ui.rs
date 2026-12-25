@@ -164,7 +164,7 @@ fn replace_and_remove_wait_for_a_yes() {
     for (code, message, id) in [
         ("invalid", "inside_plugins", "plugin.inside"),
         ("invalid", "link", "plugin.code_link"),
-        ("invalid_params", "path", "plugin.install_failed"),
+        ("invalid_params", "path", "plugin.path_relative"),
         ("unavailable", "copy", "plugin.install_failed"),
     ] {
         panel.reply(&replace, refusal(code, message));

@@ -43,6 +43,8 @@ pub(super) struct SetsClicks {
     pub make_permanent: Option<Uuid>,
     /// Run this macro on this clip.
     pub run_macro: Option<(Uuid, Uuid)>,
+    /// A plugin's entry of a clip's menu.
+    pub(super) plugin: Option<crate::plugin_menu::Pick>,
     /// Export the permanent group of this name alone.
     pub export_group: Option<String>,
     /// Show the text fetched for the context menu.
@@ -521,6 +523,7 @@ impl PopupApp {
                     clicks.delete = Some(row.id);
                     ui.close();
                 }
+                clicks.plugin = self.plugin_menu(ui, row.id).or(clicks.plugin.take());
             });
         }
         response
@@ -571,6 +574,9 @@ impl PopupApp {
         }
         if let Some((id, clip)) = clicks.run_macro {
             self.pick_macro(id, clip);
+        }
+        if let Some(pick) = clicks.plugin {
+            self.pick_plugin(pick);
         }
     }
 }

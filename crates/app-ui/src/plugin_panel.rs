@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use clipmonger_ipc::proto::IpcError;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use crate::{macro_text, strings};
 
@@ -54,6 +55,14 @@ pub enum Request {
         path: String,
         replace: bool,
     },
+    /// A chosen menu entry. Only one of the clip menu names a clip and the
+    /// window it was chosen for.
+    Invoke {
+        plugin: String,
+        item: String,
+        clip: Option<Uuid>,
+        target: Option<u64>,
+    },
 }
 
 impl Request {
@@ -66,6 +75,7 @@ impl Request {
             Self::Disable { .. } => "plugin.disable",
             Self::Remove { .. } => "plugin.remove",
             Self::Install { .. } => "plugin.install",
+            Self::Invoke { .. } => "plugin.invoke",
         }
     }
 
@@ -88,6 +98,21 @@ impl Request {
                 json!({"id": id})
             }
             Self::Install { path, replace } => json!({"path": path, "replace": replace}),
+            Self::Invoke {
+                plugin,
+                item,
+                clip,
+                target,
+            } => {
+                let mut params = json!({"plugin": plugin, "item": item});
+                if let Some(clip) = clip {
+                    params["clip"] = json!(clip);
+                }
+                if let Some(target) = target {
+                    params["target_hwnd"] = json!(target);
+                }
+                params
+            }
         }
     }
 }
@@ -500,6 +525,8 @@ impl Panel {
                     Err(error) => self.install_error = Some(install_failure(&error)),
                 }
             }
+            // The popup is gone by now: the app shows a refusal.
+            Request::Invoke { .. } => {}
         }
         None
     }
@@ -550,6 +577,8 @@ fn install_failure(error: &IpcError) -> String {
         "invalid" => code_text(&error.message)
             .unwrap_or_else(|| strings::text("plugin.install_failed"))
             .to_string(),
+        // The only thing the service can refuse in the request itself.
+        "invalid_params" => strings::text("plugin.path_relative").to_string(),
         _ => strings::text("plugin.install_failed").to_string(),
     }
 }

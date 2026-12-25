@@ -988,6 +988,7 @@ impl PopupApp {
         let mut show_qr = false;
         let mut paste_as = None;
         let mut run_macro = None;
+        let mut plugin_pick = None;
         // List content height minus the room above the footer. The room is
         // negative when what stands above the list already reaches the footer.
         let mut list_overflow: Option<f32> = None;
@@ -1450,7 +1451,7 @@ impl PopupApp {
                                     delete_row = Some(row);
                                     ui.close();
                                 }
-                                let _ = clip_id;
+                                plugin_pick = self.plugin_menu(ui, clip_id).or(plugin_pick.take());
                             });
                         }
                         if history_end {
@@ -1658,7 +1659,7 @@ impl PopupApp {
         if let Some(id) = edit_row {
             self.open_editor(id);
         }
-        if self.edit.is_some() {
+        if self.edit.is_some() || self.menu_height.get().is_some() {
             self.grow_popup(ui.ctx());
         }
         if show_qr {
@@ -1669,6 +1670,9 @@ impl PopupApp {
         }
         if let Some((id, clip)) = run_macro {
             self.pick_macro(id, clip);
+        }
+        if let Some(pick) = plugin_pick {
+            self.pick_plugin(pick);
         }
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.

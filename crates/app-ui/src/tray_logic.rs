@@ -111,6 +111,8 @@ pub enum TrayAction {
     RunPermanent(uuid::Uuid),
     /// Stop the running macro.
     StopMacro,
+    /// Choose a plugin's tray entry.
+    PluginInvoke { plugin: String, item: String },
     /// Empty the paste queue.
     CancelQueue,
     /// Stop the daemon and exit.
@@ -249,6 +251,8 @@ pub struct PermanentsMenu {
     pub more: usize,
     /// Which of the listed clips are macros.
     pub macros: HashSet<Uuid>,
+    /// What the "Plugins" submenu lists; no submenu when empty.
+    pub plugins: Vec<crate::plugin_menu::Entry>,
 }
 
 /// One group submenu.
@@ -373,6 +377,9 @@ pub fn menu_id_action(id: &str) -> Option<TrayAction> {
     }
     if let Some(clip) = id.strip_prefix(MACRO_MENU_PREFIX) {
         return Uuid::parse_str(clip).ok().map(TrayAction::RunPermanent);
+    }
+    if let Some(action) = crate::plugin_menu::menu_action(id) {
+        return Some(action);
     }
     Some(match id {
         "tray.show" => TrayAction::OpenPopup,
