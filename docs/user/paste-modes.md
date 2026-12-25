@@ -42,6 +42,10 @@ paste.
   holds the pasted clip. If you or another program copied something in the
   meantime, that newer content is kept.
 
+In a Wayland session, GNOME included, the clipboard is not put back: the
+pasted clip stays on it, whatever this setting says. Only the previous
+selection comes back after a Shift+Insert paste.
+
 If pastes arrive incomplete in a slow application, raise **Popup delivery
 dwell**.
 
