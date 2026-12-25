@@ -113,9 +113,19 @@ impl DaemonState {
         write
     }
 
+    /// How many writes have begun.
+    pub(crate) fn writes_begun(&self) -> u64 {
+        lock(&self.live.record).writes
+    }
+
     /// Run the reading and storing of a copy the monitor reported.
     pub(crate) fn during_capture<T>(&self, capture: impl FnOnce() -> T) -> T {
-        let writes = lock(&self.live.record).writes;
+        Self::during_capture_since(self.writes_begun(), capture)
+    }
+
+    /// [`Self::during_capture`] for a copy that began to arrive when `writes`
+    /// writes had begun.
+    pub(crate) fn during_capture_since<T>(writes: u64, capture: impl FnOnce() -> T) -> T {
         let before = CAPTURE_BEGAN.replace(Some(writes));
         let done = capture();
         CAPTURE_BEGAN.set(before);

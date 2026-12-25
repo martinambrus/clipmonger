@@ -180,6 +180,7 @@ fn add_bad_params_claim_upload_and_prune_stale_assemblies() {
                 next_seq: 1,
                 updated_ms: super::now_ms() - 60_001,
                 done: false,
+                writes: 0,
             },
         );
         drop(blobs);

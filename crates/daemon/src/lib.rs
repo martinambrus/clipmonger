@@ -2641,6 +2641,9 @@ struct BlobAsm {
     updated_ms: i64,
     /// All chunks arrived and verified; waits for its `capture.report`.
     done: bool,
+    /// The writes of ours begun before the first chunk: a later one is newer
+    /// than this copy.
+    writes: u64,
 }
 
 /// Apply one dotted config key (`section.field`) to `config`.
@@ -7157,7 +7160,19 @@ impl DaemonState {
     /// `token`, which is how a removal asks the extension about it.
     fn handle_capture_uncached(&self, params: &Value) -> Result<Value, IpcError> {
         self.live.forget_note();
-        let reply = self.handle_capture_report(params)?;
+        // Its blobs were sent first, so the copy is as old as the earliest.
+        let clip = params
+            .get("event")
+            .and_then(|event| event.get("clip"))
+            .and_then(Value::as_str);
+        let began = self
+            .uploads()
+            .iter()
+            .filter(|((id, _), _)| Some(id.as_str()) == clip)
+            .map(|(_, asm)| asm.writes)
+            .min()
+            .unwrap_or_else(|| self.writes_begun());
+        let reply = Self::during_capture_since(began, || self.handle_capture_report(params))?;
         if reply["accepted"] == true {
             if let Some(token) = params.get("token").and_then(Value::as_str) {
                 self.remember_capture(Some(token.to_string()));
@@ -7559,6 +7574,7 @@ impl DaemonState {
             .map_or(16 * 1024 * 1024, |config| config.monitor.max_bytes);
         let key = (clip, mime);
         {
+            let writes = self.writes_begun();
             let now = now_ms();
             self.expire_uploads(now);
             let mut guard = self.uploads();
@@ -7570,6 +7586,7 @@ impl DaemonState {
                 next_seq: 0,
                 updated_ms: now,
                 done: false,
+                writes,
             });
             if seq != asm.next_seq {
                 guard.remove(&key);
