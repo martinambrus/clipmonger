@@ -17,6 +17,7 @@ use rusqlite::{
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
+use crate::db_open;
 use crate::error::{BackendKind, CoreError};
 use crate::hash::spelling_hashes;
 use crate::model::{Clip, PermanentClip, PermanentKind, Rev};
@@ -1863,12 +1864,12 @@ fn observe_open_boundary(conn: &Connection, stage: OpenStage) {
 
 /// Open a connection with busy timeout, WAL, and foreign keys.
 fn open_conn(db: &Path, read_only: bool) -> Result<Connection, CoreError> {
-    let conn = if read_only {
-        Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    let flags = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
     } else {
-        Connection::open(db)
-    }
-    .map_err(|e| db_err(&e))?;
+        OpenFlags::default()
+    };
+    let conn = db_open::open(db, flags, None).map_err(|e| db_err(&e))?;
     conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| db_err(&e))?;
     if !read_only {
@@ -2213,12 +2214,13 @@ impl Store {
         read_only: bool,
         budget: &OpenBudget,
     ) -> Result<Self, TypedOpenError> {
-        let mut conn = if read_only {
-            Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        let flags = if read_only {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
         } else {
-            Connection::open(db_path)
-        }
-        .map_err(|e| opening_error(OpenStage::Header, e))?;
+            OpenFlags::default()
+        };
+        let mut conn =
+            db_open::open(db_path, flags, None).map_err(|e| opening_error(OpenStage::Header, e))?;
         budget
             .refresh(&conn, OpenStage::Header)
             .map_err(|e| opening_error(OpenStage::Header, e))?;
@@ -4998,7 +5000,8 @@ impl Store {
         let (clips, referenced, blob_entries, db_bytes) = {
             let conn = self.lock();
             {
-                let mut out_db = Connection::open(&tmp_db).map_err(|e| db_err(&e))?;
+                let mut out_db =
+                    db_open::open(&tmp_db, OpenFlags::default(), None).map_err(|e| db_err(&e))?;
                 let backup =
                     rusqlite::backup::Backup::new(&conn, &mut out_db).map_err(|e| db_err(&e))?;
                 if !matches!(
@@ -5012,7 +5015,8 @@ impl Store {
                     });
                 }
             }
-            let snap_conn = Connection::open(&tmp_db).map_err(|e| db_err(&e))?;
+            let snap_conn =
+                db_open::open(&tmp_db, OpenFlags::default(), None).map_err(|e| db_err(&e))?;
             snap_conn
                 .busy_timeout(Duration::from_secs(5))
                 .map_err(|e| db_err(&e))?;

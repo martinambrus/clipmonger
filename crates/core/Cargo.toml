@@ -17,6 +17,7 @@ directories.workspace = true
 rusqlite.workspace = true
 zip.workspace = true
 getrandom.workspace = true
+age.workspace = true
 same-file = "1.0.6"
 png = "0.18"
 regex = { version = "1.12", default-features = false, features = ["std", "unicode", "perf"] }
@@ -24,6 +25,14 @@ regex = { version = "1.12", default-features = false, features = ["std", "unicod
 regex-syntax = "0.8"
 sys-locale = "0.3"
 clipmonger-macrolib = { path = "../macrolib" }
+
+# SQLCipher in place of the bundled SQLite. macOS uses CommonCrypto; elsewhere
+# OpenSSL is built from source and linked statically.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rusqlite = { workspace = true, features = ["bundled-sqlcipher"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

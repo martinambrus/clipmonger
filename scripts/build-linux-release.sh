@@ -6,7 +6,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TOOLCHAIN=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ROOT/rust-toolchain.toml")
-IMAGE="clipmonger-build:debian12-rust$TOOLCHAIN"
+# The suffix changes with the Dockerfile, so that an older image is not reused.
+IMAGE="clipmonger-build:debian12-rust$TOOLCHAIN-2"
 TARGET_DIR="$ROOT/target/linux-release"
 JOBS=${JOBS:-4}
 

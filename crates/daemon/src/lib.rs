@@ -35,6 +35,7 @@ mod extension_update;
 mod failure_notice;
 #[cfg(test)]
 mod failure_notice_tests;
+pub mod keychain;
 pub mod new_profile;
 mod temp_sweep;
 pub mod texts;

@@ -4,11 +4,13 @@
 pub mod cf_html;
 pub mod config;
 pub mod config_stage;
+mod db_open;
 pub mod entropy;
 pub mod error;
 pub mod hash;
 pub mod i18n;
 pub mod ignore_patterns;
+pub mod key_file;
 pub mod model;
 pub mod plain_text;
 pub mod plugin;

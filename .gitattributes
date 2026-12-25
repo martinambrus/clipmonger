@@ -1,2 +1,4 @@
 licenses/** text eol=lf
 locales/** text eol=lf
+# Upstream ships this text with CRLF; its recorded hash is of those bytes.
+licenses/rust-upstream/b47fb719a40d9ef9c8e3be525c41ce129c46d613cfc96a91bddd7c19dcebf7a1.txt -text

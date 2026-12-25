@@ -352,5 +352,95 @@
     "file": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70.txt",
     "binding": "beside-bundled-text",
     "note": "The crate packages only the license of the QuickJS engine it bundles (quickjs/LICENSE); this is the license of the crate itself. Both are printed."
+  },
+  {
+    "repo": "str4d/rage",
+    "commit": "be76859e15521b697a69a22db6dd6253027a9fc0",
+    "license": "MIT",
+    "crates": [
+      "age@0.13.0",
+      "age-core@0.13.0"
+    ],
+    "url": "https://raw.githubusercontent.com/str4d/rage/be76859e15521b697a69a22db6dd6253027a9fc0/LICENSE-MIT",
+    "sha256": "fe56c030c2d8c3404a37fe711cebb27ebea13d0aacf7e3524db4198335ad8cd1",
+    "file": "fe56c030c2d8c3404a37fe711cebb27ebea13d0aacf7e3524db4198335ad8cd1.txt"
+  },
+  {
+    "repo": "projectfluent/fluent-langneg-rs",
+    "commit": "7fdc590466ea63ca2367ac10fb1b881fe561f1a8",
+    "license": "MIT",
+    "crates": [
+      "fluent-langneg@0.13.1"
+    ],
+    "url": "https://raw.githubusercontent.com/projectfluent/fluent-langneg-rs/7fdc590466ea63ca2367ac10fb1b881fe561f1a8/LICENSE-MIT",
+    "sha256": "016fcc02048817d628b04b140c54db290fd9d29a5e8a55b77871194e810716ac",
+    "file": "016fcc02048817d628b04b140c54db290fd9d29a5e8a55b77871194e810716ac.txt"
+  },
+  {
+    "repo": "zbraniecki/pluralrules",
+    "commit": "d0715d5b7cca72e228d6e6c4de154bd30dfdd06a",
+    "license": "MIT",
+    "crates": [
+      "intl_pluralrules@7.0.2"
+    ],
+    "url": "https://raw.githubusercontent.com/zbraniecki/pluralrules/d0715d5b7cca72e228d6e6c4de154bd30dfdd06a/intl_pluralrules/LICENSE-MIT",
+    "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+    "file": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3.txt"
+  },
+  {
+    "repo": "LucaCappelletti94/sqlcipher-src",
+    "commit": "617c0cc9673cadddd1beefda6db47aa732d5a7ab",
+    "license": "BSD-3-Clause",
+    "crates": [
+      "sqlcipher-src@420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2"
+    ],
+    "url": "https://raw.githubusercontent.com/LucaCappelletti94/sqlcipher-src/617c0cc9673cadddd1beefda6db47aa732d5a7ab/sqlcipher/LICENSE-sqlcipher",
+    "sha256": "2a2826f6acf46fa650730cf42cbb22a642be33a7ef119c9c4f4bf6daf3bef48e",
+    "file": "2a2826f6acf46fa650730cf42cbb22a642be33a7ef119c9c4f4bf6daf3bef48e.txt"
+  },
+  {
+    "repo": "LucaCappelletti94/sqlcipher-src",
+    "commit": "617c0cc9673cadddd1beefda6db47aa732d5a7ab",
+    "license": "WTFPL",
+    "crates": [
+      "sqlcipher-src@420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2"
+    ],
+    "url": "https://raw.githubusercontent.com/LucaCappelletti94/sqlcipher-src/617c0cc9673cadddd1beefda6db47aa732d5a7ab/sqlcipher/LICENSE-libtomcrypt",
+    "sha256": "8f196cb13afd271f5e267fd29543fc454596382ad580e7592709492843996ac8",
+    "file": "8f196cb13afd271f5e267fd29543fc454596382ad580e7592709492843996ac8.txt"
+  },
+  {
+    "repo": "LucaCappelletti94/sqlcipher-src",
+    "commit": "617c0cc9673cadddd1beefda6db47aa732d5a7ab",
+    "license": "blessing",
+    "crates": [
+      "sqlcipher-src@420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2"
+    ],
+    "url": "https://raw.githubusercontent.com/LucaCappelletti94/sqlcipher-src/617c0cc9673cadddd1beefda6db47aa732d5a7ab/sqlcipher/sqlite3.h",
+    "sha256": "ad89cf5f9a0ca133418eae187ae954f2805fd3261aa00716642ed93fc7f3892d",
+    "file": "ad89cf5f9a0ca133418eae187ae954f2805fd3261aa00716642ed93fc7f3892d.txt",
+    "note": "Not the whole file: the excerpt of the header comment of sqlite3.h that carries the SQLite blessing."
+  },
+  {
+    "repo": "kardeiz/type-map",
+    "commit": "d3ab3e642736d87f3fa8b1e6c8f13a93fcfb72e1",
+    "license": "MIT",
+    "crates": [
+      "type-map@0.5.1"
+    ],
+    "url": "https://raw.githubusercontent.com/kardeiz/type-map/d3ab3e642736d87f3fa8b1e6c8f13a93fcfb72e1/LICENSE-MIT",
+    "sha256": "b47fb719a40d9ef9c8e3be525c41ce129c46d613cfc96a91bddd7c19dcebf7a1",
+    "file": "b47fb719a40d9ef9c8e3be525c41ce129c46d613cfc96a91bddd7c19dcebf7a1.txt"
+  },
+  {
+    "repo": "rust-bakery/cookie-factory",
+    "commit": "d36b805dbd7dd65f2df947235c5bcc573afe2c76",
+    "license": "MIT",
+    "crates": [
+      "cookie-factory@0.3.3"
+    ],
+    "url": "https://raw.githubusercontent.com/rust-bakery/cookie-factory/d36b805dbd7dd65f2df947235c5bcc573afe2c76/LICENSES/MIT.txt",
+    "sha256": "d09216dc1ea5f273997667935a8d6514d80f00b89fb6954ecc3a43e0a6e360de",
+    "file": "d09216dc1ea5f273997667935a8d6514d80f00b89fb6954ecc3a43e0a6e360de.txt"
   }
 ]
