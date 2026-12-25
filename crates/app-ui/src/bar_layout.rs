@@ -14,6 +14,7 @@ const CHIP_W: f32 = 180.0;
 const CHIP_H: f32 = 40.0;
 /// The narrowest a chip of a horizontal bar gets.
 const MIN_CHIP_W: f32 = 40.0;
+/// The least width of a horizontal bar's buttons; longer words widen them.
 const BUTTON_W: f32 = 72.0;
 const BUTTON_H: f32 = 32.0;
 const HORIZONTAL_H: f32 = 48.0;
@@ -74,6 +75,8 @@ pub struct Layout {
     pub chips: usize,
     /// One chip in points.
     pub chip: [f32; 2],
+    /// The width of a horizontal bar's buttons, in points.
+    pub button: f32,
 }
 
 impl Layout {
@@ -95,7 +98,7 @@ impl Layout {
     pub fn pause_spot(&self) -> Spot {
         let [x, y, ..] = self.chip_spot(self.chips);
         if self.edge.horizontal() {
-            [x, y, BUTTON_W, CHIP_H]
+            [x, y, self.button, CHIP_H]
         } else {
             [x, y, CHIP_W, BUTTON_H]
         }
@@ -114,18 +117,20 @@ impl Layout {
 }
 
 /// The bar with `chips` clips, centred on `edge` of `area` (physical pixels)
-/// on a screen of `scale` physical pixels per point.
+/// on a screen of `scale` physical pixels per point. `words` is the width in
+/// points the buttons' words need.
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // screen sizes
 #[allow(clippy::cast_precision_loss)]
 #[allow(clippy::many_single_char_names)] // x, y, w, h
-pub fn layout(edge: Edge, chips: usize, area: Rect, scale: f64) -> Layout {
+pub fn layout(edge: Edge, chips: usize, words: f32, area: Rect, scale: f64) -> Layout {
     let scale = if scale > 0.0 { scale } else { 1.0 };
+    let button = words.max(BUTTON_W);
     let along = if edge.horizontal() { area.w } else { area.h };
     let room = (f64::from(along) / scale) as f32;
     // Padding and the two buttons: what a bar without clips takes.
     let fixed = if edge.horizontal() {
-        2.0 * PAD + 2.0 * BUTTON_W + GAP
+        2.0 * PAD + 2.0 * button + GAP
     } else {
         2.0 * PAD + 2.0 * BUTTON_H + GAP
     };
@@ -166,6 +171,7 @@ pub fn layout(edge: Edge, chips: usize, area: Rect, scale: f64) -> Layout {
         size,
         chips,
         chip,
+        button,
     }
 }
 
@@ -227,7 +233,7 @@ mod tests {
 
     #[test]
     fn each_edge_docks_centred_on_the_work_area() {
-        let at = |edge| layout(edge, 5, WORK, 1.0).rect;
+        let at = |edge| layout(edge, 5, 0.0, WORK, 1.0).rect;
         assert_eq!(at(Edge::Bottom), area(422, 992, 1076, 48));
         assert_eq!(at(Edge::Top), area(422, 30, 1076, 48));
         assert_eq!(at(Edge::Left), area(0, 387, 188, 296));
@@ -236,40 +242,51 @@ mod tests {
 
     #[test]
     fn a_monitor_left_of_and_above_the_origin_keeps_its_own_coordinates() {
-        let got = layout(Edge::Bottom, 1, area(-1280, -1024, 1280, 1024), 1.0);
+        let got = layout(Edge::Bottom, 1, 0.0, area(-1280, -1024, 1280, 1024), 1.0);
         assert_eq!(got.rect, area(-810, -48, 340, 48));
     }
 
     #[test]
     fn a_scaled_screen_takes_twice_the_pixels() {
-        let got = layout(Edge::Top, 0, area(0, 0, 3840, 2160), 2.0);
+        let got = layout(Edge::Top, 0, 0.0, area(0, 0, 3840, 2160), 2.0);
         assert_eq!(got.rect, area(1764, 0, 312, 96));
         assert_eq!(got.size, [156.0, 48.0]);
     }
 
     #[test]
     fn chips_shrink_to_fit_and_then_the_oldest_are_left_out() {
-        let shrunk = layout(Edge::Bottom, 10, area(0, 0, 1000, 700), 1.0);
+        let shrunk = layout(Edge::Bottom, 10, 0.0, area(0, 0, 1000, 700), 1.0);
         assert_eq!((shrunk.chips, shrunk.chip), (10, [80.0, 40.0]));
         assert!(shrunk.rect.w <= 1000);
-        let full = layout(Edge::Bottom, 20, area(0, 0, 640, 480), 1.0);
+        let full = layout(Edge::Bottom, 20, 0.0, area(0, 0, 640, 480), 1.0);
         assert_eq!((full.chips, full.chip), (11, [40.0, 40.0]));
         assert!(full.rect.w <= 640);
-        let tall = layout(Edge::Left, 20, area(0, 0, 640, 480), 1.0);
+        let tall = layout(Edge::Left, 20, 0.0, area(0, 0, 640, 480), 1.0);
         assert_eq!((tall.chips, tall.rect.h), (9, 472));
     }
 
     #[test]
     fn spots_follow_the_newest_first_contract() {
-        let row = layout(Edge::Bottom, 2, WORK, 1.0);
+        let row = layout(Edge::Bottom, 2, 0.0, WORK, 1.0);
         assert_eq!(row.chip_spot(0), [4.0, 4.0, 180.0, 40.0]);
         assert_eq!(row.chip_spot(1), [188.0, 4.0, 180.0, 40.0]);
         assert_eq!(row.pause_spot(), [372.0, 4.0, 72.0, 40.0]);
         assert_eq!(row.open_spot(), [448.0, 4.0, 72.0, 40.0]);
-        let column = layout(Edge::Left, 2, WORK, 1.0);
+        let column = layout(Edge::Left, 2, 0.0, WORK, 1.0);
         assert_eq!(column.chip_spot(1), [4.0, 48.0, 180.0, 40.0]);
         assert_eq!(column.pause_spot(), [4.0, 92.0, 180.0, 32.0]);
         assert_eq!(column.open_spot(), [4.0, 128.0, 180.0, 32.0]);
+    }
+
+    #[test]
+    fn long_words_widen_the_buttons_of_a_horizontal_bar() {
+        let row = layout(Edge::Bottom, 2, 96.0, WORK, 1.0);
+        assert_eq!(row.rect, area(674, 992, 572, 48));
+        assert_eq!(row.pause_spot(), [372.0, 4.0, 96.0, 40.0]);
+        assert_eq!(row.open_spot(), [472.0, 4.0, 96.0, 40.0]);
+        // A column's buttons already take its whole width.
+        let column = layout(Edge::Left, 2, 96.0, WORK, 1.0);
+        assert_eq!(column.pause_spot(), [4.0, 92.0, 180.0, 32.0]);
     }
 
     #[test]

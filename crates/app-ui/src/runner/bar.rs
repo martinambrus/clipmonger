@@ -140,6 +140,7 @@ impl BarState {
         let layout = bar_layout::layout(
             wanted.edge,
             wanted.chips,
+            wanted.button,
             native.work_area(work_rect(monitor)),
             monitor.scale_factor() * f64::from(wanted.font_scale),
         );
