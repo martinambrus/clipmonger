@@ -126,8 +126,10 @@ impl Rig {
         // As the window system reads a position: macOS in points of the monitor
         // it is on, the others in pixels.
         #[allow(clippy::cast_possible_truncation)]
-        let pixels_per_point = if cfg!(target_os = "macos") {
-            self.popup.zoom_factor() * self.destination_scale as f32
+        let scale = self.destination_scale as f32;
+        let known = scale.is_finite() && scale > 0.0;
+        let pixels_per_point = if cfg!(target_os = "macos") && known {
+            self.popup.zoom_factor() * scale
         } else {
             self.popup.pixels_per_point()
         };

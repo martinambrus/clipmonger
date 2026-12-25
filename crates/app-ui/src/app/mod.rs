@@ -164,7 +164,8 @@ fn anchor_of(event: &Event) -> Option<placement::Anchor> {
 /// `destination`, here.
 #[allow(clippy::cast_precision_loss)]
 fn position_points(pos: (i32, i32), window: f32, destination: f32, macos: bool) -> egui::Pos2 {
-    let scale = if macos { destination } else { window };
+    let known = destination.is_finite() && destination > 0.0;
+    let scale = if macos && known { destination } else { window };
     egui::pos2(pos.0 as f32 / scale, pos.1 as f32 / scale)
 }
 
