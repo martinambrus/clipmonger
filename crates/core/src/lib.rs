@@ -11,6 +11,7 @@ pub mod i18n;
 pub mod ignore_patterns;
 pub mod model;
 pub mod plain_text;
+pub mod plugin;
 pub mod policy;
 pub mod runtime_log;
 pub mod search_matcher;
