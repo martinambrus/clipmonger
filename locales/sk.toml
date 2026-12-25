@@ -553,6 +553,7 @@ draft = true
 "macro.test_text" = "Text, ktorý by sa prilepil"
 "macro.test_no_text" = "Neprilepil by sa žiadny text."
 "macro.test_output_note" = "Výstup programu nie je súčasťou tohto textu."
+"macro.test_newest_clip" = "Otestované s najnovšou položkou v histórii."
 "macro.test_steps" = "Kroky"
 "macro.step_paste" = "Prilepiť: {text}"
 "macro.step_key" = { one = "Stlačiť {key}", few = "Stlačiť {key}, {count} razy", other = "Stlačiť {key}, {count} ráz" }

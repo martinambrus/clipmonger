@@ -231,6 +231,8 @@ pub struct TestView {
     pub output_missing: bool,
     /// The script reads a command's output, which a test leaves empty.
     pub script_output_missing: bool,
+    /// The macro works on a clicked clip, and the newest one stood in.
+    pub newest_clip: bool,
 }
 
 fn shown(text: &str) -> String {
@@ -273,6 +275,7 @@ impl TestView {
             script_output_missing: reply["actions"]
                 .as_array()
                 .is_some_and(|actions| actions.iter().any(|a| a["output"] == "script")),
+            newest_clip: reply["newest_clip"] == true,
             steps: reply["actions"]
                 .as_array()
                 .map(|actions| actions.iter().map(step).collect())
