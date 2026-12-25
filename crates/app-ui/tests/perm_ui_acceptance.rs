@@ -88,6 +88,8 @@ fn draft(group: &str, name: &str, hotkey: &str, body: &str) -> PermanentDraft {
         body: body.to_string(),
         kind: clipmonger_core::model::PermanentKind::Paste,
         run_in_shell: false,
+        js: String::new(),
+        js_on: true,
     }
 }
 

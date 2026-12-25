@@ -129,3 +129,49 @@ fn a_macro_is_built_from_the_menu_checked_and_tested() {
         [UiCmd::MacroTest { body, run_in_shell: false, .. }] if body == "[TAB][NOPE]"
     ));
 }
+
+/// The tab with one macro that is a script alone, opened in the editor.
+fn script_macro(on: bool) -> Window {
+    let window = window();
+    window
+        .state
+        .lock()
+        .unwrap()
+        .perm_vm
+        .apply_list(&json!({"permanents": [{
+            "id": id(3).to_string(), "group": "Work", "name": "Shout", "hotkey": null,
+            "kind": "Macro", "body": "", "js": "paste('x')", "js_on": on,
+            "rev": {"wall_ms": 1, "dev": "d", "ctr": 0}
+        }]}));
+    window.click("Shout \u{b7} macro", 0);
+    sent(&window);
+    window
+}
+
+fn saved(window: &Window) -> (Option<String>, bool) {
+    window.click("Save clip", 0);
+    match sent(window).as_slice() {
+        [UiCmd::PermUpdate(clip)] => (clip.js.clone(), clip.js_on),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_macro_that_is_only_a_script_is_saved_with_it() {
+    let window = script_macro(true);
+    assert!(window.shows("Script (JavaScript)"));
+    assert!(!window.shows("This script is off"));
+    assert_eq!(saved(&window), (Some("paste('x')".into()), true));
+}
+
+#[test]
+fn a_script_that_is_off_stays_off_until_it_is_ticked() {
+    let window = script_macro(false);
+    assert!(window.shows("This script is off"));
+    assert_eq!(saved(&window), (Some("paste('x')".into()), false));
+
+    let window = script_macro(false);
+    window.click("Run this script", 0);
+    assert!(!window.shows("This script is off"));
+    assert_eq!(saved(&window), (Some("paste('x')".into()), true));
+}

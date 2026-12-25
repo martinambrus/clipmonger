@@ -275,25 +275,27 @@ fn draft(ui: &mut egui::Ui, config: &mut ConfigWindowState, send: &mut Vec<UiCmd
             strings::text("perm.kind_macro"),
         );
     });
-    let is_macro = draft.kind == PermanentKind::Macro;
-    if is_macro {
-        ui.label(strings::text("macro.help"));
-    }
-    ui.label(strings::text(if is_macro {
-        "perm.macro_body"
-    } else {
-        "perm.body"
-    }));
     let body_id = egui::Id::unique(("perm_body", draft.id));
-    let mut body = egui::TextEdit::multiline(&mut draft.body)
-        .id(body_id)
-        .desired_width(f32::INFINITY);
-    if is_macro {
-        body = body.code_editor();
-    }
-    ui.add(body);
-    if is_macro {
-        macro_tools(ui, draft, editor, body_id, send);
+    if draft.kind == PermanentKind::Macro {
+        ui.label(strings::text("macro.help"));
+        let script_id = egui::Id::unique(("perm_script", draft.id));
+        if ui.available_width() >= SIDE_BY_SIDE {
+            ui.columns(2, |columns| {
+                macro_text_pane(&mut columns[0], draft, body_id);
+                script_pane(&mut columns[1], draft, script_id);
+            });
+        } else {
+            macro_text_pane(ui, draft, body_id);
+            script_pane(ui, draft, script_id);
+        }
+        test_pane(ui, draft, editor, send);
+    } else {
+        ui.label(strings::text("perm.body"));
+        ui.add(
+            egui::TextEdit::multiline(&mut draft.body)
+                .id(body_id)
+                .desired_width(f32::INFINITY),
+        );
     }
     let save = ui.button(strings::text("perm.save")).clicked();
     if ui.button(strings::text("perm.cancel_edit")).clicked() {
@@ -303,13 +305,46 @@ fn draft(ui: &mut egui::Ui, config: &mut ConfigWindowState, send: &mut Vec<UiCmd
     }
 }
 
-fn macro_tools(
+/// The narrowest page on which the script stands beside the macro text.
+const SIDE_BY_SIDE: f32 = 640.0;
+
+fn code_edit(ui: &mut egui::Ui, text: &mut String, id: egui::Id, rows: usize) {
+    ui.add(
+        egui::TextEdit::multiline(text)
+            .id(id)
+            .code_editor()
+            .desired_rows(rows)
+            .desired_width(f32::INFINITY),
+    );
+}
+
+/// One entry of an insert menu; true when it is picked.
+fn insert_entry(ui: &mut egui::Ui, text: &str, description: &str) -> egui::Response {
+    let label = strings::text("macro.insert_entry")
+        .replace("{description}", strings::text(description))
+        .replace("{command}", text);
+    ui.add(egui::Button::new(label).wrap_mode(egui::TextWrapMode::Extend))
+}
+
+fn examples_menu(
     ui: &mut egui::Ui,
-    draft: &mut PermanentDraft,
-    editor: &mut macro_editor::EditorState,
-    body_id: egui::Id,
-    send: &mut Vec<UiCmd>,
+    title: &str,
+    examples: &[(&str, &str)],
+    insert: &mut Option<String>,
 ) {
+    ui.menu_button(strings::text(title), |ui| {
+        for (name, source) in examples {
+            if ui.button(strings::text(name)).clicked() {
+                *insert = Some(strings::text(source).to_string());
+                ui.close();
+            }
+        }
+    });
+}
+
+fn macro_text_pane(ui: &mut egui::Ui, draft: &mut PermanentDraft, body_id: egui::Id) {
+    ui.label(strings::text("perm.macro_body"));
+    code_edit(ui, &mut draft.body, body_id, 4);
     let mut insert: Option<String> = None;
     ui.horizontal_wrapped(|ui| {
         ui.menu_button(strings::text("macro.insert"), |ui| {
@@ -321,12 +356,7 @@ fn macro_tools(
                         .max_height(520.0)
                         .show(ui, |ui| {
                             for (command, description) in *commands {
-                                let label = strings::text("macro.insert_entry")
-                                    .replace("{description}", strings::text(description))
-                                    .replace("{command}", command);
-                                let entry = ui.add(
-                                    egui::Button::new(label).wrap_mode(egui::TextWrapMode::Extend),
-                                );
+                                let entry = insert_entry(ui, command, description);
                                 let entry = if command.starts_with("[KEY=") {
                                     entry.on_hover_text(strings::text("macro.key_help"))
                                 } else {
@@ -341,34 +371,22 @@ fn macro_tools(
                 });
             }
         });
-        ui.menu_button(strings::text("macro.examples"), |ui| {
-            for (name, source) in macro_editor::EXAMPLES {
-                if ui.button(strings::text(name)).clicked() {
-                    insert = Some(strings::text(source).to_string());
-                    ui.close();
-                }
-            }
-        });
-        if ui
-            .add_enabled(
-                !draft.body.is_empty(),
-                egui::Button::new(strings::text("macro.test")),
-            )
-            .clicked()
-        {
-            send.push(editor.test(&draft.body, draft.run_in_shell));
-        }
+        examples_menu(ui, "macro.examples", macro_editor::EXAMPLES, &mut insert);
     });
     if let Some(text) = insert {
         insert_at_cursor(ui.ctx(), body_id, &mut draft.body, &text);
     }
     ui.strong(strings::text("macro.check_title"));
     let lines = macro_editor::check(&draft.body);
-    if lines.is_empty() {
+    let unused = draft.js.trim().is_empty() && macro_editor::declares_commands(&draft.body);
+    if lines.is_empty() && !unused {
         ui.label(strings::text("macro.check_ok"));
     }
     for line in lines {
         ui.label(line.text());
+    }
+    if unused {
+        ui.label(strings::text("macro.note_declared"));
     }
     if macro_editor::starts_programs(&draft.body) {
         ui.checkbox(&mut draft.run_in_shell, strings::text("macro.run_shell"));
@@ -376,10 +394,60 @@ fn macro_tools(
         ui.label(strings::text("macro.run_limits"));
         ui.label(strings::text("macro.run_asks"));
     }
-    if editor.testing(&draft.body, draft.run_in_shell) {
+}
+
+fn script_pane(ui: &mut egui::Ui, draft: &mut PermanentDraft, script_id: egui::Id) {
+    ui.label(strings::text("macro.script_label"));
+    code_edit(ui, &mut draft.js, script_id, 8);
+    ui.label(strings::text("macro.script_help"));
+    let mut insert: Option<String> = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.menu_button(strings::text("macro.script_insert"), |ui| {
+            for (call, description) in macro_editor::SCRIPT_INSERTS {
+                if insert_entry(ui, call, description).clicked() {
+                    insert = Some((*call).to_string());
+                    ui.close();
+                }
+            }
+        });
+        examples_menu(
+            ui,
+            "macro.script_examples",
+            macro_editor::SCRIPT_EXAMPLES,
+            &mut insert,
+        );
+    });
+    if let Some(text) = insert {
+        insert_at_cursor(ui.ctx(), script_id, &mut draft.js, &text);
+    }
+    if !draft.js.trim().is_empty() {
+        ui.checkbox(&mut draft.js_on, strings::text("macro.script_run"));
+        if !draft.js_on {
+            ui.label(strings::text("macro.script_off_note"));
+        }
+    }
+}
+
+fn test_pane(
+    ui: &mut egui::Ui,
+    draft: &PermanentDraft,
+    editor: &mut macro_editor::EditorState,
+    send: &mut Vec<UiCmd>,
+) {
+    let (body, js, shell) = (&draft.body, &draft.js, draft.run_in_shell);
+    if ui
+        .add_enabled(
+            !body.is_empty() || !js.trim().is_empty(),
+            egui::Button::new(strings::text("macro.test")),
+        )
+        .clicked()
+    {
+        send.push(editor.test(body, js, shell));
+    }
+    if editor.testing(body, js, shell) {
         ui.label(strings::text("macro.test_running"));
     }
-    if let Some(result) = editor.result_for(&draft.body, draft.run_in_shell) {
+    if let Some(result) = editor.result_for(body, js, shell) {
         ui.separator();
         match result {
             Ok(view) => test_view(ui, view),
@@ -407,6 +475,9 @@ fn test_view(ui: &mut egui::Ui, view: &TestView) {
     }
     if view.output_missing {
         ui.label(strings::text("macro.test_output_note"));
+    }
+    if view.script_output_missing {
+        ui.label(strings::text("macro.test_script_output_note"));
     }
     ui.label(strings::text("macro.test_steps"));
     for (number, step) in (1..).zip(&view.steps) {

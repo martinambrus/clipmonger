@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{now_ms, HotkeyCycle, PopupApp};
 use crate::ipc_bridge::{UiCmd, UiEvent};
-use crate::macro_text::{reason, visible};
+use crate::macro_text::{placed, reason, visible, visible_lines};
 use crate::shell::Event;
 use crate::strings;
 
@@ -26,6 +26,9 @@ struct Question {
     id: String,
     name: String,
     command: String,
+    /// The message of a script's `alert`, which is asked about instead of a
+    /// program.
+    alert: Option<String>,
     /// What the program gets and does, as catalog ids.
     effects: Vec<&'static str>,
     /// The website the copied text is sent to.
@@ -35,6 +38,9 @@ struct Question {
     /// When the end of the command was first on screen.
     end_seen: Option<Instant>,
     had_focus: bool,
+    /// The form was painted once. A hidden window draws nothing, so the focus
+    /// of an earlier form can still be on a button in the same place.
+    painted: bool,
     /// The popup was hidden before the question.
     opened: bool,
 }
@@ -82,17 +88,25 @@ impl PopupApp {
         if text("id").is_empty() {
             return;
         }
+        let alert = params
+            .get("alert")
+            .and_then(Value::as_str)
+            .map(visible_lines);
+        let declared = flag("declared");
         let mut effects = Vec::new();
         if flag("shell") {
             effects.push("macro.confirm_shell");
         }
-        if flag("input") {
+        if declared {
+            effects.push("macro.confirm_script_input");
+        } else if flag("input") {
             effects.push("macro.confirm_input");
         }
         let site = Some(visible(text("site"))).filter(|site| !site.is_empty());
         match text("output") {
             "paste" => effects.push("macro.confirm_paste"),
             "clipboard" => effects.push("macro.confirm_clipboard"),
+            "script" => effects.push("macro.confirm_script_output"),
             // A web address is opened: nothing of it stays.
             _ if site.is_some() => {}
             _ => effects.push("macro.confirm_stays"),
@@ -110,11 +124,13 @@ impl PopupApp {
             id: text("id").to_string(),
             name: visible(text("name")),
             command: visible(text("command")),
+            alert,
             effects,
             site,
             shown_at: None,
             end_seen: None,
             had_focus: false,
+            painted: false,
             opened,
         });
     }
@@ -148,6 +164,14 @@ impl PopupApp {
     /// The form in place of the popup's contents. Enter and Escape cancel
     /// wherever the focus is; Run needs a click, or Tab and Space.
     pub(super) fn render_confirm(&mut self, ui: &mut egui::Ui) {
+        if self
+            .macros
+            .question
+            .as_ref()
+            .is_some_and(|question| question.alert.is_some())
+        {
+            return self.render_alert(ui);
+        }
         let cancel_key = ui.input(|input| {
             input.events.iter().any(|event| {
                 matches!(
@@ -164,7 +188,7 @@ impl PopupApp {
         let Some(question) = &mut self.macros.question else {
             return;
         };
-        let first = question.shown_at.is_none();
+        let first = !std::mem::replace(&mut question.painted, true);
         let shown_at = *question.shown_at.get_or_insert_with(Instant::now);
         ui.strong(strings::text("macro.confirm_title"));
         let name = strings::text("macro.confirm_name").replace("{name}", &question.name);
@@ -203,6 +227,64 @@ impl PopupApp {
         }
     }
 
+    /// A script's message in place of the popup's contents. OK has the focus;
+    /// it takes a key or a click only once the message was up for a moment.
+    fn render_alert(&mut self, ui: &mut egui::Ui) {
+        // Taken from the input, so that egui presses no button with it.
+        // A key held since before the message answers nothing.
+        let enter = ui.input_mut(|input| {
+            let fresh = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            });
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            fresh
+        });
+        let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let Some(question) = &mut self.macros.question else {
+            return;
+        };
+        let first = !std::mem::replace(&mut question.painted, true);
+        let waited = question.shown_at.get_or_insert_with(Instant::now).elapsed();
+        let left = ARM_DELAY.saturating_sub(waited);
+        ui.strong(strings::text("macro.alert_title"));
+        let name = strings::text("macro.confirm_name").replace("{name}", &question.name);
+        ui.add(egui::Label::new(name).truncate());
+        let message = question.alert.as_deref().unwrap_or_default();
+        scrolled(ui, ("macro_alert", &question.id), |ui| {
+            ui.add(egui::Label::new(message).wrap().selectable(false));
+        });
+        let (mut stop, mut ok) = (escape, false);
+        ui.horizontal_wrapped(|ui| {
+            let button = ui.button(strings::text("macro.alert_stop"));
+            focus_ring(ui, &button);
+            let on_stop = button.has_focus();
+            stop |= button.clicked() || (enter && on_stop);
+            let button = ui.button(strings::text("macro.alert_ok"));
+            if first || ui.memory(|memory| memory.focused().is_none()) {
+                button.request_focus();
+            }
+            focus_ring(ui, &button);
+            ok = left.is_zero() && (button.clicked() || (enter && !on_stop));
+        });
+        if !left.is_zero() {
+            ui.ctx().request_repaint_after(left);
+        }
+        if stop {
+            self.qr.hold_escape();
+            self.refuse_program();
+        } else if ok {
+            self.run_program();
+        }
+    }
+
     /// The `macro.state` push.
     pub(super) fn macro_state(&mut self, params: &Value) {
         let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -218,7 +300,8 @@ impl PopupApp {
                 self.close_question();
                 if state == "failed" {
                     self.macros.picked = false;
-                    let notice = notice(name, code);
+                    let number = |key: &str| params.get(key).and_then(Value::as_u64);
+                    let notice = placed(&notice(name, code), number("line"), number("column"));
                     self.feed(Event::Bridge(UiEvent::PasteFailed(notice)));
                 } else if state == "stopped" && self.shell.desired().popup_open {
                     let notice = notice(name, code);
@@ -362,14 +445,35 @@ impl PopupApp {
     }
 }
 
-/// What the program does, then its command, scrolled together by the page and
-/// arrow keys too, so that the buttons stay inside a small popup; whether the
-/// end of the command is on screen.
+/// What the program does, then its command; whether the end of the command is
+/// on screen.
 fn command_view(ui: &mut egui::Ui, question: &Question) -> bool {
+    scrolled(ui, ("macro_command", &question.id), |ui| {
+        for effect in &question.effects {
+            ui.label(strings::text(effect));
+        }
+        if let Some(site) = &question.site {
+            ui.label(strings::text("macro.confirm_sends").replace("{host}", site));
+        }
+        ui.add(
+            egui::Label::new(egui::RichText::new(&question.command).monospace())
+                .wrap()
+                .selectable(false),
+        );
+    })
+}
+
+/// `contents`, scrolled by the page and arrow keys too, so that the buttons
+/// below stay inside a small popup; whether its end is on screen.
+fn scrolled(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    contents: impl FnOnce(&mut egui::Ui),
+) -> bool {
     let buttons = ui.spacing().interact_size.y + 3.0 * ui.spacing().item_spacing.y;
     let view = egui::ScrollArea::vertical()
         // A new question starts at its top.
-        .id_salt(("macro_command", &question.id))
+        .id_salt(salt)
         .max_height((ui.available_height() - buttons).max(40.0))
         .show(ui, |ui| {
             let line = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -398,17 +502,7 @@ fn command_view(ui: &mut egui::Ui, question: &Question) -> bool {
                     egui::style::ScrollAnimation::none(),
                 );
             }
-            for effect in &question.effects {
-                ui.label(strings::text(effect));
-            }
-            if let Some(site) = &question.site {
-                ui.label(strings::text("macro.confirm_sends").replace("{host}", site));
-            }
-            ui.add(
-                egui::Label::new(egui::RichText::new(&question.command).monospace())
-                    .wrap()
-                    .selectable(false),
-            );
+            contents(ui);
         });
     // Less than a point is rounding.
     view.state.clamped_offset().y + view.inner_rect.height() >= view.content_size.y - 1.0

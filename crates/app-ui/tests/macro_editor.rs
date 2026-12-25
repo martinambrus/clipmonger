@@ -125,6 +125,7 @@ fn moves_and_hidden_groups_go_to_the_service() {
             UiCmd::MacroTest {
                 tag: 1,
                 body: "[TAB]".into(),
+                js: None,
                 run_in_shell: true,
             },
             "macro.test",
@@ -241,10 +242,10 @@ fn every_code_has_its_own_words() {
 #[test]
 fn a_test_reply_is_told_in_words_and_dies_with_the_source() {
     let mut state = EditorState::default();
-    let UiCmd::MacroTest { tag: first, .. } = state.test("a", false) else {
+    let UiCmd::MacroTest { tag: first, .. } = state.test("a", "", false) else {
         panic!("not a test");
     };
-    let UiCmd::MacroTest { tag, .. } = state.test("b[TAB=2]", false) else {
+    let UiCmd::MacroTest { tag, .. } = state.test("b[TAB=2]", "", false) else {
         panic!("not a test");
     };
     let reply = json!({
@@ -259,10 +260,13 @@ fn a_test_reply_is_told_in_words_and_dies_with_the_source() {
         "stopped": {"code": "no_such_clip", "message": "the service's English"}
     });
     state.tested(first, Ok(json!({})));
-    assert!(state.testing("b[TAB=2]", false), "an old reply is dropped");
+    assert!(
+        state.testing("b[TAB=2]", "", false),
+        "an old reply is dropped"
+    );
     state.tested(tag, Ok(reply));
     let view = state
-        .result_for("b[TAB=2]", false)
+        .result_for("b[TAB=2]", "", false)
         .unwrap()
         .clone()
         .unwrap();
@@ -279,8 +283,8 @@ fn a_test_reply_is_told_in_words_and_dies_with_the_source() {
     let outcome = view.outcome.unwrap();
     assert!(outcome.contains(macro_text::reason("no_such_clip")));
     assert!(!outcome.contains("service's English"));
-    assert!(state.result_for("b[TAB=3]", false).is_none());
-    assert!(state.result_for("b[TAB=2]", true).is_none());
+    assert!(state.result_for("b[TAB=3]", "", false).is_none());
+    assert!(state.result_for("b[TAB=2]", "", true).is_none());
 }
 
 #[test]
@@ -292,4 +296,76 @@ fn a_web_search_step_names_the_website() {
         step,
         "Open: https://example.org/?q=[CLIPBRD]; the copied text is sent to the website example.org"
     );
+}
+
+#[test]
+fn every_script_refusal_has_words() {
+    for code in [
+        "script_off",
+        "alert_unanswered",
+        "script_syntax",
+        "script_reference",
+        "script_type",
+        "script_range",
+        "script_other",
+        "script_memory",
+        "script_stack",
+        "script_time",
+        "script_crashed",
+        "script_unknown_command",
+        "script_too_many_calls",
+        "run_name_twice",
+    ] {
+        assert_ne!(
+            macro_text::reason(code),
+            strings::text("macro.code_other"),
+            "{code}"
+        );
+    }
+    assert!(macro_text::reason("script_unknown_command").contains("[RUN NAME="));
+}
+
+#[test]
+fn the_steps_of_a_script_are_told_in_words() {
+    let alert = macro_editor::step(&json!({"action": "alert", "text": "Sure?"}));
+    assert_eq!(alert, "Show a message and wait: Sure?");
+    let spoofed = macro_editor::step(&json!({"action": "alert", "text": "a\nb\u{202E}c"}));
+    assert_eq!(spoofed, "Show a message and wait: a\nb<U+202E>c");
+    let run = macro_editor::step(&json!({"action": "run", "command": "sort", "shell": false,
+        "input": true, "output": "script", "declared": true}));
+    assert_eq!(
+        run,
+        "Start for the script: sort; gets text from the script on its input; its output goes back to the script"
+    );
+}
+
+#[test]
+fn a_script_error_in_a_test_says_line_and_column() {
+    let view = macro_editor::TestView::from_reply(&json!({
+        "text": "", "actions": [], "refused": null,
+        "stopped": {"code": "script_syntax", "message": "x", "line": 2, "column": 7}
+    }));
+    let outcome = view.outcome.unwrap();
+    assert!(outcome.contains("Script line 2, column 7"), "{outcome}");
+}
+
+#[test]
+fn a_test_sends_the_script_and_a_blank_one_is_none() {
+    let mut state = EditorState::default();
+    let sent = state.test("", "paste('x')", false);
+    assert_eq!(
+        params_for(&sent),
+        json!({"body": "", "js": "paste('x')", "run_in_shell": false})
+    );
+    assert!(state.testing("", "paste('x')", false));
+    assert!(!state.testing("", "paste('y')", false));
+    let blank = state.test("a", " \n", false);
+    assert_eq!(
+        params_for(&blank),
+        json!({"body": "a", "run_in_shell": false})
+    );
+    assert!(macro_editor::declares_commands(
+        "[RUN NAME=\"s\"]sort[ENDRUN]"
+    ));
+    assert!(!macro_editor::declares_commands("[RUN]sort[ENDRUN]"));
 }

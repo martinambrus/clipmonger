@@ -24,6 +24,10 @@ pub struct PermanentDraft {
     pub kind: PermanentKind,
     /// A macro runs its programs through a shell.
     pub run_in_shell: bool,
+    /// A macro's JavaScript; blank is none.
+    pub js: String,
+    /// Whether the script may run here.
+    pub js_on: bool,
 }
 
 /// Pure permanents state for popup tabs and the config editor.
@@ -325,6 +329,8 @@ impl PermanentsVm {
             body: String::new(),
             kind: PermanentKind::Paste,
             run_in_shell: false,
+            js: String::new(),
+            js_on: true,
         });
     }
 
@@ -343,6 +349,9 @@ impl PermanentsVm {
                 body: clip.body.clone(),
                 kind: clip.kind,
                 run_in_shell: clip.run_in_shell,
+                js: clip.js.clone().unwrap_or_default(),
+                // A script written from here on is the user's own.
+                js_on: clip.script().is_none() || clip.js_on,
             });
         }
     }
@@ -366,7 +375,9 @@ impl PermanentsVm {
         if draft.group.trim().is_empty() {
             return Err("perm.invalid_group");
         }
-        if draft.body.is_empty() {
+        let is_macro = draft.kind == PermanentKind::Macro;
+        let scripted = !draft.js.trim().is_empty();
+        if draft.body.is_empty() && !(is_macro && scripted) {
             return Err("perm.invalid_body");
         }
         let hotkey = if draft.hotkey.trim().is_empty() {
@@ -391,12 +402,12 @@ impl PermanentsVm {
             }
             Some(normalised)
         };
-        let is_macro = draft.kind == PermanentKind::Macro;
         Ok(PermanentCreateParams {
             kind: is_macro.then_some(PermanentKind::Macro),
             run_in_shell: is_macro && draft.run_in_shell,
-            js: None,
-            js_on: false,
+            // Kept by a clip turned into plain text, which never runs it.
+            js: scripted.then(|| draft.js.clone()),
+            js_on: is_macro && scripted && draft.js_on,
             group: draft.group.trim().to_string(),
             name: draft.name.trim().to_string(),
             hotkey,
@@ -414,6 +425,8 @@ impl PermanentsVm {
         clip.body = params.body;
         clip.kind = params.kind.unwrap_or(PermanentKind::Paste);
         clip.run_in_shell = params.run_in_shell;
+        clip.js = params.js;
+        clip.js_on = params.js_on;
         Some(clip)
     }
 

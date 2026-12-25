@@ -136,6 +136,7 @@ pub enum UiCmd {
     MacroTest {
         tag: u64,
         body: String,
+        js: Option<String>,
         run_in_shell: bool,
     },
     /// Delete one permanent group.
@@ -662,8 +663,17 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::PermMove(id, up) => serde_json::json!({ "id": id.to_string(), "up": up }),
         UiCmd::PermGroupMove(name, up) => serde_json::json!({ "name": name, "up": up }),
         UiCmd::MacroTest {
-            body, run_in_shell, ..
-        } => serde_json::json!({ "body": body, "run_in_shell": run_in_shell }),
+            body,
+            js,
+            run_in_shell,
+            ..
+        } => {
+            let mut params = serde_json::json!({ "body": body, "run_in_shell": run_in_shell });
+            if let Some(js) = js {
+                params["js"] = js.as_str().into();
+            }
+            params
+        }
         UiCmd::BackupCreate(dest) => serde_json::json!({ "dest": dest }),
         UiCmd::BackupRestore(src) => serde_json::json!({ "src": src }),
         UiCmd::LogsTail(lines) => serde_json::json!({ "lines": lines }),

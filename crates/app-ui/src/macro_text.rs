@@ -42,6 +42,21 @@ pub const CODES: &[(&str, &str)] = &[
     ("accessibility", "macro.code_accessibility"),
     ("script_off", "macro.code_script_off"),
     ("alert_unanswered", "macro.code_alert_unanswered"),
+    ("script_syntax", "macro.code_script_syntax"),
+    ("script_reference", "macro.code_script_reference"),
+    ("script_type", "macro.code_script_type"),
+    ("script_range", "macro.code_script_range"),
+    ("script_other", "macro.code_script_other"),
+    ("script_memory", "macro.code_script_memory"),
+    ("script_stack", "macro.code_script_stack"),
+    ("script_time", "macro.code_script_time"),
+    ("script_crashed", "macro.code_script_crashed"),
+    (
+        "script_unknown_command",
+        "macro.code_script_unknown_command",
+    ),
+    ("script_too_many_calls", "macro.code_script_too_many_calls"),
+    ("run_name_twice", "macro.code_run_name_twice"),
 ];
 
 /// `text` with every control, line-break and text-direction character
@@ -66,6 +81,15 @@ pub fn visible(text: &str) -> String {
     shown
 }
 
+/// [`visible`] for a message of several lines: its line breaks stay.
+#[must_use]
+pub fn visible_lines(text: &str) -> String {
+    text.split('\n')
+        .map(|line| visible(line.strip_suffix('\r').unwrap_or(line)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The sentence for `code`; a general one for a code this version lacks.
 #[must_use]
 pub fn reason(code: &str) -> &'static str {
@@ -74,4 +98,21 @@ pub fn reason(code: &str) -> &'static str {
         .find(|(known, _)| *known == code)
         .map_or("macro.code_other", |(_, id)| id);
     strings::text(id)
+}
+
+/// `sentence`, with the place in the script where the service knows it.
+#[must_use]
+pub fn placed(sentence: &str, line: Option<u64>, column: Option<u64>) -> String {
+    let Some(line) = line else {
+        return sentence.to_string();
+    };
+    let id = match column {
+        Some(_) => "macro.script_position",
+        None => "macro.script_position_line",
+    };
+    strings::text(id)
+        .replace("{line}", &line.to_string())
+        .replace("{column}", &column.unwrap_or_default().to_string())
+        // Last, so that nothing in the sentence is taken for a placeholder.
+        .replace("{reason}", sentence)
 }

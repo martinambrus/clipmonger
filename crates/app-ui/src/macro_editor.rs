@@ -94,6 +94,14 @@ pub const INSERTS: &[(&str, &[(&str, &str)])] = &[
                 "[RUN INPUT=CLIPBOARD OUTPUT=CLIPBOARD]sort[ENDRUN]",
                 "macro.cmd_run_filter",
             ),
+            (
+                "[RUN NAME=\"name\"]command[ENDRUN]",
+                "macro.cmd_run_declare",
+            ),
+            (
+                "[RUN NAME=\"name\" OUTPUT=SCRIPT]command[ENDRUN]",
+                "macro.cmd_run_declare_output",
+            ),
         ],
     ),
 ];
@@ -104,6 +112,30 @@ pub const EXAMPLES: &[(&str, &str)] = &[
     ("macro.example_form", "macro.example_form_body"),
     ("macro.example_quote", "macro.example_quote_body"),
     ("macro.example_capitals", "macro.example_capitals_body"),
+];
+
+/// The calls a script can make: the text inserted and what it does.
+pub const SCRIPT_INSERTS: &[(&str, &str)] = &[
+    ("getPopupClip(0)", "macro.js_get_clip"),
+    ("getClipboard()", "macro.js_get_clipboard"),
+    ("setClipboard(\"text\")", "macro.js_set_clipboard"),
+    ("deletePopupClip(0)", "macro.js_delete"),
+    ("run(\"name\", \"input\")", "macro.js_run"),
+    ("alert(\"message\")", "macro.js_alert"),
+    ("paste(\"text\")", "macro.js_paste"),
+];
+
+/// Example scripts as name and source.
+pub const SCRIPT_EXAMPLES: &[(&str, &str)] = &[
+    (
+        "macro.script_example_upper",
+        "macro.script_example_upper_body",
+    ),
+    ("macro.script_example_ask", "macro.script_example_ask_body"),
+    (
+        "macro.script_example_sort",
+        "macro.script_example_sort_body",
+    ),
 ];
 
 /// Put `text` into `body` at `selection` (character positions, replaced), or
@@ -181,6 +213,12 @@ pub fn starts_programs(source: &str) -> bool {
     parse(source).runs().next().is_some()
 }
 
+/// Whether `source` declares a command, which only a script can start.
+#[must_use]
+pub fn declares_commands(source: &str) -> bool {
+    parse(source).runs().any(|run| run.declared)
+}
+
 /// The words for one `macro.test` reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestView {
@@ -191,6 +229,8 @@ pub struct TestView {
     pub steps: Vec<String>,
     /// A program's output belongs in the text and is not there.
     pub output_missing: bool,
+    /// The script reads a command's output, which a test leaves empty.
+    pub script_output_missing: bool,
 }
 
 fn shown(text: &str) -> String {
@@ -204,9 +244,13 @@ impl TestView {
     #[must_use]
     pub fn from_reply(reply: &Value) -> Self {
         let because = |key: &str, id: &str| {
-            reply[key]["code"]
-                .as_str()
-                .map(|code| strings::text(id).replace("{reason}", macro_text::reason(code)))
+            reply[key]["code"].as_str().map(|code| {
+                macro_text::placed(
+                    &strings::text(id).replace("{reason}", macro_text::reason(code)),
+                    reply[key]["line"].as_u64(),
+                    reply[key]["column"].as_u64(),
+                )
+            })
         };
         Self {
             outcome: because("refused", "macro.test_refused")
@@ -215,6 +259,9 @@ impl TestView {
             output_missing: reply["actions"]
                 .as_array()
                 .is_some_and(|actions| actions.iter().any(|a| a["output"] == "paste")),
+            script_output_missing: reply["actions"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|a| a["output"] == "script")),
             steps: reply["actions"]
                 .as_array()
                 .map(|actions| actions.iter().map(step).collect())
@@ -236,6 +283,8 @@ pub fn step(action: &Value) -> String {
     };
     match field("action") {
         "paste" => with_text("macro.step_paste"),
+        "alert" => say("macro.step_alert")
+            .replace("{text}", &macro_text::visible_lines(&shown(field("text")))),
         "key" => {
             let mut keys: Vec<String> = action["mods"]
                 .as_array()
@@ -277,17 +326,23 @@ pub fn step(action: &Value) -> String {
             .replace("{host}", &shown(field("site")))
             .replace("{command}", &shown(field("command"))),
         "run" => {
-            let mut parts =
-                vec![say("macro.step_run").replace("{command}", &shown(field("command")))];
+            let declared = action["declared"] == true;
+            let (run, input) = if declared {
+                ("macro.step_run_declared", "macro.step_run_script_input")
+            } else {
+                ("macro.step_run", "macro.step_run_input")
+            };
+            let mut parts = vec![say(run).replace("{command}", &shown(field("command")))];
             if action["shell"] == true {
                 parts.push(say("macro.step_run_shell"));
             }
             if action["input"] == true {
-                parts.push(say("macro.step_run_input"));
+                parts.push(say(input));
             }
             match field("output") {
                 "paste" => parts.push(say("macro.step_run_paste")),
                 "clipboard" => parts.push(say("macro.step_run_clipboard")),
+                "script" => parts.push(say("macro.step_run_script_output")),
                 _ => {}
             }
             parts.join("; ")
@@ -302,20 +357,21 @@ pub struct EditorState {
     /// The "hotkey only" tick of the new-group row.
     pub new_group_hidden: bool,
     tag: u64,
-    /// Source and shell tick of the newest test.
-    tested: Option<(String, bool)>,
+    /// Source, script and shell tick of the newest test.
+    tested: Option<(String, String, bool)>,
     result: Option<Result<TestView, String>>,
 }
 
 impl EditorState {
-    /// Ask what `body` would do.
-    pub fn test(&mut self, body: &str, run_in_shell: bool) -> UiCmd {
+    /// Ask what `body` and the script `js` would do. A blank script is none.
+    pub fn test(&mut self, body: &str, js: &str, run_in_shell: bool) -> UiCmd {
         self.tag += 1;
-        self.tested = Some((body.to_string(), run_in_shell));
+        self.tested = Some((body.to_string(), js.to_string(), run_in_shell));
         self.result = None;
         UiCmd::MacroTest {
             tag: self.tag,
             body: body.to_string(),
+            js: (!js.trim().is_empty()).then(|| js.to_string()),
             run_in_shell,
         }
     }
@@ -334,20 +390,26 @@ impl EditorState {
 
     /// Whether the test of this source has not been answered yet.
     #[must_use]
-    pub fn testing(&self, body: &str, run_in_shell: bool) -> bool {
-        self.result.is_none()
-            && self
-                .tested
-                .as_ref()
-                .is_some_and(|(tested, shell)| tested == body && *shell == run_in_shell)
+    pub fn testing(&self, body: &str, js: &str, run_in_shell: bool) -> bool {
+        self.result.is_none() && self.tested_is(body, js, run_in_shell)
     }
 
     /// The result, while the source is still what was tested.
     #[must_use]
-    pub fn result_for(&self, body: &str, run_in_shell: bool) -> Option<&Result<TestView, String>> {
-        let (tested, shell) = self.tested.as_ref()?;
-        (tested == body && *shell == run_in_shell)
+    pub fn result_for(
+        &self,
+        body: &str,
+        js: &str,
+        run_in_shell: bool,
+    ) -> Option<&Result<TestView, String>> {
+        self.tested_is(body, js, run_in_shell)
             .then_some(self.result.as_ref())
             .flatten()
+    }
+
+    fn tested_is(&self, body: &str, js: &str, run_in_shell: bool) -> bool {
+        self.tested.as_ref().is_some_and(|(tested, script, shell)| {
+            tested == body && script == js && *shell == run_in_shell
+        })
     }
 }
