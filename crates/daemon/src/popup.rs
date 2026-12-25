@@ -11,7 +11,7 @@ use clipmonger_ipc::proto::methods::CLIPBOARD_CLEAR_TOPIC;
 use clipmonger_ipc::proto::methods::PASTE_ASSIST_TOPIC;
 use clipmonger_ipc::proto::methods::{
     ShowPopupEvent, WindowRect, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
-    PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
+    PERMANENTS_CHANGED_TOPIC, PLUGINS_CHANGED_TOPIC, PLUGIN_CONFIRM_TOPIC, SHOW_POPUP_TOPIC,
 };
 use clipmonger_ipc::proto::methods::{MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, UI_OPEN_TOPIC};
 use clipmonger_ipc::server::{EventHub, SubscriberInfo};
@@ -139,6 +139,14 @@ impl DaemonState {
 
     /// Tell `caps.changed` subscribers (the UI) the popup-hotkey state
     /// changed, so a conflict banner appears or clears at once.
+    pub(crate) fn notify_plugins_changed(&self) {
+        self.publish_event(PLUGINS_CHANGED_TOPIC);
+    }
+
+    pub(crate) fn publish_plugin_question(&self, question: serde_json::Value) {
+        self.publish_event_with(PLUGIN_CONFIRM_TOPIC, question);
+    }
+
     pub(crate) fn notify_caps_changed(&self) {
         self.publish_event(CAPS_CHANGED_TOPIC);
     }
@@ -776,6 +784,7 @@ impl DaemonState {
             }
             trigger.hub.clone()
         };
+        self.cancel_paste_grants();
         let Some(hub) = hub else {
             return false;
         };

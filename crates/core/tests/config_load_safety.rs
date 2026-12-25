@@ -344,3 +344,15 @@ fn oversized_monitor_formats_environment_child() {
         "{log}"
     );
 }
+
+#[test]
+fn a_bad_plugin_switch_is_off_and_plugin_tables_are_kept() {
+    let cfg = Profile::new("[plugins]\nenabled='yes'\n[plugins.wordcount]\nlimit=3\n").load();
+    assert!(!cfg.plugins.enabled);
+    assert_eq!(
+        cfg.plugins.tables["wordcount"]["limit"].as_integer(),
+        Some(3)
+    );
+    assert!(!Profile::new("plugins=5\n").load().plugins.enabled);
+    assert!(Profile::new("[plugins.wordcount]\n").load().plugins.enabled);
+}

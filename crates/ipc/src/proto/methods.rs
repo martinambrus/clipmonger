@@ -404,6 +404,10 @@ pub struct WindowRect {
     pub h: i32,
 }
 
+/// The plugins or their states changed.
+pub const PLUGINS_CHANGED_TOPIC: &str = "plugins.changed";
+/// A question whether to enable a plugin, for the UI only.
+pub const PLUGIN_CONFIRM_TOPIC: &str = "plugin.confirm";
 /// Payload of the daemon→UI `ui.show_popup` event.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShowPopupEvent {

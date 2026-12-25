@@ -18,6 +18,8 @@ use clipmonger_platform::denylist::SharedDenylist;
 use clipmonger_platform::types::{BackendCaps, Level, PasteStrategy};
 use serde_json::Value;
 
+#[cfg(all(test, unix))]
+mod audit_tests;
 pub mod autostart;
 mod autoswitch;
 #[cfg(all(test, linux_wayland))]
@@ -70,6 +72,8 @@ mod macro_run_tests;
 mod macro_script;
 mod macro_target;
 pub use macro_run::MacroRunner;
+mod plugins;
+pub use plugins::{approve_plugin_folder, PluginHost, PluginLimits};
 mod paste_many;
 #[cfg(test)]
 mod paste_many_tests;
@@ -456,12 +460,15 @@ pub fn append_audit(profile_dir: &Path, event: Value) {
     if fs::create_dir_all(profile_dir).is_err() {
         return;
     }
-    if let Ok(mut file) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(profile_dir.join("audit.log"))
-    {
-        let _ = file.write_all(line.as_bytes());
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    // A plugin can put a pipe there: opening it must not wait for a reader.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    if let Ok(mut file) = options.open(profile_dir.join("audit.log")) {
+        if file.metadata().is_ok_and(|meta| meta.is_file()) {
+            let _ = file.write_all(line.as_bytes());
+        }
     }
 }
 
@@ -3529,6 +3536,7 @@ pub struct DaemonState {
     transfer: transfer_jobs::Jobs,
     /// The macro that runs ([`macro_run`]).
     macros: macro_run::Macros,
+    plugins: plugins::Plugins,
     /// Emptying the clipboard of removed clips (see [`live_clipboard`]).
     live: live_clipboard::Live,
     /// Replies survive reconnects so a lost response cannot repeat a copy.
@@ -3995,6 +4003,7 @@ impl DaemonState {
             capture_ingest: Mutex::new(()),
             transfer: transfer_jobs::Jobs::default(),
             macros: macro_run::Macros::default(),
+            plugins: plugins::Plugins::default(),
             live: live_clipboard::Live::default(),
             capture_reports: Mutex::new(VecDeque::new()),
             capture_skips: Mutex::new(capture_skips::CaptureSkips::default()),
@@ -4566,7 +4575,9 @@ impl DaemonState {
     fn publish_config(&self, config: clipmonger_core::Config) {
         texts::apply_language(&config);
         let mut turned_off = false;
+        let mut plugins_switched = false;
         if let Ok(mut slot) = self.config.lock() {
+            plugins_switched = slot.plugins.enabled != config.plugins.enabled;
             turned_off = slot.popup.auto_switch && !config.popup.auto_switch;
             *slot = config.clone();
             // Under the lock, so that two changes cannot cross.
@@ -4598,6 +4609,9 @@ impl DaemonState {
             },
         );
         self.edge_trigger.configure(&config.popup);
+        if plugins_switched {
+            self.plugins_switched();
+        }
         self.notify_config_changed();
     }
 
@@ -5312,6 +5326,7 @@ impl DaemonState {
             if capture {
                 self.clear_capture_skip(primary);
                 if let StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) = decision {
+                    self.plugin_captured(id);
                     if !primary {
                         let formats = payloads.iter().map(|(mime, _)| mime.clone()).collect();
                         self.set_last_capture(Some((id, formats)));
@@ -6368,6 +6383,7 @@ impl DaemonState {
         self.apply_retention(store, &retention_limits(&cfg), origin);
         if capture {
             self.clear_skip_of(primary);
+            self.plugin_captured(id);
         }
         self.notify_history_changed();
         Ok(IngestOutcome::Stored(id))
@@ -7772,10 +7788,12 @@ impl DaemonState {
         // Approvals were given for the macros that are about to be replaced.
         self.forget_approvals()?;
         self.forget_scripts()?;
+        self.forget_plugins()?;
         let installed = self.install_prepared_restore(prepared);
         // And one given meanwhile is for those too.
         let _ = self.forget_approvals();
         let _ = self.forget_scripts();
+        let _ = self.forget_plugins();
         let mut result = installed?;
         self.load_auto_switch();
         self.end_paste_queue();
@@ -9675,6 +9693,7 @@ impl DaemonState {
             "config.import" => self.handle_config_import(params),
             "config.reset" => self.handle_config_reset(params),
             method if method.starts_with("transfer.") => self.handle_transfer(method, params),
+            method if method.starts_with("plugin.") => self.handle_plugin(method, params),
             "backup.create" => self.handle_backup_create(params),
             "backup.restore" => {
                 let result = self.handle_backup_restore(params);

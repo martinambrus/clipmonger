@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -596,6 +596,70 @@ pub(super) fn start(
         command.stdin(Stdio::piped());
     }
     command.stdout(Stdio::piped());
+    let mut tree = hold(command)?;
+    feed(&mut tree.child, input);
+    tree.output = tree.child.stdout.take().map(collect);
+    Ok(tree)
+}
+
+/// The three pipes of a program that is spoken to.
+pub(super) struct Pipes {
+    pub(super) input: ChildStdin,
+    pub(super) output: ChildStdout,
+    pub(super) errors: ChildStderr,
+}
+
+/// Start `program` in `folder` to be talked with, `vars` added to the
+/// environment. On Linux it also ends with the thread that calls this.
+pub(super) fn start_piped(
+    program: &Path,
+    folder: &Path,
+    vars: &[(&str, &str)],
+) -> std::io::Result<(Tree, Pipes)> {
+    let mut command = Command::new(program);
+    command
+        .current_dir(folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    without_ours(&mut command);
+    command.envs(vars.iter().copied());
+    #[cfg(target_os = "linux")]
+    die_with_parent(&mut command);
+    let mut tree = hold(command)?;
+    let child = &mut tree.child;
+    let (Some(input), Some(output), Some(errors)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(std::io::ErrorKind::BrokenPipe.into());
+    };
+    let pipes = Pipes {
+        input,
+        output,
+        errors,
+    };
+    Ok((tree, pipes))
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn die_with_parent(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: between fork and exec only prctl is called, which is
+    // async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            let signal = libc::SIGKILL as libc::c_ulong;
+            if libc::prctl(libc::PR_SET_PDEATHSIG, signal) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Spawn `command` so that dropping the result ends all it starts.
+fn hold(mut command: Command) -> std::io::Result<Tree> {
     #[cfg(target_os = "linux")]
     let run = uuid::Uuid::now_v7().simple().to_string();
     #[cfg(target_os = "linux")]
@@ -606,7 +670,7 @@ pub(super) fn start(
     #[cfg(unix)]
     close_ours(&mut command);
     #[cfg(unix)]
-    let mut tree = {
+    let tree = {
         use std::os::unix::process::CommandExt as _;
         Tree {
             child: command.process_group(0).spawn()?,
@@ -616,7 +680,7 @@ pub(super) fn start(
         }
     };
     #[cfg(windows)]
-    let mut tree = {
+    let tree = {
         let (child, job) = job::spawn(&mut command)?;
         Tree {
             child,
@@ -624,8 +688,6 @@ pub(super) fn start(
             output: None,
         }
     };
-    feed(&mut tree.child, input);
-    tree.output = tree.child.stdout.take().map(collect);
     Ok(tree)
 }
 

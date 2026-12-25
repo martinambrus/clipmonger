@@ -38,6 +38,24 @@ impl DaemonState {
             .ok_or_else(|| {
                 IpcError::new("bad_params", "history.add: nonempty input required".into())
             })?;
+        let uploaded = assembled.is_some() || params.get("upload").is_some();
+        let bytes = assembled
+            .filter(|asm| asm.done && asm.data.len() as u64 == size)
+            .map(|asm| asm.data);
+        let id = self.add_input("clipmonger-cli", mime, size, bytes, uploaded)?;
+        Ok(serde_json::json!({"id":id}))
+    }
+
+    /// Store input of `size` bytes named `source`, under the capture rules.
+    /// `bytes` is its finished upload, and `uploaded` whether one was made.
+    pub(super) fn add_input(
+        &self,
+        source: &str,
+        mime: &str,
+        size: u64,
+        bytes: Option<Vec<u8>>,
+        uploaded: bool,
+    ) -> Result<uuid::Uuid, IpcError> {
         let cfg = self
             .config
             .lock()
@@ -49,7 +67,7 @@ impl DaemonState {
                 _ => "monitoring paused",
             }));
         }
-        if report_source_ignored(Some("clipmonger-cli"), &cfg) {
+        if report_source_ignored(Some(source), &cfg) {
             return Err(refused("app"));
         }
         if !capture::wanted_format(mime, &cfg.monitor.formats) {
@@ -62,7 +80,7 @@ impl DaemonState {
         if cfg.monitor.exceeds_format_limit(mime, size) {
             return Err(refused("format_limit"));
         }
-        if size <= cfg.monitor.max_bytes && assembled.is_none() && params.get("upload").is_none() {
+        if size <= cfg.monitor.max_bytes && !uploaded {
             let mut error = IpcError::new(
                 "upload_required",
                 "history.add: limits changed; retry with the complete input upload".into(),
@@ -72,7 +90,7 @@ impl DaemonState {
         }
         let outcome = if clipmonger_core::policy::needs_stub(size, cfg.monitor.max_bytes) {
             self.ingest_oversize_id(
-                "clipmonger-cli",
+                source,
                 &[OversizeEntry {
                     mime: mime.into(),
                     bytes_hint: Some(size),
@@ -82,15 +100,12 @@ impl DaemonState {
                 false,
             )?
         } else {
-            let bytes = assembled
-                .filter(|asm| asm.done && asm.data.len() as u64 == size)
-                .map(|asm| asm.data)
-                .ok_or_else(|| {
-                    IpcError::new(
-                        "bad_params",
-                        "history.add: finished upload with matching size required".into(),
-                    )
-                })?;
+            let bytes = bytes.ok_or_else(|| {
+                IpcError::new(
+                    "bad_params",
+                    "history.add: finished upload with matching size required".into(),
+                )
+            })?;
             let payloads = [(mime.to_string(), bytes)];
             let trimmed = trim_text_terminators(&payloads);
             if short_windows_capture("windows", cfg.monitor.min_len, &trimmed) {
@@ -99,13 +114,12 @@ impl DaemonState {
                 }
                 return Err(refused("short: below monitor.min_len"));
             }
-            self.ingest_capture_id("clipmonger-cli", false, &payloads, false)?
+            self.ingest_capture_id(source, false, &payloads, false)?
         };
-        let id = match outcome {
-            IngestOutcome::Stored(id) => id,
-            IngestOutcome::Skipped(reason) => return Err(refused(reason)),
-        };
-        Ok(serde_json::json!({"id":id}))
+        match outcome {
+            IngestOutcome::Stored(id) => Ok(id),
+            IngestOutcome::Skipped(reason) => Err(refused(reason)),
+        }
     }
 }
 

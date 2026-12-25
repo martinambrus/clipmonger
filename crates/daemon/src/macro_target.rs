@@ -1037,7 +1037,7 @@ pub(crate) mod wayland {
     }
 
     /// [`front`] once a popup that started the macro has closed.
-    fn settled_front(state: &DaemonState) -> Option<(Vec<String>, u64)> {
+    pub(crate) fn settled_front(state: &DaemonState) -> Option<(Vec<String>, u64)> {
         crate::kwin::wait_focus_left(&state.focus).ok()?;
         front(state)
     }
