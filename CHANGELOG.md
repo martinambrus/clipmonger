@@ -11,7 +11,7 @@ reserved for the release that passes all seg-11 §5 gates.
   clips, press keys, wait for a copy, start programs and search the web for the
   copied text. Settings has an editor with an Insert menu, a check and a test.
   Macros run from a hotkey, the popup, a clip's menu and the tray, and can be
-  stopped. Clipmonger asks before a macro starts a program for the first time,
+  stopped. On X11 a macro goes on as soon as the window has read a paste. Clipmonger asks before a macro starts a program for the first time,
   and again after any change. ArsClip imports mark its macros. See the macros
   guide.
 
@@ -179,7 +179,8 @@ reserved for the release that passes all seg-11 §5 gates.
 - Right-click a history clip and choose **Make permanent…** to copy its
   text into a permanent group, new or existing.
 - Settings › Popup: a "Paste as plain text" hotkey (off until you set a
-  chord) pastes the newest clip as plain text without opening the popup.
+  chord) pastes what is on the clipboard as plain text without opening the
+  popup. It pastes nothing while capture is paused.
   A file list pastes as its paths, one per line. It pastes nothing when
   the latest copy was not stored, since the clipboard then holds something
   else. Works wherever per-clip hotkeys do, GNOME Wayland included.
