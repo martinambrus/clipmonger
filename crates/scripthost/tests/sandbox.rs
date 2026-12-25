@@ -291,6 +291,11 @@ fn calls_program_starts_and_sizes_are_capped() {
     assert_eq!(result, Err(Stop::TooManyCalls));
     assert_eq!(actions.actions().len(), 100);
 
+    // Each paste types into the window: as many as a macro may press keys.
+    let (result, actions) = outcome("for (;;) paste('a');");
+    assert_eq!(result, Err(Stop::TooManyCalls));
+    assert_eq!(actions.actions().len(), 200);
+
     for script in [
         "paste('a'.repeat(1048577))",
         "setClipboard('é'.repeat(524289))",
