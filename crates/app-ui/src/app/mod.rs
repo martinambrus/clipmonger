@@ -350,6 +350,8 @@ pub struct PopupApp {
     qr: qr_ui::QrState,
     /// The question, the running macro and what the popup started.
     macros: macro_ui::MacroState,
+    /// The height an open clip menu with plugin entries needs.
+    menu_height: std::cell::Cell<Option<f32>>,
     /// A layout fixed regardless of `popup.layout` (`true`: sets).
     layout_pin: Option<bool>,
     current_generation: Option<u64>,
@@ -463,6 +465,7 @@ impl PopupApp {
             pending_click: None,
             qr: qr_ui::QrState::default(),
             macros: macro_ui::MacroState::default(),
+            menu_height: std::cell::Cell::new(None),
             layout_pin: None,
             current_generation: Some(0),
             current_pending: None,
@@ -642,6 +645,7 @@ impl PopupApp {
             self.make_permanent = None;
             self.edit = None;
             self.qr.clear();
+            self.menu_height.set(None);
             // However the popup was closed, nobody can answer any more.
             self.refuse_program();
             self.hide_unconfirmed = true;
@@ -1609,11 +1613,13 @@ impl PopupApp {
 
     fn refresh_tray_permanents(&mut self) {
         if let Ok(config) = self.config.lock() {
+            let plugins = std::mem::take(&mut self.tray_permanents.plugins);
             self.tray_permanents = permanents_menu(
                 config.perm_vm.group_infos(),
                 &config.perm_vm.permanents,
                 &config.perm_vm.omitted_need_clip,
             );
+            self.tray_permanents.plugins = plugins;
         }
     }
 
@@ -1662,6 +1668,7 @@ impl PopupApp {
                 self.send(UiCmd::RunPermanent(*id));
             }
             TrayAction::StopMacro => self.send(UiCmd::MacroStop),
+            TrayAction::PluginInvoke { plugin, item } => self.choose_in_tray(plugin, item),
             TrayAction::Quit => self.feed(Event::Quit),
         }
     }
@@ -2164,10 +2171,16 @@ impl PopupApp {
 
     /// The size in points the popup's current contents ask for.
     fn wanted_fit(&self, ppp: f32) -> Option<(f32, f32)> {
-        self.qr
+        let fit = self
+            .qr
             .fit(ppp)
             .or(self.popup_fit)
-            .or_else(|| self.needs_room().then_some(edit_ui::MIN_SIZE))
+            .or_else(|| self.needs_room().then_some(edit_ui::MIN_SIZE));
+        let Some(menu) = self.menu_height.get() else {
+            return fit;
+        };
+        let (width, height) = fit.unwrap_or(placement::POPUP_MIN);
+        Some((width, height.max(menu)))
     }
 
     /// Physical popup size for `fit`: the QR view and the editor may pass the

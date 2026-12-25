@@ -155,6 +155,8 @@ struct Setup {
     status_period: Duration,
     trace: bool,
     hold: Option<Box<dyn Any>>,
+    /// The `sets` layout in place of the tabs one.
+    sets: bool,
 }
 
 impl Setup {
@@ -164,6 +166,7 @@ impl Setup {
             status_period: HOUR,
             trace: true,
             hold: None,
+            sets: false,
         }
     }
 
@@ -241,8 +244,12 @@ impl Rig {
                 backlog.extend(hook_commands.lock().expect("commands").try_iter());
                 hook_log.lock().expect("hook log").push(backlog.clone());
             }),
-        })
-        .with_tabs_layout();
+        });
+        let app = if setup.sets {
+            app.with_sets_layout()
+        } else {
+            app.with_tabs_layout()
+        };
         let popup = Win::new();
         let requests = Arc::new(Mutex::new(Vec::new()));
         {
@@ -8698,3 +8705,6 @@ fn greyed_wayland_rows_name_their_choices() {
         }
     }
 }
+
+#[path = "plugin_cases/menu.rs"]
+mod plugin_menu_cases;

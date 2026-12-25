@@ -1,5 +1,6 @@
 //! Linux tray menu model and ksni service.
 
+use super::plugin_menu::{native_entries, Entry};
 #[cfg(target_os = "linux")]
 use super::push::Wake;
 use super::strings;
@@ -35,7 +36,7 @@ pub enum LinuxMenuRow {
         /// Rows inside.
         rows: Vec<LinuxMenuRow>,
     },
-    /// One permanent clip; the label is escaped.
+    /// One permanent clip or plugin entry; the label is escaped.
     Clip {
         /// Label.
         label: String,
@@ -62,10 +63,18 @@ pub fn linux_menu(inputs: &TrayInputs) -> Vec<LinuxMenuRow> {
         .collect()
 }
 
-/// [`linux_menu`] with the "Permanent clips" submenu after "Show popup".
+/// [`linux_menu`] with the "Permanent clips" and "Plugins" submenus after
+/// "Show popup".
 #[must_use]
 pub fn linux_menu_with(inputs: &TrayInputs, permanents: &PermanentsMenu) -> Vec<LinuxMenuRow> {
     let mut rows = linux_menu(inputs);
+    let after_show = rows
+        .iter()
+        .position(|row| matches!(row, LinuxMenuRow::Item(item) if item.id == "tray.show"))
+        .map_or(0, |at| at + 1);
+    if !permanents.plugins.is_empty() {
+        rows.insert(after_show, plugins_submenu(&permanents.plugins));
+    }
     if permanents.groups.is_empty() {
         return rows;
     }
@@ -97,10 +106,6 @@ pub fn linux_menu_with(inputs: &TrayInputs, permanents: &PermanentsMenu) -> Vec<
     if permanents.more > 0 {
         groups.push(LinuxMenuRow::Note(more_label(permanents.more)));
     }
-    let after_show = rows
-        .iter()
-        .position(|row| matches!(row, LinuxMenuRow::Item(item) if item.id == "tray.show"))
-        .map_or(0, |at| at + 1);
     rows.insert(
         after_show,
         LinuxMenuRow::Submenu {
@@ -109,6 +114,24 @@ pub fn linux_menu_with(inputs: &TrayInputs, permanents: &PermanentsMenu) -> Vec<
         },
     );
     rows
+}
+
+fn plugins_submenu(entries: &[Entry]) -> LinuxMenuRow {
+    let rows = entries
+        .iter()
+        .zip(native_entries(entries, '_'))
+        .map(|(entry, (_, label))| LinuxMenuRow::Clip {
+            label,
+            action: TrayAction::PluginInvoke {
+                plugin: entry.plugin.clone(),
+                item: entry.item.clone(),
+            },
+        })
+        .collect();
+    LinuxMenuRow::Submenu {
+        label: strings::text("tray.plugins").to_string(),
+        rows,
+    }
 }
 
 /// Shell action for one menu string id of [`menu_entries`].

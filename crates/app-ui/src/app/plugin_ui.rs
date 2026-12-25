@@ -1,13 +1,20 @@
-//! The "Plugins" tab of Settings, and the question before a plugin is enabled.
+//! The "Plugins" tab of Settings, the question before a plugin is enabled, and
+//! the plugins' menu entries.
 
 use clipmonger_core::i18n;
 use clipmonger_ipc::proto::IpcError;
 use serde_json::Value;
+use uuid::Uuid;
 
 use super::{ConfigWindowState, PopupApp};
-use crate::ipc_bridge::UiCmd;
+use crate::ipc_bridge::{UiCmd, UiEvent};
+use crate::plugin_menu::{self, Pick};
 use crate::plugin_panel::{permission_text, Action, Panel, Plugin, Request};
+use crate::shell::Event;
 use crate::strings;
+
+/// What a menu needs besides its entries: its frame and the gap to the edges.
+const MENU_MARGIN: f32 = 24.0;
 
 /// The language the plugins' own texts are asked for in.
 fn locale(config: &ConfigWindowState) -> Option<String> {
@@ -51,6 +58,12 @@ impl PopupApp {
     }
 
     pub(super) fn on_plugin(&mut self, request: &Request, outcome: Result<Value, IpcError>) {
+        if let Request::Invoke { plugin, .. } = request {
+            if let Err(error) = outcome {
+                self.refused_entry(plugin, &error);
+            }
+            return;
+        }
         let next = self
             .config
             .lock()
@@ -59,6 +72,62 @@ impl PopupApp {
         if let Some(next) = next {
             self.send(UiCmd::Plugin(next));
         }
+        if let Ok(config) = self.config.lock() {
+            self.tray_permanents.plugins = plugin_menu::entries(&config.plugins, "tray");
+        }
+    }
+
+    /// The popup is gone by now: open it with the reason, as for a macro.
+    fn refused_entry(&mut self, plugin: &str, error: &IpcError) {
+        let message = self
+            .config
+            .lock()
+            .ok()
+            .map(|config| plugin_menu::failure(&config.plugins, plugin, error));
+        if let Some(message) = message {
+            self.feed(Event::Bridge(UiEvent::PasteFailed(message)));
+        }
+    }
+
+    /// The plugin entries that end the menu of the history clip `clip`;
+    /// nothing when there is none.
+    pub(super) fn plugin_menu(&self, ui: &mut egui::Ui, clip: Uuid) -> Option<Pick> {
+        let entries = plugin_menu::entries(&self.config.lock().ok()?.plugins, "clip");
+        if entries.is_empty() {
+            return None;
+        }
+        ui.separator();
+        let mut picked = None;
+        for entry in entries {
+            if ui.add(egui::Button::new(entry.label).truncate()).clicked() {
+                picked = Some(Pick {
+                    plugin: entry.plugin,
+                    item: entry.item,
+                    clip,
+                });
+                ui.close();
+            }
+        }
+        // The popup is only as tall as its clips, and a menu cannot leave the
+        // window: ask for the room.
+        self.menu_height
+            .set(Some(ui.min_rect().height() + MENU_MARGIN));
+        picked
+    }
+
+    pub(super) fn pick_plugin(&mut self, pick: Pick) {
+        let Pick { plugin, item, clip } = pick;
+        self.feed(Event::PickPlugin { plugin, item, clip });
+    }
+
+    /// A tray entry has no clip and no window to speak of.
+    pub(super) fn choose_in_tray(&mut self, plugin: &str, item: &str) {
+        self.send(UiCmd::Plugin(Request::Invoke {
+            plugin: plugin.to_string(),
+            item: item.to_string(),
+            clip: None,
+            target: None,
+        }));
     }
 
     pub(super) fn on_plugin_question(&mut self, params: &Value) {

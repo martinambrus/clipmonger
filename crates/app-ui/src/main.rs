@@ -424,6 +424,9 @@ fn native_menu(
                 if id == "tray.show" && !permanents.groups.is_empty() {
                     let _ = menu.append(&permanents_submenu(permanents));
                 }
+                if id == "tray.show" && !permanents.plugins.is_empty() {
+                    let _ = menu.append(&plugins_submenu(&permanents.plugins));
+                }
             }
         }
     }
@@ -453,6 +456,17 @@ fn permanents_submenu(permanents: &tray_logic::PermanentsMenu) -> tray_icon::men
     }
     if permanents.more > 0 {
         let _ = root.append(&note(permanents.more));
+    }
+    root
+}
+
+/// The "Plugins" submenu.
+#[cfg(any(windows, target_os = "macos"))]
+fn plugins_submenu(entries: &[clipmonger_app_ui::plugin_menu::Entry]) -> tray_icon::menu::Submenu {
+    use tray_icon::menu::{MenuItem, Submenu};
+    let root = Submenu::new(strings::text("tray.plugins"), true);
+    for (id, label) in clipmonger_app_ui::plugin_menu::native_entries(entries, '&') {
+        let _ = root.append(&MenuItem::with_id(id, label, true, None));
     }
     root
 }
