@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use clipmonger_core::model::{Clip, PermanentClip, PermanentKind, Rev};
 use clipmonger_core::policy::Limits;
 use clipmonger_core::store::{PermGroup, Store};
+use clipmonger_core::transfer::record::{MAX_NAME_CHARS, MAX_PERMANENT_BYTES};
+use clipmonger_core::CoreError;
 use uuid::Uuid;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -486,4 +488,71 @@ fn c13_backup_roundtrip() {
         created,
         "backup/restore must carry the permanent with the same id"
     );
+}
+
+/// What an import would refuse is not saved by hand either; a clip that is
+/// already longer can still be used and edited elsewhere.
+#[test]
+fn overlong_names_groups_and_texts_are_refused_and_old_ones_stay_usable() {
+    let (dir, store) = open("caps");
+    let name = "n".repeat(MAX_NAME_CHARS);
+    let long_name = "\u{e9}".repeat(MAX_NAME_CHARS + 1);
+    let text = "t".repeat(MAX_PERMANENT_BYTES);
+    let long_text = format!("{text}t");
+    let refused = |result: Result<PermanentClip, CoreError>, what: &str| {
+        let error = result.expect_err(what);
+        assert!(matches!(error, CoreError::Config { .. }), "{what}: {error}");
+    };
+    let mut clip = store.create_permanent(&name, &name, None, &text).unwrap();
+    refused(store.create_permanent("g", &long_name, None, "b"), "name");
+    refused(store.create_permanent(&long_name, "n", None, "b"), "group");
+    refused(store.create_permanent("g", "n", None, &long_text), "text");
+    let kind = PermanentKind::Macro;
+    refused(
+        store.create_permanent_as("g", "n", None, &text, kind, false, Some("1")),
+        "text and script",
+    );
+    assert!(store.create_perm_group(&long_name).is_err());
+    for change in ["name", "group", "body", "script"] {
+        let mut changed = clip.clone();
+        match change {
+            "name" => changed.name = long_name.clone(),
+            "group" => changed.group = long_name.clone(),
+            "body" => changed.body = long_text.clone(),
+            _ => {
+                changed.kind = PermanentKind::Macro;
+                changed.js = Some("1".into());
+            }
+        }
+        assert!(store.update_permanent(&changed).is_err(), "{change}");
+    }
+    assert_eq!(store.list_permanents(None).unwrap().len(), 1);
+
+    // As an older version saved it.
+    let conn = rusqlite::Connection::open(dir.join("clipstore.sqlite3")).unwrap();
+    conn.execute(
+        "INSERT INTO perm_groups(name, system) VALUES(?1, 0)",
+        [&long_name],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE permanents SET grp=?1, name=?1, body=?2",
+        [&long_name, &long_text],
+    )
+    .unwrap();
+    clip = store.get_permanent(clip.id).unwrap().unwrap();
+    clip.hotkey = Some("ctrl+alt+l".into());
+    assert!(store.update_permanent(&clip).unwrap());
+    assert!(!store.create_perm_group(&long_name).unwrap());
+    store
+        .create_permanent(&long_name, "new", None, "b")
+        .unwrap();
+    let mut moved = clip.clone();
+    moved.group = "g".into();
+    assert!(store.update_permanent(&moved).unwrap());
+    moved.group.clone_from(&long_name);
+    assert!(store.update_permanent(&moved).unwrap());
+    moved.name.push('x');
+    assert!(store.update_permanent(&moved).is_err());
+    assert!(store.delete_permanent(clip.id).unwrap());
 }

@@ -21,6 +21,7 @@ use crate::error::{BackendKind, CoreError};
 use crate::hash::spelling_hashes;
 use crate::model::{Clip, PermanentClip, PermanentKind, Rev};
 use crate::policy::Limits;
+use crate::transfer::record::{MAX_NAME_CHARS, MAX_PERMANENT_BYTES};
 use crate::transfer::TransferError;
 
 #[path = "compact_index.rs"]
@@ -426,6 +427,45 @@ fn validate_perm_fields(
         });
     }
     Ok((group.to_string(), name.to_string()))
+}
+
+/// A name or text is saved only if an import would take it. Only what is new
+/// is checked: what is already longer stays usable.
+fn check_perm_name(what: &str, name: &str) -> Result<(), CoreError> {
+    if name.chars().nth(MAX_NAME_CHARS).is_some() {
+        return Err(CoreError::Config {
+            message: format!("{what} is longer than {MAX_NAME_CHARS} characters"),
+        });
+    }
+    Ok(())
+}
+
+/// [`check_perm_name`] for a group, which may hold more clips however long
+/// its name is once it exists.
+fn check_perm_group(conn: &Connection, group: &str) -> Result<(), CoreError> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM perm_groups WHERE name=?1)",
+            params![group],
+            |r| r.get(0),
+        )
+        .map_err(|e| db_err(&e))?;
+    if exists {
+        return Ok(());
+    }
+    check_perm_name("permanent group name", group)
+}
+
+fn check_perm_text(body: &str, js: Option<&str>) -> Result<(), CoreError> {
+    if body.len() + js.map_or(0, str::len) > MAX_PERMANENT_BYTES {
+        return Err(CoreError::Config {
+            message: format!(
+                "permanent text is larger than {} KiB",
+                MAX_PERMANENT_BYTES / 1024
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// Normalise an optional hotkey: trimmed, empty becomes `None`.
@@ -3506,6 +3546,8 @@ impl Store {
             return Err(readonly_err());
         }
         let (group, name) = validate_perm_fields(group, name, body, kind, js)?;
+        check_perm_name("permanent name", &name)?;
+        check_perm_text(body, js.filter(|js| !js.trim().is_empty()))?;
         let hotkey = norm_hotkey(hotkey);
         let kind_text = saved_kind(kind)?;
         let clip = PermanentClip {
@@ -3528,6 +3570,7 @@ impl Store {
         };
         let conn = self.lock();
         let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
+        check_perm_group(&tx, &clip.group)?;
         if let Some(hk) = &clip.hotkey {
             let dup: bool = tx
                 .query_row(
@@ -3680,22 +3723,33 @@ impl Store {
         let hotkey = norm_hotkey(clip.hotkey.as_deref());
         let conn = self.lock();
         let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
-        let existing: Option<(String, i64, String)> = {
-            let mut stmt = tx
-                .prepare("SELECT rev_dev, rev_ctr, grp FROM permanents WHERE id=?1")
-                .map_err(|e| db_err(&e))?;
-            let rows: Vec<(String, i64, String)> = stmt
-                .query_map(params![clip.id.to_string()], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })
-                .map_err(|e| db_err(&e))?
-                .collect::<Result<_, _>>()
-                .map_err(|e| db_err(&e))?;
-            rows.into_iter().next()
-        };
+        let existing: Option<(String, i64, String)> = tx
+            .query_row(
+                "SELECT rev_dev, rev_ctr, grp FROM permanents WHERE id=?1",
+                params![clip.id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| db_err(&e))?;
         let Some((dev, ctr, old_group)) = existing else {
             return Ok(false);
         };
+        let (old_name, old_body, old_js): (String, String, Option<String>) = tx
+            .query_row(
+                "SELECT name, body, js FROM permanents WHERE id=?1",
+                params![clip.id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|e| db_err(&e))?;
+        if name != old_name.trim() {
+            check_perm_name("permanent name", &name)?;
+        }
+        if group != old_group {
+            check_perm_group(&tx, &group)?;
+        }
+        if clip.body != old_body || clip.js != old_js {
+            check_perm_text(&clip.body, clip.js.as_deref())?;
+        }
         if let Some(hk) = &hotkey {
             let dup: bool = tx
                 .query_row(
@@ -3827,8 +3881,9 @@ impl Store {
                 message: "permanent group must be non-empty without control characters".to_string(),
             });
         }
-        let n = self
-            .lock()
+        let conn = self.lock();
+        check_perm_group(&conn, name)?;
+        let n = conn
             .execute(
                 "INSERT OR IGNORE INTO perm_groups(name, system) VALUES(?1, ?2)",
                 params![name, system],
