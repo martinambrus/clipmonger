@@ -154,8 +154,10 @@ impl BarState {
             native.show(window);
             self.shown = true;
             self.slot.deadline.at(Instant::now());
-            // A window manager may place a window anew when it is mapped.
-            move_to(window, layout);
+            // A window manager may place a window anew when it is mapped. The
+            // place read back can still be the one before that, so it is not
+            // compared.
+            window.set_outer_position(PhysicalPosition::new(layout.rect.x, layout.rect.y));
         } else if !show && self.shown {
             native.hide(window);
             self.shown = false;
