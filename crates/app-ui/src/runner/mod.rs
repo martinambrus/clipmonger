@@ -22,7 +22,10 @@ mod windows_popup;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use egui::{ClippedPrimitive, Color32, Context, RawInput, ViewportEvent, ViewportId, ViewportInfo};
+use egui::{
+    ClippedPrimitive, Color32, Context, RawInput, ViewportCommand, ViewportEvent, ViewportId,
+    ViewportInfo,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::WindowEvent;
@@ -120,6 +123,18 @@ pub trait App {
     fn take_settings_raise(&mut self) -> bool {
         false
     }
+
+    /// Wayland: the popup got a new window, at the configured size.
+    fn popup_window_created(&mut self) {}
+
+    /// Wayland: the new popup window does not have the size of its contents
+    /// yet.
+    fn popup_unsized(&self) -> bool {
+        false
+    }
+
+    /// Wayland: the popup window put up its first frame.
+    fn popup_window_shown(&mut self) {}
 
     /// Whether placement needs fresh desktop context.
     fn wants_desktop_context(&self) -> bool {
@@ -335,6 +350,9 @@ struct Host {
     /// frame callbacks from `KWin` but not its buffers back, so a window that
     /// lost focus paints once more and then waits for focus.
     focus: Focus,
+    /// Wayland popup: until then no frame goes out while the window is not
+    /// sized for its contents, so that no other size is ever on screen.
+    hold_until: Option<Instant>,
     /// An IME composition is in progress (a non-empty preedit arrived and
     /// no commit or empty preedit has ended it yet). See [`ime_forward`].
     ime_composing: bool,
@@ -355,6 +373,20 @@ impl Focus {
     fn paintable(self, frame_throttle: bool, awaiting_frame: bool) -> bool {
         !(awaiting_frame || frame_throttle && matches!(self, Self::Lost { paints } if paints >= 1))
     }
+}
+
+/// Longest a new popup stays unshown for its size (a list still loading),
+/// and how soon the next pass runs meanwhile.
+const FIRST_FRAME_HOLD: Duration = Duration::from_millis(250);
+const FIRST_FRAME_STEP: Duration = Duration::from_millis(4);
+
+/// Whether this frame stays back: its window is about to take another size.
+fn keep_back(until: Instant, now: Instant, waiting: bool, commands: &[ViewportCommand]) -> bool {
+    now < until
+        && (waiting
+            || commands
+                .iter()
+                .any(|command| matches!(command, ViewportCommand::InnerSize(_))))
 }
 
 /// A throttled frame went out: hold further painting until its frame
@@ -740,19 +772,32 @@ fn run_slot_pass<A: App>(app: &mut A, slot: &mut Slot, kind: WindowKind, paintab
         }
         let primitives = ctx.tessellate(shapes, pixels_per_point);
         let clear = ctx.global_style().visuals.panel_fill;
-        if let Some(host) = slot.host.as_mut() {
-            let size = host.window.inner_size();
-            host.present(
-                &mut slot.rasterizer,
-                size,
-                pixels_per_point,
-                clear,
-                &primitives,
-            );
-        }
-        viewport_output
+        let commands = viewport_output
             .remove(&ViewportId::ROOT)
-            .map(|viewport| viewport.commands)
+            .map(|viewport| viewport.commands);
+        if let Some(host) = slot.host.as_mut() {
+            let now = Instant::now();
+            let asked = commands.as_deref().unwrap_or_default();
+            if host
+                .hold_until
+                .is_some_and(|until| keep_back(until, now, app.popup_unsized(), asked))
+            {
+                slot.deadline.at(now + FIRST_FRAME_STEP);
+            } else {
+                let size = host.window.inner_size();
+                host.present(
+                    &mut slot.rasterizer,
+                    size,
+                    pixels_per_point,
+                    clear,
+                    &primitives,
+                );
+                if host.hold_until.take().is_some() {
+                    app.popup_window_shown();
+                }
+            }
+        }
+        commands
     } else {
         let mut output = slot.run_logic(app, raw);
         if let Some(host) = slot.host.as_mut() {
@@ -1051,6 +1096,8 @@ impl<A: App> Runner<A> {
                 awaiting_frame: false,
                 redraw_after_frame: false,
                 focus: Focus::Never,
+                hold_until: (self.per_show && kind == WindowKind::Popup)
+                    .then(|| Instant::now() + FIRST_FRAME_HOLD),
                 ime_composing: false,
             })
         })();
@@ -1313,6 +1360,9 @@ impl<A: App> Runner<A> {
                 host.window.set_content_protected(protect);
                 self.popup.native_input.reset();
                 self.popup.host = Some(host);
+                if let Some(app) = self.app.as_mut() {
+                    app.popup_window_created();
+                }
             } else {
                 self.popup.host = None;
                 self.popup.native_input.reset();
@@ -2567,5 +2617,22 @@ mod native_input_tests {
             adapter.reset();
             assert_eq!(adapter.modifiers, egui::Modifiers::NONE);
         }
+    }
+}
+
+#[cfg(test)]
+mod first_frame_tests {
+    use super::{keep_back, Duration, Instant, ViewportCommand};
+
+    #[test]
+    fn a_frame_stays_back_while_the_window_is_to_be_resized() {
+        let now = Instant::now();
+        let until = now + Duration::from_millis(1);
+        let resize = [ViewportCommand::InnerSize(egui::vec2(480.0, 200.0))];
+        assert!(keep_back(until, now, true, &[]));
+        assert!(keep_back(until, now, false, &resize));
+        assert!(!keep_back(until, now, false, &[ViewportCommand::Focus]));
+        // Never for longer than the hold.
+        assert!(!keep_back(until, until, true, &resize));
     }
 }

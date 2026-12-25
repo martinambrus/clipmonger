@@ -219,6 +219,10 @@ impl Rig {
 
     /// Answer the request for a desktop snapshot as the runner does.
     fn snapshot(&mut self) {
+        self.snapshot_where(true);
+    }
+
+    fn snapshot_where(&mut self, supports_global_position: bool) {
         assert!(self.app.wants_desktop_context(), "no snapshot asked for");
         let monitors = [(MAIN, 1.0), (RIGHT, 1.0)];
         let anchor = self
@@ -231,10 +235,44 @@ impl Rig {
             current_monitor: Some(MAIN),
             primary_monitor: Some(MAIN),
             popup_physical_size: (480, 360),
-            supports_global_position: true,
+            supports_global_position,
             destination_scale: 1.0,
             anchor,
         });
+    }
+
+    /// The sizes one growth of the popup to `height` points asks for, with a
+    /// window `window` points high.
+    fn resize(&mut self, window: f32, height: f32) -> Vec<(i32, i32)> {
+        self.app.popup_fit = Some((480.0, height));
+        let app = &mut self.app;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(480.0, window),
+            )),
+            ..egui::RawInput::default()
+        };
+        let mut output = self.ctx.run_ui(input, |ui| app.grow_popup(ui.ctx()));
+        output.textures_delta.clear();
+        #[expect(clippy::cast_possible_truncation, reason = "whole test pixels")]
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                ViewportCommand::InnerSize(size) => Some((size.x as i32, size.y as i32)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A popup the compositor places, as on Wayland.
+    fn unplaceable() -> Self {
+        let mut rig = Self::new();
+        rig.mode("center");
+        rig.snapshot_where(false);
+        rig.pass(Vec::new());
+        rig
     }
 
     /// A centred popup that has been placed.
@@ -311,6 +349,17 @@ fn the_first_popup_takes_a_measured_size_that_is_smaller() {
     assert_eq!(rig.grow(200.0), [(720, 440)]);
     // From then on an open popup only grows.
     assert_eq!(rig.grow(150.0), []);
+}
+
+/// A new Wayland window has the configured size, also when the list measured
+/// for an earlier one is shorter.
+#[test]
+fn a_new_wayland_popup_takes_a_measured_size_that_is_smaller() {
+    let mut rig = Rig::unplaceable();
+    assert!(rig.app.popup_unsized());
+    assert_eq!(rig.resize(360.0, 200.0), [(480, 200)]);
+    assert!(!rig.app.popup_unsized());
+    assert_eq!(rig.resize(200.0, 150.0), []);
 }
 
 fn past_the_grace() {
@@ -472,4 +521,19 @@ fn quitting_with_the_popup_open_stores_the_dropped_spot() {
     let Rig { app, profile, .. } = rig;
     drop(app);
     assert_eq!(popup_position::load(&profile.0), Some((100, 200)));
+}
+
+/// Once a frame is on screen the window only grows, until the runner makes a
+/// new one.
+#[test]
+fn a_shown_wayland_popup_shrinks_only_in_a_new_window() {
+    let mut rig = Rig::unplaceable();
+    rig.app.popup_window_shown();
+    assert!(!rig.app.popup_unsized());
+    assert_eq!(rig.resize(360.0, 200.0), []);
+    rig.app.popup_window_created();
+    assert!(rig.app.popup_unsized());
+    rig.snapshot_where(false);
+    rig.pass(Vec::new());
+    assert_eq!(rig.resize(360.0, 200.0), [(480, 200)]);
 }
