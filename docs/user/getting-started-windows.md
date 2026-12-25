@@ -126,8 +126,9 @@ asks **Enable Clipmonger in admin windows?**
 Two more rules:
 
 - Open the popup with the hotkey when you want to paste into an
-  administrator window. A popup opened from the tray icon or from
-  `clipmonger-cli show-popup` refuses that paste and shows why.
+  administrator window. The clipboard bar, and a popup opened from the tray
+  icon, a screen edge or `clipmonger-cli show-popup`, refuse that paste and
+  show why.
 - If Clipmonger itself runs as administrator (for example under the
   built-in Administrator account), it pastes into those windows directly and
   asks nothing.
