@@ -290,6 +290,45 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- **Paste as plain text** and `[CLIPBRD]` no longer give an earlier text after the
+  clipboard was emptied, after its program quit (X11), or after a copy that is
+  kept out or cannot be read (GNOME).
+
+- A copy that is replaced while Clipmonger reads it is no longer mixed with, or
+  stored as, the later one, also when that one comes from an ignored app or is
+  marked as a password. macOS and X11.
+
+- Copying a text again right after Clipmonger pasted it is recorded again.
+
+- Pins changed in the popup or with the command line show in the clipboard bar.
+
+- macOS: opening the app again brings Clipmonger back after its window process
+  stopped, and the popup is placed right on screens of different scale.
+
+- The first popup after the start fits its clips, and on X11 it stays clear of
+  the panels. On Wayland a short list opens short, without changing size.
+
+- Settings › **About and Help** says in words what works on this system. On Linux
+  it no longer lists the tray as unavailable.
+
+- `clipmonger --help` lists the options, and an unknown option is an error
+  instead of opening the popup.
+
+- Windows: the tray tooltip stays after Explorer restarts.
+
+- **Logging level** works.
+
+- Large permanent clips are found by searching for text anywhere in them.
+
+- Deleting the last clip of a history page shows the page before it.
+
+- Key hints are readable in the dark theme.
+
+- A notice about failed recording or saving is not lost when no window is there
+  to show it.
+
+- The lists before an import or a reset name choices as the Settings tabs do.
+
 - Pausing from a hotkey or `clipmonger-cli`, and the new order after a paste,
   show in the app at once.
 
