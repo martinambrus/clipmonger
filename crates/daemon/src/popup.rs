@@ -1715,6 +1715,79 @@ mod tests {
         }
     }
 
+    /// A pointer resting in the top left corner.
+    struct Resting;
+
+    impl crate::edge_trigger::Sampler for Resting {
+        fn sample(&mut self) -> Option<clipmonger_platform::types::PointerSample> {
+            Some(clipmonger_platform::types::PointerSample {
+                monitors: vec![(0, 0, 1920, 1080)],
+                ..Default::default()
+            })
+        }
+
+        fn fullscreen(&mut self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pointer_resting_in_the_corner_requests_the_popup_once() {
+        let (state, sock, _) = served("edge-trigger").await;
+        let stream = subscribe(&sock);
+        let opened = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&opened);
+        let fired = Arc::new(AtomicUsize::new(0));
+        let in_thread = Arc::clone(&fired);
+        state.start_edge_trigger_with(
+            Box::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Some(Box::new(Resting))
+            }),
+            move |state| {
+                in_thread.fetch_add(1, Ordering::SeqCst);
+                let mut draw = || -> Result<u64, clipmonger_core::entropy::Error> {
+                    panic!("the screen edge draws no gesture")
+                };
+                state.trigger_popup_with(
+                    PopupSource::CliRequest,
+                    Instant::now(),
+                    |_| (Some(0x77), false),
+                    &mut draw,
+                );
+            },
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            opened.load(Ordering::SeqCst),
+            0,
+            "off: the pointer is not read"
+        );
+        let mut config = clipmonger_core::Config::default();
+        config.popup.edge_trigger = "top_left".into();
+        config.popup.edge_delay_ms = 100;
+        state.set_config(config);
+        let (stream, show) = next_show(stream, Duration::from_secs(5)).expect("show");
+        assert_eq!(
+            (show.source.as_str(), show.target, show.gesture, show.toggle),
+            ("request", Some(0x77), None, false)
+        );
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "once per visit");
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        // Off and on again: the pointer is read again at once.
+        let mut config = clipmonger_core::Config::default();
+        state.set_config(config.clone());
+        std::thread::sleep(Duration::from_millis(100));
+        config.popup.edge_trigger = "top_left".into();
+        config.popup.edge_delay_ms = 100;
+        state.set_config(config);
+        let (stream, _) = next_show(stream, Duration::from_secs(2)).expect("show");
+        drop(stream);
+        assert_eq!(fired.load(Ordering::SeqCst), 2);
+        assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn request_without_ui_is_held_starts_one_ui_and_reaches_it() {
         let (state, sock, launches) = served("held").await;

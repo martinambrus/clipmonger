@@ -29,6 +29,8 @@ pub mod monitor;
 #[cfg(unix)]
 pub mod paste;
 #[cfg(unix)]
+pub mod pointer;
+#[cfg(unix)]
 mod selection_watch;
 #[cfg(unix)]
 mod session;

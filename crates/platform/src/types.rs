@@ -110,6 +110,19 @@ pub struct CaptureEvent {
 /// Multi-format clipboard payload: `(mime, bytes)` pairs.
 pub type PayloadMap = Vec<(String, Vec<u8>)>;
 
+/// Where the pointer is and what is around it, for the screen-edge trigger.
+/// Physical pixels, points on macOS.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PointerSample {
+    pub x: i32,
+    pub y: i32,
+    /// Any mouse button is held.
+    pub button_down: bool,
+    /// `(x, y, width, height)` of at least the monitor under the pointer and
+    /// of any that continues past one of its edges.
+    pub monitors: Vec<(i32, i32, i32, i32)>,
+}
+
 /// Paste destination captured BEFORE the popup opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PasteTarget {

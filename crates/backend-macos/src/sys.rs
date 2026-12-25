@@ -9,6 +9,10 @@
 use std::ffi::c_void;
 
 use clipmonger_platform::types::{Error, Result};
+use objc2::msg_send;
+use objc2::rc::{autoreleasepool, Retained};
+use objc2::runtime::AnyObject;
+use objc2_foundation::{NSArray, NSNumber, NSRect, NSString};
 
 type CFTypeRef = *const c_void;
 /// Toll-free bridged to `NSString`.
@@ -303,4 +307,73 @@ pub(crate) fn post_unicode(units: &[u16]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+    fn CGDisplayBounds(display: u32) -> NSRect;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> CFTypeRef;
+}
+
+/// `(x, y, width, height)` of each active display, in points.
+pub(crate) fn display_bounds() -> Vec<(f64, f64, f64, f64)> {
+    let mut displays = [0u32; 16];
+    let mut count = 0;
+    // Safety: the list has room for the 16 entries asked for.
+    if unsafe { CGGetActiveDisplayList(16, displays.as_mut_ptr(), &raw mut count) } != 0 {
+        return Vec::new();
+    }
+    displays
+        .iter()
+        .take(count as usize)
+        .map(|&display| {
+            // Safety: a plain query about a listed display.
+            let r = unsafe { CGDisplayBounds(display) };
+            (r.origin.x, r.origin.y, r.size.width, r.size.height)
+        })
+        .collect()
+}
+
+/// Layer and bounds of each window on screen, front to back, without the
+/// desktop. Neither needs the Screen Recording permission; names would.
+pub(crate) fn windows_on_screen() -> Vec<(i64, (f64, f64, f64, f64))> {
+    // `kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements`.
+    const ON_SCREEN: u32 = 1 | 16;
+    autoreleasepool(|_| {
+        // Safety: no window to be relative to; the array is owned by us.
+        let list = unsafe { CGWindowListCopyWindowInfo(ON_SCREEN, 0) };
+        if list.is_null() {
+            return Vec::new();
+        }
+        let (layer, bounds) = (
+            NSString::from_str("kCGWindowLayer"),
+            NSString::from_str("kCGWindowBounds"),
+        );
+        let sides = ["X", "Y", "Width", "Height"].map(NSString::from_str);
+        // Safety: a CFArray of CFDictionary is toll-free bridged, and lives
+        // until the release below.
+        let windows: &NSArray<AnyObject> = unsafe { &*list.cast() };
+        let found = windows
+            .iter()
+            .filter_map(|window| {
+                // Safety: the documented types of the two entries.
+                let number: Option<Retained<NSNumber>> =
+                    unsafe { msg_send![&*window, objectForKey: &*layer] };
+                let area: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![&*window, objectForKey: &*bounds] };
+                let area = area?;
+                let [x, y, w, h] = sides.each_ref().map(|side| {
+                    // Safety: the bounds dictionary holds numbers.
+                    let value: Option<Retained<NSNumber>> =
+                        unsafe { msg_send![&*area, objectForKey: &**side] };
+                    value.map_or(0.0, |value| value.doubleValue())
+                });
+                Some((number?.longLongValue(), (x, y, w, h)))
+            })
+            .collect();
+        // Safety: from a Copy function, released once, after its last use.
+        unsafe { CFRelease(list) };
+        found
+    })
 }

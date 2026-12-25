@@ -2,7 +2,7 @@
 //! message, so a hung program cannot stall the caller.
 
 /// The taskbar and the desktop: in front, but no program to open over.
-const SHELL_CLASSES: [&str; 4] = [
+pub(crate) const SHELL_CLASSES: [&str; 4] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",

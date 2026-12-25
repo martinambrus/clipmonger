@@ -24,6 +24,7 @@ pub mod monitor;
 pub mod panel;
 pub mod paste;
 pub mod plist;
+pub mod pointer;
 pub mod text;
 pub mod transfer;
 pub mod ui;

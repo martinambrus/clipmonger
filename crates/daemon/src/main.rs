@@ -1407,6 +1407,8 @@ async fn async_main(args: Vec<String>) {
     .with_guard(ui_subscribe_guard());
     state.attach_event_hub(hub.clone());
     state.set_ui_launcher(ui_launcher(profile.clone()));
+    // After the launcher: a popup asked for at once may have to start the UI.
+    state.start_edge_trigger();
     // Autostart: exactly one daemon-owned service, independent of display backend selection.
     // Portable performs ZERO manager calls; feature/platform unsupported => unavailable.
     // Startup false => zero OS writes; startup true => enable exactly once.

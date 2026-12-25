@@ -32,6 +32,7 @@ pub mod live;
 pub mod monitor;
 pub mod optout;
 pub mod paste;
+pub mod pointer;
 #[cfg(any(windows, test))]
 mod pump_startup;
 pub mod sys;
