@@ -9180,7 +9180,7 @@ impl DaemonState {
                 return result;
             }
             let _ = params;
-            let result = self.paste_wayland_payloads(payloads);
+            let result = self.paste_wayland_payloads(payloads, params);
             if result.is_ok() {
                 self.bump_recency(clip.0);
             }
@@ -9382,9 +9382,25 @@ impl DaemonState {
         Ok(serde_json::json!({"pasted": true}))
     }
 
+    /// Whether the window that `params` name by its activation count is still
+    /// in front; true where they name none.
+    #[cfg(linux_wayland)]
+    pub(crate) fn focus_kept(&self, params: &Value) -> bool {
+        let Some(since) = params.get("focus").and_then(Value::as_u64) else {
+            return true;
+        };
+        self.focus
+            .lock()
+            .is_ok_and(|focus| !focus.own_active && focus.changes == since)
+    }
+
     /// Deliver payloads through the Wayland backend and report its toast.
     #[cfg(linux_wayland)]
-    fn paste_wayland_payloads(&self, payloads: &[(String, Vec<u8>)]) -> Result<Value, IpcError> {
+    fn paste_wayland_payloads(
+        &self,
+        payloads: &[(String, Vec<u8>)],
+        params: &Value,
+    ) -> Result<Value, IpcError> {
         let method = self.wayland_paste_method();
         paste_methods::route_wayland_method(
             method,
@@ -9395,7 +9411,7 @@ impl DaemonState {
                 Ok(result)
             },
             || {
-                self.paste_wayland_injected(payloads, method, &|| true)
+                self.paste_wayland_injected(payloads, method, &|| self.focus_kept(params))
                     .map(|(result, _)| result)
             },
         )

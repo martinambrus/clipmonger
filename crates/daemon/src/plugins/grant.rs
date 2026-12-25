@@ -100,18 +100,12 @@ pub(super) fn bind(
 /// Whether the window the grant was made for is still in front, as far as the
 /// daemon and not the paste has to look.
 pub(super) fn still_there(state: &DaemonState, grant: &Grant) -> bool {
-    let Some(since) = grant.focus else {
-        return true;
-    };
     #[cfg(linux_wayland)]
-    return state
-        .focus
-        .lock()
-        .is_ok_and(|focus| !focus.own_active && focus.changes == since);
-    // No other desktop makes such a grant.
+    return state.focus_kept(&serde_json::json!({"focus": grant.focus}));
+    // No other desktop makes a grant that needs it.
     #[cfg(not(linux_wayland))]
     {
-        let _ = (state, since);
-        false
+        let _ = state;
+        grant.focus.is_none()
     }
 }
