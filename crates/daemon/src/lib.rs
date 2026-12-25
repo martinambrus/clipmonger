@@ -8754,9 +8754,7 @@ impl DaemonState {
             deliver(clip, &target, payloads)
                 .map_err(|e| IpcError::new("unavailable", e.to_string()))?;
             // A queued clip moves up as any pasted one; other ids match none.
-            if let Some(store) = self.store_read()?.as_ref() {
-                let _ = store.bump_clip(clip.0, recency_ms());
-            }
+            self.bump_recency(clip.0);
             Ok(())
         });
         if result.is_ok() {
@@ -9023,10 +9021,7 @@ impl DaemonState {
                         );
                     }
                     if res.is_ok() {
-                        let _ = self
-                            .store_read()?
-                            .as_ref()
-                            .and_then(|st| st.bump_clip(clip.0, recency_ms()).ok());
+                        self.bump_recency(clip.0);
                     }
                     return res;
                 }
@@ -9051,10 +9046,7 @@ impl DaemonState {
                     IpcError::new("backend", format!("paste.execute: {e}"))
                 }
             })?;
-            let _ = self
-                .store_read()?
-                .as_ref()
-                .and_then(|st| st.bump_clip(clip.0, recency_ms()).ok());
+            self.bump_recency(clip.0);
             Ok(serde_json::json!({"pasted": true}))
         }
         // Only a daemon running the live X11 backend pastes through it: a
@@ -9068,20 +9060,14 @@ impl DaemonState {
             if let Some(result) = self.paste_via_extension(payloads) {
                 if result.is_ok() {
                     self.wrote_by_extension(payloads);
-                    let _ = self
-                        .store_read()?
-                        .as_ref()
-                        .and_then(|store| store.bump_clip(clip.0, recency_ms()).ok());
+                    self.bump_recency(clip.0);
                 }
                 return result;
             }
             let _ = params;
             let result = self.paste_wayland_payloads(payloads);
             if result.is_ok() {
-                let _ = self
-                    .store_read()?
-                    .as_ref()
-                    .and_then(|store| store.bump_clip(clip.0, recency_ms()).ok());
+                self.bump_recency(clip.0);
             }
             result
         }
@@ -9203,10 +9189,7 @@ impl DaemonState {
                 self.restore_numbered(sequence);
             }
         }
-        let _ = self
-            .store_read()?
-            .as_ref()
-            .and_then(|store| store.bump_clip(clip.0, recency_ms()).ok());
+        self.bump_recency(clip.0);
         Ok(serde_json::json!({"pasted": true}))
     }
 
@@ -9280,10 +9263,7 @@ impl DaemonState {
                 IpcError::new("unavailable", format!("paste.execute: {e}"))
             }
         })?;
-        let _ = self
-            .store_read()?
-            .as_ref()
-            .and_then(|store| store.bump_clip(clip.0, recency_ms()).ok());
+        self.bump_recency(clip.0);
         Ok(serde_json::json!({"pasted": true}))
     }
 

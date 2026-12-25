@@ -109,6 +109,20 @@ impl DaemonState {
         self.publish_event(HISTORY_CHANGED_TOPIC);
     }
 
+    /// Move a pasted or copied clip to the top and tell `history.changed`
+    /// subscribers: the clipboard bar lists the newest clips first. An id
+    /// that names no history clip changes nothing.
+    pub(crate) fn bump_recency(&self, id: uuid::Uuid) {
+        let moved = self.store_read().is_ok_and(|store| {
+            store
+                .as_ref()
+                .is_some_and(|store| store.bump_clip(id, super::recency_ms()).unwrap_or(false))
+        });
+        if moved {
+            self.notify_history_changed();
+        }
+    }
+
     /// Tell `history.changed` subscribers which clips were deleted, so that
     /// an open popup takes them out and keeps its place.
     pub(crate) fn notify_history_deleted(&self, ids: &[uuid::Uuid]) {
@@ -2698,6 +2712,58 @@ mod tests {
         assert!(
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "only a change of the pause state pushes"
+        );
+    }
+
+    /// The history is listed newest first, and a paste moves its clip up.
+    #[cfg(linux_x11)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paste_that_moves_a_clip_up_pushes_history_changed() {
+        let (state, sock, _) = served("paste-history").await;
+        let chord = "ctrl+alt+q";
+        state.config.lock().unwrap().popup.queue_hotkey = chord.to_string();
+        let payload = |text: &str| vec![("text/plain".to_string(), text.as_bytes().to_vec())];
+        assert!(state.ingest_capture("test", false, &payload("older")));
+        assert!(state.ingest_capture("test", false, &payload("newer")));
+        let list = |state: &DaemonState| state.handle("history.list", &json!({})).expect("list");
+        let older = list(&state)["clips"][1]["id"].clone();
+        state
+            .handle("paste.queue_start", &json!({"clips": [older]}))
+            .expect("queue");
+        let mut stream = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[HISTORY_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+
+        state.press_x11_with(
+            crate::PASTE_QUEUE_ID,
+            chord,
+            || {
+                Ok(clipmonger_platform::types::PasteTarget {
+                    app: clipmonger_platform::types::AppId {
+                        exe: "editor".into(),
+                        title_hash: 0,
+                    },
+                    window_title_hash: 0,
+                    handle: clipmonger_platform::types::PlatformHandle::X11Window(7),
+                    captured_ms: 0,
+                })
+            },
+            &mut || true,
+            || Ok(()),
+            |_| true,
+            |_, _, _| Ok(()),
+        );
+
+        assert_eq!(list(&state)["clips"][0]["id"], older, "the clip moved up");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(stream.next_event().map(|(method, _)| method));
+        });
+        let event = rx.recv_timeout(Duration::from_secs(2));
+        assert_eq!(
+            event.expect("an event").expect("event"),
+            HISTORY_CHANGED_TOPIC
         );
     }
 
