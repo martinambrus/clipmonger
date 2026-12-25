@@ -35,6 +35,8 @@ struct World {
     note_ready: bool,
     /// Set for a window that tells: it has a paste once asked this often.
     reads_after: Option<u32>,
+    /// Fail each paste after the text went out.
+    fail_paste: bool,
     polls_left: u32,
     /// When each entry of the log was made.
     times: Vec<Instant>,
@@ -148,6 +150,9 @@ impl MacroTarget for Fake {
         world.expected.clone_from(&text);
         world.note(format!("paste {text}"));
         world.polls_left = world.reads_after.unwrap_or(0);
+        if world.fail_paste {
+            return Err(StepError::Failed);
+        }
         Ok(())
     }
 
@@ -575,6 +580,17 @@ fn without_restore_a_window_that_cannot_tell_is_given_the_dwell() {
     assert_eq!(desk.run("[TOCLIPBOARD=0]"), ["running", "done"]);
     let world = world(&desk.world);
     let gap = world.when("write kept") - world.when("paste a");
+    assert!(gap >= Duration::from_millis(700), "{gap:?}");
+}
+
+#[test]
+fn a_failed_paste_is_given_the_time_to_be_read_before_the_restore() {
+    let desk = Desk::new("macro-failed-paste", &["kept"]);
+    configure_dwell(&desk.state, true, 700);
+    world(&desk.world).fail_paste = true;
+    assert_eq!(desk.run("a")[0], "running");
+    let world = world(&desk.world);
+    let gap = world.when("restore kept") - world.when("paste a");
     assert!(gap >= Duration::from_millis(700), "{gap:?}");
 }
 
