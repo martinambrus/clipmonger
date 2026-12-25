@@ -302,7 +302,12 @@ function t34Sent(frames: Envelope[]): Envelope[] {
 /** The reports of a copy, leaving out the word that there is nothing to take,
  * which carries nothing either. */
 function copies(frames: Envelope[]): Envelope[] {
-  return frames.filter(frame => !(frame.params as any)?.event?.nothing);
+  return frames.filter(frame => {
+    const { event, payloads } = (frame.params ?? {}) as any;
+    if (!event?.nothing) return true;
+    assert.deepEqual([event.offers, event.truncated, payloads], [[], [], {}]);
+    return false;
+  });
 }
 function flags(frames: Envelope[]): boolean[] {
   return frames.filter(f => f.method === 'capture.report').map(f => (f.params as { event: { initial: boolean } }).event.initial);
@@ -1065,9 +1070,9 @@ for (const answer of [null, '']) {
       assert.equal((f.relay as any).sensitiveTextHash, hash);
       ownerChanged!(); mimeRead = () => ['text/plain']; textRead = done => done(secret);
       await f.poll(); await f.poll();
-      assert.equal(f.frames.length, 3);
-      assert.ok(f.frames.every(frame => (frame.params as any).event.sensitive));
-      assert.ok(f.frames.every(frame => (frame.params as any).event.offers.length === 0));
+      assert.equal(copies(f.frames).length, 3);
+      assert.ok(copies(f.frames).every(frame => (frame.params as any).event.sensitive));
+      assert.ok(copies(f.frames).every(frame => (frame.params as any).event.offers.length === 0));
     } finally { f.relay.stop(); }
   });
 }
@@ -1335,7 +1340,7 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded'] as const
       const f = fixture();
       try {
         if (!startup) { await f.poll(); text = 'later password'; ownerChanged!(); }
-        const before = f.frames.length;
+        const before = copies(f.frames).length;
         f.connection.state = state;
         // Privacy must also run when transport failures have paused delivery.
         for (let i = 0; i < 3; i++) f.connection.recordFailure(new TransportError('offline'));
@@ -1345,7 +1350,7 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded'] as const
         let builds = 0;
         ipc.nextId = () => { builds++; return nextId(); };
         await f.poll();
-        assert.equal(f.frames.length, before);
+        assert.equal(copies(f.frames).length, before);
         assert.equal(builds, 0);
         assert.deepEqual(contentReads, []);
         assert.equal(f.connection.capturePaused, true);
@@ -1357,7 +1362,7 @@ for (const state of ['Disconnected', 'Connecting', 'Hello', 'Degraded'] as const
         assert.deepEqual(contentReads, []);
         f.connection.handleHelloOk();
         await f.poll(); await f.poll();
-        const reports = f.frames.slice(before);
+        const reports = copies(f.frames).slice(before);
         assert.equal(reports.length, 1);
         assert.deepEqual(flags(reports), [startup]);
         const params = reports[0].params as any;
@@ -1428,8 +1433,8 @@ test('a pending offline privacy marker retries with its startup flag after the h
     await f.poll();
     f.recover(); f.reconnect();
     await f.poll(); await f.poll();
-    assert.deepEqual(flags(f.frames), [true, true]);
-    assert.ok(f.frames.every(frame => (frame.params as any).event.sensitive));
+    assert.deepEqual(flags(copies(f.frames)), [true, true]);
+    assert.ok(copies(f.frames).every(frame => (frame.params as any).event.sensitive));
     assert.equal((f.relay as any).pendingReport, null);
   } finally { f.relay.stop(); }
 });
@@ -2623,7 +2628,7 @@ test('t19 sensitive read retries after its marker was already delivered', async 
     assert.equal((f.relay as any).sensitiveTextHash, createHash('sha256').update('retried secret').digest('hex'));
     ownerChanged!(); mimeRead = () => ['text/plain']; textRead = done => done('retried secret');
     await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
     assert.equal((f.frames[0].params as any).event.sensitive, true);
   } finally { f.relay.stop(); }
 });
@@ -2655,7 +2660,7 @@ test('t19 oversized secrets are bounded, hashed natively and recognised on re-of
     assert.ok((f.relay as any).sensitiveTextHash?.endsWith(':oversize'));
     ownerChanged!(); mimeRead = () => ['text/plain;charset=utf-8'];
     await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
     assert.deepEqual(payloadMap((f.frames[0].params as any).payloads), {});
   } finally { f.relay.stop(); }
 });
@@ -2670,7 +2675,7 @@ test('t19 a second offline hinted copy without owner signals replaces its hash',
     assert.equal((f.relay as any).sensitiveTextHash, createHash('sha256').update(text).digest('hex'));
     mimeRead = () => ['text/plain']; f.connection.handleHelloOk();
     await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
     assert.equal((f.frames[0].params as any).event.sensitive, true);
   } finally { f.relay.stop(); }
 });
@@ -2683,14 +2688,14 @@ test('t19 Ready local pause still observes secrets before their owner exits', as
   try {
     await f.poll();
     assert.equal(textReads, 1);
-    assert.equal(f.frames.length, 0);
+    assert.equal(copies(f.frames).length, 0);
     assert.equal(f.connection.capturePaused, true);
     ownerChanged!(); mimeRead = () => ['text/plain', 'image/png'];
     await f.poll();
     assert.equal(textReads, 1); assert.deepEqual(contentReads, []);
     f.clock.advance(30000);
     await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
     assert.equal((f.frames[0].params as any).event.sensitive, true);
   } finally { f.relay.stop(); }
 });
@@ -2849,12 +2854,12 @@ test('t19 sensitive observation never falls back to unbounded St reads', async (
     assert.equal(textReads, 0, 'unbounded get_text must never read a hinted secret');
     ownerChanged!(); mimeRead = () => ['text/plain'];
     for (let i = 0; i < 3; i++) await f.poll();
-    assert.equal(f.frames.length, 1, 'capture stays closed when the hinted identity is unavailable');
+    assert.equal(copies(f.frames).length, 1, 'capture stays closed when the hinted identity is unavailable');
     assert.equal((f.frames[0].params as any).event.sensitive, true);
     f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
     await f.poll(); mimeRead = () => ['text/plain;charset=utf-8', 'text/html'];
     text = 'ordinary copy after known self-write'; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 1, 'a self-write cannot identify the unread password or release its text refusal');
+    assert.equal(copies(f.frames).length, 1, 'a self-write cannot identify the unread password or release its text refusal');
     assert.equal(textReads, 0);
     assert.deepEqual(contentReads, []);
   } finally { display.get_selection = selection; f.relay.stop(); }
@@ -2872,7 +2877,7 @@ test('t19 raising max_bytes cannot expose an oversized secret on re-offer', asyn
     await f.poll();
     ownerChanged!(); mimeRead = () => ['text/plain;charset=utf-8']; diff.maxBytes = 100;
     await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 1, 'compare using the original secret prefix bound');
+    assert.equal(copies(f.frames).length, 1, 'compare using the original secret prefix bound');
     assert.deepEqual(payloadMap((f.frames[0].params as any).payloads), {});
   } finally { f.relay.stop(); }
 });
@@ -2890,7 +2895,7 @@ test('t19 config change during a sensitive transfer retains the original prefix 
     await f.poll();
     ownerChanged!(); mimeRead = () => ['text/plain;charset=utf-8'];
     await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
   } finally { f.relay.stop(); }
 });
 
@@ -2905,7 +2910,7 @@ for (const failures of [1, 5]) {
       for (const value of ['ordinary A', 'ordinary B', 'ordinary C']) {
         text = value; ownerChanged!(); await f.poll();
       }
-      assert.equal(f.frames.length, 1, 'unidentified password memory refuses ordinary text throughout the hour');
+      assert.equal(copies(f.frames).length, 1, 'unidentified password memory refuses ordinary text throughout the hour');
       assert.equal(textReads, Math.min(failures, 3));
       assert.deepEqual(contentReads, []);
     } finally { f.relay.stop(); }
@@ -3182,9 +3187,9 @@ test('fix1 item10 owner replacement during hinted read cannot poison the secret 
     };
     await f.poll();
     assert.equal((f.relay as any).sensitiveTextHash, previous);
-    assert.equal(f.frames.length, 1, 'stale sensitive observation must not be delivered');
+    assert.equal(copies(f.frames).length, 1, 'stale sensitive observation must not be delivered');
     boundedTransfer = null; await f.poll();
-    assert.equal(f.frames.length, 1, 'the interrupted hinted identity stays private');
+    assert.equal(copies(f.frames).length, 1, 'the interrupted hinted identity stays private');
   } finally { f.relay.stop(); }
 });
 
@@ -3393,10 +3398,10 @@ test('fix3 item7 secret identity expires after one monotonic hour across relay r
     f.relay.stop(); replacement = new CaptureRelay(ipc, new PollDiff(), 500, memory); replacement.start();
     mimeRead = () => ['text/plain']; ownerChanged!();
     now += 3600 * 1000000 - 1; await replacement.pollOnce();
-    assert.equal(f.frames.length, 1); assert.ok((memory.sensitiveTexts.at(-1)?.hash ?? null));
+    assert.equal(copies(f.frames).length, 1); assert.ok((memory.sensitiveTexts.at(-1)?.hash ?? null));
     now++; await replacement.pollOnce();
     assert.equal((memory.sensitiveTexts.at(-1)?.hash ?? null), null); assert.equal(Math.max(0, ...memory.sensitiveTexts.map((entry: any) => entry.bound)), 0);
-    assert.equal(f.frames.length, 2);
+    assert.equal(copies(f.frames).length, 2);
   } finally { glib.get_monotonic_time = monotonic; replacement?.stop(); f.relay.stop(); }
 });
 
@@ -3569,14 +3574,14 @@ test('fix4 item4 M-N re-copying the same password extends expiry by a full hour'
     const memory = (f.relay as any).privacyMemory;
     const originalExpiry = (memory.sensitiveTexts.at(-1)?.expiresAt ?? 0);
     now += 50 * 60 * 1000000; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 2);
+    assert.equal(copies(f.frames).length, 2);
     assert.equal((memory.sensitiveTexts.at(-1)?.expiresAt ?? 0), now + 3600 * 1000000);
     assert.ok((memory.sensitiveTexts.at(-1)?.expiresAt ?? 0) > originalExpiry);
     mimeRead = () => ['text/plain']; ownerChanged!();
     now = originalExpiry + 100 * 1000000; await f.poll();
-    assert.equal(f.frames.length, 2, 'a re-offer after the original expiry is still private');
-    now = (memory.sensitiveTexts.at(-1)?.expiresAt ?? 0) - 1; await f.poll(); assert.equal(f.frames.length, 2);
-    now++; await f.poll(); assert.equal(f.frames.length, 3); assert.equal((memory.sensitiveTexts.at(-1)?.hash ?? null), null);
+    assert.equal(copies(f.frames).length, 2, 'a re-offer after the original expiry is still private');
+    now = (memory.sensitiveTexts.at(-1)?.expiresAt ?? 0) - 1; await f.poll(); assert.equal(copies(f.frames).length, 2);
+    now++; await f.poll(); assert.equal(copies(f.frames).length, 3); assert.equal((memory.sensitiveTexts.at(-1)?.hash ?? null), null);
   } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
 });
 
@@ -3652,7 +3657,7 @@ for (const [charset, value, bound] of [
     };
     text = value; mimeRead = () => [`text/plain;charset=${charset}`, PASSWORD_HINT_MIME];
     try {
-      await f.poll(); assert.equal(f.frames.length, 1);
+      await f.poll(); assert.equal(copies(f.frames).length, 1);
       assert.equal((f.frames[0].params as any).event.sensitive, true);
       const utf8 = new TextEncoder().encode(value);
       const expected = createHash('sha256').update(utf8.subarray(0, bound + 1)).digest('hex')
@@ -3661,9 +3666,9 @@ for (const [charset, value, bound] of [
       assert.ok(bounds.every(max => max <= 4 * (bound + 1)), 'native transfers stay bounded');
       boundedTransfer = sensitiveTransfer;
       mimeRead = () => ['text/plain;charset=utf-8']; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 1, 'UTF-8 re-offer stays private');
+      assert.equal(copies(f.frames).length, 1, 'UTF-8 re-offer stays private');
       text = 'new public copy'; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 2);
+      assert.equal(copies(f.frames).length, 2);
     } finally { f.relay.stop(); }
   });
 }
@@ -3924,9 +3929,9 @@ for (const target of ['UTF8_STRING', 'text/plain;charset=utf-8', 'text/plain;cha
       assert.equal((f.relay as any).sensitiveTextHash, createHash('sha256').update(raw).digest('hex'));
       assert.deepEqual(conversions, [], 'ordinary UTF-8 hashing performs no charset validation');
       assert.equal((f.relay as any).sensitiveRead.failures, 0);
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
       mimeRead = () => ['UTF8_STRING']; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 1, 'an identical raw re-offer stays private');
+      assert.equal(copies(f.frames).length, 1, 'an identical raw re-offer stays private');
       assert.deepEqual(contentReads, []);
     } finally { f.relay.stop(); }
   });
@@ -4083,7 +4088,7 @@ for (const [charset, value, bound] of [
         stream.write(utf8.subarray(0, max)); done(null, { ok: true });
       };
       mimeRead = () => ['UTF8_STRING']; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 1, 'a converted secret must match its raw UTF-8 re-offer');
+      assert.equal(copies(f.frames).length, 1, 'a converted secret must match its raw UTF-8 re-offer');
     } finally { f.relay.stop(); }
   });
 }
@@ -4196,7 +4201,7 @@ for (const [charset, value, bound] of [
         stream.write(utf8.subarray(0, max)); done(null, { ok: true });
       };
       mimeRead = () => ['UTF8_STRING']; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 1, 'the ordinary re-offer stays private');
+      assert.equal(copies(f.frames).length, 1, 'the ordinary re-offer stays private');
     } finally { f.relay.stop(); }
   });
 }
@@ -4230,12 +4235,12 @@ for (const charset of [...singleByteAliases, 'ISO-8859-12', 'unknown charset', '
       assert.equal((f.relay as any).sensitiveTextHash, supported
         ? createHash('sha256').update(raw.subarray(0, bound + 1)).digest('hex') + ':oversize' : null);
       assert.equal(textReads, 0, 'unrecognised labels never fall back to St');
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
       assert.deepEqual((f.frames[0].params as any).event.offers, []);
       assert.deepEqual(payloadMap((f.frames[0].params as any).payloads), {});
       if (supported) {
         mimeRead = () => ['UTF8_STRING']; ownerChanged!(); await f.poll();
-        assert.equal(f.frames.length, 1, 'a recognised alias retains the ordinary prefix identity');
+        assert.equal(copies(f.frames).length, 1, 'a recognised alias retains the ordinary prefix identity');
       }
     } finally { f.relay.stop(); }
   });
@@ -4373,15 +4378,15 @@ for (const charset of ['utf-8', 'iso-8859-1']) {
     };
     try {
       await f.poll();
-      assert.equal(f.frames.length, 1);
-      assert.equal((f.frames[0].params as any).event.sensitive, true);
+      assert.equal(copies(f.frames).length, 1);
+      assert.equal((copies(f.frames)[0].params as any).event.sensitive, true);
       mimeRead = () => [mime]; ownerChanged!(); await f.poll();
       await f.poll();
-      assert.equal(f.frames.length, 1, 'removing the password hint must not expose the same text under its exact name');
+      assert.equal(copies(f.frames).length, 1, 'removing the password hint must not expose the same text under its exact name');
       assert.equal(reads, 2, 'the converted identity stays cached for the unchanged owner');
       raw = encodedText('autre café', charset); ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 2);
-      assert.deepEqual((f.frames[1].params as any).payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
+      assert.equal(copies(f.frames).length, 2);
+      assert.deepEqual((copies(f.frames)[1].params as any).payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
     } finally { f.relay.stop(); }
   });
 }
@@ -4759,7 +4764,7 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
     };
     try {
       await f.poll();
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
       assert.equal((f.frames[0].params as any).event.sensitive, true);
       assert.ok((f.relay as any).sensitiveTextHash);
       mimeRead = () => [mime]; ownerChanged!(); contentBytes = raw;
@@ -4774,7 +4779,7 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
         const pending = f.poll();
         if (failure === 'watchdog') await expireClipboardRead();
         await pending;
-        assert.equal(f.frames.length, 1, 'an unavailable identity must never expose the former secret');
+        assert.equal(copies(f.frames).length, 1, 'an unavailable identity must never expose the former secret');
       }
       assert.deepEqual(contentReads, [], 'identity failures must never fall back to raw bytes');
       const transient = failure === 'transfer' || failure === 'watchdog';
@@ -4826,7 +4831,7 @@ test('round4 spaced plain text hinted identity suppresses an unhinted re-offer',
     assert.deepEqual(calls, [mime]);
     assert.ok((f.relay as any).sensitiveTextHash);
     mimeRead = () => [mime]; ownerChanged!(); await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 1, 'a spaced MIME name must preserve sensitive text identity');
+    assert.equal(copies(f.frames).length, 1, 'a spaced MIME name must preserve sensitive text identity');
     assert.equal((f.frames[0].params as any).event.sensitive, true);
     assert.deepEqual(calls, [mime, mime]);
   } finally { f.relay.stop(); }
@@ -4885,14 +4890,14 @@ for (const failure of ['transfer', 'watchdog']) {
         };
         try {
           await f.poll();
-          assert.equal(f.frames.length, 1);
+          assert.equal(copies(f.frames).length, 1);
           mimeRead = () => [mime]; if (!noSignal) ownerChanged!();
           failing = true;
           for (let poll = 0; poll < 3; poll++) {
             const pending = f.poll();
             if (failure === 'watchdog') await expireClipboardRead();
             await pending;
-            assert.equal(f.frames.length, 1);
+            assert.equal(copies(f.frames).length, 1);
           }
           assert.equal(attempts, 3);
           assert.deepEqual(contentReads, []);
@@ -4901,11 +4906,11 @@ for (const failure of ['transfer', 'watchdog']) {
           const beforeRecovery = calls.length;
           await f.poll();
           assert.equal(calls.length, beforeRecovery + (publicText ? 2 : 1), 'the next poll must retry the identity');
-          assert.equal(f.frames.length, publicText ? 2 : 1, 'a recovered identity must still protect the former secret');
-          if (publicText) assert.deepEqual((f.frames[1].params as any).payloads,
+          assert.equal(copies(f.frames).length, publicText ? 2 : 1, 'a recovered identity must still protect the former secret');
+          if (publicText) assert.deepEqual((copies(f.frames)[1].params as any).payloads,
             [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
           await f.poll();
-          assert.equal(f.frames.length, publicText ? 2 : 1);
+          assert.equal(copies(f.frames).length, publicText ? 2 : 1);
           assert.deepEqual(contentReads, []);
         } finally { f.relay.stop(); }
       });
@@ -4940,13 +4945,13 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
         if (failure === 'watchdog') await expireClipboardRead();
         await pending;
       }
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
       assert.deepEqual(contentReads, []);
       now = (memory.sensitiveTexts.at(-1)?.expiresAt ?? 0) - 1;
       const beforeExpiry = f.poll();
       if (failure === 'watchdog' && !(f.relay as any).binaryOffers.has(mime)) await expireClipboardRead();
       await beforeExpiry;
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
       now++;
       boundedTransfer = failure === 'unavailable' || failure === 'throws' ? null
         : (_type: number, _mime: string, bound: number, stream: any, _cancel: any, done: any) => {
@@ -4954,11 +4959,11 @@ for (const failure of ['transfer', 'watchdog', 'charset', 'unavailable', 'throws
         };
       await f.poll();
       assert.equal((memory.sensitiveTexts.at(-1)?.hash ?? null), null);
-      assert.equal(f.frames.length, 2, 'the same owner must be treated normally once the hash expires');
-      assert.deepEqual((f.frames[1].params as any).payloads,
+      assert.equal(copies(f.frames).length, 2, 'the same owner must be treated normally once the hash expires');
+      assert.deepEqual((copies(f.frames)[1].params as any).payloads,
         [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
       assert.equal((f.relay as any).binaryOffers.get(mime)?.identityFailed, undefined);
-      await f.poll(); assert.equal(f.frames.length, 2);
+      await f.poll(); assert.equal(copies(f.frames).length, 2);
     } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
   });
 }
@@ -5035,14 +5040,14 @@ for (const noSignal of [false, true]) {
           };
           await f.poll();
         }
-        const before = f.frames.length;
+        const before = copies(f.frames).length;
         mimeRead = () => [mime]; if (!noSignal) ownerChanged!();
         if (recovery !== 'control') {
           boundedTransfer = (_type: number, _target: string, _bound: number, _stream: any, _cancel: any, done: any) => {
             calls.push('identity:fail'); done(null, { ok: false });
           };
           for (let poll = 0; poll < 4; poll++) await f.poll();
-          assert.equal(f.frames.length, before, 'failed identities must never produce a report');
+          assert.equal(copies(f.frames).length, before, 'failed identities must never produce a report');
           assert.equal(calls.length, 4);
         }
         if (recovery === 'expiry') now = ((f.relay as any).privacyMemory.sensitiveTexts.at(-1)?.expiresAt ?? 0);
@@ -5058,17 +5063,17 @@ for (const noSignal of [false, true]) {
           stream.write(raw.subarray(0, bound)); done(null, { ok: true });
         };
         await f.poll();
-        assert.equal(f.frames.length, before, 'a failed raw read must retry before any metadata-only report');
+        assert.equal(copies(f.frames).length, before, 'a failed raw read must retry before any metadata-only report');
         if (noSignal && recovery === 'identity') identityNext = true;
         await f.poll();
-        assert.equal(f.frames.length, before + 1);
-        assert.deepEqual((f.frames[before].params as any).payloads,
+        assert.equal(copies(f.frames).length, before + 1);
+        assert.deepEqual((copies(f.frames)[before].params as any).payloads,
           [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
         for (let poll = 0; poll < 3; poll++) {
           if (noSignal && recovery === 'identity') identityNext = true;
           await f.poll();
         }
-        assert.equal(f.frames.length, before + 1, 'capture the bytes exactly once');
+        assert.equal(copies(f.frames).length, before + 1, 'capture the bytes exactly once');
         assert.deepEqual(calls.filter(call => call.startsWith('raw:')).slice(0, 2), ['raw:fail', 'raw:ok']);
         assert.deepEqual(contentReads, []);
       } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
@@ -5231,7 +5236,7 @@ for (const charset of ['US-ASCII', 'UTF-16LE']) {
         assert.equal(calls, 3, 'a deterministic conversion failure must not transfer again for this owner');
         assert.equal((f.relay as any).binaryOffers.get(mime)?.identityFailed, true);
         assert.equal((f.relay as any).binaryOffers.get(mime)?.retryable, false);
-        assert.equal(f.frames.length, 1);
+        assert.equal(copies(f.frames).length, 1);
         assert.deepEqual(contentReads, []);
         if (release === 'expiry') now++;
         else {
@@ -5239,13 +5244,13 @@ for (const charset of ['US-ASCII', 'UTF-16LE']) {
           ownerChanged!();
         }
         await f.poll();
-        assert.equal(f.frames.length, 2);
-        assert.deepEqual((f.frames[1].params as any).payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
+        assert.equal(copies(f.frames).length, 2);
+        assert.deepEqual((copies(f.frames)[1].params as any).payloads, [{ mime, inline_b64: Buffer.from(raw).toString('base64') }]);
         assert.equal((f.relay as any).binaryOffers.get(mime)?.identityFailed, undefined);
         assert.equal(calls, release === 'expiry' ? 4 : 5);
         assert.equal(conversions.length, release === 'expiry' ? 3 : 4);
         await f.poll();
-        assert.equal(f.frames.length, 2);
+        assert.equal(copies(f.frames).length, 2);
       } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
     });
   }
@@ -5312,14 +5317,14 @@ for (const unsupported of ['shift_jis', 'gb2312']) {
       await f.poll();
       assert.deepEqual(reads, [target], 'hash the supported representation of the hinted text');
       assert.equal((f.relay as any).sensitiveTextHash, createHash('sha256').update('café').digest('hex'));
-      assert.equal(f.frames.length, 1);
-      assert.equal((f.frames[0].params as any).event.sensitive, true);
+      assert.equal(copies(f.frames).length, 1);
+      assert.equal((copies(f.frames)[0].params as any).event.sensitive, true);
       hinted = false; ownerChanged!(); await f.poll();
       assert.deepEqual(reads, [target, target], 'the ordinary identity uses the same supported target');
-      assert.equal(f.frames.length, 1, 'removing the hint must not expose the secret');
+      assert.equal(copies(f.frames).length, 1, 'removing the hint must not expose the secret');
       raw = Buffer.from('public café', 'latin1'); ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 2);
-      assert.deepEqual((f.frames[1].params as any).payloads,
+      assert.equal(copies(f.frames).length, 2);
+      assert.deepEqual((copies(f.frames)[1].params as any).payloads,
         [{ mime: 'text/plain;charset=utf-8', inline_b64: Buffer.from('public café').toString('base64') }]);
       assert.equal(textReads, 0);
     } finally { f.relay.stop(); }
@@ -5437,9 +5442,9 @@ test('t24 item6 unidentified password refusal expires after one hour', async () 
     await f.poll();
     mimeRead = () => ['text/plain;charset=unsupported', 'text/html']; ownerChanged!();
     now += 3600 * 1000000 - 1; await f.poll();
-    assert.equal(f.frames.length, 1); assert.deepEqual(contentReads, []);
+    assert.equal(copies(f.frames).length, 1); assert.deepEqual(contentReads, []);
     now++; await f.poll();
-    assert.equal(f.frames.length, 2); assert.deepEqual(contentReads, ['text/html']);
+    assert.equal(copies(f.frames).length, 2); assert.deepEqual(contentReads, ['text/html']);
   } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
 });
 
@@ -5474,7 +5479,7 @@ test('t24 item8 deterministic identity refusal stays cached without owner signal
     for (let poll = 0; poll < 10; poll++) await f.poll();
     assert.equal(calls, 3, 'a refused identity gets three bounded attempts for the same MIME list');
     assert.equal(conversions.length, 3);
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
     mimeRead = () => [mime, 'text/html', 'application/new-owner'];
     await f.poll(); assert.equal(calls, 4, 'changed MIME names invalidate the refusal');
   } finally { f.relay.stop(); }
@@ -5569,7 +5574,7 @@ test('t24 item6 an unread second hinted copy cannot reuse the first password ide
     mimeRead = () => ['text/plain;charset=utf-8'];
     text = 'second private text'; textRead = done => done(text);
     for (let poll = 0; poll < 5; poll++) await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
     assert.deepEqual(contentReads, []);
   } finally { f.relay.stop(); }
 });
@@ -5589,7 +5594,7 @@ for (const kind of ['empty', 'no-text', 'unrelated', 'same-shape'] as const) {
       textRead = done => done('public copy');
       mimeRead = () => kind === 'unrelated' ? ['text/plain'] : ['text/html', 'text/plain;charset=utf-8'];
       ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
     } finally { console.warn = warn; f.relay.stop(); }
   });
 }
@@ -5603,7 +5608,7 @@ test('round1 D1 normalized MIME lists and one expiry warning', async () => {
     mimeRead = () => ['text/plain;charset=unsupported', 'text/html', PASSWORD_HINT_MIME]; await f.poll();
     now += 100; await f.poll();
     mimeRead = () => ['text/html', ' TEXT/PLAIN ; charset = "unsupported" ']; ownerChanged!();
-    await f.poll(); assert.equal(f.frames.length, 1); assert.deepEqual(contentReads, []);
+    await f.poll(); assert.equal(copies(f.frames).length, 1); assert.deepEqual(contentReads, []);
     now = 3600 * 1000000 + 1000000; await f.poll(); await f.poll();
     assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length, 1);
     assert.equal(warnings.filter(m => m.includes('unidentified password refusal lifted')).length, 1);
@@ -5702,7 +5707,7 @@ for (const label of ['"ISO - 8859 - 1"', 'ISO - 8859 - 1']) {
       mimeRead = () => [target, PASSWORD_HINT_MIME]; await f.poll();
       assert.equal((f.relay as any).sensitiveTextHash, createHash('sha256').update('café').digest('hex'));
       mimeRead = () => [target]; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
     } finally { f.relay.stop(); }
   });
 }
@@ -5767,10 +5772,10 @@ test('round1 D1 unidentified memory re-arms after identity recovery without sign
     textRead = done => done(null); await f.poll();
     textRead = done => done('first recovered secret'); await f.poll();
     textRead = done => done(null); await f.poll();
-    const before = f.frames.length;
+    const before = copies(f.frames).length;
     textRead = done => done('second unread secret');
     mimeRead = () => ['text/plain;charset=utf-8'];
-    await f.poll(); assert.equal(f.frames.length, before, 'a later unread hinted copy needs its own refusal after recovery');
+    await f.poll(); assert.equal(copies(f.frames).length, before, 'a later unread hinted copy needs its own refusal after recovery');
   } finally { f.relay.stop(); }
 });
 
@@ -5780,7 +5785,7 @@ test('round1 D1 cancelled discovery without owner signals refuses text until exp
   const memory = (f.relay as any).privacyMemory;
   mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
   await f.poll();
-  const before = f.frames.length;
+  const before = copies(f.frames).length;
   text = 'pending password';
   let release: (mimes: string[]) => void = () => {};
   mimeRead = () => new Promise(resolve => { release = resolve; });
@@ -5790,12 +5795,12 @@ test('round1 D1 cancelled discovery without owner signals refuses text until exp
   const next = new CaptureRelay((f.relay as any).ipc, new PollDiff(), 500, memory);
   try {
     next.start(); await (next as any).pollOnce();
-    assert.equal(f.frames.length, before, 'cancelling discovery must not expose the pending clipboard after restart');
+    assert.equal(copies(f.frames).length, before, 'cancelling discovery must not expose the pending clipboard after restart');
     now += 3600 * 1000000; await (next as any).pollOnce();
-    assert.equal(f.frames.length, before + 1, 'a cancelled observation must expire after one hour');
+    assert.equal(copies(f.frames).length, before + 1, 'a cancelled observation must expire after one hour');
     mimeRead = () => ['image/png']; nativeMimeTypes = mimeRead() as string[];
     await (next as any).pollOnce();
-    assert.equal(f.frames.length, before + 2, 'a different ordinary copy must still be captured');
+    assert.equal(copies(f.frames).length, before + 2, 'a different ordinary copy must still be captured');
   } finally { glib.get_monotonic_time = monotonic; next.stop(); }
 });
 
@@ -5825,7 +5830,7 @@ for (const kind of ['html-added', 'html-dropped', 'x11-added', 'text-subset', 'd
       const readsBefore = textReads; ownerChanged!(); await f.poll();
       assert.equal(textReads, readsBefore, 'an armed refusal never reads a later text identity');
       const nonText = kind === 'image' || kind === 'files';
-      assert.equal(f.frames.length, nonText ? 2 : 1);
+      assert.equal(copies(f.frames).length, nonText ? 2 : 1);
       assert.deepEqual(contentReads, nonText ? offered : []);
     } finally { f.relay.stop(); }
   });
@@ -5847,8 +5852,8 @@ for (const existing of [false, true]) {
       }
       mimeRead = () => ['text/plain;charset=utf-8']; ownerChanged!();
       textRead = done => done('unidentified secret');
-      const before = f.frames.length; await f.poll();
-      assert.equal(f.frames.length, before, 'a zero-byte answer cannot release a possible password');
+      const before = copies(f.frames).length; await f.poll();
+      assert.equal(copies(f.frames).length, before, 'a zero-byte answer cannot release a possible password');
     } finally { f.relay.stop(); }
   });
 }
@@ -5909,7 +5914,7 @@ test('round2 item5 uncertain refusal logs once per owner generation across relay
     next.start(); await (next as any).pollOnce();
     assert.equal(warnings.filter(m => m.includes('may be a re-offered password')).length, 2);
     assert.equal(warnings.some(m => m.includes('never log this secret')), false);
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
   } finally { console.warn = warn; next?.stop(); f.relay.stop(); }
 });
 
@@ -5942,7 +5947,7 @@ test('round2 item6 a converter that consumes zero probe bytes is refused', async
     assert.deepEqual(charsetProbes, ['UCS-2LE']);
     assert.equal(transfers, 0);
     mimeRead = () => ['text/plain;charset=UCS-2LE']; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
   } finally { f.relay.stop(); }
 });
 
@@ -5993,13 +5998,13 @@ test('round3 item1 re-arming extends the global refusal for every text shape', a
     mimeRead = () => ['STRING', PASSWORD_HINT_MIME]; ownerChanged!(); await f.poll();
     now += 1800 * 1000000; textRead = done => done('public copy');
     mimeRead = () => ['text/plain;charset=utf-8']; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 2, 'the first shape stays refused after its original expiry');
+    assert.equal(copies(f.frames).length, 2, 'the first shape stays refused after its original expiry');
     mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 2, 'a new text shape also stays refused');
+    assert.equal(copies(f.frames).length, 2, 'a new text shape also stays refused');
     now += 1800 * 1000000 - 1; await f.poll();
-    assert.equal(f.frames.length, 2);
+    assert.equal(copies(f.frames).length, 2);
     now++; textRead = done => done('public copy'); await f.poll();
-    assert.equal(f.frames.length, 3, 'capture resumes one hour after the last arming');
+    assert.equal(copies(f.frames).length, 3, 'capture resumes one hour after the last arming');
     assert.equal(warnings.filter(m => m.includes('unidentified password refusal armed')).length, 1);
     assert.equal(warnings.filter(m => m.includes('unidentified password refusal lifted')).length, 1);
   } finally { glib.get_monotonic_time = monotonic; console.warn = warn; f.relay.stop(); }
@@ -6018,7 +6023,7 @@ for (const emptyTries of [1, 2]) {
       mimeRead = () => ['text/plain;charset=utf-8', 'text/html'];
       textRead = done => done('secret from the replacement owner'); ownerChanged!();
       for (let poll = 0; poll < 4; poll++) await f.poll();
-      assert.equal(f.frames.length, 1, 'a replacement must stay private before the retry allowance ends');
+      assert.equal(copies(f.frames).length, 1, 'a replacement must stay private before the retry allowance ends');
       assert.equal(textReads, emptyTries);
       assert.deepEqual(contentReads, []);
     } finally { f.relay.stop(); }
@@ -6076,7 +6081,7 @@ test('round3 item3 no-signal refusal logs once per observed MIME fingerprint', a
     next.start(); await (next as any).pollOnce();
     assert.equal(refusalCount(), 5, 'restarting the relay does not log the same refused copy again');
     assert.equal(warnings.some(m => m.includes('never log this secret') || m.includes('TIMESTAMP')), false);
-    assert.equal(f.frames.length, 2, 'only the hinted marker and the picture are reported');
+    assert.equal(copies(f.frames).length, 2, 'only the hinted marker and the picture are reported');
     assert.deepEqual(contentReads, Array(3).fill('image/png'), 'without owner signals, ordinary pictures are read on every poll');
   } finally { console.warn = warn; next?.stop(); f.relay.stop(); }
 });
@@ -6125,11 +6130,11 @@ for (const unreadFirst of [true, false]) {
       if (unreadFirst) textRead = done => done(null);
       await f.poll();
       text = 'private password B'; textRead = done => done(text); ownerChanged!(); await f.poll();
-      const before = f.frames.length;
+      const before = copies(f.frames).length;
       mimeRead = () => ['text/plain;charset=utf-8'];
       for (const secret of ['private password A', 'private password B']) {
         text = secret; ownerChanged!(); await f.poll();
-        assert.equal(f.frames.length, before, `${secret.slice(-1)} must remain private after reading another password`);
+        assert.equal(copies(f.frames).length, before, `${secret.slice(-1)} must remain private after reading another password`);
       }
     } finally { f.relay.stop(); }
   });
@@ -6156,7 +6161,7 @@ test('round4 item1 recovering the newest failed copy cannot lift an older refusa
     textRead = done => done('recovered B'); await f.poll();
     mimeRead = () => ['text/plain;charset=utf-8']; textRead = done => done('unread A');
     ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 2, 'merged refusal still protects the older unread copy');
+    assert.equal(copies(f.frames).length, 2, 'merged refusal still protects the older unread copy');
   } finally { f.relay.stop(); }
 });
 
@@ -6171,7 +6176,7 @@ for (const exact of [false, true]) {
       mimeRead = () => [exact ? 'text/plain;version=1' : 'text/plain;charset=utf-8'];
       for (const secret of ['first oversize password', 'second password']) {
         text = secret; ownerChanged!(); await f.poll();
-        assert.equal(f.frames.length, 2, 'each stored identity uses its original bound');
+        assert.equal(copies(f.frames).length, 2, 'each stored identity uses its original bound');
       }
     } finally { f.relay.stop(); }
   });
@@ -6185,11 +6190,11 @@ test('round4 item1 password entries expire independently', async () => {
     text = 'password A'; await f.poll();
     now += 1800 * 1000000; text = 'password B'; ownerChanged!(); await f.poll();
     mimeRead = () => ['text/plain;charset=utf-8']; text = 'password A'; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 2, 'A is live while B is live');
+    assert.equal(copies(f.frames).length, 2, 'A is live while B is live');
     now += 1800 * 1000000; await f.poll();
-    assert.equal(f.frames.length, 3, 'A expires one hour after A was read');
-    text = 'password B'; ownerChanged!(); await f.poll(); assert.equal(f.frames.length, 3);
-    now += 1800 * 1000000; await f.poll(); assert.equal(f.frames.length, 4, 'B has its own expiry');
+    assert.equal(copies(f.frames).length, 3, 'A expires one hour after A was read');
+    text = 'password B'; ownerChanged!(); await f.poll(); assert.equal(copies(f.frames).length, 3);
+    now += 1800 * 1000000; await f.poll(); assert.equal(copies(f.frames).length, 4, 'B has its own expiry');
   } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
 });
 
@@ -6201,10 +6206,10 @@ test('round4 item1 password memory keeps eight newest identities', async () => {
     mimeRead = () => ['text/plain;charset=utf-8'];
     for (let index = 1; index < 9; index++) {
       text = `password ${index}`; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 9, 'the eight newest identities stay private');
+      assert.equal(copies(f.frames).length, 9, 'the eight newest identities stay private');
     }
     text = 'password 0'; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 10, 'the oldest identity is evicted');
+    assert.equal(copies(f.frames).length, 10, 'the oldest identity is evicted');
   } finally { f.relay.stop(); }
 });
 
@@ -6241,13 +6246,13 @@ for (const stage of ['discovery', 'identity', 'answered-identity'] as const) {
         next.start();
         assert.equal(memory.copySource, null, 'changed native formats forget the old source');
         await (next as any).pollOnce();
-        assert.equal(f.frames.length, 0, 'the first unhinted poll after restart must refuse the cancelled password');
+        assert.equal(copies(f.frames).length, 0, 'the first unhinted poll after restart must refuse the cancelled password');
         nativeMimeTypes = ['image/png']; ownerChanged!(); await (next as any).pollOnce();
-        assert.equal(f.frames.length, 1, 'an image without text is still captured during the refusal');
-        assert.deepEqual((f.frames[0].params as any).event.offers.map((offer: any) => offer.mime), ['image/png']);
+        assert.equal(copies(f.frames).length, 1, 'an image without text is still captured during the refusal');
+        assert.deepEqual((copies(f.frames)[0].params as any).event.offers.map((offer: any) => offer.mime), ['image/png']);
         nativeMimeTypes = ['text/plain;charset=utf-8']; ownerChanged!();
-        now += 3600 * 1000000 - 1; await (next as any).pollOnce(); assert.equal(f.frames.length, 1);
-        now++; await (next as any).pollOnce(); assert.equal(f.frames.length, 2, 'the uncertain refusal expires after one hour');
+        now += 3600 * 1000000 - 1; await (next as any).pollOnce(); assert.equal(copies(f.frames).length, 1);
+        now++; await (next as any).pollOnce(); assert.equal(copies(f.frames).length, 2, 'the uncertain refusal expires after one hour');
       } finally { glib.get_monotonic_time = monotonic; next.stop(); f.relay.stop(); }
     });
   }
@@ -6263,7 +6268,7 @@ test('round4 item1 different hinted formats without owner signals cannot lift an
     textRead = done => done('password B'); await f.poll();
     mimeRead = () => ['text/plain;charset=utf-8']; textRead = done => done('password A');
     await f.poll();
-    assert.equal(f.frames.length, 2, 'changed hinted formats identify another observation even without owner signals');
+    assert.equal(copies(f.frames).length, 2, 'changed hinted formats identify another observation even without owner signals');
   } finally { f.relay.stop(); }
 });
 
@@ -6288,11 +6293,11 @@ test('round5 item1 without owner signals reading another password keeps the unre
   try {
     round5Offer(round5Hinted, null); await f.poll();
     round5Offer(round5Hinted, 'password B'); await f.poll();
-    const before = f.frames.length;
+    const before = copies(f.frames).length;
     round5Offer(round5Plain, 'password A'); await f.poll();
-    assert.equal(f.frames.length, before, 'A must not be reported after B was read');
+    assert.equal(copies(f.frames).length, before, 'A must not be reported after B was read');
     now += 3600 * 1000000; await f.poll();
-    assert.equal(f.frames.length, before + 1, 'text is reported again after the hour');
+    assert.equal(copies(f.frames).length, before + 1, 'text is reported again after the hour');
   } finally { glib.get_monotonic_time = monotonic; f.relay.stop(); }
 });
 
@@ -6305,9 +6310,9 @@ for (const [armedWithout, restartedWithout] of [[false, false], [false, true], [
       hookFails = restartedWithout;
       next = round5Restart(f);
       round5Offer(round5Hinted, 'password B'); await next.poll();
-      const before = f.frames.length;
+      const before = copies(f.frames).length;
       round5Offer(round5Plain, 'password A'); if (!restartedWithout) ownerChanged!(); await next.poll();
-      assert.equal(f.frames.length, before, 'A must not be reported after B was read by a new relay');
+      assert.equal(copies(f.frames).length, before, 'A must not be reported after B was read by a new relay');
     } finally { next?.relay.stop(); f.relay.stop(); }
   });
 }
@@ -6321,9 +6326,9 @@ test('round5 item1 an identity read cancelled by stop cannot be lifted by anothe
     f.relay.stop(); await pending;
     next = round5Restart(f);
     round5Offer(round5Hinted, 'password B'); await next.poll();
-    const before = f.frames.length;
+    const before = copies(f.frames).length;
     round5Offer(round5Plain, 'password A'); ownerChanged!(); await next.poll();
-    assert.equal(f.frames.length, before, 'A must not be reported after B was read');
+    assert.equal(copies(f.frames).length, before, 'A must not be reported after B was read');
   } finally { next?.relay.stop(); f.relay.stop(); }
 });
 
@@ -6338,9 +6343,9 @@ async function round5StopInDiscovery(f: Round5Fixture, names: string[]): Promise
 async function round5ReportsText(f: Round5Fixture, value: string): Promise<number> {
   const next = round5Restart(f);
   try {
-    const before = f.frames.length;
+    const before = copies(f.frames).length;
     round5Offer(round5Plain, value); await next.poll();
-    return f.frames.length - before;
+    return copies(f.frames).length - before;
   } finally { next.relay.stop(); }
 }
 
@@ -6448,12 +6453,12 @@ for (const failedHook of [false, true]) {
     try {
       round5Offer(round5Hinted, null); await f.poll();
       assert.equal((f.relay as any).privacyMemory.uncertainText, true);
-      const before = f.frames.length;
+      const before = copies(f.frames).length;
       round5Offer(picture, null); ownerChanged?.(); await f.poll();
-      assert.equal(f.frames.length, before + 1);
+      assert.equal(copies(f.frames).length, before + 1);
       assert.deepEqual(Object.keys(payloadMap((f.frames[before].params as any).payloads)), ['image/png']);
       round5Offer([...picture, 'text/x-note'], null); ownerChanged?.(); await f.poll();
-      assert.equal(f.frames.length, before + 1, 'other text formats still keep the copy out');
+      assert.equal(copies(f.frames).length, before + 1, 'other text formats still keep the copy out');
     } finally { f.relay.stop(); }
   });
 }
@@ -6473,7 +6478,7 @@ function t26Idle(): void {
   for (const [id, timer] of [...timers]) if (timer.ms === 0 && !timer.fn()) timers.delete(id);
 }
 function t26Reports(frames: Envelope[]): Array<Record<string, string>> {
-  return frames.filter(f => f.method === 'capture.report').map(f => Object.fromEntries(
+  return copies(frames).filter(f => f.method === 'capture.report').map(f => Object.fromEntries(
     Object.entries(payloadMap((f.params as any).payloads ?? {}))
       .map(([mime, b64]) => [mime, Buffer.from(b64, 'base64').toString()])));
 }
@@ -6524,8 +6529,8 @@ t26Test('R4 a quit before the daemon answers does not report the kept copy', asy
   };
   t26Copy(T26_RICH);
   const first = f.poll();
-  for (let i = 0; i < 50 && f.frames.length === 0; i++) await Promise.resolve();
-  assert.equal(f.frames.length, 1);
+  for (let i = 0; i < 50 && copies(f.frames).length === 0; i++) await Promise.resolve();
+  assert.equal(copies(f.frames).length, 1);
   t26Quit(); await f.poll();
   answer(); await first;
   await f.poll();
@@ -6564,10 +6569,10 @@ t26Test('R9 the kept copy of an unidentified password refusal is never reported'
   try {
     t26Copy(['text/plain;charset=unsupported', 'text/html', PASSWORD_HINT_MIME]); await f.poll();
     t26Copy(T26_RICH); await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
     t26Quit('text/html'); await f.poll();
     now += 3600 * 1000000 + 1; await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
   } finally { glib.get_monotonic_time = monotonic; }
 });
 t26Test('R10 a quit after disable and enable does not report the kept copy', async f => {
@@ -7008,7 +7013,7 @@ for (const [name, monotonicMinutes, wallMinutes, released] of [
         textRead = done => done(text);
         now += monotonicMinutes * 60_000_000; wall += wallMinutes * 60_000_000;
         mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
-        assert.equal(f.frames.length, released ? 2 : 1);
+        assert.equal(copies(f.frames).length, released ? 2 : 1);
       } finally { glib.get_monotonic_time = monotonic; glib.get_real_time = real; f.relay.stop(); }
     });
   }
@@ -7030,7 +7035,7 @@ for (const mime of t28Structured) {
     try {
       await t28Arm(f);
       mimeRead = () => [mime]; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
       assert.deepEqual(contentReads, []);
     } finally { f.relay.stop(); }
   });
@@ -7062,9 +7067,9 @@ for (const mime of ['text/html', 'text/rtf', 'application/json']) {
       mimeRead = () => [mime, PASSWORD_HINT_MIME]; await f.poll();
       assert.equal(textReads, 0);
       assert.deepEqual(contentReads, []);
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
       mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
-      assert.equal(f.frames.length, 1);
+      assert.equal(copies(f.frames).length, 1);
       assert.equal(textReads, 0);
     } finally { f.relay.stop(); }
   });
@@ -7098,7 +7103,7 @@ for (const signals of [false, true]) {
       textRead = done => done(text); mimeRead = () => ['text/plain'];
       if (signals) ownerChanged!();
       await f.poll();
-      assert.equal(f.frames.length, signals ? 2 : 1);
+      assert.equal(copies(f.frames).length, signals ? 2 : 1);
     } finally { console.warn = warn; glib.get_monotonic_time = monotonic; f.relay.stop(); }
   });
 }
@@ -7137,7 +7142,7 @@ test('t28 C2 a large image is hashed in pieces with main loop turns between them
     await f.poll();
     assert.deepEqual(checksumUpdates, [MIB, MIB, MIB]);
     assert.ok(at[0] < at[1] && at[1] < at[2], `updates in turns ${at}`);
-    const eof = f.frames.filter(frame => frame.method === 'blob.put').at(-1)!;
+    const eof = copies(f.frames).filter(frame => frame.method === 'blob.put').at(-1)!;
     assert.equal((eof.params as any).sha256, sha256(contentBytes));
   } finally { running = false; f.relay.stop(); }
 });
@@ -7179,12 +7184,12 @@ test('t28 C2 a large password keeps its identity across the pieces', async () =>
   mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
   try {
     await f.poll();
-    assert.equal(f.frames.length, 1);
+    assert.equal(copies(f.frames).length, 1);
     mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 1, 'the re-offered secret stays out');
+    assert.equal(copies(f.frames).length, 1, 'the re-offered secret stays out');
     secret = largeImage(0x62); ownerChanged!(); await f.poll();
-    assert.equal(f.frames.filter(frame => frame.method === 'capture.report').length, 2);
-    const eof = f.frames.filter(frame => frame.method === 'blob.put').at(-1)!;
+    assert.equal(copies(f.frames).filter(frame => frame.method === 'capture.report').length, 2);
+    const eof = copies(f.frames).filter(frame => frame.method === 'blob.put').at(-1)!;
     assert.equal((eof.params as any).sha256, sha256(secret));
   } finally { f.relay.stop(); }
 });
@@ -7249,7 +7254,7 @@ test('t28 F a marked copy of configured JSON alone arms the refusal in strict mo
   try {
     await f.poll();
     mimeRead = () => ['text/plain']; ownerChanged!(); await f.poll();
-    assert.equal(f.frames.filter(frame => frame.method === 'capture.report' && !(frame.params as any).event.sensitive).length, 0);
+    assert.equal(copies(f.frames).filter(frame => frame.method === 'capture.report' && !(frame.params as any).event.sensitive).length, 0);
   } finally { f.relay.stop(); }
 });
 
@@ -7310,7 +7315,7 @@ for (const [charset, unit] of [['ascii', [255]], ['utf-16le', [0, 0xdc]]] as con
 test('oversize text that fails to convert stays refused while a password may be re-offered', async () => {
   const f = fixture(); mimeRead = () => ['text/plain', PASSWORD_HINT_MIME]; text = 'private';
   try {
-    await f.poll(); assert.equal(f.frames.length, 1);
+    await f.poll(); assert.equal(copies(f.frames).length, 1);
     const before = textReads;
     boundedTransfer = (_t: number, _m: string, bound: number, stream: any, _c: any, done: any) => {
       stream.write(new Uint8Array(bound).fill(255)); done(null, { ok: true });
@@ -7318,7 +7323,7 @@ test('oversize text that fails to convert stays refused while a password may be 
     mimeRead = () => ['text/plain', 'text/plain;charset=ascii']; ownerChanged!();
     for (let poll = 0; poll < 5; poll++) await f.poll();
     assert.equal(textReads, before, 'no unbounded read');
-    assert.equal(f.frames.length, 1, 'an unidentified copy is not reported');
+    assert.equal(copies(f.frames).length, 1, 'an unidentified copy is not reported');
   } finally { f.relay.stop(); }
 });
 
@@ -7585,15 +7590,15 @@ for (const [shape, mark] of [['its usual value', t34Bytes('secret')], ['a traili
     t.offered[PASSWORD_HINT_MIME] = mark;
     t.offered['image/png'] = new Uint8Array([1, 2, 3]);
     ownerChanged!(); await t.settle();
-    assert.equal(t.f.frames.length, 1);
+    assert.equal(copies(t.f.frames).length, 1);
     assert.equal(t34Reports(t.f.frames)[0].event.sensitive, true);
     assert.deepEqual(t34Payloads(t.f.frames), [{}]);
     assert.ok(!t.asked.some(([target]) => target === 'image/png'));
-    await t.f.poll(); assert.equal(t.f.frames.length, 1);
+    await t.f.poll(); assert.equal(copies(t.f.frames).length, 1);
     // The same secret offered again without its mark stays out.
     mimeRead = () => ['text/plain']; textRead = done => done('unlisted text');
     ownerChanged!(); await t.f.poll();
-    assert.equal(t.f.frames.length, 1);
+    assert.equal(copies(t.f.frames).length, 1);
   });
 }
 t34Unlisted('an unanswered request for the password mark reads nothing', async t => {
@@ -7946,4 +7951,220 @@ t26Test('nothing is reported once the daemon can be reached', async f => {
   t26Ipc(f).captureReady = true;
   await f.poll();
   assert.deepEqual(nothingSent(f.frames), [undefined, 'emptied']);
+});
+
+// A copy that is kept out or cannot be read still replaces what was on the
+// clipboard, which is all the daemon is told.
+const T66_SECRET = 'synthetic hunter2';
+const T66_EXACT = 'text/plain;charset=US-ASCII;format=flowed';
+const T66_CHARSET = 'text/plain;charset=ascii';
+
+interface T66Path {
+  /** The formats of the copy, the first being the one a kept copy holds. */
+  mimes: string[];
+  /** Put the password, or the unidentified refusal, in memory. */
+  arm: string[];
+  diff?: () => PollDiff;
+  /** How the copy's reads go. */
+  reads: () => void;
+  /** Polls until the copy is known to be kept out or unreadable. */
+  polls: number;
+}
+const t66Exact = () => new PollDiff({ formats: ['text/plain', T66_EXACT, 'text/html'] });
+const t66Transfer = (answer: (stream: any) => boolean): void => {
+  boundedTransfer = (_type: number, _target: string, _bound: number, stream: any, _cancel: any, done: any) =>
+    done(null, { ok: answer(stream) });
+};
+const T66_PASSWORD = [T26_TEXT, PASSWORD_HINT_MIME];
+const T66_PATHS: Record<string, T66Path> = {
+  'a copy that may be a re-offered password': { mimes: ['text/html'], arm: ['text/html', PASSWORD_HINT_MIME],
+    reads: () => {}, polls: 1 },
+  'text that cannot be read while a password is remembered': { mimes: [T26_TEXT], arm: T66_PASSWORD,
+    reads: () => { textRead = done => done(null); }, polls: 3 },
+  'a re-offered password': { mimes: [T26_TEXT], arm: T66_PASSWORD, reads: () => {}, polls: 1 },
+  'a password re-offered under an exact format': { mimes: [T66_EXACT], arm: T66_PASSWORD, diff: t66Exact,
+    reads: () => t66Transfer(stream => { stream.write(new TextEncoder().encode(T66_SECRET)); return true; }), polls: 1 },
+  'an exact text format whose identity cannot be read': { mimes: [T66_EXACT, 'text/html'], arm: T66_PASSWORD,
+    diff: t66Exact, reads: () => t66Transfer(() => false), polls: 3 },
+};
+
+async function t66Armed(f: ReturnType<typeof fixture>, path: T66Path): Promise<void> {
+  text = T66_SECRET;
+  t26Copy(path.arm); await f.poll();
+  assert.equal(f.frames.length, 1, 'the password marker');
+  path.reads();
+}
+function t66Kept(frames: Envelope[]): void {
+  assert.equal(frames.length, 2, 'exactly one report of the kept-out copy');
+  const { event, payloads, token } = frames[1].params as any;
+  assert.deepEqual([event.nothing, event.offers, event.truncated, event.sensitive, event.initial, event.source_app],
+    ['unsupported', [], [], false, false, null]);
+  assert.deepEqual(payloads, {});
+  assert.equal(token, undefined);
+  const sent = JSON.stringify(frames[1]);
+  for (const trace of ['text/', 'ascii', 'ASCII', 'PasswordManager', T66_SECRET,
+    Buffer.from(T66_SECRET).toString('base64'), createHash('sha256').update(T66_SECRET).digest('hex')])
+    assert.ok(!sent.includes(trace), `the report names ${trace}`);
+}
+function t66Test(name: string, path: T66Path, run: (f: ReturnType<typeof fixture>) => Promise<void>): void {
+  test(`t66 ${name}`, async () => {
+    const f = fixture(false, path.diff?.());
+    try { await run(f); } finally { f.relay.stop(); }
+  });
+}
+
+for (const [name, path] of Object.entries(T66_PATHS)) {
+  t66Test(`${name} is reported once, with nothing of it`, path, async f => {
+    await t66Armed(f, path);
+    t26Copy(path.mimes);
+    for (let poll = 1; poll < path.polls; poll++) await f.poll();
+    assert.equal(f.frames.length, 1, 'a read that is still retried reports nothing');
+    for (let poll = 0; poll < 4; poll++) await f.poll();
+    t66Kept(f.frames);
+  });
+  t66Test(`pin: ${name} found at the start is not reported`, path, async f => {
+    await t66Armed(f, path);
+    nativeMimeTypes = path.mimes; mimeRead = () => path.mimes;
+    const restarted = t26Restart(f);
+    try {
+      for (let poll = 0; poll < 5; poll++) await restarted.poll();
+      assert.deepEqual(nothingSent(f.frames).slice(1), []);
+    } finally { restarted.relay.stop(); }
+  });
+  t66Test(`pin: ${name} written by us is not reported`, path, async f => {
+    await t66Armed(f, path);
+    t26Copy(path.mimes);
+    f.relay.markSelfWrite(path.mimes.map(mime => ({ mime, bytes: new TextEncoder().encode(T66_SECRET) })));
+    for (let poll = 0; poll < 5; poll++) await f.poll();
+    assert.equal(f.frames.length, 1);
+  });
+  t66Test(`pin: ${name} left by a program that quit is not reported`, path, async f => {
+    await t66Armed(f, path);
+    t26Quit(path.mimes[0]);
+    for (let poll = 0; poll < 5; poll++) await f.poll();
+    assert.equal(f.frames.length, 1);
+  });
+}
+
+// The cached refusals are reached again only when the first report got lost.
+for (const [name, path] of Object.entries({
+  'exhausted text conversion': { mimes: [T66_CHARSET], arm: T66_PASSWORD,
+    reads: () => t66Transfer(stream => { stream.write(new Uint8Array([0xff])); return true; }), polls: 3 },
+  'cached identity refusal': { mimes: [T66_EXACT, 'text/html'], arm: T66_PASSWORD, diff: t66Exact,
+    reads: () => t66Transfer(stream => { stream.write(new Uint8Array([0xff])); return true; }), polls: 3 },
+} as Record<string, T66Path>)) {
+  t66Test(`${name} reports again after a lost report, without reading`, path, async f => {
+    await t66Armed(f, path);
+    t26Copy(path.mimes);
+    for (let poll = 1; poll < path.polls; poll++) await f.poll();
+    f.fail(); await f.poll();
+    assert.equal(f.frames.length, 2, 'the lost report');
+    const reads = [conversions.length, textReads];
+    f.recover();
+    for (let poll = 0; poll < 3; poll++) await f.poll();
+    assert.equal(f.frames.length, 3, 'delivered once');
+    const [lost, sent] = [f.frames[1], f.frames[2]].map(frame => (frame.params as any).report_key);
+    assert.equal(sent, lost, 'the daemon counts it once');
+    t66Kept([f.frames[0], f.frames[2]]);
+    assert.deepEqual([conversions.length, textReads], reads);
+  });
+}
+
+t66Test('a kept-out copy waits until the daemon can be reached', T66_PATHS['a re-offered password'], async f => {
+  await t66Armed(f, T66_PATHS['a re-offered password']);
+  t26Ipc(f).captureReady = false;
+  t26Copy(['text/html']); t26Copy([T26_TEXT]); await f.poll();
+  assert.equal(f.frames.length, 1);
+  t26Ipc(f).captureReady = true;
+  await f.poll(); await f.poll();
+  t66Kept(f.frames);
+});
+
+for (const name of ['text that cannot be read while a password is remembered',
+  'an exact text format whose identity cannot be read']) {
+  const path = T66_PATHS[name];
+  t66Test(`${name} reaches the daemon once it can be read`, path, async f => {
+    await t66Armed(f, path);
+    t26Copy(path.mimes);
+    for (let poll = 0; poll < 4; poll++) await f.poll();
+    t66Kept(f.frames);
+    text = 'synthetic public text';
+    textRead = done => done(text);
+    t66Transfer(stream => { stream.write(new TextEncoder().encode(text)); return true; });
+    contentBytes = new TextEncoder().encode(text);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 3);
+    assert.equal(Object.values(t26Reports(f.frames).at(-1)!)[0], text);
+    assert.equal(t26Reports(f.frames).length, 2);
+  });
+}
+
+// A program may quit before any poll looked at its copy. The daemon has not
+// heard of that copy, so the kept one cannot stand for it when it is kept out.
+async function t66Polls(f: ReturnType<typeof fixture>): Promise<void> {
+  for (let poll = 0; poll < 8; poll++) await f.poll();
+}
+const t66Marked = (): void => { text = T66_SECRET; t26Copy(T66_PASSWORD); };
+
+t26Test('t66 a marked password left by a quit program before any poll is reported once', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t66Marked(); t26Quit(); await t66Polls(f);
+  t66Kept(f.frames);
+});
+
+t26Test('t66 a marked password quit before any poll waits until the daemon can be reached', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t26Ipc(f).captureReady = false;
+  t66Marked(); t26Quit(); await t66Polls(f);
+  assert.equal(f.frames.length, 1);
+  t26Ipc(f).captureReady = true;
+  await t66Polls(f);
+  t66Kept(f.frames);
+});
+
+t26Test('t66 a copy with no format to take, quit before any poll, is reported once', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t26Copy(['application/x-private']); t26Quit('application/x-private'); await t66Polls(f);
+  t66Kept(f.frames);
+});
+
+for (const [name, path] of Object.entries(T66_PATHS)) {
+  t66Test(`${name} quit before any poll is reported once`, path, async f => {
+    await t66Armed(f, path);
+    t26Copy(path.mimes); t26Quit(path.mimes[0]); await t66Polls(f);
+    t66Kept(f.frames);
+  });
+  t66Test(`pin: ${name} looked at and then quit adds no report`, path, async f => {
+    await t66Armed(f, path);
+    t26Copy(path.mimes); await t66Polls(f);
+    t26Quit(path.mimes[0]); await t66Polls(f);
+    t66Kept(f.frames);
+  });
+  t66Test(`pin: ${name} quit before any poll, then written by us, is not reported`, path, async f => {
+    await t66Armed(f, path);
+    t26Copy(path.mimes); t26Quit(path.mimes[0]);
+    f.relay.markSelfWrite(path.mimes.map(mime => ({ mime, bytes: new TextEncoder().encode(T66_SECRET) })));
+    await t66Polls(f);
+    assert.equal(f.frames.length, 1);
+  });
+}
+
+t26Test('t66 pin: a marked password looked at and then quit adds no report', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t66Marked(); await f.poll();
+  t26Quit(); await t66Polls(f);
+  assert.deepEqual(nothingSent(f.frames), [undefined, undefined]);
+});
+
+t26Test('t66 pin: a copy reported as unsupported and then quit adds no report', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t26Copy(['application/x-private']); await f.poll();
+  t26Quit('application/x-private'); await t66Polls(f);
+  assert.deepEqual(nothingSent(f.frames), [undefined, 'unsupported']);
+});
+
+t26Test('t66 pin: a program that quits before the first poll after the start is not reported', async f => {
+  nativeMimeTypes = T66_PASSWORD; mimeRead = () => T66_PASSWORD;
+  t26Quit(); await t66Polls(f);
+  assert.equal(f.frames.length, 0);
 });
