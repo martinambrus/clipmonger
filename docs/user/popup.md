@@ -329,7 +329,7 @@ on with **Show the clipboard bar at a screen edge** (Settings, Popup tab).
 - **Pause** stops recording, **Resume** starts it again, and **Open** opens the
   popup.
 - The bar lies over other windows and does not make them smaller. It stays out
-  of the way of full-screen windows.
+  of the way of full-screen windows, and the popup opens beside it.
 - **Hide the popup from screenshots and screen sharing** hides the bar too.
 
 The bar is for Windows, macOS and X11. In a Wayland session a program cannot

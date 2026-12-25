@@ -39,8 +39,8 @@ define_class!(
 
 /// `NSWindowStyleMaskNonactivatingPanel`.
 const NONACTIVATING_PANEL: usize = 1 << 7;
-/// `NSStatusWindowLevel`: above ordinary and floating windows.
-const STATUS_LEVEL: isize = 25;
+/// Above ordinary windows (0) and below floating ones (3), which the popup is.
+const BAR_LEVEL: isize = 2;
 /// Every space, staying put in Mission Control, not in the window cycle, and
 /// `FullScreenNone`: without it a panel on every space is on full-screen ones
 /// too.
@@ -91,7 +91,7 @@ impl Panel {
             let _: () = msg_send![&*window, setHidesOnDeactivate: Bool::NO];
             // The popup's close hides the application.
             let _: () = msg_send![&*window, setCanHide: Bool::NO];
-            let _: () = msg_send![&*window, setLevel: STATUS_LEVEL];
+            let _: () = msg_send![&*window, setLevel: BAR_LEVEL];
             let _: () = msg_send![&*window, setCollectionBehavior: BEHAVIOUR];
         }
         Some(Self { window, class })
