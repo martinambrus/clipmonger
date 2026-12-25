@@ -276,7 +276,10 @@ impl PermanentsMenu {
 }
 
 /// Whether the tray, which has no clicked clip, can use `clip`.
-fn in_tray(clip: &PermanentClip, omitted_need_clip: &HashSet<Uuid>) -> bool {
+fn in_tray<S: std::hash::BuildHasher>(
+    clip: &PermanentClip,
+    omitted_need_clip: &HashSet<Uuid, S>,
+) -> bool {
     match clip.kind {
         PermanentKind::Paste => true,
         PermanentKind::Macro => !needs_clip(clip, omitted_need_clip),
@@ -287,10 +290,10 @@ fn in_tray(clip: &PermanentClip, omitted_need_clip: &HashSet<Uuid>) -> bool {
 /// The submenu for the loaded permanents: what the popup's groups show, less
 /// the empty groups and the clips the tray cannot use.
 #[must_use]
-pub fn permanents_menu(
+pub fn permanents_menu<S: std::hash::BuildHasher>(
     groups: &[PermanentGroupInfo],
     clips: &[PermanentClip],
-    omitted_need_clip: &HashSet<Uuid>,
+    omitted_need_clip: &HashSet<Uuid, S>,
 ) -> PermanentsMenu {
     let mut menu = PermanentsMenu::default();
     for group in groups.iter().filter(|group| !group.system) {
