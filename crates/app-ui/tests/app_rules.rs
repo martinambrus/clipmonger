@@ -3606,6 +3606,7 @@ fn desktop(cursor: Option<(i32, i32)>) -> placement::DesktopContext {
         popup_physical_size: (720, 540),
         supports_global_position: true,
         destination_scale: 1.0,
+        anchor: None,
     }
 }
 
@@ -8504,4 +8505,155 @@ fn theme_setting_saves_each_choice_from_the_keyboard() {
             "{label:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Placement over the window the popup was opened from
+// ---------------------------------------------------------------------------
+
+const WINDOW: placement::Rect = placement::Rect {
+    x: 300,
+    y: 400,
+    w: 1200,
+    h: 900,
+};
+
+fn pressed_over(window: Option<placement::Rect>) -> UiEvent {
+    let mut payload = json!({"source": "hotkey", "toggle": false});
+    if let Some(w) = window {
+        payload["target_rect"] = json!({"x": w.x, "y": w.y, "w": w.w, "h": w.h});
+    }
+    clipmonger_app_ui::push::push_event("ui.show_popup", payload).expect("a show push")
+}
+
+/// What the runner delivers: the snapshot with the app's window resolved.
+fn deliver_over(rig: &mut Rig) {
+    let mut context = desktop(Some((-1700, 100)));
+    let monitors: Vec<_> = context.monitors.iter().map(|rect| (*rect, 1.0)).collect();
+    context.anchor = rig
+        .app
+        .placement_anchor()
+        .and_then(|anchor| placement::resolve_anchor(anchor, &monitors, false));
+    deliver(rig, context);
+}
+
+/// The popup's size in the snapshot, before its clips ask for one.
+const UNFITTED: egui::Vec2 = egui::vec2(720.0, 540.0);
+
+fn over_window_of(size: egui::Vec2) -> egui::Pos2 {
+    egui::pos2(
+        300.0 + ((1200.0 - size.x) / 2.0).floor(),
+        400.0 + ((900.0 - size.y) / 2.0).floor(),
+    )
+}
+
+fn program_rig() -> Rig {
+    let mut rig = Rig::closed();
+    rig.push(config_reply(&json!({"popup": {"placement": "program"}})));
+    rig.tick();
+    rig
+}
+
+#[test]
+fn program_placement_keeps_the_window_of_the_opening_press() {
+    let mut rig = program_rig();
+    rig.push(pressed_over(Some(WINDOW)));
+    rig.tick();
+    rig.show();
+    deliver_over(&mut rig);
+    let placed = rig.show();
+    let size = placed.sizes().first().copied().unwrap_or(UNFITTED);
+    assert_eq!(placed.positions(), vec![over_window_of(size)]);
+    // A push to the open popup names another window: nothing moves.
+    let other = placement::Rect { x: -1900, ..WINDOW };
+    rig.push(pressed_over(Some(other)));
+    rig.show();
+    assert_eq!(
+        rig.app.placement_anchor(),
+        Some(placement::Anchor::Window(WINDOW, None))
+    );
+    // Hidden, then opened from the tray: no window, so the centre.
+    rig.tray(&[TrayAction::Toggle]);
+    rig.tick();
+    assert_eq!(rig.app.placement_anchor(), None);
+    rig.tray(&[TrayAction::OpenPopup]);
+    rig.tick();
+    assert_eq!(rig.app.placement_anchor(), None);
+}
+
+#[test]
+fn program_placement_stays_over_the_window_as_the_popup_grows() {
+    let mut rig = program_rig();
+    rig.push(pressed_over(Some(WINDOW)));
+    rig.tick();
+    let commands = rig.cmds();
+    rig.show();
+    deliver_over(&mut rig);
+    let first = rig.show();
+    let clips: Vec<_> = (1..=45)
+        .map(|n| clip(n, &format!("History row {n}")))
+        .collect();
+    rig.answer_compact(&commands, &clips);
+    rig.tick();
+    let grown = rig.show();
+    let size = grown.sizes()[0];
+    let before = first.sizes().first().copied().unwrap_or(UNFITTED);
+    assert!(size.y > before.y, "{before:?} {size:?}");
+    assert_eq!(grown.positions(), vec![over_window_of(size)]);
+}
+
+#[test]
+fn only_program_placement_asks_for_the_window() {
+    for mode in ["center", "cursor"] {
+        let mut rig = Rig::closed();
+        rig.push(config_reply(&json!({"popup": {"placement": mode}})));
+        rig.tick();
+        rig.push(pressed_over(Some(WINDOW)));
+        rig.tick();
+        assert_eq!(rig.app.placement_anchor(), None, "{mode}");
+    }
+}
+
+#[test]
+fn program_placement_stays_over_the_window_through_the_qr_view_and_a_dpi_change() {
+    let mut rig = program_rig();
+    rig.push(pressed_over(Some(WINDOW)));
+    rig.tick();
+    let commands = rig.cmds();
+    rig.show();
+    rig.answer_compact(&commands, &[clip(1, "QR preview")]);
+    rig.show();
+    deliver_over(&mut rig);
+    let placed = rig.show();
+    let position = placed.positions()[0];
+    rig.show();
+    let _ = rig.cmds();
+
+    let (id, tag) = qr_menu(&mut rig);
+    rig.push(UiEvent::QrText(
+        id,
+        tag,
+        Ok(json!({"plain_text": "x".repeat(2953)})),
+    ));
+    rig.show();
+    let button = popup_widget(&mut rig, "Show QR code").rect.center();
+    click_popup_at(&mut rig, button);
+    let grown = rig.show();
+    assert_eq!(grown.positions(), vec![over_window_of(grown.sizes()[0])]);
+    rig.key(egui::Key::Escape);
+    assert_eq!(rig.show().positions(), vec![position]);
+
+    rig.popup.info.native_pixels_per_point = Some(2.0);
+    rig.show();
+    rig.show();
+    assert!(rig.app.wants_desktop_context(), "a new scale re-places");
+    deliver_over(&mut rig);
+    let replaced = rig.show();
+    // The snapshot's scale is 1: sizes are pixels, positions are points at 2x.
+    let size = replaced.sizes()[0];
+    let expected = over_window_of(size);
+    assert_eq!(
+        replaced.positions(),
+        vec![egui::pos2(expected.x / 2.0, expected.y / 2.0)]
+    );
 }

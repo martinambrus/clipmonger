@@ -391,6 +391,16 @@ pub const MACRO_CONFIRM_TOPIC: &str = "macro.confirm";
 /// `{window, tab?, search?, clip?, stay_open?}`. The search text may hold
 /// clipboard content.
 pub const UI_OPEN_TOPIC: &str = "ui.open";
+/// A window's rectangle in the desktop's own coordinates: physical pixels on
+/// Windows and X11, points on macOS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
 /// Payload of the daemon→UI `ui.show_popup` event.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShowPopupEvent {
@@ -415,6 +425,9 @@ pub struct ShowPopupEvent {
     /// program in front.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Where the target window is, when the popup is to open over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_rect: Option<WindowRect>,
 }
 /// Empty params for `popup.open` (no gesture, no target).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

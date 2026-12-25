@@ -86,6 +86,10 @@ pub(crate) fn ax_focused_app_pid() -> Option<i32> {
 #[derive(PartialEq)]
 pub struct FocusedWindow(());
 
+pub(crate) fn ax_window_frame(_pid: i32) -> crate::window_rect::Frame {
+    crate::window_rect::Frame::default()
+}
+
 pub(crate) fn ax_focused_window(_pid: i32) -> Result<Option<FocusedWindow>> {
     unavailable()
 }
