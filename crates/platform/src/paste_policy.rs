@@ -17,6 +17,9 @@ fn bridge_peer(origin: &str) -> Option<&'static str> {
 
 /// Self-write expectation TTL: 2 s (D-F15).
 pub const SUPPRESSION_TTL_MS: u64 = 2000;
+/// Once one echo of a text is read, the echo of another finished write of it
+/// follows at once or never, and the user may copy that text meanwhile.
+const REPEAT_ECHO_MS: u64 = 500;
 
 /// One outstanding daemon-initiated write expectation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +44,8 @@ struct Expectation {
     finished: Option<u64>,
     /// Expiry time in ms (injected clock).
     expires_ms: u64,
+    /// Until when the monitor of the writing origin may still report it.
+    own_echo_before_ms: u64,
 }
 
 impl Expectation {
@@ -154,6 +159,7 @@ impl SuppressionRegistry {
             seen: false,
             finished: None,
             expires_ms: now_ms.saturating_add(SUPPRESSION_TTL_MS),
+            own_echo_before_ms: u64::MAX,
         });
         id
     }
@@ -343,7 +349,7 @@ impl SuppressionRegistry {
                     match (origin, e.primary_origin.as_deref()) {
                         // The origin that wrote it (any backend, e.g. macos).
                         (Some(actual), Some(primary)) if actual == primary => {
-                            matches_hash(e.id, &e.hash)
+                            now_ms < e.own_echo_before_ms && matches_hash(e.id, &e.hash)
                         }
                         (Some(actual), Some(primary)) if bridge_peer(primary) == Some(actual) => e
                             .alternate_hash
@@ -367,6 +373,20 @@ impl SuppressionRegistry {
                         && older.primary_origin == entry.primary_origin
                         && older.finished.is_some_and(|next| next <= entry.id))
                 });
+                if origin.is_some_and(|origin| !origin.ends_with("-primary")) {
+                    for other in &mut self.expectations {
+                        if other.bridge
+                            && other.primary_origin == entry.primary_origin
+                            && other.hash == entry.hash
+                            && other.finished.is_some()
+                        {
+                            // The other Linux monitor keeps the whole time.
+                            other.own_echo_before_ms = other
+                                .own_echo_before_ms
+                                .min(now_ms.saturating_add(REPEAT_ECHO_MS));
+                        }
+                    }
+                }
             }
             if entry.bridge {
                 if let Some(origin) = origin.filter(|origin| bridge_peer(origin).is_some()) {
@@ -925,6 +945,72 @@ mod replaced_write_tests {
         registry.completed(second);
         assert!(seen(&mut registry, "x11", "second"));
         assert!(!seen(&mut registry, "x11", "first"), "a user's copy");
+    }
+
+    fn seen_at(registry: &mut SuppressionRegistry, origin: &str, text: &str, now_ms: u64) -> bool {
+        registry.should_suppress_from(text, None, now_ms, Some(origin))
+    }
+
+    /// Two finished writes of one text, of which one echo has been read.
+    fn echoed_once(origin: &str) -> SuppressionRegistry {
+        let mut registry = SuppressionRegistry::default();
+        for _ in 0..2 {
+            let id = write(&mut registry, origin, "same");
+            registry.completed(id);
+        }
+        assert!(seen_at(&mut registry, origin, "same", 100));
+        registry
+    }
+
+    #[test]
+    fn a_missing_second_echo_does_not_swallow_a_later_copy() {
+        let mut registry = echoed_once("x11");
+        assert!(!seen_at(&mut registry, "x11", "same", 601), "a user's copy");
+    }
+
+    /// The cut is for the writer's own monitor alone.
+    #[test]
+    fn the_other_monitor_still_reports_both_writes_late() {
+        let mut registry = echoed_once("x11");
+        assert!(seen_at(&mut registry, "wayland", "same", 900), "the first");
+        assert!(seen_at(&mut registry, "wayland", "same", 900), "the second");
+    }
+
+    #[test]
+    fn a_second_echo_that_follows_closely_is_ours() {
+        let mut registry = echoed_once("x11");
+        assert!(seen_at(&mut registry, "x11", "same", 599));
+    }
+
+    #[test]
+    fn an_echo_never_prolongs_another_write() {
+        let mut registry = SuppressionRegistry::default();
+        for _ in 0..2 {
+            let id = write(&mut registry, "x11", "same");
+            registry.completed(id);
+        }
+        assert!(seen_at(&mut registry, "x11", "same", 1900));
+        assert!(!seen_at(&mut registry, "x11", "same", 2000));
+    }
+
+    #[test]
+    fn only_finished_writes_of_the_same_text_expire_sooner() {
+        let mut registry = SuppressionRegistry::default();
+        let first = write(&mut registry, "x11", "same");
+        registry.completed(first);
+        write(&mut registry, "x11", "same");
+        let other = write(&mut registry, "x11", "other");
+        registry.completed(other);
+        assert!(seen_at(&mut registry, "x11", "same", 100));
+        assert!(seen_at(&mut registry, "x11", "same", 1000), "under way");
+        assert!(seen_at(&mut registry, "x11", "other", 1000));
+    }
+
+    /// Echoes of the selection are debounced, so they come late.
+    #[test]
+    fn a_selection_echo_leaves_the_other_writes_their_time() {
+        let mut registry = echoed_once("x11-primary");
+        assert!(seen_at(&mut registry, "x11-primary", "same", 1000));
     }
 
     #[test]
