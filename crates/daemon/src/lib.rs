@@ -5634,7 +5634,7 @@ impl DaemonState {
             return Ok(false);
         }
         self.live.forget_note();
-        let stored = self.capture_event_read(origin, event, transfer, log);
+        let stored = self.during_capture(|| self.capture_event_read(origin, event, transfer, log));
         if matches!(stored, Ok(true))
             && event.origin == clipmonger_platform::types::CaptureOrigin::Clipboard
         {

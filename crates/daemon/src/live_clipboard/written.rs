@@ -21,6 +21,8 @@ thread_local! {
     static LAST_WRITE: Cell<u64> = const { Cell::new(0) };
     /// The write under way puts an earlier value back.
     static RESTORING: Cell<bool> = const { Cell::new(false) };
+    /// How many writes had begun when the capture on this thread did.
+    static CAPTURE_BEGAN: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// What the latest write left; `None` in [`Record`] when captures decide.
@@ -55,6 +57,14 @@ pub(super) struct Record {
 }
 
 impl Record {
+    /// Whether a write began while this thread was reading a copy, which is
+    /// then older than what the record says.
+    fn newer_than_capture(&self) -> bool {
+        CAPTURE_BEGAN
+            .get()
+            .is_some_and(|writes| writes != self.writes)
+    }
+
     fn withhold(&mut self) {
         self.left = Some(Left::Withheld);
         self.ours.clear();
@@ -101,6 +111,15 @@ impl DaemonState {
         record.staged = None;
         LAST_WRITE.set(write);
         write
+    }
+
+    /// Run the reading and storing of a copy the monitor reported.
+    pub(crate) fn during_capture<T>(&self, capture: impl FnOnce() -> T) -> T {
+        let writes = lock(&self.live.record).writes;
+        let before = CAPTURE_BEGAN.replace(Some(writes));
+        let done = capture();
+        CAPTURE_BEGAN.set(before);
+        done
     }
 
     /// The write `write` put `payloads` on the clipboard. Anything that
@@ -197,6 +216,9 @@ impl DaemonState {
     /// A copy was stored, which the captures describe.
     pub(crate) fn clipboard_stored(&self) {
         let mut record = lock(&self.live.record);
+        if record.newer_than_capture() {
+            return;
+        }
         record.left = None;
         record.staged = None;
     }
@@ -210,6 +232,9 @@ impl DaemonState {
     pub(crate) fn clipboard_seen(&self, payloads: &[(String, Vec<u8>)]) {
         let clips = self.clips_of(payloads);
         let mut record = lock(&self.live.record);
+        if record.newer_than_capture() {
+            return;
+        }
         record.left = Some(Left::Written {
             write: record.writes,
             payloads: payloads.to_vec(),
