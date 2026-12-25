@@ -365,6 +365,9 @@ fn a_declared_command_is_asked_about_on_its_own() {
     eventually("ran twice", || rig.read("ran") == "ran\nran\n");
     assert_eq!(rig.exec(&id), DONE);
     assert_eq!(rig.asked().len(), 2, "asked again");
+    // The first program is not waited for: one still running would write to
+    // the file after it is removed below.
+    eventually("ran four times", || rig.read("ran") == "ran\n".repeat(4));
 
     let other = format!("[RUN NAME=p]{program} more[ENDRUN]");
     rig.update(&id, &[("body", json!(other))]);
