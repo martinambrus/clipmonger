@@ -382,15 +382,51 @@ fn enter_and_escape_cancel_also_after_the_delay() {
 }
 
 #[test]
-fn enter_on_the_focused_run_button_cancels_and_space_runs() {
-    for (key, run) in [(egui::Key::Enter, false), (egui::Key::Space, true)] {
+fn enter_and_space_on_the_focused_run_button_run() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
         let mut rig = Rig::new(true);
         rig.ask("sort");
         rig.wait(ARMED);
         rig.key(egui::Key::Tab);
         rig.key(key);
-        assert_eq!(rig.requests("macro.confirm_answer"), answer(run), "{key:?}");
+        assert_eq!(
+            rig.requests("macro.confirm_answer"),
+            answer(true),
+            "{key:?}"
+        );
     }
+}
+
+#[test]
+fn escape_cancels_also_with_the_focus_on_run() {
+    let mut rig = Rig::new(true);
+    rig.ask("sort");
+    rig.wait(ARMED);
+    rig.key(egui::Key::Tab);
+    rig.key(egui::Key::Escape);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(false));
+}
+
+#[test]
+fn an_enter_held_since_before_the_question_neither_runs_nor_cancels() {
+    let mut rig = Rig::new(true);
+    let enter = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // egui takes a second press without a release for auto-repeat.
+    rig.input.push(enter.clone());
+    rig.frame();
+    rig.ask("sort");
+    rig.wait(ARMED);
+    rig.key(egui::Key::Tab);
+    rig.input.push(enter);
+    rig.frame();
+    rig.frame();
+    assert_eq!(rig.requests("macro.confirm_answer"), Vec::<Value>::new());
 }
 
 #[test]
