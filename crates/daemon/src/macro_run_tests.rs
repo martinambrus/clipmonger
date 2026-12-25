@@ -17,6 +17,7 @@ type Hook = Box<dyn FnMut(&DaemonState) + Send>;
 
 /// The window and the clipboard the macro sees.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent switches of one fake.
 struct World {
     log: Vec<String>,
     clipboard: String,
