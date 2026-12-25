@@ -592,7 +592,7 @@ pub fn render_config_viewport(
                             ui.label(label);
                         }
                         if *kind == config_model::Kind::Bool {
-                            let mut flag = current == "true";
+                            let mut flag = config_model::ticked(key, current);
                             let portable = key == "autostart.enabled" && config.autostart_portable;
                             let no_select =
                                 key == "popup.paste_and_select" && config.paste_select_unavailable;

@@ -286,6 +286,8 @@ pub enum UiEvent {
     MacroConfirm(Value),
     /// Daemon push: a macro runs or has ended.
     MacroState(Value),
+    /// Capture or saving keeps failing: the catalog id of what to say.
+    Notice(&'static str),
     /// Daemon push: a macro asks for one of the windows.
     UiOpen(Value),
     /// `MacroAnswer` or `MacroStop` was answered. A question that is over

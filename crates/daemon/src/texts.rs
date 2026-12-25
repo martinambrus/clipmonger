@@ -31,6 +31,15 @@ pub(crate) fn shown(id: &'static str) -> &'static str {
     text
 }
 
+#[cfg(any(linux_wayland, linux_x11))]
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn failure_body(kind: crate::failure_notice::Kind) -> &'static str {
+    shown(match kind {
+        crate::failure_notice::Kind::Capture => "notice.capture",
+        crate::failure_notice::Kind::Store => "notice.store",
+    })
+}
+
 #[must_use]
 pub fn manual_paste_body() -> &'static str {
     shown("paste.manual")

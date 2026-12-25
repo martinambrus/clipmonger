@@ -650,7 +650,7 @@ impl DaemonState {
         self.publish_event_with(topic, serde_json::json!({}));
     }
 
-    fn publish_event_with(&self, topic: &str, params: serde_json::Value) {
+    pub(crate) fn publish_event_with(&self, topic: &str, params: serde_json::Value) {
         let hub = self
             .popup
             .lock()

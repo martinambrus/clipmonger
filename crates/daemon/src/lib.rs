@@ -29,6 +29,9 @@ mod clip_files;
 mod config_safety;
 mod config_transfer;
 mod extension_update;
+mod failure_notice;
+#[cfg(test)]
+mod failure_notice_tests;
 pub mod new_profile;
 mod temp_sweep;
 pub mod texts;
@@ -2690,9 +2693,13 @@ fn validated_config_value(key: &str, value: &Value) -> Result<Value, String> {
         format_limit_entry(class, value)?;
     }
     match key {
+        "ui.native_notices" => flag_value(value)?,
         "ui.locale" => locale_value(value, true)?,
         "ui.fallback_locale" => locale_value(value, false)?,
         "ui" => {
+            if let Some(notices) = value.get("native_notices") {
+                flag_value(notices)?;
+            }
             if let Some(locale) = value.get("locale") {
                 locale_value(locale, true)?;
             }
@@ -2709,6 +2716,13 @@ fn validated_config_value(key: &str, value: &Value) -> Result<Value, String> {
         }
     }
     Ok(value)
+}
+
+fn flag_value(value: &Value) -> Result<(), String> {
+    value
+        .as_bool()
+        .map(|_| ())
+        .ok_or_else(|| "expected true or false".to_string())
 }
 
 /// A language tag, or "system" where following the system makes sense.
@@ -3520,6 +3534,8 @@ pub struct DaemonState {
     capture_reports: Mutex<VecDeque<CaptureReportReply>>,
     capture_skips: Mutex<capture_skips::CaptureSkips>,
     extension_build: extension_update::ExtensionBuild,
+    /// Failing saves and the last notice of each kind ([`failure_notice`]).
+    failure_limits: Mutex<failure_notice::Limits>,
     /// The history limits could not be applied the last time.
     retention_failed: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -3981,6 +3997,7 @@ impl DaemonState {
             capture_reports: Mutex::new(VecDeque::new()),
             capture_skips: Mutex::new(capture_skips::CaptureSkips::default()),
             extension_build: extension_update::ExtensionBuild::default(),
+            failure_limits: Mutex::default(),
             retention_failed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             restore_hook: Mutex::new(None),
@@ -5281,6 +5298,9 @@ impl DaemonState {
             decision,
             StoreDecision::Stored(_) | StoreDecision::MovedToTop(_)
         );
+        if capture && !matches!(decision, StoreDecision::Sensitive) {
+            self.note_store_result(stored);
+        }
         if matches!(decision, StoreDecision::Failed) {
             return Err(capture_store_error(origin, reason));
         }
@@ -6227,6 +6247,7 @@ impl DaemonState {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     fn ingest_oversize_observed_id(
         &self,
         origin: &str,
@@ -6328,7 +6349,11 @@ impl DaemonState {
             random,
             !capture,
             program.as_deref().filter(|_| !cfg.privacy.strict),
-        )?;
+        );
+        if capture {
+            self.note_store_result(id.is_ok());
+        }
+        let id = id?;
         // Script input is not a clipboard bridge observation and must not
         // suppress a later real copy with the same format metadata.
         if capture && !primary {
@@ -8254,7 +8279,7 @@ impl DaemonState {
         }
         let result = notify_after_copy(params, result, || {
             #[cfg(any(linux_wayland, linux_x11))]
-            notify::manual_paste(self.notification_runtime.as_ref());
+            self.manual_paste_hint();
         })?;
         if params.get("deliver").and_then(Value::as_str) == Some("clipboard")
             || result.get("toast").is_some()
@@ -8602,7 +8627,7 @@ impl DaemonState {
                 self.x11_self_write(payload, write)
             });
             if result.is_ok() {
-                notify::manual_paste(self.notification_runtime.as_ref());
+                self.manual_paste_hint();
             }
             return result;
         }
@@ -9265,7 +9290,7 @@ impl DaemonState {
             || {
                 let mut result = self.copy_payloads(payloads)?;
                 result["toast"] = Value::from("paste.manual");
-                notify::manual_paste(self.notification_runtime.as_ref());
+                self.manual_paste_hint();
                 Ok(result)
             },
             || {
@@ -9369,7 +9394,7 @@ impl DaemonState {
             }
         }
         if let Some(toast) = outcome.toast {
-            notify::press_ctrl_v();
+            self.press_ctrl_v_hint();
             result["toast"] = Value::from(toast);
         }
         Ok((result, false))

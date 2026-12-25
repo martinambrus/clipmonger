@@ -10,7 +10,7 @@ export interface ExtConfig {
   monitor: { formats: string[]; format_limits: Record<string, number>; max_bytes: number; ignores: string[]; office_picture_split: string[]; poll_ms: number };
   popup: { hotkey: string; placement: 'cursor' | 'center' | 'program' | 'last' };
   privacy: { denylist: string[]; strict: boolean; skip_unlisted_types: boolean };
-  ui: { locale: string; fallback: string };
+  ui: { locale: string; fallback: string; notices: boolean };
 }
 export function defaultConfig(): ExtConfig {
   return {
@@ -18,7 +18,7 @@ export function defaultConfig(): ExtConfig {
     popup: { hotkey: DEFAULT_POPUP_HOTKEY, placement: 'cursor' },
     // A daemon that does not send the setting keeps such copies skipped.
     privacy: { denylist: [], strict: false, skip_unlisted_types: true },
-    ui: { locale: 'system', fallback: 'en' },
+    ui: { locale: 'system', fallback: 'en', notices: true },
   };
 }
 function isObj(v: unknown): v is Record<string, unknown> { return typeof v === 'object' && v !== null && !Array.isArray(v); }
@@ -70,6 +70,7 @@ export function mergeConfig(partial: unknown): ExtConfig {
   const ui = isObj(cfg.ui) ? cfg.ui : {};
   if (typeof ui.locale === 'string' && ui.locale) out.ui.locale = ui.locale;
   if (typeof ui.fallback_locale === 'string' && ui.fallback_locale) out.ui.fallback = ui.fallback_locale;
+  out.ui.notices = ui.native_notices !== false;
   return out;
 }
 

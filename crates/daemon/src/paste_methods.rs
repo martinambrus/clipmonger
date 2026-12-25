@@ -205,7 +205,7 @@ impl DaemonState {
         let mut result = self.copy_clip_with(clip, || self.copy_payloads(payloads))?;
         result["toast"] = Value::from("paste.manual");
         #[cfg(any(linux_wayland, linux_x11))]
-        super::notify::manual_paste(self.notification_runtime.as_ref());
+        self.manual_paste_hint();
         Ok(result)
     }
 }

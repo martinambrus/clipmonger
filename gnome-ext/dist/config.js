@@ -11,7 +11,7 @@ export function defaultConfig() {
         popup: { hotkey: DEFAULT_POPUP_HOTKEY, placement: 'cursor' },
         // A daemon that does not send the setting keeps such copies skipped.
         privacy: { denylist: [], strict: false, skip_unlisted_types: true },
-        ui: { locale: 'system', fallback: 'en' },
+        ui: { locale: 'system', fallback: 'en', notices: true },
     };
 }
 function isObj(v) { return typeof v === 'object' && v !== null && !Array.isArray(v); }
@@ -73,6 +73,7 @@ export function mergeConfig(partial) {
         out.ui.locale = ui.locale;
     if (typeof ui.fallback_locale === 'string' && ui.fallback_locale)
         out.ui.fallback = ui.fallback_locale;
+    out.ui.notices = ui.native_notices !== false;
     return out;
 }
 export const programName = (s) => s.trim().toLowerCase().replace(/(\.desktop)+$/, '');

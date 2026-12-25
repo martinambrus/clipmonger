@@ -402,6 +402,12 @@ pub const ROWS: &[Row] = &[
         kind: Kind::Enum,
         label: "config.ui_fallback_locale",
     },
+    Row {
+        key: "ui.native_notices",
+        tab: Tab::General,
+        kind: Kind::Bool,
+        label: "config.native_notices",
+    },
 ];
 
 /// Row indices the config window renders for `tab` (P-F1): the
@@ -560,6 +566,13 @@ pub fn enum_default(key: &str) -> Option<&'static str> {
         "logging.level" => Some("info"),
         _ => None,
     }
+}
+
+/// Whether a yes/no row is ticked for the value text `current`, which is empty
+/// while the key is absent.
+#[must_use]
+pub fn ticked(key: &str, current: &str) -> bool {
+    current == "true" || (current.is_empty() && key == "ui.native_notices")
 }
 
 /// The smallest and largest value an integer setting takes.
@@ -1230,5 +1243,16 @@ mod enum_default_tests {
     #[test]
     fn an_unset_logging_level_reads_as_the_normal_one() {
         assert_eq!(super::enum_default("logging.level"), Some("info"));
+    }
+}
+
+#[cfg(test)]
+mod ticked_tests {
+    #[test]
+    fn native_notices_are_ticked_until_turned_off() {
+        assert!(super::ticked("ui.native_notices", ""));
+        assert!(!super::ticked("ui.native_notices", "false"));
+        assert!(!super::ticked("tray.enabled", ""));
+        assert!(super::ticked("tray.enabled", "true"));
     }
 }

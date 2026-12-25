@@ -87,6 +87,7 @@ export default class ClipmongerExtension extends Extension {
         this.ipc.onConfig = (result) => {
             cfg = mergeConfig(result);
             useLanguage(cfg.ui.locale, cfg.ui.fallback);
+            paste.notices = cfg.ui.notices;
             updateDenylist();
             try {
                 diff.maxBytes = cfg.monitor.max_bytes;

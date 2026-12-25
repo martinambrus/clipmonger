@@ -391,6 +391,9 @@ pub const MACRO_CONFIRM_TOPIC: &str = "macro.confirm";
 /// `{window, tab?, search?, clip?, stay_open?}`. The search text may hold
 /// clipboard content.
 pub const UI_OPEN_TOPIC: &str = "ui.open";
+/// Event topic the daemon pushes to the UI when capture or saving keeps
+/// failing: `{kind: "capture"|"store"}`.
+pub const UI_NOTICE_TOPIC: &str = "ui.notice";
 /// A window's rectangle in the desktop's own coordinates: physical pixels on
 /// Windows and X11, points on macOS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

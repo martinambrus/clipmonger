@@ -4476,6 +4476,8 @@ for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
             prefDenylist = [];
             changed();
             assert.deepEqual(relay.diff.denylist, ['daemon-private', 'ignore-private']);
+            ipc.onConfig({ config: { ui: { native_notices: false } } });
+            assert.equal(extension.paste.notices, false, 'the paste hints follow the setting');
         }
         finally {
             extension.disable();
