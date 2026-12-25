@@ -517,6 +517,10 @@ pub(crate) mod x11 {
             .map_err(|_| StepError::Failed)
         }
 
+        fn end(&mut self, _: &DaemonState) {
+            self.snapshot = None;
+        }
+
         fn copy_stroke(&self) -> KeyStroke {
             copy_chord(self.method)
         }

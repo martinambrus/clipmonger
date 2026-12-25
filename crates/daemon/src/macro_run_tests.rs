@@ -511,6 +511,74 @@ fn a_window_that_cannot_tell_gets_keys_after_the_usual_pause() {
 }
 
 #[test]
+fn without_restore_the_next_write_waits_for_the_last_paste_to_be_read() {
+    let desk = Desk::new("macro-left-read", &["kept"]);
+    configure_dwell(&desk.state, false, 3000);
+    world(&desk.world).reads_after = Some(3);
+    assert_eq!(desk.run("a"), ["running", "done"]);
+    assert_eq!(desk.log(), ["paste a"]);
+    assert_eq!(desk.run("[TOCLIPBOARD=0]"), ["running", "done"]);
+    assert_eq!(desk.log(), ["paste a", "read", "write kept"]);
+
+    // The window's own copy replaces the clipboard as a write does.
+    assert_eq!(desk.run("b"), ["running", "done"]);
+    world(&desk.world).log.clear();
+    assert_eq!(desk.run("[CUT]"), ["running", "done"]);
+    assert_eq!(desk.log()[0], "read", "{:?}", desk.log());
+}
+
+#[test]
+fn without_restore_a_paste_from_the_popup_waits_for_the_last_one() {
+    let desk = Desk::new("macro-left-popup", &["kept"]);
+    configure_dwell(&desk.state, false, 3000);
+    world(&desk.world).reads_after = Some(3);
+    assert_eq!(desk.run("a"), ["running", "done"]);
+    // No backend pastes here; the wait comes before that is found out.
+    let _ = desk
+        .state
+        .handle("paste.execute", &json!({"clip": desk.id_of(0)}));
+    assert_eq!(desk.log(), ["paste a", "read"]);
+}
+
+#[cfg(linux_x11)]
+#[test]
+fn without_restore_a_hotkey_paste_on_x11_waits_for_the_last_one() {
+    let desk = Desk::new("macro-left-hotkey", &["kept"]);
+    configure_dwell(&desk.state, false, 3000);
+    world(&desk.world).reads_after = Some(3);
+    assert_eq!(desk.run("a"), ["running", "done"]);
+    let target = clipmonger_platform::types::PasteTarget {
+        app: clipmonger_platform::types::AppId {
+            exe: "editor".into(),
+            title_hash: 0,
+        },
+        window_title_hash: 0,
+        handle: clipmonger_platform::types::PlatformHandle::X11Window(1),
+        captured_ms: 0,
+    };
+    let none = || {
+        Err(clipmonger_platform::types::Error::Unavailable(
+            "no engine".into(),
+        ))
+    };
+    let _ = desk
+        .state
+        .deliver_x11_with_factory(uuid::Uuid::nil(), &target, &[], none);
+    assert_eq!(desk.log(), ["paste a", "read"]);
+}
+
+#[test]
+fn without_restore_a_window_that_cannot_tell_is_given_the_dwell() {
+    let desk = Desk::new("macro-left-dwell", &["kept"]);
+    configure_dwell(&desk.state, false, 700);
+    assert_eq!(desk.run("a"), ["running", "done"]);
+    assert_eq!(desk.run("[TOCLIPBOARD=0]"), ["running", "done"]);
+    let world = world(&desk.world);
+    let gap = world.when("write kept") - world.when("paste a");
+    assert!(gap >= Duration::from_millis(700), "{gap:?}");
+}
+
+#[test]
 fn a_changed_macro_clipboard_is_what_stays() {
     let desk = Desk::new("macro-clipboard", &["older", "new"]);
     assert_eq!(

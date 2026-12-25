@@ -117,6 +117,13 @@ impl Slot {
     }
 }
 
+/// A paste whose run ended without putting anything back, so nothing has
+/// waited for the window to read it.
+struct LeftPaste {
+    target: Box<dyn MacroTarget>,
+    at: Instant,
+}
+
 /// The one macro of the daemon.
 #[derive(Default)]
 pub(super) struct Macros {
@@ -124,6 +131,7 @@ pub(super) struct Macros {
     slot: Mutex<Slot>,
     copy: Mutex<CopyWatch>,
     question: Mutex<Option<Question>>,
+    left: Mutex<Option<LeftPaste>>,
     /// Counts the times every approval was dropped, and guards their file.
     approvals: Mutex<u64>,
     /// Guards the file of the scripts that are on.
@@ -639,8 +647,17 @@ impl Run {
         Ok(())
     }
 
+    /// Before the clipboard is changed: the paste an earlier run left behind
+    /// has been read.
+    fn after_left_paste(&self) -> Result<(), Stop> {
+        self.state
+            .await_left_paste(&|| !self.cancel.load(Ordering::SeqCst));
+        self.cancelled()
+    }
+
     /// Before the clipboard is changed: the last paste has been read.
     fn before_write(&mut self) -> Result<(), Stop> {
+        self.after_left_paste()?;
         // The window takes the clipboard for its copy a moment after the key.
         if let Some(at) = self.copied_at.take() {
             self.sleep(AFTER_COPY.saturating_sub(at.elapsed()))?;
@@ -740,17 +757,18 @@ impl Run {
         }
     }
 
-    /// Put the macro clipboard back where a paste replaced it.
-    fn finish(&mut self) {
+    /// Put the macro clipboard back where a paste replaced it; `false` where
+    /// it stays as it is, and the last paste may not have been read.
+    fn finish(&mut self) -> bool {
         let restore = self.state.paste_budget().3;
         if !restore || !self.wrote {
-            return;
+            return false;
         }
         // Writing the start value's stored formats is not yet having the
         // clipboard as it was.
         let start = matches!(self.clipboard, Clipboard::Start);
         if !self.other_written && !start {
-            return;
+            return false;
         }
         let value = if start { None } else { self.value() };
         // Also after a stop: the last paste may not have been read.
@@ -762,6 +780,7 @@ impl Run {
         if let Some(target) = self.target.as_mut() {
             target.restore(&state, value);
         }
+        true
     }
 }
 
@@ -851,12 +870,14 @@ impl Actions for Run {
     }
 
     fn cut(&mut self) -> Result<(), Stop> {
+        self.after_left_paste()?;
         self.send(&[command_stroke(Key::Char('X'), false)])?;
         self.copied_at = Some(Instant::now());
         Ok(())
     }
 
     fn copy(&mut self) -> Result<(), Stop> {
+        self.after_left_paste()?;
         let stroke = self.target()?.copy_stroke();
         self.send(&[stroke])?;
         self.copied_at = Some(Instant::now());
@@ -883,6 +904,7 @@ impl Actions for Run {
     }
 
     fn copy_wait(&mut self, ms: u32) -> Result<(), Stop> {
+        self.after_left_paste()?;
         // Saved before the target replaces the clipboard.
         self.step(|target, state| target.save(state))?;
         // A capture of our own write must not pass for the copy.
@@ -1152,18 +1174,22 @@ impl Run {
     fn drive(mut self, program: &Program, name: &str, running: Done) {
         let state = Arc::clone(&self.state);
         // The restore at the end may put a refused copy back.
-        let (refused, result) = state.keeping_refusal(|| {
+        let (refused, result, restored) = state.keeping_refusal(|| {
             let begun = self.begin(program, name);
             let refused = begun.as_ref().err().copied();
             let result = begun
                 .unwrap_or(Err(Stop::Cancelled))
                 .and_then(|()| macrolib::run(program, &mut self, &Limits::default()))
                 .and_then(|()| self.run_script(program));
-            self.finish();
-            (refused, result)
+            let restored = self.finish();
+            (refused, result, restored)
         });
-        if let Some(target) = self.target.as_mut() {
+        if let Some(mut target) = self.target.take() {
             target.end(&state);
+            // Before the next trigger is taken, whose writes have to wait.
+            if let Some(at) = self.pasted_at.filter(|_| !restored) {
+                *lock(&state.macros.left) = Some(LeftPaste { target, at });
+            }
         }
         // Free before anyone is told, so that the next trigger is taken.
         drop(running);
@@ -1210,6 +1236,24 @@ struct Prepared {
 }
 
 impl DaemonState {
+    /// Before the clipboard is written: what the last run pasted and left
+    /// there has been read, or has had the dwell to be.
+    pub(super) fn await_left_paste(&self, keep_going: &dyn Fn() -> bool) {
+        let mut left = lock(&self.macros.left);
+        let Some(paste) = left.as_mut() else {
+            return;
+        };
+        let dwell = Duration::from_millis(self.paste_budget().1);
+        while paste.at.elapsed() < dwell && !paste.target.paste_taken(self) {
+            if !keep_going() {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
+        paste.target.settle(self);
+        *left = None;
+    }
+
     /// The permanent `id` when it is a macro.
     pub(super) fn macro_clip(&self, id: uuid::Uuid) -> Option<PermanentClip> {
         self.with_store(|store| {

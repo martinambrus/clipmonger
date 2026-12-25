@@ -195,6 +195,10 @@ impl Desktop for Mac {
         self.expect(count, payloads);
     }
 
+    fn forget(&mut self) {
+        self.saved = None;
+    }
+
     fn restore(&mut self, state: &DaemonState, value: Option<Payloads>) {
         let saved = self.saved.take();
         let (Some(written), Ok(transfer)) = (self.written.take(), MacTransfer::new()) else {
