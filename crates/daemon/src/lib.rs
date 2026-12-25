@@ -5305,7 +5305,7 @@ impl DaemonState {
         limits: &clipmonger_core::policy::Limits,
         origin: &str,
     ) {
-        match self.note_retention(store.enforce_retention(&limits)) {
+        match self.note_retention(store.enforce_retention(limits)) {
             Ok(0) => {}
             Ok(purged) => {
                 daemon_runtime_emit(
