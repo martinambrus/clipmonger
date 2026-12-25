@@ -7,6 +7,13 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- An optional clipboard bar shows your last clips at a screen edge. A click
+  pastes into the window you are working in. Windows, macOS and X11; off by
+  default.
+
+- The popup can open when the pointer rests at a screen edge or corner you
+  choose. Windows, macOS and X11; off by default.
+
 - The popup can open over the window you opened it from, or where you last
   moved it: Settings › Popup › **Popup placement**. Drag the popup's bottom line
   to move it.
@@ -277,6 +284,9 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- Pausing from a hotkey or `clipmonger-cli`, and the new order after a paste,
+  show in the app at once.
 
 - **Paste as plain text** uses what is really on the clipboard, also after
   Clipmonger pasted a permanent clip or put earlier content back. Before, it

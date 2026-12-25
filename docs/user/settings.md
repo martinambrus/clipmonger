@@ -81,6 +81,13 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | **Popup layout** | `sets`: pinned clips on top, the history in clip sets with one open at a time, then the permanent groups as sections, as in ArsClip. `tabs`: permanent groups as tabs, the history in pages (Clipmonger 0.5 and earlier). | **Clip sets** (`sets`) | **Clip sets** (`sets`), **Tabs** (`tabs`) | See [The popup](popup.md). |
 | **Clips per history set** | How many clips one clip set holds in the `sets` layout. | `15` | 5 to 45 | |
 | **Popup placement** | Where the popup opens. See [Where it appears](popup.md#where-it-appears). | **At the mouse pointer** (`cursor`) | **At the mouse pointer** (`cursor`), **Middle of the screen** (`center`), **Over the window you opened it from** (`program`), **Where you last moved it** (`last`) | The popup is always kept inside the monitor. Where the desktop does not let apps position their windows (most Wayland sessions), the desktop decides. |
+| **Open the popup when the pointer rests at a screen edge or corner** | See [Opening the popup](popup.md#opening-the-popup). | **Off** | **Off**, an edge, or a corner | Not in a Wayland session. |
+| **How long the pointer must rest there (milliseconds)** | | `500` | 100 to 5000 | As above. |
+| **Show the clipboard bar at a screen edge** | See [The clipboard bar](popup.md#the-clipboard-bar). | Off | On or off | Not in a Wayland session. |
+| **Clips in the clipboard bar (1 to 20)** | How many of the latest clips the bar shows. | `5` | 1 to 20 | As above. |
+| **Screen edge of the clipboard bar** | | **Bottom** | **Top**, **Bottom**, **Left**, **Right** | As above. |
+| **Screen of the clipboard bar** | The main screen is used while the chosen one is not connected. | **Main screen** | A connected screen | As above. |
+| **Opacity of the clipboard bar in percent (30 to 100)** | Lower lets what is behind the bar show through. | `100` | 30 to 100 | On X11 this needs a desktop with a compositor. |
 | **Popup preview width** | Width of the entry previews, in characters. | `80` | 1 or more | The popup is never wider than 30% of the monitor's work area. |
 | **Popup preview lines** | Number of text lines shown per entry. | `3` | 1 or more | |
 | **Dismiss popup on focus loss** | Closes the popup when you click another window. | On | On or off | |
