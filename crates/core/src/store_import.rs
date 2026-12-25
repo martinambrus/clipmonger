@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use super::{
     clip_ids, db_err, enforce_limits, group_names, i64_from_u64, i64_from_usize, native_id_of,
     now_ms, put_title, readonly_err, set_clip_pos, set_group_pos, validate_db_keys, write_tx,
-    Connection, CoreError, Store, TransactionBehavior, INLINE_LIMIT, LEFTOVER_INTENTS,
-    PICTURE_ONLY, TOMBSTONE_MS,
+    Connection, CoreError, Store, TransactionBehavior, LEFTOVER_INTENTS, PICTURE_ONLY,
+    TOMBSTONE_MS,
 };
 use crate::policy::Limits;
 use crate::transfer::merge::{permanent_digest, HistoryCandidate, Snapshot, StoredPermanent};
@@ -180,7 +180,7 @@ impl ImportFiles<'_> {
         let mut large = Vec::new();
         let mut ext = Vec::new();
         for (mime, bytes) in payloads {
-            if bytes.len() > INLINE_LIMIT {
+            if self.store.external(bytes.len()) {
                 let (key, sha) = Store::blob_key_for(bytes);
                 large.push((key.clone(), bytes));
                 ext.push((mime.clone(), key, sha));
@@ -373,7 +373,7 @@ impl ImportTx<'_, '_> {
         )?;
         for (mime, bytes) in payloads {
             let native = native_id_of(mime);
-            if bytes.len() <= INLINE_LIMIT {
+            if !self.store.external(bytes.len()) {
                 self.run(
                     "INSERT INTO clip_payloads(clip_id, mime, external, data, blob_key, native_id) \
                      VALUES(?1,?2,0,?3,NULL,?4)",

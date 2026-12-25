@@ -3,8 +3,7 @@
 
 use std::path::Path;
 
-use age::secrecy::zeroize::Zeroizing;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{ffi, Connection, OpenFlags};
 
 use crate::key_file::DataKey;
 
@@ -17,16 +16,23 @@ pub(crate) fn open(
     let conn = Connection::open_with_flags(db, flags)?;
     match key {
         Some(key) => {
-            let literal = key.sql_literal();
-            // The literal holds only hex digits and its own single quotes.
-            let pragma = Zeroizing::new(format!("PRAGMA key = \"{}\"", literal.as_str()));
-            conn.execute_batch(&pragma)?;
+            // Not `PRAGMA key`: an error would carry the statement's text.
+            conn.key(None::<&str>, key.sql_literal().as_bytes(), false)
+                .map_err(|_| key_refused())?;
+            conn.execute_batch("PRAGMA temp_store=MEMORY")?;
         }
         // SQLCipher builds keep temporary data in memory. A plain history has
         // nothing to hide there, and VACUUM would copy all of it into memory.
         None => conn.execute_batch("PRAGMA temp_store=FILE")?,
     }
     Ok(conn)
+}
+
+fn key_refused() -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        ffi::Error::new(ffi::SQLITE_ERROR),
+        Some("the history key was not accepted".to_string()),
+    )
 }
 
 #[cfg(test)]
@@ -60,8 +66,7 @@ mod tests {
         let db = dir.path().join("keyed.sqlite3");
         let key = DataKey::generate().unwrap();
         let conn = open(&db, OpenFlags::default(), Some(&key)).unwrap();
-        // 0 is the build's own default, which for SQLCipher is memory.
-        assert_eq!(temp_store(&conn), 0);
+        assert_eq!(temp_store(&conn), 2);
         conn.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES ('clip text');")
             .unwrap();
         drop(conn);

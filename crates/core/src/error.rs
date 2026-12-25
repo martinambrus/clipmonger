@@ -42,6 +42,17 @@ pub enum CoreError {
     /// Config parse/validation failure.
     #[error("config: {message}")]
     Config { message: String },
+    /// The history is encrypted and no key was given.
+    #[error("the history is encrypted and locked")]
+    Locked,
+    /// The files of the profile do not belong together: nothing was changed.
+    #[error("the history was not opened: {reason}")]
+    Refused {
+        reason: crate::store_files::RefusedReason,
+    },
+    /// The key does not open the encrypted history.
+    #[error("wrong key or damaged history")]
+    WrongKey,
     /// I/O failure.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
@@ -59,6 +70,9 @@ impl CoreError {
             Self::TooLarge { .. } => "too_large",
             Self::Unsupported { .. } => "unsupported",
             Self::Config { .. } => "config",
+            Self::Locked => "locked",
+            Self::Refused { .. } => "history_refused",
+            Self::WrongKey => "wrong_key",
             Self::Io(_) => "io",
         }
     }
