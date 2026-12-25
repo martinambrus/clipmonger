@@ -581,6 +581,7 @@ fn worded_value(key: &str, value: &Value) -> String {
         Value::String(choice) if !choice.is_empty() => {
             settings_ui::choice_label(key, choice).into_owned()
         }
+        Value::Object(fields) if key == "ui.theme" && !fields.is_empty() => theme_words(fields),
         Value::Object(fields) if !fields.is_empty() => fields
             .iter()
             .map(|(name, value)| format!("{name} {}", plain(value)))
@@ -588,6 +589,28 @@ fn worded_value(key: &str, value: &Value) -> String {
             .join(", "),
         other => scalar(other),
     }
+}
+
+/// `ui.theme` in the words of the two controls that set it.
+fn theme_words(theme: &serde_json::Map<String, Value>) -> String {
+    let mut words = Vec::new();
+    if let Some(saved) = theme.get("mode") {
+        let known = ThemeMode::ALL
+            .into_iter()
+            .find(|mode| saved.as_str() == Some(mode.saved()));
+        words.push(match known {
+            Some(mode) => strings::text(mode.label_id()).to_string(),
+            None => saved.as_str().map_or_else(|| scalar(saved), str::to_string),
+        });
+    }
+    if let Some(scale) = theme.get("font_scale") {
+        words.push(format!(
+            "{} {}",
+            strings::text("config.font_scale"),
+            scalar(scale)
+        ));
+    }
+    words.join(", ")
 }
 
 /// The start of a value that is too long for its line.
@@ -870,6 +893,41 @@ fn export_result(ui: &mut egui::Ui, request: &Request, result: &Value) {
         let count = &result["skipped"][key];
         if count.as_u64().unwrap_or(0) > 0 {
             warn(ui, plural_line(id, count));
+        }
+    }
+}
+
+#[cfg(test)]
+mod wording_tests {
+    use super::worded_value;
+    use clipmonger_core::settings_transfer::SETTINGS;
+    use serde_json::json;
+
+    #[test]
+    fn every_choice_of_a_setting_is_shown_in_its_words() {
+        let mut choices = 0;
+        for key in SETTINGS {
+            for choice in crate::config_model::enum_choices(key) {
+                choices += 1;
+                assert_ne!(worded_value(key, &json!(choice)), choice, "{key}");
+            }
+        }
+        assert!(choices > 30, "{choices}");
+    }
+
+    #[test]
+    fn the_theme_is_shown_in_the_words_of_its_controls() {
+        for (theme, words) in [
+            (
+                json!({"mode": "system", "font_scale": 1.0}),
+                "Follow the system, Font scale 1.0",
+            ),
+            (json!({"mode": "contrast"}), "High contrast"),
+            (json!({"font_scale": 1.25}), "Font scale 1.25"),
+            // What a newer version saved is better shown than guessed.
+            (json!({"mode": "sepia"}), "sepia"),
+        ] {
+            assert_eq!(worded_value("ui.theme", &theme), words);
         }
     }
 }
