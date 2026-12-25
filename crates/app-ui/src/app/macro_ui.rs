@@ -161,8 +161,9 @@ impl PopupApp {
         }
     }
 
-    /// The form in place of the popup's contents. Enter and Escape cancel
-    /// wherever the focus is; Run needs a click, or Tab and Space.
+    /// The form in place of the popup's contents. Escape cancels wherever
+    /// the focus is; Enter presses the focused button, which is Cancel until
+    /// the user moves it.
     pub(super) fn render_confirm(&mut self, ui: &mut egui::Ui) {
         if self
             .macros
@@ -172,12 +173,13 @@ impl PopupApp {
         {
             return self.render_alert(ui);
         }
-        let cancel_key = ui.input(|input| {
+        let enter = take_enter(ui);
+        let escape = ui.input(|input| {
             input.events.iter().any(|event| {
                 matches!(
                     event,
                     egui::Event::Key {
-                        key: egui::Key::Enter | egui::Key::Escape,
+                        key: egui::Key::Escape,
                         pressed: true,
                         repeat: false,
                         ..
@@ -200,7 +202,7 @@ impl PopupApp {
         let left = question
             .end_seen
             .map(|seen| ARM_DELAY.saturating_sub(shown_at.max(seen).elapsed()));
-        let (mut cancel, mut run) = (cancel_key, false);
+        let (mut cancel, mut run) = (escape, false);
         ui.horizontal_wrapped(|ui| {
             let button = ui.button(strings::text("macro.confirm_cancel"));
             if first || ui.memory(|memory| memory.focused().is_none()) {
@@ -213,7 +215,10 @@ impl PopupApp {
                 egui::Button::new(strings::text("macro.confirm_run")),
             );
             focus_ring(ui, &button);
-            run = button.clicked();
+            // A disabled button cannot have the focus.
+            let on_run = button.has_focus();
+            run = button.clicked() || (enter && on_run);
+            cancel |= enter && !on_run;
         });
         if let Some(left) = left.filter(|left| !left.is_zero()) {
             ui.ctx().request_repaint_after(left);
@@ -230,23 +235,7 @@ impl PopupApp {
     /// A script's message in place of the popup's contents. OK has the focus;
     /// it takes a key or a click only once the message was up for a moment.
     fn render_alert(&mut self, ui: &mut egui::Ui) {
-        // Taken from the input, so that egui presses no button with it.
-        // A key held since before the message answers nothing.
-        let enter = ui.input_mut(|input| {
-            let fresh = input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        key: egui::Key::Enter,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
-            });
-            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-            fresh
-        });
+        let enter = take_enter(ui);
         let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
         let Some(question) = &mut self.macros.question else {
             return;
@@ -443,6 +432,26 @@ impl PopupApp {
         let is_macro = self.needs_clip(id).is_some();
         strings::macro_hint(is_macro, key)
     }
+}
+
+/// Whether Enter was pressed now; a key held since before does not count.
+/// Taken from the input, so that egui presses no button with it.
+fn take_enter(ui: &egui::Ui) -> bool {
+    ui.input_mut(|input| {
+        let fresh = input.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        });
+        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        fresh
+    })
 }
 
 /// What the program does, then its command; whether the end of the command is
