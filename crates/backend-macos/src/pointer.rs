@@ -13,13 +13,35 @@ const MENU_BAR_LAYER: i64 = 24;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const NOTCH: f64 = 40.0;
 
+/// A title bar slid out of a full-screen window is lower than this.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const TITLE_STRIP: f64 = 100.0;
+
 /// Whether the front ordinary window covers a display. `windows` is front to
-/// back, with each window's layer and bounds. On a notched screen a
-/// full-screen window starts below the camera; the menu bar, which is then
-/// not on screen, tells it from a zoomed window.
+/// back, with each window's layer and bounds.
+///
+/// The title bar of a full-screen window is a window of its own in front of
+/// it, as wide as the display: above its top, or below the menu bar while the
+/// pointer is up there. On a notched screen a full-screen window starts below
+/// the camera; the title bar, or the menu bar not being on screen, tells it
+/// from a zoomed window.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn front_covers(windows: &[(i64, Area)], displays: &[Area]) -> bool {
-    let Some(&(_, (x, y, w, h))) = windows.iter().find(|(layer, _)| *layer == 0) else {
+    let is_title = |&(x, y, w, h): &Area| {
+        displays.iter().any(|&(dx, dy, dw, _)| {
+            (x - dx).abs() < 1.0
+                && (w - dw).abs() < 1.0
+                && h < TITLE_STRIP
+                && (-TITLE_STRIP..=NOTCH).contains(&(y - dy))
+        })
+    };
+    let mut ordinary = windows
+        .iter()
+        .filter(|(layer, _)| *layer == 0)
+        .map(|(_, area)| area)
+        .peekable();
+    let titled = ordinary.peek().is_some_and(|area| is_title(area));
+    let Some(&(x, y, w, h)) = ordinary.find(|area| !is_title(area)) else {
         return false;
     };
     displays.iter().any(|&(dx, dy, dw, dh)| {
@@ -33,7 +55,7 @@ fn front_covers(windows: &[(i64, Area)], displays: &[Area]) -> bool {
         x <= dx
             && x + w >= dx + dw
             && y + h >= dy + dh
-            && (top <= 0.0 || (top <= NOTCH && !menu_bar))
+            && (top <= 0.0 || (top <= NOTCH && (titled || !menu_bar)))
     })
 }
 
@@ -92,6 +114,20 @@ mod tests {
         let below = (0, (0.0, 37.0, 1512.0, 945.0));
         assert!(front_covers(&[below], &[DISPLAY]));
         assert!(!front_covers(&[MENU, below], &[DISPLAY]));
+    }
+
+    #[test]
+    fn the_title_bar_in_front_of_a_full_screen_window_is_passed_over() {
+        let away = (0, (0.0, -44.0, 1512.0, 44.0));
+        let shown = (0, (0.0, 24.0, 1512.0, 44.0));
+        let full = (0, DISPLAY);
+        assert!(front_covers(&[away, full], &[DISPLAY]));
+        assert!(front_covers(&[MENU, shown, full], &[DISPLAY]));
+        let below_notch = (0, (0.0, 37.0, 1512.0, 945.0));
+        assert!(front_covers(&[MENU, shown, below_notch], &[DISPLAY]));
+        let small = (0, (100.0, 100.0, 600.0, 400.0));
+        assert!(!front_covers(&[shown, small, full], &[DISPLAY]));
+        assert!(!front_covers(&[away], &[DISPLAY]));
     }
 
     #[test]
