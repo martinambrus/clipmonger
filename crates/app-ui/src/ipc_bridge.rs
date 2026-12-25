@@ -13,7 +13,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::push::Wake;
-use crate::{reset_panel, transfer_panel};
+use crate::{plugin_panel, reset_panel, transfer_panel};
 
 /// Blocking IPC call used by the bridge thread.
 pub trait Transport: Send {
@@ -164,7 +164,10 @@ pub enum UiCmd {
     /// Fetch the last N audit log lines (compat).
     LogsTail(u64),
     /// Fetch the last N log lines with explicit source.
-    LogsTailSource { lines: u64, source: String },
+    LogsTailSource {
+        lines: u64,
+        source: String,
+    },
     /// Export or import, from the Databases tab.
     Transfer(transfer_panel::Request),
     /// List or do a reset of settings.
@@ -181,6 +184,7 @@ pub enum UiCmd {
     BarOpen,
     /// Set recording paused or not, whatever it is now.
     MonitorSet(bool),
+    Plugin(plugin_panel::Request),
 }
 
 /// Event delivered from the bridge thread to the shell.
@@ -337,6 +341,11 @@ pub enum UiEvent {
     BarOpened,
     /// The push subscription ended: the service may be gone.
     Disconnected,
+    Plugin(plugin_panel::Request, Result<Value, IpcError>),
+    /// `plugins.changed`: the list is to be read again.
+    PluginsChanged,
+    /// `plugin.confirm`: the question before a plugin is enabled.
+    PluginConfirm(Value),
 }
 
 /// Bridge handle spawner; the thread owns the transport alone.
@@ -619,6 +628,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::Transfer(request) => request.method(),
         UiCmd::ConfigReset(_) => "config.reset",
         UiCmd::BarOpen => "popup.open",
+        UiCmd::Plugin(request) => request.method(),
     }
 }
 
@@ -791,6 +801,7 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         UiCmd::MonitorSet(paused) => {
             serde_json::json!({ "state": if *paused { "Off" } else { "On" } })
         }
+        UiCmd::Plugin(request) => request.params(),
     }
 }
 
@@ -822,6 +833,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::BarPaste(..) | UiCmd::BarOpen | UiCmd::MonitorSet(_), Err(error)) => {
             UiEvent::BarFailed(error.message)
         }
+        (UiCmd::Plugin(request), outcome) => UiEvent::Plugin(request, outcome),
         (UiCmd::Status, Ok(body)) => UiEvent::Status(body),
         (UiCmd::ListHistory, Ok(body)) => UiEvent::History(body),
         (UiCmd::CompactHistory(request), outcome) => UiEvent::CompactHistory(request, outcome),

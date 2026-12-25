@@ -23,6 +23,7 @@ mod paste_methods_ui;
 #[cfg(test)]
 mod perm_editor_tests;
 mod perm_editor_ui;
+mod plugin_ui;
 #[cfg(test)]
 mod popup_header_tests;
 mod popup_keys_ui;
@@ -1223,6 +1224,9 @@ impl PopupApp {
                 self.send(UiCmd::PermGroups);
             }
             UiEvent::ConfigChanged => self.send(UiCmd::ConfigGet),
+            UiEvent::Plugin(request, outcome) => self.on_plugin(&request, outcome),
+            UiEvent::PluginsChanged => self.refresh_plugins(),
+            UiEvent::PluginConfirm(question) => self.on_plugin_question(&question),
             UiEvent::Transfer(request, outcome) => self.on_transfer(&request, outcome),
             UiEvent::ConfigReset(request, outcome) => self.on_reset(&request, outcome),
             UiEvent::PermanentsChanged => {
@@ -1493,6 +1497,7 @@ impl PopupApp {
                     }
                 }
                 self.feed(Event::Bridge(UiEvent::Config(body)));
+                self.relocalise_plugins();
                 let new_search_settings = self.search_settings();
                 if old_search_settings != new_search_settings {
                     self.compact
@@ -1677,6 +1682,17 @@ impl PopupApp {
         self.send(UiCmd::CapsGet);
         self.send(UiCmd::ListPermanents);
         self.send(UiCmd::PermGroups);
+        if let Ok(mut config) = self.config.lock() {
+            config.plugins.opened();
+        }
+        // The other tabs ask when their own tab is clicked.
+        if self
+            .config
+            .lock()
+            .is_ok_and(|config| config.tab == "plugins")
+        {
+            self.refresh_plugins();
+        }
     }
 
     /// Open Settings at `program`'s capture rule and get the popup, which

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use clipmonger_app_ui::app::{AppParts, ConfigWindowState, PopupApp};
 use clipmonger_app_ui::ipc_bridge::{CompactRequest, UiCmd, UiEvent};
+use clipmonger_app_ui::plugin_panel::Request as PluginRequest;
 use clipmonger_app_ui::reset_panel::{Request as ResetRequest, Scope};
 use clipmonger_app_ui::runner::{App, WindowKind};
 use clipmonger_app_ui::strings;
@@ -403,6 +404,7 @@ fn settings_pages(rig: &mut Rig) {
         "PermanentClips",
         "General",
         "databases",
+        "plugins",
         "about",
     ] {
         rig.config(|c| c.tab = tab.to_string());
@@ -450,6 +452,7 @@ fn settings(scale: f32) -> BTreeSet<String> {
     });
     rig.check("settings permanent clip editor");
     macros(&mut rig);
+    plugins(&mut rig);
 
     databases(&mut rig);
     reset(&mut rig);
@@ -462,6 +465,48 @@ fn settings(scale: f32) -> BTreeSet<String> {
     rig.config(|c| c.log_error = "a long error from the service ".repeat(8));
     rig.check("settings about with a log error");
     rig.found
+}
+
+/// The Plugins tab with a list, a question, both confirmations and errors.
+fn plugins(rig: &mut Rig) {
+    let name = "a plugin with a very long name ".repeat(4);
+    let permissions = json!([
+        "clips.read",
+        "clips.write",
+        "paste.execute",
+        "events.capture",
+        "ui.contribute",
+        "config.read"
+    ]);
+    rig.config(|c| c.tab = "plugins".to_string());
+    rig.push(UiEvent::Plugin(
+        PluginRequest::List { locale: None },
+        Ok(json!({"enabled": true, "plugins": [
+            {"id": "a", "name": name, "version": "1".repeat(32), "state": "stopped",
+             "problem": "denied_often", "permissions": permissions},
+            {"id": "b", "name": "x".repeat(200), "version": "", "state": "invalid",
+             "problem": "unknown_capability"},
+        ]})),
+    ));
+    rig.check("settings plugins listed");
+    rig.config(|c| {
+        c.plugins.ask("a");
+    });
+    rig.push(UiEvent::PluginConfirm(json!({
+        "question": "q", "id": "a", "name": name, "version": "1.0",
+        "permissions": permissions,
+    })));
+    rig.check("settings plugins question");
+    rig.config(|c| {
+        c.plugins.ask_remove("a");
+        c.plugins.replacing = Some(LONG_VALUE.to_string());
+        c.plugins.path = LONG_VALUE.to_string();
+        c.plugins.install_error = Some("a long reason ".repeat(8));
+        c.plugins
+            .errors
+            .insert("b".to_string(), "a long error from the service ".repeat(8));
+    });
+    rig.check("settings plugins confirmations");
 }
 
 /// The permanent editor in Macro kind: its menus, checks and test result.

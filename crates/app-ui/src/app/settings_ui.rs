@@ -83,6 +83,8 @@ pub struct ConfigWindowState {
     pub transfer: crate::transfer_panel::Panel,
     /// The reset confirmation on the Advanced tab.
     pub reset: crate::reset_panel::Panel,
+    /// The Plugins tab; the menus read the same list.
+    pub plugins: crate::plugin_panel::Panel,
 }
 
 impl ConfigWindowState {
@@ -144,6 +146,7 @@ impl ConfigWindowState {
             rule_focus: None,
             transfer: crate::transfer_panel::Panel::default(),
             reset: crate::reset_panel::Panel::default(),
+            plugins: crate::plugin_panel::Panel::default(),
         }
     }
 }
@@ -349,6 +352,7 @@ pub fn render_config_viewport(
             ("PermanentClips", "config.tab_permanent_clips"),
             ("General", "config.tab_general"),
             ("databases", "config.tab_databases"),
+            ("plugins", "config.tab_plugins"),
             ("about", "config.tab_about"),
         ];
         ui.horizontal_wrapped(|ui| {
@@ -360,6 +364,10 @@ pub fn render_config_viewport(
                     config.tab = (*name).to_string();
                     if *name == "databases" {
                         db_cmd = Some(ipc_bridge::UiCmd::DbInfo(false));
+                    }
+                    if *name == "plugins" {
+                        config.plugins.opened();
+                        panel_cmds.extend(super::plugin_ui::refresh(&mut config));
                     }
                     config.filter.clear();
                 }
@@ -445,6 +453,13 @@ pub fn render_config_viewport(
                         &hidden,
                         &mut panel_cmds,
                     );
+                });
+        } else if config.tab == "plugins" && !filtering {
+            egui::ScrollArea::vertical()
+                .id_salt("plugins_body")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    super::plugin_ui::show(ui, &mut config.plugins, &mut panel_cmds);
                 });
         } else if config.tab == "about" && !filtering {
             ui.label(strings::text("config.help_title"));
@@ -545,6 +560,9 @@ pub fn render_config_viewport(
                         if ui.add(scale).changed() {
                             theme_changed = true;
                         }
+                    }
+                    if filtering && matches("plugin.use") {
+                        super::plugin_ui::switch(ui, &config.plugins, &mut panel_cmds);
                     }
                     ui.label(strings::text("config.non_atomic_note"));
                     if config.tab == "PermanentClips" && !filtering {
