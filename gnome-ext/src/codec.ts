@@ -128,6 +128,8 @@ export interface CaptureEvent {
   clip: string; origin: string; source_app: string | null; source_apps?: string[]; source_windows?: string[][]; sensitive: boolean;
   /** Why the extension itself left the copy alone. */
   refused?: 'app';
+  /** The clipboard holds nothing to take: no format at all, or none usable. */
+  nothing?: 'emptied' | 'unsupported';
   offers: Array<{ mime: string; bytes_hint: number | null; blob?: boolean }>;
   truncated?: string[];
   initial?: boolean;

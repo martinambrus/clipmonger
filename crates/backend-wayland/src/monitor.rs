@@ -3,7 +3,7 @@
 //! A worker thread owns each `watch::Watcher` (blocking `next_event`,
 //! stopped via `CancelHandle`); `poll` only drains the shared queue, like
 //! the `backend-x11` monitor. `Changed` becomes a [`CaptureEvent`];
-//! `Cleared` emits nothing (the trait has no empty event). Primary
+//! a `Cleared` clipboard becomes [`CaptureEvent::emptied`]. Primary
 //! selection is captured only when both `primary` and `capture_primary`
 //! are set, and primary bursts coalesce through [`PrimaryDebouncer`]
 //! (W-F6: 500 ms quiet, min length 3).
@@ -344,12 +344,15 @@ fn regular_selection(
 ) {
     // An empty startup selection also consumes the snapshot marker.
     let initial = std::mem::replace(initial, false);
-    let Some(mimes) = mimes else {
-        return;
-    };
     if !wants(shared, SubscribeKind::Clipboard) {
         return;
     }
+    let Some(mimes) = mimes else {
+        if let (false, Ok(mut guard)) = (initial, shared.lock()) {
+            guard.queue.push(CaptureEvent::emptied());
+        }
+        return;
+    };
     let event = CaptureEvent {
         ignored_app: false,
         source_apps: Vec::new(),
@@ -806,6 +809,23 @@ mod lifecycle_tests {
             assert_eq!(later.origin, CaptureOrigin::Clipboard);
             assert_eq!(later.offers[0].mime, "text/html");
         }
+    }
+
+    #[test]
+    fn a_cleared_selection_is_reported_except_at_startup() {
+        let shared = Arc::new(Mutex::new(MonitorShared {
+            kinds: vec![SubscribeKind::Clipboard],
+            ..MonitorShared::default()
+        }));
+        let mut initial = true;
+        regular_selection(&shared, &mut initial, None);
+        assert_eq!(shared.lock().unwrap().queue, []);
+        regular_selection(&shared, &mut initial, None);
+        assert_eq!(shared.lock().unwrap().queue, [CaptureEvent::emptied()]);
+        shared.lock().unwrap().queue.clear();
+        shared.lock().unwrap().kinds = vec![SubscribeKind::Primary];
+        regular_selection(&shared, &mut initial, None);
+        assert_eq!(shared.lock().unwrap().queue, []);
     }
 
     #[test]

@@ -639,6 +639,9 @@ impl Worker {
     fn clipboard_changed(&mut self, initial: bool, mut indicator: Option<String>) -> Result<()> {
         self.deferred.check_terminal()?;
         let owner = session::selection_owner(&self.conn, self.atoms.clipboard);
+        if owner == 0 && !initial {
+            push_event(&self.shared, CaptureEvent::emptied());
+        }
         if owner == 0 || owner == self.win {
             return Ok(());
         }
@@ -1216,6 +1219,39 @@ mod lifecycle_tests {
             token.is_some_and(|token| token.starts_with("owner:") && !token.ends_with("-ts:0")),
             "{token:?}"
         );
+    }
+
+    #[test]
+    fn a_clipboard_left_without_an_owner_is_reported_as_emptied() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let opts = MonitorOpts {
+            capture_primary: false,
+            debounce_ms: 0,
+            denylist: Vec::new(),
+            max_bytes: 1 << 20,
+        };
+        let mut monitor = X11Monitor::connect(Some(&display), opts).expect("monitor");
+        monitor
+            .subscribe(&[SubscribeKind::Clipboard])
+            .expect("subscribe");
+        let owner = crate::transfer::X11Transfer::connect(Some(&display)).expect("owner");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut events = Vec::new();
+        while events.is_empty() {
+            assert!(Instant::now() < deadline, "no copy event");
+            owner
+                .write(&[("text/plain".to_string(), b"copied".to_vec())])
+                .expect("copy");
+            events = monitor.poll(Duration::from_millis(200)).expect("poll");
+            events.retain(|event| !event.initial);
+        }
+        owner.release_clipboard();
+        while !events.iter().any(CaptureEvent::is_emptied) {
+            assert!(Instant::now() < deadline, "no emptied event");
+            events = monitor.poll(Duration::from_millis(200)).expect("poll");
+        }
     }
 
     #[test]

@@ -203,3 +203,81 @@ fn the_extensions_write_is_known_once_it_says_so() {
     state.wrote_by_extension(&text(OURS));
     assert_eq!(offered(&state), OURS);
 }
+
+/// Someone's emptying of the clipboard, seen by a monitor; `left` is what it
+/// lists afterwards.
+fn emptied(state: &DaemonState, left: &[&str]) {
+    let transfer = clipmonger_platform::fakes::FakeTransfer::new(
+        left.iter().map(ToString::to_string).collect(),
+        std::collections::HashMap::new(),
+        None,
+    );
+    assert!(!state
+        .capture_event("x11", &CaptureEvent::emptied(), &transfer, |_| {})
+        .unwrap());
+}
+
+fn plain_paste(state: &DaemonState) -> String {
+    match state.plain_paste_payloads() {
+        Ok(payloads) => String::from_utf8(payloads[0].1.clone()).unwrap(),
+        Err(error) => error.message,
+    }
+}
+
+fn history(state: &DaemonState) -> serde_json::Value {
+    state.handle("history.list", &json!({})).unwrap()["clips"].clone()
+}
+
+#[test]
+fn an_emptied_clipboard_has_no_text_to_paste() {
+    let (_dir, state) = fresh_state("written-emptied");
+    copy(&state, "stored");
+    write(&state, OURS, "x11");
+    let before = history(&state);
+    emptied(&state, &[]);
+    assert_eq!(plain_paste(&state), "plain paste: no text to paste");
+    assert_eq!(history(&state), before);
+}
+
+#[test]
+fn a_late_word_of_emptying_leaves_our_write() {
+    let (_dir, state) = fresh_state("written-emptied-late");
+    state
+        .self_write_with(&text(OURS), None, "x11", || {
+            emptied(&state, &[]);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(plain_paste(&state), OURS);
+    emptied(&state, &["text/plain"]);
+    assert_eq!(plain_paste(&state), OURS);
+}
+
+#[test]
+fn the_extensions_word_that_there_is_nothing_to_take_is_followed() {
+    for (nothing, initial, offered) in [
+        ("emptied", false, "plain paste: no text to paste"),
+        (
+            "unsupported",
+            false,
+            "plain paste: the latest copy was not stored",
+        ),
+        ("emptied", true, OURS),
+        ("unsupported", true, OURS),
+    ] {
+        let (_dir, state) = fresh_state("written-emptied-report");
+        copy(&state, "stored");
+        write(&state, OURS, "gnome");
+        let before = history(&state);
+        let reply = state
+            .handle(
+                "capture.report",
+                &json!({"event": {"sensitive": false, "initial": initial, "nothing": nothing,
+                    "offers": [], "truncated": []}, "payloads": {}}),
+            )
+            .unwrap();
+        assert_eq!(reply["accepted"], false);
+        assert_eq!(plain_paste(&state), offered, "{nothing} initial={initial}");
+        assert_eq!(history(&state), before);
+    }
+}

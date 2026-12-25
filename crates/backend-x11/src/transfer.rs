@@ -704,6 +704,12 @@ impl X11Transfer {
         Ok(())
     }
 
+    /// Leave the selection without an owner.
+    #[cfg(test)]
+    pub(crate) fn release_clipboard(&self) {
+        self.release().expect("release");
+    }
+
     /// [`ClipboardTransfer::formats`] that gives the owner `wait` to answer.
     pub(crate) fn formats_within(&self, wait: Duration) -> Result<Vec<String>> {
         let (conn, screen) = session::connect(self.display.as_deref())?;
