@@ -11,6 +11,10 @@ Each permanent clip has:
 - optionally a **Hotkey** that pastes it without opening the popup,
 - the **Text to paste**.
 
+Names and groups can have up to 200 characters, and the text together with a
+script up to 512 KiB. A hotkey cannot be a key you type with, or the keys for
+copy, cut and paste.
+
 Permanent clips paste plain text. A permanent clip can also be a macro that
 presses keys, inserts dates and other clips, or starts programs; see
 [Macros](macros.md).
