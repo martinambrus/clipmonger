@@ -26,6 +26,8 @@ pub(super) struct BarUi {
     start_thumbs: Option<StartWorker>,
     /// Where the runner put it, which says how large the chips are.
     layout: Layout,
+    /// The width the buttons' words need, as last drawn.
+    button: f32,
 }
 
 impl BarUi {
@@ -35,6 +37,7 @@ impl BarUi {
             thumbs: None,
             start_thumbs: None,
             layout: Layout::default(),
+            button: 0.0,
         }
     }
 }
@@ -173,6 +176,7 @@ impl PopupApp {
             font_scale: self.config.lock().map_or(1.0, |config| config.font_scale),
             protect: self.hide_popup_from_capture(),
             paused: self.paused,
+            button: self.bar.button,
             revision: model.revision(),
         })
     }
@@ -183,6 +187,12 @@ impl PopupApp {
 
     /// The bar's contents, at the spots of its layout.
     pub(super) fn render_bar(&mut self, ui: &mut egui::Ui) {
+        let words = button_width(ui);
+        if (words - self.bar.button).abs() > 0.5 {
+            // The runner makes room for them before the next pass.
+            self.bar.button = words;
+            ui.ctx().request_repaint();
+        }
         let layout = self.bar.layout;
         let mut click = None;
         let mut demand = Vec::new();
@@ -243,6 +253,21 @@ impl PopupApp {
             self.bar_click(click);
         }
     }
+}
+
+/// The width the longest of the buttons' words needs. Pause and Resume both
+/// count, so that the bar keeps its size when recording stops and starts.
+fn button_width(ui: &mut egui::Ui) -> f32 {
+    let mut unseen = ui.new_child(egui::UiBuilder::new().sizing_pass().invisible());
+    ["bar.pause", "bar.resume", "bar.open"]
+        .into_iter()
+        .map(|word| {
+            let button =
+                egui::Button::new(strings::text(word)).wrap_mode(egui::TextWrapMode::Extend);
+            unseen.add(button).rect.width()
+        })
+        .fold(0.0, f32::max)
+        .ceil()
 }
 
 /// One clip: its picture if it has one, and its label on one line.
@@ -487,6 +512,53 @@ mod tests {
         rig.app.bar_click(Click::Pause);
         assert_eq!(rig.sent(), [UiCmd::MonitorSet(false)]);
         assert!(rig.app.pause_deadline.is_none());
+    }
+
+    /// The texts that had to be cut, after placing and drawing the bar as the
+    /// runner does: placed, drawn, then placed again for what drawing found.
+    fn cut_off(rig: &mut Rig, ctx: &egui::Context) -> Vec<String> {
+        fn elided(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.elided => {
+                    out.push(text.galley.job.text.clone());
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| elided(shape, out)),
+                _ => {}
+            }
+        }
+        let area = crate::placement::Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let mut cut = Vec::new();
+        for _ in 0..3 {
+            let window = rig.app.bar().expect("shown");
+            let layout =
+                crate::bar_layout::layout(window.edge, window.chips, window.button, area, 1.0);
+            rig.app.place_bar(layout);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| rig.app.render_bar(ui));
+            output.textures_delta.clear();
+            cut.clear();
+            for clipped in &output.shapes {
+                elided(&clipped.shape, &mut cut);
+            }
+        }
+        cut
+    }
+
+    #[test]
+    fn a_buttons_word_is_never_cut_off() {
+        let mut rig = Rig::loaded();
+        let ctx = egui::Context::default();
+        // Words wider than the usual button, as a translation can have them.
+        ctx.all_styles_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size = 36.0;
+            }
+        });
+        assert_eq!(cut_off(&mut rig, &ctx), Vec::<String>::new());
     }
 
     #[test]

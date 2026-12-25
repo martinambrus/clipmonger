@@ -61,6 +61,8 @@ pub struct Window {
     /// Kept out of screen capture.
     pub protect: bool,
     pub paused: bool,
+    /// The width in points the buttons' words need.
+    pub button: f32,
     /// Counts changes of the content.
     pub revision: u64,
 }
