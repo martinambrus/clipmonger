@@ -18,6 +18,7 @@ pub(super) fn output_name(output: RunOutput) -> &'static str {
         RunOutput::None => "none",
         RunOutput::Paste => "paste",
         RunOutput::Clipboard => "clipboard",
+        RunOutput::Script => "script",
     }
 }
 

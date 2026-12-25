@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/platform", "crates/ipc", "crates/daemon", "crates/app-cli", "crates/app-ui", "crates/backend-windows", "crates/backend-x11", "crates/backend-wayland", "crates/backend-macos", "crates/macrolib"]
+members = ["crates/core", "crates/platform", "crates/ipc", "crates/daemon", "crates/app-cli", "crates/app-ui", "crates/backend-windows", "crates/backend-x11", "crates/backend-wayland", "crates/backend-macos", "crates/macrolib", "crates/scripthost"]
 
 [workspace.package]
 publish = false
@@ -24,6 +24,11 @@ clap = { version = "4.6", features = ["derive"] }
 zip = { version = "9.2", default-features = false, features = ["deflate"] }
 getrandom = { version = "=0.4.3" }
 jiff = "1.1"
+
+# The script engine is C and follows this level. Unoptimized it is too slow
+# for the script limits, in tests too.
+[profile.dev.package.rquickjs-sys]
+opt-level = 2
 
 [profile.release]
 lto = "thin"

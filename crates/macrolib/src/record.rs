@@ -32,6 +32,9 @@ pub enum Action {
     Run(RunSpec),
     /// The address as written and as it would be opened.
     Open(RunSpec, String),
+    /// A declared program a script started, and its input.
+    RunDeclared(RunSpec, Option<String>),
+    Alert(String),
 }
 
 impl fmt::Debug for Action {
@@ -56,6 +59,8 @@ impl fmt::Debug for Action {
             Action::StayOpen => f.write_str("StayOpen"),
             Action::Run(spec) => write!(f, "Run({spec:?})"),
             Action::Open(_, address) => write!(f, "Open({} bytes)", address.len()),
+            Action::RunDeclared(spec, _) => write!(f, "RunDeclared({spec:?})"),
+            Action::Alert(text) => write!(f, "Alert({} bytes)", text.len()),
         }
     }
 }
@@ -267,5 +272,19 @@ impl Actions for Recorder {
     fn open(&mut self, spec: &RunSpec, address: &str) -> Result<(), Stop> {
         self.keep(spec.command.len() + address.len())?;
         self.record(Action::Open(spec.clone(), address.to_string()))
+    }
+
+    fn run_declared(&mut self, spec: &RunSpec, input: Option<&str>) -> Result<String, Stop> {
+        self.keep(spec.command.len() + input.map_or(0, str::len))?;
+        self.record(Action::RunDeclared(spec.clone(), input.map(str::to_string)))?;
+        Ok(match spec.output {
+            RunOutput::Script => self.run_output.clone(),
+            _ => String::new(),
+        })
+    }
+
+    fn alert(&mut self, text: &str) -> Result<(), Stop> {
+        self.keep(text.len())?;
+        self.record(Action::Alert(text.to_string()))
     }
 }

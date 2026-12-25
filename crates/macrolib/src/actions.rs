@@ -85,6 +85,8 @@ pub enum RunOutput {
     Paste,
     /// Becomes the macro clipboard.
     Clipboard,
+    /// Returned to the script that asked for the program.
+    Script,
 }
 
 /// A program a macro starts. This is what the user approves.
@@ -95,6 +97,8 @@ pub struct RunSpec {
     /// Send the macro clipboard's text to the program's standard input.
     pub input: bool,
     pub output: RunOutput,
+    /// Declared for a script: started only when the script asks for it.
+    pub declared: bool,
 }
 
 impl fmt::Debug for RunSpec {
@@ -103,6 +107,7 @@ impl fmt::Debug for RunSpec {
             .field("command_bytes", &self.command.len())
             .field("input", &self.input)
             .field("output", &self.output)
+            .field("declared", &self.declared)
             .finish()
     }
 }
@@ -128,6 +133,32 @@ pub enum Stop {
     AddressTooLong,
     /// An action could not be carried out.
     Failed,
+    /// The script did not run to its end. The position is in the script; the
+    /// engine's message is left out, because it can quote clip text.
+    Script {
+        class: ScriptError,
+        line: Option<u32>,
+        column: Option<u32>,
+    },
+    /// The script asked for a command that is not declared.
+    UnknownCommand,
+    /// The script passed its limit of calls or of program starts.
+    TooManyCalls,
+}
+
+/// What kind of failure ended a script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptError {
+    Syntax,
+    Reference,
+    Type,
+    Range,
+    Other,
+    Memory,
+    Stack,
+    Time,
+    /// The engine died or stopped making sense.
+    Crashed,
 }
 
 impl Stop {
@@ -148,6 +179,19 @@ impl Stop {
             Stop::RunTimeout => "run_timeout",
             Stop::AddressTooLong => "address_too_long",
             Stop::Failed => "failed",
+            Stop::Script { class, .. } => match class {
+                ScriptError::Syntax => "script_syntax",
+                ScriptError::Reference => "script_reference",
+                ScriptError::Type => "script_type",
+                ScriptError::Range => "script_range",
+                ScriptError::Other => "script_other",
+                ScriptError::Memory => "script_memory",
+                ScriptError::Stack => "script_stack",
+                ScriptError::Time => "script_time",
+                ScriptError::Crashed => "script_crashed",
+            },
+            Stop::UnknownCommand => "script_unknown_command",
+            Stop::TooManyCalls => "script_too_many_calls",
         }
     }
 }
@@ -217,4 +261,11 @@ pub trait Actions {
     /// is the address as written; `address` must reach no log or message, and
     /// no shell.
     fn open(&mut self, spec: &RunSpec, address: &str) -> Result<(), Stop>;
+    /// Starts a declared program for a script, with `input` on its standard
+    /// input. Returns its output for [`RunOutput::Script`]; the value is
+    /// ignored otherwise.
+    fn run_declared(&mut self, spec: &RunSpec, input: Option<&str>) -> Result<String, Stop>;
+    /// Shows `text` to the user and returns when they let the script go on.
+    /// `text` must reach no log.
+    fn alert(&mut self, text: &str) -> Result<(), Stop>;
 }

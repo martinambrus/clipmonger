@@ -13,7 +13,7 @@ use clipmonger_core::model::{PermanentClip, PermanentKind};
 use clipmonger_macrolib::jiff::ZonedDateTime;
 use clipmonger_macrolib::{
     self as macrolib, clip_site, Action, Actions, ClipRef, Key, Limits, Mods, Program, Recorder,
-    RefusalCode, RunOutput, RunSpec, Stop, Window,
+    RefusalCode, RunOutput, RunSpec, ScriptError, Stop, Window,
 };
 use clipmonger_platform::keys::{self, KeyStroke};
 use clipmonger_platform::paste_policy::PasteMethod;
@@ -238,6 +238,7 @@ fn refusal(code: RefusalCode) -> Fail {
         RefusalCode::MoveNotToTop => "A clip can only be moved to the top.",
         RefusalCode::BadNumber => "The macro has a number that is not a number.",
         RefusalCode::BadRun => "The macro has a [RUN] that cannot be read.",
+        RefusalCode::RunNameTwice => "Two [RUN]s of the macro have the same name.",
     };
     Fail::new(code.as_str(), message)
 }
@@ -273,6 +274,19 @@ fn sentence(stop: Stop) -> &'static str {
         Stop::RunTimeout => "A program the macro started took too long.",
         Stop::AddressTooLong => "The web address with the copied text is too long.",
         Stop::Failed => "A step of the macro failed.",
+        Stop::Script { class, .. } => match class {
+            ScriptError::Syntax => "The script cannot be read.",
+            ScriptError::Reference => "The script uses a name that does not exist.",
+            ScriptError::Type => "The script uses a value of the wrong kind.",
+            ScriptError::Range => "A number in the script is out of range.",
+            ScriptError::Other => "The script reported an error.",
+            ScriptError::Memory => "The script used too much memory.",
+            ScriptError::Stack => "The script called itself too deeply.",
+            ScriptError::Time => "The script took too long and was stopped.",
+            ScriptError::Crashed => "The script engine stopped working.",
+        },
+        Stop::UnknownCommand => "The script asked for a command the macro does not declare.",
+        Stop::TooManyCalls => "The script did too many things and was stopped.",
     }
 }
 
@@ -864,6 +878,15 @@ impl Actions for Run {
             .run_audit(approval::hash(&machine, self.shell, spec));
         audit("start", None);
         hand_over(&address.into(), &self.state.surroundings(), &audit)
+    }
+
+    // No script runs yet, so nothing calls these two.
+    fn run_declared(&mut self, _: &RunSpec, _: Option<&str>) -> Result<String, Stop> {
+        Err(Stop::Failed)
+    }
+
+    fn alert(&mut self, _: &str) -> Result<(), Stop> {
+        Err(Stop::Failed)
     }
 }
 
@@ -1642,5 +1665,13 @@ fn action_value(action: &Action, shell: bool) -> Value {
             "command": spec.command,
             "site": clip_site(&spec.command),
         }),
+        Action::RunDeclared(spec, input) => json!({
+            "action": "run",
+            "command": spec.command,
+            "shell": shell,
+            "input": input.is_some(),
+            "output": approval::output_name(spec.output),
+        }),
+        Action::Alert(text) => json!({"action": "alert", "text": text}),
     }
 }

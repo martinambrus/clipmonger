@@ -1213,6 +1213,13 @@ fn main() {
         }
         std::process::exit(clipmonger_daemon::thumbnail::run_thumbnail_child());
     }
+    if args.first().map(String::as_str) == Some(clipmonger_scripthost::HOST_ARGUMENT) {
+        if args.len() != 1 {
+            eprintln!("script-host: unexpected args");
+            std::process::exit(2);
+        }
+        std::process::exit(clipmonger_scripthost::host::main());
+    }
     #[cfg(all(windows, feature = "backend-windows"))]
     if args.iter().any(|a| a == "__elevated-persistent") {
         let profile = profile_arg(&args);

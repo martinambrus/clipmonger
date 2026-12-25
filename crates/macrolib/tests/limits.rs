@@ -17,6 +17,12 @@ fn recorder(history: &[&str], clipboard: &str) -> Recorder {
 struct Slow(Recorder);
 
 impl Actions for Slow {
+    fn run_declared(&mut self, spec: &RunSpec, input: Option<&str>) -> Result<String, Stop> {
+        self.0.run_declared(spec, input)
+    }
+    fn alert(&mut self, text: &str) -> Result<(), Stop> {
+        self.0.alert(text)
+    }
     fn wait(&mut self, ms: u32) -> Result<(), Stop> {
         std::thread::sleep(Duration::from_millis(u64::from(ms)));
         self.0.wait(ms)

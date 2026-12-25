@@ -82,10 +82,13 @@ fn to_json(action: &Action) -> Value {
                 RunOutput::None => "none",
                 RunOutput::Paste => "paste",
                 RunOutput::Clipboard => "clipboard",
+                RunOutput::Script => "script",
             };
             json!(["run", spec.command, {"input": spec.input, "output": output}])
         }
         Action::Open(spec, address) => json!(["open", spec.command, address]),
+        Action::RunDeclared(spec, input) => json!(["run_declared", spec.command, input]),
+        Action::Alert(text) => json!(["alert", text]),
     }
 }
 
