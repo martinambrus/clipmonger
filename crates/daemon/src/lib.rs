@@ -4596,6 +4596,7 @@ impl DaemonState {
     #[allow(clippy::needless_pass_by_value)]
     fn publish_config(&self, config: clipmonger_core::Config) {
         texts::apply_language(&config);
+        clipmonger_core::runtime_log::apply_level(&config);
         let mut turned_off = false;
         let mut plugins_switched = false;
         if let Ok(mut slot) = self.config.lock() {

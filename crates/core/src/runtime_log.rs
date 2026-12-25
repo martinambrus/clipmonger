@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,6 +13,8 @@ pub const MAX_TAIL_BYTES: usize = 256 * 1024;
 pub const MAX_TAIL_LINES: usize = 1000;
 pub const MAX_FIELD_BYTES: usize = 512;
 pub const MAX_FIELDS: usize = 8;
+/// The `Severity` below which [`global_emit`] writes nothing.
+static LEAST_SEVERITY: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -561,6 +564,39 @@ pub fn init_global_with_config(
         }
     }
 }
+/// Apply `logging.level`: the least serious record [`global_emit`] writes.
+/// The audit log is a separate thing and keeps everything.
+pub fn set_global_level(level: Option<&str>) {
+    // Trace, debug and anything unknown keep every record.
+    let least = match level {
+        Some("error") => Severity::Error,
+        Some("warn") => Severity::Warn,
+        _ => Severity::Info,
+    };
+    LEAST_SEVERITY.store(least as u8, Ordering::Relaxed);
+}
+
+/// [`set_global_level`] to what `config` says.
+pub fn apply_level(config: &crate::Config) {
+    let level = config
+        .extra
+        .get("logging")
+        .and_then(|logging| logging.get("level"));
+    set_global_level(level.and_then(toml::Value::as_str));
+}
+
+/// [`set_global_level`] from the settings file of `profile`, for a process that
+/// writes records before it has the settings from the service.
+pub fn apply_saved_level(profile: &Path) {
+    let saved = fs::read_to_string(profile.join("config.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok());
+    let level = saved
+        .as_ref()
+        .and_then(|table| table.get("logging")?.get("level")?.as_str());
+    set_global_level(level);
+}
+
 /// Append a bounded diagnostic through this process's initialized role sink.
 ///
 /// # Errors
@@ -572,6 +608,9 @@ pub fn global_emit(
     event: &str,
     fields: &[(&str, &str)],
 ) -> Result<(), String> {
+    if (sev as u8) < LEAST_SEVERITY.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let slot = global_slot(role)
         .lock()
         .map_err(|_| "runtime_log.poisoned_global".to_string())?;

@@ -1458,6 +1458,7 @@ impl PopupApp {
                 let doc = config_model::ConfigDoc::from_snapshot(&body);
                 let language = |key| doc.get(key).and_then(Value::as_str);
                 strings::apply_language(language("ui.locale"), language("ui.fallback_locale"));
+                clipmonger_core::runtime_log::set_global_level(language("logging.level"));
                 self.native_notices =
                     doc.get("ui.native_notices").and_then(Value::as_bool) != Some(false);
                 if self
