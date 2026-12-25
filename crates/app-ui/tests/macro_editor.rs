@@ -369,3 +369,26 @@ fn a_test_sends_the_script_and_a_blank_one_is_none() {
     ));
     assert!(!macro_editor::declares_commands("[RUN]sort[ENDRUN]"));
 }
+
+#[test]
+fn a_test_writes_out_characters_that_hide_or_turn_text() {
+    let view = macro_editor::TestView::from_reply(&json!({
+        "text": "a\u{202E}b\r\nc\u{200B}", "actions": [], "refused": null,
+    }));
+    assert_eq!(view.text, "a<U+202E>b\nc<U+200B>");
+    let step = |action: Value| macro_editor::step(&action);
+    assert_eq!(
+        step(json!({"action": "paste", "text": "a\n\u{202E}b"})),
+        "Paste: a\n<U+202E>b"
+    );
+    for action in [
+        json!({"action": "set_clipboard", "text": "a\u{202E}b"}),
+        json!({"action": "window", "window": "Search", "search": "a\u{202E}b"}),
+        json!({"action": "open", "command": "a\u{202E}b", "site": "a\u{202E}b"}),
+        json!({"action": "run", "command": "a\u{202E}b"}),
+    ] {
+        let words = step(action.clone());
+        assert!(words.contains("a<U+202E>b"), "{action}: {words}");
+        assert!(!words.contains('\u{202E}'), "{action}: {words}");
+    }
+}
