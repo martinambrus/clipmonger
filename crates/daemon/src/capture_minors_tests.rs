@@ -323,6 +323,57 @@ fn a_copy_that_cannot_be_checked_after_the_read_is_not_stored() {
 }
 
 #[test]
+fn a_copy_marked_as_a_password_once_read_is_not_stored() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use clipmonger_platform::types::{Affinity, PayloadMap, Result};
+    struct Marked {
+        text: &'static str,
+        marked: bool,
+    }
+    impl ClipboardTransfer for Marked {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            Ok(vec!["text/plain".into()])
+        }
+        fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
+            Ok(self.text.into())
+        }
+        fn write(&self, _: &PayloadMap) -> Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+        fn capture_marked_secret(&self, _: &CaptureEvent) -> bool {
+            self.marked
+        }
+    }
+    let (_dir, state) = tests::fresh_state("marked-after-read");
+    let capture = |text, marked, sensitive| {
+        let mut observed = event("text/plain", 6);
+        observed.sensitive = sensitive;
+        state
+            .capture_event("x11", &observed, &Marked { text, marked }, |_| {})
+            .unwrap()
+    };
+    let history = || state.handle("history.list", &json!({})).unwrap()["clips"].clone();
+    assert!(capture("normal", false, false));
+    let before = history();
+    assert!(!capture("secret", true, false));
+    assert_eq!(history(), before);
+    let refused = state.plain_paste_payloads().unwrap_err();
+    assert!(
+        refused.message.contains("the latest copy was not stored"),
+        "{}",
+        refused.message
+    );
+    // A copy reported as sensitive is refused, and counted, as before.
+    assert!(!capture("secret", true, true));
+    assert_eq!(state.status_reply()["last_skip"]["reason"], "private");
+    assert_eq!(history(), before);
+}
+
+#[test]
 fn retained_wayland_offer_rechecks_privacy_and_never_uses_live_reads() {
     use clipmonger_platform::traits::{CaptureSnapshot, ClipboardTransfer};
     use clipmonger_platform::types::{Affinity, PayloadMap, Result};
