@@ -7892,6 +7892,12 @@ impl DaemonState {
                 .as_mut()
                 .filter(|_| omit && size > PERMANENT_ROW_MAX)
             {
+                // A client cannot read this off the empty body.
+                if permanent["kind"] == "Macro" {
+                    let body = permanent["body"].as_str().unwrap_or_default();
+                    permanent["needs_clip"] =
+                        clipmonger_macrolib::parse(body).needs().clicked.into();
+                }
                 permanent["body"] = "".into();
                 permanent["js"] = Value::Null;
                 permanent["body_omitted"] = true.into();
@@ -15882,6 +15888,45 @@ mod tests {
         assert_eq!(names.len(), 41);
         names.dedup();
         assert_eq!(names.len(), 41);
+    }
+
+    #[test]
+    fn an_omitted_macro_still_says_whether_it_needs_a_clicked_clip() {
+        let (_dir, state) = fresh_state("omit-needs-clip");
+        let filler = "x".repeat(2 * 1024 * 1024);
+        for (name, start) in [("Menu", "[INDEX=$i]"), ("Anywhere", "[TAB]")] {
+            let created = state
+                .handle(
+                    "permanent.create",
+                    &serde_json::json!({"group": "Work", "name": name, "body": "x"}),
+                )
+                .unwrap();
+            let mut clip = created["permanent"].clone();
+            clip["kind"] = "Macro".into();
+            clip["body"] = format!("{start}{filler}").into();
+            state
+                .handle("permanent.update", &serde_json::json!({"permanent": clip}))
+                .unwrap();
+        }
+        let listed = state
+            .handle(
+                "permanent.list",
+                &serde_json::json!({"omit_large_bodies": true}),
+            )
+            .unwrap();
+        let needs: Vec<_> = listed["permanents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["name"].clone(), row["needs_clip"].clone()))
+            .collect();
+        assert_eq!(
+            needs,
+            [
+                ("Anywhere".into(), false.into()),
+                ("Menu".into(), true.into())
+            ]
+        );
     }
 
     #[test]

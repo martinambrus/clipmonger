@@ -82,7 +82,7 @@ fn a_hidden_group_is_the_editors_alone() {
     assert_eq!(vm.activate_selected(), Some(id(1)));
     assert!(vm.clip_groups().iter().all(|g| g.name != "Hidden"));
     assert_eq!(vm.search("secret").len(), 0);
-    let menu = permanents_menu(vm.group_infos(), &vm.permanents);
+    let menu = permanents_menu(vm.group_infos(), &vm.permanents, &vm.omitted_need_clip);
     assert!(menu.groups.iter().all(|g| g.label != "Hidden"));
 }
 

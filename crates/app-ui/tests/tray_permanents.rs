@@ -50,6 +50,7 @@ fn clips_are_grouped_in_group_order_without_empty_or_system_groups() {
             clip(3, "Hidden", "no"),
             clip(4, "A", "four"),
         ],
+        &Default::default(),
     );
     let listed: Vec<_> = menu
         .groups
@@ -78,7 +79,7 @@ fn long_lists_and_labels_are_cut() {
     clips.push(clip(2, "g0", &exact));
     clips.push(clip(3, "g0", "two\r\nlines\nand\ttab"));
     clips.extend((4..24).map(|n| clip(n, "g0", "more")));
-    let menu = permanents_menu(&groups, &clips);
+    let menu = permanents_menu(&groups, &clips, &Default::default());
     assert_eq!((menu.groups.len(), menu.more), (20, 3));
     let first = &menu.groups[0];
     assert_eq!((first.clips.len(), first.more), (20, 3));
@@ -102,11 +103,15 @@ fn labels(rows: &[LinuxMenuRow]) -> Vec<String> {
 #[test]
 fn the_submenu_follows_show_popup_and_is_absent_without_clips() {
     let inputs = TrayInputs::default();
-    let empty = permanents_menu(&[group("Work", false)], &[]);
+    let empty = permanents_menu(&[group("Work", false)], &[], &Default::default());
     assert_eq!(empty, PermanentsMenu::default());
     assert_eq!(linux_menu_with(&inputs, &empty), linux_menu(&inputs));
 
-    let mut menu = permanents_menu(&[group("R_D", false)], &[clip(1, "R_D", "a_b & c")]);
+    let mut menu = permanents_menu(
+        &[group("R_D", false)],
+        &[clip(1, "R_D", "a_b & c")],
+        &Default::default(),
+    );
     menu.groups[0].more = 2;
     menu.more = 5;
     let rows = linux_menu_with(&inputs, &menu);

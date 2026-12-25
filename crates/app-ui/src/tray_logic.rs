@@ -9,6 +9,7 @@ use clipmonger_platform::types::{TrayEvent, TrayState};
 use uuid::Uuid;
 
 use crate::config_model::ExtensionUpdate;
+use crate::permanents::needs_clip;
 use crate::strings;
 
 /// Local tray presentation state.
@@ -275,10 +276,10 @@ impl PermanentsMenu {
 }
 
 /// Whether the tray, which has no clicked clip, can use `clip`.
-fn in_tray(clip: &PermanentClip) -> bool {
+fn in_tray(clip: &PermanentClip, omitted_need_clip: &HashSet<Uuid>) -> bool {
     match clip.kind {
         PermanentKind::Paste => true,
-        PermanentKind::Macro => !clipmonger_macrolib::parse(&clip.body).needs().clicked,
+        PermanentKind::Macro => !needs_clip(clip, omitted_need_clip),
         PermanentKind::System => false,
     }
 }
@@ -286,12 +287,16 @@ fn in_tray(clip: &PermanentClip) -> bool {
 /// The submenu for the loaded permanents: what the popup's groups show, less
 /// the empty groups and the clips the tray cannot use.
 #[must_use]
-pub fn permanents_menu(groups: &[PermanentGroupInfo], clips: &[PermanentClip]) -> PermanentsMenu {
+pub fn permanents_menu(
+    groups: &[PermanentGroupInfo],
+    clips: &[PermanentClip],
+    omitted_need_clip: &HashSet<Uuid>,
+) -> PermanentsMenu {
     let mut menu = PermanentsMenu::default();
     for group in groups.iter().filter(|group| !group.system) {
         let mut members = clips
             .iter()
-            .filter(|clip| clip.group == group.name && in_tray(clip))
+            .filter(|clip| clip.group == group.name && in_tray(clip, omitted_need_clip))
             .peekable();
         if members.peek().is_none() {
             continue;

@@ -1510,8 +1510,11 @@ impl PopupApp {
 
     fn refresh_tray_permanents(&mut self) {
         if let Ok(config) = self.config.lock() {
-            self.tray_permanents =
-                permanents_menu(config.perm_vm.group_infos(), &config.perm_vm.permanents);
+            self.tray_permanents = permanents_menu(
+                config.perm_vm.group_infos(),
+                &config.perm_vm.permanents,
+                &config.perm_vm.omitted_need_clip,
+            );
         }
     }
 

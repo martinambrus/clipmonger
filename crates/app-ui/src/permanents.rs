@@ -30,6 +30,18 @@ pub struct PermanentDraft {
     pub js_on: bool,
 }
 
+/// Whether the macro `clip` works on a clicked history clip.
+/// `omitted_need_clip` answers for a body that was left out of the list.
+#[must_use]
+pub fn needs_clip(
+    clip: &PermanentClip,
+    omitted_need_clip: &std::collections::HashSet<Uuid>,
+) -> bool {
+    clip.kind == PermanentKind::Macro
+        && (omitted_need_clip.contains(&clip.id)
+            || clipmonger_macrolib::parse(&clip.body).needs().clicked)
+}
+
 /// Pure permanents state for popup tabs and the config editor.
 #[derive(Debug, Clone, Default)]
 pub struct PermanentsVm {
@@ -45,6 +57,8 @@ pub struct PermanentsVm {
     pub oversized: u64,
     /// Clips listed without their body, which must not be saved over.
     pub body_omitted: std::collections::HashSet<Uuid>,
+    /// Those of them that are macros working on a clicked clip.
+    pub omitted_need_clip: std::collections::HashSet<Uuid>,
     groups: Vec<PermanentGroupInfo>,
     // The editor's own selection: the popup's must never reach a hidden group.
     editor_group: Option<String>,
@@ -136,6 +150,12 @@ impl PermanentsVm {
             .iter()
             .zip(raw.as_array().into_iter().flatten())
             .filter(|(_, row)| row["body_omitted"] == true)
+            .map(|(clip, _)| clip.id)
+            .collect();
+        self.omitted_need_clip = list
+            .iter()
+            .zip(raw.as_array().into_iter().flatten())
+            .filter(|(_, row)| row["needs_clip"] == true)
             .map(|(clip, _)| clip.id)
             .collect();
         self.permanents = list;

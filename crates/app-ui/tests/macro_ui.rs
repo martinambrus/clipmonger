@@ -597,6 +597,34 @@ fn a_macro_that_needs_a_clip_is_not_run_from_the_list() {
 }
 
 #[test]
+fn a_macro_too_large_to_list_is_still_known_to_need_a_clip() {
+    let rig = || {
+        let mut rig = Rig::new(false);
+        rig.send(UiEvent::Permanents(json!({"permanents": [{
+            "id": id(4).to_string(), "group": "Work", "name": "Huge", "kind": "Macro",
+            "body": "", "body_omitted": true, "needs_clip": true, "js": null,
+            "rev": {"wall_ms": 1, "dev": "d", "ctr": 0}
+        }]})));
+        rig.frame();
+        rig.open();
+        rig
+    };
+    let mut menu = rig();
+    assert_eq!(*menu.menu.lock().unwrap(), [], "the tray has no clip");
+    menu.click("copied text", egui::PointerButton::Secondary);
+    menu.click("Run macro", egui::PointerButton::Primary);
+    assert!(menu.shows("Huge"), "{:?}", menu.painted());
+
+    let mut list = rig();
+    list.click("Work", egui::PointerButton::Primary);
+    list.click("Huge", egui::PointerButton::Primary);
+    list.wait(Duration::from_millis(250));
+    assert_eq!(list.requests("permanent.exec"), Vec::<Value>::new());
+    let words = clipmonger_app_ui::macro_text::reason("needs_clip");
+    assert!(list.shows(words), "{:?}", list.painted());
+}
+
+#[test]
 fn ui_open_shows_the_window_asked_for() {
     let mut rig = Rig::new(true);
     rig.push("ui.open", json!({"window": "popup", "search": "copied"}));
