@@ -43,6 +43,7 @@ fn show_popup_push_maps_to_a_shell_event() {
             x11_time: None,
             activation_token: None,
             group: None,
+            target_rect: None,
         }))
     );
     assert_eq!(

@@ -293,6 +293,7 @@ pub mod kwin;
 #[cfg(any(linux_wayland, linux_x11))]
 mod notify;
 pub mod popup;
+mod window_rect;
 
 /// Reserved permanent id of the "paste as plain text" hotkey
 /// (`popup.plain_paste_hotkey`). It rides along with the permanent clip

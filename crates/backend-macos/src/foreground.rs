@@ -186,6 +186,13 @@ impl MacForeground {
         Ok(Self { _private: () })
     }
 
+    /// `(x, y, width, height)` in points of the window of `pid` that has the
+    /// keyboard: `None` without Accessibility trust, or when it is minimised.
+    #[must_use]
+    pub fn window_rect(pid: i32) -> Option<(i32, i32, i32, i32)> {
+        crate::window_rect::rect(os::ax_window_frame(pid))
+    }
+
     /// Pid of the frontmost application by `NSWorkspace`, asked on the main
     /// thread: another thread can be told a program that is long gone.
     #[must_use]

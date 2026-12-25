@@ -10,7 +10,7 @@ use clipmonger_ipc::proto::methods::CLIPBOARD_CLEAR_TOPIC;
 #[cfg(linux_wayland)]
 use clipmonger_ipc::proto::methods::PASTE_ASSIST_TOPIC;
 use clipmonger_ipc::proto::methods::{
-    ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
+    ShowPopupEvent, WindowRect, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
     PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
 };
 use clipmonger_ipc::proto::methods::{MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, UI_OPEN_TOPIC};
@@ -74,6 +74,9 @@ pub(crate) struct PopupTrigger {
     assists: std::collections::HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>,
     /// Extension clipboard steps waiting for `clipboard.clear_done`.
     clears: std::collections::HashMap<u64, std::sync::mpsc::Sender<serde_json::Value>>,
+    /// Stands in for the platform's window rectangle query.
+    #[cfg(test)]
+    window_rect: Option<crate::window_rect::Query>,
     /// Content hashes, as the extension reports them, of the last clip it
     /// pasted (the payload, and its file list when the extension may write
     /// that instead), and when: its capture of that write is not a new copy.
@@ -804,6 +807,9 @@ impl DaemonState {
             let ui = hub.subscribers(SHOW_POPUP_TOPIC).into_iter().next();
             activate_popup(ui.as_ref(), source == PopupSource::Press);
         }
+        let target_rect = target
+            .filter(|_| !toggle)
+            .and_then(|target| self.rect_to_open_over(target));
         let event = ShowPopupEvent {
             source: match source {
                 PopupSource::Press => "hotkey",
@@ -816,6 +822,7 @@ impl DaemonState {
             x11_time: activation.x11_time,
             activation_token: activation.activation_token,
             group,
+            target_rect,
         };
         let params = serde_json::to_value(&event).unwrap_or_default();
         if hub.publish_or_hold(SHOW_POPUP_TOPIC, params) > 0 {
@@ -823,6 +830,18 @@ impl DaemonState {
         }
         self.spawn_ui();
         false
+    }
+
+    /// The target's rectangle, for a popup placed over that window.
+    fn rect_to_open_over(&self, target: u64) -> Option<WindowRect> {
+        if self.config.lock().ok()?.popup.placement != "program" {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(query) = self.popup.lock().ok()?.window_rect {
+            return query(target);
+        }
+        crate::window_rect::of_target(target)
     }
 
     /// Start the UI unless one was started within [`SPAWN_INTERVAL`].
@@ -1569,8 +1588,8 @@ mod tests {
 
     use clipmonger_ipc::client::{Client, EventStream};
     use clipmonger_ipc::proto::methods::{
-        ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
-        PASTE_ASSIST_TOPIC, PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
+        ShowPopupEvent, WindowRect, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC,
+        HISTORY_CHANGED_TOPIC, PASTE_ASSIST_TOPIC, PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
     };
     use clipmonger_ipc::server::{EventHub, ServeOptions, Server, TopicRule};
     use serde_json::json;
@@ -2892,6 +2911,64 @@ mod tests {
             "the popup in front is raised, not toggled, and is no target"
         );
         assert!(state.gesture_tokens.lock().unwrap().is_empty());
+    }
+
+    fn window_of(target: u64) -> Option<WindowRect> {
+        let x = i32::try_from(target).ok()?;
+        (x != 0x99).then_some(WindowRect {
+            x,
+            y: 2,
+            w: 3,
+            h: 4,
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn program_placement_pushes_the_window_rectangle_of_the_target() {
+        let (state, sock, _) = served("window-rect").await;
+        state.popup.lock().unwrap().window_rect = Some(window_of);
+        let mut stream = subscribe(&sock);
+        let mut now = Instant::now();
+        let mut token = 0;
+        let mut draw = || {
+            token += 1;
+            Ok(token)
+        };
+        let rect = |x| {
+            Some(WindowRect {
+                x,
+                y: 2,
+                w: 3,
+                h: 4,
+            })
+        };
+        for (mode, source, target, toggle, expected) in [
+            ("program", PopupSource::Press, Some(0x77), false, rect(0x77)),
+            (
+                "program",
+                PopupSource::CliRequest,
+                Some(0x78),
+                false,
+                rect(0x78),
+            ),
+            ("program", PopupSource::Press, Some(0x77), true, None),
+            ("program", PopupSource::Request, Some(0x77), false, None),
+            ("program", PopupSource::Press, None, false, None),
+            // The window has no usable rectangle.
+            ("program", PopupSource::Press, Some(0x99), false, None),
+            ("center", PopupSource::Press, Some(0x77), false, None),
+            ("cursor", PopupSource::CliRequest, Some(0x77), false, None),
+        ] {
+            state.config.lock().unwrap().popup.placement = mode.to_string();
+            now += PRESS_DEBOUNCE;
+            state.trigger_popup_with(source, now, |_| (target, toggle), &mut draw);
+            let (back, event) = next_show(stream, Duration::from_secs(2)).expect("show");
+            stream = back;
+            assert_eq!(
+                event.target_rect, expected,
+                "{mode} {source:?} {target:?} {toggle}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

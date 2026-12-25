@@ -131,6 +131,22 @@ pub struct AppParts {
     pub allow_foreground: Box<dyn Fn()>,
 }
 
+/// The window a show push asks the popup to open over.
+fn anchor_of(event: &Event) -> Option<placement::Anchor> {
+    let Event::Bridge(UiEvent::ShowPopup(show)) = event else {
+        return None;
+    };
+    show.target_rect.map(|rect| {
+        let window = placement::Rect {
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+        };
+        placement::Anchor::Window(window, None)
+    })
+}
+
 /// Size and position the open popup was given, in physical pixels.
 struct PopupFrame {
     /// Usable area of the popup's monitor.
@@ -142,6 +158,8 @@ struct PopupFrame {
     size: (i32, i32),
     /// Top edge the height is measured from, for popups that open at the cursor.
     top: Option<i32>,
+    /// The window the popup stays centred over.
+    over: Option<placement::Rect>,
     /// Wayland: size before the last grow. Changing the size hints makes
     /// Mutter answer that grow with a configure of the old size, which winit
     /// applies; any other height is the Shell extension's trim, which stands.
@@ -245,6 +263,8 @@ pub struct PopupApp {
     placement_pending: bool,
     placement_waiting_for_geometry: bool,
     placement: placement::Placement,
+    /// The window the open popup was opened from.
+    anchor: Option<placement::Anchor>,
     /// Desktop snapshot to size and place the popup with at the next pass.
     pending_desktop: Option<placement::DesktopContext>,
     /// Popup size in points the clips need, from the last unfiltered pass.
@@ -363,6 +383,7 @@ impl PopupApp {
             placement_pending: open,
             placement_waiting_for_geometry: false,
             placement: placement::Placement::Center,
+            anchor: None,
             pending_desktop: None,
             popup_fit: None,
             popup_frame: None,
@@ -488,6 +509,7 @@ impl PopupApp {
             }
             _ => None,
         };
+        let anchor = anchor_of(&event);
         // The group to open on, for the openings the user asks for. A tray
         // click names none.
         let auto_group = match &event {
@@ -529,6 +551,7 @@ impl PopupApp {
                 target: context.target.is_some(),
                 gesture: context.gesture.is_some(),
             });
+            self.anchor = anchor;
             // Pending placement for closed-to-open transition; not for raise while open.
             self.placement_pending = true;
             self.placement_waiting_for_geometry = false;
@@ -539,6 +562,7 @@ impl PopupApp {
             self.vm.forget_clear_note();
             self.send(UiCmd::Status);
         } else if was_open && !is_open {
+            self.anchor = None;
             self.pending_desktop = None;
             self.popup_frame = None;
             self.placement_pending = false;
@@ -1383,6 +1407,7 @@ impl PopupApp {
                     .unwrap_or("center");
                 let new_placement = match placement_str {
                     "cursor" => placement::Placement::Cursor,
+                    "program" => placement::Placement::Program,
                     _ => placement::Placement::Center,
                 };
                 let placement_changed = new_placement != self.placement;
@@ -1980,12 +2005,7 @@ impl PopupApp {
         let Some(mut desktop) = self.pending_desktop.take() else {
             return;
         };
-        let work = placement::destination_monitor(
-            desktop.cursor,
-            &desktop.monitors,
-            desktop.current_monitor,
-            desktop.primary_monitor,
-        );
+        let work = desktop.destination(self.placement);
         let scale = ctx.zoom_factor() * desktop.destination_scale as f32;
         let top = (self.placement == placement::Placement::Cursor)
             .then(|| {
@@ -2025,12 +2045,21 @@ impl PopupApp {
                 listed.popup_physical_size = size;
                 (size, placement::place_with_context(self.placement, &listed))
             });
+        let over = match desktop.anchor {
+            Some(placement::Anchor::Window(window, _))
+                if self.placement == placement::Placement::Program =>
+            {
+                Some(window)
+            }
+            _ => None,
+        };
         self.popup_frame = work.map(|work| PopupFrame {
             work,
             scale,
             pos,
             size: desktop.popup_physical_size,
             top,
+            over,
             grown_from: None,
             regrows_left: REGROW_LIMIT,
             before_qr,
@@ -2114,12 +2143,10 @@ impl PopupApp {
             frame.size = (frame.size.0.max(width), frame.size.1.max(height));
         }
         if let Some(pos) = frame.pos {
-            frame.pos = Some(placement::place(
-                self.placement,
-                pos,
-                &[frame.work],
-                frame.size,
-            ));
+            frame.pos = Some(match frame.over {
+                Some(window) => placement::over_window(window, frame.work, frame.size),
+                None => placement::place(self.placement, pos, &[frame.work], frame.size),
+            });
         }
         frame.send(ctx);
     }
@@ -2390,6 +2417,11 @@ impl runner::App for PopupApp {
                     .and_then(Value::as_bool)
             })
             .unwrap_or(false)
+    }
+
+    fn placement_anchor(&self) -> Option<crate::placement::Anchor> {
+        self.anchor
+            .filter(|_| self.placement == placement::Placement::Program)
     }
 
     fn provide_desktop_context(&mut self, ctx: crate::placement::DesktopContext) {

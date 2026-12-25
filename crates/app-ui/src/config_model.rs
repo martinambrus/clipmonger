@@ -522,7 +522,7 @@ pub fn enum_choices(key: &str) -> Vec<String> {
             return choices;
         }
         "ui.fallback_locale" => return language_choices(),
-        "popup.placement" => &["cursor", "center"],
+        "popup.placement" => &["cursor", "center", "program"],
         "popup.search_mode" => &["substring", "words", "fuzzy", "regex"],
         "popup.layout" => &["sets", "tabs"],
         "popup.middle_click" | "popup.double_click" => {
@@ -1221,6 +1221,12 @@ mod settings_file_tests {
 
 #[cfg(test)]
 mod enum_default_tests {
+    #[test]
+    fn placement_over_the_window_is_a_choice() {
+        let choices = super::enum_choices("popup.placement");
+        assert_eq!(choices, ["cursor", "center", "program"]);
+    }
+
     #[test]
     fn an_unset_logging_level_reads_as_the_normal_one() {
         assert_eq!(super::enum_default("logging.level"), Some("info"));

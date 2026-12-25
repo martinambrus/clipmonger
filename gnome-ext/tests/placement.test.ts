@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { placePopup, popupHeight } from '../src/placement.js';
+import { overWindow, placePopup, popupHeight } from '../src/placement.js';
 
 const area = { x: 0, y: 27, width: 1920, height: 1053 };
 
@@ -32,4 +32,23 @@ test('center placement and an oversized popup', () => {
   assert.deepEqual(placePopup('center', [10, 10], area, [480, 360]), [720, 373]);
   assert.deepEqual(placePopup('center', [10, 10], area, [2000, 1200]), [0, 27]);
   assert.deepEqual(placePopup('cursor', [800, 600], area, [2000, 1200]), [0, 27]);
+});
+
+test('program placement centres over the window inside its work area', () => {
+  assert.deepEqual(overWindow({ x: 100, y: 100, width: 800, height: 600 }, area, [480, 360]), [260, 220]);
+  assert.deepEqual(overWindow({ x: 1600, y: 900, width: 600, height: 400 }, area, [480, 360]), [1440, 720]);
+  assert.deepEqual(overWindow({ x: -450, y: -300, width: 600, height: 400 }, area, [480, 360]), [0, 27]);
+  const left = { x: -2560, y: 0, width: 2560, height: 1440 };
+  assert.deepEqual(overWindow({ x: -2000, y: 200, width: 500, height: 400 }, left, [480, 360]), [-1990, 220]);
+  assert.deepEqual(overWindow({ x: 100, y: 100, width: 800, height: 600 }, area, [2000, 1200]), [0, 27]);
+});
+
+test('a window outside the work area is no anchor', () => {
+  assert.equal(overWindow({ x: 3000, y: 100, width: 600, height: 400 }, area, [480, 360]), null);
+  assert.equal(overWindow({ x: 100, y: 2000, width: 600, height: 400 }, area, [480, 360]), null);
+  assert.equal(overWindow({ x: 100, y: 100, width: 0, height: 0 }, area, [480, 360]), null);
+});
+
+test('program placement without a window is the centre', () => {
+  assert.deepEqual(placePopup('program', [10, 10], area, [480, 360]), [720, 373]);
 });

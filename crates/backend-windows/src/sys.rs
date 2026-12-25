@@ -696,6 +696,52 @@ pub fn foreground_window_id() -> Option<i64> {
     foreground_hwnd().map(|hwnd| hwnd as i64)
 }
 
+/// Whether `hwnd` is minimised.
+#[must_use]
+#[cfg(windows)]
+pub(crate) fn is_minimised(hwnd: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    // Safety: IsIconic only queries the handle value.
+    unsafe { IsIconic(hwnd) != 0 }
+}
+
+/// Whether the compositor hides `hwnd` although it counts as visible.
+#[must_use]
+#[cfg(windows)]
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    let mut cloaked = 0u32;
+    // Safety: the buffer is a writable u32 of the size passed.
+    let status =
+        unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4) };
+    status == 0 && cloaked != 0
+}
+
+/// Left, top, right and bottom of the frame the compositor draws, in physical
+/// pixels whatever the caller's DPI awareness.
+#[must_use]
+#[cfg(windows)]
+pub(crate) fn extended_frame_bounds(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // Safety: the buffer is a writable RECT of the size passed.
+    let status = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&raw mut rect).cast(),
+            16,
+        )
+    };
+    (status == 0).then_some((rect.left, rect.top, rect.right, rect.bottom))
+}
+
 /// Window class of a paste target, empty when it cannot be read.
 #[must_use]
 #[cfg(windows)]

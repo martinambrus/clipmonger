@@ -8,7 +8,7 @@ export const POPUP_TITLE = 'clipmonger';
 
 export interface ExtConfig {
   monitor: { formats: string[]; format_limits: Record<string, number>; max_bytes: number; ignores: string[]; office_picture_split: string[]; poll_ms: number };
-  popup: { hotkey: string; placement: 'cursor' | 'center' };
+  popup: { hotkey: string; placement: 'cursor' | 'center' | 'program' };
   privacy: { denylist: string[]; strict: boolean; skip_unlisted_types: boolean };
   ui: { locale: string; fallback: string };
 }
@@ -63,7 +63,7 @@ export function mergeConfig(partial: unknown): ExtConfig {
   out.monitor.ignores = strArr(mon.ignores ?? cfg.ignores, out.monitor.ignores);
   if (typeof pop.hotkey === 'string' && pop.hotkey) out.popup.hotkey = pop.hotkey;
   if (typeof cfg.hotkey === 'string' && cfg.hotkey) out.popup.hotkey = cfg.hotkey;
-  if (pop.placement === 'cursor' || pop.placement === 'center') out.popup.placement = pop.placement;
+  if (pop.placement === 'cursor' || pop.placement === 'center' || pop.placement === 'program') out.popup.placement = pop.placement;
   if (typeof priv.strict === 'boolean') out.privacy.strict = priv.strict;
   out.privacy.skip_unlisted_types = priv.skip_unlisted_types !== false;
   out.privacy.denylist = strArr(priv.denylist ?? cfg.denylist, out.privacy.denylist);

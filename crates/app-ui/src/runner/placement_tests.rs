@@ -8,7 +8,7 @@ use super::{
 };
 use crate::app::{AppParts, PopupApp};
 use crate::ipc_bridge::{UiCmd, UiEvent};
-use crate::placement::{DesktopContext, Rect};
+use crate::placement::{Anchor, DesktopContext, Placement, Rect};
 use clipmonger_ipc::proto::methods::ShowPopupEvent;
 use serde_json::json;
 use std::sync::mpsc;
@@ -35,6 +35,7 @@ fn snapshot(
         Some(left),
         Some(right),
         true,
+        None,
     )
 }
 
@@ -268,6 +269,7 @@ fn mixed_dpi_destination_selection_uses_cursor_nearest_then_native_fallbacks() {
             current,
             primary,
             true,
+            None,
         );
         assert_eq!(context.popup_physical_size, expected_size);
         rig.deliver(context);
@@ -325,6 +327,7 @@ fn mixed_dpi_missing_geometry_retries_once_and_wayland_never_retries() {
             None,
             None,
             supported,
+            None,
         ));
         rig.idle();
         assert_eq!(
@@ -343,4 +346,29 @@ fn mixed_dpi_missing_geometry_retries_once_and_wayland_never_retries() {
             rig.idle();
         }
     }
+}
+
+#[test]
+fn the_window_picks_the_destination_monitor_and_scale() {
+    let left = rect(-1920, -200, 1920, 1080);
+    let right = rect(0, 100, 2560, 1440);
+    let context = desktop_context_from_snapshot(
+        (480, 360),
+        1.0,
+        &[(left, 1.0), (right, 2.0)],
+        Some((-1700, 100)),
+        Some(left),
+        Some(left),
+        true,
+        Some(Anchor::Window(rect(100, 200, 1600, 1000), None)),
+    );
+    assert_eq!(context.destination_scale, 2.0);
+    assert_eq!(context.popup_physical_size, (960, 720));
+    assert_eq!(
+        context.anchor,
+        Some(Anchor::Window(rect(100, 200, 1600, 1000), Some(right)))
+    );
+    assert_eq!(context.destination(Placement::Program), Some(right));
+    // Other modes go by the pointer as before.
+    assert_eq!(context.destination(Placement::Center), Some(left));
 }

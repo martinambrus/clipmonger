@@ -21,6 +21,9 @@ const HID_EVENT_TAP: u32 = 0;
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(cf: CFTypeRef);
+    fn CFGetTypeID(cf: CFTypeRef) -> std::ffi::c_ulong;
+    fn CFBooleanGetTypeID() -> std::ffi::c_ulong;
+    fn CFBooleanGetValue(boolean: CFTypeRef) -> u8;
     fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
     fn CFStringCreateWithCString(
         alloc: *const c_void,
@@ -50,6 +53,8 @@ unsafe extern "C" {
         attribute: CFStringRef,
         value: *mut CFTypeRef,
     ) -> i32;
+    fn AXValueGetTypeID() -> std::ffi::c_ulong;
+    fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> u8;
     fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> i32;
 }
 
@@ -175,6 +180,67 @@ pub(crate) fn ax_focused_window(pid: i32) -> Result<Option<FocusedWindow>> {
             _ => Err(unknown()),
         }
     }
+}
+
+/// What Accessibility says about the focused window of `pid`.
+pub(crate) fn ax_window_frame(pid: i32) -> crate::window_rect::Frame {
+    let mut frame = crate::window_rect::Frame {
+        trusted: ax_trusted_with(std::ptr::null()),
+        ..Default::default()
+    };
+    if !frame.trusted {
+        return frame;
+    }
+    let Ok(Some(window)) = ax_focused_window(pid) else {
+        return frame;
+    };
+    // Safety: the window is a live element; the timeout of the application
+    // element it came from does not carry over to it.
+    unsafe { AXUIElementSetMessagingTimeout(window.0, 0.25) };
+    frame.minimised = ax_attribute(&window, c"AXMinimized").map(|value| {
+        // Safety: the attribute is a CFBoolean; the type is checked first.
+        unsafe { CFGetTypeID(value.0) == CFBooleanGetTypeID() && CFBooleanGetValue(value.0) != 0 }
+    });
+    frame.position = ax_attribute(&window, c"AXPosition").and_then(|value| ax_pair(&value, 1));
+    frame.size = ax_attribute(&window, c"AXSize").and_then(|value| ax_pair(&value, 2));
+    frame
+}
+
+/// An owned CF object, released on drop.
+struct Owned(CFTypeRef);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // Safety: created with a count of its own and released once.
+        unsafe { CFRelease(self.0) }
+    }
+}
+
+fn ax_attribute(window: &FocusedWindow, name: &std::ffi::CStr) -> Option<Owned> {
+    const UTF8: u32 = 0x0800_0100;
+    // Safety: the string is checked for null and released once; the out
+    // pointer is a local that lives across the call.
+    unsafe {
+        let attr = CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), UTF8);
+        if attr.is_null() {
+            return None;
+        }
+        let mut value: CFTypeRef = std::ptr::null();
+        let err = AXUIElementCopyAttributeValue(window.0, attr, &raw mut value);
+        CFRelease(attr);
+        (err == 0 && !value.is_null()).then(|| Owned(value))
+    }
+}
+
+/// The two doubles of a `CGPoint` (`kind` 1) or `CGSize` (`kind` 2) value.
+fn ax_pair(value: &Owned, kind: u32) -> Option<(f64, f64)> {
+    let mut pair = [0f64; 2];
+    // Safety: the type is checked, and both structs are two doubles.
+    let read = unsafe {
+        CFGetTypeID(value.0) == AXValueGetTypeID()
+            && AXValueGetValue(value.0, kind, pair.as_mut_ptr().cast()) != 0
+    };
+    read.then_some((pair[0], pair[1]))
 }
 
 /// Whether Secure Event Input is on (password field, Secure Keyboard Entry).

@@ -10,11 +10,24 @@ export function popupHeight(mode, pointer, area, height) {
     const room = area.y + area.height - pointer[1];
     return Math.min(height, Math.max(room, Math.ceil(area.height * CURSOR_MIN_HEIGHT_SHARE)));
 }
+/** Top-left of a `size` popup centered over `window`, kept inside `area`; null
+ * when the window is not on it (mirrors `over_window` and `anchor_monitor`). */
+export function overWindow(window, area, size) {
+    const shared = (a, aLength, b, bLength) => Math.min(a + aLength, b + bLength) - Math.max(a, b);
+    if (shared(window.x, window.width, area.x, area.width) <= 0
+        || shared(window.y, window.height, area.y, area.height) <= 0)
+        return null;
+    const along = (from, length, popup, low, room) => clamp(from + Math.floor((length - popup) / 2), low, low + Math.max(room - popup, 0));
+    return [
+        along(window.x, window.width, size[0], area.x, area.width),
+        along(window.y, window.height, size[1], area.y, area.height),
+    ];
+}
 /** Top-left for a `size` popup: at the pointer (clamped inside `area`) or
- * centered in `area`. */
+ * centered in `area`, which is also `program` without a window. */
 export function placePopup(mode, pointer, area, size) {
     const [w, h] = size;
-    if (mode === 'center') {
+    if (mode !== 'cursor') {
         return [
             w >= area.width ? area.x : area.x + Math.floor((area.width - w) / 2),
             h >= area.height ? area.y : area.y + Math.floor((area.height - h) / 2),

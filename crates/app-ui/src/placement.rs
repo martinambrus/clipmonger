@@ -20,6 +20,83 @@ pub enum Placement {
     Cursor,
     /// Open centered on the containing monitor.
     Center,
+    /// Open centered over the window the popup was opened from; without one,
+    /// as [`Placement::Center`].
+    Program,
+}
+
+/// What the popup is placed against, other than the pointer and the monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// The window the popup was opened from and, from [`resolve_anchor`] on,
+    /// the monitor it is mostly on.
+    Window(Rect, Option<Rect>),
+}
+
+/// Area the two rectangles share.
+fn overlap(a: Rect, b: Rect) -> i64 {
+    let side = |a: i32, a_len: i32, b: i32, b_len: i32| {
+        i64::from(a.saturating_add(a_len).min(b.saturating_add(b_len)))
+            .saturating_sub(i64::from(a.max(b)))
+            .max(0)
+    };
+    side(a.x, a.w, b.x, b.w).saturating_mul(side(a.y, a.h, b.y, b.h))
+}
+
+/// The anchor in the monitors' pixels, `None` when it is on none of them.
+/// Each monitor comes with its scale. With `in_points` (macOS) the anchor is
+/// in points, and a monitor covers its pixels divided by its scale. The monitor
+/// is chosen here: in pixels, monitors of different scales cover each other.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "screen coordinates fit i32"
+)]
+#[must_use]
+pub fn resolve_anchor(anchor: Anchor, monitors: &[(Rect, f64)], in_points: bool) -> Option<Anchor> {
+    let Anchor::Window(window, _) = anchor;
+    let scaled = |rect: Rect, factor: f64| {
+        let by = |value: i32| (f64::from(value) * factor).round() as i32;
+        Rect {
+            x: by(rect.x),
+            y: by(rect.y),
+            w: by(rect.w),
+            h: by(rect.h),
+        }
+    };
+    let (shared, scale, monitor) = monitors
+        .iter()
+        .map(|&(monitor, scale)| {
+            let scale = if in_points && scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            };
+            (
+                overlap(window, scaled(monitor, scale.recip())),
+                scale,
+                monitor,
+            )
+        })
+        .max_by_key(|&(shared, ..)| shared)?;
+    (shared > 0).then(|| Anchor::Window(scaled(window, scale), Some(monitor)))
+}
+
+/// Top-left of a `size` popup centered over `window`, kept inside `work`; a
+/// popup larger than `work` starts at its origin.
+#[must_use]
+pub fn over_window(window: Rect, work: Rect, size: (i32, i32)) -> (i32, i32) {
+    let along = |from: i32, len: i32, popup: i32, low: i32, room: i32| {
+        let centred = from.saturating_add(len.saturating_sub(popup).div_euclid(2));
+        clamp(
+            centred,
+            low,
+            low.saturating_add(room.saturating_sub(popup).max(0)),
+        )
+    };
+    (
+        along(window.x, window.w, size.0, work.x, work.w),
+        along(window.y, window.h, size.1, work.y, work.h),
+    )
 }
 
 /// Clamp a value into a closed range.
@@ -173,7 +250,7 @@ pub fn place(
                 clamp(cursor.1, monitor.y.min(max_y), max_y.max(monitor.y)),
             )
         }
-        Placement::Center => {
+        Placement::Center | Placement::Program => {
             let x = if w >= monitor.w {
                 monitor.x
             } else {
@@ -201,6 +278,32 @@ pub struct DesktopContext {
     pub supports_global_position: bool,
     /// Native scale factor of the destination monitor.
     pub destination_scale: f64,
+    /// What the popup is placed against, in the monitors' pixels.
+    pub anchor: Option<Anchor>,
+}
+
+impl DesktopContext {
+    /// The window to open over and the monitor it is mostly on.
+    fn window(&self, mode: Placement) -> Option<(Rect, Rect)> {
+        match self.anchor {
+            Some(Anchor::Window(window, Some(monitor))) if mode == Placement::Program => {
+                Some((window, monitor))
+            }
+            _ => None,
+        }
+    }
+
+    /// The monitor the popup opens on.
+    pub(crate) fn destination(&self, mode: Placement) -> Option<Rect> {
+        self.window(mode).map(|(_, monitor)| monitor).or_else(|| {
+            destination_monitor(
+                self.cursor,
+                &self.monitors,
+                self.current_monitor,
+                self.primary_monitor,
+            )
+        })
+    }
 }
 
 /// Smallest popup size in points.
@@ -257,6 +360,9 @@ pub fn place_with_context(mode: Placement, ctx: &DesktopContext) -> Option<(i32,
     if ctx.monitors.is_empty() {
         return None;
     }
+    if let Some((window, monitor)) = ctx.window(mode) {
+        return Some(over_window(window, monitor, ctx.popup_physical_size));
+    }
     match mode {
         Placement::Cursor => {
             if let Some(cursor) = ctx.cursor {
@@ -286,7 +392,7 @@ pub fn place_with_context(mode: Placement, ctx: &DesktopContext) -> Option<(i32,
                 Some((x, y))
             }
         }
-        Placement::Center => {
+        Placement::Center | Placement::Program => {
             if let Some(cursor) = ctx.cursor {
                 // center on cursor's containing/nearest monitor
                 let monitor = pick(cursor, &ctx.monitors);
@@ -351,6 +457,7 @@ mod placement_context_tests {
             popup_physical_size: (480, 360),
             supports_global_position: true,
             destination_scale: 1.0,
+            anchor: None,
         };
         let pos = place_with_context(Placement::Cursor, &ctx).unwrap();
         assert!(pos.0 < 0, "should be on negative monitor: {pos:?}");
@@ -371,6 +478,7 @@ mod placement_context_tests {
             popup_physical_size: (480, 360),
             supports_global_position: true,
             destination_scale: 1.0,
+            anchor: None,
         };
         let pos = place_with_context(Placement::Center, &ctx).unwrap();
         assert_eq!(pos, (720, 360));
@@ -390,6 +498,7 @@ mod placement_context_tests {
             popup_physical_size: (480, 360),
             supports_global_position: false,
             destination_scale: 1.0,
+            anchor: None,
         };
         assert!(place_with_context(Placement::Cursor, &ctx).is_none());
     }
@@ -403,6 +512,7 @@ mod placement_context_tests {
             popup_physical_size: (480, 360),
             supports_global_position: true,
             destination_scale: 1.0,
+            anchor: None,
         };
         assert!(place_with_context(Placement::Center, &ctx).is_none());
     }
@@ -444,5 +554,151 @@ mod placement_context_tests {
         };
         assert_eq!(popup_size((10.0, 10.0), 1.0, work), (320, 160));
         assert_eq!(popup_size((10.0, 10.0), 2.0, work), (640, 320));
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    const MAIN: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    };
+    const LEFT: Rect = Rect {
+        x: -2560,
+        y: -360,
+        w: 2560,
+        h: 1440,
+    };
+
+    /// What the runner makes of a window on monitors of one scale.
+    fn resolved(window: Rect, monitors: &[Rect]) -> Option<Anchor> {
+        let monitors: Vec<_> = monitors.iter().map(|&monitor| (monitor, 1.0)).collect();
+        resolve_anchor(Anchor::Window(window, None), &monitors, false)
+    }
+
+    fn program(window: Option<Rect>, size: (i32, i32)) -> (i32, i32) {
+        let ctx = DesktopContext {
+            monitors: vec![LEFT, MAIN],
+            cursor: Some((100, 100)),
+            current_monitor: None,
+            primary_monitor: Some(MAIN),
+            popup_physical_size: size,
+            supports_global_position: true,
+            destination_scale: 1.0,
+            anchor: window.and_then(|window| resolved(window, &[LEFT, MAIN])),
+        };
+        place_with_context(Placement::Program, &ctx).unwrap()
+    }
+
+    #[test]
+    fn popup_is_centred_over_the_window_inside_its_monitor() {
+        for (window, expected) in [
+            (rect(900, 150, 600, 400), (960, 170)),
+            // Negative origin, the pointer on the other monitor.
+            (rect(-2000, -100, 800, 600), (-1840, 20)),
+            // Half off each edge.
+            (rect(1700, 900, 600, 400), (1440, 720)),
+            (rect(-200, -300, 600, 400), (-480, -280)),
+            (rect(1600, -300, 600, 400), (1440, 0)),
+            // Larger than its monitor.
+            (rect(-100, -100, 2200, 1300), (760, 370)),
+        ] {
+            assert_eq!(program(Some(window), (480, 360)), expected, "{window:?}");
+        }
+    }
+
+    #[test]
+    fn other_modes_ignore_the_window() {
+        let ctx = DesktopContext {
+            monitors: vec![MAIN],
+            cursor: Some((100, 100)),
+            current_monitor: None,
+            primary_monitor: None,
+            popup_physical_size: (480, 360),
+            supports_global_position: true,
+            destination_scale: 1.0,
+            anchor: resolved(rect(900, 150, 600, 400), &[MAIN]),
+        };
+        assert_eq!(
+            place_with_context(Placement::Center, &ctx),
+            Some((720, 360))
+        );
+    }
+
+    #[test]
+    fn a_popup_larger_than_the_work_area_starts_at_its_origin() {
+        assert_eq!(
+            program(Some(rect(900, 150, 600, 400)), (2000, 1200)),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn without_a_window_on_a_screen_it_is_the_centre() {
+        for window in [
+            None,
+            Some(rect(3000, 2000, 600, 400)),
+            Some(rect(100, 100, 0, 0)),
+        ] {
+            assert_eq!(program(window, (480, 360)), (720, 360), "{window:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_monitor_is_the_one_it_overlaps_most() {
+        for (window, expected) in [
+            (rect(-400, 0, 600, 400), Some(LEFT)),
+            (rect(-200, 0, 600, 400), Some(MAIN)),
+            (rect(1920, 0, 600, 400), None),
+        ] {
+            let monitor = resolved(window, &[LEFT, MAIN]).map(|Anchor::Window(_, monitor)| monitor);
+            assert_eq!(monitor.flatten(), expected, "{window:?}");
+        }
+    }
+
+    #[test]
+    fn a_window_off_every_screen_is_no_anchor() {
+        let monitors = [(MAIN, 1.0)];
+        let off = Anchor::Window(rect(3000, 2000, 600, 400), None);
+        assert_eq!(resolve_anchor(off, &monitors, false), None);
+        assert_eq!(resolve_anchor(off, &monitors, true), None);
+    }
+
+    #[test]
+    fn points_take_the_scale_of_the_monitor_the_window_is_on() {
+        // A 2x laptop screen of 1440x900 points, a 1x screen to its right: in
+        // pixels the two cover each other.
+        let retina = rect(0, 0, 2880, 1800);
+        let right = rect(1440, 0, 1920, 1080);
+        let monitors = [(retina, 2.0), (right, 1.0)];
+        for (points, physical, monitor) in [
+            (rect(100, 50, 600, 400), rect(200, 100, 1200, 800), retina),
+            (rect(1600, 100, 600, 400), rect(1600, 100, 600, 400), right),
+            // Across both, mostly on one of them.
+            (rect(1300, 0, 600, 400), rect(1300, 0, 600, 400), right),
+            (rect(1000, 0, 600, 400), rect(2000, 0, 1200, 800), retina),
+            // Hanging below the right screen.
+            (rect(1600, 580, 800, 600), rect(1600, 580, 800, 600), right),
+        ] {
+            assert_eq!(
+                resolve_anchor(Anchor::Window(points, None), &monitors, true),
+                Some(Anchor::Window(physical, Some(monitor))),
+                "{points:?}"
+            );
+        }
+        // Pixels stay as they are.
+        let pixels = rect(100, 50, 600, 400);
+        assert_eq!(
+            resolve_anchor(Anchor::Window(pixels, None), &monitors, false),
+            Some(Anchor::Window(pixels, Some(retina)))
+        );
     }
 }

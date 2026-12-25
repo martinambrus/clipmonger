@@ -38,6 +38,8 @@ mod source_identity;
 pub mod transfer;
 #[cfg(unix)]
 mod watch_policy;
+#[cfg(unix)]
+pub mod window_rect;
 
 #[cfg(unix)]
 pub use autostart::X11Autostart;

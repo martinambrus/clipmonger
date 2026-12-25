@@ -122,6 +122,11 @@ pub trait App {
         false
     }
 
+    /// What the next placement is made against, as the daemon sent it.
+    fn placement_anchor(&self) -> Option<crate::placement::Anchor> {
+        None
+    }
+
     /// Provide fresh desktop context snapshot.
     fn provide_desktop_context(&mut self, _ctx: crate::placement::DesktopContext) {}
 
@@ -1378,6 +1383,7 @@ impl<A: App> Runner<A> {
             .available_monitors()
             .map(|monitor| (work_rect(&monitor), monitor.scale_factor()))
             .collect();
+        let anchor = self.app.as_ref().and_then(App::placement_anchor);
         Some(desktop_context_from_snapshot(
             (physical.width, physical.height),
             current_scale,
@@ -1386,6 +1392,7 @@ impl<A: App> Runner<A> {
             host.window.current_monitor().as_ref().map(work_rect),
             event_loop.primary_monitor().as_ref().map(work_rect),
             !self.per_show,
+            anchor,
         ))
     }
 }
@@ -1411,6 +1418,7 @@ fn release_size_hints(host: &Host, commands: &[egui::ViewportCommand]) {
 
 /// Build placement context from one native snapshot, predicting the physical size
 /// after a move to the destination monitor without querying the desktop again.
+#[allow(clippy::too_many_arguments)] // one native snapshot, taken apart for the tests
 fn desktop_context_from_snapshot(
     current_physical: (u32, u32),
     current_scale: f64,
@@ -1419,10 +1427,22 @@ fn desktop_context_from_snapshot(
     current_monitor: Option<crate::placement::Rect>,
     primary_monitor: Option<crate::placement::Rect>,
     supports_global_position: bool,
+    anchor: Option<crate::placement::Anchor>,
 ) -> crate::placement::DesktopContext {
     let monitors: Vec<_> = raw_monitors.iter().map(|(rect, _)| *rect).collect();
-    let destination =
-        crate::placement::destination_monitor(cursor, &monitors, current_monitor, primary_monitor);
+    // macOS reports other programs' windows in points.
+    let anchor = anchor.and_then(|anchor| {
+        crate::placement::resolve_anchor(anchor, raw_monitors, cfg!(target_os = "macos"))
+    });
+    let destination = match anchor {
+        Some(crate::placement::Anchor::Window(_, monitor)) => monitor,
+        None => crate::placement::destination_monitor(
+            cursor,
+            &monitors,
+            current_monitor,
+            primary_monitor,
+        ),
+    };
     // Without a matching destination scale, preserve the known physical size.
     let destination_scale = raw_monitors
         .iter()
@@ -1441,6 +1461,7 @@ fn desktop_context_from_snapshot(
         popup_physical_size,
         supports_global_position,
         destination_scale,
+        anchor,
     }
 }
 

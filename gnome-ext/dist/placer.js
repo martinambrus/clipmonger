@@ -4,13 +4,16 @@
 import GLib from 'gi://GLib?version=2.0';
 import Meta from 'gi://Meta';
 import { POPUP_TITLE } from './config.js';
-import { placePopup, popupHeight } from './placement.js';
+import { overWindow, placePopup, popupHeight } from './placement.js';
 import { isWaylandSession } from './session.js';
 /** How long after the first placement Mutter's own moves are undone. */
 const SETTLE_MS = 1500;
 export class PopupPlacer {
     placement = 'cursor';
     handler = null;
+    focusHandler = null;
+    /** The window that last had the focus, our popup aside; null for none. */
+    focused = null;
     /** Lets disable() drop what watch() connected and scheduled. */
     watches = new Set();
     enable() {
@@ -18,6 +21,14 @@ export class PopupPlacer {
             return;
         const display = globalThis.global?.display;
         this.handler = display?.connect('window-created', (_display, win) => this.watch(win)) ?? null;
+        const follow = () => {
+            const win = display.get_focus_window() ?? null;
+            if (win?.get_title?.() !== POPUP_TITLE)
+                this.focused = win;
+        };
+        this.focusHandler = display?.connect('notify::focus-window', follow) ?? null;
+        if (display)
+            follow();
     }
     /** Mutter places a new window after it is shown and the UI then sizes
      * the popup to its clips, so the position is re-applied whenever the
@@ -27,6 +38,8 @@ export class PopupPlacer {
      * being watched as soon as their title is known. */
     watch(win) {
         let pointer = null;
+        // Read now: the popup takes the focus once it is shown.
+        const target = this.focused;
         let settle = null;
         let activated = false;
         let settled = false;
@@ -72,7 +85,7 @@ export class PopupPlacer {
             }
             if (settled)
                 return;
-            if (this.place(win, pointer) && settle === null) {
+            if (this.place(win, pointer, target) && settle === null) {
                 settle = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SETTLE_MS, () => { settle = null; settled = true; return GLib.SOURCE_REMOVE; });
             }
         };
@@ -101,7 +114,9 @@ export class PopupPlacer {
     trim(win) {
         try {
             const frame = win.get_frame_rect();
-            const area = win.get_work_area_for_monitor(globalThis.global.display.get_current_monitor());
+            // Over a window, the popup need not be on the pointer's monitor.
+            const monitor = this.placement === 'program' ? win.get_monitor() : globalThis.global.display.get_current_monitor();
+            const area = win.get_work_area_for_monitor(monitor);
             const bounds = { x: area.x, y: area.y, width: area.width, height: area.height };
             const height = popupHeight('cursor', [frame.x, frame.y], bounds, frame.height);
             if (height !== frame.height)
@@ -110,7 +125,7 @@ export class PopupPlacer {
         catch { /* best effort */ }
     }
     /** Move the popup into place; false until its size is known. */
-    place(win, pointer) {
+    place(win, pointer, target) {
         try {
             const frame = win.get_frame_rect();
             if (!(frame.width > 0 && frame.height > 0))
@@ -118,7 +133,8 @@ export class PopupPlacer {
             const area = win.get_work_area_for_monitor(globalThis.global.display.get_current_monitor());
             const bounds = { x: area.x, y: area.y, width: area.width, height: area.height };
             const height = popupHeight(this.placement, pointer, bounds, frame.height);
-            const [x, y] = placePopup(this.placement, pointer, bounds, [frame.width, height]);
+            const [x, y] = (this.placement === 'program' ? this.over(win, target, [frame.width, height]) : null)
+                ?? placePopup(this.placement, pointer, bounds, [frame.width, height]);
             if (height !== frame.height)
                 win.move_resize_frame(false, x, y, frame.width, height);
             else if (frame.x !== x || frame.y !== y)
@@ -129,7 +145,29 @@ export class PopupPlacer {
             return false; /* placement is best effort; the popup still opens */
         }
     }
+    /** Centred over `target` on its monitor; null when it is not on screen. */
+    over(win, target, size) {
+        // A window that is gone has no actor left.
+        if (!target?.get_compositor_private?.() || target.minimized)
+            return null;
+        const type = target.get_window_type();
+        if (type === Meta.WindowType.DESKTOP || type === Meta.WindowType.DOCK)
+            return null;
+        const monitor = target.get_monitor();
+        if (monitor < 0)
+            return null;
+        const area = win.get_work_area_for_monitor(monitor);
+        return overWindow(target.get_frame_rect(), { x: area.x, y: area.y, width: area.width, height: area.height }, size);
+    }
     disable() {
+        if (this.focusHandler !== null) {
+            try {
+                globalThis.global?.display?.disconnect(this.focusHandler);
+            }
+            catch { /* shell gone */ }
+            this.focusHandler = null;
+        }
+        this.focused = null;
         if (this.handler !== null) {
             try {
                 globalThis.global?.display?.disconnect(this.handler);

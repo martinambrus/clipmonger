@@ -39,6 +39,7 @@ pub mod sys;
 mod text_encoding;
 pub mod transfer;
 pub mod uri;
+pub mod window_rect;
 
 pub use autostart::WinAutostart;
 pub use capture_policy::CapturePolicy;

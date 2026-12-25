@@ -26,6 +26,7 @@ pub mod text;
 pub mod transfer;
 pub mod ui;
 pub mod uri;
+pub mod window_rect;
 
 #[cfg(target_os = "macos")]
 mod appkit;
