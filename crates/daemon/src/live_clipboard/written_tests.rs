@@ -355,3 +355,87 @@ fn a_write_made_while_a_copy_is_read_stays_on_record() {
     }
     assert_eq!(history(&state).as_array().unwrap().len(), 1);
 }
+
+/// The extension's report of `value`, sent inline.
+fn report_inline(state: &DaemonState, value: &str) {
+    let reply = state
+        .handle(
+            "capture.report",
+            &json!({
+                "event": {"sensitive": false},
+                "payloads": {"text/plain;charset=utf-8": crate::encode_thumbnail_png(value.as_bytes())},
+            }),
+        )
+        .unwrap();
+    assert_eq!(reply["accepted"], true);
+}
+
+#[test]
+fn a_write_made_while_a_report_is_stored_stays_on_record() {
+    let (_dir, state) = fresh_state("written-during-report");
+    let state = std::sync::Arc::new(state);
+    // The second round is a copy that history already holds.
+    for round in 0..2 {
+        let writer = std::sync::Arc::clone(&state);
+        *state.capture_store_hook.lock().unwrap() =
+            Some(Box::new(move || write(&writer, OURS, "gnome")));
+        report_inline(&state, "theirs");
+        assert!(state.capture_store_hook.lock().unwrap().is_none());
+        assert_eq!(offered(&state), OURS, "round={round}");
+        assert_eq!(history(&state).as_array().unwrap().len(), 1);
+    }
+    report_inline(&state, "theirs");
+    assert_eq!(offered(&state), "theirs", "a later report wins");
+}
+
+#[test]
+fn a_write_made_while_a_reports_blobs_upload_stays_on_record() {
+    let put = |state: &DaemonState, mime: &str, seq: u64, eof: bool, part: &str| {
+        state
+            .handle(
+                "blob.put",
+                &json!({"clip": "upload", "mime": mime, "seq": seq, "eof": eof,
+                    "data_b64": crate::encode_thumbnail_png(part.as_bytes())}),
+            )
+            .unwrap();
+    };
+    let report = |state: &DaemonState, mimes: &[&str]| {
+        let offers: Vec<_> = mimes
+            .iter()
+            .map(|mime| json!({"mime": mime, "blob": true}))
+            .collect();
+        let reply = state
+            .handle(
+                "capture.report",
+                &json!({"event": {"sensitive": false, "clip": "upload", "offers": offers},
+                    "payloads": {}}),
+            )
+            .unwrap();
+        assert_eq!(reply["accepted"], true);
+    };
+    let plain = "text/plain;charset=utf-8";
+
+    // Between two chunks of one blob.
+    let (_dir, state) = fresh_state("written-during-upload");
+    put(&state, plain, 0, false, "the");
+    write(&state, OURS, "gnome");
+    put(&state, plain, 1, true, "irs");
+    report(&state, &[plain]);
+    assert_eq!(offered(&state), OURS);
+    assert_eq!(history(&state).as_array().unwrap().len(), 1);
+
+    // Between two blobs: the earlier one dates the copy.
+    let (_dir, state) = fresh_state("written-between-uploads");
+    put(&state, plain, 0, true, "theirs");
+    write(&state, OURS, "gnome");
+    put(&state, "text/html", 0, true, "<b>theirs</b>");
+    report(&state, &[plain, "text/html"]);
+    assert_eq!(offered(&state), OURS);
+
+    // A write made before the upload is older than the copy.
+    let (_dir, state) = fresh_state("written-before-upload");
+    write(&state, OURS, "gnome");
+    put(&state, plain, 0, true, "theirs");
+    report(&state, &[plain]);
+    assert_eq!(offered(&state), "theirs");
+}
