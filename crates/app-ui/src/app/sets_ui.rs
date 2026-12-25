@@ -1843,6 +1843,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deleting_the_only_row_of_a_later_page_shows_the_page_before() {
+        let (app, rx) = rig();
+        let mut app = app.with_tabs_layout();
+        let first = compact_request(&rx);
+        app.on_bridge(reply(&first, &plain(&[1, 2, 3]), false, None));
+        let page = next_request(&mut app);
+        app.on_bridge(reply(&page, &plain(&[4, 5, 6]), false, None));
+        let page = next_request(&mut app);
+        app.on_bridge(reply(&page, &plain(&[7]), true, None));
+        app.vm.selected = 0;
+        // The page is empty before the daemon's news of it arrives.
+        app.on_bridge(UiEvent::Deleted(id(7)));
+        app.on_bridge(UiEvent::HistoryChanged);
+        let again = compact_request(&rx);
+        app.on_bridge(reply(&again, &plain(&[1, 2, 3]), false, None));
+        // The second page is read again only if the place was remembered.
+        let second = rx.try_iter().find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        });
+        if let Some(page) = second {
+            app.on_bridge(reply(&page, &plain(&[4, 5, 6]), true, None));
+        }
+        assert_eq!(app.compact.page_index(), 1);
+        assert_eq!(listed_selection(&app), id(6));
+    }
+
     /// Clips `ids`, those in `again` copied once more since they were read.
     fn copied(ids: &[u128], again: &[u128]) -> Vec<serde_json::Value> {
         ids.iter()
