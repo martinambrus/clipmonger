@@ -352,6 +352,12 @@ fn mixed_dpi_missing_geometry_retries_once_and_wayland_never_retries() {
 fn the_window_picks_the_destination_monitor_and_scale() {
     let left = rect(-1920, -200, 1920, 1080);
     let right = rect(0, 100, 2560, 1440);
+    // macOS reports the window in points: half the pixels of the 2x screen.
+    let reported = if cfg!(target_os = "macos") {
+        rect(50, 100, 800, 500)
+    } else {
+        rect(100, 200, 1600, 1000)
+    };
     let context = desktop_context_from_snapshot(
         (480, 360),
         1.0,
@@ -360,7 +366,7 @@ fn the_window_picks_the_destination_monitor_and_scale() {
         Some(left),
         Some(left),
         true,
-        Some(Anchor::Window(rect(100, 200, 1600, 1000), None)),
+        Some(Anchor::Window(reported, None)),
     );
     assert_eq!(context.destination_scale, 2.0);
     assert_eq!(context.popup_physical_size, (960, 720));
