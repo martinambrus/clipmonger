@@ -24,7 +24,8 @@ pub(super) struct BarState {
     native: Option<Native>,
     pub(super) slot: Slot,
     wanted: Option<Wanted>,
-    layout: Option<Layout>,
+    /// Where it was put, and the index of that monitor.
+    placed: Option<(Layout, usize)>,
     shown: bool,
     pub(super) next_check: Option<Instant>,
 }
@@ -88,7 +89,7 @@ impl<A: App> Runner<A> {
             native: None,
             slot: Slot::new(WindowKind::Bar, &self.proxy, &self.fonts),
             wanted: None,
-            layout: None,
+            placed: None,
             shown: false,
             next_check: None,
         });
@@ -113,9 +114,9 @@ impl BarState {
         self.shown
     }
 
-    /// Where the bar is, while it is on screen.
-    pub(super) fn on_screen(&self) -> Option<&Layout> {
-        self.layout.as_ref().filter(|_| self.shown)
+    /// Where the bar is and on which monitor, while it is on screen.
+    pub(super) fn on_screen(&self) -> Option<(Layout, usize)> {
+        self.placed.filter(|_| self.shown)
     }
 
     fn place<A: App>(
@@ -152,7 +153,7 @@ impl BarState {
             monitor.scale_factor() * f64::from(wanted.font_scale),
         );
         app.place_bar(layout);
-        self.layout = Some(layout);
+        self.placed = Some((layout, chosen));
         window.set_content_protected(wanted.protect && !window::remote_session());
         native.set_opacity(wanted.opacity);
         // First: which monitor is covered depends on where the window is.
