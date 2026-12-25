@@ -960,6 +960,15 @@ fn setup_macos_backend(
         });
     }
 
+    // A second start from Finder or the Dock reaches this process, which has
+    // to do what a second launch of the UI does.
+    {
+        let state = Arc::clone(state);
+        clipmonger_backend_macos::main_loop::on_reopen(move || {
+            state.trigger_popup(clipmonger_daemon::popup::PopupSource::Request);
+        });
+    }
+
     // Hotkeys need the main thread's NSApplication loop (main_loop::run).
     if clipmonger_backend_macos::main_loop::is_running() {
         let shutdown = Arc::clone(shutdown);

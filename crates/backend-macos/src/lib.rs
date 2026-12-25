@@ -7,8 +7,9 @@
 //! `appkit` (objc2) on macOS and `stub` elsewhere.
 //!
 //! Unsafe policy: `unsafe` lives only in `sys.rs` (plain C: `CGEvent`,
-//! Accessibility, Secure Input, `CoreServices` constants) and `appkit.rs`
-//! (Objective-C sends the generated bindings lack), each with a
+//! Accessibility, Secure Input, `CoreServices` constants), `appkit.rs`
+//! (Objective-C sends the generated bindings lack), `panel.rs` and the
+//! application delegate in `main_loop.rs` (Objective-C classes), each with a
 //! module-level allowance.
 
 pub mod autostart;
