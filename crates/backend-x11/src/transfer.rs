@@ -21,6 +21,21 @@ use x11rb14::protocol::Event;
 use crate::mime;
 use crate::session::{self, Atoms, ServerState, TRANSFER_TIMEOUT};
 
+/// Nothing tells whether the reported copy is still the one on the selection.
+fn unverified() -> Error {
+    Error::Unavailable("x11 selection could not be verified".to_string())
+}
+
+/// The server time in a token, or 0 when it names none.
+fn named_time(token: &str) -> u32 {
+    token
+        .split_once("-seen:")
+        .map_or(token, |(token, _)| token)
+        .rsplit_once("-ts:")
+        .and_then(|(_, time)| time.parse().ok())
+        .unwrap_or(0)
+}
+
 /// X11 clipboard transfer.
 pub struct X11Transfer {
     primary: bool,
@@ -114,7 +129,10 @@ impl CaptureWatch {
         let expected = event.selection_indicator.as_deref();
         match self.read_guard_snapshot(event.origin) {
             None => self.guard_without_watch(event.origin, expected),
-            snapshot => self.guard_snapshot(expected, snapshot),
+            snapshot => {
+                let guard = self.guard_snapshot(expected, snapshot)?;
+                self.or_ask_owner(event.origin, expected, guard)
+            }
         }
     }
 
@@ -125,24 +143,53 @@ impl CaptureWatch {
     ) -> Result<Option<String>> {
         match self.read_guard_snapshot(event.origin) {
             None => self.guard_without_watch(event.origin, Some(before)),
-            snapshot => self.guard_after_snapshot(before, snapshot),
+            snapshot => {
+                let guard = self.guard_after_snapshot(before, snapshot)?;
+                self.or_ask_owner(event.origin, Some(before), guard)
+            }
+        }
+    }
+
+    /// A reconnected watch knows who owns the selection but not since when, so
+    /// a second copy from the same window would pass. The owner is asked.
+    fn or_ask_owner(
+        &self,
+        origin: CaptureOrigin,
+        expected: Option<&str>,
+        guard: Option<String>,
+    ) -> Result<Option<String>> {
+        match expected {
+            Some(expected) if guard.is_none() && named_time(expected) != 0 => {
+                self.check_owner(origin, expected)?;
+                Ok(Some(expected.to_string()))
+            }
+            _ => Ok(guard),
         }
     }
 
     /// An event can wait while the content is replaced, by a restore that
-    /// puts a password back for one, so without the watch the server is asked
-    /// who owns the selection now. Our own writes are never captures. An event
-    /// that names no owner cannot be compared and is read as it is.
+    /// puts a password back for one, so without the watch the server and the
+    /// owner are asked what is there now. Our own writes are never captures.
+    /// An event that names nothing cannot be checked and is not read.
     fn guard_without_watch(
         &self,
         origin: CaptureOrigin,
         expected: Option<&str>,
     ) -> Result<Option<String>> {
         self.guard_snapshot(expected, None)?;
-        let Some(expected) = expected.filter(|_| self.needed()) else {
+        if !self.needed() {
             return Ok(None);
-        };
-        let (conn, _) = session::connect(self.display.as_deref())?;
+        }
+        let expected = expected.ok_or_else(unverified)?;
+        self.check_owner(origin, expected)?;
+        Ok(Some(expected.to_string()))
+    }
+
+    /// Whether the selection is still the one `expected` names. The window
+    /// does not tell its copies apart, so the owner is asked for the time it
+    /// took the selection.
+    fn check_owner(&self, origin: CaptureOrigin, expected: &str) -> Result<()> {
+        let (conn, screen) = session::connect(self.display.as_deref())?;
         let atoms = Atoms::intern(&conn)?;
         let selection = match origin {
             CaptureOrigin::Clipboard => atoms.clipboard,
@@ -158,7 +205,42 @@ impl CaptureWatch {
         if named != Some(owner) || (owner != 0 && session::is_own_writer(&conn, &atoms, owner)?) {
             return Err(Error::CaptureChanged);
         }
-        Ok(Some(expected.to_string()))
+        if owner == 0 {
+            return Ok(());
+        }
+        let time = named_time(expected);
+        if time == 0 {
+            return Err(unverified());
+        }
+        let win = session::create_window(&conn, screen)?;
+        session::mark_reader(&conn, &atoms, win);
+        let mut serve = |_: session::OwnerEvent<'_>| false;
+        let mut deferred = session::DeferredQueue::new();
+        let (actual, value) = session::convert_read(
+            &conn,
+            selection,
+            atoms.timestamp,
+            win,
+            atoms.tmp_prop,
+            4,
+            TRANSFER_TIMEOUT,
+            &mut serve,
+            &mut deferred,
+        )
+        .map_err(|_| unverified())?;
+        let taken = <[u8; 4]>::try_from(value.as_slice())
+            .ok()
+            .filter(|_| actual == atoms.integer)
+            .map_or(0, u32::from_ne_bytes);
+        if taken == 0 {
+            return Err(unverified());
+        }
+        // Server time wraps around.
+        match taken.wrapping_sub(time).cast_signed() {
+            0 => Ok(()),
+            later if later > 0 => Err(Error::CaptureChanged),
+            _ => Err(unverified()),
+        }
     }
 
     fn guard_snapshot(
@@ -1103,26 +1185,187 @@ mod capture_guard_tests {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum Answer {
+        Time(u32),
+        Refuse,
+        Silent,
+    }
+
+    /// An owner of the clipboard, on its own connection, that answers
+    /// `TIMESTAMP` as told.
+    struct TimeOwner {
+        window: Window,
+        answer: Arc<Mutex<Answer>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl TimeOwner {
+        fn claim(display: &str, answer: Answer) -> Self {
+            let answer = Arc::new(Mutex::new(answer));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (claimed, window) = std::sync::mpsc::channel();
+            let (display, told, stopped) = (display.to_string(), answer.clone(), stop.clone());
+            let thread = std::thread::spawn(move || {
+                let (conn, screen) = session::connect(Some(&display)).expect("connect");
+                let atoms = Atoms::intern(&conn).expect("atoms");
+                let window = session::create_window(&conn, screen).expect("window");
+                session::claim_selection(&conn, window, atoms.clipboard).expect("claim");
+                session::try_selection_owner(&conn, atoms.clipboard).expect("claimed");
+                claimed.send(window).expect("claimed");
+                while !stopped.load(Ordering::Relaxed) {
+                    let Ok(Some(event)) = conn.poll_for_event() else {
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    };
+                    let Event::SelectionRequest(req) = event else {
+                        continue;
+                    };
+                    let answer = *told.lock().expect("answer");
+                    let property = match answer {
+                        Answer::Silent => continue,
+                        Answer::Time(time) if req.target == atoms.timestamp => {
+                            x11rb14::wrapper::ConnectionExt::change_property32(
+                                &conn,
+                                xproto::PropMode::REPLACE,
+                                req.requestor,
+                                req.property,
+                                atoms.integer,
+                                &[time],
+                            )
+                            .expect("property")
+                            .check()
+                            .expect("property check");
+                            req.property
+                        }
+                        _ => 0,
+                    };
+                    session::send_selection_notify(
+                        &conn,
+                        req.time,
+                        req.requestor,
+                        req.selection,
+                        req.target,
+                        property,
+                    )
+                    .expect("notify");
+                }
+            });
+            Self {
+                window: window.recv().expect("owner"),
+                answer,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn answers(&self, answer: Answer) {
+            *self.answer.lock().expect("answer") = answer;
+        }
+    }
+
+    impl Drop for TimeOwner {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn unread(outcome: &Result<Option<String>>) -> bool {
+        matches!(outcome, Err(error) if !matches!(error, Error::CaptureChanged))
+    }
+
+    #[test]
+    fn without_a_watch_the_owner_is_asked_when_it_took_the_selection() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let owner = TimeOwner::claim(&display, Answer::Time(5));
+        let watch = unanswering(&display);
+        let event = reported_copy(owner.window);
+        let before = watch.read_guard(&event).expect("same copy").expect("guard");
+        assert!(watch.read_guard_after(&event, &before).is_ok());
+
+        // A second copy from the same window.
+        owner.answers(Answer::Time(6));
+        let outcome = watch.read_guard(&event);
+        assert!(matches!(outcome, Err(Error::CaptureChanged)), "{outcome:?}");
+        let outcome = watch.read_guard_after(&event, &before);
+        assert!(matches!(outcome, Err(Error::CaptureChanged)), "{outcome:?}");
+
+        for answer in [
+            Answer::Time(4),
+            Answer::Time(0),
+            Answer::Refuse,
+            Answer::Silent,
+        ] {
+            owner.answers(answer);
+            let outcome = watch.read_guard(&event);
+            assert!(unread(&outcome), "{outcome:?}");
+        }
+
+        owner.answers(Answer::Time(5));
+        let mut timeless = reported_copy(owner.window);
+        timeless.selection_indicator = Some(format!("owner:{}-ts:0", owner.window));
+        let outcome = watch.read_guard(&timeless);
+        assert!(unread(&outcome), "{outcome:?}");
+    }
+
+    #[test]
+    fn without_a_watch_an_event_with_no_token_is_unread() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let owner = TimeOwner::claim(&display, Answer::Time(5));
+        let mut event = reported_copy(owner.window);
+        event.selection_indicator = None;
+        let outcome = unanswering(&display).read_guard(&event);
+        assert!(unread(&outcome), "{outcome:?}");
+    }
+
+    #[test]
+    fn a_reconnected_watch_asks_the_owner_for_the_time_it_missed() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let owner = TimeOwner::claim(&display, Answer::Time(5));
+        let watch = unanswering(&display);
+        watch.maintain();
+        assert!(watch
+            .read_guard_snapshot(CaptureOrigin::Clipboard)
+            .is_some_and(|(token, _, _)| token.ends_with("-ts:0")));
+        let event = reported_copy(owner.window);
+        let before = watch.read_guard(&event).expect("same copy").expect("guard");
+        assert!(watch.read_guard_after(&event, &before).is_ok());
+
+        owner.answers(Answer::Time(6));
+        let outcome = watch.read_guard(&event);
+        assert!(matches!(outcome, Err(Error::CaptureChanged)), "{outcome:?}");
+        let outcome = watch.read_guard_after(&event, &before);
+        assert!(matches!(outcome, Err(Error::CaptureChanged)), "{outcome:?}");
+    }
+
     #[test]
     fn without_a_watch_an_event_for_a_replaced_owner_is_not_read() {
         let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
             return;
         };
-        let (conn, screen) = session::connect(Some(&display)).expect("connect");
-        let first = session::create_window(&conn, screen).expect("first window");
-        let second = session::create_window(&conn, screen).expect("second window");
-        let clipboard = Atoms::intern(&conn).expect("atoms").clipboard;
-        session::claim_selection(&conn, first, clipboard).expect("copy");
+        let first = TimeOwner::claim(&display, Answer::Time(5));
         let watch = unanswering(&display);
 
         // The owner the event names still holds the selection, so it is read,
         // and a replacement during the read can still be told.
-        let before = watch.read_guard(&reported_copy(first)).expect("current");
+        let before = watch
+            .read_guard(&reported_copy(first.window))
+            .expect("current");
         assert!(before.is_some());
 
-        session::claim_selection(&conn, second, clipboard).expect("replacement");
+        let _second = TimeOwner::claim(&display, Answer::Time(5));
         assert!(matches!(
-            watch.read_guard(&reported_copy(first)),
+            watch.read_guard(&reported_copy(first.window)),
             Err(Error::CaptureChanged)
         ));
     }
