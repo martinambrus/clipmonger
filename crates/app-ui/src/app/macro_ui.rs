@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::{now_ms, HotkeyCycle, PopupApp};
 use crate::ipc_bridge::{UiCmd, UiEvent};
 use crate::macro_text::{placed, reason, visible, visible_lines};
+use crate::permanents::needs_clip;
 use crate::shell::Event;
 use crate::strings;
 
@@ -364,7 +365,7 @@ impl PopupApp {
             .permanents
             .iter()
             .find(|clip| clip.id == id && clip.kind == PermanentKind::Macro)?;
-        Some(clipmonger_macrolib::parse(&clip.body).needs().clicked)
+        Some(needs_clip(clip, &config.perm_vm.omitted_need_clip))
     }
 
     /// A permanent picked in one of the popup's lists.
@@ -405,9 +406,8 @@ impl PopupApp {
                 .permanents
                 .iter()
                 .filter(|entry| {
-                    entry.kind == PermanentKind::Macro
-                        && shown.contains(&entry.group)
-                        && clipmonger_macrolib::parse(&entry.body).needs().clicked
+                    shown.contains(&entry.group)
+                        && needs_clip(entry, &config.perm_vm.omitted_need_clip)
                 })
                 .map(|entry| (entry.id, entry.name.clone()))
                 .collect()
