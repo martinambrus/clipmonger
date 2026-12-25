@@ -551,6 +551,10 @@ pub(super) fn setting_name(key: &str) -> &str {
     if key == "ui.theme" {
         return strings::text("transfer.theme_setting");
     }
+    // The switch of the Plugins tab, which has no row either.
+    if key == "plugins.enabled" {
+        return strings::text("plugin.use");
+    }
     crate::config_model::ROWS
         .iter()
         .find(|row| row.key.strip_suffix(".*").unwrap_or(row.key) == key)

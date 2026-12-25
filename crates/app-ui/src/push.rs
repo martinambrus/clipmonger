@@ -8,8 +8,8 @@ use std::sync::Arc;
 use clipmonger_ipc::client::Client;
 use clipmonger_ipc::proto::methods::{
     ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
-    MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
-    UI_NOTICE_TOPIC, UI_OPEN_TOPIC,
+    MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, PERMANENTS_CHANGED_TOPIC, PLUGINS_CHANGED_TOPIC,
+    PLUGIN_CONFIRM_TOPIC, SHOW_POPUP_TOPIC, UI_NOTICE_TOPIC, UI_OPEN_TOPIC,
 };
 use serde_json::Value;
 
@@ -20,9 +20,7 @@ use crate::lifecycle::next_backoff;
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Topics the listener subscribes to. A daemon that answers `unknown_topic`
-/// gets all but the last (one without failure notices), then
-/// [`CHANGE_TOPICS`] of them (one without macros), then the popup topic alone
-/// (one without the change topics).
+/// is asked for fewer of them, by the steps of [`OLDER`].
 const TOPICS: &[&str] = &[
     SHOW_POPUP_TOPIC,
     HISTORY_CHANGED_TOPIC,
@@ -33,9 +31,14 @@ const TOPICS: &[&str] = &[
     MACRO_STATE_TOPIC,
     UI_OPEN_TOPIC,
     UI_NOTICE_TOPIC,
+    PLUGINS_CHANGED_TOPIC,
+    PLUGIN_CONFIRM_TOPIC,
 ];
-/// How many of [`TOPICS`] a daemon without macros knows.
-const CHANGE_TOPICS: usize = 5;
+/// How many of [`TOPICS`] a daemon without plugins knows.
+const BEFORE_PLUGINS: usize = 9;
+/// How many of [`TOPICS`] older daemons know: without plugins, without failure
+/// notices, without macros, without the change topics.
+const OLDER: [usize; 4] = [BEFORE_PLUGINS, 8, 5, 1];
 
 /// The shell event for one pushed frame, if the UI handles that topic.
 #[must_use]
@@ -63,6 +66,8 @@ pub fn push_event(topic: &str, params: Value) -> Option<UiEvent> {
             "store" => Some(UiEvent::Notice("notice.store")),
             _ => None,
         },
+        PLUGINS_CHANGED_TOPIC => Some(UiEvent::PluginsChanged),
+        PLUGIN_CONFIRM_TOPIC => Some(UiEvent::PluginConfirm(params)),
         _ => None,
     }
 }
@@ -95,7 +100,12 @@ pub fn spawn_listener(
                     // The configuration file may have been edited while the
                     // daemon was away.
                     if topics.len() > 1 {
-                        for event in [UiEvent::PermanentsChanged, UiEvent::ConfigChanged] {
+                        let plugins =
+                            (topics.len() > BEFORE_PLUGINS).then_some(UiEvent::PluginsChanged);
+                        for event in [UiEvent::PermanentsChanged, UiEvent::ConfigChanged]
+                            .into_iter()
+                            .chain(plugins)
+                        {
                             if events.send(event).is_err() {
                                 return;
                             }
@@ -121,14 +131,8 @@ pub fn spawn_listener(
                     return;
                 }
                 Err(e) if e.code == "unknown_topic" && topics.len() > 1 => {
-                    let fewer = if topics.len() == TOPICS.len() {
-                        TOPICS.len() - 1
-                    } else if topics.len() > CHANGE_TOPICS {
-                        CHANGE_TOPICS
-                    } else {
-                        1
-                    };
-                    topics = &TOPICS[..fewer];
+                    let known = OLDER.into_iter().find(|known| *known < topics.len());
+                    topics = &TOPICS[..known.unwrap_or(1)];
                     continue;
                 }
                 Err(_) => {}

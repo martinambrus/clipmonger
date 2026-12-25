@@ -19,6 +19,7 @@ pub mod macro_text;
 pub mod opener;
 pub mod permanents;
 pub mod placement;
+pub mod plugin_panel;
 pub mod popup;
 pub mod popup_position;
 pub mod profile_connection;
