@@ -41,9 +41,10 @@ define_class!(
 const NONACTIVATING_PANEL: usize = 1 << 7;
 /// `NSStatusWindowLevel`: above ordinary and floating windows.
 const STATUS_LEVEL: isize = 25;
-/// Every space, staying put in Mission Control, not in the window cycle. No
-/// `FullScreenAuxiliary`: the bar stays out of full-screen spaces.
-const BEHAVIOUR: usize = 1 | (1 << 4) | (1 << 6);
+/// Every space, staying put in Mission Control, not in the window cycle, and
+/// `FullScreenNone`: without it a panel on every space is on full-screen ones
+/// too.
+const BEHAVIOUR: usize = 1 | (1 << 4) | (1 << 6) | (1 << 9);
 
 /// A window turned into the bar's panel.
 pub struct Panel {
