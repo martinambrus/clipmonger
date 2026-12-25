@@ -312,6 +312,8 @@ pub struct PopupApp {
     pending_desktop: Option<placement::DesktopContext>,
     /// Popup size in points the clips need, from the last unfiltered pass.
     popup_fit: Option<(f32, f32)>,
+    /// Wayland: the popup's window has put up its first frame.
+    popup_shown: bool,
     /// Where the open popup was sized and placed.
     popup_frame: Option<PopupFrame>,
     /// Pixels per point at the last popup pass; a change re-places the popup.
@@ -448,6 +450,7 @@ impl PopupApp {
             anchor: None,
             pending_desktop: None,
             popup_fit: None,
+            popup_shown: false,
             popup_frame: None,
             last_ppp: None,
             focus_search: open,
@@ -2178,7 +2181,13 @@ impl PopupApp {
             }
             _ => None,
         };
-        let unmeasured = self.wanted_fit(ppp).is_none() && desktop.supports_global_position;
+        // A new Wayland window has the configured size, whatever was measured
+        // for an earlier one.
+        let unmeasured = if desktop.supports_global_position {
+            self.wanted_fit(ppp).is_none()
+        } else {
+            !self.popup_shown
+        };
         self.popup_frame = work.map(|work| PopupFrame {
             work,
             scale,
@@ -2563,6 +2572,30 @@ impl runner::App for PopupApp {
 
     fn take_settings_raise(&mut self) -> bool {
         std::mem::take(&mut self.settings_raise)
+    }
+
+    fn popup_window_created(&mut self) {
+        self.popup_shown = false;
+        self.placement_pending = self.shell.desired().popup_open;
+    }
+
+    fn popup_unsized(&self) -> bool {
+        !self.popup_shown
+            && self.shell.desired().popup_open
+            && (self.placement_pending
+                || self.pending_desktop.is_some()
+                || self
+                    .popup_frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.unmeasured))
+    }
+
+    fn popup_window_shown(&mut self) {
+        self.popup_shown = true;
+        // A shrink would now be seen.
+        if let Some(frame) = self.popup_frame.as_mut() {
+            frame.unmeasured = false;
+        }
     }
 
     fn wants_desktop_context(&self) -> bool {
