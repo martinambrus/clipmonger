@@ -1069,6 +1069,9 @@ const ENTRIES: &[(&str, &str)] = &[
     ("config.caps_extension", "GNOME extension: connected"),
     ("config.caps_note", "Note: {note}"),
     ("config.caps_copy", "Copy technical details"),
+    ("cli.usage", "Usage: clipmonger [options]\n\n  --profile-dir <dir>  keep the history and settings in <dir>\n  --minimized          start without showing the popup\n  --popup              the same\n  -h, --help           show this help"),
+    ("cli.unknown_argument", "Unknown argument: {argument}"),
+    ("cli.missing_value", "{argument} needs a value."),
 ];
 
 /// Every view string id shipped in v1.
@@ -2009,6 +2012,9 @@ pub const IDS: &[&str] = &[
     "config.caps_extension",
     "config.caps_note",
     "config.caps_copy",
+    "cli.usage",
+    "cli.unknown_argument",
+    "cli.missing_value",
 ];
 
 /// A permanent row's hint, naming a macro before its key.

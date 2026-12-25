@@ -3,6 +3,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::any::Any;
+use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 #[cfg(any(windows, test))]
@@ -183,21 +185,107 @@ fn spawn_daemon(profile: &Path) -> bool {
     false
 }
 
-/// Shell args: `--profile-dir <dir>`, and `--minimized` or `--popup` to start
-/// with the popup hidden (the daemon holds a popup request for the UI it
-/// starts). Returns the profile dir and whether to start hidden.
-fn parse_args() -> (Option<PathBuf>, bool) {
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Launch {
+    /// Start, or show the popup of the UI that runs; `hidden` starts without
+    /// showing it (the daemon holds a popup request for the UI it starts).
+    Run {
+        profile: Option<PathBuf>,
+        hidden: bool,
+    },
+    Help,
+    Unknown(String),
+    /// An option that came without its value.
+    MissingValue(&'static str),
+}
+
+/// Read the arguments after the program name.
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Launch {
     let mut profile: Option<PathBuf> = Option::None;
     let mut hidden = false;
-    let mut args = std::env::args_os().skip(1).peekable();
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--profile-dir" {
-            profile = args.next().map(PathBuf::from);
+            match args.next().filter(|dir| !dir.is_empty()) {
+                Some(dir) => profile = Some(PathBuf::from(dir)),
+                None => return Launch::MissingValue("--profile-dir"),
+            }
         } else if arg == "--minimized" || arg == "--popup" {
             hidden = true;
+        } else if arg == "--help" || arg == "-h" {
+            return Launch::Help;
+        } else if !arg.to_string_lossy().starts_with("-psn_") {
+            return Launch::Unknown(arg.to_string_lossy().into_owned());
         }
     }
-    (profile, hidden)
+    Launch::Run { profile, hidden }
+}
+
+/// Answer a command line that starts nothing: the usage, after what was wrong
+/// with it when something was.
+fn answer(launch: &Launch) -> ExitCode {
+    i18n::init(Option::None, i18n::system_locales());
+    let problem = match launch {
+        Launch::Unknown(argument) => Some(("cli.unknown_argument", argument.as_str())),
+        Launch::MissingValue(option) => Some(("cli.missing_value", *option)),
+        Launch::Help | Launch::Run { .. } => Option::None,
+    };
+    let usage = strings::text("cli.usage");
+    if let Some((id, argument)) = problem {
+        let what = strings::text(id).replace("{argument}", argument);
+        print_text(&format!("{what}\n\n{usage}"), true);
+        ExitCode::from(2)
+    } else {
+        print_text(usage, false);
+        ExitCode::SUCCESS
+    }
+}
+
+/// Write `text` to the error or the standard output.
+fn write_text(text: &str, error: bool) {
+    // A pipe that was closed early is not worth a panic.
+    let _ = if error {
+        writeln!(std::io::stderr(), "{text}")
+    } else {
+        writeln!(std::io::stdout(), "{text}")
+    };
+}
+
+#[cfg(not(windows))]
+fn print_text(text: &str, error: bool) {
+    write_text(text, error);
+}
+
+/// This program has no console of its own: print in the one it was started
+/// from, else show a message box.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn print_text(text: &str, error: bool) {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+    };
+    // SAFETY: AttachConsole takes no pointer.
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_ok() {
+        write_text(text, error);
+        return;
+    }
+    let icon = if error {
+        MB_ICONERROR
+    } else {
+        MB_ICONINFORMATION
+    };
+    // SAFETY: both strings are terminated and outlive the call.
+    unsafe {
+        MessageBoxW(
+            Option::None,
+            &HSTRING::from(text),
+            w!("Clipmonger"),
+            MB_OK | icon,
+        );
+    }
 }
 
 /// Default profile dir: beside the binary in portable mode (a
@@ -632,7 +720,11 @@ fn build_app(
 
 #[allow(clippy::cast_precision_loss)]
 fn main() -> ExitCode {
-    let (profile_arg, hidden) = parse_args();
+    // Before anything is claimed or started.
+    let (profile_arg, hidden) = match parse_args(std::env::args_os().skip(1)) {
+        Launch::Run { profile, hidden } => (profile, hidden),
+        other => return answer(&other),
+    };
     let profile = profile_arg.unwrap_or_else(default_profile);
     // One UI per profile; a second launch shows the running UI's popup.
     let _instance = match lifecycle::claim_single_instance(&profile) {
@@ -685,6 +777,53 @@ fn main() -> ExitCode {
             eprintln!("shell failed: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod command_line_tests {
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Launch {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    fn run(profile: Option<&str>, hidden: bool) -> Launch {
+        Launch::Run {
+            profile: profile.map(PathBuf::from),
+            hidden,
+        }
+    }
+
+    #[test]
+    fn the_known_command_line_options_start_the_ui() {
+        assert_eq!(parsed(&[]), run(None, false));
+        assert_eq!(parsed(&["--popup"]), run(None, true));
+        assert_eq!(
+            parsed(&["--minimized", "--profile-dir", "/p"]),
+            run(Some("/p"), true)
+        );
+        // Finder passes a process serial number.
+        assert_eq!(parsed(&["-psn_0_12345"]), run(None, false));
+    }
+
+    #[test]
+    fn the_command_line_help_and_mistakes_start_nothing() {
+        assert_eq!(parsed(&["--help"]), Launch::Help);
+        assert_eq!(parsed(&["--popup", "-h"]), Launch::Help);
+        assert_eq!(
+            parsed(&["--verbose"]),
+            Launch::Unknown("--verbose".to_string())
+        );
+        assert_eq!(parsed(&["stray"]), Launch::Unknown("stray".to_string()));
+        assert_eq!(
+            parsed(&["--profile-dir"]),
+            Launch::MissingValue("--profile-dir")
+        );
+        assert_eq!(
+            parsed(&["--profile-dir", ""]),
+            Launch::MissingValue("--profile-dir")
+        );
     }
 }
 
