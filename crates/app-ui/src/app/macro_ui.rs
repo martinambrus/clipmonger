@@ -14,6 +14,7 @@ use super::{now_ms, HotkeyCycle, PopupApp};
 use crate::ipc_bridge::{UiCmd, UiEvent};
 use crate::macro_text::{placed, reason, visible, visible_lines};
 use crate::permanents::needs_clip;
+use crate::plugin_panel;
 use crate::shell::Event;
 use crate::strings;
 
@@ -418,7 +419,10 @@ impl PopupApp {
         let mut picked = None;
         ui.menu_button(strings::text("popup.run_macro"), |ui| {
             for (id, name) in &macros {
-                if ui.button(name).clicked() {
+                // A name can come from a synced or imported file: it is
+                // drawn like a plugin's label, so that it cannot mislead.
+                let label = plugin_panel::line(name, plugin_panel::LABEL_CHARS);
+                if ui.add(egui::Button::new(label).truncate()).clicked() {
                     picked = Some((*id, clip));
                     ui.close();
                 }
