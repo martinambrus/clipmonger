@@ -1623,13 +1623,13 @@ mod self_write_alias_tests {
 }
 
 #[cfg(test)]
-mod incr_receive_tests {
+pub(crate) mod incr_receive_tests {
     use super::*;
     use std::io::BufRead as _;
     use std::process::{Child, Command, Stdio};
     use x11rb14::protocol::Event;
 
-    struct TestServer(Child);
+    pub(crate) struct TestServer(Child);
 
     impl Drop for TestServer {
         fn drop(&mut self) {
@@ -1646,7 +1646,7 @@ mod incr_receive_tests {
         }
     }
 
-    fn start_server() -> Option<(TestServer, String)> {
+    pub(crate) fn start_server() -> Option<(TestServer, String)> {
         let spawned = Command::new("Xvfb")
             .args(["-displayfd", "1"])
             .stdin(Stdio::null())
