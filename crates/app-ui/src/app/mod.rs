@@ -157,11 +157,11 @@ fn anchor_of(event: &Event) -> Option<placement::Anchor> {
 
 /// The position to give egui for a window at `pos`. egui multiplies it by the
 /// window's pixels per point, `window`, as it is now.
-#[allow(clippy::cast_precision_loss)]
 /// X11 and Windows positions are physical pixels and reach winit as such. On
 /// macOS they are points times the scale of the screen they are on, and winit
 /// divides by the window's scale instead: divide by that screen's,
 /// `destination`, here.
+#[allow(clippy::cast_precision_loss)]
 fn position_points(pos: (i32, i32), window: f32, destination: f32, macos: bool) -> egui::Pos2 {
     let scale = if macos { destination } else { window };
     egui::pos2(pos.0 as f32 / scale, pos.1 as f32 / scale)
