@@ -281,3 +281,30 @@ fn the_extensions_word_that_there_is_nothing_to_take_is_followed() {
         assert_eq!(history(&state), before);
     }
 }
+
+#[test]
+fn a_replaced_write_does_not_swallow_a_later_copy_of_its_text() {
+    let (_dir, state) = fresh_state("written-replaced-echo");
+    let capture = |value: &str| {
+        let transfer = clipmonger_platform::fakes::FakeTransfer::new(
+            vec!["text/plain;charset=utf-8".into()],
+            text(value).into_iter().collect(),
+            None,
+        );
+        let event = CaptureEvent {
+            offers: vec![FormatOffer {
+                mime: "text/plain;charset=utf-8".into(),
+                bytes_hint: None,
+            }],
+            sensitive: false,
+            ..CaptureEvent::emptied()
+        };
+        state
+            .capture_event("x11", &event, &transfer, |_| {})
+            .unwrap()
+    };
+    write(&state, "replaced", "x11");
+    write(&state, OURS, "x11");
+    assert!(!capture(OURS), "our echo");
+    assert!(capture("replaced"), "a copy of the user's");
+}

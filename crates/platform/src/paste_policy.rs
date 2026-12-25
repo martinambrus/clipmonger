@@ -36,6 +36,9 @@ struct Expectation {
     /// A restore that has been observed. It stays until it expires, so that a
     /// repeated report of it is left alone too.
     seen: bool,
+    /// Once the write was made: the number the next expectation gets, so
+    /// every later number belongs to a write that came after it.
+    finished: Option<u64>,
     /// Expiry time in ms (injected clock).
     expires_ms: u64,
 }
@@ -149,6 +152,7 @@ impl SuppressionRegistry {
             pre_state,
             span: 0,
             seen: false,
+            finished: None,
             expires_ms: now_ms.saturating_add(SUPPRESSION_TTL_MS),
         });
         id
@@ -178,6 +182,14 @@ impl SuppressionRegistry {
             .companions
             .iter()
             .any(|(_, _, expected, expires)| *expires >= now_ms && expected == origin)
+    }
+
+    /// The write `id` was made.
+    pub fn completed(&mut self, id: u64) {
+        let next = self.next_id;
+        if let Some(entry) = self.expectations.iter_mut().find(|entry| entry.id == id) {
+            entry.finished = Some(next);
+        }
     }
 
     /// Keep a tracked selection write alive through its capture debounce.
@@ -346,6 +358,16 @@ impl SuppressionRegistry {
                 && (e.pre_state.is_none() || pre_state.is_some_and(|state| e.numbered(state)))
         }) {
             let entry = self.expectations.remove(pos);
+            // A monitor reports changes in order. An echo it has not given of
+            // a write made before this one was registered never comes: that
+            // write was replaced unread.
+            if entry.bridge && origin == entry.primary_origin.as_deref() {
+                self.expectations.retain(|older| {
+                    !(older.bridge
+                        && older.primary_origin == entry.primary_origin
+                        && older.finished.is_some_and(|next| next <= entry.id))
+                });
+            }
             if entry.bridge {
                 if let Some(origin) = origin.filter(|origin| bridge_peer(origin).is_some()) {
                     let primary = entry.primary_origin.as_deref();
@@ -878,5 +900,60 @@ mod terminal_tests {
         for id in ["gedit", "notepad.exe", "firefox", "com.apple.TextEdit", ""] {
             assert!(!is_terminal(&[id]), "{id}");
         }
+    }
+}
+
+#[cfg(test)]
+mod replaced_write_tests {
+    use super::*;
+
+    fn write(registry: &mut SuppressionRegistry, origin: &str, text: &str) -> u64 {
+        registry.register_bridged_for(origin, text.to_string(), Some(text.to_string()), 0)
+    }
+
+    fn seen(registry: &mut SuppressionRegistry, origin: &str, text: &str) -> bool {
+        registry.should_suppress_from(text, None, 10, Some(origin))
+    }
+
+    /// The first write was replaced before its echo was read.
+    #[test]
+    fn an_echo_drops_the_finished_writes_it_replaced() {
+        let mut registry = SuppressionRegistry::default();
+        let first = write(&mut registry, "x11", "first");
+        registry.completed(first);
+        let second = write(&mut registry, "x11", "second");
+        registry.completed(second);
+        assert!(seen(&mut registry, "x11", "second"));
+        assert!(!seen(&mut registry, "x11", "first"), "a user's copy");
+    }
+
+    #[test]
+    fn a_write_still_under_way_keeps_its_expectation() {
+        let mut registry = SuppressionRegistry::default();
+        write(&mut registry, "x11", "first");
+        let second = write(&mut registry, "x11", "second");
+        registry.completed(second);
+        assert!(seen(&mut registry, "x11", "second"));
+        assert!(seen(&mut registry, "x11", "first"));
+    }
+
+    #[test]
+    fn the_other_backends_echo_drops_nothing() {
+        let mut registry = SuppressionRegistry::default();
+        let first = write(&mut registry, "x11", "first");
+        registry.completed(first);
+        write(&mut registry, "x11", "second");
+        assert!(seen(&mut registry, "wayland", "second"));
+        assert!(seen(&mut registry, "x11", "first"));
+    }
+
+    #[test]
+    fn the_clipboard_and_the_selection_are_separate() {
+        let mut registry = SuppressionRegistry::default();
+        let selection = write(&mut registry, "x11-primary", "selected");
+        registry.completed(selection);
+        write(&mut registry, "x11", "copied");
+        assert!(seen(&mut registry, "x11", "copied"));
+        assert!(seen(&mut registry, "x11-primary", "selected"));
     }
 }
