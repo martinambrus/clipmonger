@@ -3634,6 +3634,16 @@ fn desktop(cursor: Option<(i32, i32)>) -> placement::DesktopContext {
     }
 }
 
+/// What a position given to egui is multiplied by on its way to the screen of
+/// [`desktop`], whose scale is 1: on macOS only the zoom counts.
+fn position_scale(rig: &Rig) -> f32 {
+    if cfg!(target_os = "macos") {
+        rig.popup.ctx.zoom_factor()
+    } else {
+        rig.popup.ctx.pixels_per_point()
+    }
+}
+
 fn deliver(rig: &mut Rig, context: placement::DesktopContext) {
     assert!(clipmonger_app_ui::runner::deliver_desktop_context(
         &mut rig.app,
@@ -3799,8 +3809,8 @@ fn rule_placement_uses_actual_physical_size_and_converts_os_dpi_and_font_zoom_on
     deliver(&mut rig, desktop(Some((-1700, 100))));
     let position = rig.show().positions()[0];
     let physical = winit::dpi::PhysicalPosition::new(
-        position.x * rig.popup.ctx.pixels_per_point(),
-        position.y * rig.popup.ctx.pixels_per_point(),
+        position.x * position_scale(&rig),
+        position.y * position_scale(&rig),
     );
     assert!((rig.popup.ctx.pixels_per_point() - 2.4).abs() < 0.001);
     assert!((physical.x + 1700.0).abs() < 0.001);
@@ -8676,9 +8686,10 @@ fn program_placement_stays_over_the_window_through_the_qr_view_and_a_dpi_change(
     // The snapshot's scale is 1: sizes are pixels, positions are points at 2x.
     let size = replaced.sizes()[0];
     let expected = over_window_of(size);
+    let scale = position_scale(&rig);
     assert_eq!(
         replaced.positions(),
-        vec![egui::pos2(expected.x / 2.0, expected.y / 2.0)]
+        vec![egui::pos2(expected.x / scale, expected.y / scale)]
     );
 }
 
