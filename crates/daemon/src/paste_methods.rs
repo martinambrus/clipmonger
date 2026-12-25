@@ -239,6 +239,13 @@ pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// What a terminal pastes with here.
+    const TERMINAL: PasteMethod = if cfg!(target_os = "macos") {
+        PasteMethod::CtrlV
+    } else {
+        PasteMethod::CtrlShiftV
+    };
+
     #[test]
     fn macos_global_typing_preserves_rich_payloads_and_counts_characters() {
         use clipmonger_platform::paste_policy::PasteSelection;
@@ -283,10 +290,7 @@ mod tests {
             state.resolved_paste_method(&["kitty"], true),
             PasteMethod::Type
         );
-        assert_eq!(
-            state.resolved_paste_method(&["kitty"], false),
-            PasteMethod::CtrlShiftV
-        );
+        assert_eq!(state.resolved_paste_method(&["kitty"], false), TERMINAL);
         cfg.popup.paste_chords.insert(
             0,
             clipmonger_core::config::PasteChord {
@@ -365,10 +369,7 @@ mod tests {
             chord: "type".into(),
         }];
         state.set_config(cfg);
-        assert_eq!(
-            state.resolved_paste_method(&["kitty"], false),
-            PasteMethod::CtrlShiftV
-        );
+        assert_eq!(state.resolved_paste_method(&["kitty"], false), TERMINAL);
         assert_eq!(
             state.resolved_paste_method(&["editor"], false),
             PasteMethod::CtrlV

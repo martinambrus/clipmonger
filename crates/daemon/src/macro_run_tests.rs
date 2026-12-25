@@ -53,7 +53,11 @@ fn text_of(payloads: &[(String, Vec<u8>)]) -> String {
 fn name(stroke: &KeyStroke) -> String {
     let mods = stroke.mods;
     let mut out = String::new();
-    for (on, label) in [(mods.ctrl, "ctrl+"), (mods.shift, "shift+")] {
+    for (on, label) in [
+        (mods.super_key, "cmd+"),
+        (mods.ctrl, "ctrl+"),
+        (mods.shift, "shift+"),
+    ] {
         if on {
             out.push_str(label);
         }
@@ -355,7 +359,11 @@ fn a_macro_pastes_presses_and_waits_in_order_and_restores_once() {
             "key Tab",
             "key Tab",
             "paste b",
-            "key ctrl+a",
+            if cfg!(target_os = "macos") {
+                "key cmd+a"
+            } else {
+                "key ctrl+a"
+            },
             "key Enter",
             "restore kept"
         ]
