@@ -29,12 +29,15 @@ impl PopupApp {
         let enabled = self.qr.text_available(id);
         let menu = ui.add_enabled_ui(enabled, |ui| {
             ui.menu_button(strings::text("popup.paste_as"), |ui| {
-                for &(transform, label) in ACTIONS {
-                    if ui.button(strings::text(label)).clicked() {
-                        picked = Some((id, transform));
-                        ui.close();
+                let ((), size) = super::menu_ui::scrolled(ui, |ui| {
+                    for &(transform, label) in ACTIONS {
+                        if ui.button(strings::text(label)).clicked() {
+                            picked = Some((id, transform));
+                            ui.close();
+                        }
                     }
-                }
+                });
+                self.submenu_size = size;
             })
         });
         if let Some(reason) = self.qr.paste_refusal(id) {

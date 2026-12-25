@@ -373,7 +373,10 @@ pub struct PopupApp {
     /// The question, the running macro and what the popup started.
     macros: macro_ui::MacroState,
     /// The height an open clip menu with plugin entries needs.
-    menu_height: std::cell::Cell<Option<f32>>,
+    menu: menu_ui::Menu,
+    menu_size: Option<egui::Vec2>,
+    /// The size of the submenu drawn in this pass.
+    submenu_size: egui::Vec2,
     /// A layout fixed regardless of `popup.layout` (`true`: sets).
     layout_pin: Option<bool>,
     current_generation: Option<u64>,
@@ -488,7 +491,9 @@ impl PopupApp {
             pending_click: None,
             qr: qr_ui::QrState::default(),
             macros: macro_ui::MacroState::default(),
-            menu_height: std::cell::Cell::new(None),
+            menu: menu_ui::Menu::default(),
+            menu_size: None,
+            submenu_size: egui::Vec2::ZERO,
             layout_pin: None,
             current_generation: Some(0),
             current_pending: None,
@@ -668,7 +673,8 @@ impl PopupApp {
             self.make_permanent = None;
             self.edit = None;
             self.qr.clear();
-            self.menu_height.set(None);
+            self.menu.close();
+            self.menu_size = None;
             // However the popup was closed, nobody can answer any more.
             self.refuse_program();
             self.hide_unconfirmed = true;
@@ -2211,11 +2217,11 @@ impl PopupApp {
             .fit(ppp)
             .or(self.popup_fit)
             .or_else(|| self.needs_room().then_some(edit_ui::MIN_SIZE));
-        let Some(menu) = self.menu_height.get() else {
+        let Some(menu) = self.menu_size else {
             return fit;
         };
         let (width, height) = fit.unwrap_or(placement::POPUP_MIN);
-        Some((width, height.max(menu)))
+        Some((width.max(menu.x), height.max(menu.y)))
     }
 
     /// Physical popup size for `fit`: the QR view and the editor may pass the

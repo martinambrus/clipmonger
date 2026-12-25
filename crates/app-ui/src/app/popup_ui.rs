@@ -5,7 +5,7 @@ use crate::shell::Event;
 use crate::{ipc_bridge, keymap, popup, strings};
 use clipmonger_core::text_transform::TextTransform;
 
-use super::menu_ui::MenuClip;
+use super::menu_ui::{Line, MenuClip};
 use super::{now_ms, PopupApp};
 
 /// Width in points around a preview line: panel margins, scroll bar and the
@@ -938,6 +938,7 @@ impl PopupApp {
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
         self.qr.begin_frame();
         if self.macros.asking() {
+            self.menu.close();
             self.pending_click = None;
             egui::CentralPanel::default().show(ui, |ui| self.render_confirm(ui));
             self.forget_closing_key(ui.ctx());
@@ -945,6 +946,7 @@ impl PopupApp {
             return;
         }
         if self.qr.visible() {
+            self.menu.close();
             self.pending_click = None;
             egui::CentralPanel::default().show(ui, |ui| self.render_qr(ui));
             return;
@@ -1098,7 +1100,7 @@ impl PopupApp {
                         }
                         for (index, name) in group_names.iter().enumerate() {
                             let tab = ui.selectable_label(perm_source == Some(index), name);
-                            choice = super::sets_ui::group_menu(&tab, name).or(choice.take());
+                            choice = self.group_menu(&tab, name).or(choice.take());
                             if tab.clicked() {
                                 perm_tab_click = Some(Some(index));
                             }
@@ -1392,33 +1394,37 @@ impl PopupApp {
                                 continue;
                             }
                             let together = number.is_some() && self.marks.len() > 1;
-                            response.container_context_menu(|ui| {
-                                if together {
-                                    choice = super::marks_ui::marked_menu(ui, queue_key)
-                                        .or(choice.take());
-                                    return;
-                                }
-                                let no_text = compact.as_ref().map_or_else(
-                                    || {
-                                        legacy.as_ref().is_some_and(|clip| {
-                                            super::qr_ui::formats_lack_text(&clip.formats)
-                                        })
-                                    },
-                                    super::qr_ui::picture_only,
-                                );
-                                let source = compact.as_ref().map_or_else(
-                                    || legacy.as_ref().and_then(|c| c.source_app.as_deref()),
-                                    |row| row.facts.source_app.as_deref(),
-                                );
-                                let clip = MenuClip {
-                                    id: clip_id,
-                                    pinned,
-                                    pin_to: !self.vm.is_pinned(clip_id),
-                                    no_text,
-                                    source,
-                                };
-                                choice = self.clip_menu(ui, &clip).or(choice.take());
-                            });
+                            let line = Line::Clip {
+                                id: clip_id,
+                                marked: together,
+                            };
+                            choice = self
+                                .line_menu(&response, line, |app, ui, marked| {
+                                    if marked {
+                                        return super::marks_ui::marked_menu(ui, queue_key);
+                                    }
+                                    let no_text = compact.as_ref().map_or_else(
+                                        || {
+                                            legacy.as_ref().is_some_and(|clip| {
+                                                super::qr_ui::formats_lack_text(&clip.formats)
+                                            })
+                                        },
+                                        super::qr_ui::picture_only,
+                                    );
+                                    let source = compact.as_ref().map_or_else(
+                                        || legacy.as_ref().and_then(|c| c.source_app.as_deref()),
+                                        |row| row.facts.source_app.as_deref(),
+                                    );
+                                    let clip = MenuClip {
+                                        id: clip_id,
+                                        pinned,
+                                        pin_to: !app.vm.is_pinned(clip_id),
+                                        no_text,
+                                        source,
+                                    };
+                                    app.clip_menu(ui, &clip)
+                                })
+                                .or(choice.take());
                         }
                         if history_end {
                             ui.weak(strings::text(if searching {
@@ -1582,9 +1588,10 @@ impl PopupApp {
         if let Some(choice) = choice {
             self.apply_choice(choice);
         }
-        if self.edit.is_some() || self.menu_height.get().is_some() {
+        if self.edit.is_some() || self.menu_size.is_some() {
             self.grow_popup(ui.ctx());
         }
+        self.end_menu_pass();
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.
         // Also the pass that closes a form keeps its keys from the list.

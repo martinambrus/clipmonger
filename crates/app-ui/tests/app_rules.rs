@@ -74,6 +74,10 @@ struct Win {
     info: egui::ViewportInfo,
     events: Vec<egui::Event>,
     system_theme: Option<egui::Theme>,
+    /// The popup's screen.
+    screen: egui::Vec2,
+    /// Give the next pass the size the app asked for, as a window would.
+    follow: bool,
 }
 
 impl Win {
@@ -83,6 +87,8 @@ impl Win {
             info: egui::ViewportInfo::default(),
             events: Vec::new(),
             system_theme: None,
+            screen: egui::vec2(480.0, 360.0),
+            follow: false,
         }
     }
 }
@@ -398,7 +404,7 @@ impl Rig {
             raw.screen_rect = Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 match kind {
-                    WindowKind::Popup => egui::vec2(480.0, 360.0),
+                    WindowKind::Popup => win.screen,
                     WindowKind::Settings => egui::vec2(960.0, 680.0) / win.ctx.zoom_factor(),
                     WindowKind::Bar => unreachable!("this rig has no bar"),
                 },
@@ -426,11 +432,19 @@ impl Rig {
                 collect_text(&clipped.shape, &mut texts);
                 collect_fills(&clipped.shape, &mut fills);
             }
+            let commands = viewport_output
+                .remove(&egui::ViewportId::ROOT)
+                .map(|viewport| viewport.commands)
+                .unwrap_or_default();
+            if win.follow {
+                for command in &commands {
+                    if let egui::ViewportCommand::InnerSize(size) = command {
+                        win.screen = *size;
+                    }
+                }
+            }
             Pass {
-                commands: viewport_output
-                    .remove(&egui::ViewportId::ROOT)
-                    .map(|viewport| viewport.commands)
-                    .unwrap_or_default(),
+                commands,
                 texts,
                 fills,
                 bounds,

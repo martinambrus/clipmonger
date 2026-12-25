@@ -304,3 +304,136 @@ fn a_macro_name_is_drawn_as_one_bounded_line_that_cannot_reorder_itself() {
         );
     }
 }
+
+/// A popup on a 1920x1080 monitor that is only as tall as its clips, with its
+/// window following what the app asks for.
+fn short_popup(show: Show, font_scale: f32) -> Rig {
+    let mut rig = menu_rig(show);
+    rig.push(config_reply(
+        &json!({"ui": {"theme": {"mode": "light", "font_scale": font_scale}}}),
+    ));
+    // The text size must be in force before the window's scale is read.
+    rig.tick();
+    rig.show();
+    rig.popup.follow = true;
+    deliver(&mut rig, desktop(Some((-1700, 100))));
+    for _ in 0..4 {
+        rig.show();
+    }
+    rig
+}
+
+/// Fails unless every one of `labels` is drawn whole inside the window.
+fn assert_inside(rig: &mut Rig, labels: &[String], context: &str) {
+    let pass = rig.show();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, rig.popup.screen);
+    for label in labels {
+        let (_, rect, clip) = pass
+            .bounds
+            .iter()
+            .find(|(painted, ..)| painted == label)
+            .unwrap_or_else(|| panic!("{context}: no {label:?} in {:?}", pass.texts));
+        assert!(
+            screen.contains_rect(*rect) && clip.contains_rect(*rect),
+            "{context}: {label:?} at {rect:?}, clip {clip:?}, window {screen:?}"
+        );
+    }
+}
+
+fn open_submenu(rig: &mut Rig, label: &str) {
+    click_popup_widget(rig, strings::text(label));
+    for _ in 0..3 {
+        rig.show();
+    }
+}
+
+fn transforms() -> Vec<String> {
+    [
+        "plain",
+        "trim",
+        "upper",
+        "lower",
+        "title",
+        "sentence",
+        "one_line",
+        "no_blank_lines",
+    ]
+    .map(|name| strings::text(&format!("popup.transform_{name}")).to_string())
+    .to_vec()
+}
+
+#[test]
+fn a_short_popup_grows_until_every_clip_menu_and_submenu_is_inside_it() {
+    for (clips, font_scale) in [(1, 1.0), (1, 1.5), (2, 1.5)] {
+        for mut show in both(clips) {
+            show.plugin = false;
+            show.macros = 6;
+            let context = format!("sets {} clips {clips} font {font_scale}", show.sets);
+            let row = format!("History row {clips}");
+            let mut labels = entry_labels();
+            labels.pop();
+
+            let mut rig = short_popup(show, font_scale);
+            right_click(&mut rig, &row);
+            rig.show();
+            assert_inside(&mut rig, &labels, &context);
+            open_submenu(&mut rig, "popup.paste_as");
+            assert_inside(&mut rig, &transforms(), &context);
+
+            let mut rig = short_popup(show, font_scale);
+            right_click(&mut rig, &row);
+            rig.show();
+            open_submenu(&mut rig, "popup.run_macro");
+            let mut macros = vec![MACRO.to_string()];
+            macros.extend((0..6).map(|n| format!("Macro number {n}")));
+            assert_inside(&mut rig, &macros, &context);
+        }
+    }
+}
+
+#[test]
+fn a_menu_that_fits_does_not_resize_the_popup() {
+    for mut show in both(2) {
+        show.plugin = false;
+        let mut rig = menu_rig(show);
+        deliver(&mut rig, desktop(Some((-1700, 100))));
+        rig.show();
+        rig.show();
+        let position = popup_widget(&mut rig, "History row 1").rect.center();
+        click_button(&mut rig, position, egui::PointerButton::Secondary);
+        assert_eq!(rig.show().sizes(), [], "sets {}", show.sets);
+    }
+}
+
+#[test]
+fn a_macro_list_taller_than_the_screen_scrolls() {
+    for mut show in both(1) {
+        show.plugin = false;
+        show.macros = 70;
+        let context = format!("sets {}", show.sets);
+        let mut rig = short_popup(show, 1.0);
+        right_click(&mut rig, "History row 1");
+        rig.show();
+        open_submenu(&mut rig, "popup.run_macro");
+        // 90% of the monitor's height is the most the popup takes.
+        assert!(
+            rig.popup.screen.y <= 972.0,
+            "{context}: {:?}",
+            rig.popup.screen
+        );
+        assert_inside(&mut rig, &[MACRO.to_string()], &context);
+        let over = popup_widget(&mut rig, MACRO).rect.center();
+        rig.input(egui::Event::PointerMoved(over));
+        rig.input(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Unknown,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -5000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        for _ in 0..30 {
+            rig.show();
+        }
+        assert_inside(&mut rig, &["Macro number 69".to_string()], &context);
+    }
+}

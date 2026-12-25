@@ -398,7 +398,7 @@ impl PopupApp {
 
     /// The "Run macro" submenu of the history clip `clip`: the macros that
     /// work on a clicked clip. Returns the macro and clip picked.
-    pub(super) fn macro_menu(&self, ui: &mut egui::Ui, clip: Uuid) -> Option<(Uuid, Uuid)> {
+    pub(super) fn macro_menu(&mut self, ui: &mut egui::Ui, clip: Uuid) -> Option<(Uuid, Uuid)> {
         let macros: Vec<(Uuid, String)> = {
             let config = self.config.lock().ok()?;
             let shown = config.perm_vm.group_names();
@@ -418,15 +418,18 @@ impl PopupApp {
         }
         let mut picked = None;
         ui.menu_button(strings::text("popup.run_macro"), |ui| {
-            for (id, name) in &macros {
-                // A name can come from a synced or imported file: it is
-                // drawn like a plugin's label, so that it cannot mislead.
-                let label = plugin_panel::line(name, plugin_panel::LABEL_CHARS);
-                if ui.add(egui::Button::new(label).truncate()).clicked() {
-                    picked = Some((*id, clip));
-                    ui.close();
+            let ((), size) = super::menu_ui::scrolled(ui, |ui| {
+                for (id, name) in &macros {
+                    // A name can come from a synced or imported file: it is
+                    // drawn like a plugin's label, so that it cannot mislead.
+                    let label = plugin_panel::line(name, plugin_panel::LABEL_CHARS);
+                    if ui.add(egui::Button::new(label).truncate()).clicked() {
+                        picked = Some((*id, clip));
+                        ui.close();
+                    }
                 }
-            }
+            });
+            self.submenu_size = size;
         });
         picked
     }
