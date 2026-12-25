@@ -910,12 +910,14 @@ fn a_macro_that_presses_one_of_our_hotkeys_is_refused() {
     // Ctrl+Shift+S, and the popup's own.
     desk.state.config.lock().unwrap().popup.hotkey = "ctrl+alt+h".into();
     // The pretend window copies with Ctrl+C, a test on macOS with Cmd+C.
+    // Only an older version bound those, so they go straight into the store.
     for hotkey in ["ctrl+c", "cmd+c"] {
         desk.state
-            .handle(
-                "permanent.create",
-                &json!({"group": "Work", "name": hotkey, "body": "x", "hotkey": hotkey}),
-            )
+            .with_store(|store| {
+                store
+                    .create_permanent("Work", hotkey, Some(hotkey), "x")
+                    .map_err(|e| IpcError::new(e.code(), e.to_string()))
+            })
             .unwrap();
     }
     for body in [
