@@ -7,6 +7,18 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- The popup can open over the window you opened it from, or where you last
+  moved it: Settings › Popup › **Popup placement**. Drag the popup's bottom line
+  to move it.
+
+- The theme can follow the system, also while Clipmonger runs, and there is a
+  high-contrast theme. New profiles follow the system; existing ones keep their
+  theme.
+
+- A notification when recording or saving the clipboard keeps failing, on
+  Windows and Linux. Settings › General › **Show system notifications** turns it
+  and the paste hints off.
+
 - Permanent clips can be macros: commands in square brackets insert dates and
   clips, press keys, wait for a copy, start programs and search the web for the
   copied text. Settings has an editor with an Insert menu, a check and a test.

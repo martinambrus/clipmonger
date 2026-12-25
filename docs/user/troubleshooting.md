@@ -205,6 +205,9 @@ start it once, then go to System Settings, Privacy & Security, and click
   on that monitor. With **Middle of the screen**, it is centred on the monitor under the
   pointer. Move the pointer to the monitor you want before pressing the
   hotkey.
+- With **Over the window you opened it from**, it opens on the monitor that
+  shows most of that window, wherever the pointer is. With **Where you last
+  moved it**, drag the popup to the monitor you want once.
 - If Clipmonger cannot read the pointer position, it centres the popup on
   the current or primary monitor.
 - On Windows, the popup stays inside the work area, above the taskbar.

@@ -31,12 +31,16 @@ If another application already holds the popup hotkey, the popup shows
 
 ## Where it appears
 
-The **Popup placement** setting (Settings, Popup tab) has two values:
+The **Popup placement** setting (Settings, Popup tab) has four values:
 
 | Value | Where the popup opens |
 |---|---|
 | **At the mouse pointer** (`cursor`, default) | At the mouse pointer, kept inside the monitor the pointer is on. |
 | **Middle of the screen** (`center`) | Centred on the monitor the pointer is on. |
+| **Over the window you opened it from** (`program`) | Centred over that window, kept inside its monitor. In the middle of the screen when there is no such window, for example when it is minimised. On macOS this needs the Accessibility permission. |
+| **Where you last moved it** (`last`) | Where you last dragged the popup, also after a restart. In the middle of the screen until you have moved it once. |
+
+To move the popup, drag its bottom line.
 
 On GNOME the Clipmonger extension places the popup. On other Wayland desktops
 the compositor decides where windows go, so the popup may not follow this
