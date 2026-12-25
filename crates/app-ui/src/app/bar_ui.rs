@@ -385,6 +385,28 @@ mod tests {
         Uuid::from_u128(n)
     }
 
+    #[test]
+    fn a_bar_turned_off_and_on_keeps_theme_and_font_scale() {
+        let mut rig = Rig::loaded();
+        {
+            let mut config = rig.app.config.lock().unwrap();
+            config.theme = crate::theme::ThemeMode::Light;
+            config.font_scale = 1.5;
+        }
+        // The window of a bar turned on again has a new context.
+        for shown in ["first", "again"] {
+            let ctx = egui::Context::default();
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+                rig.app.logic(ctx, WindowKind::Bar);
+            });
+            // The font scale counts from the next drawing on.
+            let mut drawn = ctx.run_ui(egui::RawInput::default(), |_| {});
+            drawn.textures_delta.clear();
+            assert_eq!(ctx.theme(), egui::Theme::Light, "{shown}");
+            assert!((ctx.zoom_factor() - 1.5).abs() < 0.01, "{shown}");
+        }
+    }
+
     fn config(enabled: bool) -> UiEvent {
         UiEvent::Config(json!({"config": {"bar": {"enabled": enabled, "items": 3,
             "edge": "bottom", "monitor": "", "opacity": 100}}}))
