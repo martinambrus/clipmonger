@@ -702,7 +702,8 @@ export class CaptureRelay {
         // Shell's write has already changed the owner. A paste into a denylisted
         // program must not be reported as a copy it made.
         this.refusalReported = this.ownerGeneration;
-        this.ownWrite = { generation: this.ownerGeneration, families: offers.map(offer => contentFamily(offer.mime)) };
+        this.ownWrite = { generation: this.ownerGeneration, families: offers.map(offer => contentFamily(offer.mime)),
+            until: Date.now() + this.diff.selfWriteTtlMs };
         this.diff.markSelfWrite(hashed, Date.now());
     }
     /** Names the content of the clipboard, or that of `generation`, so the
@@ -1033,8 +1034,9 @@ export class CaptureRelay {
         }
     }
     /** Tell the daemon that the clipboard holds nothing it can take, so that an
-     * earlier write of ours no longer counts as its content. */
-    async reportNothing(nothing, generation, initial, mimes, ready) {
+     * earlier write of ours no longer counts as its content. `unread`: a format
+     * that is there could not be read, as only another program's can. */
+    async reportNothing(nothing, generation, initial, mimes, ready, unread = false) {
         if (generation !== this.ownerGeneration || this.nothingReported === generation)
             return;
         // What was there at the start is no change, and GNOME's kept copy stands
@@ -1042,10 +1044,12 @@ export class CaptureRelay {
         const source = this.privacyMemory.copySource;
         const kept = source?.generation === generation && !source.unseen
             && (source.focus?.afterQuit === true || source.kept !== undefined || source.retainedSeen !== undefined);
-        // Without owner signals the generation stands still, so a write of ours is
-        // known by what is listed.
-        const ours = this.ownWrite?.generation === generation && (this.selectionHandler !== null
-            || mimes.some(mime => this.ownWrite.families.includes(contentFamily(mime))));
+        // Without owner signals the generation stands still. What is listed like a
+        // write of ours is taken for it only shortly after, and never when it
+        // cannot be read: losing track of ours is better than giving it for another.
+        const own = this.ownWrite?.generation === generation ? this.ownWrite : null;
+        const ours = own !== null && (this.selectionHandler !== null || (!unread && Date.now() <= own.until
+            && mimes.some(mime => own.families.includes(contentFamily(mime)))));
         if (initial)
             this.nothingReported = generation;
         if (initial || kept || ours || !ready())
@@ -1302,10 +1306,10 @@ export class CaptureRelay {
             };
             // A copy kept out or unreadable still replaces what we wrote. The daemon
             // learns only that, never what was copied or why.
-            const reportKeptOut = async () => {
+            const reportKeptOut = async (unread = false) => {
                 if (!readyAfterRead())
                     return;
-                await this.reportNothing('unsupported', ownerGeneration, initial, mimes, readyAfterRead);
+                await this.reportNothing('unsupported', ownerGeneration, initial, mimes, readyAfterRead, unread);
                 this.ipc.relay.recordSuccess();
             };
             if (privacy?.kind === 'Sensitive') {
@@ -1513,7 +1517,7 @@ export class CaptureRelay {
                     // history entry. Without owner signals, polling must still recover.
                     if (this.selectionHandler !== null && this.exhaustedTextOwner === this.ownerGeneration) {
                         if (this.sensitiveTextHash !== null) {
-                            await reportKeptOut();
+                            await reportKeptOut(true);
                             return;
                         }
                         textMissing = true;
@@ -1565,7 +1569,7 @@ export class CaptureRelay {
                     else
                         this.textReadFailures = 0;
                     if (textOffer === null && this.sensitiveTextHash !== null) {
-                        await reportKeptOut();
+                        await reportKeptOut(true);
                         return;
                     }
                     if (!this.loggedFirstRead) {
@@ -1606,7 +1610,7 @@ export class CaptureRelay {
                     // A larger limit needs fresh bytes instead of the old bounded prefix.
                     if (cached?.limit === limit && cached.maxBytes === maxBytes) {
                         if (cached.identityFailed && this.sensitiveTextHash !== null) {
-                            await reportKeptOut();
+                            await reportKeptOut(true);
                             return;
                         }
                         if (!cached.identityFailed)
@@ -1680,7 +1684,7 @@ export class CaptureRelay {
                 return;
             }
             if (failedIdentityOffers.length > 0) {
-                await reportKeptOut();
+                await reportKeptOut(true);
                 return;
             }
             // Text must be read first for policy, while the report keeps the owner's order.
@@ -1713,9 +1717,12 @@ export class CaptureRelay {
                 this.nothingReported = null;
             if (empty) {
                 // Formats that were never listed are unknown, even if none answered.
-                await this.reportNothing(mimes.length === 0 && this.unlisted === null ? 'emptied' : 'unsupported', ownerGeneration, initial, mimes, readyAfterRead);
+                await this.reportNothing(mimes.length === 0 && this.unlisted === null ? 'emptied' : 'unsupported', ownerGeneration, initial, mimes, readyAfterRead, textMissing);
             }
             else if (decision.kind === 'Report') {
+                // Another copy: without owner signals nothing else ends our write.
+                if (this.selectionHandler === null)
+                    this.ownWrite = null;
                 const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
                 let answered = false;
                 let reply;
