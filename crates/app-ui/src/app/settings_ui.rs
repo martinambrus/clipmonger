@@ -26,7 +26,8 @@ pub struct ConfigWindowState {
     pub restart_needed: Vec<String>,
     /// The GNOME extension still runs an old version.
     pub extension_update: Option<config_model::ExtensionUpdate>,
-    pub caps_text: String,
+    /// The last capabilities reply.
+    pub caps: Option<Value>,
     /// When a popup-hotkey change applies (from the daemon caps).
     pub hotkey_apply: config_model::HotkeyApply,
     pub version_text: String,
@@ -110,7 +111,7 @@ impl ConfigWindowState {
             load_notice: None,
             restart_needed: Vec::new(),
             extension_update: None,
-            caps_text: String::new(),
+            caps: None,
             hotkey_apply: config_model::HotkeyApply::Live,
             version_text: String::new(),
             profile,
@@ -475,7 +476,9 @@ pub fn render_config_viewport(
             ui.label(strings::text("config.feedback_note"));
             ui.label(strings::text("config.accesskit_note"));
             ui.label(strings::text("config.caps_title"));
-            ui.label(&config.caps_text);
+            if let Some(caps) = &config.caps {
+                super::caps_ui::show(ui, caps);
+            }
             ui.label(strings::text("config.logs_title"));
             ui.horizontal(|ui| {
                 ui.label(strings::text("config.logs_source"));

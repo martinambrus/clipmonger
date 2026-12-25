@@ -8,6 +8,7 @@ mod auto_group_tests;
 mod bar_ui;
 #[cfg(test)]
 mod caps_tests;
+mod caps_ui;
 mod colour_ui;
 mod compact;
 mod contrast;
@@ -1170,8 +1171,8 @@ impl PopupApp {
             }
             UiEvent::Caps(body) => {
                 if let Ok(mut config) = self.config.lock() {
-                    config.caps_text = body.to_string();
                     config.hotkey_apply = config_model::hotkey_apply(&body);
+                    config.caps = Some(body);
                 }
             }
             UiEvent::Permanents(body) => {
