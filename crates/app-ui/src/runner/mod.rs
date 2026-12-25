@@ -1471,7 +1471,7 @@ impl<A: App> Runner<A> {
         );
         // The bar can be above the popup, which would hide its last rows.
         Some(match self.bar.as_ref().and_then(bar::BarState::on_screen) {
-            Some(bar) => desktop.beside_bar(bar),
+            Some((bar, monitor)) => desktop.beside_bar(&bar, monitor),
             None => desktop,
         })
     }

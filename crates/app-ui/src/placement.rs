@@ -362,18 +362,21 @@ impl DesktopContext {
 }
 
 impl DesktopContext {
-    /// The same desktop without the strip `bar` lies in, so that the popup
-    /// opens beside the bar. Every monitor chosen so far stays chosen: from
-    /// the strip, the pointer may be nearer to the monitor next door.
+    /// The same desktop without the strip `bar` lies in on the monitor with
+    /// the index `on`, so that the popup opens beside the bar. Every monitor
+    /// chosen so far stays chosen: from the strip, the pointer may be nearer
+    /// to the monitor next door.
     #[must_use]
-    pub fn beside_bar(mut self, bar: &crate::bar_layout::Layout) -> Self {
-        let shared = |monitor: &Rect| overlap(*monitor, bar.rect);
-        let Some(area) = self.monitors.iter().copied().max_by_key(shared) else {
+    pub fn beside_bar(mut self, bar: &crate::bar_layout::Layout, on: usize) -> Self {
+        // The monitors may have changed since the bar was placed.
+        let Some(area) = self
+            .monitors
+            .get(on)
+            .copied()
+            .filter(|monitor| overlap(*monitor, bar.rect) > 0)
+        else {
             return self;
         };
-        if shared(&area) == 0 {
-            return self;
-        }
         let rest = bar.beside(area);
         if let Some(cursor) = self.cursor {
             if pick(cursor, &self.monitors) == area {
@@ -910,7 +913,7 @@ mod beside_bar_tests {
     /// Where the popup goes with a bar on `edge` of the left monitor.
     fn placed(edge: Edge, mode: Placement, ctx: DesktopContext) -> (Rect, i64) {
         let bar = layout(edge, 5, 0.0, LEFT, 1.0);
-        let (x, y) = place_with_context(mode, &ctx.beside_bar(&bar)).expect("placed");
+        let (x, y) = place_with_context(mode, &ctx.beside_bar(&bar, 0)).expect("placed");
         let popup = Rect {
             x,
             y,
@@ -961,8 +964,42 @@ mod beside_bar_tests {
     #[test]
     fn the_monitor_without_the_bar_is_left_as_it_is() {
         let bar = layout(Edge::Right, 5, 0.0, LEFT, 1.0);
-        let ctx = desktop((3800, 1070), None).beside_bar(&bar);
+        let ctx = desktop((3800, 1070), None).beside_bar(&bar, 0);
         assert_eq!((ctx.cursor, ctx.monitors[1]), (Some((3800, 1070)), RIGHT));
         assert_eq!(ctx.current_monitor, Some(ctx.monitors[0]));
+    }
+
+    #[test]
+    fn a_bar_inside_two_monitors_is_left_out_of_its_own() {
+        // macOS: in pixels, a 2x screen covers part of the 1x one beside it.
+        let retina = Rect {
+            x: 0,
+            y: 0,
+            w: 2880,
+            h: 1800,
+        };
+        let plain = Rect {
+            x: 1440,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let bar = layout(Edge::Right, 1, 0.0, retina, 2.0);
+        assert_eq!(overlap(bar.rect, retina), overlap(bar.rect, plain));
+        for (monitors, on) in [([retina, plain], 0), ([plain, retina], 1)] {
+            let ctx = DesktopContext {
+                monitors: monitors.to_vec(),
+                ..desktop((100, 100), None)
+            }
+            .beside_bar(&bar, on);
+            assert_eq!(ctx.monitors[on], bar.beside(retina));
+            assert_eq!(ctx.monitors[1 - on], plain);
+        }
+        // A monitor that is gone, or no longer where the bar was put.
+        for on in [1, 2] {
+            let bar = layout(Edge::Bottom, 1, 0.0, LEFT, 1.0);
+            let before = desktop((100, 100), None);
+            assert_eq!(before.clone().beside_bar(&bar, on), before);
+        }
     }
 }
