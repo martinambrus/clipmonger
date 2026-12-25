@@ -15922,7 +15922,7 @@ mod tests {
 
     #[test]
     fn permanent_groups_are_paged_under_the_frame_limit() {
-        let (_dir, state) = fresh_state("group-pages");
+        let (dir, state) = fresh_state("group-pages");
         let groups = |params: serde_json::Value| state.handle("permanent.groups", &params).unwrap();
         state
             .handle("permanent.group_create", &serde_json::json!({"name": "a"}))
@@ -15933,9 +15933,11 @@ mod tests {
         );
         for n in 0..40 {
             let name = format!("g{n:02}{}", "x".repeat(30 * 1024));
-            state
-                .handle("permanent.group_create", &serde_json::json!({"name": name}))
-                .unwrap();
+            as_saved_before(
+                &dir,
+                "INSERT INTO perm_groups(name, system) VALUES(?1, 0)",
+                &name,
+            );
         }
         let mut reply = groups(serde_json::json!({}));
         let mut names = Vec::new();
@@ -15959,7 +15961,7 @@ mod tests {
 
     #[test]
     fn an_omitted_macro_still_says_whether_it_needs_a_clicked_clip() {
-        let (_dir, state) = fresh_state("omit-needs-clip");
+        let (dir, state) = fresh_state("omit-needs-clip");
         let filler = "x".repeat(2 * 1024 * 1024);
         for (name, start) in [("Menu", "[INDEX=$i]"), ("Anywhere", "[TAB]")] {
             let created = state
@@ -15970,10 +15972,14 @@ mod tests {
                 .unwrap();
             let mut clip = created["permanent"].clone();
             clip["kind"] = "Macro".into();
-            clip["body"] = format!("{start}{filler}").into();
             state
                 .handle("permanent.update", &serde_json::json!({"permanent": clip}))
                 .unwrap();
+            as_saved_before(
+                &dir,
+                &format!("UPDATE permanents SET body=?1 WHERE name='{name}'"),
+                &format!("{start}{filler}"),
+            );
         }
         let listed = state
             .handle(
@@ -16003,15 +16009,16 @@ mod tests {
             ("omit-plain", "x".repeat(2 * 1024 * 1024)),
             ("omit-escaped", "\u{1}".repeat(200 * 1024)),
         ] {
-            let (_dir, state) = fresh_state(tag);
+            let (dir, state) = fresh_state(tag);
             let created = state
                 .handle(
                     "permanent.create",
                     &serde_json::json!({
-                        "group": "Work", "name": "Big", "hotkey": "ctrl+alt+1", "body": body
+                        "group": "Work", "name": "Big", "hotkey": "ctrl+alt+1", "body": "x"
                     }),
                 )
                 .unwrap();
+            as_saved_before(&dir, "UPDATE permanents SET body=?1", &body);
             let id = created["permanent"]["id"].as_str().unwrap().to_string();
             let old = state
                 .handle("permanent.list", &serde_json::json!({}))
@@ -16056,6 +16063,14 @@ mod tests {
                 .unwrap();
             assert_eq!(deleted["deleted"], true);
         }
+    }
+
+    /// Runs `sql` on the profile, for what only an older version saved.
+    fn as_saved_before(profile: &std::path::Path, sql: &str, value: &str) {
+        rusqlite::Connection::open(profile.join("clipstore.sqlite3"))
+            .unwrap()
+            .execute(sql, [value])
+            .unwrap();
     }
 
     /// A clip whose metadata alone is too large for one line.

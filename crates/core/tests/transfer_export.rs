@@ -415,8 +415,14 @@ fn a_clip_deleted_while_exporting_is_counted() {
 #[test]
 fn records_over_a_cap_are_skipped_and_counted() {
     let p = profile("caps");
-    p.store
-        .create_permanent("g", "big", None, &"x".repeat(600 * 1024))
+    // Only an older version saved one this long.
+    p.store.create_permanent("g", "big", None, "x").unwrap();
+    rusqlite::Connection::open(p.path("profile").join("clipstore.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE permanents SET body=?1 WHERE name='big'",
+            [&"x".repeat(600 * 1024)],
+        )
         .unwrap();
     p.store.create_permanent("g", "ok", None, "x").unwrap();
     let mime = format!("application/{}", "x".repeat(200));
