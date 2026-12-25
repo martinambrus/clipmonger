@@ -6,6 +6,7 @@ test('cursor popup stops at the bottom of the work area', () => {
     assert.equal(popupHeight('cursor', [400, 300], area, 1053), 780);
     assert.equal(popupHeight('cursor', [400, 300], area, 200), 200);
     assert.equal(popupHeight('center', [400, 300], area, 1000), 1000);
+    assert.equal(popupHeight('center', [400, 300], area, 1200), 1053);
 });
 test('cursor popup near the bottom keeps a usable height', () => {
     assert.equal(popupHeight('cursor', [400, 1000], area, 1053), 422);

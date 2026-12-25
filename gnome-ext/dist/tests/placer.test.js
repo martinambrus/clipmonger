@@ -68,8 +68,8 @@ test('disable does not touch the actor of a window that is already gone', () => 
     assert.deepEqual([...connected], left.filter(name => name.startsWith('Clipmonger-actor:')));
 });
 /** A placer on two monitors, the pointer on the left one. */
-function programHarness(mode = 'program') {
-    const areas = [{ x: 0, y: 0, width: 1000, height: 800 }, { x: 1000, y: 0, width: 1000, height: 800 }];
+function programHarness(mode = 'program', second = { x: 1000, y: 0, width: 1000, height: 800 }) {
+    const areas = [{ x: 0, y: 0, width: 1000, height: 800 }, second];
     const handlers = new Map();
     let nextId = 1;
     const emitter = () => ({
@@ -107,16 +107,16 @@ function programHarness(mode = 'program') {
             if (h.signal === 'notify::focus-window')
                 h.fn(display, null);
     };
-    /** The popup opens; returns where it was put. */
-    const open = () => {
+    /** The popup opens; returns where it was put, and its size when it was resized. */
+    const open = (size = [200, 100]) => {
         let at = [0, 0];
         const popup = Object.assign(emitter(), {
             get_title: () => 'Clipmonger', get_compositor_private: () => ({ ...emitter() }), activate: () => { },
-            get_frame_rect: () => ({ x: 0, y: 0, width: 200, height: 100 }),
+            get_frame_rect: () => ({ x: 0, y: 0, width: size[0], height: size[1] }),
             get_monitor: () => 0,
             get_work_area_for_monitor: (i) => areas[i],
             move_frame: (_, x, y) => { at = [x, y]; },
-            move_resize_frame: (_, x, y) => { at = [x, y]; },
+            move_resize_frame: (_, ...to) => { at = to; },
         });
         created(null, popup);
         return at;
@@ -132,6 +132,14 @@ test('program popup opens over the focused window on its monitor', () => {
     h.placer.enable();
     h.focusOn(h.target(WINDOW));
     assert.deepEqual(h.open(), [1300, 250]);
+});
+test('a popup taller than the monitor of the window is cut to it', () => {
+    const h = programHarness('program', { x: 1000, y: 30, width: 1000, height: 500 });
+    h.placer.enable();
+    h.focusOn(h.target(WINDOW));
+    assert.deepEqual(h.open([200, 700]), [1300, 30, 200, 500]);
+    h.focusOn(null);
+    assert.deepEqual(h.open([200, 700]), [400, 50], 'without a window the pointer\'s monitor has room');
 });
 test('the window focused before the extension started counts', () => {
     const h = programHarness();
