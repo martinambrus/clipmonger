@@ -62,6 +62,11 @@ impl Limits {
         *shown = Some(now);
         true
     }
+
+    /// Take back the last notice of `kind`, which nobody saw.
+    fn forget(&mut self, kind: Kind) {
+        self.shown[kind as usize] = None;
+    }
 }
 
 /// The polls of one clipboard monitor.
@@ -142,6 +147,12 @@ impl DaemonState {
 
     /// Show and publish a notice of `kind`, unless it is not wanted now.
     pub(crate) fn failure_notice(&self, kind: Kind, now: Instant) {
+        self.failure_notice_on(kind, now, cfg!(any(linux_wayland, linux_x11)));
+    }
+
+    /// [`Self::failure_notice`] where `native` says whether the daemon shows
+    /// a notification of its own.
+    pub(crate) fn failure_notice_on(&self, kind: Kind, now: Instant, native: bool) {
         // The GNOME extension captures where the daemon's monitor cannot.
         if !self.native_notices()
             || (matches!(kind, Kind::Capture) && self.extension_connected())
@@ -152,7 +163,14 @@ impl DaemonState {
         {
             return;
         }
-        self.publish_event_with(UI_NOTICE_TOPIC, serde_json::json!({"kind": kind.name()}));
+        let heard =
+            self.publish_event_with(UI_NOTICE_TOPIC, serde_json::json!({"kind": kind.name()}));
+        // Nobody was told, so the next failure may tell them.
+        if heard == 0 && !native {
+            if let Ok(mut limits) = self.failure_limits.lock() {
+                limits.forget(kind);
+            }
+        }
         // Tests must not reach the desktop of whoever runs them.
         #[cfg(all(any(linux_wayland, linux_x11), not(test)))]
         crate::notify::failure(

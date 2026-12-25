@@ -672,15 +672,14 @@ impl DaemonState {
         self.publish_event_with(topic, serde_json::json!({}));
     }
 
-    pub(crate) fn publish_event_with(&self, topic: &str, params: serde_json::Value) {
+    /// Returns how many subscribers got it.
+    pub(crate) fn publish_event_with(&self, topic: &str, params: serde_json::Value) -> usize {
         let hub = self
             .popup
             .lock()
             .ok()
             .and_then(|trigger| trigger.hub.clone());
-        if let Some(hub) = hub {
-            let _ = hub.publish(topic, params);
-        }
+        hub.map_or(0, |hub| hub.publish(topic, params))
     }
 
     /// Start the UI with `launcher` when a popup is wanted and no UI is
