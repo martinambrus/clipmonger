@@ -8,7 +8,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL_SHA = 'e902609296601f873c08ca912acea0c37b375128ea3940eb307a76080afb8211'
-CONFIG_SHA = 'f1f8a05bfa523d1233ad9661db8d97b086a27754283d5dc580cb36dddb38078d'
+CONFIG_SHA = '9fbfbda1f12e6d54a21d9fccb3bcaff4102e7d28f29dce04d8a4d25b989c92ab'
 
 
 def digest(path):

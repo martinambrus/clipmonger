@@ -20,7 +20,7 @@ receipt=/absolute/path/to/guard-receipt.json
 sha256sum "$checkout/scripts/notice-scan-wrapper.py" "$wrapper" "$tool" "$config"
 ```
 
-Check the two wrapper hashes equal `wrapper_sha`, the tool hash equals the approved hash above, and the config hash is `f1f8a05bfa523d1233ad9661db8d97b086a27754283d5dc580cb36dddb38078d`. Immediately before and after the guarded command, repeat those hashes and confirm they are unchanged. The guard snapshots Rust and Cargo inputs, not these Python, configuration and executable files. Run the following **as the guarded command**:
+Check the two wrapper hashes equal `wrapper_sha`, the tool hash equals the approved hash above, and the config hash is `9fbfbda1f12e6d54a21d9fccb3bcaff4102e7d28f29dce04d8a4d25b989c92ab`. Immediately before and after the guarded command, repeat those hashes and confirm they are unchanged. The guard snapshots Rust and Cargo inputs, not these Python, configuration and executable files. Run the following **as the guarded command**:
 
 ```sh
 cargo "$subcommand" --tool "$tool" --config "$config" --output-file "$data"

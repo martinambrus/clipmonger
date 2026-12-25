@@ -15,6 +15,9 @@ import tomllib
 ROOT = Path(__file__).resolve().parent.parent
 ALLOW = {'MIT', 'Apache-2.0', 'Apache-2.0 WITH LLVM-exception', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', 'Zlib', 'Unicode-3.0', 'BSL-1.0', 'MPL-2.0', 'Unlicense'}
 FONT = {'OFL-1.1', 'Ubuntu-font-1.0'}
+# Licences of the C sources that only this crate carries.
+SQLCIPHER = {'blessing', 'WTFPL'}
+SQLCIPHER_CRATE = ('sqlcipher-src', '420.0.0+sqlcipher-4.20.0-sqlite-3.54.1-libtomcrypt-1.18.2')
 
 
 def verify_cached_package(crate, lock):
@@ -36,7 +39,7 @@ def verify_cached_package(crate, lock):
             path = root / relative
             if path.is_symlink() or not path.is_file() or path.read_bytes() != tar.extractfile(member).read():
                 raise ValueError(f'cached package content mismatch: {identity} {relative}')
-            if crate['name'] in {'ecolor', 'egui', 'egui-winit', 'emath', 'epaint'} and ('notice' in path.name.lower() or 'copyright' in path.name.lower()):
+            if crate['name'] in {'ecolor', 'egui', 'egui-winit', 'emath', 'epaint', 'io_tee'} and ('notice' in path.name.lower() or 'copyright' in path.name.lower()):
                 raise ValueError(f'additional attribution file requires review: {identity} {relative}')
 
 
@@ -64,7 +67,7 @@ def render(data, lock, clarifications=None, workspace_license=None):
     blocks = ['Rust dependency notices\n']
     for license in data['licenses']:
         license_id, text, uses = license['id'], license['text'], license['used_by']
-        if license_id not in ALLOW | FONT or not uses or not text.strip():
+        if license_id not in ALLOW | FONT | SQLCIPHER or not uses or not text.strip():
             raise ValueError(f'unaccepted, empty or unused license: {license_id}')
         groups = {}
         if license['source_path']:
@@ -78,6 +81,8 @@ def render(data, lock, clarifications=None, workspace_license=None):
                 raise ValueError(f'license references unknown crate: {identity}')
             if license_id in FONT and (c['name'], c['version']) != ('epaint_default_fonts', '0.37.0'):
                 raise ValueError(f'font exception used by unexpected crate: {identity}')
+            if license_id in SQLCIPHER and (c['name'], c['version']) != SQLCIPHER_CRATE:
+                raise ValueError(f'SQLCipher exception used by unexpected crate: {identity}')
             source = license['source_path']
             chosen = text
             chosen_id = license_id
@@ -92,7 +97,7 @@ def render(data, lock, clarifications=None, workspace_license=None):
             if not source:
                 if c['source'] is None and workspace_license is not None:
                     chosen = workspace_license.read_text(encoding='utf-8')
-                elif c['name'] in {'ecolor', 'egui', 'egui-winit', 'emath', 'epaint'} and c['version'] == '0.37.0' and license_id == 'MIT' and c['license'] == 'MIT OR Apache-2.0':
+                elif (c['name'] in {'ecolor', 'egui', 'egui-winit', 'emath', 'epaint'} and c['version'] == '0.37.0' or (c['name'], c['version']) == ('io_tee', '0.1.1')) and license_id == 'MIT' and c['license'] == 'MIT OR Apache-2.0':
                     verify_cached_package(c, lock)
                     canonical = ROOT / 'licenses/rust-upstream/apache-2.0.txt'
                     raw = canonical.read_bytes()
