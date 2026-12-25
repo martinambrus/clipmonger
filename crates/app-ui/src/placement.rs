@@ -1,7 +1,7 @@
 //! Pure popup geometry over monitor rectangles.
 
 // Monitor rectangle: origin plus size, all device pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
     /// Left edge in device pixels.
     pub x: i32,

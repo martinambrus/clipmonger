@@ -141,11 +141,11 @@ fn t901_clips_unicode_query_pins_current_lowercase_rule() {
 #[test]
 fn t901_settings_filter_over_rows_keys() {
     let keys = row_keys();
-    assert_eq!(config_model::ROWS.len(), 56);
+    assert_eq!(config_model::ROWS.len(), 61);
     // Empty query returns every row in ROWS order.
     assert_eq!(
         search::filter_settings(&keys, ""),
-        (0..56).collect::<Vec<usize>>()
+        (0..61).collect::<Vec<usize>>()
     );
     // The 11 monitor.* rows are the first 11 rows (seg-03 S6 order).
     assert_eq!(
@@ -153,7 +153,7 @@ fn t901_settings_filter_over_rows_keys() {
         vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
     // The 25 popup.* rows (case-insensitive).
-    let popup_idx: Vec<usize> = (0..56).filter(|i| keys[*i].starts_with("popup.")).collect();
+    let popup_idx: Vec<usize> = (0..61).filter(|i| keys[*i].starts_with("popup.")).collect();
     assert_eq!(popup_idx.len(), 25, "expected 25 popup.* rows in ROWS");
     assert_eq!(search::filter_settings(&keys, "POPUP."), popup_idx);
     // "keys" selects exactly the popup.keys.* row.
@@ -168,7 +168,7 @@ fn t901_settings_filter_over_rows_keys() {
 fn t901_config_filter_rows_searches_keys_and_labels() {
     assert_eq!(
         config_model::filter_rows(""),
-        (0..56).collect::<Vec<usize>>()
+        (0..61).collect::<Vec<usize>>()
     );
     assert_eq!(
         config_model::filter_rows("monitor."),
@@ -176,7 +176,7 @@ fn t901_config_filter_rows_searches_keys_and_labels() {
     );
     assert_eq!(
         config_model::filter_rows("POPUP."),
-        (0..56)
+        (0..61)
             .filter(|i| config_model::ROWS[*i].key.starts_with("popup."))
             .collect::<Vec<usize>>()
     );
@@ -561,6 +561,11 @@ const EXPECTED_ROWS: &[(&str, config_model::Tab, config_model::Kind)] = {
         ("ui.locale", T::General, K::Enum),
         ("ui.fallback_locale", T::General, K::Enum),
         ("ui.native_notices", T::General, K::Bool),
+        ("bar.enabled", T::Popup, K::Bool),
+        ("bar.items", T::Popup, K::Int),
+        ("bar.edge", T::Popup, K::Enum),
+        ("bar.monitor", T::Popup, K::Text),
+        ("bar.opacity", T::Popup, K::Int),
     ]
 };
 
@@ -568,8 +573,8 @@ const EXPECTED_ROWS: &[(&str, config_model::Tab, config_model::Kind)] = {
 fn t909_rows_are_exactly_the_v1_keys() {
     assert_eq!(
         config_model::ROWS.len(),
-        56,
-        "ROWS must hold exactly the 56 rows"
+        61,
+        "ROWS must hold exactly the 61 rows"
     );
     let got: Vec<&str> = row_keys();
     let want: Vec<&str> = EXPECTED_ROWS.iter().map(|(key, _, _)| *key).collect();

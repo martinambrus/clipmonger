@@ -3,6 +3,7 @@
 //! context. App logic runs on every pass, visible or hidden; the ui runs only
 //! while the window is shown.
 
+mod bar;
 mod drag;
 #[cfg(test)]
 mod focus_tests;
@@ -30,11 +31,13 @@ use winit::window::{Window, WindowId};
 
 use window::Visibility;
 
-/// The two kinds of window.
+/// The kinds of window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WindowKind {
     Popup,
     Settings,
+    /// The clipboard bar.
+    Bar,
 }
 
 /// The logical state the app wants. The runner compares it with the previous
@@ -142,6 +145,17 @@ pub trait App {
 
     /// A native geometry change can resolve a previously unavailable monitor.
     fn desktop_geometry_changed(&mut self) {}
+
+    /// The clipboard bar as it is to be seen now; `None` for no bar.
+    fn bar(&self) -> Option<crate::bar::Window> {
+        None
+    }
+
+    /// Where the bar was put, which says how its contents are laid out.
+    fn place_bar(&mut self, _layout: crate::bar_layout::Layout) {}
+
+    /// The monitors there are, for the settings.
+    fn set_monitor_names(&mut self, _names: Vec<String>) {}
 
     /// Whether the popup is kept out of screen capture
     /// (`popup.hide_from_capture`), read each time it is shown.
@@ -678,7 +692,7 @@ impl Slot {
     fn active(&self) -> bool {
         match self.kind {
             WindowKind::Popup => true,
-            WindowKind::Settings => self.host.is_some(),
+            WindowKind::Settings | WindowKind::Bar => self.host.is_some(),
         }
     }
 }
@@ -781,6 +795,7 @@ struct Runner<A: App> {
     per_show: bool,
     popup: Slot,
     settings: Option<Slot>,
+    bar: Option<bar::BarState>,
     last: Desired,
     pending_activation: window::Activation,
     error: Option<RunError>,
@@ -808,6 +823,7 @@ impl<A: App> Runner<A> {
             per_show: false,
             popup,
             settings: None,
+            bar: None,
             last: Desired::default(),
             pending_activation: window::Activation::new(),
             error: None,
@@ -821,6 +837,7 @@ impl<A: App> Runner<A> {
         match kind {
             WindowKind::Popup => Some(&mut self.popup),
             WindowKind::Settings => self.settings.as_mut(),
+            WindowKind::Bar => self.bar.as_mut().map(|bar| &mut bar.slot),
         }
     }
 
@@ -845,6 +862,9 @@ impl<A: App> Runner<A> {
                 if let Some(slot) = self.settings.as_mut() {
                     slot.deadline.at(now);
                 }
+                if let Some(bar) = self.bar.as_mut() {
+                    bar.slot.deadline.at(now);
+                }
             }
             UserEvent::Repaint { kind, delay, pass } => {
                 if let Some(slot) = self.slot_mut(kind) {
@@ -866,6 +886,12 @@ impl<A: App> Runner<A> {
 
     /// Save geometry and release complete hosts through the shared transition.
     fn begin_shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        // The bar's window is waited for with those that never became hosts.
+        if let Some(mut bar) = self.bar.take() {
+            let id = bar.slot.host.as_ref().map(|host| host.window.id());
+            self.orphan_pending.extend(id);
+            bar.release();
+        }
         let geometry = &mut self.geometry;
         let global_position = !self.per_show;
         let directive = shutdown::begin(
@@ -937,10 +963,12 @@ impl<A: App> Runner<A> {
                 window::settings_builder(&self.config.settings_title, self.config.settings_size)
                     .with_visible(visible)
             }
+            WindowKind::Bar => window::bar_builder().with_visible(visible),
         };
         let class = match kind {
             WindowKind::Popup => window::POPUP_CLASS,
             WindowKind::Settings => window::SETTINGS_CLASS,
+            WindowKind::Bar => window::BAR_CLASS,
         };
         let ctx = match kind {
             WindowKind::Popup => &self.popup.ctx,
@@ -951,6 +979,7 @@ impl<A: App> Runner<A> {
                     .expect("settings slot must exist")
                     .ctx
             }
+            WindowKind::Bar => &self.bar.as_ref().expect("bar slot must exist").slot.ctx,
         };
         let surface_context = self
             .surface_context
@@ -1076,6 +1105,8 @@ impl<A: App> Runner<A> {
         let deadlines = [
             self.popup.deadline.next(),
             self.settings.as_ref().and_then(|s| s.deadline.next()),
+            self.bar.as_ref().and_then(|bar| bar.slot.deadline.next()),
+            self.bar.as_ref().and_then(|bar| bar.next_check),
         ];
         event_loop.set_control_flow(sched::control_flow(deadlines));
     }
@@ -1088,7 +1119,7 @@ impl<A: App> Runner<A> {
             return;
         }
         let now = Instant::now();
-        for kind in [WindowKind::Popup, WindowKind::Settings] {
+        for kind in [WindowKind::Popup, WindowKind::Settings, WindowKind::Bar] {
             if self.slot_mut(kind).is_some_and(|slot| slot.take_due(now)) {
                 self.run_pass(kind);
             }
@@ -1127,6 +1158,16 @@ impl<A: App> Runner<A> {
                 let paintable = slot.paintable();
                 run_slot_pass(app, slot, kind, paintable);
             }
+            WindowKind::Bar => {
+                let Self {
+                    app: app_opt, bar, ..
+                } = self;
+                let (Some(app), Some(bar)) = (app_opt.as_mut(), bar.as_mut()) else {
+                    return;
+                };
+                let paintable = bar.shown() && bar.slot.paintable();
+                run_slot_pass(app, &mut bar.slot, kind, paintable);
+            }
         }
     }
 
@@ -1135,6 +1176,10 @@ impl<A: App> Runner<A> {
         shutdown::ordinary_work(self.shutdown.is_some(), || {
             self.reconcile_running(event_loop);
         });
+        // Not during a teardown the call above may have begun.
+        if self.shutdown.is_none() {
+            self.reconcile_bar(event_loop);
+        }
     }
 
     fn reconcile_running(&mut self, event_loop: &ActiveEventLoop) {
@@ -1309,6 +1354,9 @@ impl<A: App> Runner<A> {
         open: bool,
     ) -> Result<(), RunError> {
         if open {
+            if let Some(app) = self.app.as_mut() {
+                app.set_monitor_names(bar::monitor_names(event_loop));
+            }
             if self.settings.is_none() {
                 let slot = Slot::new(WindowKind::Settings, &self.proxy, &self.fonts);
                 self.settings = Some(slot);
@@ -1674,6 +1722,7 @@ impl<A: App> ApplicationHandler<UserEvent> for Runner<A> {
                 return;
             }
         };
+        let kind = kind.or_else(|| self.bar_kind(window_id));
         let now = Instant::now();
         let close = matches!(event, WindowEvent::CloseRequested);
         if kind == Some(WindowKind::Popup)
@@ -1693,8 +1742,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Runner<A> {
             }
             let app = self.app.as_ref();
             let slot = match kind {
-                WindowKind::Popup => Some(&mut self.popup),
                 WindowKind::Settings => self.settings.as_mut(),
+                WindowKind::Bar => self.bar.as_mut().map(|bar| &mut bar.slot),
+                WindowKind::Popup => Some(&mut self.popup),
             };
             if let Some(slot) = slot {
                 if let Some(host) = slot.host.as_mut() {

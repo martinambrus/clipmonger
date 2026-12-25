@@ -169,6 +169,18 @@ pub enum UiCmd {
     Transfer(transfer_panel::Request),
     /// List or do a reset of settings.
     ConfigReset(reset_panel::Request),
+    /// The clipboard bar: read the newest `items` compact rows.
+    BarRows {
+        owner: u64,
+        generation: u64,
+        items: usize,
+    },
+    /// The clipboard bar: paste into whatever is in front (clip, pick time).
+    BarPaste(Uuid, i64),
+    /// The clipboard bar: show the popup for the window in front.
+    BarOpen,
+    /// Set recording paused or not, whatever it is now.
+    MonitorSet(bool),
 }
 
 /// Event delivered from the bridge thread to the shell.
@@ -315,6 +327,16 @@ pub enum UiEvent {
     Transfer(transfer_panel::Request, Result<Value, IpcError>),
     /// A reset call was answered.
     ConfigReset(reset_panel::Request, Result<Value, IpcError>),
+    /// `BarRows` was answered.
+    BarRows(Result<Value, IpcError>),
+    /// The bar's paste went out; a message when it has to be finished by hand.
+    BarPasted(Option<String>),
+    /// Something the bar asked for failed.
+    BarFailed(String),
+    /// The service took the bar's request to show the popup.
+    BarOpened,
+    /// The push subscription ended: the service may be gone.
+    Disconnected,
 }
 
 /// Bridge handle spawner; the thread owns the transport alone.
@@ -381,6 +403,9 @@ impl Bridge {
                         UiCmd::PermGroups => {
                             all_pages(transport.as_mut(), method, &params, "groups")
                         }
+                        UiCmd::BarRows { items, .. } => {
+                            newest_rows(transport.as_mut(), &params, items)
+                        }
                         _ => transport.call(method, &params),
                     },
                 );
@@ -424,6 +449,57 @@ fn all_pages(
         }
     }
     Ok(reply)
+}
+
+/// Steps after which a scan that has not found enough rows is given up.
+const BAR_SCAN_STEPS: usize = 64;
+
+/// The newest `items` compact rows, as `{"rows": [..]}`. A scan that is not
+/// done by then is cancelled: its snapshot would otherwise stay registered in
+/// the service and starve the popup's own scans.
+fn newest_rows(
+    transport: &mut dyn Transport,
+    params: &Value,
+    items: usize,
+) -> Result<Value, IpcError> {
+    let mut params = params.clone();
+    let mut rows: Vec<Value> = Vec::new();
+    for _ in 0..BAR_SCAN_STEPS {
+        params["row_budget"] = Value::from((items - rows.len()).clamp(1, 50));
+        let mut reply = match transport.call("history.compact", &params) {
+            Ok(reply) => reply,
+            Err(error) => {
+                cancel_scan(transport, &params);
+                return Err(error);
+            }
+        };
+        if let Some(more) = reply.get_mut("rows").and_then(Value::as_array_mut) {
+            rows.append(more);
+        }
+        params["cursor"] = reply["cursor"].take();
+        if rows.len() >= items || params["cursor"].is_null() {
+            break;
+        }
+    }
+    cancel_scan(transport, &params);
+    rows.truncate(items);
+    Ok(serde_json::json!({ "rows": rows }))
+}
+
+/// Release the scan of `params`, when it has a cursor. It expires by itself
+/// should this fail.
+fn cancel_scan(transport: &mut dyn Transport, params: &Value) {
+    if params["cursor"].is_string() {
+        let _ = transport.call(
+            "history.compact.cancel",
+            &serde_json::json!({
+                "owner": params["owner"],
+                "generation": params["generation"],
+                "query": params["query"],
+                "cursor": params["cursor"],
+            }),
+        );
+    }
 }
 
 /// The `paste.execute` params every service version takes.
@@ -498,21 +574,22 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
     match cmd {
         UiCmd::Status => "status",
         UiCmd::ListHistory | UiCmd::CompactCurrent(_) => "history.list",
-        UiCmd::CompactHistory(_) => "history.compact",
+        UiCmd::CompactHistory(_) | UiCmd::BarRows { .. } => "history.compact",
         UiCmd::CancelCompactHistory(_) => "history.compact.cancel",
         UiCmd::DeleteClip(_) | UiCmd::DeleteClips(_) => "history.delete",
         UiCmd::QueueStart(_) => "paste.queue_start",
         UiCmd::QueueCancel => "paste.queue_cancel",
         UiCmd::ClearRefused => "clipboard.clear_refused",
         UiCmd::PinClip(_, _) => "history.pin",
-        UiCmd::PasteClipTo(..) | UiCmd::PasteClipsTo(..) | UiCmd::PasteClipAs(..) => {
-            "paste.execute"
-        }
+        UiCmd::PasteClipTo(..)
+        | UiCmd::PasteClipsTo(..)
+        | UiCmd::PasteClipAs(..)
+        | UiCmd::BarPaste(..) => "paste.execute",
         UiCmd::Stop => "daemon.stop",
         UiCmd::ConfigGet | UiCmd::ConfigGetAfterRestore => "config.get",
         UiCmd::ConfigSet(_, _) => "config.set",
         UiCmd::CapsGet => "caps.get",
-        UiCmd::MonitorToggle | UiCmd::SkipNextCopy => "monitor.set",
+        UiCmd::MonitorToggle | UiCmd::SkipNextCopy | UiCmd::MonitorSet(_) => "monitor.set",
         UiCmd::HistoryGet(_) | UiCmd::QrText(..) | UiCmd::EditLoad(..) => "history.get",
         UiCmd::EditSave { .. } => "history.update",
         UiCmd::PurgeRemoved => "history.purge_removed",
@@ -541,6 +618,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::LogsTail(_) | UiCmd::LogsTailSource { .. } => "logs.tail",
         UiCmd::Transfer(request) => request.method(),
         UiCmd::ConfigReset(_) => "config.reset",
+        UiCmd::BarOpen => "popup.open",
     }
 }
 
@@ -687,6 +765,32 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         }
         UiCmd::Transfer(request) => request.params(),
         UiCmd::ConfigReset(request) => request.params(),
+        UiCmd::BarRows {
+            owner,
+            generation,
+            items,
+        } => serde_json::to_value(HistoryCompactParams {
+            search_mode: clipmonger_core::search_matcher::SearchMode::Substring,
+            owner: *owner,
+            generation: *generation,
+            query: String::new(),
+            cursor: None,
+            byte_budget: 65536,
+            candidate_budget: 32,
+            row_budget: *items,
+            pinned_first: false,
+        })
+        .unwrap_or(Value::Null),
+        UiCmd::BarPaste(id, picked_ms) => paste_params(
+            serde_json::json!({ "clip": id.to_string() }),
+            None,
+            *picked_ms,
+            None,
+        ),
+        UiCmd::BarOpen => serde_json::json!({ "capture_target": true }),
+        UiCmd::MonitorSet(paused) => {
+            serde_json::json!({ "state": if *paused { "Off" } else { "On" } })
+        }
     }
 }
 
@@ -704,6 +808,20 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
     match (cmd, outcome) {
         (UiCmd::Transfer(request), outcome) => UiEvent::Transfer(request, outcome),
         (UiCmd::ConfigReset(request), outcome) => UiEvent::ConfigReset(request, outcome),
+        (UiCmd::BarRows { .. }, outcome) => UiEvent::BarRows(outcome),
+        (UiCmd::BarPaste(..), Ok(body)) => UiEvent::BarPasted(
+            (body.get("toast").and_then(Value::as_str) == Some("paste.manual"))
+                .then(|| crate::strings::text("paste.manual").into()),
+        ),
+        (UiCmd::BarOpen, Ok(_)) => UiEvent::BarOpened,
+        (UiCmd::MonitorSet(_), Ok(body)) => UiEvent::MonitorPaused(
+            body.get("monitoring_paused")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        ),
+        (UiCmd::BarPaste(..) | UiCmd::BarOpen | UiCmd::MonitorSet(_), Err(error)) => {
+            UiEvent::BarFailed(error.message)
+        }
         (UiCmd::Status, Ok(body)) => UiEvent::Status(body),
         (UiCmd::ListHistory, Ok(body)) => UiEvent::History(body),
         (UiCmd::CompactHistory(request), outcome) => UiEvent::CompactHistory(request, outcome),
@@ -980,6 +1098,71 @@ fn log_reply(source: String, body: &Value) -> UiEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers compact steps with one row each, never done, and records calls.
+    struct Slow(mpsc::Sender<(String, Value)>);
+    impl Transport for Slow {
+        fn call(&mut self, method: &str, params: &Value) -> Result<Value, IpcError> {
+            let _ = self.0.send((method.to_string(), params.clone()));
+            Ok(serde_json::json!({"rows": [params["cursor"]], "cursor": "c1", "done": false}))
+        }
+    }
+
+    #[test]
+    fn the_bar_read_follows_the_cursor_and_cancels_the_unfinished_scan() {
+        let (seen, calls) = mpsc::channel();
+        let (cmd_tx, events) = Bridge::spawn(Box::new(Slow(seen)));
+        cmd_tx
+            .send(UiCmd::BarRows {
+                owner: 7,
+                generation: 1,
+                items: 3,
+            })
+            .unwrap();
+        let event = events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let UiEvent::BarRows(Ok(body)) = event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(body["rows"].as_array().map(Vec::len), Some(3));
+        let calls: Vec<(String, Value)> = calls.try_iter().collect();
+        let methods: Vec<&str> = calls.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(
+            methods,
+            [
+                "history.compact",
+                "history.compact",
+                "history.compact",
+                "history.compact.cancel"
+            ]
+        );
+        assert_eq!(calls[0].1["pinned_first"], Value::from(false));
+        assert_eq!(calls[1].1["cursor"], Value::from("c1"));
+        assert_eq!(calls[3].1["cursor"], Value::from("c1"));
+        assert_eq!(calls[3].1["owner"], Value::from(7));
+    }
+
+    #[test]
+    fn the_bar_names_the_wanted_pause_state_and_no_paste_target() {
+        assert_eq!(
+            params_for(&UiCmd::MonitorSet(true)),
+            serde_json::json!({"state": "Off"})
+        );
+        assert_eq!(
+            params_for(&UiCmd::MonitorSet(false)),
+            serde_json::json!({"state": "On"})
+        );
+        let id = Uuid::from_u128(1);
+        assert_eq!(
+            params_for(&UiCmd::BarPaste(id, 5)),
+            serde_json::json!({"clip": id.to_string(), "picked_ms": 5})
+        );
+        assert_eq!(
+            params_for(&UiCmd::BarOpen),
+            serde_json::json!({"capture_target": true})
+        );
+    }
 
     #[test]
     fn listing_permanents_reads_every_page() {

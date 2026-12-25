@@ -110,6 +110,10 @@ pub fn spawn_listener(
                             wake();
                         }
                     }
+                    if events.send(UiEvent::Disconnected).is_err() {
+                        return;
+                    }
+                    wake();
                 }
                 Err(e) if e.code == "already_subscribed" => {
                     let _ = events.send(UiEvent::AnotherInstance);

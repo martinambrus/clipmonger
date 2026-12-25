@@ -2,6 +2,8 @@
 
 #[cfg(feature = "gui")]
 pub mod app;
+pub mod bar;
+pub mod bar_layout;
 pub mod chord;
 pub mod clip_sets;
 pub mod colour;

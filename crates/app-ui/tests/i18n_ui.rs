@@ -92,6 +92,7 @@ impl Rig {
         let ctx = match kind {
             WindowKind::Popup => &self.popup,
             WindowKind::Settings => &self.settings,
+            WindowKind::Bar => unreachable!("this rig has no bar"),
         }
         .clone();
         let app = &mut self.app;

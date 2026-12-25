@@ -5,6 +5,7 @@
 mod auto_group;
 #[cfg(test)]
 mod auto_group_tests;
+mod bar_ui;
 mod colour_ui;
 mod compact;
 mod contrast;
@@ -297,8 +298,9 @@ pub struct PopupApp {
     last_ppp: Option<f32>,
     /// Put the keyboard focus into the search box at the next render.
     focus_search: bool,
-    /// Theme last applied to the contexts: popup, settings (look, font scale bits).
-    theme_applied: [Option<(Look, u32)>; 2],
+    /// Theme last applied to the contexts: popup, settings, bar (look, font
+    /// scale bits).
+    theme_applied: [Option<(Look, u32)>; 3],
     /// What the desktop asks for, where the windows do not say (Linux).
     desktop_theme: Option<SystemTheme>,
     /// A config reply has arrived. Until one does, each status reply asks
@@ -326,6 +328,7 @@ pub struct PopupApp {
     last_reveal: Option<(Option<String>, usize, uuid::Uuid)>,
     last_query: String,
     thumbnails: Option<thumbnail_ui::Thumbnails>,
+    bar: bar_ui::BarUi,
     compact: compact::Compact,
     /// The `sets` layout (pinned clips, clip sets, permanent groups).
     sets: crate::clip_sets::ClipSets,
@@ -429,7 +432,7 @@ impl PopupApp {
             popup_frame: None,
             last_ppp: None,
             focus_search: open,
-            theme_applied: [None, None],
+            theme_applied: [None, None, None],
             desktop_theme: None,
             config_loaded: false,
             native_notices: true,
@@ -448,6 +451,7 @@ impl PopupApp {
             last_reveal: None,
             last_query: String::new(),
             thumbnails: None,
+            bar: bar_ui::BarUi::new(!crate::bar::wayland_session()),
             compact: compact::Compact::new(),
             sets: crate::clip_sets::ClipSets::default(),
             sets_layout: true,
@@ -920,6 +924,9 @@ impl PopupApp {
     ///   and execution failures while Settings is open.
     #[allow(clippy::too_many_lines)]
     fn on_bridge(&mut self, event: UiEvent) {
+        if self.bar_bridge(&event) {
+            return;
+        }
         match event {
             UiEvent::Status(body) => {
                 let recovering = self.shell.offline();
@@ -1089,7 +1096,14 @@ impl PopupApp {
                     self.reset_compact(false);
                 }
             }
-            UiEvent::CompactCancelled | UiEvent::PasteDone(_) | UiEvent::MacroReplied => {}
+            UiEvent::CompactCancelled
+            | UiEvent::PasteDone(_)
+            | UiEvent::MacroReplied
+            | UiEvent::BarRows(_)
+            | UiEvent::BarPasted(_)
+            | UiEvent::BarFailed(_)
+            | UiEvent::BarOpened
+            | UiEvent::Disconnected => {}
             UiEvent::Purged(count) => {
                 if self.shell.desired().settings_open {
                     if let Ok(mut config) = self.config.lock() {
@@ -1829,6 +1843,7 @@ impl PopupApp {
         let slot = match kind {
             WindowKind::Popup => 0,
             WindowKind::Settings => 1,
+            WindowKind::Bar => 2,
         };
         let desktop_light = self.desktop_theme.as_ref().map(SystemTheme::is_light);
         let look = Look {
@@ -1872,7 +1887,7 @@ impl PopupApp {
             } else {
                 ERROR_ON_DARK
             };
-            if look.light && matches!(kind, WindowKind::Popup) {
+            if look.light && !matches!(kind, WindowKind::Settings) {
                 popup_light_visuals(&mut visuals);
             }
             visuals
@@ -2328,6 +2343,7 @@ impl runner::App for PopupApp {
                     self.on_bridge(event);
                 }
                 self.sync_sets();
+                self.bar_poll();
                 if let Some(cmd) = self.compact.command() {
                     self.send(cmd);
                 }
@@ -2380,6 +2396,10 @@ impl runner::App for PopupApp {
                 self.handle_pending_placement(ctx);
                 self.schedule_wake(ctx);
             }
+            WindowKind::Bar => {
+                self.apply_theme(ctx, kind);
+                self.bar_logic(ctx);
+            }
             WindowKind::Settings => {
                 self.apply_theme(ctx, kind);
                 if close_requested {
@@ -2396,10 +2416,11 @@ impl runner::App for PopupApp {
     }
 
     fn logic_deadline(&self, kind: WindowKind) -> Option<Instant> {
-        if kind != WindowKind::Popup {
-            return None;
+        match kind {
+            WindowKind::Popup => self.next_wake(),
+            WindowKind::Bar => self.bar.model.message_until(),
+            WindowKind::Settings => None,
         }
-        self.next_wake()
     }
 
     /// Popup: the contents while the shell is open, an empty panel while it is
@@ -2420,6 +2441,21 @@ impl runner::App for PopupApp {
                 }
             }
             WindowKind::Settings => render_config_viewport(ui, &self.config, &self.cmds),
+            WindowKind::Bar => self.render_bar(ui),
+        }
+    }
+
+    fn bar(&self) -> Option<crate::bar::Window> {
+        self.bar_window()
+    }
+
+    fn place_bar(&mut self, layout: crate::bar_layout::Layout) {
+        self.set_bar_layout(layout);
+    }
+
+    fn set_monitor_names(&mut self, names: Vec<String>) {
+        if let Ok(mut config) = self.config.lock() {
+            config.monitor_names = names;
         }
     }
 

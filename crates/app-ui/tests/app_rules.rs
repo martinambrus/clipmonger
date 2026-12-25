@@ -368,6 +368,7 @@ impl Rig {
         match kind {
             WindowKind::Popup => &mut self.popup,
             WindowKind::Settings => &mut self.settings,
+            WindowKind::Bar => unreachable!("this rig has no bar"),
         }
     }
 
@@ -377,6 +378,7 @@ impl Rig {
         let win = match kind {
             WindowKind::Popup => &mut self.popup,
             WindowKind::Settings => &mut self.settings,
+            WindowKind::Bar => unreachable!("this rig has no bar"),
         };
         let mut raw = egui::RawInput {
             viewports: std::iter::once((egui::ViewportId::ROOT, win.info.clone())).collect(),
@@ -391,6 +393,7 @@ impl Rig {
                 match kind {
                     WindowKind::Popup => egui::vec2(480.0, 360.0),
                     WindowKind::Settings => egui::vec2(960.0, 680.0) / win.ctx.zoom_factor(),
+                    WindowKind::Bar => unreachable!("this rig has no bar"),
                 },
             ));
             raw.events = std::mem::take(&mut win.events);

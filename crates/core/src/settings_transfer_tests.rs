@@ -4,8 +4,8 @@ use serde_json::json;
 
 use super::*;
 use crate::config::{
-    AutostartConfig, HistoryConfig, MonitorConfig, PasteChord, PasteDelivery, PasteSeparator,
-    PopupConfig, UpdatesConfig, WindowsConfig,
+    AutostartConfig, BarConfig, HistoryConfig, MonitorConfig, PasteChord, PasteDelivery,
+    PasteSeparator, PopupConfig, UpdatesConfig, WindowsConfig,
 };
 use crate::search_matcher::SearchMode;
 
@@ -15,6 +15,7 @@ fn table(text: &str) -> toml::Value {
 
 /// Every field set, none to its default. No `..`: a new field must be added
 /// here, and then to `SETTINGS` or `MACHINE_ONLY`.
+#[allow(clippy::too_many_lines)]
 fn everything() -> Config {
     Config {
         config_version: 1,
@@ -92,6 +93,14 @@ fn everything() -> Config {
         updates: UpdatesConfig {
             check: false,
             notice_shown: true,
+            extra: BTreeMap::new(),
+        },
+        bar: BarConfig {
+            enabled: true,
+            items: 7,
+            edge: "left".into(),
+            monitor: "DP-1".into(),
+            opacity: 50,
             extra: BTreeMap::new(),
         },
         extra: BTreeMap::from([
