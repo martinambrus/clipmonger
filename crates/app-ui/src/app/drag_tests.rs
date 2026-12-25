@@ -350,8 +350,11 @@ fn a_running_drag_is_looked_at_again_soon() {
 fn a_drag_does_not_dismiss_and_the_next_focus_loss_does() {
     let mut rig = Rig::placed();
     assert!(rig.focus(true));
-    // A loss already waiting out its grace when the drag starts.
-    assert!(rig.focus(false));
+    // A loss already waiting out its grace when the drag starts; without a
+    // grace, as on Windows, it would dismiss at once.
+    if super::FOCUS_LOSS_GRACE_MS != 0 {
+        assert!(rig.focus(false));
+    }
     rig.app.start_drag(&rig.ctx);
     past_the_grace();
     assert!(rig.focus(false), "a drag dismissed the popup");
