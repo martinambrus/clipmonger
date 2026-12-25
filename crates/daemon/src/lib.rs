@@ -1351,18 +1351,20 @@ fn capture_offer_priority(mime: &str) -> u8 {
     }
 }
 
-fn capture_selection_changed<T: clipmonger_platform::traits::ClipboardTransfer>(
+/// Whether what was read under `before` is still what was reported. A check
+/// that cannot be made counts against it.
+fn capture_selection_kept<T: clipmonger_platform::traits::ClipboardTransfer>(
     transfer: &T,
     event: &clipmonger_platform::types::CaptureEvent,
     before: Option<&str>,
-) -> bool {
-    before.is_some_and(
-        |before| match transfer.capture_read_guard_after(event, before) {
-            Ok(Some(after)) => after != before,
-            Err(clipmonger_platform::types::Error::CaptureChanged) => true,
-            _ => false,
-        },
-    )
+) -> clipmonger_platform::types::Result<()> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    match transfer.capture_read_guard_after(event, before)? {
+        Some(after) if after != before => Err(clipmonger_platform::types::Error::CaptureChanged),
+        _ => Ok(()),
+    }
 }
 
 struct CaptureReadPlan {
@@ -5786,9 +5788,14 @@ impl DaemonState {
             self.note_capture_unread(primary);
             return Ok(false);
         }
-        if capture_selection_changed(transfer, event, selection.as_deref()) {
-            // The monitor will deliver the new selection separately; never store a mixture.
-            self.note_capture_superseded(primary);
+        if let Err(error) = capture_selection_kept(transfer, event, selection.as_deref()) {
+            log_capture_read_skipped(&error);
+            // The monitor will deliver a new selection separately; never store a mixture.
+            if matches!(error, clipmonger_platform::types::Error::CaptureChanged) {
+                self.note_capture_superseded(primary);
+            } else {
+                self.note_capture_unread(primary);
+            }
             return Ok(false);
         }
         payloads.retain(|(mime, _)| !format_dropped.companion(mime));

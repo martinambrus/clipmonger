@@ -287,6 +287,42 @@ fn changing_x11_owner_or_timestamp_discards_multiformat_capture() {
 }
 
 #[test]
+fn a_copy_that_cannot_be_checked_after_the_read_is_not_stored() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use clipmonger_platform::types::{Affinity, Error, PayloadMap, Result};
+    struct Unverified;
+    impl ClipboardTransfer for Unverified {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            Ok(vec!["text/plain".into()])
+        }
+        fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
+            Ok(b"replaced".to_vec())
+        }
+        fn write(&self, _: &PayloadMap) -> Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+        fn capture_read_guard(&self, _: &CaptureEvent) -> Result<Option<String>> {
+            Ok(Some("owner:10-ts:1".into()))
+        }
+        fn capture_read_guard_after(&self, _: &CaptureEvent, _: &str) -> Result<Option<String>> {
+            Err(Error::Unavailable("unverified".into()))
+        }
+    }
+    let (_dir, state) = tests::fresh_state("unverified-after-read");
+    assert!(!state
+        .capture_event("x11", &event("text/plain", 8), &Unverified, |_| {})
+        .unwrap());
+    assert_eq!(
+        state.handle("history.list", &json!({})).unwrap()["clips"],
+        json!([])
+    );
+}
+
+#[test]
 fn retained_wayland_offer_rechecks_privacy_and_never_uses_live_reads() {
     use clipmonger_platform::traits::{CaptureSnapshot, ClipboardTransfer};
     use clipmonger_platform::types::{Affinity, PayloadMap, Result};

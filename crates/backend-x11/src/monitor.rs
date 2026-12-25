@@ -293,6 +293,8 @@ struct Worker {
     debouncer: PrimaryDebouncer,
     primary_armed: bool,
     primary_initial: bool,
+    /// Token of the change that made the pending PRIMARY selection.
+    primary_token: Option<String>,
     deferred: session::DeferredQueue,
     /// Owner and time of the last `CLIPBOARD` change handled, subscribed or
     /// not. `None` when the copy is older than the monitor.
@@ -355,6 +357,7 @@ fn run_worker(
         debouncer: PrimaryDebouncer::new(debounce_ms, PRIMARY_MIN_LEN),
         primary_armed: false,
         primary_initial: false,
+        primary_token: None,
         deferred: session::DeferredQueue::new(),
         clipboard_seen: None,
         prop,
@@ -514,7 +517,7 @@ impl Worker {
             && listening(SubscribeKind::Primary)
             && self.opts.capture_primary
         {
-            self.primary_changed(false)?;
+            self.primary_changed(false, Some(indicator))?;
         }
         Ok(())
     }
@@ -545,7 +548,7 @@ impl Worker {
                 SubscribeKind::Primary => {
                     if self.opts.capture_primary {
                         self.drop_covered_changes(self.atoms.primary)?;
-                        self.primary_changed(true)?;
+                        self.primary_changed(true, None)?;
                     }
                 }
             }
@@ -667,8 +670,9 @@ impl Worker {
         Ok(())
     }
 
-    fn primary_changed(&mut self, initial: bool) -> Result<()> {
+    fn primary_changed(&mut self, initial: bool, indicator: Option<String>) -> Result<()> {
         self.primary_initial = initial;
+        self.primary_token = indicator;
         // The new selection replaces the pending one, even if it is never read.
         self.debouncer.cancel();
         self.primary_armed = false;
@@ -732,7 +736,7 @@ impl Worker {
                 source_apps,
                 native_sequence: None,
                 initial: self.primary_initial,
-                selection_indicator: None,
+                selection_indicator: self.primary_token.clone(),
                 offers,
                 origin: CaptureOrigin::Primary,
                 sensitive,
@@ -1181,6 +1185,40 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn a_primary_event_names_the_selection_it_was_read_from() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let opts = MonitorOpts {
+            capture_primary: true,
+            debounce_ms: 0,
+            denylist: Vec::new(),
+            max_bytes: 1 << 20,
+        };
+        let mut monitor = X11Monitor::connect(Some(&display), opts).expect("monitor");
+        monitor
+            .subscribe(&[SubscribeKind::Primary])
+            .expect("subscribe");
+        let owner = crate::transfer::X11Transfer::connect_primary(Some(&display)).expect("owner");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut events = Vec::new();
+        // Written again until the monitor has taken up the subscription.
+        while events.is_empty() {
+            assert!(Instant::now() < deadline, "no PRIMARY event");
+            owner
+                .write(&[("text/plain;charset=utf-8".to_string(), b"selected".to_vec())])
+                .expect("select");
+            events = monitor.poll(Duration::from_millis(200)).expect("poll");
+            events.retain(|event| !event.initial);
+        }
+        let token = events[0].selection_indicator.as_deref();
+        assert!(
+            token.is_some_and(|token| token.starts_with("owner:") && !token.ends_with("-ts:0")),
+            "{token:?}"
+        );
+    }
+
+    #[test]
     fn a_monitor_that_cannot_connect_reports_it() {
         let server = crate::session::silent_server::SilentDisplay::new();
         let opts = MonitorOpts {
@@ -1308,6 +1346,7 @@ mod lifecycle_tests {
                 debouncer: PrimaryDebouncer::new(0, 0),
                 primary_armed: false,
                 primary_initial: false,
+                primary_token: None,
                 deferred: session::DeferredQueue::new(),
                 clipboard_seen: None,
                 prop: 0,
