@@ -136,6 +136,8 @@ counts those macros. See [Export and import](backup-and-data.md#export-and-impor
 
 Some things differ from ArsClip:
 
+- A macro that presses one of Clipmonger's own hotkeys is refused, because the
+  key would run that hotkey instead of reaching the window.
 - A macro stops when a copy does not arrive in time or a clip does not exist,
   instead of going on with old text.
 - `[PASTEDEFAULT]` and `[CLIPBRDCURRENT]` ignore text the macro itself pasted.

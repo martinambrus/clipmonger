@@ -659,6 +659,7 @@ draft = true
 "macro.code_run_has_insert" = "Do [RUN] nemožno vložiť príkaz. Schránku odovzdáte programu pomocou INPUT=CLIPBOARD."
 "macro.code_needs_clip" = "Toto makro sa spúšťa z ponuky položky v histórii."
 "macro.code_bad_key" = "Uvádza kláves, ktorý sa nedá poslať."
+"macro.code_own_hotkey" = "Stláča kláves, ktorý je jednou z klávesových skratiek Clipmongera. Zmeňte skratku alebo makro."
 "macro.code_too_many_keys" = "Stláča príliš veľa klávesov."
 "macro.code_move_not_to_top" = "Položku možno presunúť iba na začiatok (TO=0)."
 "macro.code_bad_number" = "Poradie položky v ňom nie je číslo."

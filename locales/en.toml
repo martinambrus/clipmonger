@@ -672,6 +672,7 @@ draft = false
 "macro.code_run_has_insert" = "A command cannot be put inside [RUN]. Use INPUT=CLIPBOARD to pass the clipboard to the program."
 "macro.code_needs_clip" = "This macro runs from a history clip's menu."
 "macro.code_bad_key" = "It names a key that cannot be sent."
+"macro.code_own_hotkey" = "It presses a key that is one of Clipmonger's own hotkeys. Change the hotkey or the macro."
 "macro.code_too_many_keys" = "It presses too many keys."
 "macro.code_move_not_to_top" = "A clip can only be moved to the top (TO=0)."
 "macro.code_bad_number" = "A clip position in it is not a number."
