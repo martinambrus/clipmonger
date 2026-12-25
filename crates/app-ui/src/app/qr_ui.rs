@@ -199,7 +199,7 @@ impl PopupApp {
             reason.is_none(),
             egui::Button::new(strings::text("popup.show_qr")),
         );
-        let clicked = button.clicked();
+        let clicked = self.menu.entry("popup.show_qr", &button);
         if let Some(reason) = reason {
             button.on_disabled_hover_text(strings::text(reason));
         }

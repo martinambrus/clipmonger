@@ -9,7 +9,7 @@ use crate::chord::{
     display_chord, format_chord, parse_chord, parse_popup_chord, reserved_reason, Os,
 };
 use crate::config_model::ConfigDoc;
-use crate::keymap::{Action, KeyEvent, Keymap, CONFIG_ACTIONS};
+use crate::keymap::{yielding_chords, Action, KeyEvent, Keymap, CONFIG_ACTIONS};
 use crate::strings;
 
 type Keys = BTreeMap<String, String>;
@@ -96,20 +96,28 @@ fn default_chord(action: Action) -> Option<KeyEvent> {
     Keymap::defaults().chord_for(action)
 }
 
-/// The key `keys` gives the action `name`: its override, else its default. A
-/// row's or Select's default gives way to an override that took it. Worked out action by
-/// action, so that a map with a conflict can still be shown and repaired.
+/// The key `keys` gives the action `name`: its override, else its default.
+/// The default of a row key, of Select and of the menu gives way to an
+/// override that took it. Worked out action by action, so that a map with a
+/// conflict can still be shown and repaired.
 fn key_of(keys: &Keys, name: &str, action: Action) -> Option<KeyEvent> {
     if let Some(text) = keys.get(name) {
         return parse_popup_chord(text).ok();
     }
-    let default = default_chord(action)?;
-    let taken = matches!(action, Action::Row(_) | Action::Select)
-        && keys.iter().any(|(other, text)| {
+    let yielding = yielding_chords(action);
+    if yielding.is_empty() {
+        return default_chord(action);
+    }
+    let taken = |chord: &Chord| {
+        keys.iter().any(|(other, text)| {
             CONFIG_ACTIONS.iter().any(|(known, _)| known == other)
-                && parse_popup_chord(text).is_ok_and(|event| event.chord() == default.chord())
-        });
-    (!taken).then_some(default)
+                && parse_popup_chord(text).is_ok_and(|event| event.chord() == *chord)
+        })
+    };
+    let (key, ctrl, alt, shift, super_key) = yielding.into_iter().find(|chord| !taken(chord))?;
+    let mut event = KeyEvent::new(key, ctrl, alt, shift);
+    event.super_key = super_key;
+    Some(event)
 }
 
 /// The sentence naming the other action that has `event`'s key, if any.

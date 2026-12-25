@@ -27,6 +27,11 @@ pub(super) fn both(clips: u128) -> [Show; 2] {
 }
 
 fn compact_rows(commands: &[UiCmd], rig: &Rig, clips: u128) {
+    answer_rows(commands, rig, &(1..=clips).collect::<Vec<_>>());
+}
+
+/// Answer the history request with these clips, newest first.
+pub(super) fn answer_rows(commands: &[UiCmd], rig: &Rig, clips: &[u128]) {
     let tag = commands
         .iter()
         .find_map(|cmd| match cmd {
@@ -34,8 +39,9 @@ fn compact_rows(commands: &[UiCmd], rig: &Rig, clips: u128) {
             _ => None,
         })
         .expect("compact request");
-    let rows: Vec<Value> = (1..=clips)
-        .map(|n| {
+    let rows: Vec<Value> = clips
+        .iter()
+        .map(|&n| {
             json!({"id": id(n), "pinned": false, "last_used_ms": 1,
                 "preview": format!("History row {n}"), "preview_truncated": false,
                 "kind": "text", "thumbnail_hash": null,
@@ -47,7 +53,7 @@ fn compact_rows(commands: &[UiCmd], rig: &Rig, clips: u128) {
         Ok(
             json!({"owner": tag.params.owner, "generation": tag.params.generation,
             "rows": rows, "cursor": null, "done": true, "bytes_read": 0,
-            "candidates": clips, "unpinned_total": clips}),
+            "candidates": clips.len(), "unpinned_total": clips.len()}),
         ),
     ));
 }

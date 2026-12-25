@@ -1851,6 +1851,7 @@ impl PopupApp {
             || self.qr.visible()
             || self.edit.is_some()
             || self.macros.asking()
+            || self.menu.is_open()
         {
             self.cycle = HotkeyCycle::Off;
             return;

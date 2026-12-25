@@ -417,20 +417,28 @@ impl PopupApp {
             return None;
         }
         let mut picked = None;
-        ui.menu_button(strings::text("popup.run_macro"), |ui| {
+        let mut shown = false;
+        self.menu.turn_submenu(ui);
+        let menu = ui.menu_button(strings::text("popup.run_macro"), |ui| {
+            shown = true;
+            self.menu.begin_submenu();
             let ((), size) = super::menu_ui::scrolled(ui, |ui| {
                 for (id, name) in &macros {
                     // A name can come from a synced or imported file: it is
                     // drawn like a plugin's label, so that it cannot mislead.
                     let label = plugin_panel::line(name, plugin_panel::LABEL_CHARS);
-                    if ui.add(egui::Button::new(label).truncate()).clicked() {
+                    let button = ui.add(egui::Button::new(label).truncate());
+                    if self.menu.entry(&id.to_string(), &button) {
                         picked = Some((*id, clip));
                         ui.close();
                     }
                 }
             });
+            self.menu.end_submenu();
             self.submenu_size = size;
         });
+        self.menu
+            .submenu_button("popup.run_macro", &menu.response, shown);
         picked
     }
 

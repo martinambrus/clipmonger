@@ -780,6 +780,7 @@ draft = true
 "action.edit" = "Upraviť"
 "action.pin" = "Pripnúť alebo odopnúť"
 "action.select" = "Vybrať alebo zrušiť výber"
+"action.menu" = "Otvoriť ponuku položky"
 "action.refresh" = "Aktualizovať"
 "action.navigate_up" = "Prejsť nahor"
 "action.navigate_down" = "Prejsť nadol"

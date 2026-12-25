@@ -59,9 +59,9 @@ fn arrow(ui: &mut egui::Ui, open: bool, color: egui::Color32) {
 impl PopupApp {
     /// The menu of a permanent group, in either layout.
     pub(super) fn group_menu(&mut self, response: &egui::Response, group: &str) -> Option<Choice> {
-        self.line_menu(response, Line::Group(group), |_, ui, _| {
-            let export = ui.button(strings::text("popup.export_group")).clicked();
-            export.then(|| {
+        self.line_menu(response, Line::Group(group), |app, ui, _| {
+            let button = ui.button(strings::text("popup.export_group"));
+            app.menu.entry("popup.export_group", &button).then(|| {
                 ui.close();
                 Choice::ExportGroup(group.to_string())
             })
@@ -263,7 +263,7 @@ impl PopupApp {
                     .filter(|id| self.sets_history_row(*id).is_some())
                     .map_or(popup::VmEffect::None, popup::VmEffect::Edit);
             }
-            Action::Select | Action::None => return popup::VmEffect::None,
+            Action::Select | Action::Menu | Action::None => return popup::VmEffect::None,
         }
         self.sets_reveal = true;
         popup::VmEffect::None
@@ -475,7 +475,7 @@ impl PopupApp {
             clicks.choice = self
                 .line_menu(&response, line, |app, ui, marked| {
                     if marked {
-                        return super::marks_ui::marked_menu(ui, queue_key);
+                        return super::marks_ui::marked_menu(ui, &mut app.menu, queue_key);
                     }
                     let clip = MenuClip {
                         id: row.id,
@@ -492,7 +492,7 @@ impl PopupApp {
     }
 
     /// Act on what the `sets` list reported.
-    pub(super) fn apply_sets_clicks(&mut self, ctx: &egui::Context, clicks: SetsClicks) {
+    pub(super) fn apply_sets_clicks(&mut self, ctx: &egui::Context, clicks: &SetsClicks) {
         if let Some((index, click)) = clicks.activate {
             self.drop_place();
             // A Ctrl or Shift click never ends in a paste, whatever it hit.

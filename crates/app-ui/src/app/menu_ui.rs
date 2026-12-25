@@ -2,17 +2,21 @@
 //! layouts, and what its entries ask for.
 //!
 //! The menu belongs to a clip or a group, not to a row's place in the list,
-//! and it must not move while the popup grows around it. egui does neither by
-//! itself, so which menu is open is kept here.
+//! it takes every key while it is open and it must not move while the popup
+//! grows around it. egui does none of this by itself, so which menu is open
+//! and which entry the keys are on is kept here.
 
 use clipmonger_core::text_transform::TextTransform;
 use uuid::Uuid;
 
 use super::PopupApp;
-use crate::{ipc_bridge::UiCmd, plugin_menu, strings};
+use crate::{clip_sets::Item, ipc_bridge::UiCmd, plugin_menu, shell::Event, strings};
 
 /// What a menu needs besides its entries: its frame and the gap to the edges.
 const MENU_MARGIN: f32 = 24.0;
+
+/// The passes a keyboard menu waits for its row to be scrolled into view.
+const SCROLL_PASSES: u8 = 3;
 
 /// `contents`, scrolled where the window cannot hold them, and their full
 /// size.
@@ -22,6 +26,7 @@ pub(super) fn scrolled<R>(
 ) -> (R, egui::Vec2) {
     let room = ui.ctx().content_rect().height() - MENU_MARGIN;
     let area = egui::ScrollArea::vertical()
+        .animated(false)
         .max_height(room)
         .min_scrolled_height(room)
         .show(ui, contents);
@@ -86,17 +91,224 @@ impl Target {
     }
 }
 
+/// The entry the keys are on. The menu is level 0, a submenu level 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cursor {
+    /// None yet: a menu opened by the mouse.
+    Nothing,
+    /// The first of this level that can be chosen.
+    First(u8),
+    At(u8, egui::Id),
+}
+
+/// An entry as a pass drew it.
+#[derive(Debug, Clone, Copy)]
+struct Drawn {
+    /// Which entry it is, whatever stands above it.
+    key: egui::Id,
+    widget: egui::Id,
+    level: u8,
+    enabled: bool,
+    submenu: bool,
+}
+
 /// The open menu.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts of one menu.
 struct Open {
     target: Target,
-    /// Where the pointer was when the menu was asked for.
-    at: egui::Pos2,
+    /// Where the pointer was, for a menu opened by the mouse. One opened by a
+    /// key has none and follows its row.
+    at: Option<egui::Pos2>,
     /// Where the menu stands once a submenu has opened: the popup grows for
     /// it, and the menu must not move from under the pointer then.
     pinned: Option<egui::Pos2>,
     /// Whether this pass drew the menu's line.
     seen: bool,
+    /// A key was pressed for this menu, or opened it: the focus returns to
+    /// where it was.
+    keyed: bool,
+    return_focus: Option<egui::Id>,
+    cursor: Cursor,
+    /// The cursor's entry has to be scrolled into view.
+    moved: bool,
+    /// The entry Enter chose.
+    chosen: Option<egui::Id>,
+    /// The entries of the last pass, and of this one.
+    entries: Vec<Drawn>,
+    drawing: Vec<Drawn>,
+    /// The button of the submenu shown in the last pass, and in this one.
+    sub: Option<egui::Id>,
+    sub_drawing: Option<egui::Id>,
+    in_sub: bool,
+    /// The submenu is to be opened, or closed, in this pass's drawing.
+    opening: bool,
+    closing: bool,
+    /// The passes spent scrolling to the row.
+    waited: u8,
+}
+
+/// What a key asks of the menu as a whole.
+enum Turn {
+    Stay,
+    Close,
+    Chose,
+}
+
+impl Open {
+    fn new(target: Target, at: Option<egui::Pos2>, return_focus: Option<egui::Id>) -> Self {
+        let by_keys = at.is_none();
+        Self {
+            target,
+            at,
+            pinned: None,
+            seen: true,
+            keyed: by_keys,
+            return_focus,
+            cursor: if by_keys {
+                Cursor::First(0)
+            } else {
+                Cursor::Nothing
+            },
+            moved: false,
+            chosen: None,
+            entries: Vec::new(),
+            drawing: Vec::new(),
+            sub: None,
+            sub_drawing: None,
+            in_sub: false,
+            opening: false,
+            closing: false,
+            waited: 0,
+        }
+    }
+
+    fn entry_of(&self, key: egui::Id) -> Option<Drawn> {
+        self.entries.iter().copied().find(|entry| entry.key == key)
+    }
+
+    /// Move to the next entry that can be chosen, round at the ends.
+    fn step(&mut self, down: bool) {
+        let level = u8::from(
+            self.sub.is_some() && matches!(self.cursor, Cursor::At(1, _) | Cursor::First(1)),
+        );
+        let keys: Vec<egui::Id> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.level == level && entry.enabled)
+            .map(|entry| entry.key)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let at = match self.cursor {
+            Cursor::At(_, key) => keys.iter().position(|other| *other == key),
+            _ => None,
+        };
+        let next = match (at, down) {
+            (Some(at), true) => (at + 1) % keys.len(),
+            (Some(at), false) => (at + keys.len() - 1) % keys.len(),
+            (None, true) => 0,
+            (None, false) => keys.len() - 1,
+        };
+        self.cursor = Cursor::At(level, keys[next]);
+        self.moved = true;
+    }
+
+    /// Open the submenu the cursor is on; whether it is on one.
+    fn enter_submenu(&mut self) -> bool {
+        let Cursor::At(0, key) = self.cursor else {
+            return false;
+        };
+        let Some(entry) = self
+            .entry_of(key)
+            .filter(|entry| entry.submenu && entry.enabled)
+        else {
+            return false;
+        };
+        // The mouse may have opened it already.
+        self.opening = self.sub != Some(entry.widget);
+        self.cursor = Cursor::First(1);
+        true
+    }
+
+    /// Close the open submenu; whether there was one.
+    fn leave_submenu(&mut self) -> bool {
+        let Some(button) = self.sub.take() else {
+            return false;
+        };
+        self.closing = true;
+        self.cursor = self
+            .entries
+            .iter()
+            .find(|entry| entry.widget == button)
+            .map_or(Cursor::Nothing, |entry| Cursor::At(0, entry.key));
+        true
+    }
+
+    fn key(&mut self, key: egui::Key, repeat: bool) -> Turn {
+        self.keyed = true;
+        match key {
+            egui::Key::ArrowDown => self.step(true),
+            egui::Key::ArrowUp => self.step(false),
+            // A held key moves along the entries and does nothing else.
+            _ if repeat => {}
+            egui::Key::ArrowRight => {
+                self.enter_submenu();
+            }
+            egui::Key::ArrowLeft => {
+                self.leave_submenu();
+            }
+            egui::Key::Escape => {
+                if !self.leave_submenu() {
+                    return Turn::Close;
+                }
+            }
+            egui::Key::Enter if !self.enter_submenu() => {
+                if let Cursor::At(_, key) = self.cursor {
+                    self.chosen = Some(key);
+                    return Turn::Chose;
+                }
+            }
+            _ => {}
+        }
+        Turn::Stay
+    }
+
+    /// Record an entry that was just drawn, and show it if the keys are on it.
+    fn note(&mut self, key: egui::Id, response: &egui::Response, level: u8, submenu: bool) {
+        let enabled = response.enabled();
+        self.drawing.push(Drawn {
+            key,
+            widget: response.id,
+            level,
+            enabled,
+            submenu,
+        });
+        if self.cursor == Cursor::First(level) && enabled {
+            self.cursor = Cursor::At(level, key);
+            self.moved = true;
+        }
+        if self.cursor != Cursor::At(level, key) {
+            return;
+        }
+        // Asked in every pass: egui moves the focus by itself on Escape.
+        response.request_focus();
+        if std::mem::take(&mut self.moved) {
+            response.scroll_to_me(None);
+        }
+        // egui's own focus style is too faint to tell what Enter would do.
+        response
+            .ctx
+            .layer_painter(response.layer_id)
+            .with_clip_rect(response.interact_rect)
+            .rect_stroke(
+                response.rect,
+                4.0,
+                egui::Stroke::new(1.5, response.ctx.global_style().visuals.strong_text_color()),
+                egui::StrokeKind::Inside,
+            );
+    }
 }
 
 /// The menus of the popup.
@@ -105,12 +317,65 @@ pub(super) struct Menu {
     open: Option<Open>,
     /// Tells one opening from the next.
     serial: u64,
+    /// The Enter that chose an entry is still down: its repeats do nothing.
+    hold_enter: bool,
+    /// The focus while no menu was open.
+    last_focus: Option<egui::Id>,
 }
 
 impl Menu {
     /// Close whatever is open, for good.
     pub(super) fn close(&mut self) {
         self.open = None;
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Take an entry that was just drawn; whether it was chosen. `key` tells
+    /// it apart from the others.
+    pub(super) fn entry(&mut self, key: &str, response: &egui::Response) -> bool {
+        let key = egui::Id::unique(key);
+        let Some(open) = &mut self.open else {
+            return response.clicked();
+        };
+        open.note(key, response, u8::from(open.in_sub), false);
+        response.clicked() || (open.chosen == Some(key) && response.enabled())
+    }
+
+    /// Before the button of a submenu is drawn: close it if a key asked.
+    pub(super) fn turn_submenu(&mut self, ui: &mut egui::Ui) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if std::mem::take(&mut open.closing) {
+            egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item = None);
+        }
+    }
+
+    /// The entries that follow are those of a submenu.
+    pub(super) fn begin_submenu(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.in_sub = true;
+        }
+    }
+
+    pub(super) fn end_submenu(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.in_sub = false;
+        }
+    }
+
+    /// The button of a submenu, after it was drawn; `shown` says whether the
+    /// submenu was.
+    pub(super) fn submenu_button(&mut self, key: &str, response: &egui::Response, shown: bool) {
+        if let Some(open) = &mut self.open {
+            if shown {
+                open.sub_drawing = Some(response.id);
+            }
+            open.note(egui::Id::unique(key), response, 0, true);
+        }
     }
 }
 
@@ -126,6 +391,166 @@ pub(super) struct MenuClip<'a> {
 }
 
 impl PopupApp {
+    /// Keep the keys from everything but the open menu, and do what they ask
+    /// of it. Runs before anything is drawn or reads a key.
+    pub(super) fn menu_input(&mut self, ctx: &egui::Context) {
+        if self.menu.hold_enter {
+            let mut hold = true;
+            ctx.input_mut(|input| {
+                input.events.retain(|event| match event {
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed,
+                        repeat,
+                        ..
+                    } if hold => {
+                        hold = *pressed && *repeat;
+                        !hold
+                    }
+                    _ => true,
+                });
+            });
+            self.menu.hold_enter = hold;
+        }
+        if !self.menu.is_open() {
+            return;
+        }
+        // Neither a waiting click nor a released hotkey may paste under it.
+        self.pending_click = None;
+        self.cycle = super::HotkeyCycle::Off;
+        // Tab and the arrows would take the focus out of the menu.
+        ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+        let mut keys = Vec::new();
+        ctx.input_mut(|input| {
+            input.events.retain(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } => {
+                    // A chord is none of the menu's keys.
+                    if modifiers.is_none() {
+                        keys.push((*key, *repeat));
+                    } else {
+                        keys.push((egui::Key::Tab, *repeat));
+                    }
+                    false
+                }
+                egui::Event::Text(_)
+                | egui::Event::Paste(_)
+                | egui::Event::Copy
+                | egui::Event::Cut
+                | egui::Event::Ime(_) => false,
+                _ => true,
+            });
+        });
+        let mut click = false;
+        for (key, repeat) in keys {
+            if super::popup_keys_ui::is_modifier(key) {
+                continue;
+            }
+            self.feed(Event::Key);
+            // Tab has no part in the menu; it stands for a chord too.
+            if key == egui::Key::Tab {
+                continue;
+            }
+            let Some(open) = &mut self.menu.open else {
+                break;
+            };
+            match open.key(key, repeat) {
+                Turn::Stay => click |= std::mem::take(&mut open.opening),
+                Turn::Chose => {
+                    self.menu.hold_enter = true;
+                    break;
+                }
+                Turn::Close => {
+                    // A held Escape must not go on to close the popup.
+                    self.qr.hold_escape();
+                    self.dismiss_menu(ctx);
+                }
+            }
+        }
+        // egui opens a submenu for a click alone, and takes Enter on the
+        // focused button for one.
+        if click {
+            ctx.input_mut(|input| {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            });
+        }
+        ctx.request_repaint();
+    }
+
+    /// Close the menu and give the focus back.
+    fn dismiss_menu(&mut self, ctx: &egui::Context) {
+        let Some(open) = self.menu.open.take() else {
+            return;
+        };
+        if !open.keyed {
+            return;
+        }
+        ctx.memory_mut(|memory| {
+            if let Some(focus) = open.return_focus {
+                memory.request_focus(focus);
+            } else if let Some(entry) = memory.focused() {
+                memory.surrender_focus(entry);
+            }
+        });
+    }
+
+    /// The menu key: open the menu of the selected line, if it has one.
+    pub(super) fn open_menu_by_key(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.selected_menu() else {
+            return;
+        };
+        self.pending_click = None;
+        self.cycle = super::HotkeyCycle::Off;
+        self.menu.serial = self.menu.serial.wrapping_add(1);
+        let focus = ctx.memory(egui::Memory::focused);
+        self.menu.open = Some(Open::new(target, None, focus));
+        self.sets_reveal = true;
+        self.request_reveal(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Whose menu the selected line has.
+    fn selected_menu(&mut self) -> Option<Target> {
+        if self.permanent_view() {
+            return None;
+        }
+        let id = if self.sets_layout {
+            let items = self.sets.items();
+            match items.get(self.sets.selected_index(&items)?)? {
+                Item::GroupHeader(group) => {
+                    let group = self.sets.groups().get(*group)?;
+                    return Some(Target::Group(group.name.clone()));
+                }
+                Item::Pinned(row) | Item::Clip(row) => {
+                    let row = self.sets.rows().get(*row)?;
+                    row.group.is_none().then_some(row.id)?
+                }
+                _ => return None,
+            }
+        } else if let Some(rows) = self.vm.compact_rows() {
+            let row = rows.get(self.vm.selected)?;
+            row.group.is_none().then_some(row.id)?
+        } else {
+            self.vm.clip_at(self.vm.selected)?.id
+        };
+        Some(if self.marks.len() > 1 {
+            Target::Marked(id)
+        } else {
+            Target::Clip(id)
+        })
+    }
+
     /// The menu of `line`, drawn at its `response` while it is open. A
     /// secondary click opens it. `contents` is told whether this is the menu
     /// of the marked clips.
@@ -135,14 +560,16 @@ impl PopupApp {
         line: Line,
         contents: impl FnOnce(&mut Self, &mut egui::Ui, bool) -> Option<Choice>,
     ) -> Option<Choice> {
+        let ctx = &response.ctx;
         if response.secondary_clicked() {
             self.menu.serial = self.menu.serial.wrapping_add(1);
-            self.menu.open = response.interact_pointer_pos().map(|at| Open {
-                target: Target::of(line),
-                at,
-                pinned: None,
-                seen: true,
-            });
+            let focus = self.menu.last_focus;
+            self.menu.open = response
+                .interact_pointer_pos()
+                .map(|at| Open::new(Target::of(line), Some(at), focus));
+            if let Some(focused) = ctx.memory(egui::Memory::focused) {
+                ctx.memory_mut(|memory| memory.surrender_focus(focused));
+            }
         }
         let open = self.menu.open.as_mut()?;
         if !open.target.is_at(line) {
@@ -150,30 +577,66 @@ impl PopupApp {
         }
         open.seen = true;
         let marked = matches!(open.target, Target::Marked(_));
-        let at = open.pinned.unwrap_or(open.at);
+        if marked && self.marks.len() < 2 {
+            self.dismiss_menu(ctx);
+            return None;
+        }
+        if open.at.is_none() && open.waited < SCROLL_PASSES {
+            // The row has to be in view for the menu to open at it.
+            if response.interact_rect.height() + 1.0 < response.rect.height() {
+                open.waited += 1;
+                response.scroll_to_me(None);
+                ctx.request_repaint();
+                return None;
+            }
+            open.waited = SCROLL_PASSES;
+        }
+        let at = open.pinned.or(open.at);
         let id = egui::Id::unique(("line_menu", self.menu.serial));
-        let shown = egui::Popup::menu(response)
+        let mut popup = egui::Popup::menu(response)
             .id(id)
-            .open_memory(Some(egui::SetOpenCommand::Bool(true)))
-            .at_position(at)
-            .show(|ui| self.menu_body(ui, |app, ui| contents(app, ui, marked)));
-        if !egui::Popup::is_id_open(&response.ctx, id) {
-            self.menu.open = None;
-        } else if let (Some(shown), Some(open)) = (&shown, &mut self.menu.open) {
-            if self.submenu_size != egui::Vec2::ZERO {
-                open.pinned.get_or_insert(shown.response.rect.min);
+            .open_memory(Some(egui::SetOpenCommand::Bool(true)));
+        if let Some(at) = at {
+            popup = popup.at_position(at);
+        }
+        let shown = popup.show(|ui| self.menu_body(ui, |app, ui| contents(app, ui, marked)));
+        let (rect, choice) = shown.map_or((None, None), |shown| {
+            (Some(shown.response.rect), shown.inner)
+        });
+        if choice.is_some() || !egui::Popup::is_id_open(ctx, id) {
+            self.dismiss_menu(ctx);
+        } else if let (Some(rect), Some(open)) = (rect, &mut self.menu.open) {
+            if open.at.is_some() && self.submenu_size != egui::Vec2::ZERO {
+                open.pinned.get_or_insert(rect.min);
             }
         }
-        shown.and_then(|shown| shown.inner)
+        choice
     }
 
     /// After a pass of the list: a menu whose line is gone closes.
-    pub(super) fn end_menu_pass(&mut self) {
+    pub(super) fn end_menu_pass(&mut self, ctx: &egui::Context) {
         let loading = self.compact.loading;
-        if let Some(open) = &mut self.menu.open {
-            if !std::mem::take(&mut open.seen) && !loading {
-                self.menu.close();
+        let Some(open) = &mut self.menu.open else {
+            if !ctx.input(|input| input.pointer.any_down() || input.pointer.any_released()) {
+                self.menu.last_focus = ctx.memory(egui::Memory::focused);
             }
+            return;
+        };
+        open.chosen = None;
+        if std::mem::take(&mut open.seen) {
+            // The row may still be scrolling into view.
+            if !open.drawing.is_empty() {
+                open.entries = std::mem::take(&mut open.drawing);
+                let before = std::mem::replace(&mut open.sub, open.sub_drawing.take());
+                // The mouse can close a submenu the keys are in.
+                if before.is_some() && open.sub.is_none() {
+                    if let Cursor::At(1, _) | Cursor::First(1) = open.cursor {
+                        open.cursor = Cursor::Nothing;
+                    }
+                }
+            }
+        } else if !loading {
+            self.dismiss_menu(ctx);
         }
     }
 
@@ -198,25 +661,25 @@ impl PopupApp {
     /// Draw the entries of a history clip's menu.
     pub(super) fn clip_menu(&mut self, ui: &mut egui::Ui, clip: &MenuClip) -> Option<Choice> {
         let mut choice = None;
-        let entry = |ui: &mut egui::Ui, id: &str| {
-            let clicked = ui.button(strings::text(id)).clicked();
-            if clicked {
+        let entry = |menu: &mut Menu, ui: &mut egui::Ui, id: &str| {
+            let chosen = menu.entry(id, &ui.button(strings::text(id)));
+            if chosen {
                 ui.close();
             }
-            clicked
+            chosen
         };
         let pin = if clip.pinned {
             "popup.unpin"
         } else {
             "popup.pin"
         };
-        if entry(ui, pin) {
+        if entry(&mut self.menu, ui, pin) {
             choice = Some(Choice::Pin(clip.id, clip.pin_to));
         }
-        if entry(ui, "popup.edit") {
+        if entry(&mut self.menu, ui, "popup.edit") {
             choice = Some(Choice::Edit(clip.id));
         }
-        if entry(ui, "popup.make_permanent") {
+        if entry(&mut self.menu, ui, "popup.make_permanent") {
             choice = Some(Choice::MakePermanent(clip.id));
         }
         if let Some((id, target)) = self.macro_menu(ui, clip.id) {
@@ -228,10 +691,10 @@ impl PopupApp {
         if let Some((id, transform)) = self.paste_as_menu(ui, clip.id) {
             choice = Some(Choice::PasteAs(id, transform));
         }
-        if let Some(program) = super::rules_ui::menu_item(ui, clip.source) {
+        if let Some(program) = super::rules_ui::menu_item(ui, &mut self.menu, clip.source) {
             choice = Some(Choice::Rules(program));
         }
-        if entry(ui, "popup.delete") {
+        if entry(&mut self.menu, ui, "popup.delete") {
             choice = Some(Choice::Delete(clip.id));
         }
         if let Some(pick) = self.plugin_menu(ui, clip.id) {
@@ -243,7 +706,6 @@ impl PopupApp {
     /// Do what a menu entry asked for.
     pub(super) fn apply_choice(&mut self, choice: Choice) {
         // The menu is closed: its room must not add to what comes next.
-        self.menu.close();
         self.menu_size = None;
         match choice {
             Choice::Pin(id, pinned) => self.send(UiCmd::PinClip(id, pinned)),

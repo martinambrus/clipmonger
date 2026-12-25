@@ -8725,3 +8725,6 @@ mod plugin_menu_cases;
 
 #[path = "menu_cases/clip.rs"]
 mod clip_menu_cases;
+
+#[path = "menu_cases/keys.rs"]
+mod menu_key_cases;

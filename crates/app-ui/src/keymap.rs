@@ -80,6 +80,8 @@ pub enum Action {
     Row(u8),
     /// Mark or unmark the selected history clip, to paste or delete several.
     Select,
+    /// Open the menu of the selected line.
+    Menu,
     /// Search text typed by the user.
     TypeChar(char),
     /// No bound action.
@@ -96,6 +98,7 @@ pub const CONFIG_ACTIONS: &[(&str, Action)] = &[
     ("edit", Action::Edit),
     ("pin", Action::Pin),
     ("select", Action::Select),
+    ("menu", Action::Menu),
     ("refresh", Action::Refresh),
     ("navigate_up", Action::NavigateUp),
     ("navigate_down", Action::NavigateDown),
@@ -134,13 +137,23 @@ fn select_chord() -> (String, bool, bool, bool, bool) {
     ("space".to_string(), true, false, false, false)
 }
 
-/// The default chord of an action added after keys became configurable: it
-/// gives way to a configuration that already uses it.
-fn yielding_chord(action: Action) -> Option<(String, bool, bool, bool, bool)> {
+/// The default chords of [`Action::Menu`]: Shift+F10 and the menu key.
+fn menu_chords() -> [(String, bool, bool, bool, bool); 2] {
+    [
+        ("f10".to_string(), false, false, true, false),
+        ("menu".to_string(), false, false, false, false),
+    ]
+}
+
+/// The default chords of an action added after keys became configurable: they
+/// give way to a configuration that already uses them. The first is the one
+/// Settings shows.
+pub(crate) fn yielding_chords(action: Action) -> Vec<(String, bool, bool, bool, bool)> {
     match action {
-        Action::Row(n) => Some(row_chord(n)),
-        Action::Select => Some(select_chord()),
-        _ => None,
+        Action::Row(n) => vec![row_chord(n)],
+        Action::Select => vec![select_chord()],
+        Action::Menu => menu_chords().to_vec(),
+        _ => Vec::new(),
     }
 }
 
@@ -209,6 +222,9 @@ impl Keymap {
             map.bindings.insert(row_chord(n), Action::Row(n));
         }
         map.bindings.insert(select_chord(), Action::Select);
+        for chord in menu_chords() {
+            map.bindings.insert(chord, Action::Menu);
+        }
         map
     }
 
@@ -270,7 +286,7 @@ impl Keymap {
         // chords in any order. Row keys and Select come last: they give way
         // to a configuration that already uses their chord.
         map.bindings.retain(|_, bound| {
-            yielding_chord(*bound).is_none()
+            yielding_chords(*bound).is_empty()
                 && overrides.iter().all(|(_, action, _)| action != bound)
         });
         for (index, (_, action, event)) in overrides.iter().enumerate() {
@@ -278,11 +294,10 @@ impl Keymap {
                 .map_err(|reason| (index, reason))?;
         }
         for (_, action) in CONFIG_ACTIONS {
-            let Some(chord) = yielding_chord(*action) else {
-                continue;
-            };
             if overrides.iter().all(|(_, other, _)| other != action) {
-                map.bindings.entry(chord).or_insert(*action);
+                for chord in yielding_chords(*action) {
+                    map.bindings.entry(chord).or_insert(*action);
+                }
             }
         }
         Ok(map)
@@ -295,8 +310,9 @@ impl Keymap {
             .iter()
             .filter(|(_, bound)| **bound == action)
             .map(|(chord, _)| chord)
-            // An action bound twice reports the same chord every time.
-            .min()
+            // An action bound twice reports the same chord every time: the
+            // menu's is the one that every keyboard has.
+            .min_by_key(|chord| (chord.0 == "menu", *chord))
             .map(|(key, ctrl, alt, shift, super_key)| KeyEvent {
                 key: key.clone(),
                 ctrl: *ctrl,
