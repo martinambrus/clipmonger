@@ -17,7 +17,7 @@ pub use driver::{run, Limits};
 /// The argument that makes a program serve as the script host.
 pub const HOST_ARGUMENT: &str = "__script-host";
 
-/// Stack of the thread the engine runs on; the engine's own limit is far lower.
+/// Stack of the thread the engine runs on; the engine's own limit is a quarter.
 const THREAD_STACK: usize = 4 << 20;
 
 /// Most bytes a script may paste in total, or hand over at once.

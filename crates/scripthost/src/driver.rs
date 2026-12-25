@@ -28,7 +28,8 @@ const POLL: Duration = Duration::from_millis(20);
 pub struct Limits {
     /// Most bytes the engine may hold.
     pub memory: usize,
-    /// Most bytes of stack the script may use.
+    /// Most bytes of stack the script may use. An unoptimised Windows build
+    /// needs more than 2.5 KB for each call.
     pub stack: usize,
     /// Most running time; the time the actions take does not count.
     pub time: Duration,
@@ -40,7 +41,7 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             memory: 32 << 20,
-            stack: 256 << 10,
+            stack: 1 << 20,
             time: Duration::from_secs(5),
             startup: Duration::from_secs(10),
         }
