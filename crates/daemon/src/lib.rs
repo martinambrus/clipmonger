@@ -5623,6 +5623,15 @@ impl DaemonState {
         transfer: &T,
         log: impl FnMut(&str),
     ) -> Result<bool, IpcError> {
+        if event.is_emptied() {
+            // Something may have been put there since, and is reported next.
+            if !self.xwayland_mirror(origin)
+                && !transfer.formats().is_ok_and(|formats| !formats.is_empty())
+            {
+                self.clipboard_found_empty();
+            }
+            return Ok(false);
+        }
         self.live.forget_note();
         let stored = self.capture_event_read(origin, event, transfer, log);
         if matches!(stored, Ok(true))
@@ -7177,6 +7186,17 @@ impl DaemonState {
             // The extension does not report our own writes.
             if !initial {
                 self.clipboard_withheld();
+            }
+            return Ok(serde_json::json!({"accepted": false}));
+        }
+        // The extension's word that there is nothing to take, with no copy.
+        if let Some(nothing) = event.get("nothing").and_then(Value::as_str) {
+            if !initial {
+                match nothing {
+                    "emptied" => self.clipboard_found_empty(),
+                    "unsupported" => self.clipboard_withheld(),
+                    _ => return Err(invalid_report_metadata()),
+                }
             }
             return Ok(serde_json::json!({"accepted": false}));
         }

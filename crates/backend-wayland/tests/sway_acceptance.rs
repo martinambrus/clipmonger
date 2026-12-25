@@ -31,7 +31,9 @@ use clipmonger_backend_wayland::{
     probe_current, PasteOutcome, WlMonitor, WlMonitorOpts, WlPaste, WlTransfer,
 };
 use clipmonger_platform::traits::{ClipboardMonitor, ClipboardTransfer, PasteEngine};
-use clipmonger_platform::types::{CaptureOrigin, Error as PlatformError, PasteStrategy};
+use clipmonger_platform::types::{
+    CaptureEvent, CaptureOrigin, Error as PlatformError, PasteStrategy,
+};
 use wl_clipboard_rs::copy::{
     self as peer_copy, ClipboardType as CopyClipboardType, MimeSource, MimeType as CopyMimeType,
     Options as CopyOptions, Seat as CopySeat, ServeRequests, Source as CopySource,
@@ -388,12 +390,12 @@ fn t604_password_hint_skip() {
 }
 
 // ---------------------------------------------------------------------------
-// T-604: clear produces no capture event
+// T-604: clear produces the emptied event alone
 // ---------------------------------------------------------------------------
 
 #[test]
-fn t604_clear_no_event() {
-    let Some((_guard, _sway)) = fixture("t604_clear_no_event") else {
+fn t604_clear_reports_emptied() {
+    let Some((_guard, _sway)) = fixture("t604_clear_reports_emptied") else {
         return;
     };
     let mut monitor =
@@ -410,8 +412,8 @@ fn t604_clear_no_event() {
     peer_clear().expect("peer clear");
     let events = drain_monitor(&mut monitor, Duration::from_millis(1500));
     assert!(
-        events.is_empty(),
-        "Cleared must emit NO CaptureEvent, got {events:?}"
+        !events.is_empty() && events.iter().all(CaptureEvent::is_emptied),
+        "Cleared must report only that the clipboard is empty, got {events:?}"
     );
 }
 

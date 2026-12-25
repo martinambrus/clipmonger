@@ -538,6 +538,10 @@ export class CaptureRelay {
   /** While our own empty text is being written, and its generation. */
   private emptying = false;
   private emptied: number | null = null;
+  /** The owner generation of a paste's write, and what it wrote. */
+  private ownWrite: { generation: number; families: string[] } | null = null;
+  /** The owner generation already reported as holding nothing to take. */
+  private nothingReported: number | null = null;
   private get ownerGeneration(): number { return this.privacyMemory.ownerGeneration; }
   private set ownerGeneration(value: number) { this.privacyMemory.ownerGeneration = value; }
   private get refusedSource(): CapturePrivacyMemory['refusedSource'] { return this.privacyMemory.refusedSource; }
@@ -638,6 +642,7 @@ export class CaptureRelay {
     // Shell's write has already changed the owner. A paste into a denylisted
     // program must not be reported as a copy it made.
     this.refusalReported = this.ownerGeneration;
+    this.ownWrite = { generation: this.ownerGeneration, families: offers.map(offer => contentFamily(offer.mime)) };
     this.diff.markSelfWrite(hashed, Date.now());
   }
 
@@ -923,6 +928,34 @@ export class CaptureRelay {
     }
   }
 
+  /** Tell the daemon that the clipboard holds nothing it can take, so that an
+   * earlier write of ours no longer counts as its content. */
+  private async reportNothing(nothing: 'emptied' | 'unsupported', generation: number, initial: boolean,
+    mimes: string[], ready: () => boolean): Promise<void> {
+    if (generation !== this.ownerGeneration || this.nothingReported === generation) return;
+    // What was there at the start is no change, and GNOME's kept copy stands
+    // for the one it was made from.
+    const source = this.privacyMemory.copySource;
+    const kept = source?.generation === generation
+      && (source.focus?.afterQuit === true || source.kept !== undefined || source.retainedSeen !== undefined);
+    // Without owner signals the generation stands still, so a write of ours is
+    // known by what is listed.
+    const ours = this.ownWrite?.generation === generation && (this.selectionHandler !== null
+      || mimes.some(mime => this.ownWrite!.families.includes(contentFamily(mime))));
+    if (initial) this.nothingReported = generation;
+    if (initial || kept || ours || !ready()) return;
+    const fingerprint = `nothing:${generation}`;
+    const report = this.beginReport(fingerprint, false, generation);
+    const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
+      clip: newClipId(), origin: 'Clipboard', source_app: null, sensitive: false, nothing, offers: [], truncated: [], initial: false,
+    }, {}, report.reportKey)));
+    if (!delivered) return;
+    this.nothingReported = generation;
+    this.pendingReport = null;
+    // The same content copied again is a copy the daemon has to hear of.
+    this.diff.forget();
+  }
+
   private armUncertainText(generation: number, key: string | null = null): void {
     // Several unread copies share one refusal. Recovering just one cannot
     // identify the others, so only a single arming owner can lift it early.
@@ -1086,6 +1119,11 @@ export class CaptureRelay {
           this.unlistedLogged = true;
           // Leave the copy as it was found for the next poll.
           if (ownerGeneration === this.ownerGeneration) this.initialCapture = initial;
+          const waiting = !this.diff.skipUnlisted && this.selectionHandler !== null
+            && GLib.get_monotonic_time() - this.unlisted!.since < LISTING_TIMEOUT_US;
+          // A copy that was handled before its list went missing is still known.
+          if (!waiting && this.privacyMemory.handled?.generation !== ownerGeneration)
+            await this.reportNothing('unsupported', ownerGeneration, initial, [], readyAfterRead);
           return;
         }
       } else {
@@ -1242,7 +1280,11 @@ export class CaptureRelay {
         // Without a text identity, rich text could still carry the password.
         // Keep pictures and file lists; custom text formats need the same care.
         selected = selected.filter(mime => !this.mayCarryPassword(mime));
-        if (selected.length === 0) { markHandled(null); return; }
+        if (selected.length === 0) {
+          markHandled(null);
+          await this.reportNothing(mimes.length === 0 ? 'emptied' : 'unsupported', ownerGeneration, initial, mimes, readyAfterRead);
+          return;
+        }
       }
       // A producer can change its advertised formats without a new owner.
       // Keep at most the formats this poll can actually report. Expired
@@ -1436,7 +1478,14 @@ export class CaptureRelay {
       // Only an empty fallback needs more text reads; a known copy is already covered.
       if (exhaustedText && (decision.kind === 'Report' || (decision.kind === 'Ignore' && decision.reason !== 'empty')))
         this.exhaustedTextOwner = ownerGeneration;
-      if (decision.kind === 'Report') {
+      const empty = decision.kind === 'Ignore' && decision.reason === 'empty';
+      // Without owner signals one generation can be emptied more than once.
+      if (!empty && this.selectionHandler === null) this.nothingReported = null;
+      if (empty) {
+        // Formats that were never listed are unknown, even if none answered.
+        await this.reportNothing(mimes.length === 0 && this.unlisted === null ? 'emptied' : 'unsupported',
+          ownerGeneration, initial, mimes, readyAfterRead);
+      } else if (decision.kind === 'Report') {
         const report = this.beginReport(decision.fingerprint, initial && ownerGeneration === this.ownerGeneration, ownerGeneration);
         let answered = false;
         let reply: unknown;
@@ -1465,7 +1514,7 @@ export class CaptureRelay {
           if (recopy && this.recopyFrom !== null && this.recopyFrom <= ownerGeneration) this.recopyFrom = null;
           this.pendingReport = null;
         }
-      } else if (decision.kind === 'Ignore' && decision.reason !== 'empty' && this.unansweredGeneration !== ownerGeneration
+      } else if (decision.kind === 'Ignore' && this.unansweredGeneration !== ownerGeneration
         && this.privacyMemory.handled?.generation !== ownerGeneration) {
         const before = this.privacyMemory.handled;
         markFinished();

@@ -107,6 +107,36 @@ pub struct CaptureEvent {
     pub ignored_app: bool,
 }
 
+/// The one offer of [`CaptureEvent::emptied`].
+const EMPTIED_MARKER: &str = "application/x-clipmonger-emptied";
+
+impl CaptureEvent {
+    /// The clipboard was left empty. Not a copy: there is nothing to read.
+    #[must_use]
+    pub fn emptied() -> Self {
+        Self {
+            source_apps: Vec::new(),
+            native_sequence: None,
+            initial: false,
+            selection_indicator: None,
+            offers: vec![FormatOffer {
+                mime: EMPTIED_MARKER.to_string(),
+                bytes_hint: None,
+            }],
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+            ignored_app: false,
+        }
+    }
+
+    /// Whether this is [`Self::emptied`].
+    #[must_use]
+    pub fn is_emptied(&self) -> bool {
+        self.origin == CaptureOrigin::Clipboard
+            && matches!(&self.offers[..], [offer] if offer.mime == EMPTIED_MARKER)
+    }
+}
+
 /// Multi-format clipboard payload: `(mime, bytes)` pairs.
 pub type PayloadMap = Vec<(String, Vec<u8>)>;
 

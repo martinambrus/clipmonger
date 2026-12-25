@@ -181,6 +181,19 @@ impl DaemonState {
         });
     }
 
+    /// Somebody else left the clipboard empty. It is no copy, so only this
+    /// record changes; a write of ours under way is newer.
+    pub(crate) fn clipboard_found_empty(&self) {
+        let mut record = lock(&self.live.record);
+        if !matches!(record.left, Some(Left::Writing(_))) {
+            record.left = Some(Left::Written {
+                write: record.writes,
+                payloads: cleared_payloads(),
+                clips: Vec::new(),
+            });
+        }
+    }
+
     /// A copy was stored, which the captures describe.
     pub(crate) fn clipboard_stored(&self) {
         let mut record = lock(&self.live.record);

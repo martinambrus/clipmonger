@@ -299,6 +299,11 @@ function fixture(failedHook = false, diff = new PollDiff()) {
 function t34Sent(frames: Envelope[]): Envelope[] {
   return frames.filter(frame => (frame.params as any)?.event?.refused !== 'app');
 }
+/** The reports of a copy, leaving out the word that there is nothing to take,
+ * which carries nothing either. */
+function copies(frames: Envelope[]): Envelope[] {
+  return frames.filter(frame => !(frame.params as any)?.event?.nothing);
+}
 function flags(frames: Envelope[]): boolean[] {
   return frames.filter(f => f.method === 'capture.report').map(f => (f.params as { event: { initial: boolean } }).event.initial);
 }
@@ -5409,14 +5414,14 @@ for (const mode of ['unsupported-hint', 'unsupported-reoffer', 'failed-text', 'f
       mimeRead = () => [mode === 'unsupported-hint' ? 'text/plain;charset=unknown-charset' : 'text/plain;charset=utf-8',
         ...(mode === 'unsupported-hint' ? ['text/html', 'text/rtf'] : []), PASSWORD_HINT_MIME];
       text = 'private text'; await f.poll();
-      const before = f.frames.length;
+      const before = copies(f.frames).length;
       mimeRead = () => [...(mode === 'html-only' ? [] : [mode === 'failed-exact' ? exact
         : mode.startsWith('unsupported') ? 'text/plain;charset=unknown-charset' : 'text/plain;charset=utf-8']), 'text/html', 'text/rtf'];
       ownerChanged!();
       boundedTransfer = (_type: number, _target: string, _bound: number, _stream: any, _cancel: any, done: any) => done(null, { ok: false });
       textRead = done => done(null);
       for (let poll = 0; poll < 6; poll++) await f.poll();
-      assert.equal(f.frames.length, before, 'unidentified text cannot expose rich text or metadata');
+      assert.equal(copies(f.frames).length, before, 'unidentified text cannot expose rich text or metadata');
       assert.deepEqual(contentReads, [], 'companions must not even be read');
     } finally { f.relay.stop(); }
   });
@@ -5613,7 +5618,7 @@ for (const mime of ['image/png', 'text/uri-list', 'text/html', 'application/rtf'
       text = 'private text'; await f.poll();
       mimeRead = () => [mime]; ownerChanged!(); await f.poll();
       const markup = mime === 'text/html' || mime === 'application/rtf';
-      assert.equal(f.frames.length, markup ? 1 : 2);
+      assert.equal(copies(f.frames).length, markup ? 1 : 2);
       assert.deepEqual(contentReads, markup ? [] : [mime]);
     } finally { f.relay.stop(); }
   });
@@ -5859,7 +5864,7 @@ for (const markup of ['text/html', 'text/rtf', 'application/rtf', 'text/markdown
         text = 'private text'; await f.poll();
         mimeRead = () => picture ? ['image/png', markup] : [markup]; ownerChanged!();
         await f.poll(); await f.poll();
-        assert.equal(f.frames.length, picture ? 2 : 1);
+        assert.equal(copies(f.frames).length, picture ? 2 : 1);
         assert.deepEqual(contentReads, picture ? ['image/png'] : []);
         if (picture) assert.deepEqual(Object.keys(payloadMap((f.frames[1].params as any).payloads)), ['image/png']);
       } finally { f.relay.stop(); }
@@ -6086,7 +6091,7 @@ for (const markup of ['Application/RTF', 'APPLICATION/RTF;charset=utf-8', 'TeXt/
         text = 'private text'; await f.poll();
         mimeRead = () => picture ? ['image/png', markup] : [markup]; ownerChanged!();
         await f.poll(); await f.poll();
-        assert.equal(f.frames.length, picture ? 2 : 1);
+        assert.equal(copies(f.frames).length, picture ? 2 : 1);
         assert.deepEqual(contentReads, picture ? ['image/png'] : [], 'mixed-case markup must never be read');
         if (picture) assert.deepEqual(Object.keys(payloadMap((f.frames[1].params as any).payloads)), ['image/png']);
       } finally { f.relay.stop(); }
@@ -7451,7 +7456,7 @@ test('t34 a copy made in the popup and seen in another window names both real wi
 });
 
 const t34Reports = (frames: Envelope[]): any[] =>
-  frames.filter(frame => frame.method === 'capture.report').map(frame => frame.params as any);
+  copies(frames).filter(frame => frame.method === 'capture.report').map(frame => frame.params as any);
 function t34Denied(name: string, run: (f: ReturnType<typeof fixture>) => Promise<void>): void {
   test(`t34 an ignored app: ${name}`, async () => {
     const f = fixture(false, new PollDiff({ denylist: ['private-editor'] }));
@@ -7563,14 +7568,14 @@ t34Unlisted('with the setting on nothing is asked for', async t => {
   ownerChanged!(); await t.settle(); t.wait(60000); await t.f.poll();
   assert.deepEqual(t.asked, []);
   assert.equal(textReads, 0);
-  assert.equal(t.f.frames.length, 0);
+  assert.equal(copies(t.f.frames).length, 0);
 }, { skip: true });
 for (const skip of [false, true]) {
   t34Unlisted(`a marked password whose formats arrive late is refused, skip=${skip}`, async t => {
     ownerChanged!(); await t.f.poll();
     t.wait(1000);
     mimeRead = () => ['text/plain', PASSWORD_HINT_MIME]; await t.f.poll();
-    assert.equal(t.f.frames.length, 1);
+    assert.equal(copies(t.f.frames).length, 1);
     assert.equal(t34Reports(t.f.frames)[0].event.sensitive, true);
     assert.deepEqual(t34Payloads(t.f.frames), [{}]);
   }, { skip });
@@ -7600,9 +7605,9 @@ t34Unlisted('an unanswered request for the password mark reads nothing', async t
   assert.ok(watchdog, 'the request has a watchdog');
   timers.delete(watchdog[0]); watchdog[1].fn(); await poll;
   assert.deepEqual(t.asked.map(([target]) => target), [PASSWORD_HINT_MIME]);
-  assert.equal(t.f.frames.length, 0);
+  assert.equal(copies(t.f.frames).length, 0);
   delete t.offered[PASSWORD_HINT_MIME]; await t.f.poll();
-  assert.equal(t.f.frames.length, 1);
+  assert.equal(copies(t.f.frames).length, 1);
 });
 /** Answers each named request the way one kind of source does. */
 function t34Source(t: T34Unlisted, absent: (target: string) => { bytes?: Uint8Array; error?: Error; ok?: boolean }): void {
@@ -7650,7 +7655,7 @@ for (const [shape, answer] of [
     ownerChanged!(); await t.settle(); await t.f.poll();
     assert.deepEqual([...new Set(t.asked.map(([target]) => target))], [PASSWORD_HINT_MIME]);
     assert.equal(textReads, 0);
-    assert.equal(t.f.frames.length, 0);
+    assert.equal(copies(t.f.frames).length, 0);
     // A later poll asks again and can settle it.
     t34Source(t, () => ({ ok: true }));
     await t.f.poll();
@@ -7682,7 +7687,7 @@ t34Unlisted('an unknown answer to the made-up name reads nothing', async t => {
   ownerChanged!(); await t.settle(); await t.f.poll();
   assert.ok(t.asked.every(([target]) => target === PASSWORD_HINT_MIME || target === 'application/x-clipmonger-probe'));
   assert.equal(textReads, 0);
-  assert.equal(t.f.frames.length, 0);
+  assert.equal(copies(t.f.frames).length, 0);
 });
 for (const [shape, mark, stored] of [['no bytes object', null, 0], ['empty bytes', new Uint8Array(), 1]] as const) {
   t34Unlisted(`without bounded transfers, a mark answered with ${shape} stores ${stored}`, async t => {
@@ -7692,7 +7697,7 @@ for (const [shape, mark, stored] of [['no bytes object', null, 0], ['empty bytes
       : mime === 'text/plain' ? { get_data: () => t34Bytes('unlisted text') } : { get_data: () => new Uint8Array() });
     textRead = done => done('unlisted text');
     ownerChanged!(); await t.settle();
-    assert.equal(t.f.frames.length, stored);
+    assert.equal(copies(t.f.frames).length, stored);
   });
 }
 t34Unlisted('a new owner waits for its own timeout', async t => {
@@ -7742,12 +7747,12 @@ t34Unlisted('an empty list is an empty copy', async t => {
   mimeRead = () => [];
   ownerChanged!(); await t.settle();
   assert.deepEqual(t.asked, []);
-  assert.equal(t.f.frames.length, 0);
+  assert.deepEqual(nothingSent(t.f.frames), ['emptied']);
 });
 t34Unlisted('without owner signals nothing is read', async t => {
   await t.settle(); t.wait(60000); await t.f.poll();
   assert.deepEqual(t.asked, []);
-  assert.equal(t.f.frames.length, 0);
+  assert.equal(copies(t.f.frames).length, 0);
 }, { noSignal: true });
 
 test('t34 the setting is off only when the daemon says so', () => {
@@ -7876,4 +7881,69 @@ test('a copy, and its owner quitting, write no log line naming a program', async
     assert.equal(f.frames.length, 1);
     assert.deepEqual(messages.filter(message => !message.startsWith('clipmonger: clipboard read (')), []);
   } finally { f.relay.stop(); }
+});
+
+function nothingSent(frames: Envelope[]): Array<string | undefined> {
+  return frames.filter(f => f.method === 'capture.report').map(f => (f.params as any).event.nothing);
+}
+
+t26Test('an emptied clipboard is reported once per owner, with nothing of it', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t26Copy([]); await f.poll(); await f.poll();
+  assert.deepEqual(nothingSent(f.frames), [undefined, 'emptied']);
+  const { event, payloads } = f.frames[1].params as any;
+  assert.deepEqual([event.offers, event.truncated, event.sensitive, event.initial], [[], [], false, false]);
+  assert.deepEqual(payloads, {});
+  t26Copy([T26_TEXT]); await f.poll();
+  assert.equal(f.frames.length, 3, 'the same text copied again is reported');
+});
+
+t26Test('a copy with no format to take is reported as unsupported', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t26Copy(['application/x-private']); await f.poll(); await f.poll();
+  assert.deepEqual(nothingSent(f.frames), [undefined, 'unsupported']);
+});
+
+t26Test('a copy whose formats are never listed is reported as unsupported', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  nativeMimeTypes = null; mimeRead = () => null as unknown as string[]; t26Emit({});
+  await f.poll(); await f.poll();
+  assert.deepEqual(nothingSent(f.frames), [undefined, 'unsupported']);
+});
+
+t26Test('formats left out for a remembered password are reported too', async f => {
+  t26Copy([T26_TEXT, PASSWORD_HINT_MIME]); await f.poll();
+  t26Copy(['text/html']); await f.poll();
+  t26Copy([]); await f.poll();
+  assert.deepEqual(nothingSent(f.frames), [undefined, 'unsupported', 'emptied']);
+});
+
+t26Test('what was already there at the start is not reported as nothing', async f => {
+  mimeRead = () => [];
+  await f.poll(); await f.poll();
+  assert.equal(f.frames.length, 0);
+});
+
+t26Test('our own write is never reported as nothing', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t26Copy(['image/x-unconfigured']);
+  f.relay.markSelfWrite([{ mime: 'image/x-unconfigured', bytes: new Uint8Array([1]) }]);
+  await f.poll(); await f.poll();
+  assert.equal(f.frames.length, 1);
+});
+
+t26Test('a kept copy is never reported as nothing', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t26Quit('application/x-private'); await f.poll(); await f.poll();
+  assert.equal(f.frames.length, 1);
+});
+
+t26Test('nothing is reported once the daemon can be reached', async f => {
+  await t26Reported(f, [T26_TEXT]);
+  t26Ipc(f).captureReady = false;
+  t26Copy([]); await f.poll();
+  assert.equal(f.frames.length, 1);
+  t26Ipc(f).captureReady = true;
+  await f.poll();
+  assert.deepEqual(nothingSent(f.frames), [undefined, 'emptied']);
 });
