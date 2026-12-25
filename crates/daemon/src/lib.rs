@@ -3887,13 +3887,14 @@ impl DaemonState {
             })
         });
         let result = write();
-        if result.is_err() {
-            if let Some(id) = id {
-                if let Ok(mut registry) = self.self_writes.lock() {
-                    registry.cancel_tracked(id);
-                }
+        if let (Some(id), Ok(mut registry)) = (id, self.self_writes.lock()) {
+            if result.is_ok() {
+                registry.completed(id);
+            } else {
+                registry.cancel_tracked(id);
             }
-        } else if let Some(number) = number {
+        }
+        if let (true, Some(number)) = (result.is_ok(), number) {
             // For X11 `payloads` is the projection of what is written.
             let written = alternate.filter(|_| origin == "x11").unwrap_or(payloads);
             self.wrote_clipboard(number, written);
