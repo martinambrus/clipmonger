@@ -326,11 +326,12 @@ fn a_list_of_setting_changes_uses_the_words_of_the_settings() {
     let word = crate::strings::text;
     let delivery = format!("{} → {}", word("delivery.type"), word("delivery.clipboard"));
     assert!(window.shows(&delivery), "{:#?}", window.texts());
-    assert!(
-        window.shows("font_scale 1.5, mode light → "),
-        "{:#?}",
-        window.texts()
+    let theme = format!(
+        "{}, {} 1.5 → ",
+        word("config.theme_light"),
+        word("config.font_scale")
     );
+    assert!(window.shows(&theme), "{:#?}", window.texts());
 }
 
 /// A reset window showing the list `reply`.
