@@ -40,7 +40,7 @@ use stub as os;
 
 pub use autostart::{remove_stale_agent, MacAutostart, BUNDLE_ID};
 pub use caps::PasteboardAccess;
-pub use foreground::{pid_of, MacForeground, RunningApp};
+pub use foreground::{pid_of, FocusedWindow, MacForeground, RunningApp};
 pub use hotkeys::MacHotkeys;
 pub use live::MacLive;
 pub use monitor::{MacMonitor, MonitorOpts};

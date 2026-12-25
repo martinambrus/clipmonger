@@ -9,6 +9,7 @@ use clipmonger_platform::traits::ForegroundApp;
 use clipmonger_platform::types::{Affinity, AppId, Error, PasteTarget, PlatformHandle, Result};
 
 use crate::os;
+pub use crate::os::FocusedWindow;
 
 /// A running application.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +201,16 @@ impl MacForeground {
     #[must_use]
     pub fn focused_pid() -> Option<i32> {
         os::ax_focused_app_pid().or_else(Self::frontmost_pid)
+    }
+
+    /// The window of the application `pid` that takes its keys, if it
+    /// has one.
+    ///
+    /// # Errors
+    ///
+    /// When the application does not say.
+    pub fn focused_window(pid: i32) -> Result<Option<FocusedWindow>> {
+        os::ax_focused_window(pid)
     }
 
     /// The frontmost application: the one with the keyboard focus, asked live
