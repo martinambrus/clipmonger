@@ -399,6 +399,37 @@ pub(crate) fn mark_reader(conn: &RustConnection, atoms: &Atoms, win: Window) {
     );
 }
 
+/// Mark `win` as a window this process serves selections from, so that a late
+/// report of our own write is not taken for what the window holds now.
+pub(crate) fn mark_writer(conn: &RustConnection, atoms: &Atoms, win: Window) -> Result<()> {
+    let cookie = xproto::change_property(
+        conn,
+        PropMode::REPLACE,
+        win,
+        atoms.writer,
+        AtomEnum::CARDINAL,
+        32,
+        1,
+        &std::process::id().to_ne_bytes(),
+    )
+    .map_err(|e| Error::Io(format!("x11 change_property failed: {e}")))?;
+    check_in_time(conn, cookie, "mark_writer")
+}
+
+/// Whether this process marked `win` with [`mark_writer`]. An unanswered query
+/// is an error, as the answer decides whether content is read.
+pub(crate) fn is_own_writer(conn: &RustConnection, atoms: &Atoms, win: Window) -> Result<bool> {
+    xproto::get_property(conn, false, win, atoms.writer, AtomEnum::CARDINAL, 0, 1)
+        .ok()
+        .and_then(|cookie| reply_before(conn, cookie, Instant::now() + TRANSFER_TIMEOUT))
+        .map(|reply| {
+            reply
+                .value32()
+                .is_some_and(|mut value| value.next() == Some(std::process::id()))
+        })
+        .ok_or_else(|| Error::Unavailable("x11 writer mark query failed".to_string()))
+}
+
 fn is_reader(conn: &RustConnection, atoms: &Atoms, win: Window) -> bool {
     xproto::get_property(conn, false, win, atoms.reader, AtomEnum::CARDINAL, 0, 1)
         .ok()
@@ -447,6 +478,8 @@ pub(crate) struct Atoms {
     pub net_supporting_wm_check: Atom,
     /// Set on the windows we read selections into; see [`mark_reader`].
     pub reader: Atom,
+    /// Set on the windows we serve selections from; see [`mark_writer`].
+    pub writer: Atom,
 }
 
 impl Atoms {
@@ -489,6 +522,7 @@ impl Atoms {
             gtk_application_id: atom(b"_GTK_APPLICATION_ID")?,
             net_supporting_wm_check: atom(b"_NET_SUPPORTING_WM_CHECK")?,
             reader: atom(b"_CLIPMONGER_READER")?,
+            writer: atom(b"_CLIPMONGER_WRITER")?,
         })
     }
 
