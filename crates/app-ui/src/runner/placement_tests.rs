@@ -43,6 +43,8 @@ struct Rig {
     app: PopupApp,
     popup: egui::Context,
     events: mpsc::Sender<UiEvent>,
+    /// Of the monitor the popup opens on.
+    destination_scale: f64,
     _cmds: mpsc::Receiver<UiCmd>,
     // Last, so that it drops after the app.
     profile: crate::test_dir::TestDir,
@@ -81,6 +83,7 @@ impl Rig {
             app,
             popup: egui::Context::default(),
             events,
+            destination_scale: 1.0,
             _cmds: cmd_rx,
             profile: guard,
         };
@@ -120,7 +123,14 @@ impl Rig {
                 .remove(&egui::ViewportId::ROOT)
                 .unwrap_or_default()
         };
-        let pixels_per_point = self.popup.pixels_per_point();
+        // As the window system reads a position: macOS in points of the monitor
+        // it is on, the others in pixels.
+        #[allow(clippy::cast_possible_truncation)]
+        let pixels_per_point = if cfg!(target_os = "macos") {
+            self.popup.zoom_factor() * self.destination_scale as f32
+        } else {
+            self.popup.pixels_per_point()
+        };
         commands
             .into_iter()
             .filter_map(|command| match command {
@@ -134,6 +144,7 @@ impl Rig {
     }
 
     fn deliver(&mut self, context: DesktopContext) {
+        self.destination_scale = context.destination_scale;
         assert!(deliver_desktop_context(&mut self.app, || Some(context)));
     }
 
