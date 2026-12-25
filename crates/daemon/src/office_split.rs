@@ -118,6 +118,10 @@ pub(super) fn deferred_picture<'a, T: ClipboardTransfer, F: FnMut(&str)>(
                 picture_skipped("selection_changed");
                 return Ok(OfficePicture::default());
             }
+            if !event.sensitive && transfer.capture_marked_secret(event) {
+                picture_skipped("password_marked");
+                return Ok(OfficePicture::default());
+            }
             Ok(picture)
         })),
         ..CaptureExtras::default()

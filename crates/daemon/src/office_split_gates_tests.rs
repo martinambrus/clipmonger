@@ -12,6 +12,8 @@ struct ProbeTransfer {
     change_on: &'static str,
     failure: RefCell<Option<Error>>,
     missing_indicator: bool,
+    /// A password takes the clipboard while the picture is read.
+    marked_on_picture: bool,
 }
 impl ProbeTransfer {
     fn new(change_on: &'static str, failure: Option<Error>) -> Self {
@@ -22,6 +24,7 @@ impl ProbeTransfer {
             change_on,
             failure: RefCell::new(failure),
             missing_indicator: false,
+            marked_on_picture: false,
         }
     }
 }
@@ -54,6 +57,9 @@ impl ClipboardTransfer for ProbeTransfer {
         self.indicator_queries.set(self.indicator_queries.get() + 1);
         (!self.missing_indicator)
             .then(|| format!("{selection:?}:owner:10-ts:{}", self.changed.get()))
+    }
+    fn capture_marked_secret(&self, _: &CaptureEvent) -> bool {
+        self.marked_on_picture && self.image_reads.get() > 0
     }
 }
 fn probe_event() -> CaptureEvent {
@@ -478,6 +484,29 @@ fn office_split_matching_selection_keeps_picture() {
     assert_eq!(clips.len(), 2);
     assert_eq!(clips[1].formats, ["image/png"]);
     assert_eq!(transfer.image_reads.get(), 1);
+}
+
+#[test]
+fn office_split_password_taking_over_during_the_picture_read_drops_the_picture() {
+    for origin in ["x11", "wayland", "windows", "macos"] {
+        for marked in [true, false] {
+            let (_dir, state) = tests::fresh_state("office-split-marked-picture");
+            configure(&state, &["soffice"]);
+            let mut transfer = ProbeTransfer::new("", None);
+            transfer.marked_on_picture = marked;
+            assert!(state
+                .capture_event(origin, &probe_event(), &transfer, |_| {})
+                .unwrap());
+            assert_eq!(transfer.image_reads.get(), 1, "{origin}: marked={marked}");
+            let formats: Vec<_> = rows(&state).into_iter().map(|clip| clip.formats).collect();
+            let expected: &[&[&str]] = if marked {
+                &[&["text/plain"]]
+            } else {
+                &[&["text/plain"], &["image/png"]]
+            };
+            assert_eq!(formats, expected, "{origin}: marked={marked}");
+        }
+    }
 }
 
 #[test]
