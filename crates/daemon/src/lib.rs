@@ -4116,41 +4116,48 @@ impl DaemonState {
         true
     }
 
-    /// The newest clip as one plain-text payload. Refused when the latest
-    /// clipboard copy was not stored (the clipboard then holds something else, maybe
-    /// a password) and when the clip has no text or file list.
+    /// The clip on the clipboard as one plain-text payload, which after a
+    /// clip was moved or typed out is not the top of the history. Refused
+    /// when the latest clipboard copy was not stored (the clipboard then holds
+    /// something else, maybe a password) and when the clip has no text or
+    /// file list.
     fn plain_paste_payloads(&self) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
         // A refused mouse selection says nothing about the clipboard.
-        if self
-            .last_skip
-            .lock()
-            .map_or(true, |slot| slot.is_some_and(|note| !note.selection))
+        if self.capture_paused()?
+            || self
+                .last_skip
+                .lock()
+                .map_or(true, |slot| slot.is_some_and(|note| !note.selection))
         {
             return Err(IpcError::new(
                 "unavailable",
                 "plain paste: the latest copy was not stored".to_string(),
             ));
         }
+        // Before the store is locked: it may read the history itself.
+        let id = self.clip_on_clipboard()?;
         let guard = self.store_read()?;
         let store = guard
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
         let core_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
-        let newest = store.list_history(1, 0, false).map_err(core_err)?;
-        let payloads = match newest.first() {
-            Some(clip) => store.get_clip(clip.id).map_err(core_err)?.map(|(_, p)| p),
+        let found = match id {
+            Some(id) => store
+                .get_clip(id)
+                .map_err(core_err)?
+                .filter(|(clip, _)| !clip.removed)
+                .map(|(_, payloads)| (id, payloads)),
             None => None,
         };
-        let text = payloads
-            .as_deref()
-            .and_then(clipmonger_core::plain_text::plain_text)
+        let (id, text) = found
+            .and_then(|(id, payloads)| {
+                Some((id, clipmonger_core::plain_text::plain_text(&payloads)?))
+            })
             .ok_or_else(|| {
                 IpcError::new("unavailable", "plain paste: no text to paste".to_string())
             })?;
         let payloads = vec![("text/plain;charset=utf-8".to_string(), text.into_bytes())];
-        if let Some(clip) = newest.first() {
-            self.remember_written(&[clip.id], &payloads);
-        }
+        self.remember_written(&[id], &payloads);
         Ok(payloads)
     }
 
