@@ -6,6 +6,8 @@ mod auto_group;
 #[cfg(test)]
 mod auto_group_tests;
 mod bar_ui;
+#[cfg(test)]
+mod caps_tests;
 mod colour_ui;
 mod compact;
 mod contrast;
