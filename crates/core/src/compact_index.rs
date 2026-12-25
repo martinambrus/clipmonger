@@ -146,7 +146,7 @@ impl Store {
         } else {
             OpenFlags::SQLITE_OPEN_READ_WRITE
         };
-        let mut conn = match crate::db_open::open(&self.db_path, flags, None) {
+        let mut conn = match self.connect(flags) {
             Ok(c) => c,
             Err(e) => return classify(&e),
         };

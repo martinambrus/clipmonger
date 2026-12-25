@@ -198,7 +198,7 @@ impl Store {
                 .map_err(|_| SnapshotError::Entropy)?
                 .to_ne_bytes(),
         );
-        let conn = crate::db_open::open(&self.db_path, OpenFlags::SQLITE_OPEN_READ_ONLY, None)?;
+        let conn = self.connect(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(BUSY_WAIT)?;
         conn.execute_batch("BEGIN")?;
         // BEGIN is deferred: this actual table read pins the database snapshot,

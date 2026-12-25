@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
@@ -20,8 +21,10 @@ use uuid::Uuid;
 use crate::db_open;
 use crate::error::{BackendKind, CoreError};
 use crate::hash::spelling_hashes;
+use crate::key_file::DataKey;
 use crate::model::{Clip, PermanentClip, PermanentKind, Rev};
 use crate::policy::Limits;
+use crate::store_files::{self, ProfileState};
 use crate::transfer::record::{MAX_NAME_CHARS, MAX_PERMANENT_BYTES};
 use crate::transfer::TransferError;
 
@@ -78,7 +81,7 @@ const DAY_MS: i64 = 86_400_000;
 /// How long a deleted clip's identity is remembered.
 const TOMBSTONE_MS: i64 = 7 * DAY_MS;
 /// DB file name inside a profile directory.
-const DB_NAME: &str = "clipstore.sqlite3";
+const DB_NAME: &str = crate::store_files::PLAIN_DB;
 /// Lock file beside the DB: shared while large items are written, exclusive
 /// while files are erased. The DB file itself is left to `SQLite`'s own locks.
 const BLOB_LOCK_NAME: &str = "blobs.lock";
@@ -574,6 +577,8 @@ pub struct Store {
     blobs: PathBuf,
     /// Path to DB file.
     db_path: PathBuf,
+    /// The key of an encrypted history, for every later connection.
+    key: Option<DataKey>,
     /// Connection guarded for shared `&self` use across threads.
     conn: Mutex<Connection>,
     /// True when FTS5 is available (probed at open).
@@ -1862,6 +1867,33 @@ fn observe_open_boundary(conn: &Connection, stage: OpenStage) {
     }
 }
 
+/// The first read with the key. A wrong one looks like a damaged file, and
+/// closing a connection would then still move a leftover WAL into it.
+fn probe_key(conn: &Connection) -> Result<(), TypedOpenError> {
+    let keep_wal = |keep| {
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, keep)
+            .map(drop)
+            .map_err(|e| opening_error(OpenStage::Header, e))
+    };
+    keep_wal(true)?;
+    match conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        Ok(_) => keep_wal(false),
+        Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            Err(CoreError::WrongKey.into())
+        }
+        Err(error) => Err(opening_error(OpenStage::Header, error)),
+    }
+}
+
+/// No copy is set aside for an encrypted history: every start would add one.
+fn encrypted_corrupt() -> CoreError {
+    CoreError::Corrupt {
+        message: "the encrypted history failed its check".to_string(),
+    }
+}
+
 /// Open a connection with busy timeout, WAL, and foreign keys.
 fn open_conn(db: &Path, read_only: bool) -> Result<Connection, CoreError> {
     let flags = if read_only {
@@ -2155,9 +2187,72 @@ impl Store {
         Self::open_inner(profile, true)
     }
 
+    /// Open the encrypted history of `profile`. Nothing is created.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::WrongKey`] when `key` does not open it (nothing is changed),
+    /// [`CoreError::Refused`] when the files do not belong together,
+    /// [`CoreError::Unsupported`] when the history is not encrypted, or an
+    /// error of [`Self::open`].
+    pub fn open_encrypted(profile: &Path, key: DataKey) -> Result<Self, CoreError> {
+        match store_files::inspect(profile)? {
+            ProfileState::Encrypted { .. } => {}
+            ProfileState::Refused(reason) => return Err(CoreError::Refused { reason }),
+            ProfileState::Fresh | ProfileState::Plain { .. } => {
+                return Err(CoreError::Unsupported {
+                    message: "the history is not encrypted".to_string(),
+                });
+            }
+        }
+        let db_path = profile.join(store_files::ENCRYPTED_DB);
+        // SQLite takes an empty file for a new database.
+        if fs::metadata(&db_path).map_err(CoreError::Io)?.len() == 0 {
+            return Err(CoreError::WrongKey);
+        }
+        Self::open_at(profile, &db_path, false, Some((key, false)))
+    }
+
+    /// Start an encrypted history in a profile that has none. The caller writes
+    /// the key file afterwards; until then the profile is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Refused`] or [`CoreError::Unsupported`] when the profile is
+    /// not new (nothing is changed), or an error of [`Self::open`].
+    pub fn create_encrypted(profile: &Path, key: DataKey) -> Result<Self, CoreError> {
+        match store_files::inspect(profile)? {
+            ProfileState::Fresh => {}
+            ProfileState::Refused(reason) => return Err(CoreError::Refused { reason }),
+            ProfileState::Encrypted { .. } | ProfileState::Plain { .. } => {
+                return Err(CoreError::Unsupported {
+                    message: "the profile already has a history".to_string(),
+                });
+            }
+        }
+        let db_path = profile.join(store_files::ENCRYPTED_DB);
+        let store = Self::open_at(profile, &db_path, false, Some((key, true)))?;
+        store_files::write_stub(profile)?;
+        Ok(store)
+    }
+
     fn open_inner(profile: &Path, read_only: bool) -> Result<Self, CoreError> {
+        match store_files::inspect(profile)? {
+            ProfileState::Fresh | ProfileState::Plain { .. } => {}
+            ProfileState::Encrypted { .. } => return Err(CoreError::Locked),
+            ProfileState::Refused(reason) => return Err(CoreError::Refused { reason }),
+        }
+        Self::open_at(profile, &profile.join(DB_NAME), read_only, None)
+    }
+
+    /// `keyed` is the key and whether the database file may be created.
+    fn open_at(
+        profile: &Path,
+        db_path: &Path,
+        read_only: bool,
+        keyed: Option<(DataKey, bool)>,
+    ) -> Result<Self, CoreError> {
         mkdir(profile)?;
-        let db_path = profile.join(DB_NAME);
         let blobs = profile.join("blobs");
         blobs_root_ok(&blobs)?;
         mkdir(&blobs)?;
@@ -2179,8 +2274,10 @@ impl Store {
         };
         let mut attempt: u32 = 0;
         loop {
-            match Self::try_open_once(profile, &db_path, &blobs, read_only, &budget) {
-                Ok(store) => {
+            let key = keyed.as_ref().map(|(key, create)| (key, *create));
+            match Self::try_open_once(profile, db_path, &blobs, read_only, &budget, key) {
+                Ok(mut store) => {
+                    store.key = keyed.map(|(key, _)| key);
                     if !read_only {
                         store.erase_leftovers_at_open();
                     }
@@ -2207,26 +2304,37 @@ impl Store {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // The steps of one open, in order.
     fn try_open_once(
         profile: &Path,
         db_path: &Path,
         blobs: &Path,
         read_only: bool,
         budget: &OpenBudget,
+        keyed: Option<(&DataKey, bool)>,
     ) -> Result<Self, TypedOpenError> {
         let flags = if read_only {
             OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else if let Some((_, false)) = keyed {
+            OpenFlags::default() - OpenFlags::SQLITE_OPEN_CREATE
         } else {
             OpenFlags::default()
         };
+        let key = keyed.map(|(key, _)| key);
         let mut conn =
-            db_open::open(db_path, flags, None).map_err(|e| opening_error(OpenStage::Header, e))?;
+            db_open::open(db_path, flags, key).map_err(|e| opening_error(OpenStage::Header, e))?;
         budget
             .refresh(&conn, OpenStage::Header)
             .map_err(|e| opening_error(OpenStage::Header, e))?;
+        if key.is_some() {
+            probe_key(&conn)?;
+        }
         match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
             Err(error) if is_sqlite_corruption(&error) => {
                 drop(conn);
+                if key.is_some() {
+                    return Err(encrypted_corrupt().into());
+                }
                 let aside = preserve_aside(profile, db_path)?;
                 return Err(CoreError::Corrupt {
                     message: format!(
@@ -2275,10 +2383,16 @@ impl Store {
             Ok(true) => {}
             Ok(false) => {
                 drop(conn);
+                if key.is_some() {
+                    return Err(encrypted_corrupt().into());
+                }
                 return Err(open_corrupt(profile, db_path, read_only)?.into());
             }
             Err(error) if is_sqlite_corruption(&error) => {
                 drop(conn);
+                if key.is_some() {
+                    return Err(encrypted_corrupt().into());
+                }
                 return Err(open_corrupt(profile, db_path, read_only)?.into());
             }
             Err(error) => return Err(opening_error(OpenStage::QuickCheck, error)),
@@ -2294,6 +2408,7 @@ impl Store {
         Ok(Self {
             blobs: blobs.to_path_buf(),
             db_path: db_path.to_path_buf(),
+            key: None,
             conn: Mutex::new(conn),
             fts,
             read_only,
@@ -2305,6 +2420,24 @@ impl Store {
             blob_gate: Mutex::new(()),
             last_erase: Mutex::new(None),
         })
+    }
+
+    /// Another connection to this history, keyed like the first.
+    fn connect(&self, flags: OpenFlags) -> rusqlite::Result<Connection> {
+        db_open::open(&self.db_path, flags, self.key.as_ref())
+    }
+
+    /// Whether a payload of `len` bytes goes to a file in `blobs/`. Those are
+    /// plaintext, so an encrypted history keeps every payload in the database.
+    fn external(&self, len: usize) -> bool {
+        self.key.is_none() && len > INLINE_LIMIT
+    }
+
+    /// Whether what lies in `blobs/` is this history's to remove or move. An
+    /// encrypted one has no files there: any it finds belong to a plain
+    /// history, such as one the user has set aside.
+    fn owns_blob_files(&self) -> bool {
+        self.key.is_none()
     }
 
     /// Lock the connection (poison heals by taking the guard).
@@ -2351,6 +2484,7 @@ impl Store {
         let Self {
             blobs,
             db_path,
+            key,
             conn,
             fts,
             read_only,
@@ -2370,6 +2504,7 @@ impl Store {
                 Self {
                     blobs,
                     db_path,
+                    key,
                     conn: Mutex::new(connection),
                     fts,
                     read_only,
@@ -2851,7 +2986,7 @@ impl Store {
                 }
             }
         }
-        let large = payloads.iter().any(|(_, bytes)| bytes.len() > INLINE_LIMIT);
+        let large = payloads.iter().any(|(_, bytes)| self.external(bytes.len()));
         let _gate = large.then(|| self.gate());
         // Held until the insert is committed or cleaned up, so that no other
         // process takes these files for leftovers meanwhile.
@@ -2862,7 +2997,7 @@ impl Store {
         let ext: Vec<(String, String, String)> = payloads
             .iter()
             .map(|(mime, bytes)| {
-                let (key, sha) = if bytes.len() > INLINE_LIMIT {
+                let (key, sha) = if self.external(bytes.len()) {
                     Self::blob_key_for(bytes)
                 } else {
                     Default::default()
@@ -4765,7 +4900,12 @@ impl Store {
         if lock.try_lock().is_err() || blobs_root_ok(&self.blobs).is_err() {
             return;
         }
-        if let Ok(entries) = fs::read_dir(&self.blobs) {
+        let files = if self.owns_blob_files() {
+            fs::read_dir(&self.blobs).ok()
+        } else {
+            None
+        };
+        if let Some(entries) = files {
             for entry in entries.take(LEFTOVER_ENTRIES).flatten() {
                 if entry.file_name().to_str().is_some_and(is_blob_temp_name) {
                     let _ = remove_blob_file(&entry.path());
@@ -4803,7 +4943,8 @@ impl Store {
                     Ok(true) => true,
                     // A file that cannot be removed keeps its row for a retry.
                     Ok(false) => {
-                        parse_blob_key(key).is_none()
+                        !self.owns_blob_files()
+                            || parse_blob_key(key).is_none()
                             || safe_blob_path(&self.blobs, key)
                                 .and_then(|path| remove_blob_file(&path))
                                 .is_ok()
@@ -4834,7 +4975,8 @@ impl Store {
         };
         let mut first_error = Ok(());
         for key in keys {
-            let swept = sweep_key(&mut conn, &self.blobs, key);
+            let files = self.owns_blob_files().then_some(self.blobs.as_path());
+            let swept = sweep_key(&mut conn, files, key);
             if first_error.is_ok() {
                 first_error = swept;
             }
@@ -4899,7 +5041,7 @@ impl Store {
     /// GC work behind [`Store::gc_blobs`].
     fn gc_inner(&self, now: i64) -> Result<GcReport, CoreError> {
         let quarantine_dir = self.blobs.join(format!("orphan-{now}"));
-        if self.read_only {
+        if self.read_only || !self.owns_blob_files() {
             return Ok(GcReport {
                 orphaned_files: 0,
                 dangling_blobs: 0,
@@ -4982,6 +5124,11 @@ impl Store {
     /// parse/bounded size failures are reported before opening `dest`.
     #[allow(clippy::too_many_lines)]
     pub fn backup_zip(&self, dest: &Path) -> Result<(), CoreError> {
+        if self.key.is_some() {
+            return Err(CoreError::Unsupported {
+                message: "backup of an encrypted history is not available yet".to_string(),
+            });
+        }
         if let Some(parent) = dest.parent() {
             if !parent.as_os_str().is_empty() {
                 mkdir(parent)?;
@@ -5190,7 +5337,7 @@ impl Store {
                 .map_err(|e| db_err(&e))
         };
         let schema = query("PRAGMA user_version")?;
-        let page_size = query("PRAGMA page_size")?;
+        let page_size = page_size(&conn).map_err(|e| db_err(&e))?;
         let free_pages = query("PRAGMA freelist_count")?;
         let clips = query("SELECT COUNT(*) FROM clips WHERE removed=0")?;
         let removed = query("SELECT COUNT(*) FROM clips WHERE removed=1")?;
@@ -5312,6 +5459,14 @@ impl Drop for PreparedRestore {
 impl PreparedRestore {
     fn prepare(src: &Path, profile: &Path) -> Result<Self, CoreError> {
         check_entry_count(src, restore_entry_cap())?;
+        if !matches!(
+            store_files::inspect(profile)?,
+            ProfileState::Fresh | ProfileState::Plain { .. }
+        ) {
+            return Err(CoreError::Unsupported {
+                message: "restore into an encrypted history is not available yet".to_string(),
+            });
+        }
         ensure_profile_container(profile)?;
         let profile = profile.canonicalize().map_err(CoreError::Io)?;
         check_restore_components(&profile, false)?;
@@ -5807,8 +5962,9 @@ fn check_sweep(conn: &Connection, blobs: &Path) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Remove one unreferenced blob: its file first, then its row.
-fn sweep_key(conn: &mut Connection, blobs: &Path, key: &str) -> Result<(), CoreError> {
+/// Remove one unreferenced blob: its file first, then its row. Without
+/// `blobs` only the row goes.
+fn sweep_key(conn: &mut Connection, blobs: Option<&Path>, key: &str) -> Result<(), CoreError> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| db_err(&e))?;
@@ -5826,8 +5982,10 @@ fn sweep_key(conn: &mut Connection, blobs: &Path, key: &str) -> Result<(), CoreE
     parse_blob_key(key).ok_or_else(|| CoreError::Corrupt {
         message: "invalid blob key".to_string(),
     })?;
-    blobs_root_ok(blobs)?;
-    remove_blob_file(&safe_blob_path(blobs, key)?)?;
+    if let Some(blobs) = blobs {
+        blobs_root_ok(blobs)?;
+        remove_blob_file(&safe_blob_path(blobs, key)?)?;
+    }
     tx.execute("DELETE FROM clip_blobs WHERE blob_key=?1", params![key])
         .map_err(|e| db_err(&e))?;
     tx.commit().map_err(|e| db_err(&e))
@@ -5959,9 +6117,17 @@ fn truncate_now(conn: &Connection) -> bool {
     done
 }
 
+/// With a key, `SQLCipher` answers this pragma in text.
+fn page_size(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("PRAGMA page_size", [], |r| match r.get::<_, i64>(0) {
+        Ok(size) => Ok(size),
+        Err(error) => r.get::<_, String>(0)?.parse().map_err(|_| error),
+    })
+}
+
 fn is_small(conn: &Connection) -> bool {
-    let pragma = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0));
-    match (pragma("PRAGMA page_count"), pragma("PRAGMA page_size")) {
+    let pages = conn.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0));
+    match (pages, page_size(conn)) {
         (Ok(pages), Ok(size)) => pages.saturating_mul(size) <= SMALL_DB_BYTES,
         _ => false,
     }
@@ -9246,3 +9412,7 @@ mod tests {
 #[cfg(test)]
 #[path = "restore_tests.rs"]
 mod restore_tests;
+
+#[cfg(test)]
+#[path = "encrypted_tests.rs"]
+mod encrypted_tests;

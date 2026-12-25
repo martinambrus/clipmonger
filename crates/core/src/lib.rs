@@ -20,6 +20,7 @@ pub mod search_matcher;
 pub mod settings_transfer;
 mod sql_text_stream;
 pub mod store;
+pub mod store_files;
 pub(crate) mod substring_matcher;
 pub mod temp_folder;
 pub mod text_transform;
