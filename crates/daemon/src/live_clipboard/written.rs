@@ -172,7 +172,7 @@ impl DaemonState {
         }
     }
 
-    pub(super) fn clipboard_emptied(&self) {
+    pub(crate) fn clipboard_emptied(&self) {
         let mut record = lock(&self.live.record);
         record.left = Some(Left::Written {
             write: record.writes,

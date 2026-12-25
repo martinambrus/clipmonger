@@ -618,6 +618,9 @@ fn restore_observed<B: ClipBackend>(
             o.failed(id);
         }
     }
+    if let (Ok(()), Some(o), SnapshotKind::VerifiedEmpty) = (&result, observer, saved) {
+        o.emptied();
+    }
     if let (true, Some(o), SnapshotKind::Available(_)) = (came_back, observer, saved) {
         let sequence = backend
             .seq()
@@ -1576,6 +1579,60 @@ mod tests {
             };
             assert_eq!(*observer.0.borrow(), told, "{fault:?}");
         }
+    }
+
+    #[test]
+    fn the_observer_is_told_of_a_clipboard_left_empty() {
+        struct Emptied(Cell<u32>, std::rc::Rc<Cell<bool>>);
+        impl crate::paste::ClipboardWriteObserver for Emptied {
+            fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
+                Some(1)
+            }
+            fn written(&self, _: u64, _: Option<u32>, _: u32) {}
+            fn failed(&self, _: u64) {}
+            fn emptied(&self) {
+                assert!(self.1.get(), "the clipboard is still open");
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let run = |backend: &mut Backend, observer: &Emptied| {
+            begin_transaction_observed(
+                backend,
+                &payload(),
+                true,
+                &[CF_UNICODETEXT],
+                128,
+                Duration::from_secs(1),
+                Some(observer),
+            )
+        };
+        // A restore after the paste, and one that could not empty.
+        for fail_empty in [false, true] {
+            let mut backend = Backend::original();
+            backend.data.clear();
+            let observer = Emptied(Cell::new(0), backend.observer_lock.clone());
+            let swap = run(&mut backend, &observer).unwrap();
+            assert_eq!(observer.0.get(), 0);
+            backend.fail_empty = fail_empty;
+            let done = finish_transaction_observed(
+                &mut backend,
+                &swap.saved,
+                swap.seq.as_deref(),
+                swap.temp_text.as_deref(),
+                true,
+                Some(&observer),
+                None,
+            );
+            assert_eq!(done, !fail_empty);
+            assert_eq!(observer.0.get(), u32::from(!fail_empty), "{fail_empty}");
+        }
+        // The rollback of a publication that failed.
+        let mut backend = Backend::original();
+        backend.data.clear();
+        backend.fail_sets = vec![1];
+        let observer = Emptied(Cell::new(0), backend.observer_lock.clone());
+        assert!(run(&mut backend, &observer).is_err());
+        assert_eq!(observer.0.get(), 1);
     }
 
     /// The numbers each write was registered with, and the one the last
