@@ -298,9 +298,6 @@ pub struct PopupApp {
     last_ppp: Option<f32>,
     /// Put the keyboard focus into the search box at the next render.
     focus_search: bool,
-    /// Theme last applied to the contexts: popup, settings, bar (look, font
-    /// scale bits).
-    theme_applied: [Option<(Look, u32)>; 3],
     /// What the desktop asks for, where the windows do not say (Linux).
     desktop_theme: Option<SystemTheme>,
     /// A config reply has arrived. Until one does, each status reply asks
@@ -432,7 +429,6 @@ impl PopupApp {
             popup_frame: None,
             last_ppp: None,
             focus_search: open,
-            theme_applied: [None, None, None],
             desktop_theme: None,
             config_loaded: false,
             native_notices: true,
@@ -1840,11 +1836,6 @@ impl PopupApp {
             .map_or((ThemeMode::default(), 1.0), |config| {
                 (config.theme, config.font_scale)
             });
-        let slot = match kind {
-            WindowKind::Popup => 0,
-            WindowKind::Settings => 1,
-            WindowKind::Bar => 2,
-        };
         let desktop_light = self.desktop_theme.as_ref().map(SystemTheme::is_light);
         let look = Look {
             // A window forced to one theme no longer says what the system has.
@@ -1858,12 +1849,16 @@ impl PopupApp {
             },
             contrast: mode == ThemeMode::Contrast,
         };
-        let wanted = Some((look, scale.to_bits()));
-        if self.theme_applied[slot] == wanted {
+        // Kept in the context itself: a window that is made anew has a new
+        // one, which has nothing applied yet.
+        let key = egui::Id::unique("theme_applied");
+        let wanted = (look, scale.to_bits());
+        let applied: Option<(Look, u32)> = ctx.data(|data| data.get_temp(key));
+        if applied == Some(wanted) {
             return;
         }
-        let asked_window = self.theme_applied[slot].is_some_and(|(look, _)| look.ask_window);
-        self.theme_applied[slot] = wanted;
+        let asked_window = applied.is_some_and(|(look, _)| look.ask_window);
+        ctx.data_mut(|data| data.insert_temp(key, wanted));
         let theme = if look.light {
             egui::Theme::Light
         } else {
