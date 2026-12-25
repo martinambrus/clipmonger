@@ -503,7 +503,13 @@ pub(crate) fn begin_transaction_observed<B: ClipBackend>(
     if seq.is_none() {
         let primary = Error::Io("clipboard sequence unavailable after publish".into());
         if let (Some(o), Some(id)) = (observer, id) {
-            o.failed(id);
+            // Without a restore the content stays, and is no copy of the
+            // user's.
+            if restore {
+                o.failed(id);
+            } else {
+                o.written_unnumbered(id);
+            }
         }
         let rollback = if restore {
             restore_observed(backend, &saved, saved_file_list.as_deref(), observer).err()
@@ -1442,6 +1448,55 @@ mod tests {
             assert!(error.primary.to_string().contains("sequence unavailable"));
             assert_eq!(backend.data, original);
             assert_eq!(backend.events.last(), Some(&"close"));
+        }
+    }
+    /// Without a restore the content stays, and its echo must not be taken
+    /// for a copy of the user's.
+    #[test]
+    fn a_write_left_without_a_number_stays_expected() {
+        #[derive(Default)]
+        struct Told {
+            kept: Cell<u32>,
+            failed: Cell<u32>,
+        }
+        impl crate::paste::ClipboardWriteObserver for Told {
+            fn begin(&self, _: &[(String, Vec<u8>)]) -> Option<u64> {
+                Some(1)
+            }
+            fn written(&self, _: u64, _: Option<u32>, _: u32) {}
+            fn written_unnumbered(&self, _: u64) {
+                self.kept.set(self.kept.get() + 1);
+            }
+            fn failed(&self, _: u64) {
+                self.failed.set(self.failed.get() + 1);
+            }
+            fn begin_restore(
+                &self,
+                _: &[(u32, Vec<u8>)],
+                _: &dyn Fn(u32) -> Option<String>,
+                _: Option<&[u8]>,
+            ) -> Option<u64> {
+                Some(2)
+            }
+        }
+        for restore in [false, true] {
+            let mut backend = Backend::original();
+            backend.sequence.set(None);
+            let told = Told::default();
+            let Err(error) = begin_transaction_observed(
+                &mut backend,
+                &payload(),
+                restore,
+                &[CF_UNICODETEXT],
+                64,
+                Duration::from_secs(1),
+                Some(&told),
+            ) else {
+                panic!("no number");
+            };
+            assert!(error.primary.to_string().contains("sequence unavailable"));
+            let expected = if restore { (0, 1) } else { (1, 0) };
+            assert_eq!((told.kept.get(), told.failed.get()), expected, "{restore}");
         }
     }
     #[test]

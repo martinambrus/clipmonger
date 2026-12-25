@@ -257,6 +257,14 @@ impl SuppressionRegistry {
         }
     }
 
+    /// Make a pending write ready where no event sequence could be read: its
+    /// content alone names it.
+    pub fn finalize_unnumbered(&mut self, id: u64) {
+        if let Some(entry) = self.expectations.iter_mut().find(|entry| entry.id == id) {
+            entry.ready = true;
+        }
+    }
+
     /// Register, pending, a write that puts earlier content back. Only its
     /// number names it: content that cannot be described is ours as well.
     pub fn register_restore(&mut self, now_ms: u64) -> u64 {
@@ -811,6 +819,17 @@ mod alias_tests {
         assert!(registry.should_suppress_from("peer-mimes", None, 2, Some("wayland")));
         assert!(!registry.should_suppress_from("sized", None, 3, Some("x11")));
         assert!(!registry.should_suppress_from("peer-sized", None, 3, Some("wayland")));
+    }
+
+    #[test]
+    fn a_write_without_a_sequence_is_matched_by_its_content_once() {
+        let mut registry = SuppressionRegistry::new();
+        let id = registry.register_pending("left".into(), 0);
+        assert!(!registry.should_suppress("left", Some("7"), 1));
+        registry.finalize_unnumbered(id);
+        assert!(!registry.should_suppress("other", Some("7"), 1));
+        assert!(registry.should_suppress("left", Some("7"), 1));
+        assert!(!registry.should_suppress("left", Some("7"), 1));
     }
 
     #[test]

@@ -400,6 +400,9 @@ pub trait ClipboardWriteObserver {
     /// Finalize the sequence while the native clipboard is still open.
     /// Closing it adds up to `synthesised` more numbers, all of this write.
     fn written(&self, id: u64, sequence: Option<u32>, synthesised: u32);
+    /// The write stays on the clipboard, and no sequence number could be read
+    /// for it.
+    fn written_unnumbered(&self, _id: u64) {}
     /// Cancel a failed write.
     fn failed(&self, id: u64);
     /// Whether a saved snapshot may be put back; `false` leaves the
