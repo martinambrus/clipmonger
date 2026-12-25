@@ -35,6 +35,8 @@ struct World {
     note_ready: bool,
     /// Set for a window that tells: it has a paste once asked this often.
     reads_after: Option<u32>,
+    /// A target that never puts the clipboard back.
+    cannot_restore: bool,
     /// Fail each paste after the text went out.
     fail_paste: bool,
     polls_left: u32,
@@ -156,6 +158,10 @@ impl MacroTarget for Fake {
         Ok(())
     }
 
+    fn restores(&self) -> bool {
+        !world(&self.0).cannot_restore
+    }
+
     fn tells_reads(&self) -> bool {
         world(&self.0).reads_after.is_some()
     }
@@ -207,6 +213,9 @@ impl MacroTarget for Fake {
     }
 
     fn restore(&mut self, state: &DaemonState, value: Option<Payloads>) {
+        if !self.restores() {
+            return;
+        }
         let (saved, unchanged) = {
             let mut world = world(&self.0);
             let unchanged = world.clipboard == world.expected;
@@ -592,6 +601,20 @@ fn a_failed_paste_is_given_the_time_to_be_read_before_the_restore() {
     let world = world(&desk.world);
     let gap = world.when("restore kept") - world.when("paste a");
     assert!(gap >= Duration::from_millis(700), "{gap:?}");
+}
+
+#[test]
+fn a_target_that_cannot_restore_ends_at_once_and_the_next_write_waits() {
+    let desk = Desk::new("macro-no-restore-target", &["kept"]);
+    configure_dwell(&desk.state, true, 2000);
+    world(&desk.world).cannot_restore = true;
+    assert_eq!(desk.run("a"), ["running", "done"]);
+    let ended = world(&desk.world).when("paste a").elapsed();
+    assert!(ended < Duration::from_millis(1500), "{ended:?}");
+    assert_eq!(desk.run("[TOCLIPBOARD=0]"), ["running", "done"]);
+    let world = world(&desk.world);
+    let gap = world.when("write kept") - world.when("paste a");
+    assert!(gap >= Duration::from_millis(2000), "{gap:?}");
 }
 
 #[test]

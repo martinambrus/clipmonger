@@ -85,6 +85,10 @@ pub(crate) trait MacroTarget: Send {
     ) -> Step;
     /// Wait until the last paste has been read.
     fn settle(&mut self, state: &DaemonState);
+    /// Whether [`Self::restore`] does anything here.
+    fn restores(&self) -> bool {
+        true
+    }
     /// Whether [`Self::paste_taken`] can ever say yes here.
     fn tells_reads(&self) -> bool {
         false
@@ -906,6 +910,10 @@ pub(crate) mod gnome {
         fn copied(&mut self, _: &DaemonState, _: &[(String, Vec<u8>)]) {}
 
         // Wayland never puts the clipboard back.
+        fn restores(&self) -> bool {
+            false
+        }
+
         fn restore(&mut self, _: &DaemonState, _: Option<Payloads>) {}
 
         fn end(&mut self, state: &DaemonState) {
@@ -1173,6 +1181,10 @@ pub(crate) mod wayland {
         fn copied(&mut self, _: &DaemonState, _: &[(String, Vec<u8>)]) {}
 
         // Wayland never puts the clipboard back.
+        fn restores(&self) -> bool {
+            false
+        }
+
         fn restore(&mut self, _: &DaemonState, _: Option<Payloads>) {}
     }
 }
