@@ -70,6 +70,8 @@ fn everything() -> Config {
             middle_click: "pin".into(),
             double_click: "edit".into(),
             auto_switch: true,
+            edge_trigger: "top_left".into(),
+            edge_delay_ms: 900,
             extra: BTreeMap::new(),
         },
         privacy: PrivacyConfig {

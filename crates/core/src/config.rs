@@ -359,6 +359,14 @@ impl Default for HistoryConfig {
     }
 }
 
+fn default_edge_trigger() -> String {
+    "off".to_string()
+}
+
+fn default_edge_delay_ms() -> u32 {
+    500
+}
+
 /// `[popup]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 // Each boolean is an independent user preference.
@@ -442,6 +450,15 @@ pub struct PopupConfig {
     /// front.
     #[serde(default)]
     pub auto_switch: bool,
+    /// The screen edge or corner the pointer rests at to open the popup:
+    /// `off` (the default), `top`, `bottom`, `left`, `right`, `top_left`,
+    /// `top_right`, `bottom_left` or `bottom_right`; anything else is off.
+    #[serde(default = "default_edge_trigger")]
+    pub edge_trigger: String,
+    /// How long it must rest there, in milliseconds (100 to 5000, clamped
+    /// where it is used).
+    #[serde(default = "default_edge_delay_ms")]
+    pub edge_delay_ms: u32,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -475,6 +492,8 @@ impl Default for PopupConfig {
             middle_click: default_middle_click(),
             double_click: default_double_click(),
             auto_switch: false,
+            edge_trigger: default_edge_trigger(),
+            edge_delay_ms: default_edge_delay_ms(),
             extra: BTreeMap::new(),
         }
     }

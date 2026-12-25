@@ -204,6 +204,18 @@ pub const ROWS: &[Row] = &[
         label: "config.popup_placement",
     },
     Row {
+        key: "popup.edge_trigger",
+        tab: Tab::Popup,
+        kind: Kind::Enum,
+        label: "config.popup_edge_trigger",
+    },
+    Row {
+        key: "popup.edge_delay_ms",
+        tab: Tab::Popup,
+        kind: Kind::Int,
+        label: "config.popup_edge_delay_ms",
+    },
+    Row {
         key: "popup.preview_width",
         tab: Tab::Popup,
         kind: Kind::Int,
@@ -560,6 +572,17 @@ pub fn enum_choices(key: &str) -> Vec<String> {
         "ui.fallback_locale" => return language_choices(),
         "popup.placement" => &["cursor", "center", "program", "last"],
         "bar.edge" => &["top", "bottom", "left", "right"],
+        "popup.edge_trigger" => &[
+            "off",
+            "top",
+            "bottom",
+            "left",
+            "right",
+            "top_left",
+            "top_right",
+            "bottom_left",
+            "bottom_right",
+        ],
         "popup.search_mode" => &["substring", "words", "fuzzy", "regex"],
         "popup.layout" => &["sets", "tabs"],
         "popup.middle_click" | "popup.double_click" => {
@@ -617,6 +640,7 @@ fn int_bounds(key: &str) -> (i64, i64) {
         | "popup.unicode_limit"
         | "monitor.poll_ms" => (1, i64::MAX),
         "popup.clips_per_set" => (5, 45),
+        "popup.edge_delay_ms" => (100, 5000),
         "bar.items" => (1, i64::from(crate::bar_layout::MAX_ITEMS)),
         "bar.opacity" => (i64::from(crate::bar_layout::MIN_OPACITY), 100),
         _ => (0, i64::MAX),

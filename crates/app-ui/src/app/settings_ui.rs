@@ -182,10 +182,15 @@ pub(super) fn choice_label<'a>(key: &str, choice: &'a str) -> Cow<'a, str> {
         ("popup.search_mode", "regex") => "search_mode.regex",
         ("popup.layout", "sets") => "layout.sets",
         ("popup.layout", "tabs") => "layout.tabs",
-        ("bar.edge", "top") => "bar_edge.top",
-        ("bar.edge", "bottom") => "bar_edge.bottom",
-        ("bar.edge", "left") => "bar_edge.left",
-        ("bar.edge", "right") => "bar_edge.right",
+        ("bar.edge" | "popup.edge_trigger", "top") => "bar_edge.top",
+        ("bar.edge" | "popup.edge_trigger", "bottom") => "bar_edge.bottom",
+        ("bar.edge" | "popup.edge_trigger", "left") => "bar_edge.left",
+        ("bar.edge" | "popup.edge_trigger", "right") => "bar_edge.right",
+        ("popup.edge_trigger", "off") => "edge_trigger.off",
+        ("popup.edge_trigger", "top_left") => "edge_trigger.top_left",
+        ("popup.edge_trigger", "top_right") => "edge_trigger.top_right",
+        ("popup.edge_trigger", "bottom_left") => "edge_trigger.bottom_left",
+        ("popup.edge_trigger", "bottom_right") => "edge_trigger.bottom_right",
         ("popup.placement", "cursor") => "placement.cursor",
         ("popup.placement", "center") => "placement.center",
         ("popup.placement", "program") => "placement.program",
@@ -619,7 +624,9 @@ pub fn render_config_viewport(
                         if let Some(heading) = heading {
                             ui.heading(strings::text(heading));
                         }
-                        if no_bar && key.starts_with("bar.") {
+                        // Neither can a Wayland program read the pointer.
+                        let edge = key.starts_with("popup.edge_");
+                        if no_bar && (edge || key.starts_with("bar.")) {
                             // Greyed: the sentence under the first row says why.
                             ui.add_enabled_ui(false, |ui| {
                                 if *kind == config_model::Kind::Bool {
@@ -627,12 +634,19 @@ pub fn render_config_viewport(
                                     ui.checkbox(&mut flag, label.as_str());
                                 } else {
                                     ui.label(label);
-                                    let mut text = current.clone();
+                                    let mut text = if key == "popup.edge_trigger" {
+                                        choice_label(key, current).into_owned()
+                                    } else {
+                                        current.clone()
+                                    };
                                     ui.text_edit_singleline(&mut text);
                                 }
                             });
                             if key == "bar.enabled" {
                                 ui.label(strings::text("config.bar_wayland"));
+                            }
+                            if key == "popup.edge_trigger" {
+                                ui.label(strings::text("config.edge_wayland"));
                             }
                             continue;
                         }

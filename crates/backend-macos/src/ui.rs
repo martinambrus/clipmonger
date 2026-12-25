@@ -134,6 +134,12 @@ mod imp {
         }
     }
 
+    pub(super) fn any_button_down() -> bool {
+        // Left, right, middle and both side buttons.
+        // Safety: reads the session's button state.
+        (0..5).any(|button| unsafe { CGEventSourceButtonState(0, button) })
+    }
+
     pub(super) fn left_button_down() -> bool {
         // Safety: reads the session's button state.
         unsafe { CGEventSourceButtonState(0, 0) }
@@ -173,6 +179,18 @@ pub fn cursor() -> Option<(i32, i32)> {
     {
         None
     }
+}
+
+/// Pointer position in points, from the top left of the main display.
+#[cfg(target_os = "macos")]
+pub(crate) fn pointer_points() -> Option<(f64, f64)> {
+    imp::cursor_points()
+}
+
+/// Whether any mouse button is held, the side buttons included.
+#[cfg(target_os = "macos")]
+pub(crate) fn any_button_down() -> bool {
+    imp::any_button_down()
 }
 
 /// Whether the primary mouse button is held, whoever receives its events.

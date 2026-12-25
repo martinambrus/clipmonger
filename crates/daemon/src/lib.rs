@@ -28,6 +28,7 @@ mod capture_skips;
 mod clip_files;
 mod config_safety;
 mod config_transfer;
+mod edge_trigger;
 mod extension_update;
 mod failure_notice;
 #[cfg(test)]
@@ -3552,6 +3553,7 @@ pub struct DaemonState {
     autostart: Mutex<Option<autostart::AutostartService>>,
     /// Popup trigger path: event hub, UI launcher, debounce state.
     popup: Mutex<popup::PopupTrigger>,
+    edge_trigger: edge_trigger::Control,
     /// Keep the X11 clipboard owner alive across hotkey-manager replacements.
     #[cfg(linux_x11)]
     permanent_x11_engine: Mutex<PermanentX11Cache>,
@@ -4009,6 +4011,7 @@ impl DaemonState {
             hotkey_conflict_note: Mutex::new(None),
             autostart: Mutex::new(None),
             popup: Mutex::new(popup::PopupTrigger::default()),
+            edge_trigger: edge_trigger::Control::default(),
             #[cfg(linux_x11)]
             permanent_x11_engine: Mutex::new(PermanentX11Cache { engine: None }),
             #[cfg(linux_wayland)]
@@ -4594,6 +4597,7 @@ impl DaemonState {
                 clipmonger_core::PasteDelivery::UnicodeInject => PasteStrategy::UnicodeInject,
             },
         );
+        self.edge_trigger.configure(&config.popup);
         self.notify_config_changed();
     }
 
