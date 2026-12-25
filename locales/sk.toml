@@ -1051,3 +1051,6 @@ draft = true
 "config.caps_extension" = "Rozšírenie GNOME: pripojené"
 "config.caps_note" = "Poznámka: {note}"
 "config.caps_copy" = "Kopírovať technické podrobnosti"
+"cli.usage" = "Použitie: clipmonger [voľby]\n\n  --profile-dir <priečinok>  uchovávať históriu a nastavenia v priečinku\n  --minimized                spustiť bez zobrazenia okna\n  --popup                    to isté\n  -h, --help                 zobraziť tento pomocník"
+"cli.unknown_argument" = "Neznámy argument: {argument}"
+"cli.missing_value" = "{argument} vyžaduje hodnotu."
