@@ -3036,6 +3036,21 @@ fn capture_store_error(origin: &str, reason: Option<StoreFailure>) -> IpcError {
     IpcError::new("backend", "capture store failed".to_string())
 }
 
+/// A shortcut an import would not take is not bound by hand either.
+fn check_permanent_hotkey(hotkey: Option<&str>) -> Result<(), IpcError> {
+    let Some(hotkey) = hotkey.map(str::trim).filter(|h| !h.is_empty()) else {
+        return Ok(());
+    };
+    let message = match transfer_jobs::normal_chord(hotkey) {
+        None => "permanent hotkey is not a key combination",
+        Some(chord) if clipmonger_core::transfer::import::takes_typing_key(&chord) => {
+            "permanent hotkey would take a key that typing or the clipboard needs"
+        }
+        Some(_) => return Ok(()),
+    };
+    Err(IpcError::new("config", message.to_string()))
+}
+
 /// Retention caps from `[history]` (seg-03 §8), halved under
 /// `privacy.strict`. An item or byte cap of 0 means no cap: only
 /// `max_age_days` documents 0 as off, and a hand-edited 0 must never purge
@@ -8019,11 +8034,17 @@ impl DaemonState {
                         .map_err(|e| IpcError::new("backend", format!("permanent.update: {e}")))?;
                 // Held until the approval is written too.
                 let guard = self.store_read()?;
-                let updated = guard
+                let store = guard
                     .as_ref()
-                    .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-                    .update_permanent(&clip)
-                    .map_err(perm_err)?;
+                    .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+                // The stored shortcut stays, whatever it is: an edit of
+                // another field neither loses it nor is refused.
+                let stored = store.get_permanent(clip.id).map_err(perm_err)?;
+                let hotkey = clip.hotkey.as_deref().map(str::trim);
+                if stored.and_then(|old| old.hotkey).as_deref() != hotkey {
+                    check_permanent_hotkey(hotkey)?;
+                }
+                let updated = store.update_permanent(&clip).map_err(perm_err)?;
                 if updated {
                     self.set_script_on(&clip)?;
                 }
@@ -8098,6 +8119,7 @@ impl DaemonState {
                 .map_err(|e| IpcError::new("backend", format!("permanent.create: {e}")))?,
         };
         let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
+        check_permanent_hotkey(params.get("hotkey").and_then(Value::as_str))?;
         // Held until the approval is written too.
         let guard = self.store_read()?;
         let mut created = guard
@@ -9956,6 +9978,46 @@ mod tests {
         let clips = super::office_split_tests::rows(&state);
         assert_eq!(clips.len(), 1);
         assert_eq!(clips[0].formats, texts);
+    }
+
+    #[test]
+    fn a_permanent_shortcut_that_an_import_refuses_is_refused_by_hand_too() {
+        use serde_json::json;
+        let (_dir, state) = fresh_state("perm-hotkey");
+        let create = |name: &str, hotkey: &str| {
+            let params = json!({"group": "g", "name": name, "body": "b", "hotkey": hotkey});
+            state.handle("permanent.create", &params)
+        };
+        for hotkey in ["a", "shift+a", "ctrl+c", "ctrl+v", "ctrl+insert", "ctrl+"] {
+            assert!(create(hotkey, hotkey).is_err(), "{hotkey}");
+        }
+        let listed = state.handle("permanent.list", &json!({})).unwrap();
+        assert_eq!(listed["permanents"].as_array().unwrap().len(), 0);
+        create("function", "f5").unwrap();
+        let mut clip = create("chord", "ctrl+alt+j").unwrap()["permanent"].clone();
+        let update = |clip: &Value| state.handle("permanent.update", &json!({ "permanent": clip }));
+        for hotkey in ["a", "ctrl+x", "ctrl+"] {
+            clip["hotkey"] = json!(hotkey);
+            assert!(update(&clip).is_err(), "{hotkey}");
+        }
+
+        // One saved by an older version stays through an unrelated edit.
+        let old = state
+            .with_store(|store| {
+                store
+                    .create_permanent("g", "old", Some("z"), "b")
+                    .map_err(|e| super::IpcError::new(e.code(), e.to_string()))
+            })
+            .unwrap();
+        let mut old = serde_json::to_value(old).unwrap();
+        old["name"] = json!("renamed");
+        update(&old).unwrap();
+        let listed = state.handle("permanent.list", &json!({})).unwrap();
+        assert!(listed["permanents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|clip| clip["name"] == "renamed" && clip["hotkey"] == "z"));
     }
 
     pub(super) fn fresh_state(name: &str) -> (TestDir, DaemonState) {
@@ -15367,7 +15429,7 @@ mod tests {
         state
             .handle(
                 "permanent.create",
-                &serde_json::json!({"group":"Work","name":"One","hotkey":"ctrl+v","body":"hello"}),
+                &serde_json::json!({"group":"Work","name":"One","hotkey":"ctrl+alt+v","body":"hello"}),
             )
             .unwrap();
         let stop = AtomicBool::new(false);
