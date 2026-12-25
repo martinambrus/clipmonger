@@ -712,14 +712,24 @@ impl X11Transfer {
 
     /// [`ClipboardTransfer::formats`] that gives the owner `wait` to answer.
     pub(crate) fn formats_within(&self, wait: Duration) -> Result<Vec<String>> {
+        Ok(mime::offered_mimes(&self.target_names(self.primary, wait)?))
+    }
+
+    /// The names the selection's owner gives for `TARGETS`.
+    fn target_names(&self, primary: bool, wait: Duration) -> Result<Vec<String>> {
         let (conn, screen) = session::connect(self.display.as_deref())?;
         let atoms = Atoms::intern(&conn)?;
         let win = session::create_window(&conn, screen)?;
         let mut serve = |_: session::OwnerEvent<'_>| false;
         let mut deferred = session::DeferredQueue::new();
+        let selection = if primary {
+            atoms.primary
+        } else {
+            atoms.clipboard
+        };
         let targets = session::read_targets(
             &conn,
-            self.selection(&atoms),
+            selection,
             atoms.targets,
             win,
             atoms.tmp_prop,
@@ -727,11 +737,10 @@ impl X11Transfer {
             &mut serve,
             &mut deferred,
         )?;
-        let names: Vec<String> = session::atom_names(&conn, &targets)
+        Ok(session::atom_names(&conn, &targets)
             .into_iter()
             .flatten()
-            .collect();
-        Ok(mime::offered_mimes(&names))
+            .collect())
     }
 
     fn selection_snapshot(&self, origin: CaptureOrigin) -> Option<(String, u64, u64)> {
@@ -1009,6 +1018,17 @@ impl ClipboardTransfer for X11Transfer {
         let expected = event.selection_indicator.as_ref()?;
         let (token, revision, generation) = self.selection_snapshot(event.origin)?;
         (token == *expected).then(|| format!("{token}-seen:{generation}:{revision}"))
+    }
+
+    fn capture_marked_secret(&self, event: &clipmonger_platform::types::CaptureEvent) -> bool {
+        // A failed request says nothing: the read guard stays the main check,
+        // and a copy whose program just quit must not be lost.
+        self.target_names(event.origin == CaptureOrigin::Primary, TRANSFER_TIMEOUT)
+            .is_ok_and(|names| {
+                names
+                    .iter()
+                    .any(|name| name == clipmonger_platform::types::PASSWORD_HINT)
+            })
     }
 
     fn unchanged_indicator(&self) -> Option<String> {
@@ -1400,6 +1420,38 @@ mod capture_guard_tests {
             matches!(outcome, Err(ref error) if !matches!(error, Error::CaptureChanged)),
             "{outcome:?}"
         );
+    }
+
+    /// An event with no time cannot show that its window took the selection
+    /// again, this time for a password.
+    #[test]
+    fn a_password_offered_by_the_same_window_after_the_report_is_seen() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let reader = X11Transfer::connect(Some(&display)).expect("reader");
+        let text = ("text/plain".to_string(), b"copy".to_vec());
+        let hint = format!("x-os/{}", clipmonger_platform::types::PASSWORD_HINT);
+        let marked = [text.clone(), (hint, b"secret".to_vec())];
+        for origin in [CaptureOrigin::Clipboard, CaptureOrigin::Primary] {
+            let primary = origin == CaptureOrigin::Primary;
+            let owner = if primary {
+                X11Transfer::connect_primary(Some(&display))
+            } else {
+                X11Transfer::connect(Some(&display))
+            }
+            .expect("owner");
+            let mut event = reported_copy(owner.win);
+            event.origin = origin;
+            event.selection_indicator = (!primary).then(|| owner.owner_token());
+            owner.write(std::slice::from_ref(&text)).expect("copy");
+            assert!(!reader.capture_marked_secret(&event), "{origin:?}");
+            owner.write(&marked).expect("password");
+            assert!(reader.capture_marked_secret(&event), "{origin:?}");
+            // With nothing to ask, the read guard alone decides.
+            owner.release().expect("release");
+            assert!(!reader.capture_marked_secret(&event), "{origin:?}");
+        }
     }
 
     #[test]

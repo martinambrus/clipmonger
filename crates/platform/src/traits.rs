@@ -114,6 +114,13 @@ pub trait ClipboardTransfer: Send {
         let current = self.capture_indicator(event.origin)?;
         (*expected == current).then_some(current)
     }
+
+    /// Whether what the selection named by `_event` offers now is marked as a
+    /// password. The read guard cannot always see that the selection was taken
+    /// again, so this is asked once the payloads are read.
+    fn capture_marked_secret(&self, _event: &CaptureEvent) -> bool {
+        false
+    }
 }
 
 /// Global hotkey registration and firing.

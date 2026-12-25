@@ -5808,6 +5808,11 @@ impl DaemonState {
             }
             return Ok(false);
         }
+        // A window can take the selection again unseen, now for a password.
+        if !event.sensitive && transfer.capture_marked_secret(event) {
+            self.note_capture_unread(primary);
+            return Ok(false);
+        }
         payloads.retain(|(mime, _)| !format_dropped.companion(mime));
         if payloads.is_empty() && format_dropped.any {
             self.finish_limited_capture(
