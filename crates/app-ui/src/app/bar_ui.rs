@@ -562,6 +562,17 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_stays_out_of_screen_captures_when_the_popup_does() {
+        let mut rig = Rig::loaded();
+        assert!(!rig.app.bar().expect("shown").protect);
+        rig.deliver(UiEvent::Config(json!({"config": {
+            "bar": {"enabled": true, "items": 3, "edge": "bottom", "monitor": "",
+                "opacity": 100},
+            "popup": {"hide_from_capture": true}}})));
+        assert!(rig.app.bar().expect("shown").protect);
+    }
+
+    #[test]
     fn open_asks_for_the_popup_over_the_window_in_front() {
         let mut rig = Rig::loaded();
         rig.app.bar_click(Click::Open);
