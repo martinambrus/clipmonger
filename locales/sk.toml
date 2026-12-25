@@ -819,6 +819,7 @@ draft = true
 "paste.press_ctrl_v" = "Skopírované do schránky. Stlačte Ctrl+V na prilepenie."
 "daemon.shortcut_popup" = "Vyskakovacie okno Clipmonger"
 "daemon.shortcut_paste" = "Clipmonger: prilepiť {name}"
+"daemon.shortcut_macro" = "Clipmonger: spustiť {name}"
 "daemon.shortcut_ignore_next" = "Clipmonger: ignorovať ďalšie kopírovanie"
 "daemon.shortcut_paste_plain" = "Clipmonger: prilepiť ako obyčajný text"
 "daemon.shortcut_paste_queued" = "Clipmonger: prilepiť ďalšiu položku z frontu"

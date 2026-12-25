@@ -832,6 +832,7 @@ draft = false
 "paste.press_ctrl_v" = "Copied to clipboard. Press Ctrl+V to paste."
 "daemon.shortcut_popup" = "Clipmonger popup"
 "daemon.shortcut_paste" = "Clipmonger: paste {name}"
+"daemon.shortcut_macro" = "Clipmonger: run {name}"
 "daemon.shortcut_ignore_next" = "Clipmonger: ignore next copy"
 "daemon.shortcut_paste_plain" = "Clipmonger: paste as plain text"
 "daemon.shortcut_paste_queued" = "Clipmonger: paste next queued clip"
