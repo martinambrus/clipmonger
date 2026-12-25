@@ -11,9 +11,9 @@ reserved for the release that passes all seg-11 §5 gates.
   clips, press keys, wait for a copy, start programs and search the web for the
   copied text. Settings has an editor with an Insert menu, a check and a test.
   Macros run from a hotkey, the popup, a clip's menu and the tray, and can be
-  stopped. On X11 a macro goes on as soon as the window has read a paste. Clipmonger asks before a macro starts a program for the first time,
-  and again after any change. ArsClip imports mark its macros. See the macros
-  guide.
+  stopped. On X11 a macro goes on as soon as the window has read a paste.
+  Clipmonger asks before a macro starts a program for the first time, and again
+  after any change. ArsClip imports mark its macros. See the macros guide.
 
 - Macros can carry a JavaScript that reads and changes clips and the clipboard,
   pastes, shows messages and starts the commands the macro declares. It cannot
@@ -265,6 +265,26 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- **Paste as plain text** uses what is really on the clipboard, also after
+  Clipmonger pasted a permanent clip or put earlier content back. Before, it
+  could paste an older copy.
+
+- Without **Restore clipboard after paste**, two quick pastes no longer overtake
+  each other.
+
+- A copy that is replaced before Clipmonger reads it is no longer read as if it
+  were the new content, on X11 systems where the clipboard watch does not answer.
+
+- Windows: a paste that stays on the clipboard is not recorded again as a new
+  copy.
+
+- A copy that is too large to store still shows up when applying the history
+  limits fails.
+
+- Permanent clips refuse names, texts and hotkeys that an import would refuse.
+
+- No empty **Next** page at the end of the history.
 
 - Hotkeys and paste keys that use `[` or `]` are accepted.
 

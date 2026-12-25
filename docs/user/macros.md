@@ -83,8 +83,10 @@ One macro presses at most 200 keys.
 | `[INDEX=$i]` | Marks a macro that runs from a history clip's menu. `$i` then stands for that clip, as in `[INDEX=$i][TOCLIPBOARD=$i][PASTEDEFAULT]`. |
 
 The macro's own text does not change what these commands see as the clipboard.
-If the latest copy was not stored, for example because it came from a password
-manager, a macro that needs the clipboard stops instead of using it.
+Text that Clipmonger put on the clipboard itself, for example with a permanent
+clip, counts like any other copy. If the latest copy was not stored, for example
+because it came from a password manager, a macro that needs the clipboard stops
+instead of using it.
 
 ### Windows
 
