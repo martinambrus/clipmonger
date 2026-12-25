@@ -13,6 +13,9 @@ use crate::{Connection, MAX_ALERT, MAX_TEXT};
 
 const MAX_CALLS: u32 = 10_000;
 const MAX_STARTS: u32 = 100;
+/// As many as a macro may press keys: a paste types into the window and takes
+/// real time, which the script's own time does not count.
+const MAX_PASTES: u32 = 200;
 /// Most bytes of a clip or a program's output handed to the script.
 const MAX_GIVEN: usize = 4 << 20;
 /// Most bytes of one line from the host.
@@ -78,6 +81,7 @@ pub fn run(
         actions,
         calls: 0,
         starts: 0,
+        pastes: 0,
         pasted: 0,
     };
     // Dropping the connection ends the process, however this went.
@@ -134,6 +138,7 @@ struct Driver<'a> {
     actions: &'a mut dyn Actions,
     calls: u32,
     starts: u32,
+    pastes: u32,
     pasted: usize,
 }
 
@@ -251,6 +256,10 @@ impl Driver<'_> {
                 sized(&text, MAX_TEXT - self.pasted)?;
                 self.pasted += text.len();
                 if !text.is_empty() {
+                    self.pastes += 1;
+                    if self.pastes > MAX_PASTES {
+                        return Err(Stop::TooManyCalls);
+                    }
                     self.actions.paste(&text)?;
                 }
             }
