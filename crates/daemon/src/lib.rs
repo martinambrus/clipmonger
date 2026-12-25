@@ -7011,6 +7011,7 @@ impl DaemonState {
             .monitoring_paused
             .lock()
             .map_err(|_| IpcError::new("internal", "monitor flag poisoned".to_string()))?;
+        let before = *flag;
         if params.get("toggle").and_then(Value::as_bool) == Some(true) {
             *flag = !*flag;
         } else if let Some(state) = params.get("state") {
@@ -7020,6 +7021,11 @@ impl DaemonState {
         drop(flag);
         if paused {
             self.end_paste_queue();
+        }
+        // The UI shows the state on a button; without this it learns of a
+        // change made elsewhere only at its next poll.
+        if paused != before {
+            self.notify_caps_changed();
         }
         if let Some(skip) = params.get("skip_next").and_then(Value::as_bool) {
             self.skip_next_copy
