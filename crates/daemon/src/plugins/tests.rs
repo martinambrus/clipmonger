@@ -248,6 +248,50 @@ fn the_window_of_a_paste_is_looked_at_until_the_keys_are_pressed() {
     assert!(state.focus_kept(&json!({})), "an ordinary paste names none");
 }
 
+fn plugin_adds(state: &DaemonState, text: &[u8], stopped: &std::sync::atomic::AtomicBool) -> bool {
+    let (source, size) = ("clipmonger-plugin", text.len() as u64);
+    let text = Some(text.to_vec());
+    state
+        .add_input(source, "text/plain", size, text, true, Some(stopped))
+        .is_ok()
+}
+
+fn clips(state: &DaemonState) -> usize {
+    let list = state.handle("history.list", &json!({})).expect("list");
+    list["clips"].as_array().map_or(0, Vec::len)
+}
+
+/// A request that waited while its plugin was stopped finds another history.
+#[test]
+fn a_stopped_plugin_adds_nothing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let profile = profile("stopped");
+    let state = daemon(&profile);
+    let stopped = AtomicBool::new(false);
+    assert!(plugin_adds(&state, b"first", &stopped));
+    let held = state.profile_op.lock().expect("lock");
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| plugin_adds(&state, b"later", &stopped));
+        std::thread::sleep(Duration::from_millis(100));
+        stopped.store(true, Ordering::SeqCst);
+        drop(held);
+        assert!(!waiting.join().expect("thread"));
+    });
+    assert_eq!(clips(&state), 1);
+}
+
+#[test]
+fn a_plugin_adds_nothing_that_is_too_large_to_keep() {
+    let profile = profile("too-large");
+    let state = daemon(&profile);
+    let mut config = clipmonger_core::Config::default();
+    config.monitor.max_bytes = 2;
+    state.set_config(config);
+    assert!(!plugin_adds(&state, b"first", &false.into()));
+    assert_eq!(clips(&state), 0);
+}
+
 #[test]
 fn a_capture_is_not_told_once_monitoring_is_paused() {
     let profile = profile("paused");

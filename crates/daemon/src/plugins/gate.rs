@@ -186,6 +186,7 @@ impl Supervisor {
             adds.push(Instant::now());
         }
         let told = talk.permissions.contains(&Permission::ClipsRead);
+        let stopped = Arc::clone(&self.stop);
         self.aside(Arc::clone(daemon), move |daemon| {
             // Why it was refused can say what a private copy held.
             let id = daemon
@@ -195,6 +196,7 @@ impl Supervisor {
                     text.len() as u64,
                     Some(text),
                     true,
+                    Some(&stopped),
                 )
                 .map_err(|_| error("refused", "the clip was not added"))?;
             Ok(if told { json!({"id": id}) } else { json!({}) })
