@@ -830,7 +830,7 @@ pub(crate) mod gnome {
             state
                 .copy_via_extension(payloads)
                 .and_then(Result::ok)
-                .map(drop)
+                .map(|_| state.wrote_by_extension(payloads))
                 .ok_or(StepError::Failed)
         }
 
@@ -844,6 +844,10 @@ pub(crate) mod gnome {
             let done = state
                 .macro_paste_via_extension(payloads, window, &mut || keep_going())
                 .ok_or(StepError::Failed)?;
+            // A token says it was written, also when the paste then failed.
+            if done["ok"] == true || done["token"].is_string() {
+                state.wrote_by_extension(payloads);
+            }
             match done["reason"].as_str() {
                 _ if done["ok"] == true && done["injected"] == true => Ok(()),
                 Some("focus") => Err(StepError::Focus),

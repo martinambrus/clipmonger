@@ -1,0 +1,205 @@
+//! The record of our latest write, without a clipboard or a display.
+
+use clipmonger_platform::types::{CaptureEvent, CaptureOrigin, FormatOffer};
+use serde_json::json;
+
+use super::OnClipboard;
+use crate::tests::fresh_state;
+use crate::DaemonState;
+
+const OURS: &str = "written by us";
+const SECRET: &str = "refused secret";
+
+fn text(value: &str) -> Vec<(String, Vec<u8>)> {
+    vec![("text/plain;charset=utf-8".to_string(), value.into())]
+}
+
+/// What the consumers would get.
+fn offered(state: &DaemonState) -> String {
+    match state.on_clipboard(true).unwrap() {
+        OnClipboard::MayNot => "<may not>".to_string(),
+        OnClipboard::Nothing => "<nothing>".to_string(),
+        OnClipboard::Holds { payloads, .. } => {
+            clipmonger_core::plain_text::plain_text(&payloads).unwrap_or_default()
+        }
+    }
+}
+
+fn write(state: &DaemonState, value: &str, origin: &str) {
+    state
+        .self_write_with(&text(value), None, origin, || Ok::<_, ()>(()))
+        .unwrap();
+}
+
+fn copy(state: &DaemonState, value: &str) -> uuid::Uuid {
+    assert!(state
+        .ingest_capture_checked("test", false, &text(value))
+        .unwrap());
+    state.clip_on_clipboard().unwrap().unwrap()
+}
+
+fn private_copy(state: &DaemonState) {
+    let transfer = clipmonger_platform::fakes::FakeTransfer::new(
+        vec!["text/plain".into()],
+        text(SECRET).into_iter().collect(),
+        None,
+    );
+    let event = CaptureEvent {
+        ignored_app: false,
+        source_apps: Vec::new(),
+        native_sequence: None,
+        initial: false,
+        selection_indicator: None,
+        offers: vec![FormatOffer {
+            mime: "text/plain".into(),
+            bytes_hint: None,
+        }],
+        origin: CaptureOrigin::Clipboard,
+        sensitive: true,
+    };
+    assert!(!state
+        .capture_event("x11", &event, &transfer, |_| {})
+        .unwrap());
+}
+
+fn set_paused(state: &DaemonState, paused: bool) {
+    *state.monitoring_paused.lock().unwrap() = paused;
+}
+
+/// The extension's report of a copy.
+fn report(state: &DaemonState) {
+    state
+        .handle(
+            "capture.report",
+            &json!({
+                "event": {"sensitive": false},
+                "payloads": {"text/plain;charset=utf-8": "cGF1c2Vk"},
+                "token": "1",
+            }),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_selection_write_leaves_the_record_of_the_clipboard() {
+    let (_dir, state) = fresh_state("written-primary");
+    write(&state, OURS, "x11");
+    write(&state, "selection", "x11-primary");
+    assert_eq!(offered(&state), OURS);
+    write(&state, "selection", "wayland-primary");
+    assert_eq!(offered(&state), OURS);
+}
+
+#[test]
+fn a_failed_write_offers_nothing() {
+    let (_dir, state) = fresh_state("written-failed");
+    copy(&state, "stored");
+    assert_eq!(offered(&state), "stored");
+    state
+        .self_write_with(&text(OURS), None, "x11", || Err::<(), ()>(()))
+        .unwrap_err();
+    assert_eq!(offered(&state), "<may not>");
+}
+
+#[test]
+fn a_copy_made_while_we_write_wins() {
+    let (_dir, state) = fresh_state("written-race");
+    state
+        .self_write_with(&text(OURS), None, "x11", || {
+            copy(&state, "theirs");
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(offered(&state), "theirs");
+    state
+        .self_write_with(&text(OURS), None, "x11", || {
+            private_copy(&state);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(offered(&state), "<may not>");
+}
+
+#[test]
+fn a_restore_never_counts_as_our_write() {
+    for paused in [false, true] {
+        let (_dir, state) = fresh_state("written-restore");
+        if paused {
+            set_paused(&state, true);
+            report(&state);
+            set_paused(&state, false);
+        } else {
+            private_copy(&state);
+        }
+        write(&state, OURS, "x11");
+        assert_eq!(offered(&state), OURS);
+        let back = if paused { "paused" } else { SECRET };
+        state
+            .restore_write(&text(back), true, || {
+                state.self_write_with(&text(back), None, "x11", || {
+                    assert_eq!(offered(&state), "<may not>");
+                    Ok::<_, ()>(())
+                })?;
+                // Written, and not yet noted as restored.
+                assert_eq!(offered(&state), "<may not>");
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(offered(&state), "<may not>", "paused={paused}");
+    }
+}
+
+#[test]
+fn a_restore_of_our_own_or_of_stored_content_is_offered() {
+    let (_dir, state) = fresh_state("written-restored");
+    copy(&state, "stored");
+    write(&state, OURS, "x11");
+    for back in ["stored", OURS] {
+        state
+            .restore_write(&text(back), true, || {
+                write(&state, back, "x11");
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(offered(&state), back);
+    }
+}
+
+#[test]
+fn a_paste_of_several_clips_is_not_offered_once_one_is_removed() {
+    let (_dir, state) = fresh_state("written-removed");
+    let first = copy(&state, "first");
+    let second = copy(&state, "second");
+    let joined = text("first\nsecond");
+    state.remember_written(&[first, second], &joined);
+    write(&state, "first\nsecond", "x11");
+    assert_eq!(offered(&state), "first\nsecond");
+    state
+        .handle("history.delete", &json!({"clip": first.to_string()}))
+        .unwrap();
+    assert_eq!(offered(&state), "<nothing>");
+}
+
+/// The extension reports no copies of ours, so any report while paused is
+/// somebody else's.
+#[test]
+fn an_extension_report_while_paused_withholds_our_write() {
+    let (_dir, state) = fresh_state("written-gnome-paused");
+    write(&state, OURS, "gnome");
+    set_paused(&state, true);
+    assert_eq!(offered(&state), "<may not>");
+    report(&state);
+    set_paused(&state, false);
+    assert_eq!(offered(&state), "<may not>");
+}
+
+#[cfg(linux_wayland)]
+#[test]
+fn the_extensions_write_is_known_once_it_says_so() {
+    let (_dir, state) = fresh_state("written-gnome");
+    // As the exchange with the extension begins it.
+    state.forget_last_capture();
+    assert_eq!(offered(&state), "<may not>");
+    state.wrote_by_extension(&text(OURS));
+    assert_eq!(offered(&state), OURS);
+}
