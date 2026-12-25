@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use clipmonger_core::model::{Clip, Rev};
+use clipmonger_core::policy::Limits;
 use clipmonger_core::store::Store;
 use clipmonger_core::CoreError;
 use rusqlite::Connection;
@@ -455,4 +456,110 @@ fn one_open_erases_every_announced_leftover() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(left, vec![stuck]);
+}
+
+/// A live clip of `text`, last used at `used`.
+fn insert_text(store: &Store, text: &[u8], used: i64) -> Uuid {
+    let id = Uuid::now_v7();
+    let clip = Clip {
+        id,
+        created_ms: used,
+        source_app: None,
+        source_os: "linux".to_string(),
+        pinned: false,
+        removed: false,
+        preview: String::new(),
+        search_text: String::from_utf8(text.to_vec()).unwrap(),
+        formats: Vec::new(),
+        bytes_total: text.len() as u64,
+        content_hash: String::new(),
+        rev: Rev {
+            wall_ms: used,
+            dev: "dev-test".to_string(),
+            ctr: 0,
+        },
+        last_used_ms: used,
+        origin_dev: "dev-test".to_string(),
+        origin: "x11".to_string(),
+    };
+    let payloads = vec![("text/plain;charset=utf-8".to_string(), text.to_vec())];
+    store.insert_clip(&clip, &payloads).unwrap();
+    id
+}
+
+fn limits(max_items: u64, max_store_bytes: u64, max_age_days: u64) -> Limits {
+    Limits {
+        max_items,
+        max_images: 0,
+        max_store_bytes,
+        max_age_days,
+    }
+}
+
+fn now_ms() -> i64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    i64::try_from(since.unwrap().as_millis()).unwrap()
+}
+
+/// Every way a clip is erased takes its file with it, at once: nothing is
+/// left for [`Store::gc_blobs`], which the program never runs.
+#[test]
+fn every_way_of_erasing_a_clip_erases_its_file() {
+    type Erase = fn(&Store, &Path, Uuid);
+    let ways: [(&str, Erase); 9] = [
+        ("delete", |store, _, id| {
+            store.soft_delete(id).unwrap();
+        }),
+        ("edit", |store, _, id| {
+            store.edit_clip(id, None, Some("short"), None).unwrap();
+        }),
+        ("edit that merges", |store, _, id| {
+            let other = insert_text(store, b"short", now_ms());
+            let merged = store.edit_clip(id, None, Some("short"), None).unwrap();
+            assert_eq!(merged, Some(other));
+        }),
+        ("purge of a removed row", |store, profile, id| {
+            sql(profile)
+                .execute("UPDATE clips SET removed=1 WHERE id=?1", [id.to_string()])
+                .unwrap();
+            assert_eq!(store.purge_removed().unwrap(), 1);
+        }),
+        ("clear history", |store, _, _| {
+            store.clear_history().unwrap();
+        }),
+        ("retention by count", |store, _, _| {
+            insert_text(store, b"newer", now_ms() + 1);
+            let purged = store.enforce_retention(&limits(1, u64::MAX, 0));
+            assert_eq!(purged.unwrap(), 1);
+        }),
+        ("retention by bytes", |store, _, _| {
+            let purged = store.enforce_retention(&limits(10, 1, 0));
+            assert_eq!(purged.unwrap(), 1);
+        }),
+        ("retention by age", |store, profile, id| {
+            sql(profile)
+                .execute(
+                    "UPDATE clips SET created_ms=1, last_used_ms=1 WHERE id=?1",
+                    [id.to_string()],
+                )
+                .unwrap();
+            let purged = store.enforce_retention(&limits(10, u64::MAX, 1));
+            assert_eq!(purged.unwrap(), 1);
+        }),
+        ("tombstone expiry", |store, profile, id| {
+            store.soft_delete(id).unwrap();
+            sql(profile)
+                .execute("UPDATE tombstones SET deleted_ms=0", [])
+                .unwrap();
+            store.enforce_retention(&limits(10, u64::MAX, 0)).unwrap();
+        }),
+    ];
+    for (way, erase) in ways {
+        let profile = scratch();
+        let store = Store::open(&profile).unwrap();
+        let id = insert_text(&store, &large(b'a'), now_ms());
+        assert_eq!(files(&profile).len(), 1, "{way}");
+        erase(&store, &profile, id);
+        assert_eq!(files(&profile), Vec::<String>::new(), "{way}");
+    }
 }

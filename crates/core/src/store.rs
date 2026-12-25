@@ -4824,6 +4824,11 @@ impl Store {
     }
 
     /// Quarantine orphan blob files; report dangling rows (never delete).
+    ///
+    /// The program does not call this: every way of erasing a clip removes
+    /// its files itself, and an open erases what an interrupted insert left.
+    /// It stays as a check that sets aside, rather than erases, a file that
+    /// nothing accounts for.
     #[must_use]
     pub fn gc_blobs(&self, now: i64) -> GcReport {
         let empty = || GcReport {
