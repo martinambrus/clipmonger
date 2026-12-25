@@ -3669,6 +3669,10 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
             .restore_made(&projected.unwrap_or_default(), sequence);
     }
 
+    fn emptied(&self) {
+        self.0.clipboard_emptied();
+    }
+
     fn snapshot_file_limit(&self) -> Option<u64> {
         let cfg = self.0.config.lock().ok()?;
         wanted_capture_mime("text/uri-list", &cfg).then_some(cfg.monitor.max_bytes)

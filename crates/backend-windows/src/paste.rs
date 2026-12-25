@@ -428,6 +428,10 @@ pub trait ClipboardWriteObserver {
         _sequence: Option<u32>,
     ) {
     }
+    /// A restore found the clipboard empty before the write and has left it
+    /// empty again.
+    #[cfg(any(windows, test))]
+    fn emptied(&self) {}
     /// Capture limit for a file list, if the monitor would read it.
     fn snapshot_file_limit(&self) -> Option<u64> {
         None
