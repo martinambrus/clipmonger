@@ -275,6 +275,8 @@ clipmonger [--profile-dir <dir>] [--minimized]
 | `--profile-dir <dir>` | Use this profile folder instead of the default. The background service is started with the same folder. |
 | `--minimized` | Start without opening the popup. Used by **Start on login**. `--popup` does the same. |
 
+`clipmonger --help` lists the options; an unknown one is an error.
+
 Without `--minimized`, the popup opens when the UI starts. If a UI is
 already running for the same profile, a second start shows its popup and
 exits.
