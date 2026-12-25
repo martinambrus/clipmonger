@@ -123,6 +123,53 @@ that is only started has no limit and stays open when Clipmonger quits.
 To rule programs out, turn on Settings, Privacy tab, **Never let macros start
 programs**. It blocks web searches and other addresses too.
 
+## Scripts
+
+A macro can also carry a small JavaScript, for what the commands cannot do. Open
+**Script (JavaScript)** in the macro editor. The script runs after the macro
+text, and the text may be empty.
+
+```
+const text = getClipboard();
+paste(text.toUpperCase());
+```
+
+| Call | What it does |
+|---|---|
+| `getClipboard()` | The text on the clipboard at this point. |
+| `setClipboard(text)` | Puts text on the clipboard. |
+| `getPopupClip(0)` | The text of a history clip. 0 is the newest. |
+| `deletePopupClip(0)` | Deletes a history clip. |
+| `paste(text)` | Pastes text into the window. |
+| `alert(text)` | Shows a message with **OK** and **Stop the macro**. |
+| `run(name, input)` | Starts a command the macro text declares. |
+
+**Insert call** and **Script examples** help you start. **Test** shows what the
+script would do, without doing it. It also works while the script is off.
+
+A script cannot open files or use the network by itself. To start a command, the
+macro text must declare it with a name, and the script starts it by that name:
+
+```
+[RUN NAME="sort" OUTPUT=SCRIPT]sort[ENDRUN]
+```
+
+```
+setClipboard(run("sort", getClipboard()));
+```
+
+Clipmonger asks before such a command runs for the first time, as for every
+command. The command itself can do anything a program can, and the script chooses
+what to send to its input. Be careful with `sh`, `powershell` or `python`: they
+run whatever the script gives them.
+
+**Imported scripts are off.** After an import or a restored backup, read the
+script and tick **Run this script**.
+
+A script stops after 5 seconds of its own running time (waiting for a program or
+for your answer does not count), 200 pastes or 100 started programs. When it
+fails, the message names the line and the column.
+
 ## Groups that are hotkey only
 
 Tick **Hotkey only (never shown in the popup)** when you create a group to keep

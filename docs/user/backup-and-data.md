@@ -274,6 +274,9 @@ What an import does with your clips:
 - A hotkey is left out if it is already in use, or if it would take over a key
   you type or paste with, such as a single letter or Ctrl+V.
 
+- A macro's script comes along but is off. Read it, then tick **Run this
+  script** in the macro editor. Restoring a backup turns scripts off too.
+
 A damaged or unsafe file is refused as a whole.
 
 ### Import from ArsClip
