@@ -1052,6 +1052,8 @@ fn runtime_dir() -> PathBuf {
 }
 
 fn run_batch(profile: &Path, script: &Path) -> i32 {
+    // Asked before the store is opened, which makes the profile a used one.
+    let new_profile = clipmonger_daemon::new_profile::is_new(profile);
     let store = match clipmonger_core::Store::open(profile) {
         Ok(store) => store,
         Err(e) => {
@@ -1059,6 +1061,9 @@ fn run_batch(profile: &Path, script: &Path) -> i32 {
             return 1;
         }
     };
+    if new_profile {
+        clipmonger_daemon::new_profile::save_settings(profile);
+    }
     let text = match fs::read_to_string(script) {
         Ok(text) => text,
         Err(e) => {
