@@ -31,11 +31,13 @@
 #[path = "../src/test_dir.rs"]
 mod test_dir;
 use std::path::PathBuf;
+#[cfg(feature = "server")]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(feature = "server")]
 use test_dir::TestDir;
 
 use clipmonger_ipc::framing;
+#[cfg(feature = "server")]
 use serde_json::{json, Value};
 
 #[cfg(feature = "server")]
