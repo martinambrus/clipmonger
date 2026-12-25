@@ -293,6 +293,24 @@ fn a_plugin_adds_nothing_that_is_too_large_to_keep() {
 }
 
 #[test]
+fn a_listed_folder_that_is_no_plugin_can_be_removed() {
+    let profile = profile("no-plugin");
+    let folder = profile.join("plugins").join("My Plugin");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let state = daemon(&profile);
+    assert_eq!(state_of(&state), "invalid");
+    for name in ["../plugins", "..", "My Plugin/.."] {
+        let refused = state.handle("plugin.remove", &json!({"id": name}));
+        assert_eq!(refused.expect_err(name).code, "invalid_params");
+    }
+    state
+        .handle("plugin.remove", &json!({"id": "My Plugin"}))
+        .expect("removed");
+    assert!(!folder.exists());
+    assert!(profile.join("plugins").is_dir());
+}
+
+#[test]
 fn a_capture_is_not_told_once_monitoring_is_paused() {
     let profile = profile("paused");
     let state = daemon(&profile);
