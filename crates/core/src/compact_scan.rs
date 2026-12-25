@@ -463,11 +463,7 @@ impl ScanState {
             && chunk.bytes_read < bytes
         {
             if self.partial.is_none() {
-                let filter = self.pass.filter();
-                let row: Option<(i64, i64, i64)> = match &self.last {
-                    None => conn.query_row(&format!("SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0{filter} ORDER BY last_used_ms DESC, id DESC LIMIT 1"), [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?,
-                    Some((time, id)) => conn.query_row(&format!("SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0{filter} AND (last_used_ms, id) < (?1, ?2) ORDER BY last_used_ms DESC, id DESC LIMIT 1"), params![time, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?,
-                };
+                let row = next_row(conn, self.pass, self.last.as_ref())?;
                 let Some((rowid, pinned, time)) = row else {
                     if self.pass == Pass::Pinned {
                         // The pinned rows are done: start over on the rest.
@@ -679,8 +675,33 @@ impl ScanState {
                 }
             }
         }
+        // A step that stopped on a budget at the last clip says so now, or a
+        // window would offer a further page with nothing on it.
+        if !chunk.done && self.partial.is_none() && self.pending.is_none() {
+            chunk.done = self.exhausted(conn)?;
+        }
         Ok(chunk)
     }
+
+    /// Whether no clip is left to examine, in this pass or the next.
+    fn exhausted(&self, conn: &rusqlite::Connection) -> Result<bool, ScanError> {
+        Ok(next_row(conn, self.pass, self.last.as_ref())?.is_none()
+            && (self.pass != Pass::Pinned || next_row(conn, Pass::Unpinned, None)?.is_none()))
+    }
+}
+
+/// The rowid, pin and use time of the first clip of `pass` after `last`.
+fn next_row(
+    conn: &rusqlite::Connection,
+    pass: Pass,
+    last: Option<&(i64, String)>,
+) -> Result<Option<(i64, i64, i64)>, ScanError> {
+    let filter = pass.filter();
+    let row = match last {
+        None => conn.query_row(&format!("SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0{filter} ORDER BY last_used_ms DESC, id DESC LIMIT 1"), [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?,
+        Some((time, id)) => conn.query_row(&format!("SELECT rowid, pinned, last_used_ms FROM main.clips INDEXED BY idx_clips_compact_history WHERE removed = 0{filter} AND (last_used_ms, id) < (?1, ?2) ORDER BY last_used_ms DESC, id DESC LIMIT 1"), params![time, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?,
+    };
+    Ok(row)
 }
 
 /// The facts kept in the clip's own row.
@@ -1248,6 +1269,44 @@ mod tests {
             .collect();
         assert_eq!(order, expected);
         assert_eq!(db.unpinned_history_count().unwrap(), 9);
+    }
+
+    #[test]
+    fn a_step_that_stops_at_the_last_clip_is_done() {
+        let (_s, db) = setup();
+        for n in 1..=3 {
+            insert(&db, n, i64::try_from(n).unwrap(), "hit", "hit", false);
+        }
+        db.lock()
+            .execute("UPDATE clips SET pinned=1 WHERE id=?1", [id(1)])
+            .unwrap();
+        // The row budget, then the candidate budget, ends on the last clip.
+        for (candidates, rows) in [(32, 3), (3, 50)] {
+            for query in ["", "hit"] {
+                let token = db.begin_compact_scan(1, query).unwrap();
+                let chunk = db
+                    .step_compact_scan(1, token, 65536, candidates, rows)
+                    .unwrap();
+                assert_eq!((chunk.rows.len(), chunk.done), (3, true), "{query}");
+            }
+            let token = db.begin_compact_scan_pinned_first(1, "").unwrap();
+            let chunk = db
+                .step_compact_scan(1, token, 65536, candidates, rows)
+                .unwrap();
+            assert_eq!((chunk.rows.len(), chunk.done), (3, true), "pinned first");
+        }
+        // With a clip left, the step is not done; nor where the pinned rows
+        // end and others follow.
+        for (pinned_first, rows) in [(false, 2), (true, 1)] {
+            let token = if pinned_first {
+                db.begin_compact_scan_pinned_first(1, "").unwrap()
+            } else {
+                db.begin_compact_scan(1, "").unwrap()
+            };
+            let chunk = db.step_compact_scan(1, token, 65536, 32, rows).unwrap();
+            assert!(!chunk.done, "{pinned_first}");
+            db.cancel_compact_scan(1, token).unwrap();
+        }
     }
 
     #[test]

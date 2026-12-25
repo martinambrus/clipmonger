@@ -51,6 +51,8 @@ async fn compact_owned_socket_progress_cancel_and_legacy() {
     .unwrap();
     let id = uuid::Uuid::now_v7().to_string();
     db.execute("INSERT INTO clips(id,created_ms,source_os,preview,search_text,content_hash,rev_ms,rev_dev,last_used_ms) VALUES(?1,1,'test','hit','hit','x',1,'test',1)", [&id]).unwrap();
+    // An older clip is left, so that a step of one row is not the last.
+    db.execute("INSERT INTO clips(id,created_ms,source_os,preview,search_text,content_hash,rev_ms,rev_dev,last_used_ms) VALUES(?1,1,'test','other','other','y',1,'test',0)", [uuid::Uuid::now_v7().to_string()]).unwrap();
     let state = Arc::new(DaemonState::new(store));
     let handler: Handler = Arc::new(move |method, params| state.handle(&method, &params));
     let path = dir.join("sock");
