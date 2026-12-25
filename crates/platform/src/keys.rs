@@ -347,7 +347,9 @@ mod tests {
         let many = vec![strokes(&["a"]).remove(0); MAX_STROKES + 1];
         assert!(send_strokes(&mut fake, &many, || true).is_err());
         assert_eq!(fake.log(), "");
-        let sent = send_strokes(&mut fake, &many[..MAX_STROKES], || true);
+        // Short sleeps take several times as long on a busy Mac.
+        let limit = Duration::from_secs(120);
+        let sent = send_within(&mut fake, &many[..MAX_STROKES], || true, limit);
         assert_eq!(sent.unwrap(), MAX_STROKES);
     }
 
