@@ -242,6 +242,11 @@ Profile, database and backup actions. These act at once; **Apply** is not used.
 
 See [Data, backup and restore](backup-and-data.md) for details.
 
+## Plugins
+
+Install, allow, start, stop and remove [plugins](plugins.md). These act at once;
+**Apply** is not used. **Use plugins** switches all of them off and on.
+
 ## About and Help
 
 | Item | What it shows |

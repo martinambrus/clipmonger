@@ -19,6 +19,8 @@ Install Clipmonger and get it running on your system:
   per-clip hotkeys.
 - [Macros](macros.md): permanent clips that press keys, insert dates and
   clips, and start programs.
+- [Plugins](plugins.md): installing and allowing small programs that add
+  something to Clipmonger.
 - [Paste modes](paste-modes.md): how a picked clip reaches the target
   application, and which mode to use when.
 - [Privacy](privacy.md): what is and is not recorded, the app denylist,

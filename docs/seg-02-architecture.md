@@ -74,13 +74,15 @@ every clip that is not pinned, and all tombstones), `status`.
   protocol version; token stays in the 0600 token file, never here) or
   `--profile <name>` (registry file lists active profiles). Extension/
   CLI/UI/plugins MUST re-resolve on connect failure (never bake a stale path).
-- **Plugins (v2 host per ADR-001/D-022; v1 reservations only):**
-  out-of-process IPC clients like CLI/extension (one OS process per
-  plugin, supervised by the daemon). Plugins speak a CAPABILITY-GATED IPC
-  subset only (ADR-001); they MUST NOT touch the store, backends, tokens,
-  or audit internals. A plugin crash/stall degrades that plugin alone,
-  never the daemon. v1 freezes the directory (`<profile>/plugins/`),
-  manifest schema, method names, and permission names — no host runs.
+- **Plugins (v2 host per ADR-001/D-022):** one OS process per plugin,
+  started and supervised by the daemon, only while the user's approval
+  matches the folder's contents. A plugin is not a socket client and gets no
+  token: it speaks a CAPABILITY-GATED subset of the IPC messages, one JSON
+  object per line, on its own stdin/stdout (`docs/plugin-development.md`).
+  The UI manages plugins with `plugin.list|permissions|enable|disable|
+  install|remove|invoke`; the question before enabling goes to the UI only
+  (`plugin.confirm`). A plugin crash/stall degrades that plugin alone, never
+  the daemon.
 
 ## 2. Cargo workspace layout
 

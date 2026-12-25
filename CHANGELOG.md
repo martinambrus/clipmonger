@@ -228,6 +228,11 @@ reserved for the release that passes all seg-11 §5 gates.
   short, an ignored app, or Ignore next copy) for ten minutes or until a
   copy is kept, and says when the next copy will be ignored.
 
+- Plugins: small programs you install from a folder, which can add entries to
+  the clip menu and the tray. Nothing runs until you allow it, after seeing what
+  it asks for; a change to its files turns it off and asks again. A sample,
+  Count words, is in the source. See the plugins guide.
+
 ### Changed
 
 - Settings and the popup say when a changed capture setting needs a restart,
