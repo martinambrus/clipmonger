@@ -939,17 +939,18 @@ mod beside_bar_tests {
 
     #[test]
     fn a_popup_over_a_window_or_at_its_dragged_spot_keeps_off_the_bar() {
-        let window = Rect {
-            x: 1500,
-            y: 900,
-            w: 420,
-            h: 180,
-        };
-        for (mode, anchor) in [
-            (Placement::Program, Anchor::Window(window, Some(LEFT))),
-            (Placement::Last, Anchor::Spot((1880, 1000), Some(LEFT))),
-        ] {
-            for edge in [Edge::Bottom, Edge::Right] {
+        // Both are where the bar is, on each edge.
+        for (edge, (x, y)) in [(Edge::Bottom, (900, 1040)), (Edge::Right, (1740, 540))] {
+            let window = Rect {
+                x,
+                y,
+                w: 180,
+                h: 40,
+            };
+            for (mode, anchor) in [
+                (Placement::Program, Anchor::Window(window, Some(LEFT))),
+                (Placement::Last, Anchor::Spot((x, y), Some(LEFT))),
+            ] {
                 let (popup, covered) = placed(edge, mode, desktop((2500, 500), Some(anchor)));
                 assert_eq!(covered, 0, "{edge:?} {mode:?} {popup:?}");
                 assert_eq!(overlap(popup, LEFT), 400 * 300, "{edge:?} {popup:?}");
