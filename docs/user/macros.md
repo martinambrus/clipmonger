@@ -19,7 +19,8 @@ This pastes "Kind regards", presses Enter and pastes today's date.
 4. Look at **Check**. It names the line and column of anything that will be
    pasted as it is, and says when the macro will not run at all.
 5. Click **Test**. It shows the text and the steps, using your current
-   history. Nothing is pressed, started or changed.
+   history. Nothing is pressed, started or changed. A macro with `[INDEX=$i]`
+   is tested with the newest clip.
 6. Click **Save clip**.
 
 A bracket that does not start a command is pasted as it is, so `[1]` or
