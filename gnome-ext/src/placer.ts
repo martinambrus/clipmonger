@@ -155,12 +155,13 @@ export class PopupPlacer {
       if (!(frame.width > 0 && frame.height > 0)) return false;
       const area = win.get_work_area_for_monitor((globalThis as any).global.display.get_current_monitor());
       const bounds = { x: area.x, y: area.y, width: area.width, height: area.height };
+      const over = this.placement === 'program' ? this.areaOf(win, target) : null;
       // A saved spot bounds the height as the pointer does.
       const height = saved
         ? popupHeight('cursor', saved, nearestArea(saved, this.areas(win))!, frame.height)
-        : popupHeight(this.placement, pointer, bounds, frame.height);
+        : popupHeight(this.placement, pointer, over ?? bounds, frame.height);
       const [x, y] = (saved ? atSpot(saved, this.areas(win), [frame.width, height]) : null)
-        ?? (this.placement === 'program' ? this.over(win, target, [frame.width, height]) : null)
+        ?? (over ? overWindow(target.get_frame_rect(), over, [frame.width, height]) : null)
         ?? placePopup(this.placement, pointer, bounds, [frame.width, height]);
       if (height !== frame.height) win.move_resize_frame(false, x, y, frame.width, height);
       else if (frame.x !== x || frame.y !== y) win.move_frame(true, x, y);
@@ -175,16 +176,17 @@ export class PopupPlacer {
       return { x: area.x, y: area.y, width: area.width, height: area.height };
     });
   }
-  /** Centred over `target` on its monitor; null when it is not on screen. */
-  private over(win: any, target: any, size: [number, number]): [number, number] | null {
+  /** The work area of the monitor `target` is on; null when it is not on screen. */
+  private areaOf(win: any, target: any): Area | null {
     // A window that is gone has no actor left.
     if (!target?.get_compositor_private?.() || target.minimized) return null;
     const type = target.get_window_type();
     if (type === (Meta as any).WindowType.DESKTOP || type === (Meta as any).WindowType.DOCK) return null;
     const monitor = target.get_monitor();
     if (monitor < 0) return null;
-    const area = win.get_work_area_for_monitor(monitor);
-    return overWindow(target.get_frame_rect(), { x: area.x, y: area.y, width: area.width, height: area.height }, size);
+    const { x, y, width, height } = win.get_work_area_for_monitor(monitor);
+    // A window dragged off its monitor counts as none.
+    return overWindow(target.get_frame_rect(), { x, y, width, height }, [0, 0]) ? { x, y, width, height } : null;
   }
   disable(): void {
     if (this.focusHandler !== null) {
