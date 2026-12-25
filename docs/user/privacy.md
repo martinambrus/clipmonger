@@ -264,7 +264,13 @@ any change. Copied text is never put into a command. A program gets it only on
 its standard input, and only when the macro says so. A web search sends the
 copied text to the website named in the question.
 
-**Never let macros start programs** on the Privacy tab turns all of this off.
+A macro's [script](macros.md#scripts) can read the clipboard and the history,
+and pass them to a command that the macro declares and you have allowed. It
+cannot open files or use the network by itself. A script from an import or a
+restored backup stays off until you turn it on.
+
+**Never let macros start programs** on the Privacy tab stops every program and
+web address, also for scripts.
 The audit log records that a program was started and how it ended, never the
 command or any text.
 

@@ -15,6 +15,11 @@ reserved for the release that passes all seg-11 §5 gates.
   and again after any change. ArsClip imports mark its macros. See the macros
   guide.
 
+- Macros can carry a JavaScript that reads and changes clips and the clipboard,
+  pastes, shows messages and starts the commands the macro declares. It cannot
+  open files or use the network by itself. Imported and restored scripts stay
+  off until you turn them on.
+
 - Settings › Privacy › **Never let macros start programs**. It blocks web
   searches too.
 

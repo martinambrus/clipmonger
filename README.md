@@ -68,7 +68,8 @@ affiliated with ArsClip or its author.
 - Give any permanent clip its own global hotkey to paste it without opening
   the popup.
 - Turn a permanent clip into a macro that presses keys, inserts dates and other
-  clips, or starts a program after asking you.
+  clips, or starts a program after asking you. A macro can also carry a small
+  JavaScript.
 
 ### Paste delivery
 
