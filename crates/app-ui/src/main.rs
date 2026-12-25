@@ -739,6 +739,7 @@ fn main() -> ExitCode {
     {
         eprintln!("ui: runtime log init failed: {e}");
     }
+    clipmonger_core::runtime_log::apply_saved_level(&profile);
     let client = try_connect(&profile).or_else(|| {
         if spawn_daemon(&profile) {
             try_connect(&profile)
