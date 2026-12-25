@@ -195,6 +195,7 @@ pub fn forwards_key_when_editing(name: &str) -> bool {
             | "Escape"
             | "F5"
             | "Insert"
+            | "Menu"
     )
 }
 
@@ -811,6 +812,7 @@ impl PopupVm {
             | keymap::Action::Pin
             | keymap::Action::Edit
             | keymap::Action::Select
+            | keymap::Action::Menu
             | keymap::Action::None => VmEffect::None,
         }
     }

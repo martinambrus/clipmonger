@@ -27,19 +27,27 @@ impl PopupApp {
     ) -> Option<(Uuid, TextTransform)> {
         let mut picked = None;
         let enabled = self.qr.text_available(id);
+        let mut shown = false;
+        self.menu.turn_submenu(ui);
         let menu = ui.add_enabled_ui(enabled, |ui| {
             ui.menu_button(strings::text("popup.paste_as"), |ui| {
+                shown = true;
+                self.menu.begin_submenu();
                 let ((), size) = super::menu_ui::scrolled(ui, |ui| {
                     for &(transform, label) in ACTIONS {
-                        if ui.button(strings::text(label)).clicked() {
+                        let button = ui.button(strings::text(label));
+                        if self.menu.entry(label, &button) {
                             picked = Some((id, transform));
                             ui.close();
                         }
                     }
                 });
+                self.menu.end_submenu();
                 self.submenu_size = size;
             })
         });
+        self.menu
+            .submenu_button("popup.paste_as", &menu.inner.response, shown);
         if let Some(reason) = self.qr.paste_refusal(id) {
             menu.inner
                 .response

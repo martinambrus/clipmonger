@@ -6,7 +6,7 @@ use crate::ipc_bridge::{UiCmd, UiEvent};
 use crate::shell::Event;
 use crate::{keymap, popup, strings};
 
-use super::menu_ui::Choice;
+use super::menu_ui::{Choice, Menu};
 use super::{now_ms, HotkeyCycle, PopupApp};
 
 /// One marked clip. Whether it is a picture without text is taken when it is
@@ -94,27 +94,29 @@ pub(super) fn mark_number(ui: &mut egui::Ui, number: Option<usize>, color: egui:
 
 /// The context menu of a marked row when several are marked. Without a paste
 /// queue hotkey nothing could paste the queue, so that entry says so.
-pub(super) fn marked_menu(ui: &mut egui::Ui, queue_key: bool) -> Option<Choice> {
+pub(super) fn marked_menu(ui: &mut egui::Ui, menu: &mut Menu, queue_key: bool) -> Option<Choice> {
     let mut choice = None;
-    if ui.button(strings::text("popup.paste_together")).clicked() {
+    let mut entry = |ui: &mut egui::Ui, id: &str, enabled: bool| {
+        let button = ui.add_enabled(enabled, egui::Button::new(strings::text(id)));
+        let chosen = menu.entry(id, &button);
+        if chosen {
+            ui.close();
+        }
+        chosen
+    };
+    if entry(ui, "popup.paste_together", true) {
         choice = Some(Choice::PasteTogether);
-        ui.close();
     }
-    let label = strings::text(if queue_key {
+    let queue = if queue_key {
         "popup.paste_queue"
     } else {
         "popup.paste_queue_unset"
-    });
-    if ui
-        .add_enabled(queue_key, egui::Button::new(label))
-        .clicked()
-    {
+    };
+    if entry(ui, queue, queue_key) {
         choice = Some(Choice::Queue);
-        ui.close();
     }
-    if ui.button(strings::text("popup.delete_selected")).clicked() {
+    if entry(ui, "popup.delete_selected", true) {
         choice = Some(Choice::DeleteMarked);
-        ui.close();
     }
     choice
 }

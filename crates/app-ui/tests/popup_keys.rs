@@ -537,10 +537,11 @@ fn every_configurable_action_reports_its_chord_in_readable_form() {
         ("row_10", "Ctrl+0"),
         ("group_9", "Alt+9"),
         ("pin", logo),
+        ("menu", "Shift+F10"),
     ] {
         assert_eq!(shown(name).as_deref(), Some(text), "{name}");
     }
-    assert_eq!(CONFIG_ACTIONS.len(), 33);
+    assert_eq!(CONFIG_ACTIONS.len(), 34);
 }
 
 /// A popup whose saved `popup` settings are `popup`, with two rows.

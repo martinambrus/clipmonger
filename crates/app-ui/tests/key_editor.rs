@@ -221,11 +221,12 @@ fn every_action_is_listed_under_a_heading_with_its_key() {
         ("Close the popup", "Escape"),
         ("Pin or unpin", "Ctrl+K"),
         ("Paste row 10", "Ctrl+0"),
+        ("Open the entry menu", "Shift+F10"),
         ("Open group 9", "Alt+9"),
     ] {
         assert!(editor.shows(name, key), "{name}: {key}");
     }
-    assert_eq!(texts.iter().filter(|t| *t == "Change…").count(), 33);
+    assert_eq!(texts.iter().filter(|t| *t == "Change…").count(), 34);
 }
 
 #[test]
@@ -587,4 +588,10 @@ fn filtering_for_a_key_action_shows_the_key_list() {
         editor.state.lock().expect("settings").filter.clear();
         assert!(!editor.says("Change…"), "closed again after {filter}");
     }
+}
+
+#[test]
+fn the_menu_key_shows_its_other_default_when_shift_f10_is_taken() {
+    let mut editor = Editor::new(&json!({"pin": "shift+f10"}));
+    assert!(editor.shows("Open the entry menu", "Menu"));
 }

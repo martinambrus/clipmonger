@@ -292,10 +292,14 @@ fn skip_boxes(ui: &mut egui::Ui, entry: &mut Map<String, Value>) -> bool {
 
 /// The context menu item of a clip copied from `program`; returns the
 /// program when it is picked.
-pub(super) fn menu_item(ui: &mut egui::Ui, program: Option<&str>) -> Option<String> {
+pub(super) fn menu_item(
+    ui: &mut egui::Ui,
+    menu: &mut super::menu_ui::Menu,
+    program: Option<&str>,
+) -> Option<String> {
     let program = program.filter(|program| !program.trim().is_empty())?;
     let label = strings::text("popup.program_rules").replace("{program}", program);
-    if !ui.button(label).clicked() {
+    if !menu.entry("popup.program_rules", &ui.button(label)) {
         return None;
     }
     ui.close();

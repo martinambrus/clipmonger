@@ -90,7 +90,7 @@ fn canonical_key(raw: &str) -> Option<String> {
 /// `+` joins a chord, so it is spelled out.
 const POPUP_KEYS: &[&str] = &[
     ",", ".", "/", ";", "'", "`", "-", "=", "[", "]", "\\", "{", "}", "|", ":", "?", "!", "Plus",
-    "Insert",
+    "Insert", "Menu",
 ];
 
 fn popup_key(raw: &str) -> Option<String> {

@@ -793,6 +793,7 @@ draft = false
 "action.edit" = "Edit"
 "action.pin" = "Pin or unpin"
 "action.select" = "Select or unselect"
+"action.menu" = "Open the entry menu"
 "action.refresh" = "Refresh"
 "action.navigate_up" = "Move up"
 "action.navigate_down" = "Move down"

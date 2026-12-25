@@ -88,7 +88,7 @@ impl PopupApp {
 
     /// The plugin entries that end the menu of the history clip `clip`;
     /// nothing when there is none.
-    pub(super) fn plugin_menu(&self, ui: &mut egui::Ui, clip: Uuid) -> Option<Pick> {
+    pub(super) fn plugin_menu(&mut self, ui: &mut egui::Ui, clip: Uuid) -> Option<Pick> {
         let entries = plugin_menu::entries(&self.config.lock().ok()?.plugins, "clip");
         if entries.is_empty() {
             return None;
@@ -96,7 +96,11 @@ impl PopupApp {
         ui.separator();
         let mut picked = None;
         for entry in entries {
-            if ui.add(egui::Button::new(entry.label).truncate()).clicked() {
+            let button = ui.add(egui::Button::new(entry.label).truncate());
+            if self
+                .menu
+                .entry(&format!("{}/{}", entry.plugin, entry.item), &button)
+            {
                 picked = Some(Pick {
                     plugin: entry.plugin,
                     item: entry.item,

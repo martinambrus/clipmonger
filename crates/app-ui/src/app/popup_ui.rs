@@ -496,6 +496,7 @@ impl PopupApp {
             egui::Key::F22 => "F22",
             egui::Key::F23 => "F23",
             egui::Key::F24 => "F24",
+            egui::Key::Menu => "Menu",
             _ => return None,
         };
         Some(name.to_string())
@@ -579,6 +580,17 @@ impl PopupApp {
             let Some(action) = self.vm.action_for(&event) else {
                 continue;
             };
+            if action == keymap::Action::Menu {
+                if repeat {
+                    continue;
+                }
+                self.open_menu_by_key(ctx);
+                // The menu takes the keys that follow.
+                if self.menu.is_open() {
+                    break;
+                }
+                continue;
+            }
             // A key held down must not paste again and again.
             if repeat
                 && matches!(
@@ -795,7 +807,12 @@ impl PopupApp {
             Action::Refresh => return popup::VmEffect::Refresh,
             Action::GroupTab(n) => return popup::VmEffect::GroupTab(n),
             Action::TypeChar(c) => self.vm.query.push(c),
-            Action::Remove | Action::Pin | Action::Edit | Action::Select | Action::None => {}
+            Action::Remove
+            | Action::Pin
+            | Action::Edit
+            | Action::Select
+            | Action::Menu
+            | Action::None => {}
         }
         popup::VmEffect::None
     }
@@ -937,6 +954,7 @@ impl PopupApp {
     #[allow(clippy::too_many_lines)]
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
         self.qr.begin_frame();
+        self.menu_input(ui.ctx());
         if self.macros.asking() {
             self.menu.close();
             self.pending_click = None;
@@ -1401,7 +1419,11 @@ impl PopupApp {
                             choice = self
                                 .line_menu(&response, line, |app, ui, marked| {
                                     if marked {
-                                        return super::marks_ui::marked_menu(ui, queue_key);
+                                        return super::marks_ui::marked_menu(
+                                            ui,
+                                            &mut app.menu,
+                                            queue_key,
+                                        );
                                     }
                                     let no_text = compact.as_ref().map_or_else(
                                         || {
@@ -1584,14 +1606,14 @@ impl PopupApp {
             self.click_row(ui.ctx(), click, |app| app.vm.selected = row);
         }
         choice = sets_clicks.choice.take().or(choice);
-        self.apply_sets_clicks(ui.ctx(), sets_clicks);
+        self.apply_sets_clicks(ui.ctx(), &sets_clicks);
         if let Some(choice) = choice {
             self.apply_choice(choice);
         }
         if self.edit.is_some() || self.menu_size.is_some() {
             self.grow_popup(ui.ctx());
         }
-        self.end_menu_pass();
+        self.end_menu_pass(ui.ctx());
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.
         // Also the pass that closes a form keeps its keys from the list.
