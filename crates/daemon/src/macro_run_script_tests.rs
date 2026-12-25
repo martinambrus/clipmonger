@@ -568,3 +568,24 @@ fn a_test_run_goes_through_the_script_and_does_nothing() {
     assert_eq!(reply["stopped"]["code"], "no_such_clip", "{reply}");
     assert_eq!(reply["actions"], json!([]), "{reply}");
 }
+
+#[test]
+fn a_script_does_not_let_the_text_press_one_of_our_hotkeys() {
+    let rig = Rig::new("js-own-hotkey");
+    rig.desk
+        .state
+        .handle(
+            "permanent.create",
+            &json!({"group": "Work", "name": "bound", "body": "x", "hotkey": "ctrl+shift+s"}),
+        )
+        .unwrap();
+    let body = r#"a[KEY="011053"]"#;
+    assert_eq!(rig.run(body, "paste('s')"), ["failed own_hotkey"]);
+    rig.desk.assert_untouched();
+    let reply = rig
+        .desk
+        .state
+        .handle("macro.test", &json!({"body": body, "js": "paste('s')"}))
+        .unwrap();
+    assert_eq!(reply["refused"]["code"], "own_hotkey", "{reply}");
+}
