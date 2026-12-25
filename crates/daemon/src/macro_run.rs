@@ -761,7 +761,8 @@ impl Run {
     /// it stays as it is, and the last paste may not have been read.
     fn finish(&mut self) -> bool {
         let restore = self.state.paste_budget().3;
-        if !restore || !self.wrote {
+        let restores = self.target.as_ref().is_some_and(|target| target.restores());
+        if !restore || !self.wrote || !restores {
             return false;
         }
         // Writing the start value's stored formats is not yet having the
