@@ -13,9 +13,6 @@ use crate::plugin_panel::{permission_text, Action, Panel, Plugin, Request};
 use crate::shell::Event;
 use crate::strings;
 
-/// What a menu needs besides its entries: its frame and the gap to the edges.
-const MENU_MARGIN: f32 = 24.0;
-
 /// The language the plugins' own texts are asked for in.
 fn locale(config: &ConfigWindowState) -> Option<String> {
     let set = config
@@ -108,10 +105,6 @@ impl PopupApp {
                 ui.close();
             }
         }
-        // The popup is only as tall as its clips, and a menu cannot leave the
-        // window: ask for the room.
-        self.menu_height
-            .set(Some(ui.min_rect().height() + MENU_MARGIN));
         picked
     }
 

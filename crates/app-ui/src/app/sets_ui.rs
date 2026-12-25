@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::clip_sets::{Activation, Item};
 use crate::{ipc_bridge, keymap, popup, strings};
 
-use super::menu_ui::{Choice, MenuClip};
+use super::menu_ui::{Choice, Line, MenuClip};
 use super::popup_ui::{hinted_row, list_row, row_text, Click};
 use super::PopupApp;
 
@@ -56,16 +56,17 @@ fn arrow(ui: &mut egui::Ui, open: bool, color: egui::Color32) {
     ));
 }
 
-/// The context menu of a permanent group, in either layout.
-pub(super) fn group_menu(response: &egui::Response, group: &str) -> Option<Choice> {
-    let mut choice = None;
-    response.container_context_menu(|ui| {
-        if ui.button(strings::text("popup.export_group")).clicked() {
-            choice = Some(Choice::ExportGroup(group.to_string()));
-            ui.close();
-        }
-    });
-    choice
+impl PopupApp {
+    /// The menu of a permanent group, in either layout.
+    pub(super) fn group_menu(&mut self, response: &egui::Response, group: &str) -> Option<Choice> {
+        self.line_menu(response, Line::Group(group), |_, ui, _| {
+            let export = ui.button(strings::text("popup.export_group")).clicked();
+            export.then(|| {
+                ui.close();
+                Choice::ExportGroup(group.to_string())
+            })
+        })
+    }
 }
 
 impl PopupApp {
@@ -375,7 +376,8 @@ impl PopupApp {
                                     .selectable(false),
                             );
                         });
-                        clicks.choice = group_menu(&response, &entry.name).or(clicks.choice.take());
+                        let name = entry.name.clone();
+                        clicks.choice = self.group_menu(&response, &name).or(clicks.choice.take());
                         response
                     }
                     Item::Permanent { group, clip } => {
@@ -466,21 +468,25 @@ impl PopupApp {
         if row.group.is_none() {
             let together = number.is_some() && self.marks.len() > 1;
             let queue_key = together && self.queue_key_set();
-            response.container_context_menu(|ui| {
-                if together {
-                    clicks.choice =
-                        super::marks_ui::marked_menu(ui, queue_key).or(clicks.choice.take());
-                    return;
-                }
-                let clip = MenuClip {
-                    id: row.id,
-                    pinned: row.pinned,
-                    pin_to: !row.pinned,
-                    no_text: super::qr_ui::picture_only(row),
-                    source: row.facts.source_app.as_deref(),
-                };
-                clicks.choice = self.clip_menu(ui, &clip).or(clicks.choice.take());
-            });
+            let line = Line::Clip {
+                id: row.id,
+                marked: together,
+            };
+            clicks.choice = self
+                .line_menu(&response, line, |app, ui, marked| {
+                    if marked {
+                        return super::marks_ui::marked_menu(ui, queue_key);
+                    }
+                    let clip = MenuClip {
+                        id: row.id,
+                        pinned: row.pinned,
+                        pin_to: !row.pinned,
+                        no_text: super::qr_ui::picture_only(row),
+                        source: row.facts.source_app.as_deref(),
+                    };
+                    app.clip_menu(ui, &clip)
+                })
+                .or(clicks.choice.take());
         }
         response
     }
