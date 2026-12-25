@@ -500,12 +500,42 @@ fn the_fingerprint_sees_every_change() {
     assert_ne!(mark(&folder), first, "rename");
     fs::rename(folder.join("lib/b"), folder.join("lib/a")).unwrap();
 
-    write(&folder.join(".DS_Store"), "");
+    write(&folder.join(".hidden"), "");
     assert_ne!(mark(&folder), first, "added");
-    fs::remove_file(folder.join(".DS_Store")).unwrap();
+    fs::remove_file(folder.join(".hidden")).unwrap();
 
     fs::remove_file(folder.join("lib/a")).unwrap();
     assert_ne!(mark(&folder), first, "removed");
+}
+
+#[test]
+fn a_file_of_finder_changes_nothing_and_cannot_be_the_program() {
+    let root = temp();
+    let folder = plugin(root.path(), MANIFEST);
+    let (before, state) = (mark(&folder), snapshot(&folder).unwrap());
+    write(&folder.join("data/x"), "x");
+    let with_data = mark(&folder);
+    assert_ne!(with_data, before);
+    fs::remove_dir_all(folder.join("data")).unwrap();
+    write(&folder.join(".DS_Store"), "one");
+    assert_eq!(mark(&folder), before);
+    assert_eq!(snapshot(&folder).unwrap(), state);
+    write(&folder.join("data/x"), "x");
+    write(&folder.join("data/.DS_Store"), "two");
+    assert_eq!(mark(&folder), with_data);
+    // Only that very name is passed over.
+    write(&folder.join("data/.ds_store2"), "three");
+    assert_ne!(mark(&folder), with_data);
+
+    let installed = root.path().join("plugins");
+    install(&folder, &installed, false).unwrap();
+    assert!(!installed.join("demo/.DS_Store").exists());
+    assert!(!installed.join("demo/data/.DS_Store").exists());
+
+    let program = with("entrypoint", "entrypoint = \".DS_Store\"");
+    write(&folder.join("plugin.toml"), &program);
+    executable(&folder.join(".DS_Store"));
+    assert!(found(&folder).is_err());
 }
 
 #[test]

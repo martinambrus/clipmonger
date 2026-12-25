@@ -19,6 +19,9 @@ const MAX_BYTES: u64 = 64 << 20;
 const MAX_DEPTH: usize = 8;
 pub(super) const MAX_LOCALE: u64 = 64 << 10;
 const MAX_LISTED: usize = 100;
+/// Finder writes it into a folder that is looked at, so it says nothing about
+/// the plugin: no change of it counts, and it is neither copied nor started.
+const FINDER_FILE: &str = ".DS_Store";
 
 /// What a walk found, both lists sorted by relative path.
 struct Tree {
@@ -80,6 +83,9 @@ fn walk(root: &Path) -> Result<Tree, Problem> {
                 pending.push((path, format!("{name}/"), depth + 1));
                 tree.folders.push(name);
             } else if meta.is_file() {
+                if entry.file_name() == FINDER_FILE {
+                    continue;
+                }
                 if tree.files.len() == MAX_FILES {
                     return Err(Problem::TooManyFiles);
                 }

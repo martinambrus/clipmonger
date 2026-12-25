@@ -18,9 +18,9 @@ from people you trust.
 4. The plugin is listed as **Not enabled**, and nothing of it has run. Click
    **Enable…**, read what it asks for, and click **Enable**.
 
-If any file in the plugin's folder changes, also one that your system adds, the
-plugin is turned off and you are asked again. This also happens when you install
-a newer version.
+If any file in the plugin's folder changes, the plugin is turned off and you are
+asked again. This also happens when you install a newer version, or when your
+system adds a file there. Only the `.DS_Store` files that macOS adds do not count.
 
 ## Using it
 
