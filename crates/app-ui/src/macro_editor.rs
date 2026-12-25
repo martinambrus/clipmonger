@@ -240,6 +240,17 @@ fn shown(text: &str) -> String {
     }
 }
 
+/// [`shown`] with hidden and text-direction characters written out, as in
+/// the question before a program starts.
+fn shown_line(text: &str) -> String {
+    macro_text::visible(&shown(text))
+}
+
+/// [`shown_line`] for text of several lines.
+fn shown_lines(text: &str) -> String {
+    macro_text::visible_lines(&shown(text))
+}
+
 impl TestView {
     #[must_use]
     pub fn from_reply(reply: &Value) -> Self {
@@ -255,7 +266,7 @@ impl TestView {
         Self {
             outcome: because("refused", "macro.test_refused")
                 .or_else(|| because("stopped", "macro.test_stopped")),
-            text: shown(reply["text"].as_str().unwrap_or_default()),
+            text: shown_lines(reply["text"].as_str().unwrap_or_default()),
             output_missing: reply["actions"]
                 .as_array()
                 .is_some_and(|actions| actions.iter().any(|a| a["output"] == "paste")),
@@ -276,15 +287,14 @@ pub fn step(action: &Value) -> String {
     let field = |key: &str| action[key].as_str().unwrap_or_default();
     let number = |key: &str| action[key].as_u64().unwrap_or(0);
     let say = |id: &str| strings::text(id).to_string();
-    let with_text = |id: &str| say(id).replace("{text}", &shown(field("text")));
+    let with_text = |id: &str| say(id).replace("{text}", &shown_lines(field("text")));
     let clip = |id: &str, clicked: &str| match action["clip"].as_u64() {
         Some(n) => say(id).replace("{n}", &n.to_string()),
         None => say(clicked),
     };
     match field("action") {
         "paste" => with_text("macro.step_paste"),
-        "alert" => say("macro.step_alert")
-            .replace("{text}", &macro_text::visible_lines(&shown(field("text")))),
+        "alert" => with_text("macro.step_alert"),
         "key" => {
             let mut keys: Vec<String> = action["mods"]
                 .as_array()
@@ -317,14 +327,14 @@ pub fn step(action: &Value) -> String {
             match action["search"].as_str() {
                 Some(search) => say("macro.step_window_search")
                     .replace("{window}", &window)
-                    .replace("{text}", &shown(search)),
+                    .replace("{text}", &shown_line(search)),
                 None => say("macro.step_window").replace("{window}", &window),
             }
         }
         "stay_open" => say("macro.step_stay_open"),
         "open" => say("macro.step_open")
-            .replace("{host}", &shown(field("site")))
-            .replace("{command}", &shown(field("command"))),
+            .replace("{host}", &shown_line(field("site")))
+            .replace("{command}", &shown_line(field("command"))),
         "run" => {
             let declared = action["declared"] == true;
             let (run, input) = if declared {
@@ -332,7 +342,7 @@ pub fn step(action: &Value) -> String {
             } else {
                 ("macro.step_run", "macro.step_run_input")
             };
-            let mut parts = vec![say(run).replace("{command}", &shown(field("command")))];
+            let mut parts = vec![say(run).replace("{command}", &shown_line(field("command")))];
             if action["shell"] == true {
                 parts.push(say("macro.step_run_shell"));
             }
