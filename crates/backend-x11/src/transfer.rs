@@ -111,10 +111,52 @@ impl CaptureWatch {
         &self,
         event: &clipmonger_platform::types::CaptureEvent,
     ) -> Result<Option<String>> {
-        self.guard_snapshot(
-            event.selection_indicator.as_deref(),
-            self.read_guard_snapshot(event.origin),
-        )
+        let expected = event.selection_indicator.as_deref();
+        match self.read_guard_snapshot(event.origin) {
+            None => self.guard_without_watch(event.origin, expected),
+            snapshot => self.guard_snapshot(expected, snapshot),
+        }
+    }
+
+    fn read_guard_after(
+        &self,
+        event: &clipmonger_platform::types::CaptureEvent,
+        before: &str,
+    ) -> Result<Option<String>> {
+        match self.read_guard_snapshot(event.origin) {
+            None => self.guard_without_watch(event.origin, Some(before)),
+            snapshot => self.guard_after_snapshot(before, snapshot),
+        }
+    }
+
+    /// An event can wait while the content is replaced, by a restore that
+    /// puts a password back for one, so without the watch the server is asked
+    /// who owns the selection now. An event that names no owner cannot be
+    /// compared and is read as it is.
+    fn guard_without_watch(
+        &self,
+        origin: CaptureOrigin,
+        expected: Option<&str>,
+    ) -> Result<Option<String>> {
+        self.guard_snapshot(expected, None)?;
+        let Some(expected) = expected.filter(|_| self.needed()) else {
+            return Ok(None);
+        };
+        let (conn, _) = session::connect(self.display.as_deref())?;
+        let atoms = Atoms::intern(&conn)?;
+        let selection = match origin {
+            CaptureOrigin::Clipboard => atoms.clipboard,
+            CaptureOrigin::Primary => atoms.primary,
+        };
+        let owner = session::try_selection_owner(&conn, selection)?;
+        let named = expected
+            .strip_prefix("owner:")
+            .and_then(|token| token.split_once("-ts:"))
+            .and_then(|(named, _)| named.parse::<Window>().ok());
+        if named != Some(owner) {
+            return Err(Error::CaptureChanged);
+        }
+        Ok(Some(expected.to_string()))
     }
 
     fn guard_snapshot(
@@ -861,10 +903,7 @@ impl ClipboardTransfer for X11Transfer {
         event: &clipmonger_platform::types::CaptureEvent,
         before: &str,
     ) -> Result<Option<String>> {
-        self.selection_watch.guard_after_snapshot(
-            before,
-            self.selection_watch.read_guard_snapshot(event.origin),
-        )
+        self.selection_watch.read_guard_after(event, before)
     }
 
     fn capture_indicator(&self, selection: CaptureOrigin) -> Option<String> {
@@ -1037,28 +1076,72 @@ mod capture_guard_tests {
         ));
     }
 
-    #[test]
-    fn real_guard_without_a_watch_allows_unguarded_capture() {
-        for enabled in [false, true] {
-            let watch = CaptureWatch {
-                display: None,
-                enabled: Arc::new(move || enabled),
-                active: AtomicBool::new(true),
-                guard_unavailable_logged: AtomicBool::new(false),
-                state: Mutex::new(Some(WatchState::default())),
-            };
-            let event = clipmonger_platform::types::CaptureEvent {
-                ignored_app: false,
-                origin: CaptureOrigin::Clipboard,
-                sensitive: false,
-                native_sequence: None,
-                offers: vec![],
-                initial: false,
-                source_apps: vec![],
-                selection_indicator: Some("owner:10-ts:1".into()),
-            };
-            assert!(matches!(watch.read_guard(&event), Ok(None)));
+    /// A needed watch that does not answer.
+    fn unanswering(display: &str) -> CaptureWatch {
+        CaptureWatch {
+            display: Some(display.to_string()),
+            enabled: Arc::new(|| true),
+            active: AtomicBool::new(true),
+            guard_unavailable_logged: AtomicBool::new(false),
+            state: Mutex::new(Some(WatchState::default())),
         }
+    }
+
+    fn reported_copy(owner: Window) -> clipmonger_platform::types::CaptureEvent {
+        clipmonger_platform::types::CaptureEvent {
+            ignored_app: false,
+            origin: CaptureOrigin::Clipboard,
+            sensitive: false,
+            native_sequence: None,
+            offers: vec![],
+            initial: false,
+            source_apps: vec![],
+            selection_indicator: Some(format!("owner:{owner}-ts:5")),
+        }
+    }
+
+    #[test]
+    fn without_a_watch_an_event_for_a_replaced_owner_is_not_read() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let (conn, screen) = session::connect(Some(&display)).expect("connect");
+        let first = session::create_window(&conn, screen).expect("first window");
+        let second = session::create_window(&conn, screen).expect("second window");
+        let clipboard = Atoms::intern(&conn).expect("atoms").clipboard;
+        session::claim_selection(&conn, first, clipboard).expect("copy");
+        let watch = unanswering(&display);
+
+        // The owner the event names still holds the selection, so it is read,
+        // and a replacement during the read can still be told.
+        let before = watch.read_guard(&reported_copy(first)).expect("current");
+        assert!(before.is_some());
+
+        session::claim_selection(&conn, second, clipboard).expect("replacement");
+        assert!(matches!(
+            watch.read_guard(&reported_copy(first)),
+            Err(Error::CaptureChanged)
+        ));
+    }
+
+    #[test]
+    fn without_a_watch_or_an_owner_query_an_event_is_unread() {
+        // No server listens there.
+        let watch = unanswering(":59999");
+        let outcome = watch.read_guard(&reported_copy(10));
+        assert!(
+            matches!(outcome, Err(ref error) if !matches!(error, Error::CaptureChanged)),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn an_unwanted_watch_allows_unguarded_capture() {
+        let watch = CaptureWatch {
+            enabled: Arc::new(|| false),
+            ..unanswering(":59999")
+        };
+        assert!(matches!(watch.read_guard(&reported_copy(10)), Ok(None)));
     }
 }
 
