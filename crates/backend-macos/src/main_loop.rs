@@ -5,9 +5,27 @@
 //! process with the work's code. Off macOS, [`run`] just runs the work.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+static REOPEN: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// What to do when the app is started while it already runs. Finder, the Dock
+/// and `open` take this process for the running app, so they send it a reopen
+/// event instead of starting a second program.
+pub fn on_reopen(f: impl Fn() + Send + Sync + 'static) {
+    let _ = REOPEN.set(Box::new(f));
+}
+
+/// Run the registered callback, off the thread that must keep serving events.
+#[cfg(any(target_os = "macos", test))]
+fn reopen() {
+    if let Some(callback) = REOPEN.get() {
+        std::thread::spawn(callback);
+    }
+}
 
 /// Whether [`run`] is serving the main thread.
 #[must_use]
@@ -33,6 +51,9 @@ pub fn run(work: impl FnOnce() -> i32 + Send + 'static) -> ! {
             MainThreadMarker::new().expect("main_loop::run must be called on the main thread");
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        // AppKit does not retain its delegate: this frame holds it for good.
+        let delegate = delegate::Delegate::new(mtm);
+        app.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate)));
         RUNNING.store(true, Ordering::Release);
         std::thread::Builder::new()
             .name("clipmonger-main-work".to_string())
@@ -45,6 +66,43 @@ pub fn run(work: impl FnOnce() -> i32 + Send + 'static) -> ! {
     {
         RUNNING.store(true, Ordering::Release);
         std::process::exit(guarded())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod delegate {
+    #![allow(unsafe_code)]
+
+    use objc2::rc::Retained;
+    use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+    use objc2_app_kit::{NSApplication, NSApplicationDelegate};
+    use objc2_foundation::{NSObject, NSObjectProtocol};
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and this adds no
+        // instance variables.
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "ClipmongerAppDelegate"]
+        pub(super) struct Delegate;
+
+        unsafe impl NSObjectProtocol for Delegate {}
+
+        unsafe impl NSApplicationDelegate for Delegate {
+            #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+            fn should_handle_reopen(&self, _app: &NSApplication, _windows: bool) -> bool {
+                super::reopen();
+                // There is nothing left for AppKit to open.
+                false
+            }
+        }
+    );
+
+    impl Delegate {
+        pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+            // SAFETY: `init` of NSObject, on a freshly allocated object.
+            unsafe { msg_send![Self::alloc(mtm), init] }
+        }
     }
 }
 
@@ -106,5 +164,17 @@ mod tests {
         let value = std::thread::spawn(|| on_main(|| 7)).join().unwrap();
         assert_eq!(value, 7);
         assert!(!is_running());
+    }
+
+    #[test]
+    fn a_reopen_runs_the_callback_on_another_thread() {
+        let (ran, runs) = std::sync::mpsc::channel();
+        let ran = std::sync::Mutex::new(ran);
+        on_reopen(move || {
+            let _ = ran.lock().unwrap().send(std::thread::current().id());
+        });
+        reopen();
+        let on = runs.recv_timeout(Duration::from_secs(5)).expect("it ran");
+        assert_ne!(on, std::thread::current().id());
     }
 }
