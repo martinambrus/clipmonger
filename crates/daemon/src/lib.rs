@@ -1091,7 +1091,7 @@ impl CapsAggregator {
                 "gnome extension disconnected: paste unavailable",
             ));
         }
-        serde_json::json!({
+        Self::without_unknown(serde_json::json!({
             "monitor": {"level": "degraded", "reason": SKELETON_NOTE},
             "transfer": {"level": "unavailable", "reason": SKELETON_NOTE},
             "hotkey": {"level": "unavailable", "reason": SKELETON_NOTE},
@@ -1101,7 +1101,18 @@ impl CapsAggregator {
             "primary_selection": false,
             "extension_connected": extension_up,
             "notes": notes,
-        })
+        }))
+    }
+
+    /// Leave out what the service cannot know: on Linux the tray belongs to
+    /// the UI process.
+    fn without_unknown(mut snapshot: Value) -> Value {
+        if cfg!(target_os = "linux") {
+            if let Some(fields) = snapshot.as_object_mut() {
+                fields.remove("tray");
+            }
+        }
+        snapshot
     }
 
     /// Render a typed backend snapshot into the status JSON shape;
@@ -1124,7 +1135,7 @@ impl CapsAggregator {
                 caps.notes.join("; ")
             }
         };
-        serde_json::json!({
+        Self::without_unknown(serde_json::json!({
             "monitor": {"level": level_str(caps.monitor), "reason": reason(caps.monitor)},
             "transfer": {"level": level_str(caps.transfer), "reason": reason(caps.transfer)},
             "hotkey": {"level": level_str(caps.hotkey), "reason": reason(caps.hotkey)},
@@ -1138,7 +1149,7 @@ impl CapsAggregator {
             "primary_selection": caps.primary_selection,
             "extension_connected": extension_up,
             "notes": notes,
-        })
+        }))
     }
 
     /// Rank a level for best-of merging (Full > Degraded > Unavailable).
@@ -14340,6 +14351,36 @@ mod tests {
             super::trim_text_terminators(&[("text/plain".to_string(), b"a\0\0".to_vec())])[0].1,
             b"a"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_leaves_the_tray_to_the_ui_process() {
+        use clipmonger_platform::types::{BackendCaps, Level, PasteCaps, PasteStrategy};
+        let aggregator = super::CapsAggregator::for_desktop(false);
+        let skeleton = aggregator.snapshot();
+        assert_eq!(skeleton.get("tray"), None);
+        aggregator.register_backend(
+            "x11",
+            BackendCaps {
+                monitor: Level::Full,
+                transfer: Level::Full,
+                hotkey: Level::Full,
+                paste: PasteCaps {
+                    level: Level::Full,
+                    strategy: PasteStrategy::ClipboardRestore,
+                    reason: String::new(),
+                },
+                tray: Level::Unavailable,
+                autostart: false,
+                primary_selection: true,
+                notes: Vec::new(),
+            },
+        );
+        let live = aggregator.snapshot();
+        assert_eq!(live.get("tray"), None);
+        assert_eq!(live["backends"]["x11"].get("tray"), None);
+        assert_eq!(live["backends"]["x11"]["monitor"]["level"], "full");
     }
 
     #[test]

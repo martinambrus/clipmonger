@@ -22,9 +22,5 @@
   "transfer": {
     "level": "unavailable",
     "reason": "no backends in foundation skeleton"
-  },
-  "tray": {
-    "level": "unavailable",
-    "reason": "no backends in foundation skeleton"
   }
 }
