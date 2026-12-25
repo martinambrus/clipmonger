@@ -191,6 +191,10 @@ impl ClipboardTransfer for MacTransfer {
     fn unchanged_indicator(&self) -> Option<String> {
         os::change_count().ok().map(|count| count.to_string())
     }
+
+    fn capture_marked_secret(&self, _: &clipmonger_platform::types::CaptureEvent) -> bool {
+        os::types().is_ok_and(|types| mime::is_sensitive(&types))
+    }
 }
 
 #[cfg(test)]
