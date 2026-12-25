@@ -87,6 +87,23 @@ fn a_new_profile_follows_the_system_theme() {
 }
 
 #[test]
+fn a_script_run_gives_a_new_profile_the_same_settings() {
+    let dir = profile("script");
+    let script = dir.0.join("script.jsonl");
+    std::fs::write(&script, "").expect("script");
+    let status = Command::new(env!("CARGO_BIN_EXE_clipmonger-daemon"))
+        .args(["--profile-dir", &dir.0.to_string_lossy(), "--headless"])
+        .arg("--script")
+        .arg(&script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .expect("daemon runs");
+    assert!(status.success());
+    assert_eq!(saved_theme(&dir.0), (Some("system".to_string()), Some(1.0)));
+}
+
+#[test]
 fn a_profile_with_history_keeps_its_theme() {
     let dir = profile("store");
     drop(clipmonger_core::Store::open(&dir.0).expect("store"));
