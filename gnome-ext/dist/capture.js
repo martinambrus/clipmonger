@@ -787,7 +787,9 @@ export class CaptureRelay {
                         const hinted = !!listed?.split('\n').includes(PASSWORD_HINT_MIME)
                             || this.hintedOwner === this.ownerGeneration || (listed === null && !judged);
                         const focus = last?.generation === this.ownerGeneration ? last.focus : null;
-                        this.lostOwner = { generation: this.ownerGeneration, hinted, focus, idle: GLib.idle_add(GLib.PRIORITY_HIGH, () => {
+                        // What was already there at the start is no change.
+                        const unseen = !this.initialCapture && !judged && this.nothingReported !== this.ownerGeneration;
+                        this.lostOwner = { generation: this.ownerGeneration, hinted, unseen, focus, idle: GLib.idle_add(GLib.PRIORITY_HIGH, () => {
                                 this.lostOwner = null;
                                 return GLib.SOURCE_REMOVE;
                             }) };
@@ -812,6 +814,7 @@ export class CaptureRelay {
                             source.retainedSeen = null;
                         else
                             source.kept = { of: lost.generation, mime };
+                        source.unseen = lost.unseen;
                     }
                     this.privacyMemory.copySource = source;
                     // A program that replaces its own copy first leaves no owner and a kept
@@ -935,6 +938,7 @@ export class CaptureRelay {
         if (source.kept && handled?.generation === source.kept.of && handled.mimes.includes(source.kept.mime)) {
             source.retainedSeen = handled.seen;
             delete source.kept;
+            delete source.unseen;
             handled.generation = source.generation;
             this.diff.forget();
         }
@@ -1036,7 +1040,7 @@ export class CaptureRelay {
         // What was there at the start is no change, and GNOME's kept copy stands
         // for the one it was made from.
         const source = this.privacyMemory.copySource;
-        const kept = source?.generation === generation
+        const kept = source?.generation === generation && !source.unseen
             && (source.focus?.afterQuit === true || source.kept !== undefined || source.retainedSeen !== undefined);
         // Without owner signals the generation stands still, so a write of ours is
         // known by what is listed.
@@ -1191,6 +1195,11 @@ export class CaptureRelay {
                     await this.deliverSensitive();
                     this.ipc.relay.recordSuccess();
                 }
+                // The kept copy of a marked password that no poll looked at.
+                if (retainedSeen === null && this.privacyMemory.copySource?.unseen && readyAfterRead()) {
+                    await this.reportNothing('unsupported', ownerGeneration, initial, [], readyAfterRead);
+                    this.ipc.relay.recordSuccess();
+                }
                 return;
             }
             const clipboard = St.Clipboard.get_default();
@@ -1290,6 +1299,14 @@ export class CaptureRelay {
                 // restores the earlier content straight after adds no report.
                 if (this.recopyFrom !== null && this.recopyFrom <= ownerGeneration)
                     this.recopyFrom = null;
+            };
+            // A copy kept out or unreadable still replaces what we wrote. The daemon
+            // learns only that, never what was copied or why.
+            const reportKeptOut = async () => {
+                if (!readyAfterRead())
+                    return;
+                await this.reportNothing('unsupported', ownerGeneration, initial, mimes, readyAfterRead);
+                this.ipc.relay.recordSuccess();
             };
             if (privacy?.kind === 'Sensitive') {
                 markHandled(null);
@@ -1392,6 +1409,7 @@ export class CaptureRelay {
                     this.privacyMemory.uncertainRefusedKey = key;
                     console.warn('clipmonger: copy kept out because it may be a re-offered password');
                 }
+                await reportKeptOut();
                 return;
             }
             // An intervening picture or file copy also distinguishes the next copy
@@ -1494,8 +1512,10 @@ export class CaptureRelay {
                     // Keep the fallback stable so a late answer cannot create a second
                     // history entry. Without owner signals, polling must still recover.
                     if (this.selectionHandler !== null && this.exhaustedTextOwner === this.ownerGeneration) {
-                        if (this.sensitiveTextHash !== null)
+                        if (this.sensitiveTextHash !== null) {
+                            await reportKeptOut();
                             return;
+                        }
                         textMissing = true;
                         continue;
                     }
@@ -1544,8 +1564,10 @@ export class CaptureRelay {
                     }
                     else
                         this.textReadFailures = 0;
-                    if (textOffer === null && this.sensitiveTextHash !== null)
+                    if (textOffer === null && this.sensitiveTextHash !== null) {
+                        await reportKeptOut();
                         return;
+                    }
                     if (!this.loggedFirstRead) {
                         this.loggedFirstRead = true;
                         console.log(`clipmonger: clipboard read (${mimes.length} mimes, text=${textOffer?.bytes?.length ?? 'unavailable'} bytes)`);
@@ -1555,7 +1577,7 @@ export class CaptureRelay {
                         // clipboard polls do no native byte work.
                         if (this.matchesSensitiveText(textOffer)) {
                             markHandled(null);
-                            this.ipc.relay.recordSuccess();
+                            await reportKeptOut();
                             return;
                         }
                         offers.push(textOffer);
@@ -1583,8 +1605,10 @@ export class CaptureRelay {
                     const cached = this.binaryOffers.get(mime);
                     // A larger limit needs fresh bytes instead of the old bounded prefix.
                     if (cached?.limit === limit && cached.maxBytes === maxBytes) {
-                        if (cached.identityFailed && this.sensitiveTextHash !== null)
+                        if (cached.identityFailed && this.sensitiveTextHash !== null) {
+                            await reportKeptOut();
                             return;
+                        }
                         if (!cached.identityFailed)
                             offers.push(cached.offer);
                         continue;
@@ -1612,7 +1636,7 @@ export class CaptureRelay {
                         this.identityOffers.set(mime, { key, offer: identity });
                         if (this.matchesSensitiveText(identity)) {
                             markHandled(null);
-                            this.ipc.relay.recordSuccess();
+                            await reportKeptOut();
                             return;
                         }
                     }
@@ -1655,8 +1679,10 @@ export class CaptureRelay {
                 this.ipc.relay.recordSuccess();
                 return;
             }
-            if (failedIdentityOffers.length > 0)
+            if (failedIdentityOffers.length > 0) {
+                await reportKeptOut();
                 return;
+            }
             // Text must be read first for policy, while the report keeps the owner's order.
             const rank = (mime) => advertisedOrder.get(mime)
                 ?? (mime === 'text/plain;charset=utf-8' ? advertisedOrder.get('text/plain') : undefined) ?? selected.length;
