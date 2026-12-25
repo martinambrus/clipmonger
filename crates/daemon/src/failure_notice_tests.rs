@@ -133,6 +133,31 @@ async fn no_notice_is_published_with_the_setting_off() {
     assert_eq!(arrived(&received), Vec::<Value>::new());
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_nobody_received_is_due_again_at_once() {
+    use crate::failure_notice::Kind;
+    for native in [false, true] {
+        let (dir, state) = fresh_state("notice-unheard");
+        let state = Arc::new(state);
+        let start = std::time::Instant::now();
+        // No UI is there yet.
+        state.failure_notice_on(Kind::Store, start, native);
+        let received = notices(&state, &dir).await;
+        state.failure_notice_on(Kind::Store, start + Duration::from_secs(1), native);
+        // The daemon's own notification reached the user, so the hour runs.
+        let expected = if native {
+            Vec::new()
+        } else {
+            vec![json!({"kind": "store"})]
+        };
+        assert_eq!(arrived(&received), expected, "native {native}");
+        // Once it was received the hour runs either way.
+        state.failure_notice_on(Kind::Store, start + Duration::from_secs(2), native);
+        assert_eq!(arrived(&received), Vec::<Value>::new());
+    }
+}
+
 #[test]
 fn config_set_takes_only_a_yes_or_no_for_native_notices() {
     let (dir, state) = fresh_state("notice-type");
