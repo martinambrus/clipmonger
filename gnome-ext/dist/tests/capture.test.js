@@ -10208,6 +10208,52 @@ t26Test('our own write is never reported as nothing', async (f) => {
     await f.poll();
     assert.equal(f.frames.length, 1);
 });
+// Without owner signals only the content shows whether our write is still there.
+function unsignalledTest(name, run) {
+    test(`without owner signals ${name}`, async () => {
+        const diff = new PollDiff();
+        const f = fixture(true, diff);
+        try {
+            f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+            await f.poll();
+            assert.equal(f.frames.length, 0, 'our own write');
+            await run(f, diff);
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
+unsignalledTest('a later copy that cannot be read is reported once', async (f) => {
+    textRead = done => done(null);
+    for (let poll = 0; poll < 6; poll++)
+        await f.poll();
+    assert.deepEqual(nothingSent(f.frames), ['unsupported']);
+});
+unsignalledTest('a reported copy ends our write', async (f, diff) => {
+    text = 'synthetic later copy';
+    await f.poll();
+    assert.deepEqual(nothingSent(f.frames), [undefined]);
+    // Listed like our write, but nothing that may be taken.
+    diff.formats = ['image/png'];
+    await f.poll();
+    assert.deepEqual(nothingSent(f.frames), [undefined, 'unsupported']);
+});
+unsignalledTest('our write stands for formats like its own only for a while', async (f, diff) => {
+    diff.formats = ['image/png'];
+    await f.poll();
+    assert.equal(f.frames.length, 0);
+    const now = Date.now;
+    try {
+        Date.now = () => now() + 6000;
+        await f.poll();
+        await f.poll();
+        assert.deepEqual(nothingSent(f.frames), ['unsupported']);
+    }
+    finally {
+        Date.now = now;
+    }
+});
 t26Test('a kept copy is never reported as nothing', async (f) => {
     await t26Reported(f, [T26_TEXT]);
     t26Quit('application/x-private');
