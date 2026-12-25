@@ -41,11 +41,23 @@ with tempfile.TemporaryDirectory(prefix='clipmonger-notices-') as temp:
     (Path(temp) / '.cargo_vcs_info.json').write_text(json.dumps({'git': {'sha1': 'abc'}}))
     overrides = {('example', '1.0.0', 'MIT'): {'path': source, 'sha256': hashlib.sha256(source.read_bytes()).hexdigest(), 'commit': 'abc'}}
     assert 'example 1.0.0' in module.render(data, lock, overrides)
+    def rejects_overrides(what):
+        try:
+            module.render(data, lock, overrides)
+        except ValueError:
+            return
+        raise AssertionError(what)
+    # A crate that packages only the license of a library it bundles.
+    own = Path(temp) / 'own.txt'
+    own.write_text('Copyright the crate itself\n')
+    overrides[('example', '1.0.0', 'MIT')] = {'path': own, 'sha256': hashlib.sha256(own.read_bytes()).hexdigest(), 'commit': 'abc', 'binding': 'beside-bundled-text'}
+    rejects_overrides('missing license of a bundled library accepted')
+    data['licenses'][0]['source_path'] = str(source)
+    both = module.render(data, lock, overrides)
+    assert 'Copyright example' in both and 'Copyright the crate itself' in both
     overrides[('example', '1.0.0', 'MIT')]['commit'] = 'wrong'
-    try:
-        module.render(data, lock, overrides)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError('mismatched VCS commit accepted')
+    rejects_overrides('mismatched VCS commit accepted beside a bundled text')
+    data['licenses'][0]['source_path'] = None
+    del overrides[('example', '1.0.0', 'MIT')]['binding']
+    rejects_overrides('mismatched VCS commit accepted')
 print('Notice provenance/lock/font-exception negative controls: PASS (synthetic only).')
