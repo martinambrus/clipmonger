@@ -27,6 +27,9 @@ pub(super) struct CaptureExtras<'a> {
     pub rules: super::capture_rules::CaptureDecision,
     pub deferred:
         Option<Box<dyn FnOnce() -> clipmonger_platform::types::Result<OfficePicture> + 'a>>,
+    /// Set once the plugin that adds this is stopped: a restore may have
+    /// changed the history while the plugin's request waited for it.
+    pub stopped: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 pub(super) fn source_app(event: &CaptureEvent) -> Option<&str> {

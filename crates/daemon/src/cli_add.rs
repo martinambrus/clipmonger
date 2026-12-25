@@ -1,10 +1,11 @@
 //! Script input shares the capture storage and policy helpers without GNOME routing.
 use super::{
     capture, now_ms, recency_ms, report_source_ignored, short_windows_capture,
-    trim_text_terminators, valid_capture_mime, DaemonState, IngestOutcome, IpcError, OversizeEntry,
-    Value,
+    trim_text_terminators, valid_capture_mime, CaptureExtras, DaemonState, IngestOutcome, IpcError,
+    OversizeEntry, Value,
 };
 use clipmonger_core::config::FileFallback;
+use std::sync::atomic::AtomicBool;
 
 impl DaemonState {
     pub(super) fn handle_history_add(&self, params: &Value) -> Result<Value, IpcError> {
@@ -42,12 +43,14 @@ impl DaemonState {
         let bytes = assembled
             .filter(|asm| asm.done && asm.data.len() as u64 == size)
             .map(|asm| asm.data);
-        let id = self.add_input("clipmonger-cli", mime, size, bytes, uploaded)?;
+        let id = self.add_input("clipmonger-cli", mime, size, bytes, uploaded, None)?;
         Ok(serde_json::json!({"id":id}))
     }
 
     /// Store input of `size` bytes named `source`, under the capture rules.
     /// `bytes` is its finished upload, and `uploaded` whether one was made.
+    /// Nothing is stored once `stopped` is set; a plugin, which sets it, is
+    /// refused what is too large to keep.
     pub(super) fn add_input(
         &self,
         source: &str,
@@ -55,6 +58,7 @@ impl DaemonState {
         size: u64,
         bytes: Option<Vec<u8>>,
         uploaded: bool,
+        stopped: Option<&AtomicBool>,
     ) -> Result<uuid::Uuid, IpcError> {
         let cfg = self
             .config
@@ -114,7 +118,11 @@ impl DaemonState {
                 }
                 return Err(refused("short: below monitor.min_len"));
             }
-            self.ingest_capture_id(source, false, &payloads, false)?
+            let extras = CaptureExtras {
+                stopped,
+                ..CaptureExtras::default()
+            };
+            self.ingest_capture_with(source, false, &payloads, false, extras)?
         };
         match outcome {
             IngestOutcome::Stored(id) => Ok(id),

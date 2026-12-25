@@ -4896,6 +4896,7 @@ impl DaemonState {
             .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
     }
 
+    #[cfg(test)]
     fn ingest_capture_id(
         &self,
         origin: &str,
@@ -5228,6 +5229,12 @@ impl DaemonState {
             .profile_op
             .lock()
             .map_err(|_| IpcError::new("internal", "profile op poisoned".into()))?;
+        if extras
+            .stopped
+            .is_some_and(|stopped| stopped.load(std::sync::atomic::Ordering::SeqCst))
+        {
+            return Ok(IngestOutcome::Skipped("stopped"));
+        }
         let store_opt = self.store_read()?;
         let store = store_opt
             .as_ref()
