@@ -35,7 +35,7 @@ run_step "clippy" 600 cargo clippy --workspace --all-targets --all-features -- -
 # contract is `--test-threads=1` (parallel threads race selection
 # ownership despite its serial lock), so it runs only in the explicit
 # serial step below. The X11 lib unit tests run in that same package run.
-run_step "workspace-tests" 900 cargo test -p clipmonger-core -p clipmonger-platform -p clipmonger-ipc -p clipmonger-daemon -p clipmonger-app-cli -p clipmonger-app-ui -p clipmonger-backend-windows -p clipmonger-backend-wayland && TESTS_OK=1
+run_step "workspace-tests" 900 cargo test --workspace --exclude clipmonger-backend-x11 && TESTS_OK=1
 run_step "x11-lib-tests" 300 cargo test -p clipmonger-backend-x11 --lib && X11LIB_OK=1
 run_step "x11-xvfb-serial" 600 cargo test -p clipmonger-backend-x11 --test xvfb_acceptance -- --test-threads=1 && XVFB_OK=1
 run_step "windows-gnu-check" 600 cargo check --workspace --all-targets --all-features --target x86_64-pc-windows-gnu && WIN_OK=1
