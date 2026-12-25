@@ -1189,6 +1189,627 @@ mod x11 {
         assert_eq!(screen.run("[DELETECLIP=0]"), ["running", "done"]);
         assert_eq!(screen.desk.history(), Vec::<String>::new());
     }
+
+    /// How long the wait after a macro paste lasts, against an app that reads
+    /// the clipboard on the connection that owns its window, as programs do.
+    mod wait {
+        use std::collections::VecDeque;
+
+        use x11rb::protocol::xproto::Atom;
+
+        use super::*;
+
+        const FIVE: &str = "f1[TAB]f2[TAB]f3[TAB]f4[TAB]f5";
+        /// Sooner than this, an app that has not read is left without its text.
+        const FULL_WAIT: Duration = Duration::from_millis(1150);
+        /// The full wait and the pause before the next Ctrl+V take longer, so
+        /// a shorter gap means the wait ended early.
+        const EARLY: Duration = Duration::from_millis(1350);
+
+        /// Eight bytes a number, so that a lost or repeated piece shows.
+        fn numbered(count: u32) -> String {
+            use std::fmt::Write as _;
+            (0..count).fold(String::new(), |mut out, n| {
+                write!(out, "{n:08}").unwrap();
+                out
+            })
+        }
+
+        /// What the app does on Ctrl+V.
+        #[derive(Clone, Copy)]
+        enum Paste {
+            Ignore,
+            /// Asks what is offered and never for the text.
+            Targets,
+            /// Asks for the text this long after the key.
+            Read(Duration),
+        }
+
+        #[derive(Clone, Copy)]
+        struct Habit {
+            paste: Paste,
+            /// Ask once more this long after the text arrived.
+            again: Option<Duration>,
+            /// Another program reads the clipboard as soon as the key arrives.
+            onlooker: bool,
+            /// What the app takes to deal with each piece of a large transfer.
+            chunk_pause: Duration,
+            /// Ask for the old Latin-1 form as soon as the key arrives.
+            string_first: bool,
+        }
+
+        impl Habit {
+            fn new(paste: Paste) -> Self {
+                Self {
+                    paste,
+                    again: None,
+                    onlooker: false,
+                    chunk_pause: Duration::from_millis(100),
+                    string_first: false,
+                }
+            }
+
+            fn reads_after(millis: u64) -> Self {
+                Self::new(Paste::Read(Duration::from_millis(millis)))
+            }
+        }
+
+        /// One Ctrl+V and what the app did about it.
+        struct Pasted {
+            at: Instant,
+            asked: Vec<Instant>,
+            got: Vec<(Instant, String)>,
+        }
+
+        #[derive(Default)]
+        struct Seen {
+            pastes: Vec<Pasted>,
+            onlooker: Vec<String>,
+            targets: usize,
+            busy: bool,
+        }
+
+        enum Next {
+            Ask,
+            /// Accept the piece of a large transfer, which asks for the next.
+            Delete,
+        }
+
+        struct App {
+            conn: Arc<RustConnection>,
+            window: u32,
+            other: Option<String>,
+            habit: Habit,
+            seen: Arc<Mutex<Seen>>,
+            field: Arc<Mutex<Field>>,
+            clipboard: Atom,
+            utf8: Atom,
+            string: Atom,
+            targets: Atom,
+            incr: Atom,
+            property: Atom,
+            /// Keys not yet acted on: a program handles them after its paste.
+            keys: VecDeque<(Instant, u32, Option<u32>)>,
+            due: Option<(Instant, Next)>,
+            /// The pieces of a large transfer received so far.
+            parts: Option<Vec<u8>>,
+            awaiting_part: bool,
+            busy: bool,
+        }
+
+        impl App {
+            fn atom(conn: &RustConnection, name: &str) -> Atom {
+                conn.intern_atom(false, name.as_bytes())
+                    .unwrap()
+                    .reply()
+                    .unwrap()
+                    .atom
+            }
+
+            fn serve(mut self, stop: &AtomicBool) {
+                let setup = self.conn.setup();
+                let (min, max) = (setup.min_keycode, setup.max_keycode);
+                let map = self
+                    .conn
+                    .get_keyboard_mapping(min, max - min + 1)
+                    .unwrap()
+                    .reply()
+                    .unwrap();
+                let per = usize::from(map.keysyms_per_keycode);
+                while !stop.load(Ordering::SeqCst) {
+                    let event = self.conn.poll_for_event().unwrap();
+                    let idle = event.is_none();
+                    match event {
+                        Some(Event::KeyPress(press)) if press.event == self.window => {
+                            let keysym = map.keysyms[usize::from(press.detail - min) * per];
+                            let ctrl = u16::from(press.state) & 4 != 0;
+                            let at = Instant::now();
+                            let number = (ctrl && keysym == 0x76).then(|| self.pressed_paste(at));
+                            let paste = number.map(|n| u32::try_from(n).unwrap());
+                            self.keys.push_back((at, keysym, paste));
+                        }
+                        Some(Event::SelectionNotify(notify)) => self.answered(notify.property),
+                        Some(Event::PropertyNotify(notify))
+                            if notify.atom == self.property
+                                && notify.state == xproto::Property::NEW_VALUE
+                                && self.awaiting_part =>
+                        {
+                            self.part();
+                        }
+                        _ => {}
+                    }
+                    if self.due.as_ref().is_some_and(|due| Instant::now() >= due.0) {
+                        match self.due.take().unwrap().1 {
+                            Next::Ask => self.ask(self.utf8),
+                            Next::Delete => self.delete(),
+                        }
+                    }
+                    while !self.busy {
+                        let Some((_, keysym, paste)) = self.keys.pop_front() else {
+                            break;
+                        };
+                        if paste.is_some() {
+                            self.paste();
+                        } else if keysym == 0xff09 {
+                            self.field.lock().unwrap().text.push('\t');
+                        }
+                    }
+                    self.seen.lock().unwrap().busy = self.busy || !self.keys.is_empty();
+                    if idle {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            }
+
+            /// Logged on arrival, however long the key then waits its turn.
+            fn pressed_paste(&mut self, at: Instant) -> usize {
+                if let Some(other) = &self.other {
+                    let reader = X11Transfer::connect(Some(other)).unwrap();
+                    let text = String::from_utf8(reader.read(TEXT, 4 << 20).unwrap()).unwrap();
+                    self.seen.lock().unwrap().onlooker.push(text);
+                }
+                let mut seen = self.seen.lock().unwrap();
+                seen.busy = true;
+                seen.pastes.push(Pasted {
+                    at,
+                    asked: Vec::new(),
+                    got: Vec::new(),
+                });
+                seen.pastes.len() - 1
+            }
+
+            /// The paste whose turn it is: the earliest one not queued.
+            fn current(&self, seen: &Seen) -> usize {
+                let queued = self.keys.iter().filter(|key| key.2.is_some()).count();
+                seen.pastes.len() - 1 - queued
+            }
+
+            fn paste(&mut self) {
+                match self.habit.paste {
+                    Paste::Ignore => {}
+                    Paste::Targets => {
+                        self.busy = true;
+                        self.ask(self.targets);
+                    }
+                    Paste::Read(after) => {
+                        self.busy = true;
+                        // Counted from the key's arrival, not from its turn.
+                        let at = {
+                            let seen = self.seen.lock().unwrap();
+                            seen.pastes[self.current(&seen)].at
+                        };
+                        self.due = Some((at + after, Next::Ask));
+                        if self.habit.string_first {
+                            self.ask(self.string);
+                        }
+                    }
+                }
+            }
+
+            fn ask(&mut self, target: Atom) {
+                {
+                    let mut seen = self.seen.lock().unwrap();
+                    let current = self.current(&seen);
+                    seen.pastes[current].asked.push(Instant::now());
+                }
+                self.conn
+                    .convert_selection(
+                        self.window,
+                        self.clipboard,
+                        target,
+                        self.property,
+                        x11rb::CURRENT_TIME,
+                    )
+                    .unwrap()
+                    .check()
+                    .unwrap();
+            }
+
+            fn take(&self, delete: bool) -> xproto::GetPropertyReply {
+                self.conn
+                    .get_property(
+                        delete,
+                        self.window,
+                        self.property,
+                        xproto::AtomEnum::ANY,
+                        0,
+                        1 << 22,
+                    )
+                    .unwrap()
+                    .reply()
+                    .unwrap()
+            }
+
+            fn delete(&mut self) {
+                self.awaiting_part = self.parts.is_some();
+                self.conn
+                    .delete_property(self.window, self.property)
+                    .unwrap()
+                    .check()
+                    .unwrap();
+            }
+
+            fn answered(&mut self, property: Atom) {
+                if property == x11rb::NONE {
+                    // Then the app waits for its turn to ask for UTF-8.
+                    if !self.habit.string_first {
+                        self.received(b"<refused>".to_vec());
+                    }
+                    return;
+                }
+                let reply = self.take(false);
+                if reply.type_ == self.incr {
+                    self.parts = Some(Vec::new());
+                    self.due = Some((Instant::now() + self.habit.chunk_pause, Next::Delete));
+                    return;
+                }
+                self.delete();
+                if reply.type_ == u32::from(xproto::AtomEnum::ATOM) {
+                    self.seen.lock().unwrap().targets += 1;
+                    self.busy = false;
+                } else {
+                    self.received(reply.value);
+                }
+            }
+
+            fn part(&mut self) {
+                let reply = self.take(false);
+                if reply.type_ == x11rb::NONE {
+                    return;
+                }
+                self.awaiting_part = false;
+                if reply.value.is_empty() {
+                    let value = self.parts.take().unwrap();
+                    self.delete();
+                    self.received(value);
+                } else {
+                    self.parts.as_mut().unwrap().extend(reply.value);
+                    self.due = Some((Instant::now() + self.habit.chunk_pause, Next::Delete));
+                }
+            }
+
+            fn received(&mut self, value: Vec<u8>) {
+                let value = String::from_utf8(value).unwrap();
+                let mut seen = self.seen.lock().unwrap();
+                let current = self.current(&seen);
+                let got = &mut seen.pastes[current].got;
+                got.push((Instant::now(), value.clone()));
+                if got.len() == 1 {
+                    self.field.lock().unwrap().text.push_str(&value);
+                    if let Some(again) = self.habit.again {
+                        self.due = Some((Instant::now() + again, Next::Ask));
+                        return;
+                    }
+                }
+                self.busy = false;
+            }
+        }
+
+        /// A `Screen` with this app in its window and the shipped dwell.
+        fn screen(
+            tag: &str,
+            clips: &[&str],
+            habit: Habit,
+            restore: bool,
+        ) -> Option<(Screen, Arc<Mutex<Seen>>)> {
+            let mut screen = Screen::new(tag, clips)?;
+            let mut config = clipmonger_core::Config::default();
+            config.popup.delivery_dwell_ms = 1200;
+            config.popup.restore_clipboard = restore;
+            screen.desk.state.set_config(config);
+
+            screen.stop.store(true, Ordering::SeqCst);
+            screen.worker.take().unwrap().join().unwrap();
+            screen.stop.store(false, Ordering::SeqCst);
+            let conn = Arc::clone(&screen.conn);
+            conn.change_window_attributes(
+                screen.window,
+                &xproto::ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::KEY_PRESS | EventMask::PROPERTY_CHANGE),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+            let seen = Arc::new(Mutex::new(Seen::default()));
+            let app = App {
+                window: screen.window,
+                other: habit.onlooker.then(|| screen.display.clone()),
+                habit,
+                seen: Arc::clone(&seen),
+                field: Arc::clone(&screen.field),
+                clipboard: App::atom(&conn, "CLIPBOARD"),
+                utf8: App::atom(&conn, "UTF8_STRING"),
+                string: xproto::AtomEnum::STRING.into(),
+                targets: App::atom(&conn, "TARGETS"),
+                incr: App::atom(&conn, "INCR"),
+                property: App::atom(&conn, "APP_PASTE"),
+                keys: VecDeque::new(),
+                due: None,
+                parts: None,
+                awaiting_part: false,
+                busy: false,
+                conn,
+            };
+            let stop = Arc::clone(&screen.stop);
+            screen.worker = Some(std::thread::spawn(move || app.serve(&stop)));
+            Some((screen, seen))
+        }
+
+        /// Run `body` and wait for the app to finish its `pastes`.
+        fn run(screen: &mut Screen, seen: &Mutex<Seen>, body: &str, pastes: usize) -> Duration {
+            let started = Instant::now();
+            assert_eq!(screen.run(body), ["running", "done"]);
+            let took = started.elapsed();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                {
+                    let seen = seen.lock().unwrap();
+                    if seen.pastes.len() >= pastes && !seen.busy {
+                        assert_eq!(seen.pastes.len(), pastes);
+                        return took;
+                    }
+                }
+                assert!(Instant::now() < deadline, "the app did not finish");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn gaps(label: &str, seen: &Seen) -> Vec<Duration> {
+            let gaps: Vec<Duration> = seen
+                .pastes
+                .windows(2)
+                .map(|pair| pair[1].at - pair[0].at)
+                .collect();
+            let millis: Vec<u128> = gaps.iter().map(Duration::as_millis).collect();
+            eprintln!("{label}: gaps {millis:?} ms");
+            gaps
+        }
+
+        /// The values the app received, paste by paste.
+        fn values(seen: &Seen) -> Vec<Vec<&str>> {
+            seen.pastes
+                .iter()
+                .map(|paste| paste.got.iter().map(|got| got.1.as_str()).collect())
+                .collect()
+        }
+
+        #[test]
+        fn c1_five_fields_are_filled_quickly() {
+            let Some((mut screen, seen)) = screen(
+                "macro-wait-five",
+                &["original"],
+                Habit::reads_after(0),
+                false,
+            ) else {
+                return;
+            };
+            let took = run(&mut screen, &seen, FIVE, 5);
+            eprintln!("five fields: {} ms", took.as_millis());
+            gaps("C1", &seen.lock().unwrap());
+            assert_eq!(screen.typed(), "f1\tf2\tf3\tf4\tf5");
+            assert!(took < Duration::from_millis(4000), "{took:?}");
+        }
+
+        #[test]
+        fn c2_a_slow_reader_gets_every_value_without_the_full_wait() {
+            let Some((mut screen, seen)) = screen(
+                "macro-wait-slow",
+                &["original"],
+                Habit::reads_after(600),
+                false,
+            ) else {
+                return;
+            };
+            run(&mut screen, &seen, FIVE, 5);
+            let seen = seen.lock().unwrap();
+            let gaps = gaps("C2", &seen);
+            assert_eq!(values(&seen), [["f1"], ["f2"], ["f3"], ["f4"], ["f5"]]);
+            assert_eq!(screen.typed(), "f1\tf2\tf3\tf4\tf5");
+            for gap in gaps {
+                assert!(gap >= Duration::from_millis(600), "{gap:?}");
+                assert!(gap < EARLY, "{gap:?}");
+            }
+        }
+
+        #[test]
+        fn c3_a_second_read_gets_the_same_value() {
+            let habit = Habit {
+                again: Some(Duration::from_millis(120)),
+                ..Habit::reads_after(0)
+            };
+            let Some((mut screen, seen)) = screen("macro-wait-twice", &["original"], habit, false)
+            else {
+                return;
+            };
+            run(&mut screen, &seen, "f1[TAB]f2[TAB]f3", 3);
+            let seen = seen.lock().unwrap();
+            let gaps = gaps("C3", &seen);
+            assert_eq!(values(&seen), [["f1", "f1"], ["f2", "f2"], ["f3", "f3"]]);
+            assert_eq!(screen.typed(), "f1\tf2\tf3");
+            for gap in gaps {
+                assert!(gap < EARLY, "{gap:?}");
+            }
+        }
+
+        #[test]
+        fn c4_a_large_value_is_transferred_before_the_next_paste() {
+            let big: String = numbered(131_072);
+            let Some((mut screen, seen)) = screen(
+                "macro-wait-incr",
+                &[&big, "newer"],
+                Habit::reads_after(0),
+                false,
+            ) else {
+                return;
+            };
+            run(&mut screen, &seen, "[TOCLIPBOARD=1][PASTEDEFAULT]x", 2);
+            let seen = seen.lock().unwrap();
+            let gap = gaps("C4", &seen)[0];
+            let first = &seen.pastes[0];
+            assert_eq!(first.got.len(), 1);
+            let (done, value) = &first.got[0];
+            let transfer = *done - first.asked[0];
+            eprintln!("C4: transfer {} ms", transfer.as_millis());
+            assert!(*value == big, "received {} bytes", value.len());
+            assert_eq!(values(&seen)[1], ["x"]);
+            assert!(transfer >= Duration::from_millis(400), "{transfer:?}");
+            assert!(seen.pastes[1].at >= *done);
+            assert!(gap < EARLY, "{gap:?}");
+        }
+
+        #[test]
+        fn c4b_a_pause_between_pieces_does_not_end_the_wait() {
+            // Just over one request, so two pieces and three slow deletes.
+            let big: String = numbered(38_400);
+            let habit = Habit {
+                chunk_pause: Duration::from_millis(300),
+                ..Habit::reads_after(0)
+            };
+            let Some((mut screen, seen)) =
+                screen("macro-wait-incr-pauses", &[&big, "newer"], habit, false)
+            else {
+                return;
+            };
+            run(&mut screen, &seen, "[TOCLIPBOARD=1][PASTEDEFAULT]x", 2);
+            let seen = seen.lock().unwrap();
+            gaps("C4b", &seen);
+            let first = &seen.pastes[0];
+            assert_eq!(first.got.len(), 1);
+            let (done, value) = &first.got[0];
+            let transfer = *done - first.asked[0];
+            eprintln!("C4b: transfer {} ms", transfer.as_millis());
+            assert!(*value == big, "received {} bytes", value.len());
+            assert_eq!(values(&seen)[1], ["x"]);
+            assert!(transfer >= Duration::from_millis(900), "{transfer:?}");
+            assert!(seen.pastes[1].at >= *done);
+        }
+
+        #[test]
+        fn c5_an_app_that_never_reads_keeps_the_full_wait() {
+            let habit = Habit::new(Paste::Ignore);
+            let Some((mut screen, seen)) = screen("macro-wait-ignore", &["original"], habit, false)
+            else {
+                return;
+            };
+            run(&mut screen, &seen, "f1[TAB]f2", 2);
+            let seen = seen.lock().unwrap();
+            let gap = gaps("C5", &seen)[0];
+            assert_eq!(screen.typed(), "\t");
+            assert!(gap >= FULL_WAIT, "{gap:?}");
+        }
+
+        #[test]
+        fn c6_asking_for_the_targets_is_not_reading() {
+            let habit = Habit::new(Paste::Targets);
+            let Some((mut screen, seen)) =
+                screen("macro-wait-targets", &["original"], habit, false)
+            else {
+                return;
+            };
+            run(&mut screen, &seen, "f1[TAB]f2", 2);
+            let seen = seen.lock().unwrap();
+            let gap = gaps("C6", &seen)[0];
+            assert_eq!(seen.targets, 2);
+            assert_eq!(screen.typed(), "\t");
+            assert!(gap >= FULL_WAIT, "{gap:?}");
+        }
+
+        #[test]
+        fn c7_another_programs_read_does_not_stand_for_the_apps() {
+            let habit = Habit {
+                onlooker: true,
+                ..Habit::reads_after(700)
+            };
+            let Some((mut screen, seen)) =
+                screen("macro-wait-onlooker", &["original"], habit, false)
+            else {
+                return;
+            };
+            run(&mut screen, &seen, "f1[TAB]f2", 2);
+            let seen = seen.lock().unwrap();
+            let gap = gaps("C7", &seen)[0];
+            assert_eq!(seen.onlooker, ["f1", "f2"]);
+            assert_eq!(values(&seen), [["f1"], ["f2"]]);
+            assert_eq!(screen.typed(), "f1\tf2");
+            assert!(gap >= Duration::from_millis(700), "{gap:?}");
+        }
+
+        #[test]
+        fn c10_a_refused_request_is_not_reading() {
+            // Latin-1 cannot carry this text, so the first request is refused.
+            let habit = Habit {
+                string_first: true,
+                ..Habit::reads_after(700)
+            };
+            let Some((mut screen, seen)) =
+                screen("macro-wait-refused", &["original"], habit, false)
+            else {
+                return;
+            };
+            run(&mut screen, &seen, "č1[TAB]č2", 2);
+            let seen = seen.lock().unwrap();
+            let gap = gaps("C10", &seen)[0];
+            assert_eq!(values(&seen), [["č1"], ["č2"]]);
+            assert_eq!(screen.typed(), "č1\tč2");
+            assert!(gap >= Duration::from_millis(700), "{gap:?}");
+        }
+
+        #[test]
+        fn c8_the_restore_waits_for_a_slow_reader() {
+            let Some((mut screen, seen)) = screen(
+                "macro-wait-restore",
+                &["original"],
+                Habit::reads_after(700),
+                true,
+            ) else {
+                return;
+            };
+            let took = run(&mut screen, &seen, "value", 1);
+            eprintln!("C8: run {} ms", took.as_millis());
+            assert_eq!(values(&seen.lock().unwrap()), [["value"]]);
+            assert_eq!(screen.typed(), "value");
+            assert_eq!(screen.clipboard(), "original");
+        }
+
+        #[test]
+        fn c9_only_another_program_reading_keeps_the_full_wait() {
+            let habit = Habit {
+                onlooker: true,
+                ..Habit::new(Paste::Ignore)
+            };
+            let Some((mut screen, seen)) =
+                screen("macro-wait-onlooker-only", &["original"], habit, false)
+            else {
+                return;
+            };
+            run(&mut screen, &seen, "f1[TAB]f2", 2);
+            let seen = seen.lock().unwrap();
+            let gap = gaps("C9", &seen)[0];
+            assert_eq!(seen.onlooker, ["f1", "f2"]);
+            assert_eq!(screen.typed(), "\t");
+            assert!(gap >= FULL_WAIT, "{gap:?}");
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

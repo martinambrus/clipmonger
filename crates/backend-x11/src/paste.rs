@@ -31,6 +31,9 @@ const CHORD_SETTLE_MS: u64 = 200;
 const SELECT_READ_WAIT: Duration = Duration::from_millis(1000);
 /// Pause after it asked, for it to insert what it received.
 const SELECT_SETTLE: Duration = Duration::from_millis(150);
+/// Quiet time after a target's last request before it counts as having the
+/// text: some programs ask twice.
+const READ_GRACE: Duration = Duration::from_millis(200);
 /// Canonical text MIME preferred for save/restore comparisons.
 const TEXT_MIME: &str = "text/plain;charset=utf-8";
 /// Largest clipboard put back after a paste, all its formats together.
@@ -134,6 +137,8 @@ pub struct X11Paste {
     select_back: std::cell::Cell<Option<usize>>,
     unrestored: std::cell::RefCell<Vec<String>>,
     chord_at: std::cell::Cell<Option<Instant>>,
+    /// Whether the last chord's paste also served PRIMARY.
+    primary_served: std::cell::Cell<bool>,
     transfer: X11Transfer,
     primary: std::sync::Mutex<Option<X11Transfer>>,
     display: Option<String>,
@@ -254,6 +259,7 @@ impl X11Paste {
                 select_back: std::cell::Cell::new(None),
                 unrestored: std::cell::RefCell::default(),
                 chord_at: std::cell::Cell::new(None),
+                primary_served: std::cell::Cell::new(false),
                 transfer: X11Transfer::connect(display)?,
                 primary: std::sync::Mutex::new(None),
                 display: session::display_name(display),
@@ -336,12 +342,35 @@ impl X11Paste {
         snapshot.indicator = next.indicator;
     }
 
-    /// Wait until the target of the last paste chord has had time to read the
-    /// clipboard. Needed before writing it again.
+    /// Wait until the target of the last paste chord has read the text, or has
+    /// had time to. Needed before writing the clipboard again.
     pub fn wait_for_paste(&self) {
         if let Some(sent) = self.chord_at.get() {
-            std::thread::sleep(Duration::from_millis(DWELL_MS).saturating_sub(sent.elapsed()));
+            while sent.elapsed() < Duration::from_millis(DWELL_MS) && !self.paste_was_read() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
+    }
+
+    /// Whether the target of the last paste chord has the text. `false` when
+    /// that cannot be told.
+    #[must_use]
+    pub fn paste_was_read(&self) -> bool {
+        if self.chord_at.get().is_none() {
+            return false;
+        }
+        let Ok(primary) = self.primary.lock() else {
+            return false;
+        };
+        let primary = primary.as_ref().filter(|_| self.primary_served.get());
+        let mut read = false;
+        for transfer in std::iter::once(&self.transfer).chain(primary) {
+            match transfer.read_progress(READ_GRACE) {
+                Some((asked, true)) => read |= asked,
+                _ => return false,
+            }
+        }
+        read
     }
 
     /// Put the snapshot back, unless the clipboard no longer holds what was
@@ -457,11 +486,10 @@ impl X11Paste {
             .map(|selection| selection.transfer)
             .collect();
         // Armed now: a read made before the chord is not the paste.
-        if select.is_some() {
-            for transfer in &served {
-                transfer.watch_reads(target_window(target));
-            }
+        for transfer in &served {
+            transfer.watch_reads(target_window(target));
         }
+        self.primary_served.set(primary.is_some());
         let chord = send_paste_chord(self.display.as_deref(), method);
         self.chord_at.set(Some(Instant::now()));
         if let (Ok(()), Some(count)) = (&chord, select) {

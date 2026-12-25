@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipmonger_platform::traits::ClipboardTransfer;
 use clipmonger_platform::types::{Affinity, CaptureOrigin, Error, PayloadMap, Result};
@@ -234,6 +234,19 @@ struct ReadWatch {
     /// Cleared once we serve something else.
     open: bool,
     read: bool,
+    /// When it last asked for anything or took a part.
+    active: Option<Instant>,
+    /// Its requests that are being sent in parts.
+    parts: Vec<(Window, xproto::Atom)>,
+}
+
+impl ReadWatch {
+    /// Whether `requestor` belongs to the watched program's own X client; a
+    /// clipboard manager or another program does not count.
+    fn is_from(&self, conn: &x11rb14::rust_connection::RustConnection, requestor: Window) -> bool {
+        let client = !conn.setup().resource_id_mask;
+        requestor & client == self.window & client
+    }
 }
 
 impl TransferShared {
@@ -243,27 +256,42 @@ impl TransferShared {
         }
     }
 
-    /// Note a request for our text made by the watched program's own X
-    /// client; a clipboard manager or another program does not count.
+    /// Note a request made by the watched program, once it is answered;
+    /// `served` names the target whose bytes it was given.
     fn note_read(
         &mut self,
         conn: &x11rb14::rust_connection::RustConnection,
         req: &xproto::SelectionRequestEvent,
+        served: Option<&str>,
     ) {
-        let client = !conn.setup().resource_id_mask;
-        let payloads = &self.server.store.payloads;
         let Some(watch) = self.watch.as_mut().filter(|watch| watch.open) else {
             return;
         };
-        if req.requestor & client != watch.window & client {
+        if !watch.is_from(conn, req.requestor) {
             return;
         }
-        let text = session::atom_name(conn, req.target).is_some_and(|name| {
-            (matches!(name.as_str(), "UTF8_STRING" | "STRING" | "TEXT")
-                || name.starts_with("text/plain"))
-                && mime::served_target(&name, payloads).is_some()
+        watch.active = Some(Instant::now());
+        watch.read |= served.is_some_and(|name| {
+            matches!(name, "UTF8_STRING" | "STRING" | "TEXT") || name.starts_with("text/plain")
         });
-        watch.read |= text;
+        // An obsolete requestor names no property (ICCCM 2.2).
+        let property = if req.property == 0 {
+            req.target
+        } else {
+            req.property
+        };
+        if self.server.sending(req.requestor, property) {
+            watch.parts.push((req.requestor, property));
+        }
+    }
+
+    /// Note that the watched program took a part of a transfer.
+    fn note_part(&mut self, conn: &x11rb14::rust_connection::RustConnection, requestor: Window) {
+        if let Some(watch) = self.watch.as_mut().filter(|watch| watch.open) {
+            if watch.is_from(conn, requestor) {
+                watch.active = Some(Instant::now());
+            }
+        }
     }
 }
 
@@ -498,6 +526,8 @@ impl X11Transfer {
                 window,
                 open: true,
                 read: false,
+                active: None,
+                parts: Vec::new(),
             });
         }
     }
@@ -507,6 +537,20 @@ impl X11Transfer {
         self.shared
             .lock()
             .is_ok_and(|shared| shared.watch.as_ref().is_some_and(|watch| watch.read))
+    }
+
+    /// Whether the watched program has asked for the text, and whether it is
+    /// done: no transfer unfinished and nothing asked or taken for `grace`.
+    /// `None` when nothing is watched.
+    pub(crate) fn read_progress(&self, grace: Duration) -> Option<(bool, bool)> {
+        let shared = self.shared.lock().ok()?;
+        let watch = shared.watch.as_ref()?;
+        let sending = watch
+            .parts
+            .iter()
+            .any(|&(requestor, property)| shared.server.sending(requestor, property));
+        let quiet = watch.active.is_none_or(|at| at.elapsed() >= grace);
+        Some((watch.read, !sending && quiet))
     }
 
     /// Release PRIMARY only while this transfer still owns it.
@@ -727,23 +771,27 @@ fn serve_loop(
         match event {
             Some(Event::SelectionRequest(req)) => {
                 if let (Ok(conn), Ok(mut guard)) = (serving.conn.lock(), shared.lock()) {
-                    session::serve_selection_request(
+                    let served = session::serve_selection_request(
                         &conn,
                         &serving.atoms,
                         &req,
                         &mut guard.server,
                     );
-                    guard.note_read(&conn, &req);
+                    guard.note_read(&conn, &req, served.as_deref());
                 }
             }
             Some(Event::PropertyNotify(event)) if event.state == xproto::Property::DELETE => {
                 if let (Ok(conn), Ok(mut guard)) = (serving.conn.lock(), shared.lock()) {
+                    let part = guard.server.sending(event.window, event.atom);
                     session::serve_property_delete(
                         &conn,
                         event.window,
                         event.atom,
                         &mut guard.server,
                     );
+                    if part {
+                        guard.note_part(&conn, event.window);
+                    }
                 }
             }
             Some(Event::XfixesSelectionNotify(event)) => {
