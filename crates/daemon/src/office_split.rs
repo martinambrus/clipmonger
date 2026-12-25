@@ -104,7 +104,7 @@ pub(super) fn deferred_picture<'a, T: ClipboardTransfer, F: FnMut(&str)>(
         source_app: source_app(event),
         source_apps: event.source_apps.iter().map(String::as_str).collect(),
         deferred: Some(Box::new(move || {
-            let guarded = matches!(origin, "x11" | "wayland");
+            let guarded = matches!(origin, "x11" | "wayland" | "macos");
             let selection = guarded
                 .then(|| transfer.capture_event_indicator(event))
                 .flatten();

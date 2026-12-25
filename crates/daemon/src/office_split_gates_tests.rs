@@ -510,6 +510,23 @@ fn office_split_password_taking_over_during_the_picture_read_drops_the_picture()
 }
 
 #[test]
+fn office_split_a_copy_made_during_the_picture_read_drops_the_picture() {
+    for origin in ["x11", "wayland", "macos"] {
+        for change_on in ["image/png", ""] {
+            let (_dir, state) = tests::fresh_state("office-split-changed-picture");
+            configure(&state, &["soffice"]);
+            let transfer = ProbeTransfer::new(change_on, None);
+            assert!(state
+                .capture_event(origin, &probe_event(), &transfer, |_| {})
+                .unwrap());
+            assert_eq!(transfer.image_reads.get(), 1, "{origin}: {change_on:?}");
+            let kept = if change_on.is_empty() { 2 } else { 1 };
+            assert_eq!(rows(&state).len(), kept, "{origin}: {change_on:?}");
+        }
+    }
+}
+
+#[test]
 fn office_split_picture_read_does_not_hold_ingest_lock() {
     let (_dir, state) = tests::fresh_state("office-split-unlocked-read");
     let payloads = [("text/plain".into(), b"slide".to_vec())];

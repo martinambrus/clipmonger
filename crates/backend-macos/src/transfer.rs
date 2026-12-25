@@ -5,7 +5,7 @@
 //! `changeCount` exactly once (the value self-write suppression keys on).
 
 use clipmonger_platform::traits::ClipboardTransfer;
-use clipmonger_platform::types::{Affinity, Error, PayloadMap, Result};
+use clipmonger_platform::types::{Affinity, CaptureEvent, Error, PayloadMap, Result};
 
 use crate::caps::{PasteboardAccess, PASTEBOARD_GUIDANCE};
 use crate::mime::{self, Item, Kind, TypeNames};
@@ -124,6 +124,16 @@ fn guard_access() -> Result<()> {
     Ok(())
 }
 
+/// The guard of the copy that `event` reported, while the pasteboard, now at
+/// `count`, still holds it.
+fn guard_of(event: &CaptureEvent, count: isize) -> Result<Option<String>> {
+    match event.native_sequence {
+        None => Ok(None),
+        Some(sequence) if sequence == sequence_of(count) => Ok(Some(count.to_string())),
+        Some(_) => Err(Error::CaptureChanged),
+    }
+}
+
 fn missing(mime: &str) -> Error {
     Error::Unsupported(format!("{mime} not on the pasteboard"))
 }
@@ -192,7 +202,17 @@ impl ClipboardTransfer for MacTransfer {
         os::change_count().ok().map(|count| count.to_string())
     }
 
-    fn capture_marked_secret(&self, _: &clipmonger_platform::types::CaptureEvent) -> bool {
+    /// A copy made since, perhaps in an ignored app, must not be read as the
+    /// one that was reported.
+    fn capture_read_guard(&self, event: &CaptureEvent) -> Result<Option<String>> {
+        guard_of(event, os::change_count()?)
+    }
+
+    fn capture_event_indicator(&self, event: &CaptureEvent) -> Option<String> {
+        self.capture_read_guard(event).ok().flatten()
+    }
+
+    fn capture_marked_secret(&self, _: &CaptureEvent) -> bool {
         os::types().is_ok_and(|types| mime::is_sensitive(&types))
     }
 }
@@ -200,6 +220,17 @@ impl ClipboardTransfer for MacTransfer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_read_only_while_the_pasteboard_holds_it() {
+        let mut event = CaptureEvent::emptied();
+        assert!(matches!(guard_of(&event, 7), Ok(None)));
+        event.native_sequence = Some(7);
+        assert!(matches!(guard_of(&event, 7), Ok(Some(guard)) if guard == "7"));
+        assert!(matches!(guard_of(&event, 8), Err(Error::CaptureChanged)));
+        event.native_sequence = Some(u32::MAX);
+        assert!(matches!(guard_of(&event, -1), Ok(Some(_))));
+    }
 
     #[test]
     fn sequence_wraps_to_u32() {
