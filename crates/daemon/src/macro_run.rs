@@ -1595,6 +1595,11 @@ impl DaemonState {
     /// Show the command to the user and wait for the answer. Only a window
     /// that may see `macro.confirm` learns the id an answer needs.
     fn ask(&self, name: &str, shell: bool, spec: &RunSpec, cancel: &AtomicBool) -> Answer {
+        // An address or a document takes no input, whatever a script passes.
+        let opens = matches!(
+            program_run::plan(&spec.command, shell, &self.surroundings().home),
+            Ok(Launch::Open(_))
+        );
         let command = json!({
             "name": name,
             "command": spec.command,
@@ -1602,7 +1607,7 @@ impl DaemonState {
             "shell": shell,
             "input": spec.input,
             "output": approval::output_name(spec.output),
-            "declared": spec.declared,
+            "declared": spec.declared && !opens,
         });
         self.question(command, cancel)
     }

@@ -385,6 +385,19 @@ fn eventually(what: &str, done: impl Fn() -> bool) {
 }
 
 #[test]
+fn a_declared_address_is_not_said_to_take_input() {
+    let rig = Rig::new("js-address");
+    rig.say(&[false]);
+    assert_eq!(
+        rig.run("[RUN NAME=a]https://example.org/[ENDRUN]", "run('a', 'x')"),
+        ["running", "stopped not_allowed"]
+    );
+    let asked = rig.asked();
+    assert_eq!(asked[0]["declared"], false, "{asked:?}");
+    assert_eq!(asked[0]["input"], false, "{asked:?}");
+}
+
+#[test]
 fn a_macro_without_a_script_never_asks_about_its_declarations() {
     let rig = Rig::new("js-unused");
     let id = rig.desk.create("[RUN NAME=p]\"unclosed[ENDRUN]hi");
