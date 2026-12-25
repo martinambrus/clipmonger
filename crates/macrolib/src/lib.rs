@@ -16,7 +16,7 @@ pub mod transform;
 /// The time type of [`Actions::now`].
 pub use jiff;
 
-pub use actions::{Actions, ClipRef, Key, Mods, RunOutput, RunSpec, Stop, Window};
+pub use actions::{Actions, ClipRef, Key, Mods, RunOutput, RunSpec, ScriptError, Stop, Window};
 pub use parse::{
     clip_site, parse, Needs, Pos, Problem, Program, RefusalCode, Warning, WarningKind,
     MAX_KEY_PRESSES,

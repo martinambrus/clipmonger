@@ -178,7 +178,8 @@ impl Runner<'_> {
                 let current = self.current()?;
                 return self.append(&current);
             }
-            Step::PopupItem(None) => return Ok(()),
+            // Not even a flush: a declaration must not split a paste.
+            Step::PopupItem(None) | Step::Declare(..) => return Ok(()),
             Step::PopupItem(Some(clip)) => {
                 let key = item_key(*clip);
                 let item = self.items.remove(&key).ok_or(Stop::TooLarge)?;
@@ -263,7 +264,8 @@ impl Runner<'_> {
             | Step::Clipbrd
             | Step::Current
             | Step::PopupItem(_)
-            | Step::Run(_) => Ok(()),
+            | Step::Run(_)
+            | Step::Declare(..) => Ok(()),
         }
     }
 

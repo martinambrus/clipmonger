@@ -9,6 +9,9 @@ pub const MAX_KEY_PRESSES: u64 = 200;
 
 const DEFAULT_DATE: &str = "%m/%d/%Y";
 
+/// Most characters in the name of a declared command.
+const MAX_RUN_NAME: usize = 64;
+
 /// Commands that run.
 const SUPPORTED: &[&str] = &[
     "KEYS",
@@ -151,6 +154,7 @@ pub enum RefusalCode {
     MoveNotToTop,
     BadNumber,
     BadRun,
+    RunNameTwice,
 }
 
 impl RefusalCode {
@@ -164,6 +168,7 @@ impl RefusalCode {
             RefusalCode::MoveNotToTop => "move_not_to_top",
             RefusalCode::BadNumber => "bad_number",
             RefusalCode::BadRun => "bad_run",
+            RefusalCode::RunNameTwice => "run_name_twice",
         }
     }
 }
@@ -236,6 +241,8 @@ pub(crate) enum Step {
     Run(RunSpec),
     /// A web address that takes clip text. The spec holds it as written.
     Open(RunSpec, Vec<SearchPart>),
+    /// A command a script may ask for, under its name.
+    Declare(String, RunSpec),
 }
 
 /// A parsed macro.
@@ -280,11 +287,20 @@ impl Program {
             .find(|p| !has_clicked || p.code != RefusalCode::NeedsClip)
     }
 
-    /// The programs the macro starts and the web addresses with clip text it
-    /// opens, in source order.
+    /// The command declared under exactly this name.
+    #[must_use]
+    pub fn declared(&self, name: &str) -> Option<&RunSpec> {
+        self.steps.iter().find_map(|step| match step {
+            Step::Declare(known, spec) if known == name => Some(spec),
+            _ => None,
+        })
+    }
+
+    /// The programs the macro starts or declares and the web addresses with
+    /// clip text it opens, in source order.
     pub fn runs(&self) -> impl Iterator<Item = &RunSpec> {
         self.steps.iter().filter_map(|step| match step {
-            Step::Run(spec) | Step::Open(spec, _) => Some(spec),
+            Step::Run(spec) | Step::Open(spec, _) | Step::Declare(_, spec) => Some(spec),
             _ => None,
         })
     }
@@ -411,7 +427,7 @@ impl Program {
                     needs.clipboard_text |= spec.input;
                     needs.paste |= spec.output == RunOutput::Paste;
                 }
-                Step::Wait(_) | Step::Clear | Step::StayOpen => {}
+                Step::Wait(_) | Step::Clear | Step::StayOpen | Step::Declare(..) => {}
             }
         }
         needs
@@ -524,6 +540,22 @@ fn params(text: &str) -> Option<Params> {
 
 fn letters(text: &str) -> usize {
     text.bytes().take_while(u8::is_ascii_alphabetic).count()
+}
+
+fn is_blank(text: &str) -> bool {
+    text.bytes().all(|b| b == b' ' || b == b'\t')
+}
+
+/// Length of the spaces, tabs and one line break that start `text`; zero when
+/// something else follows on the line.
+fn rest_of_line(text: &str) -> usize {
+    let blank = text.len() - text.trim_start_matches([' ', '\t']).len();
+    let rest = &text[blank..];
+    match ["\r\n", "\n"].into_iter().find(|end| rest.starts_with(end)) {
+        Some(end) => blank + end.len(),
+        None if rest.is_empty() => blank,
+        None => 0,
+    }
 }
 
 /// Offset just past the first `]` outside double quotes.
@@ -781,7 +813,14 @@ impl<'a> Parser<'a> {
             };
             match params(&source[name_end..next - 1]) {
                 Some(found) if accepts(command, &found) => {
-                    self.flush_literal(at);
+                    // A declaration takes its own line: the indent goes too.
+                    let line = source[..at].rfind('\n').map_or(0, |i| i + 1);
+                    let declares = command == "RUN" && found.named.iter().any(|(n, _)| n == "NAME");
+                    if declares && is_blank(&source[line..at]) {
+                        self.flush_literal(line.max(self.literal));
+                    } else {
+                        self.flush_literal(at);
+                    }
                     if command == "RUN" {
                         next = self.run_command(pos, found, next);
                     } else {
@@ -976,6 +1015,10 @@ impl<'a> Parser<'a> {
         let rest = &self.source[start..];
         let (end, after) = end_of_run(rest).unwrap_or((rest.len(), rest.len()));
         let command = rest[..end].trim();
+        if let Some(name) = found.take("NAME") {
+            self.declare(pos, name, command, found);
+            return start + after + rest_of_line(&self.source[start + after..]);
+        }
         let input = found.take("INPUT");
         let output = found.take("OUTPUT");
         let output = match output {
@@ -997,6 +1040,7 @@ impl<'a> Parser<'a> {
                     command: command.to_string(),
                     input: false,
                     output: RunOutput::None,
+                    declared: false,
                 };
                 self.step(Step::Open(spec, search_parts(command)));
             } else {
@@ -1013,11 +1057,48 @@ impl<'a> Parser<'a> {
                 command: command.to_string(),
                 input: input.is_some(),
                 output,
+                declared: false,
             }));
         } else {
             self.refuse(pos, "RUN", RefusalCode::BadRun);
         }
         start + after
+    }
+
+    /// `[RUN NAME="x"]`: the command is kept for the script and never runs
+    /// where it stands.
+    fn declare(&mut self, pos: Pos, name: String, command: &str, mut found: Params) {
+        if has_command(command) {
+            return self.refuse(pos, "RUN", RefusalCode::RunHasInsert);
+        }
+        let output = match found.take("OUTPUT") {
+            None => Some(RunOutput::None),
+            Some(v) if v.eq_ignore_ascii_case("SCRIPT") => Some(RunOutput::Script),
+            Some(_) => None,
+        };
+        let named = !name.is_empty()
+            && name.chars().count() <= MAX_RUN_NAME
+            && !name.chars().any(char::is_control);
+        match output {
+            Some(output)
+                if named
+                    && !command.is_empty()
+                    && found.value.is_none()
+                    && found.named.is_empty() =>
+            {
+                if self.program.declared(&name).is_some() {
+                    return self.refuse(pos, "RUN", RefusalCode::RunNameTwice);
+                }
+                let spec = RunSpec {
+                    command: command.to_string(),
+                    input: false,
+                    output,
+                    declared: true,
+                };
+                self.step(Step::Declare(name, spec));
+            }
+            _ => self.refuse(pos, "RUN", RefusalCode::BadRun),
+        }
     }
 
     fn finish(mut self) -> Program {

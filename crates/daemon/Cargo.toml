@@ -29,6 +29,7 @@ clipmonger-core = { path = "../core" }
 clipmonger-platform = { path = "../platform" }
 clipmonger-ipc = { path = "../ipc", features = ["server"] }
 clipmonger-macrolib = { path = "../macrolib" }
+clipmonger-scripthost = { path = "../scripthost" }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
