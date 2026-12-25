@@ -71,6 +71,16 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "diagnostic on stderr, for a bug report",
     ),
     (
+        "runner/drag.rs",
+        r"no AppKit view",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/drag.rs",
+        r"nothing to move",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
         "app/drag.rs",
         r"cannot save the popup position: {}",
         "diagnostic on stderr, for a bug report",

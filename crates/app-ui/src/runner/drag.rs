@@ -35,16 +35,18 @@ fn move_with_pointer(window: &Window) -> Result<(), winit::error::ExternalError>
 
 /// Not winit's: it hands macOS the event of the moment, which is no press.
 #[cfg(target_os = "macos")]
-fn move_with_pointer(window: &Window) -> Result<(), &'static str> {
+fn move_with_pointer(window: &Window) -> std::io::Result<()> {
     use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
     let Ok(RawWindowHandle::AppKit(handle)) = window.window_handle().map(|handle| handle.as_raw())
     else {
-        return Err("no AppKit view");
+        return Err(std::io::Error::other("no AppKit view"));
     };
     // SAFETY: the view of a live window.
     #[allow(unsafe_code)]
     let moved = unsafe { clipmonger_backend_macos::panel::drag(handle.ns_view) };
-    moved.then_some(()).ok_or("nothing to move")
+    moved
+        .then_some(())
+        .ok_or_else(|| std::io::Error::other("nothing to move"))
 }
 
 /// The popup's top-left as it is stored and placed against: physical pixels,
