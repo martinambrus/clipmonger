@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::clip_sets::{Activation, Item};
 use crate::{ipc_bridge, keymap, popup, strings};
 
+use super::menu_ui::{Choice, MenuClip};
 use super::popup_ui::{hinted_row, list_row, row_text, Click};
 use super::PopupApp;
 
@@ -21,35 +22,12 @@ fn is_clip_line(item: Item) -> bool {
 }
 
 /// What one pass of the `sets` list asked for.
-#[derive(Clone, Default)]
-#[allow(clippy::struct_excessive_bools)] // One flag per marked-row menu entry.
+#[derive(Default)]
 pub(super) struct SetsClicks {
-    /// "Paste together", "Paste one by one" and "Delete selected" of a
-    /// marked row's menu.
-    pub(super) paste_together: bool,
-    pub(super) queue_marked: bool,
-    pub(super) delete_marked: bool,
     /// A line was clicked: its index in the items, and how.
     pub activate: Option<(usize, Click)>,
-    /// Pin (`true`) or unpin a clip.
-    pub pin: Option<(Uuid, bool)>,
-    /// Delete a clip.
-    pub delete: Option<Uuid>,
-    /// Open the capture rules of this program.
-    pub rules: Option<String>,
-    /// Open the editor for a clip.
-    pub edit: Option<Uuid>,
-    /// Copy a clip into a permanent group.
-    pub make_permanent: Option<Uuid>,
-    /// Run this macro on this clip.
-    pub run_macro: Option<(Uuid, Uuid)>,
-    /// A plugin's entry of a clip's menu.
-    pub(super) plugin: Option<crate::plugin_menu::Pick>,
-    /// Export the permanent group of this name alone.
-    pub export_group: Option<String>,
-    /// Show the text fetched for the context menu.
-    pub show_qr: bool,
-    pub paste_as: Option<(Uuid, clipmonger_core::text_transform::TextTransform)>,
+    /// What an entry of a menu asked for.
+    pub(super) choice: Option<Choice>,
 }
 
 /// Paint a small triangle, pointing down when `open`, in a slot of its own.
@@ -79,13 +57,15 @@ fn arrow(ui: &mut egui::Ui, open: bool, color: egui::Color32) {
 }
 
 /// The context menu of a permanent group, in either layout.
-pub(super) fn group_menu(response: &egui::Response, group: &str, export: &mut Option<String>) {
+pub(super) fn group_menu(response: &egui::Response, group: &str) -> Option<Choice> {
+    let mut choice = None;
     response.container_context_menu(|ui| {
         if ui.button(strings::text("popup.export_group")).clicked() {
-            *export = Some(group.to_string());
+            choice = Some(Choice::ExportGroup(group.to_string()));
             ui.close();
         }
     });
+    choice
 }
 
 impl PopupApp {
@@ -395,7 +375,7 @@ impl PopupApp {
                                     .selectable(false),
                             );
                         });
-                        group_menu(&response, &entry.name, &mut clicks.export_group);
+                        clicks.choice = group_menu(&response, &entry.name).or(clicks.choice.take());
                         response
                     }
                     Item::Permanent { group, clip } => {
@@ -488,42 +468,18 @@ impl PopupApp {
             let queue_key = together && self.queue_key_set();
             response.container_context_menu(|ui| {
                 if together {
-                    super::marks_ui::marked_menu(
-                        ui,
-                        queue_key,
-                        &mut clicks.paste_together,
-                        &mut clicks.queue_marked,
-                        &mut clicks.delete_marked,
-                    );
+                    clicks.choice =
+                        super::marks_ui::marked_menu(ui, queue_key).or(clicks.choice.take());
                     return;
                 }
-                let pin_label = strings::text(if row.pinned {
-                    "popup.unpin"
-                } else {
-                    "popup.pin"
-                });
-                if ui.button(pin_label).clicked() {
-                    clicks.pin = Some((row.id, !row.pinned));
-                    ui.close();
-                }
-                if ui.button(strings::text("popup.edit")).clicked() {
-                    clicks.edit = Some(row.id);
-                    ui.close();
-                }
-                if ui.button(strings::text("popup.make_permanent")).clicked() {
-                    clicks.make_permanent = Some(row.id);
-                    ui.close();
-                }
-                clicks.run_macro = self.macro_menu(ui, row.id).or(clicks.run_macro);
-                clicks.show_qr |= self.qr_menu_item(ui, row.id, super::qr_ui::picture_only(row));
-                clicks.paste_as = self.paste_as_menu(ui, row.id).or(clicks.paste_as);
-                let source = row.facts.source_app.as_deref();
-                clicks.rules = super::rules_ui::menu_item(ui, source).or(clicks.rules.take());
-                if ui.button(strings::text("popup.delete")).clicked() {
-                    clicks.delete = Some(row.id);
-                    ui.close();
-                }
-                clicks.plugin = self.plugin_menu(ui, row.id).or(clicks.plugin.take());
+                let clip = MenuClip {
+                    id: row.id,
+                    pinned: row.pinned,
+                    pin_to: !row.pinned,
+                    no_text: super::qr_ui::picture_only(row),
+                    source: row.facts.source_app.as_deref(),
+                };
+                clicks.choice = self.clip_menu(ui, &clip).or(clicks.choice.take());
             });
         }
         response
@@ -547,36 +503,6 @@ impl PopupApp {
                 let effect = self.activation_effect(activation);
                 self.apply_effect(effect);
             }
-        }
-        if let Some((id, pinned)) = clicks.pin {
-            self.send(ipc_bridge::UiCmd::PinClip(id, pinned));
-        }
-        if let Some(id) = clicks.delete {
-            self.send(ipc_bridge::UiCmd::DeleteClip(id));
-        }
-        if let Some(name) = clicks.export_group {
-            self.open_group_export(&name);
-        }
-        if clicks.show_qr {
-            self.open_qr();
-        }
-        if let Some((id, transform)) = clicks.paste_as {
-            self.pick_transformed(id, transform);
-        }
-        if let Some(program) = clicks.rules {
-            self.open_program_rules(program);
-        }
-        if let Some(id) = clicks.make_permanent {
-            self.open_make_permanent(id);
-        }
-        if let Some(id) = clicks.edit {
-            self.open_editor(id);
-        }
-        if let Some((id, clip)) = clicks.run_macro {
-            self.pick_macro(id, clip);
-        }
-        if let Some(pick) = clicks.plugin {
-            self.pick_plugin(pick);
         }
     }
 }

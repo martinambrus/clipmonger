@@ -21,6 +21,7 @@ mod extension_update_tests;
 mod keep_ui;
 mod macro_ui;
 mod marks_ui;
+mod menu_ui;
 mod paste_as_ui;
 mod paste_methods_ui;
 #[cfg(test)]

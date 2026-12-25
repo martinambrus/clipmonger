@@ -5,6 +5,7 @@ use crate::shell::Event;
 use crate::{ipc_bridge, keymap, popup, strings};
 use clipmonger_core::text_transform::TextTransform;
 
+use super::menu_ui::MenuClip;
 use super::{now_ms, PopupApp};
 
 /// Width in points around a preview line: panel margins, scroll bar and the
@@ -964,17 +965,11 @@ impl PopupApp {
         // The Escape that closes this form must not also close the popup.
         let making_permanent = self.make_permanent.is_some();
         let deleting = self.marks.asking();
-        let mut paste_together = false;
-        let mut queue_marked = false;
         let queue_key = self.queue_key_set();
-        let mut delete_marked = false;
         let mut query = self.vm.query.clone();
         let mut clicked_row: Option<(usize, Click)> = Option::None;
         let mut clicked_perm_row: Option<(usize, Click)> = Option::None;
         let mut perm_tab_click: Option<Option<usize>> = None;
-        let mut export_group: Option<String> = None;
-        let mut pin_row: Option<usize> = Option::None;
-        let mut delete_row: Option<usize> = Option::None;
         let mut search_focused = false;
         let mut delete_free = false;
         let mut first_page = false;
@@ -982,13 +977,8 @@ impl PopupApp {
         let mut next_page = false;
         let mut thumbnail_demand = Vec::new();
         let mut sets_clicks = super::sets_ui::SetsClicks::default();
-        let mut make_permanent_row: Option<uuid::Uuid> = None;
-        let mut rules_for: Option<String> = None;
-        let mut edit_row: Option<uuid::Uuid> = None;
-        let mut show_qr = false;
-        let mut paste_as = None;
-        let mut run_macro = None;
-        let mut plugin_pick = None;
+        // What a menu entry asked for.
+        let mut choice = None;
         // List content height minus the room above the footer. The room is
         // negative when what stands above the list already reaches the footer.
         let mut list_overflow: Option<f32> = None;
@@ -1108,7 +1098,7 @@ impl PopupApp {
                         }
                         for (index, name) in group_names.iter().enumerate() {
                             let tab = ui.selectable_label(perm_source == Some(index), name);
-                            super::sets_ui::group_menu(&tab, name, &mut export_group);
+                            choice = super::sets_ui::group_menu(&tab, name).or(choice.take());
                             if tab.clicked() {
                                 perm_tab_click = Some(Some(index));
                             }
@@ -1404,33 +1394,10 @@ impl PopupApp {
                             let together = number.is_some() && self.marks.len() > 1;
                             response.container_context_menu(|ui| {
                                 if together {
-                                    super::marks_ui::marked_menu(
-                                        ui,
-                                        queue_key,
-                                        &mut paste_together,
-                                        &mut queue_marked,
-                                        &mut delete_marked,
-                                    );
+                                    choice = super::marks_ui::marked_menu(ui, queue_key)
+                                        .or(choice.take());
                                     return;
                                 }
-                                let pin_label = if pinned {
-                                    strings::text("popup.unpin")
-                                } else {
-                                    strings::text("popup.pin")
-                                };
-                                if ui.button(pin_label).clicked() {
-                                    pin_row = Some(row);
-                                    ui.close();
-                                }
-                                if ui.button(strings::text("popup.edit")).clicked() {
-                                    edit_row = Some(clip_id);
-                                    ui.close();
-                                }
-                                if ui.button(strings::text("popup.make_permanent")).clicked() {
-                                    make_permanent_row = Some(clip_id);
-                                    ui.close();
-                                }
-                                run_macro = self.macro_menu(ui, clip_id).or(run_macro);
                                 let no_text = compact.as_ref().map_or_else(
                                     || {
                                         legacy.as_ref().is_some_and(|clip| {
@@ -1439,19 +1406,18 @@ impl PopupApp {
                                     },
                                     super::qr_ui::picture_only,
                                 );
-                                show_qr |= self.qr_menu_item(ui, clip_id, no_text);
-                                paste_as = self.paste_as_menu(ui, clip_id).or(paste_as);
                                 let source = compact.as_ref().map_or_else(
                                     || legacy.as_ref().and_then(|c| c.source_app.as_deref()),
                                     |row| row.facts.source_app.as_deref(),
                                 );
-                                rules_for =
-                                    super::rules_ui::menu_item(ui, source).or(rules_for.take());
-                                if ui.button(strings::text("popup.delete")).clicked() {
-                                    delete_row = Some(row);
-                                    ui.close();
-                                }
-                                plugin_pick = self.plugin_menu(ui, clip_id).or(plugin_pick.take());
+                                let clip = MenuClip {
+                                    id: clip_id,
+                                    pinned,
+                                    pin_to: !self.vm.is_pinned(clip_id),
+                                    no_text,
+                                    source,
+                                };
+                                choice = self.clip_menu(ui, &clip).or(choice.take());
                             });
                         }
                         if history_end {
@@ -1565,9 +1531,6 @@ impl PopupApp {
         if let Some(url) = footer_actions.download {
             let _ = crate::opener::open(&url);
         }
-        if let Some(program) = rules_for {
-            self.open_program_rules(program);
-        }
         if footer_actions.settings {
             self.open_settings(None);
         }
@@ -1577,9 +1540,6 @@ impl PopupApp {
             self.request_reveal(ui.ctx());
             // Invalid regex has no scan reply to schedule its status repaint.
             ui.ctx().request_repaint();
-        }
-        if let Some(name) = export_group {
-            self.open_group_export(&name);
         }
         if let Some(tab) = perm_tab_click {
             match tab {
@@ -1614,65 +1574,16 @@ impl PopupApp {
                 }
             });
         }
-        if let Some(row) = pin_row {
-            if let Some(id) = self
-                .vm
-                .compact_rows()
-                .and_then(|rows| rows.get(row))
-                .map(|r| r.id)
-                .or_else(|| self.vm.clip_at(row).map(|clip| clip.id))
-            {
-                let pinned = !self.vm.is_pinned(id);
-                self.send(ipc_bridge::UiCmd::PinClip(id, pinned));
-            }
-        }
-        if let Some(row) = delete_row {
-            if let Some(id) = self
-                .vm
-                .compact_rows()
-                .and_then(|rows| rows.get(row))
-                .map(|r| r.id)
-                .or_else(|| self.vm.clip_at(row).map(|clip| clip.id))
-            {
-                self.send(ipc_bridge::UiCmd::DeleteClip(id));
-            }
-        }
         if let Some((row, click)) = clicked_row {
             self.click_row(ui.ctx(), click, |app| app.vm.selected = row);
         }
-        paste_together |= sets_clicks.paste_together;
-        queue_marked |= sets_clicks.queue_marked;
-        delete_marked |= sets_clicks.delete_marked;
+        choice = sets_clicks.choice.take().or(choice);
         self.apply_sets_clicks(ui.ctx(), sets_clicks);
-        if paste_together {
-            self.paste_marked();
-        }
-        if queue_marked {
-            self.queue_marked();
-        }
-        if delete_marked {
-            self.ask_delete_marked();
-        }
-        if let Some(id) = make_permanent_row {
-            self.open_make_permanent(id);
-        }
-        if let Some(id) = edit_row {
-            self.open_editor(id);
+        if let Some(choice) = choice {
+            self.apply_choice(choice);
         }
         if self.edit.is_some() || self.menu_height.get().is_some() {
             self.grow_popup(ui.ctx());
-        }
-        if show_qr {
-            self.open_qr();
-        }
-        if let Some((id, transform)) = paste_as {
-            self.pick_transformed(id, transform);
-        }
-        if let Some((id, clip)) = run_macro {
-            self.pick_macro(id, clip);
-        }
-        if let Some(pick) = plugin_pick {
-            self.pick_plugin(pick);
         }
         self.run_due_click(ui.ctx());
         // The form takes the keys while it is open.

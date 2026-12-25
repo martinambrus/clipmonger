@@ -1,0 +1,261 @@
+//! The clip menu through the whole app, in both layouts.
+
+use super::*;
+use clipmonger_app_ui::plugin_panel::Request as PluginRequest;
+use clipmonger_core::text_transform::TextTransform;
+
+pub(super) const PLUGIN_ENTRY: &str = "Word count: Count words";
+pub(super) const MACRO: &str = "Upper it";
+
+/// What the popup of a menu test holds.
+#[derive(Clone, Copy)]
+pub(super) struct Show {
+    pub(super) sets: bool,
+    pub(super) clips: u128,
+    /// Extra permanent macros beside [`MACRO`].
+    pub(super) macros: u128,
+    pub(super) plugin: bool,
+}
+
+pub(super) fn both(clips: u128) -> [Show; 2] {
+    [false, true].map(|sets| Show {
+        sets,
+        clips,
+        macros: 0,
+        plugin: true,
+    })
+}
+
+fn compact_rows(commands: &[UiCmd], rig: &Rig, clips: u128) {
+    let tag = commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::CompactHistory(tag) => Some(tag),
+            _ => None,
+        })
+        .expect("compact request");
+    let rows: Vec<Value> = (1..=clips)
+        .map(|n| {
+            json!({"id": id(n), "pinned": false, "last_used_ms": 1,
+                "preview": format!("History row {n}"), "preview_truncated": false,
+                "kind": "text", "thumbnail_hash": null,
+                "facts": {"source_app": "Firefox"}})
+        })
+        .collect();
+    rig.push(UiEvent::CompactHistory(
+        tag.clone(),
+        Ok(
+            json!({"owner": tag.params.owner, "generation": tag.params.generation,
+            "rows": rows, "cursor": null, "done": true, "bytes_read": 0,
+            "candidates": clips, "unpinned_total": clips}),
+        ),
+    ));
+}
+
+/// An open popup with `show.clips` history clips, a permanent group of one
+/// paste clip and the macros, and perhaps a plugin with a clip entry.
+pub(super) fn menu_rig(show: Show) -> Rig {
+    let mut rig = Rig::with(Setup {
+        sets: show.sets,
+        ..Setup::new(true)
+    });
+    // A submenu's first frame asks egui to run it twice; the rig counts runs.
+    rig.popup
+        .ctx
+        .options_mut(|options| options.max_passes = std::num::NonZeroUsize::MIN);
+    let mut macro_clip = permanent_json(1002, "Work", MACRO);
+    macro_clip["kind"] = json!("Macro");
+    macro_clip["body"] = json!("[INDEX=i][TOCLIPBOARD=i][UPPERCASE]");
+    let mut permanents = vec![permanent_json(1001, "Work", "Permanent row"), macro_clip];
+    for n in 0..show.macros {
+        let mut extra = permanent_json(1100 + n, "Work", &format!("Macro number {n}"));
+        extra["kind"] = json!("Macro");
+        extra["body"] = json!("[INDEX=i][TOCLIPBOARD=i][UPPERCASE]");
+        permanents.push(extra);
+    }
+    rig.push(UiEvent::Permanents(json!({ "permanents": permanents })));
+    rig.push(UiEvent::PermGroups(
+        json!({"groups": [{"name": "Work", "system": false, "count": permanents.len()}]}),
+    ));
+    if show.plugin {
+        rig.push(UiEvent::Plugin(
+            PluginRequest::List { locale: None },
+            Ok(json!({"enabled": true, "plugins": [{
+                "id": "wc", "name": "Word count", "version": "1", "state": "running",
+                "permissions": [],
+                "items": [{"id": "count", "place": "clip", "label": "Count words"}]
+            }]})),
+        ));
+    }
+    rig.tick();
+    rig.key(egui::Key::F5);
+    rig.show();
+    rig.input(key_event(egui::Key::F5, false, egui::Modifiers::NONE));
+    let commands = rig.cmds();
+    compact_rows(&commands, &rig, show.clips);
+    rig.show();
+    rig.show();
+    let _ = rig.cmds();
+    rig
+}
+
+fn click_button(rig: &mut Rig, position: egui::Pos2, button: egui::PointerButton) {
+    rig.input(egui::Event::PointerMoved(position));
+    rig.show();
+    for pressed in [true, false] {
+        rig.input(egui::Event::PointerButton {
+            pos: position,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        rig.show();
+    }
+}
+
+/// Answer the text lookup of an open menu, so that "Show QR code" and "Paste
+/// as" are enabled.
+pub(super) fn answer_text(rig: &mut Rig, commands: &[UiCmd]) {
+    let Some((clip, tag)) = commands.iter().find_map(|cmd| match cmd {
+        UiCmd::QrText(clip, tag) => Some((*clip, *tag)),
+        _ => None,
+    }) else {
+        return;
+    };
+    rig.push(UiEvent::QrText(
+        clip,
+        tag,
+        Ok(json!({"plain_text": "the whole text"})),
+    ));
+    rig.show();
+}
+
+pub(super) fn right_click(rig: &mut Rig, label: &str) -> Pass {
+    let position = popup_widget(rig, label).rect.center();
+    click_button(rig, position, egui::PointerButton::Secondary);
+    rig.show();
+    let commands = rig.cmds();
+    answer_text(rig, &commands);
+    rig.show()
+}
+
+/// Click the entry `label`, opening `submenu` first when there is one.
+fn click_entry(rig: &mut Rig, submenu: Option<&str>, label: &str) {
+    if let Some(submenu) = submenu {
+        click_popup_widget(rig, submenu);
+        rig.show();
+        rig.show();
+    }
+    click_popup_widget(rig, label);
+}
+
+/// Every request a choice leads to, the hidden popup's included.
+pub(super) fn requests_after(rig: &mut Rig) -> Vec<UiCmd> {
+    rig.show();
+    thread::sleep(Duration::from_millis(170));
+    rig.tick();
+    rig.tick();
+    rig.cmds()
+        .into_iter()
+        .filter(|cmd| {
+            matches!(
+                cmd,
+                UiCmd::PinClip(..)
+                    | UiCmd::DeleteClip(..)
+                    | UiCmd::EditLoad(..)
+                    | UiCmd::ExecOnClip(..)
+                    | UiCmd::ExecPermanent(..)
+                    | UiCmd::PasteClipTo(..)
+                    | UiCmd::PasteClipAs(..)
+                    | UiCmd::PasteClipsTo(..)
+                    | UiCmd::QueueStart(..)
+                    | UiCmd::DeleteClips(..)
+                    | UiCmd::Plugin(PluginRequest::Invoke { .. })
+            )
+        })
+        .collect()
+}
+
+pub(super) fn entry_labels() -> Vec<String> {
+    let text = |id| strings::text(id).to_string();
+    vec![
+        text("popup.pin"),
+        text("popup.edit"),
+        text("popup.make_permanent"),
+        text("popup.run_macro"),
+        text("popup.show_qr"),
+        text("popup.paste_as"),
+        text("popup.program_rules").replace("{program}", "Firefox"),
+        text("popup.delete"),
+        PLUGIN_ENTRY.to_string(),
+    ]
+}
+
+pub(super) fn top_of(pass: &Pass, label: &str) -> f32 {
+    pass.bounds
+        .iter()
+        .find(|(painted, ..)| painted == label)
+        .unwrap_or_else(|| panic!("no {label:?} in {:?}", pass.texts))
+        .1
+        .top()
+}
+
+/// Pins today's menu: the order of its entries and what each one does.
+#[test]
+fn the_clip_menu_has_the_same_entries_and_effects_in_both_layouts() {
+    for show in both(2) {
+        let sets = show.sets;
+        let mut rig = menu_rig(show);
+        let menu = right_click(&mut rig, "History row 2");
+        let tops: Vec<f32> = entry_labels()
+            .iter()
+            .map(|label| top_of(&menu, label))
+            .collect();
+        assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+
+        let chosen = |submenu: Option<&str>, label: &str| {
+            let mut rig = menu_rig(show);
+            right_click(&mut rig, "History row 2");
+            let _ = rig.cmds();
+            click_entry(&mut rig, submenu, label);
+            let requests = requests_after(&mut rig);
+            (rig, requests)
+        };
+        let (_, pin) = chosen(None, strings::text("popup.pin"));
+        assert_eq!(pin, [UiCmd::PinClip(id(2), true)], "sets {sets}");
+        let (_, edit) = chosen(None, strings::text("popup.edit"));
+        assert!(
+            matches!(edit[..], [UiCmd::EditLoad(clip, ..)] if clip == id(2)),
+            "sets {sets}: {edit:?}"
+        );
+        let (mut form, sent) = chosen(None, strings::text("popup.make_permanent"));
+        assert_eq!(sent, [], "sets {sets}");
+        assert!(!form.show().painted("History row 1"), "sets {sets}");
+        let (_, run) = chosen(Some(strings::text("popup.run_macro")), MACRO);
+        assert!(
+            matches!(run[..], [UiCmd::ExecOnClip(m, c, ..)] if m == id(1002) && c == id(2)),
+            "sets {sets}: {run:?}"
+        );
+        let (mut qr, sent) = chosen(None, strings::text("popup.show_qr"));
+        assert_eq!(sent, [], "sets {sets}");
+        assert!(!qr.show().painted("History row 1"), "sets {sets}");
+        let (_, upper) = chosen(
+            Some(strings::text("popup.paste_as")),
+            strings::text("popup.transform_upper"),
+        );
+        assert!(
+            matches!(upper[..], [UiCmd::PasteClipAs(c, .., TextTransform::Upper)] if c == id(2)),
+            "sets {sets}: {upper:?}"
+        );
+        let rules = strings::text("popup.program_rules").replace("{program}", "Firefox");
+        let (rules, _) = chosen(None, &rules);
+        assert!(rules.desired().settings_open, "sets {sets}");
+        let (_, delete) = chosen(None, strings::text("popup.delete"));
+        assert_eq!(delete, [UiCmd::DeleteClip(id(2))], "sets {sets}");
+        let (_, plugin) = chosen(None, PLUGIN_ENTRY);
+        assert!(
+            matches!(&plugin[..], [UiCmd::Plugin(PluginRequest::Invoke { clip, .. })] if *clip == Some(id(2))),
+            "sets {sets}: {plugin:?}"
+        );
+    }
+}
