@@ -622,6 +622,23 @@ impl Run {
         (!left.is_zero() && !taken).then_some(left)
     }
 
+    /// Before keys that follow a paste: a window that tells has read it, or
+    /// they would reach it first.
+    fn until_read(&mut self) -> Result<(), Stop> {
+        if !self
+            .target
+            .as_ref()
+            .is_some_and(|target| target.tells_reads())
+        {
+            return Ok(());
+        }
+        let dwell = Duration::from_millis(self.state.paste_budget().1);
+        while let Some(left) = self.unread_paste(dwell) {
+            self.sleep(left.min(POLL))?;
+        }
+        Ok(())
+    }
+
     /// Before the clipboard is changed: the last paste has been read.
     fn before_write(&mut self) -> Result<(), Stop> {
         // The window takes the clipboard for its copy a moment after the key.
@@ -672,6 +689,7 @@ impl Run {
             return Ok(());
         }
         self.after_paste(AFTER_PASTE)?;
+        self.until_read()?;
         if !self.step(|target, state| Ok(target.focused(state)))? {
             return Err(Stop::FocusChanged);
         }
