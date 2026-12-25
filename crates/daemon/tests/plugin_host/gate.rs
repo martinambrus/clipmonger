@@ -236,27 +236,35 @@ fn gate_history_never_returns_removed_clips_or_source_fields() {
 }
 
 #[test]
-fn gate_a_stored_capture_gives_one_event_with_only_id_mimes_and_time() {
+fn gate_a_stored_capture_gives_one_event_and_its_types_only_to_a_reader() {
     let mut fixture = Fixture::new();
-    run(
-        &mut fixture,
-        "watcher",
-        &["events.capture"],
-        vec![subscribe()],
-    );
+    for (id, caps) in [
+        ("watcher", &["events.capture"][..]),
+        ("reader", &["events.capture", "clips.read"][..]),
+    ] {
+        fixture.approved(id, caps, script(vec![subscribe()]));
+    }
+    fixture.start();
+    fixture.wait_done("watcher");
+    fixture.wait_done("reader");
     let clip = fixture.capture("watched text");
-    wait_until("the event", || {
-        !fixture.received("watcher", "clip.captured").is_empty()
-    });
-    settle();
-    let events = fixture.received("watcher", "clip.captured");
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0]["kind"], "event");
-    let params = events[0]["params"].as_object().expect("params");
-    let mut keys: Vec<&str> = params.keys().map(String::as_str).collect();
-    keys.sort_unstable();
-    assert_eq!(keys, ["created_ms", "id", "mimes"]);
-    assert_eq!(params["id"], clip.as_str());
+    for (plugin, expected) in [
+        ("watcher", &["created_ms", "id"][..]),
+        ("reader", &["created_ms", "id", "mimes"][..]),
+    ] {
+        wait_until("the event", || {
+            !fixture.received(plugin, "clip.captured").is_empty()
+        });
+        settle();
+        let events = fixture.received(plugin, "clip.captured");
+        assert_eq!(events.len(), 1, "{plugin}: {events:?}");
+        assert_eq!(events[0]["kind"], "event");
+        let params = events[0]["params"].as_object().expect("params");
+        let mut keys: Vec<&str> = params.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, expected, "{plugin}");
+        assert_eq!(params["id"], clip.as_str());
+    }
 }
 
 /// Wait for the event of `clip`, and demand that no other came before it.

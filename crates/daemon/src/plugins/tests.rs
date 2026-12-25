@@ -247,11 +247,11 @@ fn a_capture_is_not_told_once_monitoring_is_paused() {
     let list = state.handle("history.list", &json!({})).expect("list");
     let id = list["clips"][0]["id"].as_str().expect("id");
     let id = uuid::Uuid::parse_str(id).expect("uuid");
-    assert!(views::captured(&state, id).is_some());
+    assert!(views::captured(&state, id, true).is_some());
     state
         .handle("monitor.set", &json!({"state": "Off"}))
         .expect("pause");
-    assert_eq!(views::captured(&state, id), None);
+    assert_eq!(views::captured(&state, id, true), None);
 }
 
 fn full_caps() -> clipmonger_platform::types::BackendCaps {

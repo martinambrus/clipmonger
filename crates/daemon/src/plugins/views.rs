@@ -61,8 +61,9 @@ pub(super) fn fetched(clip: &Clip, payloads: &[(String, Vec<u8>)]) -> Value {
 }
 
 /// The `clip.captured` event of the clip `id`, unless monitoring is paused by
-/// now or the clip is gone.
-pub(super) fn captured(state: &DaemonState, id: uuid::Uuid) -> Option<Value> {
+/// now or the clip is gone. Only a plugin that may read clips is told their
+/// types (`with_types`).
+pub(super) fn captured(state: &DaemonState, id: uuid::Uuid, with_types: bool) -> Option<Value> {
     if state.capture_paused() != Ok(false) {
         return None;
     }
@@ -73,8 +74,13 @@ pub(super) fn captured(state: &DaemonState, id: uuid::Uuid) -> Option<Value> {
                 .map_err(|e| clipmonger_ipc::proto::IpcError::new(e.code(), e.to_string()))
         })
         .ok()??;
-    (!clip.removed)
-        .then(|| json!({"id": clip.id, "created_ms": clip.created_ms, "mimes": mimes(&clip)}))
+    (!clip.removed).then(|| {
+        let mut event = json!({"id": clip.id, "created_ms": clip.created_ms});
+        if with_types {
+            event["mimes"] = json!(mimes(&clip));
+        }
+        event
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
