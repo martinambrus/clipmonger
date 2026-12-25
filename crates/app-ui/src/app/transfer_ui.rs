@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::{settings_ui, PopupApp};
 use crate::ipc_bridge::UiCmd;
 use crate::strings;
+use crate::theme::ThemeMode;
 use crate::transfer_panel::{unshown_keys, Busy, Checked, Outcome, Panel, Request, POLL_EVERY};
 
 /// Most lines of one list in a summary; the rest are counted.
@@ -64,7 +65,7 @@ impl PopupApp {
                 // A theme or a key map no longer in the file is not in the
                 // reply either, so the defaults are put back here.
                 if key == "ui.theme" {
-                    config.dark = settings_ui::DEFAULT_DARK;
+                    config.theme = ThemeMode::default();
                     config.font_scale = settings_ui::DEFAULT_FONT_SCALE;
                 }
             }

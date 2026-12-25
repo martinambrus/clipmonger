@@ -31,6 +31,7 @@ use clipmonger_app_ui::app::{now_ms, AppParts, PopupApp, Trace, DRAIN_CAP, FOCUS
 use clipmonger_app_ui::ipc_bridge::{UiCmd, UiEvent};
 use clipmonger_app_ui::runner::{App, Desired, WindowKind};
 use clipmonger_app_ui::shell::Context as PasteContext;
+use clipmonger_app_ui::theme::ThemeMode;
 use clipmonger_app_ui::tray_logic;
 use clipmonger_app_ui::tray_logic::TrayAction;
 use clipmonger_app_ui::{config_model, placement, strings};
@@ -768,7 +769,7 @@ fn rule_start_state_is_empty_and_fresh() {
     assert_eq!(config.profile, PathBuf::from("rig-profile"));
     assert!(config.doc.is_none());
     assert_eq!(config.tab, "History");
-    assert!(config.dark);
+    assert_eq!(config.theme, ThemeMode::Dark);
     assert!((config.font_scale - 1.0).abs() < f32::EPSILON);
     assert_none(&config.pending_apply, "config.pending_apply");
     assert_eq!(config.error, "");
@@ -2765,7 +2766,7 @@ fn rule_config_theme_reaches_both_contexts() {
     rig.show();
     {
         let config = rig.app.config().lock().expect("settings");
-        assert!(!config.dark);
+        assert_eq!(config.theme, ThemeMode::Light);
         assert!((config.font_scale - 1.4).abs() < 1e-6);
     }
     assert!(
@@ -2808,7 +2809,7 @@ fn rule_config_without_a_theme_leaves_the_defaults() {
     rig.show_settings();
     rig.show_settings();
     let config = rig.app.config().lock().expect("settings");
-    assert!(config.dark);
+    assert_eq!(config.theme, ThemeMode::Dark);
     assert!((config.font_scale - 1.0).abs() < f32::EPSILON);
     drop(config);
     assert!(is_dark(&rig.popup.ctx));
@@ -2857,7 +2858,7 @@ fn rule_config_state_edits_reach_both_contexts() {
     rig.show_settings();
     {
         let mut config = rig.app.config().lock().expect("settings");
-        config.dark = false;
+        config.theme = ThemeMode::Light;
         config.font_scale = 1.2;
     }
     rig.show();
@@ -4040,7 +4041,7 @@ fn rule_config_theme_without_a_scale_keeps_the_scale() {
     rig.show();
     {
         let config = rig.app.config().lock().expect("settings");
-        assert!(config.dark);
+        assert_eq!(config.theme, ThemeMode::Dark);
         assert!(
             (config.font_scale - 1.4).abs() < 1e-6,
             "scale {}",
@@ -6805,7 +6806,7 @@ fn restored_missing_and_partial_theme_resets_previous_theme_defaults() {
         rig.show_settings();
         let config = rig.app.config().lock().unwrap();
         assert!(!config.restore_pending);
-        assert_eq!(config.dark, expected_dark);
+        assert_eq!(config.theme != ThemeMode::Light, expected_dark);
         assert!((config.font_scale - expected_scale).abs() < 1e-6);
         let doc = config.doc.as_ref().unwrap();
         assert_eq!(doc.dirty_keys(), [] as [String; 0]);
@@ -8286,5 +8287,221 @@ fn paste_as_is_enabled_for_text_with_a_picture_in_both_layouts() {
         rig.input(egui::Event::PointerMoved(submenu.rect.center()));
         rig.show();
         assert!(rig.show().painted("UPPERCASE"), "sets={sets}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Theme modes
+// ---------------------------------------------------------------------------
+
+#[test]
+fn theme_system_follows_the_window_system() {
+    let mut rig = Rig::opened();
+    rig.push(config_reply(&json!({"ui": {"theme": {"mode": "system"}}})));
+    rig.tick();
+    for (system, dark) in [
+        (egui::Theme::Light, false),
+        (egui::Theme::Dark, true),
+        (egui::Theme::Light, false),
+    ] {
+        rig.popup.system_theme = Some(system);
+        rig.settings.system_theme = Some(system);
+        for kind in [WindowKind::Popup, WindowKind::Settings] {
+            rig.pass(kind, true);
+            let pass = rig.pass(kind, true);
+            let visuals = rig.win_mut(kind).ctx.global_style().visuals.clone();
+            assert_eq!(visuals.dark_mode, dark, "{kind:?} with system {system:?}");
+            assert!(pass.fills.contains(&visuals.panel_fill), "{kind:?}");
+            if !dark && kind == WindowKind::Popup {
+                assert_eq!(visuals.panel_fill, egui::Color32::from_rgb(240, 240, 240));
+            }
+        }
+    }
+}
+
+/// `top` (premultiplied) painted over the opaque `under`.
+fn over(top: egui::Color32, under: egui::Color32) -> egui::Color32 {
+    let rest = 255 - u16::from(top.a());
+    let mix = |t: u8, u: u8| {
+        u8::try_from((u16::from(t) + u16::from(u) * rest / 255).min(255)).expect("clamped")
+    };
+    egui::Color32::from_rgb(
+        mix(top.r(), under.r()),
+        mix(top.g(), under.g()),
+        mix(top.b(), under.b()),
+    )
+}
+
+/// The text and background pairs egui draws from `v` that are under 7:1,
+/// enabled and disabled.
+fn pairs_under_seven(v: &egui::Visuals) -> Vec<String> {
+    let panel = v.panel_fill;
+    let weak = v.weak_text_color();
+    let plain = [
+        ("text", v.text_color()),
+        ("weak", weak),
+        ("strong", v.strong_text_color()),
+        ("error", v.error_fg_color),
+        ("warning", v.warn_fg_color),
+        ("link", v.hyperlink_color),
+    ];
+    let mut pairs = Vec::new();
+    for (bg_name, bg) in [
+        ("panel", panel),
+        ("window", v.window_fill),
+        ("stripe", v.faint_bg_color),
+        ("text field", v.text_edit_bg_color()),
+        ("scroll area", v.extreme_bg_color),
+        ("code", v.code_bg_color),
+    ] {
+        for (name, fg) in plain {
+            pairs.push((format!("{name} on {bg_name}"), fg, bg));
+        }
+        pairs.push((
+            format!("field text on {bg_name}"),
+            v.widgets.inactive.text_color(),
+            bg,
+        ));
+    }
+    for (state, widget) in [
+        ("label", v.widgets.noninteractive),
+        ("resting", v.widgets.inactive),
+        ("hovered", v.widgets.hovered),
+        ("focused", v.widgets.active),
+        ("open", v.widgets.open),
+    ] {
+        for (fill_name, fill) in [("fill", widget.bg_fill), ("button", widget.weak_bg_fill)] {
+            for (name, fg) in [
+                ("text", widget.text_color()),
+                ("weak", weak),
+                ("error", v.error_fg_color),
+                ("warning", v.warn_fg_color),
+            ] {
+                pairs.push((format!("{state} {name} on {fill_name}"), fg, fill));
+            }
+        }
+    }
+    pairs.push((
+        "selected".to_string(),
+        v.selection.stroke.color,
+        v.selection.bg_fill,
+    ));
+    let mut low = Vec::new();
+    for (name, fg, bg) in pairs {
+        for (suffix, alpha) in [("", 1.0), (", disabled", v.disabled_alpha)] {
+            let bg = over(bg.gamma_multiply(alpha), panel);
+            let ratio = contrast(over(fg.gamma_multiply(alpha), bg), bg);
+            if ratio < 7.0 {
+                low.push(format!("{name}{suffix}: {ratio:.2}"));
+            }
+        }
+    }
+    low
+}
+
+#[test]
+fn theme_contrast_checker_rejects_the_default_dark_visuals() {
+    assert_ne!(
+        pairs_under_seven(&egui::Visuals::dark()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn theme_contrast_keeps_every_text_pair_at_seven_to_one() {
+    let mut rig = Rig::opened();
+    rig.push(config_reply(
+        &json!({"ui": {"theme": {"mode": "contrast"}}}),
+    ));
+    rig.tick();
+    for kind in [WindowKind::Popup, WindowKind::Settings] {
+        rig.pass(kind, true);
+        let visuals = rig.win_mut(kind).ctx.global_style().visuals.clone();
+        assert_eq!(visuals.panel_fill, egui::Color32::BLACK, "{kind:?}");
+        assert_eq!(visuals.text_color(), egui::Color32::WHITE, "{kind:?}");
+        let low = pairs_under_seven(&visuals);
+        assert!(low.is_empty(), "{kind:?}: {low:#?}");
+        // A faded scroll edge would dim text under 7:1.
+        let style = rig.win_mut(kind).ctx.global_style();
+        assert_eq!(style.spacing.scroll.fade.strength.to_bits(), 0, "{kind:?}");
+        // Focus and selection stand out by more than a shade.
+        assert!(contrast(visuals.selection.bg_fill, visuals.panel_fill) >= 7.0);
+        let focus = visuals.widgets.active.bg_stroke;
+        assert!(focus.width >= 2.0, "{kind:?}: {focus:?}");
+        assert!(contrast(focus.color, visuals.panel_fill) >= 7.0);
+    }
+}
+
+#[test]
+fn theme_setting_offers_four_choices_and_search_finds_it_by_each() {
+    let labels = [
+        "Follow the system",
+        "Dark theme",
+        "Light theme",
+        "High contrast",
+    ];
+    let mut rig = Rig::closed();
+    rig.push(config_reply(
+        &json!({"ui": {"theme": {"mode": "dark", "font_scale": 1.0}}}),
+    ));
+    rig.tick();
+    rig.tray(&[TrayAction::OpenConfig]);
+    rig.tick();
+    for search in std::iter::once("Theme").chain(labels) {
+        rig.app.config().lock().expect("settings").filter = search.to_string();
+        rig.show_settings();
+        let pass = rig.show_settings();
+        for label in labels {
+            assert!(pass.painted(label), "searching {search:?}: no {label:?}");
+        }
+    }
+}
+
+#[test]
+fn theme_setting_saves_each_choice_from_the_keyboard() {
+    let size = egui::vec2(960.0, 680.0);
+    let mut rig = Rig::closed();
+    rig.push(config_reply(
+        &json!({"ui": {"theme": {"mode": "dark", "font_scale": 1.0}}}),
+    ));
+    rig.tick();
+    rig.tray(&[TrayAction::OpenConfig]);
+    rig.tick();
+    for _ in 0..3 {
+        settings_frame(&mut rig, size, 1.0, Vec::new());
+    }
+    for (label, mode) in [
+        ("Follow the system", "system"),
+        ("High contrast", "contrast"),
+        ("Light theme", "light"),
+        ("Dark theme", "dark"),
+    ] {
+        let target = settings_button(&mut rig, size, 1.0, label).id;
+        let mut tabs = 0;
+        while rig.settings.ctx.memory(egui::Memory::focused) != Some(target) {
+            settings_frame(
+                &mut rig,
+                size,
+                1.0,
+                vec![key_event(egui::Key::Tab, true, egui::Modifiers::NONE)],
+            );
+            tabs += 1;
+            assert!(tabs < 200, "{label:?} is not reachable with Tab");
+        }
+        let _ = rig.cmds();
+        settings_frame(
+            &mut rig,
+            size,
+            1.0,
+            vec![key_event(egui::Key::Space, true, egui::Modifiers::NONE)],
+        );
+        settings_frame(&mut rig, size, 1.0, Vec::new());
+        assert!(
+            rig.cmds().contains(&UiCmd::ConfigSet(
+                "ui.theme".to_string(),
+                json!({"mode": mode, "font_scale": 1.0}),
+            )),
+            "{label:?}"
+        );
     }
 }

@@ -7,9 +7,9 @@ use std::sync::{mpsc, Arc, Mutex};
 use clipmonger_core::i18n;
 use serde_json::Value;
 
+use crate::theme::ThemeMode;
 use crate::{config_model, ipc_bridge, macro_editor, permanents, strings};
 
-pub(crate) const DEFAULT_DARK: bool = true;
 pub(crate) const DEFAULT_FONT_SCALE: f32 = 1.0;
 
 /// State of the Settings window, shared with the popup (theme, permanents).
@@ -39,7 +39,7 @@ pub struct ConfigWindowState {
     pub last_health: Option<(Value, Value)>,
     pub log_source: String,
     pub log_error: String,
-    pub dark: bool,
+    pub theme: ThemeMode,
     pub font_scale: f32,
     pub pending_apply: Vec<String>,
     pub restore_pending: bool,
@@ -114,7 +114,7 @@ impl ConfigWindowState {
             last_health: None,
             log_source: "audit".to_string(),
             log_error: String::new(),
-            dark: DEFAULT_DARK,
+            theme: ThemeMode::default(),
             font_scale: DEFAULT_FONT_SCALE,
             pending_apply: Vec::new(),
             restore_pending: false,
@@ -479,12 +479,18 @@ pub fn render_config_viewport(
                         !filtering || strings::text(id).to_lowercase().contains(&filter_lc)
                     };
                     // Theme controls persist through the ui.theme extra key.
-                    if matches("config.theme_dark")
-                        && ui
-                            .checkbox(&mut config.dark, strings::text("config.theme_dark"))
-                            .changed()
+                    if std::iter::once("config.theme_label")
+                        .chain(ThemeMode::ALL.map(ThemeMode::label_id))
+                        .any(matches)
                     {
-                        theme_changed = true;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(strings::text("config.theme_label"));
+                            for mode in ThemeMode::ALL {
+                                let label = strings::text(mode.label_id());
+                                theme_changed |=
+                                    ui.radio_value(&mut config.theme, mode, label).changed();
+                            }
+                        });
                     }
                     if matches("config.font_scale") {
                         let scale = egui::Slider::new(&mut config.font_scale, 0.8..=1.6)
@@ -759,7 +765,7 @@ pub fn render_config_viewport(
         send(cmd);
     }
     if theme_changed && !config.restore_pending && !do_restore {
-        let mode = if config.dark { "dark" } else { "light" };
+        let mode = config.theme.saved();
         send(ipc_bridge::UiCmd::ConfigSet(
             "ui.theme".to_string(),
             serde_json::json!({ "mode": mode, "font_scale": config.font_scale }),

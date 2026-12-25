@@ -309,13 +309,18 @@ fn reset_restores_the_chosen_keys_and_keeps_privacy_lists() {
     reset(&state, &json!({"keys": ["popup.hotkey", "ui.theme"]}));
     let config = current(&state);
     assert_eq!(config.popup.hotkey, "ctrl+alt+h");
-    assert!(!config.extra.contains_key("ui"));
+    assert_eq!(
+        config.extra["ui"]["theme"]
+            .get("mode")
+            .and_then(|m| m.as_str()),
+        Some("system")
+    );
     assert_eq!(
         config.popup.delivery,
         clipmonger_core::PasteDelivery::UnicodeInject
     );
     let saved = std::fs::read_to_string(dir.0.join("config.toml")).unwrap();
-    assert!(!saved.contains("[ui"), "{saved}");
+    assert!(saved.contains("mode = \"system\""), "{saved}");
 
     let all = reset(&state, &json!({"all": true}));
     assert_eq!(
@@ -333,7 +338,7 @@ fn reset_restores_the_chosen_keys_and_keeps_privacy_lists() {
     assert_eq!(config.privacy.rules.len(), 2);
     assert!(config.privacy.only_listed_programs);
     assert_eq!(config.history.max_age_days, 0);
-    assert_eq!(config.extra.len(), 0);
+    assert_eq!(config.extra.keys().collect::<Vec<_>>(), ["ui"]);
 
     let lists = reset(&state, &json!({"all": true, "privacy_lists": true}));
     assert_eq!(lists["kept"], json!([]));
@@ -342,10 +347,9 @@ fn reset_restores_the_chosen_keys_and_keeps_privacy_lists() {
         .unwrap()
         .iter()
         .all(|change| change["weakens"] == true));
-    assert_eq!(
-        serde_json::to_value(current(&state)).unwrap(),
-        serde_json::to_value(clipmonger_core::Config::default()).unwrap()
-    );
+    let mut defaults = serde_json::to_value(clipmonger_core::Config::default()).unwrap();
+    defaults["ui"] = json!({"theme": clipmonger_core::settings_transfer::new_profile_theme()});
+    assert_eq!(serde_json::to_value(current(&state)).unwrap(), defaults);
 }
 
 #[test]
@@ -357,7 +361,10 @@ fn reset_keeps_a_history_limit_that_would_remove_clips() {
         reply["kept"],
         json!([{"key": "history.max_items", "reason": "history_limit", "removes": 10}])
     );
-    assert_eq!(keys(&reply, "changes"), ["history.max_age_days"]);
+    assert_eq!(
+        keys(&reply, "changes"),
+        ["history.max_age_days", "ui.theme"]
+    );
     assert_eq!(reply["removes_clips"], 0);
     let config = current(&state);
     assert_eq!(config.history.max_items, 2000);

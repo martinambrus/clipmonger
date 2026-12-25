@@ -364,7 +364,10 @@ fn reset_plan_keeps_privacy_lists_unless_asked() {
     };
     assert_eq!(target("history.max_items"), Some(json!(750)));
     assert_eq!(target("updates.check"), Some(json!(true)));
-    assert_eq!(target("ui.theme"), None);
+    assert_eq!(
+        target("ui.theme"),
+        Some(json!({"mode": "system", "font_scale": 1.0}))
+    );
     assert_eq!(reset_plan(None, true).targets.len(), SETTINGS.len());
 
     let keys: Vec<String> = ["popup.keys.*", "privacy.rules", "autostart.enabled", "nope"]
@@ -401,4 +404,32 @@ fn removing_an_extra_setting_keeps_its_neighbours() {
     remove(&mut config, "tray.enabled");
     assert_eq!(config.extra["ui"], table("other = 2"));
     assert!(!config.extra.contains_key("tray"));
+}
+
+#[test]
+fn every_theme_mode_is_exported_and_read_back() {
+    for mode in ["system", "dark", "light", "contrast"] {
+        let mut config = everything();
+        config.extra.insert(
+            "ui".into(),
+            table(&format!("theme = {{ mode = \"{mode}\" }}")),
+        );
+        let parsed = parse(&export_toml(&config).unwrap()).unwrap();
+        assert!(
+            parsed
+                .entries
+                .contains(&("ui.theme", json!({ "mode": mode }))),
+            "{mode}: {:?}",
+            parsed.entries
+        );
+    }
+}
+
+#[test]
+fn a_new_profile_file_holds_only_the_theme_a_reset_gives() {
+    let file: toml::Table = NEW_PROFILE_CONFIG.parse().unwrap();
+    assert_eq!(
+        serde_json::to_value(file).unwrap(),
+        json!({"ui": {"theme": new_profile_theme()}})
+    );
 }

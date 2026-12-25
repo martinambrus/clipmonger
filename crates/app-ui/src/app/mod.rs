@@ -7,6 +7,7 @@ mod auto_group;
 mod auto_group_tests;
 mod colour_ui;
 mod compact;
+mod contrast;
 mod edit_ui;
 #[cfg(test)]
 mod extension_update_tests;
@@ -55,6 +56,8 @@ pub use trace::{Trace, TraceEvent};
 use crate::ipc_bridge::{self, UiCmd, UiEvent};
 use crate::runner::{self, WindowKind};
 use crate::shell::{Effect, Event, Millis, Shell};
+use crate::system_theme::SystemTheme;
+use crate::theme::ThemeMode;
 use crate::tray_logic::{permanents_menu, PermanentsMenu, TrayAction, TrayInputs};
 use crate::{config_model, placement, popup, strings};
 
@@ -85,6 +88,15 @@ fn popup_light_visuals(visuals: &mut egui::Visuals) {
     visuals.widgets.inactive.fg_stroke.color = egui::Color32::from_gray(10);
     visuals.weak_text_color = Some(egui::Color32::from_gray(60));
     visuals.error_fg_color = egui::Color32::from_rgb(150, 0, 0);
+}
+
+/// What the visuals of a window depend on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Look {
+    /// egui takes dark or light from the window.
+    ask_window: bool,
+    light: bool,
+    contrast: bool,
 }
 
 /// Unix milliseconds now (the pick time of a paste).
@@ -243,8 +255,10 @@ pub struct PopupApp {
     last_ppp: Option<f32>,
     /// Put the keyboard focus into the search box at the next render.
     focus_search: bool,
-    /// Theme last applied to the contexts: popup, settings (dark, font scale bits).
-    theme_applied: [Option<(bool, u32)>; 2],
+    /// Theme last applied to the contexts: popup, settings (look, font scale bits).
+    theme_applied: [Option<(Look, u32)>; 2],
+    /// What the desktop asks for, where the windows do not say (Linux).
+    desktop_theme: Option<SystemTheme>,
     /// A config reply has arrived. Until one does, each status reply asks
     /// again: the request sent at start fails when the daemon is not up yet,
     /// and the popup would keep the default theme and keys.
@@ -355,6 +369,7 @@ impl PopupApp {
             last_ppp: None,
             focus_search: open,
             theme_applied: [None, None],
+            desktop_theme: None,
             config_loaded: false,
             update: None,
             update_job: None,
@@ -575,7 +590,7 @@ impl PopupApp {
     /// clears a pending activation and `Raise` sets it; `ClearSearch` empties the search
     /// text and selects row 0;
     /// `SelectNewest` selects row 0; `FocusSearch` sets `focus_search`;
-    /// `ApplyTheme` stores `dark` and, when present, the font scale in the
+    /// `ApplyTheme` stores the mode and, when present, the font scale in the
     /// Settings state; `ApplyKeys` applies the key overrides to the view-model
     /// (a map with a bad override leaves the default keys).
     #[allow(clippy::cast_possible_truncation)]
@@ -646,9 +661,9 @@ impl PopupApp {
                     self.list_scroll.open();
                 }
                 Effect::FocusSearch => self.focus_search = true,
-                Effect::ApplyTheme { dark, font_scale } => {
+                Effect::ApplyTheme { mode, font_scale } => {
                     if let Ok(mut config) = self.config.lock() {
-                        config.dark = dark;
+                        config.theme = mode;
                         if let Some(scale) = font_scale {
                             config.font_scale = scale as f32;
                         }
@@ -1220,7 +1235,7 @@ impl PopupApp {
                     config.doc = None;
                     config.edits.clear();
                     config.rules = rules_ui::RulesEditor::default();
-                    config.dark = settings_ui::DEFAULT_DARK;
+                    config.theme = ThemeMode::default();
                     config.font_scale = settings_ui::DEFAULT_FONT_SCALE;
                 }
                 self.on_bridge(UiEvent::Config(body));
@@ -1720,40 +1735,83 @@ impl PopupApp {
         };
     }
 
+    /// Follow `desktop` in the `system` theme instead of asking the windows.
+    pub fn follow_desktop_theme(&mut self, desktop: SystemTheme) {
+        self.desktop_theme = Some(desktop);
+    }
+
     /// Apply the Settings state's theme to `ctx` when it differs from what was
-    /// applied to that kind of window: dark or light visuals (with the
-    /// readable error colour) and
+    /// applied to that kind of window: dark, light or high-contrast visuals
+    /// (with the readable error colour) and
     /// `ctx.set_zoom_factor(font_scale)` (so the OS scale still counts). Compare
     /// the scale by `f32::to_bits`.
     fn apply_theme(&mut self, ctx: &egui::Context, kind: WindowKind) {
-        let (dark, scale) = self
+        let (mode, scale) = self
             .config
             .lock()
-            .map_or((true, 1.0), |config| (config.dark, config.font_scale));
+            .map_or((ThemeMode::default(), 1.0), |config| {
+                (config.theme, config.font_scale)
+            });
         let slot = match kind {
             WindowKind::Popup => 0,
             WindowKind::Settings => 1,
         };
-        let wanted = Some((dark, scale.to_bits()));
+        let desktop_light = self.desktop_theme.as_ref().map(SystemTheme::is_light);
+        let look = Look {
+            // A window forced to one theme no longer says what the system has.
+            ask_window: mode == ThemeMode::System && desktop_light.is_none(),
+            light: match mode {
+                ThemeMode::Light => true,
+                ThemeMode::System => {
+                    desktop_light.unwrap_or_else(|| ctx.system_theme() == Some(egui::Theme::Light))
+                }
+                ThemeMode::Dark | ThemeMode::Contrast => false,
+            },
+            contrast: mode == ThemeMode::Contrast,
+        };
+        let wanted = Some((look, scale.to_bits()));
         if self.theme_applied[slot] == wanted {
             return;
         }
+        let asked_window = self.theme_applied[slot].is_some_and(|(look, _)| look.ask_window);
         self.theme_applied[slot] = wanted;
-        ctx.set_theme(if dark {
-            egui::Theme::Dark
-        } else {
+        let theme = if look.light {
             egui::Theme::Light
-        });
-        let mut visuals = if dark {
-            egui::Visuals::dark()
         } else {
-            egui::Visuals::light()
+            egui::Theme::Dark
         };
-        visuals.error_fg_color = if dark { ERROR_ON_DARK } else { ERROR_ON_LIGHT };
-        if !dark && matches!(kind, WindowKind::Popup) {
-            popup_light_visuals(&mut visuals);
+        if look.ask_window {
+            ctx.set_theme(egui::ThemePreference::System);
+            if !asked_window {
+                // The window answers only once it is no longer forced.
+                ctx.request_repaint();
+            }
+        } else {
+            ctx.set_theme(theme);
         }
-        ctx.set_visuals(visuals);
+        let visuals = if look.contrast {
+            contrast::visuals()
+        } else {
+            let mut visuals = theme.default_visuals();
+            visuals.error_fg_color = if look.light {
+                ERROR_ON_LIGHT
+            } else {
+                ERROR_ON_DARK
+            };
+            if look.light && matches!(kind, WindowKind::Popup) {
+                popup_light_visuals(&mut visuals);
+            }
+            visuals
+        };
+        ctx.style_mut_of(theme, |style| {
+            style.visuals = visuals;
+            // Fading the edge of a scroll area dims the text under it.
+            style.spacing.scroll.fade.strength = if look.contrast {
+                0.0
+            } else {
+                egui::style::ScrollFadeStyle::default().strength
+            };
+        });
         ctx.set_zoom_factor(scale);
     }
 
