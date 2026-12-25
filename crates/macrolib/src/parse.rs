@@ -287,6 +287,19 @@ impl Program {
             .find(|p| !has_clicked || p.code != RefusalCode::NeedsClip)
     }
 
+    /// Where the macro is nothing but declarations and white space, drops the
+    /// white space, so that the lines between declarations are not pasted.
+    pub fn drop_blank_text(&mut self) {
+        let blank = |step: &Step| match step {
+            Step::Declare(..) => true,
+            Step::Text(text) => text.trim().is_empty(),
+            _ => false,
+        };
+        if self.steps.iter().all(blank) {
+            self.steps.retain(|step| matches!(step, Step::Declare(..)));
+        }
+    }
+
     /// The command declared under exactly this name.
     #[must_use]
     pub fn declared(&self, name: &str) -> Option<&RunSpec> {
@@ -758,6 +771,8 @@ struct Parser<'a> {
     /// Start of the literal text that has not become a step yet.
     literal: usize,
     ignore_line_breaks: bool,
+    /// End of the last declaration that had its line to itself.
+    declared_to: usize,
     tokens: Vec<String>,
     pending: Vec<PendingRef>,
 }
@@ -782,6 +797,7 @@ impl<'a> Parser<'a> {
             },
             literal: 0,
             ignore_line_breaks: false,
+            declared_to: 0,
             tokens: Vec::new(),
             pending: Vec::new(),
         }
@@ -814,12 +830,10 @@ impl<'a> Parser<'a> {
             match params(&source[name_end..next - 1]) {
                 Some(found) if accepts(command, &found) => {
                     // A declaration takes its own line: the indent goes too.
-                    let line = source[..at].rfind('\n').map_or(0, |i| i + 1);
                     let declares = command == "RUN" && found.named.iter().any(|(n, _)| n == "NAME");
-                    if declares && is_blank(&source[line..at]) {
-                        self.flush_literal(line.max(self.literal));
-                    } else {
-                        self.flush_literal(at);
+                    match self.blank_before(at).filter(|_| declares) {
+                        Some(from) => self.flush_literal(from.max(self.literal)),
+                        None => self.flush_literal(at),
                     }
                     if command == "RUN" {
                         next = self.run_command(pos, found, next);
@@ -1011,12 +1025,25 @@ impl<'a> Parser<'a> {
 
     /// Takes the command of `[RUN]` from the source and returns the offset
     /// after its end tag.
+    /// Where the blanks before `at` begin, if its line holds nothing but them
+    /// and declarations so far.
+    fn blank_before(&self, at: usize) -> Option<usize> {
+        let line = self.source[..at].rfind('\n').map_or(0, |i| i + 1);
+        let from = line.max(self.declared_to);
+        is_blank(&self.source[from..at]).then_some(from)
+    }
+
     fn run_command(&mut self, pos: Pos, mut found: Params, start: usize) -> usize {
         let rest = &self.source[start..];
         let (end, after) = end_of_run(rest).unwrap_or((rest.len(), rest.len()));
         let command = rest[..end].trim();
         if let Some(name) = found.take("NAME") {
             self.declare(pos, name, command, found);
+            // After other text, the break ends that text's line and stays.
+            if self.blank_before(pos.offset).is_none() {
+                return start + after;
+            }
+            self.declared_to = start + after;
             return start + after + rest_of_line(&self.source[start + after..]);
         }
         let input = found.take("INPUT");

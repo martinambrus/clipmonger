@@ -515,7 +515,7 @@ pub struct PermanentListResult {
     #[serde(default)]
     pub permanents: Vec<PermanentClip>,
 }
-/// Create request for `permanent.create` (id/js/rev are server-owned).
+/// Create request for `permanent.create` (id/rev are server-owned).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermanentCreateParams {
     pub group: String,
@@ -528,6 +528,12 @@ pub struct PermanentCreateParams {
     pub kind: Option<PermanentKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub run_in_shell: bool,
+    /// The macro's script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub js: Option<String>,
+    /// Allow the script to run on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub js_on: bool,
 }
 /// Create output for `permanent.create`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

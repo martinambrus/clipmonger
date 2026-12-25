@@ -395,6 +395,8 @@ impl PermanentsVm {
         Ok(PermanentCreateParams {
             kind: is_macro.then_some(PermanentKind::Macro),
             run_in_shell: is_macro && draft.run_in_shell,
+            js: None,
+            js_on: false,
             group: draft.group.trim().to_string(),
             name: draft.name.trim().to_string(),
             hotkey,

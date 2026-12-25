@@ -40,6 +40,8 @@ pub const CODES: &[(&str, &str)] = &[
     ("elevated", "macro.code_elevated"),
     ("secure_input", "macro.code_secure_input"),
     ("accessibility", "macro.code_accessibility"),
+    ("script_off", "macro.code_script_off"),
+    ("alert_unanswered", "macro.code_alert_unanswered"),
 ];
 
 /// `text` with every control, line-break and text-direction character

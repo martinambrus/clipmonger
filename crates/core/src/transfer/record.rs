@@ -84,6 +84,8 @@ pub struct PermanentRecord {
     pub text: String,
     /// Of the macro kind; a paste clip otherwise.
     pub is_macro: bool,
+    /// The macro's script.
+    pub js: Option<String>,
 }
 
 /// One line.
@@ -253,6 +255,8 @@ struct Line<'a> {
     text_mime: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<Cow<'a, str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    js: Option<&'a str>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     formats: BTreeMap<&'a str, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -300,6 +304,7 @@ impl<'a> From<&'a Record> for Line<'a> {
                 line.hotkey = permanent.hotkey.as_deref();
                 line.text = Some(Cow::Borrowed(&permanent.text));
                 line.clip_kind = permanent.is_macro.then_some("macro");
+                line.js = permanent.js.as_deref();
             }
             Record::Group(name) => {
                 line.kind = "group";
@@ -444,6 +449,7 @@ struct Body {
     text_mime: Option<String>,
     text: Option<String>,
     formats: Option<Formats>,
+    js: Option<String>,
     source_app: Option<String>,
     source_os: Option<String>,
     unknown: Vec<String>,
@@ -491,6 +497,7 @@ impl<'de> Visitor<'de> for BodyVisitor {
                 "group" if permanent => once(&mut body.group, &mut map)?,
                 "hotkey" if permanent => once(&mut body.hotkey, &mut map)?,
                 "kind" if permanent => once(&mut body.clip_kind, &mut map)?,
+                "js" if permanent => once(&mut body.js, &mut map)?,
                 "system" if kind == Tag::Group => once(&mut body.system, &mut map)?,
                 "name" if !history => once(&mut body.name, &mut map)?,
                 _ => {
@@ -529,6 +536,7 @@ impl Body {
                     Some("macro") => true,
                     Some(_) => return Err(DecodeError::Invalid("unknown clip kind")),
                 },
+                js: self.js,
             }),
             Tag::Group if self.system == Some(true) => {
                 Record::SystemGroup(self.name.ok_or(MISSING)?)
@@ -748,6 +756,15 @@ mod tests {
             hotkey: Some("ctrl+alt+1".into()),
             text: "body".into(),
             is_macro: false,
+            js: None,
+        }));
+        round_trip(&Record::Permanent(PermanentRecord {
+            group: "g".into(),
+            name: "s".into(),
+            hotkey: None,
+            text: String::new(),
+            is_macro: true,
+            js: Some("paste('a')".into()),
         }));
         round_trip(&Record::Group("empty".into()));
     }
@@ -837,6 +854,7 @@ mod tests {
                 hotkey,
                 text,
                 is_macro: false,
+                js: None,
             })
         };
         let one = || long(1);

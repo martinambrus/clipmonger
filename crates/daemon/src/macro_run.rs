@@ -17,6 +17,7 @@ use clipmonger_macrolib::{
 };
 use clipmonger_platform::keys::{self, KeyStroke};
 use clipmonger_platform::paste_policy::PasteMethod;
+use clipmonger_scripthost as scripthost;
 use serde_json::{json, Value};
 
 use super::macro_approval as approval;
@@ -74,6 +75,8 @@ struct Question {
 enum Answer {
     Run,
     Cancel,
+    /// No window showed the question, or none answered it in time.
+    Nobody,
     Stopped,
 }
 
@@ -122,6 +125,10 @@ pub(super) struct Macros {
     question: Mutex<Option<Question>>,
     /// Counts the times every approval was dropped, and guards their file.
     approvals: Mutex<u64>,
+    /// Guards the file of the scripts that are on.
+    pub(super) scripts: Mutex<()>,
+    /// The program that serves as script host, where not this one.
+    pub(super) host: Mutex<Option<PathBuf>>,
     /// The daemon is ending: so do the programs still running.
     closing: Arc<AtomicBool>,
     watchers: Mutex<Vec<JoinHandle<()>>>,
@@ -135,7 +142,7 @@ pub(super) struct Macros {
     pub(crate) windows: Mutex<Vec<Value>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -257,6 +264,14 @@ const NOT_STORED: Fail = Fail::new(
 );
 const NO_RUNNER: Fail = Fail::new("unavailable", "Macros cannot run now.");
 const GONE: Fail = Fail::new("no_such_clip", "That clip is no longer in the history.");
+const SCRIPT_OFF: Fail = Fail::new(
+    "script_off",
+    "This macro's script is off. Open the macro in Settings and turn it on.",
+);
+const UNANSWERED: Fail = Fail::new(
+    "alert_unanswered",
+    "The script's message was not answered, so the macro stopped.",
+);
 
 /// The sentence for a macro that stopped on its way.
 fn sentence(stop: Stop) -> &'static str {
@@ -285,7 +300,10 @@ fn sentence(stop: Stop) -> &'static str {
             ScriptError::Time => "The script took too long and was stopped.",
             ScriptError::Crashed => "The script engine stopped working.",
         },
-        Stop::UnknownCommand => "The script asked for a command the macro does not declare.",
+        Stop::UnknownCommand => {
+            "The script asked for a command the macro does not declare. Declare it in the \
+             macro text with [RUN NAME=\"name\"]command[ENDRUN], then call run(\"name\")."
+        }
         Stop::TooManyCalls => "The script did too many things and was stopped.",
     }
 }
@@ -401,9 +419,154 @@ struct Run {
     shell: bool,
     /// The programs this run may start.
     allowed: Vec<RunSpec>,
+    name: String,
+    /// The script, until it runs.
+    script: Option<String>,
+    in_script: bool,
+    /// Why the window cannot be pasted into, told when the script tries.
+    no_paste: Option<Fail>,
+    /// The target may write the clipboard.
+    writable: bool,
+    /// The window was made ready, and nothing of ours has been in front since.
+    ready: bool,
+    /// A question of ours was in front since the window was last ready.
+    away: bool,
+    /// How making the window ready for the script failed, told when the
+    /// script pastes.
+    not_reached: Option<Stop>,
+    /// What ended the script, in place of the code it stopped with.
+    why: Option<Fail>,
 }
 
 impl Run {
+    fn refuse_script(&mut self, fail: Fail) -> Stop {
+        self.why = Some(fail);
+        Stop::Failed
+    }
+
+    /// Before a paste of the script: the window can be typed into, and is
+    /// there again after a question or an alert.
+    fn reach_window(&mut self) -> Result<(), Stop> {
+        if let Some(fail) = self.no_paste {
+            return Err(self.refuse_script(fail));
+        }
+        if let Some(stop) = self.not_reached {
+            return Err(stop);
+        }
+        if self.ready {
+            return Ok(());
+        }
+        if self.away {
+            let cancel = Arc::clone(&self.cancel);
+            self.step(|target, state| {
+                target.returned(state, &mut || !cancel.load(Ordering::SeqCst))
+            })?;
+            self.away = false;
+        }
+        self.cancelled()?;
+        self.step(|target, state| target.ready(state))?;
+        self.ready = true;
+        Ok(())
+    }
+
+    /// Before the script writes the clipboard.
+    fn reach_clipboard(&mut self) -> Result<(), Stop> {
+        if self.writable {
+            return Ok(());
+        }
+        let state = Arc::clone(&self.state);
+        let demands = Demands {
+            input: false,
+            paste: false,
+            keys: &[],
+            copy: false,
+        };
+        let checked = match self.target.as_mut() {
+            Some(target) => target.check(&state, &demands),
+            None => Err(self.no_paste.unwrap_or(macro_target::UNSUPPORTED)),
+        };
+        if let Err(fail) = checked {
+            return Err(self.refuse_script(fail));
+        }
+        self.writable = true;
+        Ok(())
+    }
+
+    fn run_script(&mut self, program: &Program) -> Result<(), Stop> {
+        let Some(script) = self.script.take() else {
+            return Ok(());
+        };
+        self.cancelled()?;
+        let host = self.state.script_host().map_err(|_| Stop::Script {
+            class: ScriptError::Crashed,
+            line: None,
+            column: None,
+        })?;
+        self.in_script = true;
+        // Now, as before the first step of a macro that types: at the first
+        // paste the user may be elsewhere, and `ready` would fetch them back.
+        if self.no_paste.is_none() && self.target.is_some() {
+            self.not_reached = self.reach_window().err();
+            self.cancelled()?;
+        }
+        let limits = scripthost::Limits::default();
+        scripthost::run(host, &script, program, self, &limits)
+    }
+
+    /// Start an allowed program with `input` on its standard input. Returns
+    /// its output when it is waited for.
+    fn start_program(&mut self, spec: &RunSpec, input: Option<String>) -> Result<String, Stop> {
+        if self.state.programs_blocked() || !self.allowed.contains(spec) {
+            return Err(Stop::RunFailed);
+        }
+        let around = self.state.surroundings();
+        let launch = program_run::plan(&spec.command, self.shell, &around.home)
+            .map_err(|_| Stop::RunFailed)?;
+        let machine = self.state.machine().unwrap_or_default();
+        let audit = self
+            .state
+            .run_audit(approval::hash(&machine, self.shell, spec));
+        audit("start", None);
+        if let Launch::Open(target) = &launch {
+            return hand_over(target, &around, &audit).map(|()| String::new());
+        }
+        if spec.output == RunOutput::None {
+            // Only started: it stays open for as long as the user wants it.
+            let Ok(child) = program_run::start_free(&launch, &around, input) else {
+                audit("end", Some("failed to start".into()));
+                return Err(Stop::RunFailed);
+            };
+            program_run::when_ended(child, move |exit| audit("end", Some(exit_name(exit))));
+            return Ok(String::new());
+        }
+        let deadline = Instant::now() + self.state.run_limit();
+        let Ok(mut tree) = program_run::start(&launch, &around, input) else {
+            audit("end", Some("failed to start".into()));
+            return Err(Stop::RunFailed);
+        };
+        let cancel = Arc::clone(&self.cancel);
+        let finished = tree.wait(deadline, &|| cancel.load(Ordering::SeqCst));
+        let (exit, output) = match finished {
+            Ok(finished) => finished,
+            Err(Unfinished::TimedOut) => {
+                audit("end", Some("timeout".into()));
+                return Err(Stop::RunTimeout);
+            }
+            Err(Unfinished::Stopped) => {
+                audit("end", Some("killed".into()));
+                return Err(Stop::Cancelled);
+            }
+        };
+        audit("end", Some(exit_name(exit)));
+        // What it left behind still has only until the limit.
+        self.state
+            .watch_program(tree, deadline, Arc::clone(&self.cancel));
+        if exit != Exit::Code(0) {
+            return Err(Stop::RunFailed);
+        }
+        Ok(program_run::text(output))
+    }
+
     fn target(&mut self) -> Result<&mut Box<dyn MacroTarget>, Stop> {
         self.target.as_mut().ok_or(Stop::Failed)
     }
@@ -641,6 +804,9 @@ impl Actions for Run {
     }
 
     fn paste(&mut self, text: &str) -> Result<(), Stop> {
+        if self.in_script {
+            self.reach_window()?;
+        }
         self.paste_payloads(&text_payload(text), false)
     }
 
@@ -730,6 +896,9 @@ impl Actions for Run {
     }
 
     fn set_clipboard(&mut self, text: &str) -> Result<(), Stop> {
+        if self.in_script {
+            self.reach_clipboard()?;
+        }
         let payloads = text_payload(text);
         self.write(&payloads)?;
         self.clipboard = Clipboard::Own(None, payloads);
@@ -807,60 +976,12 @@ impl Actions for Run {
     }
 
     fn run(&mut self, spec: &RunSpec) -> Result<String, Stop> {
-        if self.state.programs_blocked() || !self.allowed.contains(spec) {
-            return Err(Stop::RunFailed);
-        }
-        let around = self.state.surroundings();
-        let launch = program_run::plan(&spec.command, self.shell, &around.home)
-            .map_err(|_| Stop::RunFailed)?;
         let input = if spec.input {
             Some(self.clipboard()?.ok_or(Stop::NoClipboard)?)
         } else {
             None
         };
-        let machine = self.state.machine().unwrap_or_default();
-        let audit = self
-            .state
-            .run_audit(approval::hash(&machine, self.shell, spec));
-        audit("start", None);
-        if let Launch::Open(target) = &launch {
-            return hand_over(target, &around, &audit).map(|()| String::new());
-        }
-        if spec.output == RunOutput::None {
-            // Only started: it stays open for as long as the user wants it.
-            let Ok(child) = program_run::start_free(&launch, &around, input) else {
-                audit("end", Some("failed to start".into()));
-                return Err(Stop::RunFailed);
-            };
-            program_run::when_ended(child, move |exit| audit("end", Some(exit_name(exit))));
-            return Ok(String::new());
-        }
-        let deadline = Instant::now() + self.state.run_limit();
-        let Ok(mut tree) = program_run::start(&launch, &around, input) else {
-            audit("end", Some("failed to start".into()));
-            return Err(Stop::RunFailed);
-        };
-        let cancel = Arc::clone(&self.cancel);
-        let finished = tree.wait(deadline, &|| cancel.load(Ordering::SeqCst));
-        let (exit, output) = match finished {
-            Ok(finished) => finished,
-            Err(Unfinished::TimedOut) => {
-                audit("end", Some("timeout".into()));
-                return Err(Stop::RunTimeout);
-            }
-            Err(Unfinished::Stopped) => {
-                audit("end", Some("killed".into()));
-                return Err(Stop::Cancelled);
-            }
-        };
-        audit("end", Some(exit_name(exit)));
-        // What it left behind still has only until the limit.
-        self.state
-            .watch_program(tree, deadline, Arc::clone(&self.cancel));
-        if exit != Exit::Code(0) {
-            return Err(Stop::RunFailed);
-        }
-        let output = program_run::text(output);
+        let output = self.start_program(spec, input)?;
         if spec.output == RunOutput::Clipboard {
             self.set_clipboard(&output)?;
         }
@@ -880,13 +1001,22 @@ impl Actions for Run {
         hand_over(&address.into(), &self.state.surroundings(), &audit)
     }
 
-    // No script runs yet, so nothing calls these two.
-    fn run_declared(&mut self, _: &RunSpec, _: Option<&str>) -> Result<String, Stop> {
-        Err(Stop::Failed)
+    fn run_declared(&mut self, spec: &RunSpec, input: Option<&str>) -> Result<String, Stop> {
+        self.start_program(spec, input.map(str::to_string))
     }
 
-    fn alert(&mut self, _: &str) -> Result<(), Stop> {
-        Err(Stop::Failed)
+    fn alert(&mut self, text: &str) -> Result<(), Stop> {
+        // Not over a paste the window has yet to read.
+        self.after_paste(AFTER_PASTE)?;
+        (self.ready, self.away) = (false, true);
+        // The window is reached again after the alert.
+        self.not_reached = None;
+        let alert = json!({"name": self.name, "alert": text});
+        match self.state.question(alert, &self.cancel) {
+            Answer::Run => Ok(()),
+            Answer::Cancel | Answer::Stopped => Err(Stop::Cancelled),
+            Answer::Nobody => Err(self.refuse_script(UNANSWERED)),
+        }
     }
 }
 
@@ -932,7 +1062,7 @@ impl Run {
         let generation = *lock(&self.state.macros.approvals);
         let mut asked = false;
         let mut fresh = Vec::new();
-        for spec in program.runs() {
+        for spec in commands(program, self.script.is_some()) {
             if self.allowed.contains(spec) {
                 continue;
             }
@@ -970,6 +1100,7 @@ impl Run {
         };
         let needs = program.needs();
         if self.target.is_none() || !(needs.keys || needs.paste || needs.copy_chord) {
+            self.away = asked;
             return Ok(self.cancelled());
         }
         if asked {
@@ -981,7 +1112,9 @@ impl Run {
                 return Ok(Err(stop));
             }
         }
-        Ok(self.step(|target, state| target.ready(state)))
+        let ready = self.step(|target, state| target.ready(state));
+        self.ready = ready.is_ok();
+        Ok(ready)
     }
 
     fn drive(mut self, program: &Program, name: &str, running: Done) {
@@ -992,7 +1125,8 @@ impl Run {
             let refused = begun.as_ref().err().copied();
             let result = begun
                 .unwrap_or(Err(Stop::Cancelled))
-                .and_then(|()| macrolib::run(program, &mut self, &Limits::default()));
+                .and_then(|()| macrolib::run(program, &mut self, &Limits::default()))
+                .and_then(|()| self.run_script(program));
             self.finish();
             (refused, result)
         });
@@ -1004,6 +1138,11 @@ impl Run {
         if let Some(fail) = refused {
             self.state
                 .macro_state("stopped", Some((fail.code, fail.message)), name);
+            return;
+        }
+        if let (Err(_), Some(fail)) = (&result, self.why) {
+            self.state
+                .macro_state("failed", Some((fail.code, fail.message)), name);
             return;
         }
         match result {
@@ -1023,12 +1162,14 @@ impl Run {
             }
             Err(stop) => {
                 eprintln!("daemon: macro stopped: {}", stop.code());
-                self.state
-                    .macro_state("failed", Some((stop.code(), sentence(stop))), name);
+                self.state.macro_failed(stop, name);
             }
         }
     }
 }
+
+/// The target, when there is one, and why a script cannot paste into it.
+type Checked = (Option<Box<dyn MacroTarget>>, Option<Fail>);
 
 /// A macro that passed every check.
 struct Prepared {
@@ -1064,12 +1205,17 @@ impl DaemonState {
     }
 
     fn macro_state(&self, state: &str, why: Option<(&str, &str)>, name: &str) {
-        let event = json!({
-            "state": state,
-            "code": why.map(|(code, _)| code),
-            "message": why.map(|(_, message)| message),
-            "name": name,
-        });
+        self.send_state(state_event(state, why, name));
+    }
+
+    /// A macro stopped on its way; a script error says where.
+    fn macro_failed(&self, stop: Stop, name: &str) {
+        let mut event = state_event("failed", Some((stop.code(), sentence(stop))), name);
+        add_position(&mut event, stop);
+        self.send_state(event);
+    }
+
+    fn send_state(&self, event: Value) {
         #[cfg(test)]
         lock(&self.macros.states).push(event.clone());
         self.publish_macro_state(event);
@@ -1150,11 +1296,18 @@ impl DaemonState {
         if lock(&self.macros.slot).running() {
             return Ok(ignored());
         }
-        let program = macrolib::parse(&clip.body);
+        let script = clip.script().map(str::to_string);
+        if script.is_some() && !self.script_is_on(clip) {
+            return Err(refuse(SCRIPT_OFF));
+        }
+        let mut program = macrolib::parse(&clip.body);
+        if script.is_some() {
+            program.drop_blank_text();
+        }
         if let Some(problem) = program.refusal(clicked.is_some()) {
             return Err(refuse(refusal(problem.code)));
         }
-        if let Some(fail) = self.program_refusal(&program, clip.run_in_shell) {
+        if let Some(fail) = self.program_refusal(&program, clip.run_in_shell, script.is_some()) {
             return Err(refuse(fail));
         }
         let state = self
@@ -1184,9 +1337,11 @@ impl DaemonState {
             });
         }
         let finished = Done(Arc::clone(&done));
-        let prepared = Self::prepare_macro(state, program, (window, picked), clicked, cancel).map(
+        let trigger = (window, picked);
+        let prepared = Self::prepare_macro(state, program, script, trigger, clicked, cancel).map(
             |mut prepared| {
                 prepared.run.shell = clip.run_in_shell;
+                prepared.run.name.clone_from(&clip.name);
                 prepared
             },
         );
@@ -1210,45 +1365,74 @@ impl DaemonState {
         Ok(json!({"ok": true, "started": true}))
     }
 
+    /// The window the macro types into or writes the clipboard for, checked
+    /// for what its text does, and why its script cannot paste there.
+    fn checked_target(
+        state: &DaemonState,
+        program: &Program,
+        script: bool,
+        (window, picked): (Option<u64>, bool),
+    ) -> Result<Checked, Fail> {
+        let needs = program.needs();
+        let input = needs.keys || needs.paste || needs.copy_chord;
+        let text_needs_target = input || program.writes_clipboard();
+        if !text_needs_target && !script {
+            return Ok((None, None));
+        }
+        #[cfg(test)]
+        let factory = lock(&state.macros.factory).clone();
+        #[cfg(test)]
+        let made = match factory {
+            Some(factory) => factory(state, window),
+            None => macro_target::platform_target(state, window, picked),
+        };
+        #[cfg(not(test))]
+        let made = macro_target::platform_target(state, window, picked);
+        let mut made = match made {
+            Ok(made) => made,
+            Err(fail) if text_needs_target => return Err(fail),
+            Err(fail) => return Ok((None, Some(fail))),
+        };
+        let strokes = strokes_of(program);
+        let demands = Demands {
+            input,
+            paste: needs.paste,
+            keys: &strokes,
+            copy: needs.copy_chord,
+        };
+        let mut no_paste = None;
+        if script {
+            // Checked now, while the window that started the macro is in
+            // front; told only if the script pastes.
+            let pasting = Demands {
+                input: true,
+                paste: true,
+                ..demands
+            };
+            no_paste = made.check(state, &pasting).err();
+        }
+        if !script || (no_paste.is_some() && text_needs_target) {
+            made.check(state, &demands)?;
+        }
+        state.refuse_own_hotkeys(&strokes)?;
+        if needs.copy_chord {
+            state.refuse_own_hotkeys(&[made.copy_stroke()])?;
+        }
+        Ok((Some(made), no_paste))
+    }
+
     /// Everything that can be known to fail, before anything is typed or
     /// changed.
     fn prepare_macro(
         state: Arc<DaemonState>,
         program: Program,
+        script: Option<String>,
         (window, picked): (Option<u64>, bool),
         clicked: Option<uuid::Uuid>,
         cancel: Arc<AtomicBool>,
     ) -> Result<Prepared, Fail> {
-        let needs = program.needs();
-        let input = needs.keys || needs.paste || needs.copy_chord;
-        let mut target = None;
-        if input || program.writes_clipboard() {
-            #[cfg(test)]
-            let factory = lock(&state.macros.factory).clone();
-            #[cfg(test)]
-            let made = match factory {
-                Some(factory) => factory(&state, window),
-                None => macro_target::platform_target(&state, window, picked),
-            };
-            #[cfg(not(test))]
-            let made = macro_target::platform_target(&state, window, picked);
-            let mut made = made?;
-            let strokes = strokes_of(&program);
-            made.check(
-                &state,
-                &Demands {
-                    input,
-                    paste: needs.paste,
-                    keys: &strokes,
-                    copy: needs.copy_chord,
-                },
-            )?;
-            state.refuse_own_hotkeys(&strokes)?;
-            if needs.copy_chord {
-                state.refuse_own_hotkeys(&[made.copy_stroke()])?;
-            }
-            target = Some(made);
-        }
+        let (target, no_paste) =
+            Self::checked_target(&state, &program, script.is_some(), (window, picked))?;
         if program.waits_for_copy() && (state.paused() || state.skip_next_armed()) {
             return Err(Fail::new(
                 "not_capturing",
@@ -1272,6 +1456,9 @@ impl DaemonState {
             if start.is_none() {
                 return Err(NOT_STORED);
             }
+        } else if script.is_some() {
+            // For the script's getClipboard, which fails if it has none.
+            start = start_id.and_then(|id| clip_payloads(&state, id));
         }
         Ok(Prepared {
             program,
@@ -1292,6 +1479,15 @@ impl DaemonState {
                 stay_open: false,
                 shell: false,
                 allowed: Vec::new(),
+                name: String::new(),
+                script,
+                in_script: false,
+                no_paste,
+                writable: false,
+                ready: false,
+                away: false,
+                not_reached: None,
+                why: None,
             },
         })
     }
@@ -1304,21 +1500,17 @@ impl DaemonState {
     }
 
     /// Why the programs of `program` cannot be started at all.
-    fn program_refusal(&self, program: &Program, shell: bool) -> Option<Fail> {
-        program.runs().next()?;
+    fn program_refusal(&self, program: &Program, shell: bool, script: bool) -> Option<Fail> {
+        commands(program, script).next()?;
         if self.programs_blocked() {
             return Some(PROGRAMS_OFF);
         }
         // Clip text goes to the desktop's opener only, never to a shell.
-        if shell
-            && program
-                .runs()
-                .any(|spec| clip_site(&spec.command).is_some())
-        {
+        if shell && commands(program, script).any(|spec| clip_site(&spec.command).is_some()) {
             return Some(refusal(RefusalCode::RunHasInsert));
         }
         let around = self.surroundings();
-        program.runs().find_map(|spec| {
+        commands(program, script).find_map(|spec| {
             match program_run::plan(&spec.command, shell, &around.home) {
                 Err(bad) => Some(bad_command(bad)),
                 Ok(Launch::Open(_)) if spec.input || spec.output != RunOutput::None => {
@@ -1344,7 +1536,7 @@ impl DaemonState {
     }
 
     #[cfg_attr(not(test), allow(clippy::unused_self))] // Tests replace it.
-    fn machine(&self) -> Option<String> {
+    pub(super) fn machine(&self) -> Option<String> {
         #[cfg(test)]
         if let Some(machine) = lock(&self.macros.seams).machine.clone() {
             return Some(machine).filter(|id| !id.is_empty());
@@ -1361,7 +1553,7 @@ impl DaemonState {
         program_run::LIMIT
     }
 
-    fn profile_path(&self) -> PathBuf {
+    pub(super) fn profile_path(&self) -> PathBuf {
         self.profile_dir
             .lock()
             .map_or_else(|_| PathBuf::new(), |dir| dir.clone())
@@ -1403,6 +1595,21 @@ impl DaemonState {
     /// Show the command to the user and wait for the answer. Only a window
     /// that may see `macro.confirm` learns the id an answer needs.
     fn ask(&self, name: &str, shell: bool, spec: &RunSpec, cancel: &AtomicBool) -> Answer {
+        let command = json!({
+            "name": name,
+            "command": spec.command,
+            "site": clip_site(&spec.command),
+            "shell": shell,
+            "input": spec.input,
+            "output": approval::output_name(spec.output),
+            "declared": spec.declared,
+        });
+        self.question(command, cancel)
+    }
+
+    /// Show `event` on `macro.confirm`, under a new id, and wait for its
+    /// answer.
+    fn question(&self, mut event: Value, cancel: &AtomicBool) -> Answer {
         let random = clipmonger_core::entropy::random_u64;
         let (Ok(high), Ok(low)) = (random(), random()) else {
             return Answer::Cancel;
@@ -1412,15 +1619,7 @@ impl DaemonState {
             id: id.clone(),
             answer: None,
         });
-        let event = json!({
-            "id": id,
-            "name": name,
-            "command": spec.command,
-            "site": clip_site(&spec.command),
-            "shell": shell,
-            "input": spec.input,
-            "output": approval::output_name(spec.output),
-        });
+        event["id"] = id.into();
         #[allow(unused_mut)]
         let (mut ui_wait, mut answer_wait) = (UI_WAIT, ANSWER_WAIT);
         #[cfg(test)]
@@ -1450,7 +1649,7 @@ impl DaemonState {
             }
             shown = shown || self.confirm_listened();
             if (!shown && asked.elapsed() >= ui_wait) || asked.elapsed() >= answer_wait {
-                break Answer::Cancel;
+                break Answer::Nobody;
             }
             std::thread::sleep(POLL);
         };
@@ -1532,7 +1731,14 @@ impl DaemonState {
             None | Some(Value::Null) => None,
             Some(_) => Some(self.requested_clip(params)?.ok_or_else(|| error(GONE))?),
         };
-        let program = macrolib::parse(body);
+        let script = params
+            .get("js")
+            .and_then(Value::as_str)
+            .filter(|js| !js.trim().is_empty());
+        let mut program = macrolib::parse(body);
+        if script.is_some() {
+            program.drop_blank_text();
+        }
         let warnings: Vec<Value> = program
             .warnings()
             .iter()
@@ -1542,7 +1748,7 @@ impl DaemonState {
         let refused = program
             .refusal(clicked.is_some())
             .map(|problem| refusal(problem.code))
-            .or_else(|| self.program_refusal(&program, shell))
+            .or_else(|| self.program_refusal(&program, shell, script.is_some()))
             .or_else(|| {
                 let mut strokes = strokes_of(&program);
                 if program.needs().copy_chord {
@@ -1552,12 +1758,17 @@ impl DaemonState {
                 self.refuse_own_hotkeys(&strokes).err()
             });
         let reply = |actions: Vec<Value>, text: &str, refused: Option<Fail>, stop: Option<Stop>| {
+            let stopped = stop.map(|stop| {
+                let mut value = json!({"code": stop.code(), "message": sentence(stop)});
+                add_position(&mut value, stop);
+                value
+            });
             json!({
                 "actions": actions,
                 "text": text,
                 "warnings": warnings,
                 "refused": refused.map(|f| json!({"code": f.code, "message": f.message})),
-                "stopped": stop.map(|s| json!({"code": s.code(), "message": sentence(s)})),
+                "stopped": stopped,
             })
         };
         if refused.is_some() {
@@ -1596,7 +1807,20 @@ impl DaemonState {
         if let Some(at) = clicked.and_then(|id| ids.iter().position(|other| *other == id)) {
             recorder = recorder.with_clicked(at);
         }
-        let stopped = macrolib::run(&program, &mut recorder, &Limits::default()).err();
+        let stopped = macrolib::run(&program, &mut recorder, &Limits::default())
+            .and_then(|()| {
+                let Some(script) = script else {
+                    return Ok(());
+                };
+                let host = self.script_host().map_err(|_| Stop::Script {
+                    class: ScriptError::Crashed,
+                    line: None,
+                    column: None,
+                })?;
+                let limits = scripthost::Limits::default();
+                scripthost::run(host, script, &program, &mut recorder, &limits)
+            })
+            .err();
         let actions = recorder
             .actions()
             .iter()
@@ -1607,6 +1831,33 @@ impl DaemonState {
 }
 
 type RunAudit = Box<dyn Fn(&str, Option<String>) + Send>;
+
+fn state_event(state: &str, why: Option<(&str, &str)>, name: &str) -> Value {
+    json!({
+        "state": state,
+        "code": why.map(|(code, _)| code),
+        "message": why.map(|(_, message)| message),
+        "name": name,
+    })
+}
+
+/// `line` and `column` of the script, where `stop` knows them.
+fn add_position(event: &mut Value, stop: Stop) {
+    if let Stop::Script { line, column, .. } = stop {
+        if let Some(line) = line {
+            event["line"] = line.into();
+        }
+        if let Some(column) = column {
+            event["column"] = column.into();
+        }
+    }
+}
+
+/// The commands of `program` that can start: what it declares only when it
+/// has a script to ask for it.
+fn commands(program: &Program, script: bool) -> impl Iterator<Item = &RunSpec> {
+    program.runs().filter(move |spec| script || !spec.declared)
+}
 
 fn exit_name(exit: Exit) -> String {
     match exit {
@@ -1671,6 +1922,7 @@ fn action_value(action: &Action, shell: bool) -> Value {
             "shell": shell,
             "input": input.is_some(),
             "output": approval::output_name(spec.output),
+            "declared": true,
         }),
         Action::Alert(text) => json!({"action": "alert", "text": text}),
     }

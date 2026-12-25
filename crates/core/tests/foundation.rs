@@ -51,6 +51,7 @@ fn t301_clip_unknown_field_tolerated() {
 fn t301_perm_roundtrip_and_system_kind() {
     let p = model::PermanentClip {
         run_in_shell: false,
+        js_on: false,
         id: Uuid::now_v7(),
         group: "g".to_string(),
         name: "n".to_string(),

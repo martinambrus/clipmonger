@@ -1,5 +1,5 @@
-//! What the user allowed `[RUN]` to start: the file of approvals and the
-//! question that adds to it.
+//! What the user allowed here: the commands a macro may start and the scripts
+//! that are on, each in a file of its own.
 
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
@@ -11,6 +11,8 @@ use sha2::{Digest as _, Sha256};
 /// One approved command per line, as [`hash`] writes it. Not in the database,
 /// so that no export, backup or other computer carries it.
 const FILE: &str = "run-approvals";
+/// One script that is on per line: its permanent clip's id and [`script_hash`].
+const SCRIPTS: &str = "script-approvals";
 const MAX_FILE: u64 = 1 << 20;
 
 pub(super) fn output_name(output: RunOutput) -> &'static str {
@@ -22,21 +24,7 @@ pub(super) fn output_name(output: RunOutput) -> &'static str {
     }
 }
 
-/// Everything the user sees when asked, and the computer it is allowed on.
-pub(super) fn hash(machine: &str, shell: bool, spec: &RunSpec) -> String {
-    let mut digest = Sha256::new();
-    let fields = [
-        "clipmonger-run-v1",
-        machine,
-        if shell { "1" } else { "0" },
-        if spec.input { "clipboard" } else { "none" },
-        output_name(spec.output),
-    ];
-    for field in fields {
-        digest.update(field.as_bytes());
-        digest.update([0]);
-    }
-    digest.update(spec.command.as_bytes());
+fn hex(digest: Sha256) -> String {
     digest
         .finalize()
         .iter()
@@ -46,32 +34,72 @@ pub(super) fn hash(machine: &str, shell: bool, spec: &RunSpec) -> String {
         })
 }
 
-fn path(profile: &Path) -> Option<PathBuf> {
-    (!profile.as_os_str().is_empty()).then(|| profile.join(FILE))
+/// Everything the user sees when asked, and the computer it is allowed on.
+pub(super) fn hash(machine: &str, shell: bool, spec: &RunSpec) -> String {
+    let mut digest = Sha256::new();
+    let fields = [
+        "clipmonger-run-v1",
+        machine,
+        if shell { "1" } else { "0" },
+        // A declared command gets what the script hands it, so a yes to the
+        // same command in the text never covers it.
+        match (spec.declared, spec.input) {
+            (true, _) => "script",
+            (false, true) => "clipboard",
+            (false, false) => "none",
+        },
+        output_name(spec.output),
+    ];
+    for field in fields {
+        digest.update(field.as_bytes());
+        digest.update([0]);
+    }
+    digest.update(spec.command.as_bytes());
+    hex(digest)
 }
 
-fn read(profile: &Path) -> String {
+/// A script of one permanent clip on one computer.
+pub(super) fn script_hash(machine: &str, id: uuid::Uuid, script: &str) -> String {
+    let mut digest = Sha256::new();
+    let id = id.to_string();
+    for field in ["clipmonger-script-v1", machine, &id] {
+        digest.update(field.as_bytes());
+        digest.update([0]);
+    }
+    digest.update(script.as_bytes());
+    hex(digest)
+}
+
+fn path(profile: &Path, file: &str) -> Option<PathBuf> {
+    (!profile.as_os_str().is_empty()).then(|| profile.join(file))
+}
+
+fn read(profile: &Path, file: &str) -> String {
     let mut text = String::new();
-    if let Some(file) = path(profile).and_then(|path| std::fs::File::open(path).ok()) {
+    if let Some(file) = path(profile, file).and_then(|path| std::fs::File::open(path).ok()) {
         let _ = file.take(MAX_FILE).read_to_string(&mut text);
     }
     text
 }
 
 pub(super) fn approved(profile: &Path, hash: &str) -> bool {
-    read(profile).lines().any(|line| line == hash)
+    read(profile, FILE).lines().any(|line| line == hash)
 }
 
 /// Add `hashes`, replacing the file in one step.
 pub(super) fn remember(profile: &Path, hashes: &[String]) -> std::io::Result<()> {
-    let Some(path) = path(profile) else {
-        return Ok(());
-    };
-    let mut text = read(profile);
+    let mut text = read(profile, FILE);
     for hash in hashes {
         text.push_str(hash);
         text.push('\n');
     }
+    replace(profile, FILE, &text)
+}
+
+fn replace(profile: &Path, file: &str, text: &str) -> std::io::Result<()> {
+    let Some(path) = path(profile, file) else {
+        return Ok(());
+    };
     let fresh = path.with_extension("new");
     let _ = std::fs::remove_file(&fresh);
     let mut options = std::fs::OpenOptions::new();
@@ -86,10 +114,46 @@ pub(super) fn remember(profile: &Path, hashes: &[String]) -> std::io::Result<()>
 }
 
 pub(super) fn forget(profile: &Path) -> std::io::Result<()> {
-    match path(profile).map(std::fs::remove_file) {
+    remove(profile, FILE)
+}
+
+fn remove(profile: &Path, file: &str) -> std::io::Result<()> {
+    match path(profile, file).map(std::fs::remove_file) {
         Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
+}
+
+pub(super) fn script_on(profile: &Path, id: uuid::Uuid, hash: &str) -> bool {
+    let wanted = format!("{id} {hash}");
+    read(profile, SCRIPTS).lines().any(|line| line == wanted)
+}
+
+/// Turn the script of `id` on for `hash`, or off. The file is left alone when
+/// that changes nothing.
+pub(super) fn set_script(
+    profile: &Path,
+    id: uuid::Uuid,
+    hash: Option<&str>,
+) -> std::io::Result<()> {
+    let old = read(profile, SCRIPTS);
+    let id = id.to_string();
+    let mut new: String = old
+        .lines()
+        .filter(|line| line.split_once(' ').is_some_and(|(other, _)| other != id))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    if let Some(hash) = hash {
+        let _ = writeln!(new, "{id} {hash}");
+    }
+    if new == old {
+        return Ok(());
+    }
+    replace(profile, SCRIPTS, &new)
+}
+
+pub(super) fn forget_scripts(profile: &Path) -> std::io::Result<()> {
+    remove(profile, SCRIPTS)
 }
 
 /// What tells this computer apart, when it says.

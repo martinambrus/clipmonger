@@ -98,10 +98,15 @@ pub(crate) struct Decisions {
 }
 
 /// What tells two permanent clips of one name apart.
-pub(crate) fn permanent_digest(is_macro: bool, body: &str) -> ItemDigest {
+pub(crate) fn permanent_digest(is_macro: bool, body: &str, js: Option<&str>) -> ItemDigest {
     let mut digest = Sha256::new();
     digest.update([u8::from(is_macro)]);
     digest.update(body.as_bytes());
+    if let Some(js) = js.filter(|js| !js.trim().is_empty()) {
+        // A byte no text has, so that the two parts cannot run together.
+        digest.update([0xff]);
+        digest.update(js.as_bytes());
+    }
     digest.finalize().into()
 }
 
@@ -241,12 +246,14 @@ impl Incoming {
 }
 
 fn permanent_item(ord: usize, record: &PermanentRecord) -> Result<PermItem, Refusal> {
-    if record.text.len() > MAX_PERMANENT_BYTES {
+    let js = record.js.as_deref().filter(|js| !js.trim().is_empty());
+    if record.text.len() + js.map_or(0, str::len) > MAX_PERMANENT_BYTES {
         return Err(Refusal::OverCap(super::record::Cap::Permanent));
     }
     let group = clean_name(&record.group);
     let name = clean_name(&record.name);
-    if group.is_empty() || name.is_empty() || record.text.is_empty() {
+    let empty = record.text.is_empty() && !(record.is_macro && js.is_some());
+    if group.is_empty() || name.is_empty() || empty {
         return Err(Refusal::Invalid);
     }
     Ok(PermItem::Clip {
@@ -259,7 +266,7 @@ fn permanent_item(ord: usize, record: &PermanentRecord) -> Result<PermItem, Refu
             .map(str::trim)
             .filter(|h| !h.is_empty())
             .map(str::to_string),
-        body: permanent_digest(record.is_macro, &record.text),
+        body: permanent_digest(record.is_macro, &record.text, js),
     })
 }
 

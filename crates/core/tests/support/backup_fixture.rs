@@ -62,6 +62,7 @@ pub fn clips() -> Vec<(Clip, Payloads)> {
 pub fn permanent() -> PermanentClip {
     PermanentClip {
         run_in_shell: false,
+        js_on: false,
         id: Uuid::from_u128(PERMANENT_ID),
         group: "Work".to_string(),
         name: "Signature".to_string(),
