@@ -308,3 +308,50 @@ fn a_replaced_write_does_not_swallow_a_later_copy_of_its_text() {
     assert!(!capture(OURS), "our echo");
     assert!(capture("replaced"), "a copy of the user's");
 }
+
+/// We write while the copy is being read: what we wrote is newer. The second
+/// round is a copy that history already holds.
+#[test]
+fn a_write_made_while_a_copy_is_read_stays_on_record() {
+    use clipmonger_platform::traits::ClipboardTransfer;
+    use clipmonger_platform::types::{Affinity, PayloadMap, Result};
+    struct Overwritten<'a>(&'a DaemonState);
+    impl ClipboardTransfer for Overwritten<'_> {
+        const AFFINITY: Affinity = Affinity::Worker;
+        fn formats(&self) -> Result<Vec<String>> {
+            Ok(vec!["text/plain".into()])
+        }
+        fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
+            write(self.0, OURS, "x11");
+            Ok(b"theirs".to_vec())
+        }
+        fn write(&self, _: &PayloadMap) -> Result<()> {
+            unreachable!()
+        }
+        fn unchanged_indicator(&self) -> Option<String> {
+            None
+        }
+    }
+    let (_dir, state) = fresh_state("written-during-capture");
+    // History tells a re-offer by its fewer formats.
+    for (mimes, stored) in [
+        (&["text/plain", "text/html"][..], true),
+        (&["text/plain"][..], false),
+    ] {
+        let event = CaptureEvent {
+            offers: mimes
+                .iter()
+                .map(|mime| FormatOffer {
+                    mime: (*mime).to_string(),
+                    bytes_hint: None,
+                })
+                .collect(),
+            sensitive: false,
+            ..CaptureEvent::emptied()
+        };
+        let outcome = state.capture_event("x11", &event, &Overwritten(&state), |_| {});
+        assert_eq!(outcome.unwrap(), stored);
+        assert_eq!(offered(&state), OURS, "stored={stored}");
+    }
+    assert_eq!(history(&state).as_array().unwrap().len(), 1);
+}
