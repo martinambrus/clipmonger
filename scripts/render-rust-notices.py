@@ -40,6 +40,18 @@ def verify_cached_package(crate, lock):
                 raise ValueError(f'additional attribution file requires review: {identity} {relative}')
 
 
+def clarified_text(crate, item):
+    identity = (crate['name'], crate['version'], crate['source'])
+    vcs_path = Path(crate['manifest_path']).parent / '.cargo_vcs_info.json'
+    vcs = json.loads(vcs_path.read_text(encoding='utf-8'))
+    if vcs['git']['sha1'] != item['commit']:
+        raise ValueError(f'upstream commit mismatch: {identity}')
+    raw = item['path'].read_bytes()
+    if hashlib.sha256(raw).hexdigest() != item['sha256']:
+        raise ValueError(f'upstream text hash mismatch: {identity}')
+    return raw.decode('utf-8')
+
+
 def render(data, lock, clarifications=None, workspace_license=None):
     locked = {(p['name'], p['version'], p.get('source')) for p in lock['package']}
     crates = data['crates']
@@ -69,6 +81,14 @@ def render(data, lock, clarifications=None, workspace_license=None):
             source = license['source_path']
             chosen = text
             chosen_id = license_id
+            item = (clarifications or {}).get((c['name'], c['version'], license_id))
+            # The crate packages the license of a library it bundles, but not
+            # its own: both have to be printed.
+            beside = item is not None and item.get('binding') == 'beside-bundled-text'
+            if beside:
+                if not source:
+                    raise ValueError(f'license of the bundled library is missing: {identity}')
+                groups.setdefault((license_id, clarified_text(c, item)), []).append(f"{c['name']} {c['version']}")
             if not source:
                 if c['source'] is None and workspace_license is not None:
                     chosen = workspace_license.read_text(encoding='utf-8')
@@ -80,23 +100,18 @@ def render(data, lock, clarifications=None, workspace_license=None):
                         raise ValueError('canonical Apache-2.0 text mismatch')
                     chosen, chosen_id = raw.decode('utf-8'), 'Apache-2.0'
                 else:
-                    key = (c['name'], c['version'], license_id)
-                    item = (clarifications or {}).get(key)
                     if item is None:
                         raise ValueError(f'license text lacks local source: {identity} {license_id}')
                     if item.get('binding') == 'whole-published-payload-match':
                         if identity[:2] != ('winapi-x86_64-pc-windows-gnu', '0.4.0') or item.get('archive_sha256') != '712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f':
                             raise ValueError(f'unsupported archive-bound clarification: {identity}')
                         verify_cached_package(c, lock)
+                        raw = item['path'].read_bytes()
+                        if hashlib.sha256(raw).hexdigest() != item['sha256']:
+                            raise ValueError(f'upstream text hash mismatch: {identity}')
+                        chosen = raw.decode('utf-8')
                     else:
-                        vcs_path = Path(c['manifest_path']).parent / '.cargo_vcs_info.json'
-                        vcs = json.loads(vcs_path.read_text(encoding='utf-8'))
-                        if vcs['git']['sha1'] != item['commit']:
-                            raise ValueError(f'upstream commit mismatch: {identity}')
-                    raw = item['path'].read_bytes()
-                    if hashlib.sha256(raw).hexdigest() != item['sha256']:
-                        raise ValueError(f'upstream text hash mismatch: {identity}')
-                    chosen = raw.decode('utf-8')
+                        chosen = clarified_text(c, item)
             elif identity == ('wayland-protocols-plasma', '0.3.12', 'registry+https://github.com/rust-lang/crates.io-index') and license_id == 'MIT' and source.endswith('/plasma-wayland-protocols/LICENSES/MIT.txt'):
                 verify_cached_package(c, lock)
                 raw = (Path(c['manifest_path']).parent / 'LICENSE.txt').read_bytes()

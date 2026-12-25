@@ -30,3 +30,7 @@ crate's packaged commit (checked against `.cargo_vcs_info.json`) and uses
 that MIT text, fetched from a commit that still had it. `dispatch` 0.2.0
 (rust-dispatch, MIT in its manifest, no license file in the repository) uses
 the identical MIT text of the same author's `rust-objc`.
+
+`rquickjs-sys` packages only the license of the QuickJS engine it bundles. Its
+record is marked `beside-bundled-text`: the renderer prints that license and
+the crate's own, and stops if either is missing.

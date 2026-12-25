@@ -328,5 +328,29 @@
     "sha256": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5",
     "file": "e353f37b12aefbb9f9b29490e837cfee05d9bda70804b3562839a3285c1df1e5.txt",
     "note": "rust-dispatch has no license file; its manifest declares MIT. The text is the MIT LICENSE.txt of the same author's rust-objc (Copyright (c) Steven Sheldon)."
+  },
+  {
+    "repo": "DelSkayn/rquickjs",
+    "commit": "65683b3eb73a1818287357ddf2c3fddd23d281d4",
+    "license": "MIT",
+    "crates": [
+      "rquickjs-core@0.15.0"
+    ],
+    "url": "https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/LICENSE",
+    "sha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70",
+    "file": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70.txt"
+  },
+  {
+    "repo": "DelSkayn/rquickjs",
+    "commit": "65683b3eb73a1818287357ddf2c3fddd23d281d4",
+    "license": "MIT",
+    "crates": [
+      "rquickjs-sys@0.15.0"
+    ],
+    "url": "https://raw.githubusercontent.com/DelSkayn/rquickjs/65683b3eb73a1818287357ddf2c3fddd23d281d4/LICENSE",
+    "sha256": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70",
+    "file": "976ad3d07927343ab99b31510625acba89eac8e0e517c712925620ddeda91b70.txt",
+    "binding": "beside-bundled-text",
+    "note": "The crate packages only the license of the QuickJS engine it bundles (quickjs/LICENSE); this is the license of the crate itself. Both are printed."
   }
 ]
