@@ -1927,6 +1927,9 @@ impl PopupApp {
             };
             if look.light && !matches!(kind, WindowKind::Settings) {
                 popup_light_visuals(&mut visuals);
+            } else if !look.light {
+                // egui's own is under 4.5:1 behind the rows' key hints.
+                visuals.weak_text_color = Some(egui::Color32::from_gray(150));
             }
             visuals
         };

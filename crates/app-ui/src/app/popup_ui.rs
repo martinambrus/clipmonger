@@ -82,8 +82,8 @@ pub(super) fn hinted_row(
                     right - hint.size().x,
                     ui.min_rect().center().y - hint.size().y / 2.0,
                 );
-                // Weak text is barely readable on the selection background.
-                if selected {
+                // Weak text is barely readable on a highlighted row.
+                if selected || response.hovered() || response.has_focus() {
                     ui.painter()
                         .galley_with_override_text_color(pos, hint, visuals.text_color());
                 } else {
@@ -1687,5 +1687,103 @@ impl PopupApp {
             self.handle_keys(ui.ctx(), search_focused, delete_free, &events);
         }
         self.last_query.clone_from(&self.vm.query);
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use std::sync::mpsc;
+
+    use super::hinted_row;
+    use crate::app::{AppParts, PopupApp, STATUS_PERIOD};
+    use crate::runner::WindowKind;
+    use crate::theme::ThemeMode;
+
+    /// WCAG contrast ratio of two opaque colours.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        fn luminance(c: egui::Color32) -> f32 {
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.040_45 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        }
+        let (la, lb) = (luminance(a), luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    /// The key hint of a row and what is behind it, with the pointer on the
+    /// row or away from it.
+    fn hint_colours(ctx: &egui::Context, hovered: bool) -> (egui::Color32, egui::Color32) {
+        let panel = ctx.global_style().visuals.panel_fill;
+        let mut found = None;
+        for _ in 0..3 {
+            let events = hovered
+                .then(|| egui::Event::PointerMoved(egui::pos2(100.0, 8.0)))
+                .into_iter()
+                .collect();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                hinted_row(ui, false, Some("Ctrl+2"), |ui, _| {
+                    ui.label("clip");
+                });
+            });
+            output.textures_delta.clear();
+            let mut text = None;
+            let mut behind = panel;
+            for clipped in &output.shapes {
+                match &clipped.shape {
+                    egui::Shape::Text(shape) if shape.galley.job.text == "Ctrl+2" => {
+                        let own = shape.galley.job.sections[0].format.color;
+                        // Blended, as a translucent colour is on screen.
+                        text = Some(behind.blend(shape.override_text_color.unwrap_or(own)));
+                    }
+                    egui::Shape::Rect(rect) if rect.fill != egui::Color32::TRANSPARENT => {
+                        behind = rect.fill;
+                    }
+                    _ => {}
+                }
+            }
+            found = text.map(|text| (text, behind));
+        }
+        found.expect("the hint is drawn")
+    }
+
+    #[test]
+    fn a_key_hint_is_readable_in_every_theme() {
+        for mode in ThemeMode::ALL {
+            let (cmds, _) = mpsc::channel();
+            let (_, events) = mpsc::channel();
+            let mut app = PopupApp::new(AppParts {
+                profile: "hint-rig".into(),
+                cmds,
+                events,
+                tray: Box::new(|_, _| Vec::new()),
+                hold: None,
+                open: true,
+                status_period: STATUS_PERIOD,
+                trace: None,
+                allow_foreground: Box::new(|| {}),
+            });
+            app.config().lock().unwrap().theme = mode;
+            let ctx = egui::Context::default();
+            app.apply_theme(&ctx, WindowKind::Popup);
+            for hovered in [false, true] {
+                let (text, behind) = hint_colours(&ctx, hovered);
+                let ratio = contrast(text, behind);
+                assert!(ratio >= 4.5, "{mode:?} hovered {hovered}: {ratio}");
+            }
+        }
     }
 }
