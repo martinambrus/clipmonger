@@ -361,6 +361,46 @@ impl DesktopContext {
     }
 }
 
+impl DesktopContext {
+    /// The same desktop without the strip `bar` lies in, so that the popup
+    /// opens beside the bar. Every monitor chosen so far stays chosen: from
+    /// the strip, the pointer may be nearer to the monitor next door.
+    #[must_use]
+    pub fn beside_bar(mut self, bar: &crate::bar_layout::Layout) -> Self {
+        let shared = |monitor: &Rect| overlap(*monitor, bar.rect);
+        let Some(area) = self.monitors.iter().copied().max_by_key(shared) else {
+            return self;
+        };
+        if shared(&area) == 0 {
+            return self;
+        }
+        let rest = bar.beside(area);
+        if let Some(cursor) = self.cursor {
+            if pick(cursor, &self.monitors) == area {
+                let into = |at: i32, low: i32, len: i32| {
+                    clamp(at, low, low.saturating_add(len.saturating_sub(1)))
+                };
+                self.cursor = Some((
+                    into(cursor.0, rest.x, rest.w),
+                    into(cursor.1, rest.y, rest.h),
+                ));
+            }
+        }
+        let leave_out = |monitor: &mut Rect| {
+            if *monitor == area {
+                *monitor = rest;
+            }
+        };
+        self.monitors.iter_mut().for_each(leave_out);
+        self.current_monitor.iter_mut().for_each(leave_out);
+        self.primary_monitor.iter_mut().for_each(leave_out);
+        if let Some(Anchor::Window(_, monitor) | Anchor::Spot(_, monitor)) = &mut self.anchor {
+            monitor.iter_mut().for_each(leave_out);
+        }
+        self
+    }
+}
+
 /// Smallest popup size in points.
 pub const POPUP_MIN: (f32, f32) = (320.0, 160.0);
 
@@ -833,5 +873,95 @@ mod last_tests {
             place_with_context(Placement::Center, &ctx),
             Some((720, 360))
         );
+    }
+}
+
+#[cfg(test)]
+mod beside_bar_tests {
+    use super::*;
+    use crate::bar_layout::{layout, Edge};
+
+    const LEFT: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    };
+    const RIGHT: Rect = Rect {
+        x: 1920,
+        y: 0,
+        w: 1920,
+        h: 1080,
+    };
+
+    fn desktop(cursor: (i32, i32), anchor: Option<Anchor>) -> DesktopContext {
+        DesktopContext {
+            monitors: vec![LEFT, RIGHT],
+            cursor: Some(cursor),
+            current_monitor: Some(LEFT),
+            primary_monitor: Some(LEFT),
+            popup_physical_size: (400, 300),
+            supports_global_position: true,
+            destination_scale: 1.0,
+            anchor,
+        }
+    }
+
+    /// Where the popup goes with a bar on `edge` of the left monitor.
+    fn placed(edge: Edge, mode: Placement, ctx: DesktopContext) -> (Rect, i64) {
+        let bar = layout(edge, 5, 0.0, LEFT, 1.0);
+        let (x, y) = place_with_context(mode, &ctx.beside_bar(&bar)).expect("placed");
+        let popup = Rect {
+            x,
+            y,
+            w: 400,
+            h: 300,
+        };
+        (popup, overlap(popup, bar.rect))
+    }
+
+    #[test]
+    fn a_popup_opened_from_the_bar_lies_beside_it_on_the_same_monitor() {
+        for (edge, cursor) in [
+            (Edge::Bottom, (1400, 1060)),
+            (Edge::Top, (1400, 20)),
+            (Edge::Left, (90, 600)),
+            // Nearer to the monitor on the right than to the rest of its own.
+            (Edge::Right, (1900, 600)),
+        ] {
+            for mode in [Placement::Cursor, Placement::Center] {
+                let (popup, covered) = placed(edge, mode, desktop(cursor, None));
+                assert_eq!(covered, 0, "{edge:?} {mode:?} {popup:?}");
+                assert_eq!(overlap(popup, LEFT), 400 * 300, "{edge:?} {popup:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_popup_over_a_window_or_at_its_dragged_spot_keeps_off_the_bar() {
+        let window = Rect {
+            x: 1500,
+            y: 900,
+            w: 420,
+            h: 180,
+        };
+        for (mode, anchor) in [
+            (Placement::Program, Anchor::Window(window, Some(LEFT))),
+            (Placement::Last, Anchor::Spot((1880, 1000), Some(LEFT))),
+        ] {
+            for edge in [Edge::Bottom, Edge::Right] {
+                let (popup, covered) = placed(edge, mode, desktop((2500, 500), Some(anchor)));
+                assert_eq!(covered, 0, "{edge:?} {mode:?} {popup:?}");
+                assert_eq!(overlap(popup, LEFT), 400 * 300, "{edge:?} {popup:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_monitor_without_the_bar_is_left_as_it_is() {
+        let bar = layout(Edge::Right, 5, 0.0, LEFT, 1.0);
+        let ctx = desktop((3800, 1070), None).beside_bar(&bar);
+        assert_eq!((ctx.cursor, ctx.monitors[1]), (Some((3800, 1070)), RIGHT));
+        assert_eq!(ctx.current_monitor, Some(ctx.monitors[0]));
     }
 }

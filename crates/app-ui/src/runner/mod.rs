@@ -1459,7 +1459,7 @@ impl<A: App> Runner<A> {
             .map(|monitor| (work_rect(&monitor), monitor.scale_factor()))
             .collect();
         let anchor = self.app.as_ref().and_then(App::placement_anchor);
-        Some(desktop_context_from_snapshot(
+        let desktop = desktop_context_from_snapshot(
             (physical.width, physical.height),
             current_scale,
             &monitors,
@@ -1468,7 +1468,12 @@ impl<A: App> Runner<A> {
             event_loop.primary_monitor().as_ref().map(work_rect),
             !self.per_show,
             anchor,
-        ))
+        );
+        // The bar can be above the popup, which would hide its last rows.
+        Some(match self.bar.as_ref().and_then(bar::BarState::on_screen) {
+            Some(bar) => desktop.beside_bar(bar),
+            None => desktop,
+        })
     }
 }
 

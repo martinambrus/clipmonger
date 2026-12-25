@@ -114,6 +114,31 @@ impl Layout {
             [x, y + h + GAP, w, h]
         }
     }
+
+    /// `area` without the strip along its edge that the bar lies in; `area`
+    /// itself where that would leave less than half of it.
+    #[must_use]
+    pub fn beside(&self, area: Rect) -> Rect {
+        let bar = self.rect;
+        let mut rest = area;
+        match self.edge {
+            Edge::Top => {
+                rest.y = bar.y.saturating_add(bar.h);
+                rest.h = area.y.saturating_add(area.h).saturating_sub(rest.y);
+            }
+            Edge::Bottom => rest.h = bar.y.saturating_sub(area.y),
+            Edge::Left => {
+                rest.x = bar.x.saturating_add(bar.w);
+                rest.w = area.x.saturating_add(area.w).saturating_sub(rest.x);
+            }
+            Edge::Right => rest.w = bar.x.saturating_sub(area.x),
+        }
+        if rest.w >= area.w / 2 && rest.h >= area.h / 2 {
+            rest
+        } else {
+            area
+        }
+    }
 }
 
 /// The bar with `chips` clips, centred on `edge` of `area` (physical pixels)
@@ -251,6 +276,22 @@ mod tests {
         let got = layout(Edge::Top, 0, 0.0, area(0, 0, 3840, 2160), 2.0);
         assert_eq!(got.rect, area(1764, 0, 312, 96));
         assert_eq!(got.size, [156.0, 48.0]);
+    }
+
+    #[test]
+    fn the_strip_a_bar_lies_in_is_left_out_of_the_area() {
+        let beside = |edge, area| layout(edge, 5, 0.0, WORK, 1.0).beside(area);
+        assert_eq!(beside(Edge::Bottom, WORK), area(0, 30, 1920, 962));
+        assert_eq!(beside(Edge::Top, WORK), area(0, 78, 1920, 962));
+        assert_eq!(beside(Edge::Left, WORK), area(188, 30, 1732, 1010));
+        assert_eq!(beside(Edge::Right, WORK), area(0, 30, 1732, 1010));
+        // X11: the whole monitor, with a panel under the bar.
+        let monitor = area(0, 0, 1920, 1080);
+        assert_eq!(beside(Edge::Bottom, monitor), area(0, 0, 1920, 992));
+        // A sliver is worse than a popup over the bar.
+        let small = area(0, 0, 300, 400);
+        let bar = layout(Edge::Left, 5, 0.0, small, 1.0);
+        assert_eq!(bar.beside(small), small);
     }
 
     #[test]
