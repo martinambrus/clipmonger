@@ -172,6 +172,38 @@ async fn deleting_clips_pushes_which_ones_are_gone() {
     assert_eq!(arrived(&pushed), 0);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stub_stored_while_retention_fails_is_still_told() {
+    let (dir, state) = fresh_state("note-stub-retention");
+    let state = Arc::new(state);
+    assert!(matches!(
+        state.ingest_capture_id("x11", false, &plain("old"), true),
+        Ok(IngestOutcome::Stored(_))
+    ));
+    state.config.lock().unwrap().history.max_items = 1;
+    rusqlite::Connection::open(dir.join("clipstore.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER keep_all BEFORE DELETE ON clips \
+             BEGIN SELECT RAISE(ABORT,'refused'); END;
+             CREATE TRIGGER keep_live BEFORE UPDATE OF removed ON clips \
+             BEGIN SELECT RAISE(ABORT,'refused'); END;",
+        )
+        .unwrap();
+    let pushed = listen(&state, &dir, "history.changed").await;
+    state.note_skip("blank");
+    let entry = OversizeEntry {
+        mime: "text/plain".into(),
+        bytes_hint: Some(1 << 40),
+    };
+
+    assert!(state.ingest_oversize("x11", &[entry]));
+    assert_eq!(state.status_reply()["retention_failed"], true);
+    assert!(state.status_reply()["last_skip"].is_null());
+    assert_eq!(arrived(&pushed), 1);
+}
+
 /// A live clipboard that knows which content it holds by its token.
 struct Holds(&'static str);
 

@@ -124,29 +124,23 @@ fn oversize_report_retry_after_retention_failure_never_adds_a_second_stub() {
     let db = rusqlite::Connection::open(dir.join("clipstore.sqlite3")).unwrap();
     db.execute_batch("CREATE TRIGGER refuse_trim BEFORE DELETE ON clips BEGIN SELECT RAISE(FAIL, 'test retention failure'); END;").unwrap();
     let params = json!({"report_key":"lost-reply", "event": {"offers":[{"mime":"image/png","bytes_hint":100}]}});
-    assert!(state.handle("capture.report", &params).is_err());
-    assert!(state.handle("capture.report", &params).is_err());
-    let count: i64 = db
-        .query_row(
+    // The stub is stored whether or not the limits could be applied, so the
+    // report is accepted, also when its reply was lost and it comes again.
+    let accepted = || state.handle("capture.report", &params).unwrap()["accepted"] == true;
+    let stubs = || -> i64 {
+        db.query_row(
             "SELECT count(*) FROM clips WHERE bytes_total=0",
             [],
             |row| row.get(0),
         )
-        .unwrap();
-    assert_eq!(count, 1);
+        .unwrap()
+    };
+    assert!(accepted());
+    assert!(accepted());
+    assert_eq!(stubs(), 1);
     db.execute_batch("DROP TRIGGER refuse_trim").unwrap();
-    assert_eq!(
-        state.handle("capture.report", &params).unwrap()["accepted"],
-        true
-    );
-    let count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM clips WHERE bytes_total=0",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 1);
+    assert!(accepted());
+    assert_eq!(stubs(), 1);
 }
 
 #[test]
