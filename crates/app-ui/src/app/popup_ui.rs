@@ -617,8 +617,12 @@ impl PopupApp {
                 self.request_reveal(ctx);
             }
         }
-        // The release of the key that closed the popup goes to another
-        // window; without this its next press would count as held.
+        self.forget_closing_key(ctx);
+    }
+
+    /// The release of the key that closed the popup goes to another window;
+    /// without this its next press would count as held.
+    fn forget_closing_key(&self, ctx: &egui::Context) {
         if !self.shell.desired().popup_open {
             ctx.input_mut(|input| input.keys_down.clear());
         }
@@ -935,6 +939,7 @@ impl PopupApp {
         if self.macros.asking() {
             self.pending_click = None;
             egui::CentralPanel::default().show(ui, |ui| self.render_confirm(ui));
+            self.forget_closing_key(ui.ctx());
             self.grow_popup(ui.ctx());
             return;
         }

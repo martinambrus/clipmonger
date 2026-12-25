@@ -429,6 +429,54 @@ fn an_enter_held_since_before_the_question_neither_runs_nor_cancels() {
     assert_eq!(rig.requests("macro.confirm_answer"), Vec::<Value>::new());
 }
 
+/// The window closes on the press, so the release goes to another window.
+#[test]
+fn a_key_that_closed_one_question_works_in_the_next() {
+    let press = |key| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for (first, tab, run) in [
+        (egui::Key::Enter, false, false),
+        (egui::Key::Escape, false, false),
+        (egui::Key::Enter, true, true),
+        (egui::Key::Space, true, true),
+    ] {
+        let mut rig = Rig::new(true);
+        for round in 1..=3 {
+            rig.ask("sort");
+            rig.wait(ARMED);
+            if tab {
+                rig.key(egui::Key::Tab);
+            }
+            rig.input.push(press(first));
+            rig.frame();
+            rig.frame();
+            assert_eq!(
+                rig.requests("macro.confirm_answer"),
+                vec![answer(run)[0].clone(); round],
+                "{first:?}, question {round}"
+            );
+            assert!(!rig.open_now(), "{first:?}, question {round}");
+        }
+        for round in 4..=5 {
+            alert(&mut rig, "hello");
+            rig.wait(ARMED);
+            rig.input.push(press(egui::Key::Enter));
+            rig.frame();
+            rig.frame();
+            assert_eq!(
+                rig.requests("macro.confirm_answer").len(),
+                round,
+                "{first:?}, message {round}"
+            );
+        }
+    }
+}
+
 #[test]
 fn space_without_tab_cancels() {
     let mut rig = Rig::new(true);
