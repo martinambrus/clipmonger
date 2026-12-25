@@ -560,7 +560,7 @@ impl PrivacyConfig {
 }
 
 /// Format classes a rule may leave out; plain text is the copy itself.
-const SKIPPABLE_CLASSES: [&str; 4] = ["html", "rtf", "image", "files"];
+pub const SKIPPABLE_CLASSES: [&str; 4] = ["html", "rtf", "image", "files"];
 
 /// A list setting given as one value is a list of that value.
 fn as_list(value: &toml::Value) -> &[toml::Value] {

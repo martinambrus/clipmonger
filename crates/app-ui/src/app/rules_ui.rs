@@ -15,6 +15,54 @@ const SKIPPABLE: [(&str, &str); 4] = [
     ("files", "config.rules_skip_files"),
 ];
 
+/// A saved rule in the words of its controls; what no control can show, and
+/// what the user typed, stays as written.
+pub(super) fn words(rule: &Map<String, Value>) -> String {
+    let typed = |value: &Value| {
+        value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_string)
+    };
+    let mut words: Vec<String> = rule.get("app").map(typed).into_iter().collect();
+    match rule.get("store") {
+        None | Some(Value::Bool(true)) => {}
+        Some(Value::Bool(false)) => {
+            words.push(strings::text("config.rules_store_nothing").to_string());
+        }
+        Some(other) => words.push(format!("store {other}")),
+    }
+    let skip: Vec<String> = as_list(rule.get("skip"))
+        .iter()
+        .map(|class| {
+            SKIPPABLE
+                .iter()
+                .find(|(known, _)| class.as_str() == Some(known))
+                .map_or_else(|| typed(class), |(_, id)| strings::text(id).to_string())
+        })
+        .collect();
+    if !skip.is_empty() {
+        let label = strings::text("config.rules_skip");
+        words.push(format!("{label} {}", skip.join(", ")));
+    }
+    words.extend(
+        rule.iter()
+            .filter(|(name, _)| {
+                !["app", "store", "skip", "ignore_patterns"].contains(&name.as_str())
+            })
+            .map(|(name, value)| format!("{name} {}", typed(value))),
+    );
+    // Last, one per line as in their box.
+    let patterns: Vec<String> = as_list(rule.get("ignore_patterns"))
+        .iter()
+        .map(typed)
+        .collect();
+    if !patterns.is_empty() {
+        let label = strings::text("config.rules_patterns");
+        words.push(format!("{label}:\n{}", patterns.join("\n")));
+    }
+    words.join(", ")
+}
+
 /// The rows on screen. They outlive one pass, to hold text that cannot be
 /// saved as it stands.
 #[derive(Debug, Default)]

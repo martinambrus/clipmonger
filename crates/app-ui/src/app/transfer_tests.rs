@@ -363,7 +363,7 @@ fn a_long_change_of_a_list_can_be_read_to_the_end_before_the_yes() {
     for shown in [
         "Added: word 1",
         "Removed: old word",
-        "app bank, store false (position 2)",
+        "bank, Store nothing (position 2)",
     ] {
         assert!(window.shows(shown), "{shown}: {:#?}", window.texts());
     }

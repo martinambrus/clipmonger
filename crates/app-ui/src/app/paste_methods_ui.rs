@@ -1,15 +1,45 @@
 //! The per-program paste table keeps row order visible while editing.
 use crate::strings;
 use clipmonger_core::config::{PasteChord, PasteMethod};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-const CHOICES: &[(PasteMethod, &str)] = &[
-    (PasteMethod::CtrlV, "config.paste_ctrl_v"),
-    (PasteMethod::ShiftInsert, "config.paste_shift_insert"),
-    (PasteMethod::CtrlShiftV, "config.paste_ctrl_shift_v"),
-    (PasteMethod::Type, "config.paste_type"),
-    (PasteMethod::None, "config.paste_none"),
+const CHOICES: &[PasteMethod] = &[
+    PasteMethod::CtrlV,
+    PasteMethod::ShiftInsert,
+    PasteMethod::CtrlShiftV,
+    PasteMethod::Type,
+    PasteMethod::None,
 ];
+
+fn label(method: PasteMethod) -> &'static str {
+    match method {
+        PasteMethod::CtrlV => "config.paste_ctrl_v",
+        PasteMethod::ShiftInsert => "config.paste_shift_insert",
+        PasteMethod::CtrlShiftV => "config.paste_ctrl_shift_v",
+        PasteMethod::Type => "config.paste_type",
+        PasteMethod::None => "config.paste_none",
+    }
+}
+
+/// A saved row in the words of its controls; a method no control can show
+/// stays as written.
+pub(super) fn words(row: &Map<String, Value>) -> String {
+    row.iter()
+        .filter_map(|(name, value)| {
+            let text = value.as_str();
+            let shown = match (name.as_str(), text) {
+                ("app", Some(app)) => app.to_string(),
+                ("chord", Some(chord)) => chord.parse().map_or_else(
+                    |_| chord.to_string(),
+                    |method| strings::text(label(method)).to_string(),
+                ),
+                _ => format!("{name} {value}"),
+            };
+            (!shown.is_empty()).then_some(shown)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
 pub(super) fn editor(ui: &mut egui::Ui, current: &str) -> Option<Value> {
     let mut rows: Vec<PasteChord> = serde_json::from_str(current).unwrap_or_default();
@@ -32,15 +62,11 @@ fn table(ui: &mut egui::Ui, rows: &mut Vec<PasteChord>) -> bool {
                     .changed();
                 let mut method = row.chord.parse().unwrap_or_default();
                 let before = method;
-                let label = CHOICES
-                    .iter()
-                    .find(|(m, _)| *m == method)
-                    .map_or("config.paste_ctrl_v", |(_, label)| *label);
                 egui::ComboBox::from_id_salt("method")
-                    .selected_text(strings::text(label))
+                    .selected_text(strings::text(label(method)))
                     .show_ui(ui, |ui| {
-                        for &(value, label) in CHOICES {
-                            ui.selectable_value(&mut method, value, strings::text(label));
+                        for &value in CHOICES {
+                            ui.selectable_value(&mut method, value, strings::text(label(value)));
                         }
                     });
                 if method != before {

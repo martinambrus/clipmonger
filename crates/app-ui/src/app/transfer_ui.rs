@@ -6,8 +6,11 @@ use std::time::Instant;
 use clipmonger_ipc::proto::IpcError;
 use serde_json::Value;
 
-use super::{settings_ui, PopupApp};
+use super::{paste_methods_ui, rules_ui, settings_ui, PopupApp};
+use crate::chord::{display_chord, parse_popup_chord};
+use crate::config_model::Kind;
 use crate::ipc_bridge::UiCmd;
+use crate::keymap::CONFIG_ACTIONS;
 use crate::strings;
 use crate::theme::ThemeMode;
 use crate::transfer_panel::{unshown_keys, Busy, Checked, Outcome, Panel, Request, POLL_EVERY};
@@ -663,20 +666,28 @@ fn bounded(ui: &mut egui::Ui, salt: (&str, bool), add: impl FnOnce(&mut egui::Ui
         .show(ui, add);
 }
 
-/// An added or removed entry in words, in full.
-fn entry_text(entry: &Value) -> String {
+/// An added or removed entry of the setting `key` in words, in full. What the
+/// user typed stays as typed.
+fn entry_text(key: &str, entry: &Value) -> String {
     let plain = |value: &Value| match value {
         Value::String(text) if !text.is_empty() => text.clone(),
         other => other.to_string(),
     };
+    let kind = crate::config_model::ROWS
+        .iter()
+        .find(|row| row.key.strip_suffix(".*").unwrap_or(row.key) == key)
+        .map(|row| row.kind);
     let value = &entry["value"];
-    let text = match value {
-        Value::Object(fields) => fields
+    let text = match (kind, value) {
+        (Some(Kind::ChordMap), Value::String(binding)) => key_words(binding),
+        (Some(Kind::PasteChords), Value::Object(fields)) => paste_methods_ui::words(fields),
+        (Some(Kind::Rules), Value::Object(fields)) => rules_ui::words(fields),
+        (_, Value::Object(fields)) => fields
             .iter()
             .map(|(name, value)| format!("{name} {}", plain(value)))
             .collect::<Vec<_>>()
             .join(", "),
-        other => plain(other),
+        (_, other) => plain(other),
     };
     match entry["at"].as_u64() {
         Some(at) => strings::text("transfer.entry_at")
@@ -685,6 +696,21 @@ fn entry_text(entry: &Value) -> String {
             .replace("{entry}", &text),
         None => text,
     }
+}
+
+/// A `popup.keys` entry, `action = chord`, as the Keys page words both.
+fn key_words(binding: &str) -> String {
+    let Some((name, chord)) = binding.split_once(" = ") else {
+        return binding.to_string();
+    };
+    let action = if CONFIG_ACTIONS.iter().any(|(known, _)| *known == name) {
+        strings::popup_action(name)
+    } else {
+        name.to_string()
+    };
+    let chord =
+        parse_popup_chord(chord).map_or_else(|_| chord.to_string(), |event| display_chord(&event));
+    format!("{action} = {chord}")
 }
 
 /// An entry's line among those listed at once. A long one is cut, and can be
@@ -718,7 +744,7 @@ fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
     .into_iter()
     .flat_map(|(side, id)| {
         let entries = change[side].as_array().into_iter().flatten();
-        entries.map(move |entry| strings::text(id).replace("{entry}", &entry_text(entry)))
+        entries.map(move |entry| strings::text(id).replace("{entry}", &entry_text(key, entry)))
     })
     .collect();
     let hidden = change["hidden"].as_u64().unwrap_or(0);
@@ -899,9 +925,111 @@ fn export_result(ui: &mut egui::Ui, request: &Request, result: &Value) {
 
 #[cfg(test)]
 mod wording_tests {
-    use super::worded_value;
+    use super::{entry_text, worded_value};
+    use crate::config_model::{Kind, ROWS};
+    use crate::keymap::CONFIG_ACTIONS;
+    use crate::strings;
+    use clipmonger_core::config::{PasteMethod, SKIPPABLE_CLASSES};
     use clipmonger_core::settings_transfer::SETTINGS;
-    use serde_json::json;
+    use serde_json::{json, Value};
+
+    fn entry(key: &str, value: &Value) -> String {
+        entry_text(key, &json!({ "value": value }))
+    }
+
+    /// The words of a string id, which must have some.
+    fn words(id: &str) -> String {
+        assert_ne!(strings::text(id), id);
+        strings::text(id).to_string()
+    }
+
+    /// Every paste method; a new one does not compile until it is here.
+    fn paste_methods() -> impl Iterator<Item = PasteMethod> {
+        std::iter::successors(Some(PasteMethod::CtrlV), |method| match method {
+            PasteMethod::CtrlV => Some(PasteMethod::ShiftInsert),
+            PasteMethod::ShiftInsert => Some(PasteMethod::CtrlShiftV),
+            PasteMethod::CtrlShiftV => Some(PasteMethod::Type),
+            PasteMethod::Type => Some(PasteMethod::None),
+            PasteMethod::None => None,
+        })
+    }
+
+    fn keys_in_words(key: &str) {
+        for (name, _) in CONFIG_ACTIONS {
+            let action = strings::popup_action(name);
+            assert!(action != *name && !action.starts_with("action."), "{name}");
+            assert_eq!(
+                entry(key, &json!(format!("{name} = ctrl+shift+k"))),
+                format!("{action} = Ctrl+Shift+K")
+            );
+        }
+    }
+
+    fn paste_chords_in_words(key: &str) {
+        let shown: Vec<String> = paste_methods()
+            .map(|method| entry(key, &json!({"app": "xterm", "chord": method.as_str()})))
+            .collect();
+        let expected: Vec<String> = [
+            "config.paste_ctrl_v",
+            "config.paste_shift_insert",
+            "config.paste_ctrl_shift_v",
+            "config.paste_type",
+            "config.paste_none",
+        ]
+        .into_iter()
+        .map(|id| format!("xterm, {}", words(id)))
+        .collect();
+        assert_eq!(shown, expected);
+    }
+
+    fn rules_in_words(key: &str) {
+        for class in SKIPPABLE_CLASSES {
+            let label = words(&format!("config.rules_skip_{class}"));
+            assert_eq!(
+                entry(key, &json!({"app": "firefox", "skip": [class]})),
+                format!("firefox, {} {label}", words("config.rules_skip"))
+            );
+        }
+        assert_eq!(
+            entry(
+                key,
+                &json!({"app": "firefox", "store": false, "skip": "html",
+                       "ignore_patterns": ["^skip$", "store"]})
+            ),
+            format!(
+                "firefox, {}, {} {}, {}:\n^skip$\nstore",
+                words("config.rules_store_nothing"),
+                words("config.rules_skip"),
+                words("config.rules_skip_html"),
+                words("config.rules_patterns"),
+            )
+        );
+    }
+
+    #[test]
+    fn every_fixed_value_in_a_list_entry_is_shown_in_its_words() {
+        for &key in SETTINGS {
+            let row = ROWS
+                .iter()
+                .find(|row| row.key.strip_suffix(".*").unwrap_or(row.key) == key);
+            let Some(row) = row else {
+                assert_eq!(key, "ui.theme", "a setting without a row");
+                continue;
+            };
+            // Exhaustive: a new kind of control has to say what it shows.
+            match row.kind {
+                Kind::ChordMap => keys_in_words(key),
+                Kind::PasteChords => paste_chords_in_words(key),
+                Kind::Rules => rules_in_words(key),
+                // One value, covered by the test above.
+                Kind::Enum | Kind::Bool | Kind::Int | Kind::Chord | Kind::OptionalChord => {}
+                // Text the user typed.
+                Kind::Text | Kind::StringList | Kind::PatternList => {
+                    assert_eq!(entry(key, &json!("paste = html")), "paste = html", "{key}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_choice_of_a_setting_is_shown_in_its_words() {
