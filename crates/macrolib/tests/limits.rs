@@ -227,3 +227,20 @@ fn injection_a_broken_run_tag_refuses_instead_of_running_its_line() {
         assert!(rec.actions().is_empty(), "{source}");
     }
 }
+
+#[test]
+fn the_named_key_commands_hold_what_each_system_uses() {
+    let program = parse("[SELECTALL][CUT][SELECTLEFT][SELECTRIGHT][KEY=\"010041\"]");
+    let names = |mac| {
+        program
+            .keys(mac)
+            .map(|(_, m)| (m.ctrl, m.alt, m.shift, m.meta))
+            .collect::<Vec<_>>()
+    };
+    let ctrl = (true, false, false, false);
+    let words = (true, false, true, false);
+    assert_eq!(names(false), [ctrl, ctrl, words, words, ctrl]);
+    let command = (false, false, false, true);
+    let words = (false, true, true, false);
+    assert_eq!(names(true), [command, command, words, words, ctrl]);
+}

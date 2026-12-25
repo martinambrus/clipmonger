@@ -290,20 +290,14 @@ impl Program {
     }
 
     /// The keys the key commands press, so that all can be checked before the
-    /// first one is sent.
-    pub fn keys(&self) -> impl Iterator<Item = (Key, Mods)> + '_ {
-        let ctrl = Mods {
-            ctrl: true,
-            ..Mods::default()
-        };
-        let words = Mods {
-            shift: true,
-            ..ctrl
-        };
+    /// first one is sent. `mac` as in [`Mods::command`].
+    pub fn keys(&self, mac: bool) -> impl Iterator<Item = (Key, Mods)> + '_ {
+        let command = Mods::command(false, mac);
+        let words = Mods::command(true, mac);
         self.steps.iter().filter_map(move |step| match step {
             Step::Key(key, mods, _) => Some((*key, *mods)),
-            Step::SelectAll => Some((Key::Char('A'), ctrl)),
-            Step::Cut => Some((Key::Char('X'), ctrl)),
+            Step::SelectAll => Some((Key::Char('A'), command)),
+            Step::Cut => Some((Key::Char('X'), command)),
             Step::SelectWordLeft(_) => Some((Key::Left, words)),
             Step::SelectWordRight(_) => Some((Key::Right, words)),
             _ => None,

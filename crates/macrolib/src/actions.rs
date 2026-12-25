@@ -50,6 +50,20 @@ pub struct Mods {
     pub meta: bool,
 }
 
+impl Mods {
+    /// What the key commands with names of their own hold: `[SELECTALL]` and
+    /// `[CUT]`, or with `words` those that select words.
+    #[must_use]
+    pub fn command(words: bool, mac: bool) -> Self {
+        Self {
+            ctrl: !mac,
+            alt: words && mac,
+            shift: words,
+            meta: !words && mac,
+        }
+    }
+}
+
 /// A Clipmonger window a macro can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Window {

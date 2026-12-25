@@ -709,7 +709,21 @@ fn a_macro_that_presses_one_of_our_hotkeys_is_refused() {
         .unwrap();
     // Ctrl+Shift+S, and the popup's own.
     desk.state.config.lock().unwrap().popup.hotkey = "ctrl+alt+h".into();
-    for body in [r#"a[KEY="011053"]"#, r#"a[KEY="110048"]"#] {
+    // The pretend window copies with Ctrl+C, a test on macOS with Cmd+C.
+    for hotkey in ["ctrl+c", "cmd+c"] {
+        desk.state
+            .handle(
+                "permanent.create",
+                &json!({"group": "Work", "name": hotkey, "body": "x", "hotkey": hotkey}),
+            )
+            .unwrap();
+    }
+    for body in [
+        r#"a[KEY="011053"]"#,
+        r#"a[KEY="110048"]"#,
+        "a[COPY]",
+        "a[COPYWAIT]",
+    ] {
         assert_eq!(desk.exec(body).expect_err(body).code, "own_hotkey");
         let reply = desk
             .state

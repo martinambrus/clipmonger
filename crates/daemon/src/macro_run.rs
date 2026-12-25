@@ -16,6 +16,7 @@ use clipmonger_macrolib::{
     RefusalCode, RunOutput, RunSpec, Stop, Window,
 };
 use clipmonger_platform::keys::{self, KeyStroke};
+use clipmonger_platform::paste_policy::PasteMethod;
 use serde_json::{json, Value};
 
 use super::macro_approval as approval;
@@ -334,20 +335,15 @@ fn stroke(key: Key, mods: Mods) -> KeyStroke {
 
 /// The key commands that have their own names differ on macOS.
 fn command_stroke(key: Key, words: bool) -> KeyStroke {
-    let mac = cfg!(target_os = "macos");
-    let mut mods = keys::Mods::default();
-    if words {
-        mods.shift = true;
-        mods.alt = mac;
-        mods.ctrl = !mac;
-    } else {
-        mods.super_key = mac;
-        mods.ctrl = !mac;
-    }
-    KeyStroke {
-        key: key_name(key),
-        mods,
-    }
+    stroke(key, Mods::command(words, cfg!(target_os = "macos")))
+}
+
+/// Every key the key commands of `program` send here.
+fn strokes_of(program: &Program) -> Vec<KeyStroke> {
+    program
+        .keys(cfg!(target_os = "macos"))
+        .map(|(key, mods)| stroke(key, mods))
+        .collect()
 }
 
 fn text_payload(text: &str) -> Payloads {
@@ -1214,10 +1210,7 @@ impl DaemonState {
             #[cfg(not(test))]
             let made = macro_target::platform_target(&state, window, picked);
             let mut made = made?;
-            let strokes: Vec<KeyStroke> = program
-                .keys()
-                .map(|(key, mods)| stroke(key, mods))
-                .collect();
+            let strokes = strokes_of(&program);
             made.check(
                 &state,
                 &Demands {
@@ -1528,10 +1521,11 @@ impl DaemonState {
             .map(|problem| refusal(problem.code))
             .or_else(|| self.program_refusal(&program, shell))
             .or_else(|| {
-                let strokes: Vec<KeyStroke> = program
-                    .keys()
-                    .map(|(key, mods)| stroke(key, mods))
-                    .collect();
+                let mut strokes = strokes_of(&program);
+                if program.needs().copy_chord {
+                    // A run asks its window; most programs copy with this.
+                    strokes.push(keys::copy_chord(PasteMethod::CtrlV));
+                }
                 self.refuse_own_hotkeys(&strokes).err()
             });
         let reply = |actions: Vec<Value>, text: &str, refused: Option<Fail>, stop: Option<Stop>| {
