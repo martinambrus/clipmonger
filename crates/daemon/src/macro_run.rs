@@ -692,13 +692,13 @@ impl Run {
         let cancel = Arc::clone(&self.cancel);
         let keep = || !cancel.load(Ordering::SeqCst);
         let pasted = self.step(|target, state| target.paste(state, payloads, &keep));
+        // A paste that failed may have pressed the chord already.
+        self.pasted_at = Some(Instant::now());
+        self.written_at = self.pasted_at;
         if pasted.is_err() {
             self.cancelled()?;
         }
-        pasted?;
-        self.pasted_at = Some(Instant::now());
-        self.written_at = self.pasted_at;
-        Ok(())
+        pasted
     }
 
     fn send(&mut self, strokes: &[KeyStroke]) -> Result<(), Stop> {
