@@ -376,6 +376,10 @@ fn popup(scale: f32, sets: bool) -> BTreeSet<String> {
         "command": format!("a-program {}", "--a-long-option=/a/long/path ".repeat(40)),
     })));
     rig.check(&format!("popup {layout} macro question"));
+    rig.push(UiEvent::MacroConfirm(json!({
+        "id": "a", "name": name, "alert": "a long message of a script ".repeat(70),
+    })));
+    rig.check(&format!("popup {layout} macro alert"));
 
     let mut rig = Rig::new(WindowKind::Popup, scale, sets);
     rig.fill();
@@ -471,6 +475,26 @@ fn macros(rig: &mut Rig) {
     });
     rig.check("settings macro editor");
 
+    rig.config(|c| {
+        let draft = c.perm_vm.draft.as_mut().expect("a draft");
+        draft.js = "alert('a long line of script');".repeat(8);
+        draft.js_on = false;
+    });
+    rig.check("settings macro editor with a script");
+    rig.click(
+        strings::text("macro.script_insert"),
+        egui::PointerButton::Primary,
+    );
+    rig.check("settings script insert menu");
+    rig.key(egui::Key::Escape);
+    rig.click(
+        strings::text("macro.script_examples"),
+        egui::PointerButton::Primary,
+    );
+    rig.check("settings script examples menu");
+    rig.key(egui::Key::Escape);
+    rig.config(|c| c.perm_vm.draft.as_mut().expect("a draft").js.clear());
+
     for (section, commands) in clipmonger_app_ui::macro_editor::INSERTS {
         rig.click(strings::text("macro.insert"), egui::PointerButton::Primary);
         rig.check("settings insert menu");
@@ -491,7 +515,7 @@ fn macros(rig: &mut Rig) {
     rig.check("settings examples menu");
     rig.key(egui::Key::Escape);
 
-    let tag = rig.config(|c| match c.perm_editor.test(body, false) {
+    let tag = rig.config(|c| match c.perm_editor.test(body, "", false) {
         UiCmd::MacroTest { tag, .. } => tag,
         other => panic!("{other:?}"),
     });

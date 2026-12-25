@@ -777,3 +777,141 @@ fn a_small_popup_keeps_cancel_and_run_inside_it() {
         );
     }
 }
+
+fn alert(rig: &mut Rig, text: &str) {
+    rig.push(
+        "macro.confirm",
+        json!({"id": "q1", "name": "Sorter", "alert": text}),
+    );
+}
+
+#[test]
+fn an_alert_is_a_message_with_its_control_characters_written_out() {
+    let mut rig = Rig::new(true);
+    alert(&mut rig, "Delete it?\r\nReally\u{202E}");
+    for part in [
+        "Message from a macro",
+        "Sorter",
+        "Delete it?\nReally<U+202E>",
+        "Stop the macro",
+        "OK",
+    ] {
+        assert!(rig.shows(part), "{part}: {:?}", rig.painted());
+    }
+    assert!(!rig.shows("Run a program?"), "{:?}", rig.painted());
+}
+
+#[test]
+fn ok_of_an_alert_takes_a_click_only_after_the_delay() {
+    let mut rig = Rig::new(true);
+    alert(&mut rig, "Sure?");
+    rig.click("OK", egui::PointerButton::Primary);
+    assert_eq!(rig.requests("macro.confirm_answer"), Vec::<Value>::new());
+    rig.wait(ARMED);
+    rig.click("OK", egui::PointerButton::Primary);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(true));
+    assert!(!rig.open_now());
+}
+
+#[test]
+fn ok_of_an_alert_has_the_focus_and_enter_waits_for_the_delay() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut rig = Rig::new(true);
+        alert(&mut rig, "Sure?");
+        rig.key(key);
+        assert_eq!(
+            rig.requests("macro.confirm_answer"),
+            Vec::<Value>::new(),
+            "{key:?}"
+        );
+        rig.wait(ARMED);
+        rig.key(key);
+        assert_eq!(
+            rig.requests("macro.confirm_answer"),
+            answer(true),
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
+fn escape_and_the_stop_button_stop_the_macro_at_once() {
+    let mut rig = Rig::new(true);
+    alert(&mut rig, "Sure?");
+    rig.key(egui::Key::Escape);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(false));
+
+    let mut rig = Rig::new(true);
+    alert(&mut rig, "Sure?");
+    rig.click("Stop the macro", egui::PointerButton::Primary);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(false));
+}
+
+#[test]
+fn enter_on_the_focused_stop_button_stops() {
+    let mut rig = Rig::new(true);
+    alert(&mut rig, "Sure?");
+    rig.wait(ARMED);
+    rig.input.push(egui::Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    rig.frame();
+    rig.key(egui::Key::Enter);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(false));
+}
+
+/// Pins what the question about a program already does.
+#[test]
+fn an_alert_closes_when_the_macro_ends() {
+    let mut rig = Rig::new(true);
+    alert(&mut rig, "Sure?");
+    rig.state("stopped", Some("cancelled"));
+    assert!(!rig.shows("Sure?"), "{:?}", rig.painted());
+    assert!(!rig.open_now());
+    assert_eq!(rig.requests("macro.confirm_answer"), Vec::<Value>::new());
+}
+
+#[test]
+fn the_question_about_a_declared_command_says_what_the_script_does_with_it() {
+    let mut rig = Rig::new(true);
+    rig.push(
+        "macro.confirm",
+        json!({"id": "q1", "name": "Sorter", "command": "sort", "shell": false,
+            "input": false, "output": "script", "declared": true}),
+    );
+    for part in [
+        "The script can give it text on its input.",
+        "Its output goes back to the script. It is ended after 30 seconds.",
+    ] {
+        assert!(rig.shows(part), "{part}: {:?}", rig.painted());
+    }
+    assert!(!rig.shows("stays open"), "{:?}", rig.painted());
+}
+
+#[test]
+fn a_script_failure_says_where_it_was() {
+    let mut rig = Rig::new(true);
+    rig.open();
+    rig.push(
+        "macro.state",
+        json!({"state": "failed", "code": "script_type", "message": "daemon words",
+            "name": "Sorter", "line": 3, "column": 5}),
+    );
+    assert!(rig.shows("Script line 3, column 5"), "{:?}", rig.painted());
+}
+
+/// A hidden window draws nothing, so the focus of the form before is still
+/// there when the next one appears.
+#[test]
+fn ok_has_the_focus_also_after_the_question_about_a_program() {
+    let mut rig = Rig::new(true);
+    rig.ask("sort");
+    alert(&mut rig, "Sure?");
+    rig.wait(ARMED);
+    rig.key(egui::Key::Space);
+    assert_eq!(rig.requests("macro.confirm_answer"), answer(true));
+}

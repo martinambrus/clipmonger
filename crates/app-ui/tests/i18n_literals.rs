@@ -205,6 +205,36 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         r"[RUN INPUT=CLIPBOARD OUTPUT=CLIPBOARD]sort[ENDRUN]",
         "macro command, typed as it is in every language",
     ),
+    (
+        "macro_editor.rs",
+        r#"[RUN NAME=\"name\"]command[ENDRUN]"#,
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"[RUN NAME=\"name\" OUTPUT=SCRIPT]command[ENDRUN]"#,
+        "macro command, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"setClipboard(\"text\")"#,
+        "script call, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"run(\"name\", \"input\")"#,
+        "script call, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"alert(\"message\")"#,
+        "script call, typed as it is in every language",
+    ),
+    (
+        "macro_editor.rs",
+        r#"paste(\"text\")"#,
+        "script call, typed as it is in every language",
+    ),
 ];
 
 #[derive(Debug, Clone, PartialEq)]

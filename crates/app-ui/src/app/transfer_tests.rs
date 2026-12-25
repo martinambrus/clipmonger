@@ -199,6 +199,8 @@ fn a_clip_listed_without_its_body_is_not_offered_for_editing() {
         body: "typed".into(),
         kind: clipmonger_core::model::PermanentKind::Paste,
         run_in_shell: false,
+        js: String::new(),
+        js_on: true,
     });
     assert!(state.perm_vm.validate_draft().is_err());
 }
