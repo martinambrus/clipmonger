@@ -51,6 +51,8 @@ pub struct ConfigWindowState {
     pub perm_editor: macro_editor::EditorState,
     /// The Databases tab is asking to confirm "Clear history".
     pub clear_history_confirm: bool,
+    /// A Wayland session: no window can be docked and no pointer read.
+    pub wayland: bool,
     /// The daemon runs portable, where Start on login is unavailable.
     pub autostart_portable: bool,
     /// The monitors the runner sees, for `bar.monitor`.
@@ -127,6 +129,7 @@ impl ConfigWindowState {
             perm_confirm_delete: None,
             perm_editor: macro_editor::EditorState::default(),
             clear_history_confirm: false,
+            wayland: crate::bar::wayland_session(),
             autostart_portable: false,
             monitor_names: Vec::new(),
             paste_select_unavailable: false,
@@ -238,28 +241,30 @@ fn language_name(tag: &str) -> Cow<'_, str> {
         })
 }
 
+/// What a stored screen name is called; the empty one is the main screen.
+fn monitor_label(name: &str) -> String {
+    if name.is_empty() {
+        strings::text("bar.main_screen").to_string()
+    } else {
+        // Windows names screens as devices: \\.\DISPLAY1.
+        name.trim_start_matches(r"\\.\").to_string()
+    }
+}
+
 /// The screens to put the bar on: the main one, those the runner sees, and
 /// the stored one while it is unplugged. The new choice, if one was made.
 fn monitor_combo(ui: &mut egui::Ui, stored: &str, names: &[String]) -> Option<String> {
-    let label = |name: &str| {
-        if name.is_empty() {
-            strings::text("bar.main_screen").to_string()
-        } else {
-            // Windows names screens as devices: \\.\DISPLAY1.
-            name.trim_start_matches(r"\\.\").to_string()
-        }
-    };
     let absent = (!stored.is_empty() && !names.iter().any(|name| name == stored))
         .then(|| stored.to_string());
     let mut picked = stored.to_string();
     egui::ComboBox::from_id_salt("cfg_bar_monitor")
-        .selected_text(label(stored))
+        .selected_text(monitor_label(stored))
         .show_ui(ui, |ui| {
             for name in std::iter::once(String::new())
                 .chain(names.iter().cloned())
                 .chain(absent)
             {
-                let text = label(&name);
+                let text = monitor_label(&name);
                 ui.selectable_value(&mut picked, name, text);
             }
         });
@@ -619,14 +624,14 @@ pub fn render_config_viewport(
                         }
                     }
                     let focus_field = config.focus_field.take();
-                    let no_bar = crate::bar::wayland_session();
+                    let wayland = config.wayland;
                     for (heading, key, kind, label, current, _dirty) in &rows {
                         if let Some(heading) = heading {
                             ui.heading(strings::text(heading));
                         }
                         // Neither can a Wayland program read the pointer.
                         let edge = key.starts_with("popup.edge_");
-                        if no_bar && (edge || key.starts_with("bar.")) {
+                        if wayland && (edge || key.starts_with("bar.")) {
                             // Greyed: the sentence under the first row says why.
                             ui.add_enabled_ui(false, |ui| {
                                 if *kind == config_model::Kind::Bool {
@@ -634,10 +639,10 @@ pub fn render_config_viewport(
                                     ui.checkbox(&mut flag, label.as_str());
                                 } else {
                                     ui.label(label);
-                                    let mut text = if key == "popup.edge_trigger" {
-                                        choice_label(key, current).into_owned()
+                                    let mut text = if key == "bar.monitor" {
+                                        monitor_label(current)
                                     } else {
-                                        current.clone()
+                                        choice_label(key, current).into_owned()
                                     };
                                     ui.text_edit_singleline(&mut text);
                                 }

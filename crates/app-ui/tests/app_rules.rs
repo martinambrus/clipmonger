@@ -8660,3 +8660,41 @@ fn program_placement_stays_over_the_window_through_the_qr_view_and_a_dpi_change(
         vec![egui::pos2(expected.x / 2.0, expected.y / 2.0)]
     );
 }
+
+// Under Wayland the bar's and the screen edge's rows are greyed: they still
+// name their choices, and say why they are not available.
+#[test]
+fn greyed_wayland_rows_name_their_choices() {
+    let mut rig = Rig::closed();
+    rig.app.config().lock().expect("settings").wayland = true;
+    rig.push(config_reply(
+        &json!({"bar": {"edge": "bottom", "monitor": ""},
+        "popup": {"edge_trigger": "top_left"}}),
+    ));
+    rig.tick();
+    rig.tray(&[TrayAction::OpenConfig]);
+    rig.tick();
+    for (filter, shown, stored, reason) in [
+        ("bar.edge", "Bottom", "bottom", None),
+        ("bar.", "Main screen", "bottom", Some("config.bar_wayland")),
+        (
+            "popup.edge_trigger",
+            "Top left corner",
+            "top_left",
+            Some("config.edge_wayland"),
+        ),
+    ] {
+        rig.app.config().lock().expect("settings").filter = filter.to_string();
+        rig.show_settings();
+        let texts = rig.show_settings().texts;
+        assert!(texts.iter().any(|text| text == shown), "{shown}: {texts:?}");
+        assert!(
+            !texts.iter().any(|text| text == stored),
+            "{stored}: {texts:?}"
+        );
+        if let Some(reason) = reason {
+            let reason = clipmonger_app_ui::strings::text(reason);
+            assert!(texts.iter().any(|text| *text == reason), "{texts:?}");
+        }
+    }
+}
