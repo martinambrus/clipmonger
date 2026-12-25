@@ -1,13 +1,17 @@
 //! Clipboard-only feedback through the UI's existing tray icon.
 use crate::tray_identity::{self, Address, Claim, Identity};
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use windows::core::{GUID, HSTRING};
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::Mutex;
+use windows::core::{w, GUID, HSTRING};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_GUID, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW,
+    DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_GUID, NIF_INFO, NIF_TIP, NIIF_INFO,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
+use windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
 
 /// Upper half of every tray identity: the ASCII bytes of "clipmong".
 const TRAY_GUID_PREFIX: u128 = 0x636c_6970_6d6f_6e67 << 64;
@@ -91,11 +95,46 @@ pub fn delete_stale_icon() {
 
 static TRAY_WINDOW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 static TRAY_HAS_GUID: AtomicBool = AtomicBool::new(false);
+/// The tooltip last asked for, and the message Explorer sends as it restarts.
+static TIP: Mutex<String> = Mutex::new(String::new());
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
-/// Retain the handle while the launcher retains the tray icon.
+/// Retain the handle while the launcher retains the tray icon. Call on the
+/// thread that owns the window.
 pub fn set_tray_window(hwnd: *mut std::ffi::c_void, identity: Identity) {
     TRAY_HAS_GUID.store(identity == Identity::Guid, Ordering::Relaxed);
     TRAY_WINDOW.store(hwnd, Ordering::Relaxed);
+    // SAFETY: the name is a literal; the window is the live tray window of
+    // this thread and the procedure lives as long as the program.
+    #[allow(unsafe_code)]
+    unsafe {
+        let message = RegisterWindowMessageW(w!("TaskbarCreated"));
+        TASKBAR_CREATED.store(message, Ordering::Relaxed);
+        let _ = SetWindowSubclass(HWND(hwnd), Some(keep_tip), 1, 0);
+    }
+}
+
+/// tray-icon adds its icon again after an Explorer restart with the tooltip it
+/// was built with, knowing nothing of [`set_tip`]: give it the last one.
+#[allow(unsafe_code)]
+unsafe extern "system" fn keep_tip(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    // SAFETY: the arguments are those the window was just called with.
+    let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    if message != 0 && message == TASKBAR_CREATED.load(Ordering::Relaxed) {
+        // After the call above, which is where the icon is added.
+        let tip = TIP.lock().map(|tip| tip.clone()).unwrap_or_default();
+        if !tip.is_empty() {
+            change_icon(|hwnd, address| tip_data(hwnd, address, &tip));
+        }
+    }
+    result
 }
 
 /// A change to the icon at `address`, still without anything to change.
@@ -172,6 +211,9 @@ pub fn show(message: &str) {
 /// Set the icon's tooltip. tray-icon's own `set_tooltip` leaves the GUID out,
 /// so the shell refuses it for an icon that was added with one.
 pub fn set_tip(tip: &str) {
+    if let Ok(mut last) = TIP.lock() {
+        tip.clone_into(&mut last);
+    }
     change_icon(|hwnd, address| tip_data(hwnd, address, tip));
 }
 
