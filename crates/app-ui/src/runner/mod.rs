@@ -3,6 +3,7 @@
 //! context. App logic runs on every pass, visible or hidden; the ui runs only
 //! while the window is shown.
 
+mod drag;
 #[cfg(test)]
 mod focus_tests;
 pub mod geometry;
@@ -126,6 +127,15 @@ pub trait App {
     fn placement_anchor(&self) -> Option<crate::placement::Anchor> {
         None
     }
+
+    /// The popup is being dragged: it is sampled until that is over.
+    fn popup_dragging(&self) -> bool {
+        false
+    }
+
+    /// Where the dragged popup is, in desktop coordinates (`None` where a
+    /// client cannot know), and whether the drag is over.
+    fn popup_drag(&mut self, _position: Option<(i32, i32)>, _over: bool) {}
 
     /// Provide fresh desktop context snapshot.
     fn provide_desktop_context(&mut self, _ctx: crate::placement::DesktopContext) {}
@@ -692,6 +702,9 @@ fn run_slot_pass<A: App>(app: &mut A, slot: &mut Slot, kind: WindowKind, paintab
         fresh.viewports = std::iter::once((ViewportId::ROOT, host.info.clone())).collect();
         host.info.events.clear();
         raw.append(fresh);
+        if kind == WindowKind::Popup {
+            drag::poll(app, &host.window, host.frame_throttle, &ctx, &mut raw);
+        }
     }
     let commands = if paintable {
         let output = ctx.run_ui(raw, |ui| {
@@ -737,11 +750,13 @@ fn run_slot_pass<A: App>(app: &mut A, slot: &mut Slot, kind: WindowKind, paintab
         }
         output.viewport_commands.remove(&ViewportId::ROOT)
     };
-    let allowed: Vec<_> = commands
-        .unwrap_or_default()
-        .into_iter()
-        .filter(window::allows)
-        .collect();
+    let commands = commands.unwrap_or_default();
+    if drag::asked(kind, &commands) {
+        if let Some(host) = slot.host.as_ref() {
+            drag::start(app, &host.window, host.frame_throttle);
+        }
+    }
+    let allowed: Vec<_> = commands.into_iter().filter(window::allows).collect();
     if !allowed.is_empty() {
         if let Some(host) = slot.host.as_mut() {
             release_size_hints(host, &allowed);
@@ -1360,6 +1375,18 @@ impl<A: App> Runner<A> {
         }
     }
 
+    /// An event of the popup window may end a drag of it.
+    fn drag_event(&mut self, event: &WindowEvent, now: Instant) {
+        let (Some(app), Some(host)) = (self.app.as_mut(), self.popup.host.as_ref()) else {
+            return;
+        };
+        let wayland = host.frame_throttle;
+        let input = &mut self.popup.pending_raw;
+        if drag::window_event(app, event, wayland, &self.popup.ctx, input) {
+            self.popup.deadline.at(now);
+        }
+    }
+
     fn settings_geometry(&mut self, lifecycle: geometry::Lifecycle) {
         let window = self
             .settings
@@ -1430,12 +1457,18 @@ fn desktop_context_from_snapshot(
     anchor: Option<crate::placement::Anchor>,
 ) -> crate::placement::DesktopContext {
     let monitors: Vec<_> = raw_monitors.iter().map(|(rect, _)| *rect).collect();
-    // macOS reports other programs' windows in points.
-    let anchor = anchor.and_then(|anchor| {
-        crate::placement::resolve_anchor(anchor, raw_monitors, cfg!(target_os = "macos"))
-    });
+    // A client that cannot place itself has no use for an anchor: it would only
+    // bound the popup's height. macOS reports windows and keeps spots in points.
+    let anchor = anchor
+        .filter(|_| supports_global_position)
+        .and_then(|anchor| {
+            crate::placement::resolve_anchor(anchor, raw_monitors, cfg!(target_os = "macos"))
+        });
     let destination = match anchor {
-        Some(crate::placement::Anchor::Window(_, monitor)) => monitor,
+        Some(
+            crate::placement::Anchor::Window(_, monitor)
+            | crate::placement::Anchor::Spot(_, monitor),
+        ) => monitor,
         None => crate::placement::destination_monitor(
             cursor,
             &monitors,
@@ -1655,6 +1688,9 @@ impl<A: App> ApplicationHandler<UserEvent> for Runner<A> {
                 .app
                 .as_ref()
                 .is_some_and(|app| app.preserve_native_super(kind));
+            if kind == WindowKind::Popup {
+                self.drag_event(&event, now);
+            }
             let app = self.app.as_ref();
             let slot = match kind {
                 WindowKind::Popup => Some(&mut self.popup),

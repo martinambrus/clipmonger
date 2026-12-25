@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { overWindow, placePopup, popupHeight } from '../src/placement.js';
+import { atSpot, overWindow, placePopup, popupHeight } from '../src/placement.js';
 
 const area = { x: 0, y: 27, width: 1920, height: 1053 };
 
@@ -51,4 +51,15 @@ test('a window outside the work area is no anchor', () => {
 
 test('program placement without a window is the centre', () => {
   assert.deepEqual(placePopup('program', [10, 10], area, [480, 360]), [720, 373]);
+});
+
+test('last placement clamps the spot into the nearest work area', () => {
+  const left = { x: -2560, y: -360, width: 2560, height: 1440 };
+  const areas = [area, left];
+  assert.deepEqual(atSpot([-2000, 0], areas, [480, 360]), [-2000, 0]);
+  assert.deepEqual(atSpot([1900, 1070], areas, [480, 360]), [1440, 720]);
+  assert.deepEqual(atSpot([-9000, -9000], areas, [480, 360]), [-2560, -360]);
+  assert.deepEqual(atSpot([100, 5000], areas, [480, 360]), [100, 720]);
+  assert.equal(atSpot([100, 5000], [], [480, 360]), null);
+  assert.deepEqual(placePopup('last', [10, 10], area, [480, 360]), [720, 373]);
 });

@@ -49,6 +49,7 @@ test('config merge: defaults on empty, partial overrides keep other defaults', (
     assert.equal(mergeConfig({ config: { popup: { placement: 'center' } } }).popup.placement, 'center');
     assert.equal(mergeConfig({ config: { popup: { placement: 'caret' } } }).popup.placement, 'cursor');
     assert.equal(mergeConfig({ config: { popup: { placement: 'program' } } }).popup.placement, 'program');
+    assert.equal(mergeConfig({ config: { popup: { placement: 'last' } } }).popup.placement, 'last');
     assert.equal(mergeConfig({ monitor: { max_bytes: -5 } }).monitor.max_bytes, DEFAULT_MAX_BYTES);
 });
 test('a copy noticed after the focus moved to the popup keeps its source', () => {

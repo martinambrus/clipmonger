@@ -126,6 +126,14 @@ struct Footer {
     /// "Cancel" beside the paste queue count.
     cancel_queue: bool,
     clear_refused: bool,
+    /// The blank part of the footer was dragged.
+    drag: bool,
+}
+
+/// A button of the footer. It takes drags too, so that one starting on it
+/// does not move the popup.
+fn footer_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(text).sense(egui::Sense::click_and_drag()))
 }
 
 /// How a clip row was clicked.
@@ -795,8 +803,10 @@ impl PopupApp {
                 footer.notice_shown = true;
                 ui.label(strings::text("update.notice"));
                 ui.horizontal(|ui| {
-                    footer.notice_ok = ui.button(strings::text("update.notice_ok")).clicked();
-                    footer.notice_off = ui.button(strings::text("update.notice_off")).clicked();
+                    footer.notice_ok =
+                        footer_button(ui, strings::text("update.notice_ok")).clicked();
+                    footer.notice_off =
+                        footer_button(ui, strings::text("update.notice_off")).clicked();
                 });
                 if let Some((_, message)) = &self.update_notice_error {
                     ui.colored_label(ui.visuals().error_fg_color, message);
@@ -806,7 +816,7 @@ impl PopupApp {
         if let Some(release) = &self.update {
             ui.horizontal_wrapped(|ui| {
                 ui.label(strings::text("update.available").replace("{version}", &release.version));
-                if ui.button(strings::text("update.download")).clicked() {
+                if footer_button(ui, strings::text("update.download")).clicked() {
                     footer.download = Some(release.url.clone());
                 }
             });
@@ -858,18 +868,18 @@ impl PopupApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(self.vm.status_line());
             if self.vm.clear_offered() {
-                footer.clear_refused = ui
-                    .small_button(strings::text("popup.clear_clipboard"))
-                    .clicked();
+                let clear = egui::Button::new(strings::text("popup.clear_clipboard")).small();
+                footer.clear_refused = ui.add(clear.sense(egui::Sense::click_and_drag())).clicked();
             }
         });
         if self.queue_left > 0 {
             ui.horizontal(|ui| {
                 ui.label(strings::counted("popup.queue_left", self.queue_left));
-                footer.cancel_queue = ui.button(strings::text("popup.queue_cancel")).clicked();
+                footer.cancel_queue =
+                    footer_button(ui, strings::text("popup.queue_cancel")).clicked();
             });
         }
-        footer.settings = ui.button(strings::text("config.open_config")).clicked();
+        footer.settings = footer_button(ui, strings::text("config.open_config")).clicked();
         footer
     }
 
@@ -1460,13 +1470,29 @@ impl PopupApp {
                     }
                 }
             }
+            // Under the footer's buttons, which are added later and so win.
+            let below = ui.clip_rect();
+            let handle = ui.interact(
+                egui::Rect::from_min_max(
+                    egui::pos2(below.left(), full_rect.bottom() - footer_height),
+                    below.max,
+                ),
+                ui.scope_id().with("popup_drag"),
+                egui::Sense::DRAG,
+            );
             let mut footer = ui.new_child(egui::UiBuilder::new().id_salt("popup_footer").max_rect(
                 egui::Rect::from_min_max(
                     egui::pos2(full_rect.left(), full_rect.bottom() - footer_height),
                     full_rect.max,
                 ),
             ));
+            // A selectable label would take the drag for itself.
+            footer.style_mut().interaction.selectable_labels = false;
             footer_actions = self.render_footer(&mut footer);
+            footer_actions.drag = handle.drag_started_by(egui::PointerButton::Primary);
+            if handle.hovered() || handle.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
             ui.expand_to_include_rect(footer.min_rect());
         });
         if let Some(thumbs) = &mut self.thumbnails {
@@ -1514,6 +1540,9 @@ impl PopupApp {
             }
         } else if next_page {
             self.read_next_page();
+        }
+        if footer_actions.drag {
+            self.start_drag(ui.ctx());
         }
         if footer_actions.clear_refused {
             self.send(ipc_bridge::UiCmd::ClearRefused);

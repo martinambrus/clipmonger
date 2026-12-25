@@ -18,6 +18,7 @@ pub mod opener;
 pub mod permanents;
 pub mod placement;
 pub mod popup;
+pub mod popup_position;
 pub mod profile_connection;
 pub mod push;
 #[cfg(feature = "gui")]
