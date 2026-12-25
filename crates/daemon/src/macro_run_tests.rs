@@ -33,6 +33,11 @@ struct World {
     note_returns: bool,
     /// Log each time the window is made ready.
     note_ready: bool,
+    /// Set for a window that tells: it has a paste once asked this often.
+    reads_after: Option<u32>,
+    polls_left: u32,
+    /// When each entry of the log was made.
+    times: Vec<Instant>,
 }
 
 impl World {
@@ -41,6 +46,12 @@ impl World {
             self.unfocused = true;
         }
         self.log.push(entry);
+        self.times.push(Instant::now());
+    }
+
+    fn when(&self, entry: &str) -> Instant {
+        let at = self.log.iter().position(|logged| logged == entry);
+        self.times[at.unwrap_or_else(|| panic!("no {entry} in {:?}", self.log))]
     }
 }
 
@@ -136,7 +147,26 @@ impl MacroTarget for Fake {
         world.clipboard.clone_from(&text);
         world.expected.clone_from(&text);
         world.note(format!("paste {text}"));
+        world.polls_left = world.reads_after.unwrap_or(0);
         Ok(())
+    }
+
+    fn tells_reads(&self) -> bool {
+        world(&self.0).reads_after.is_some()
+    }
+
+    fn paste_taken(&mut self, _: &DaemonState) -> bool {
+        let mut world = world(&self.0);
+        if world.reads_after.is_none() {
+            return false;
+        }
+        if world.polls_left > 0 {
+            world.polls_left -= 1;
+            if world.polls_left == 0 {
+                world.note("read".to_string());
+            }
+        }
+        world.polls_left == 0
     }
 
     fn settle(&mut self, _: &DaemonState) {}
@@ -239,6 +269,14 @@ fn report(state: &DaemonState, text: &str, sensitive: bool) {
 fn configure(state: &DaemonState, restore: bool) {
     let mut config = clipmonger_core::Config::default();
     config.popup.delivery_dwell_ms = 10;
+    config.popup.restore_clipboard = restore;
+    state.set_config(config);
+}
+
+/// As [`configure`], with a paste given `dwell` milliseconds to be read.
+fn configure_dwell(state: &DaemonState, restore: bool, dwell: u64) {
+    let mut config = clipmonger_core::Config::default();
+    config.popup.delivery_dwell_ms = dwell;
     config.popup.restore_clipboard = restore;
     state.set_config(config);
 }
@@ -440,6 +478,36 @@ fn without_the_restore_setting_the_last_paste_stays() {
     configure(&desk.state, false);
     assert_eq!(desk.run("a[TAB]b"), ["running", "done"]);
     assert_eq!(desk.clipboard(), "b");
+}
+
+#[test]
+fn keys_after_a_paste_wait_until_it_was_read() {
+    let desk = Desk::new("macro-keys-read", &["kept"]);
+    configure_dwell(&desk.state, true, 3000);
+    world(&desk.world).reads_after = Some(3);
+    assert_eq!(desk.run("a[TAB]"), ["running", "done"]);
+    assert_eq!(desk.log(), ["paste a", "read", "key Tab", "restore kept"]);
+
+    // Never read, they follow once the dwell is over.
+    configure_dwell(&desk.state, true, 500);
+    world(&desk.world).reads_after = Some(u32::MAX);
+    world(&desk.world).log.clear();
+    world(&desk.world).times.clear();
+    assert_eq!(desk.run("a[TAB]"), ["running", "done"]);
+    let world = world(&desk.world);
+    assert!(world.when("key Tab") - world.when("paste a") >= Duration::from_millis(500));
+}
+
+/// Pins today's behaviour.
+#[test]
+fn a_window_that_cannot_tell_gets_keys_after_the_usual_pause() {
+    let desk = Desk::new("macro-keys-pause", &["kept"]);
+    configure_dwell(&desk.state, true, 3000);
+    assert_eq!(desk.run("a[TAB]"), ["running", "done"]);
+    let world = world(&desk.world);
+    let pause = world.when("key Tab") - world.when("paste a");
+    assert!(pause >= Duration::from_millis(200), "{pause:?}");
+    assert!(pause < Duration::from_millis(1500), "{pause:?}");
 }
 
 #[test]
