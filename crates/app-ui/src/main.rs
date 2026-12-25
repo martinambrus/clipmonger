@@ -582,6 +582,7 @@ fn build_app(
     start_push_listener(profile.clone(), extra, push_events, wake.clone());
     let worker =
         clipmonger_app_ui::thumbnail_worker::Worker::start(profile.clone(), wake.clone()).ok();
+    let (bar_profile, bar_wake) = (profile.clone(), wake.clone());
     #[cfg(windows)]
     let quit_asked = watch_quit_event(wake.clone());
     #[cfg(target_os = "linux")]
@@ -606,6 +607,9 @@ fn build_app(
     if let Some(worker) = worker {
         app.attach_thumbnails(worker);
     }
+    app.attach_bar_thumbnails(move || {
+        clipmonger_app_ui::thumbnail_worker::Worker::start(bar_profile, bar_wake).ok()
+    });
     #[cfg(target_os = "linux")]
     app.follow_desktop_theme(desktop_theme);
     app.enable_update_check(clipmonger_app_ui::update_check::feed());

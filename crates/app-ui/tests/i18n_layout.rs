@@ -147,6 +147,7 @@ impl Rig {
         match self.kind {
             WindowKind::Popup => POPUP_WIDTH,
             WindowKind::Settings => SETTINGS_WIDTH,
+            WindowKind::Bar => unreachable!("this rig has no bar"),
         }
     }
 

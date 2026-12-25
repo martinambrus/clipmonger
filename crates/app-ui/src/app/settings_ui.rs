@@ -53,6 +53,8 @@ pub struct ConfigWindowState {
     pub clear_history_confirm: bool,
     /// The daemon runs portable, where Start on login is unavailable.
     pub autostart_portable: bool,
+    /// The monitors the runner sees, for `bar.monitor`.
+    pub monitor_names: Vec<String>,
     /// The daemon cannot send the keys that select a paste on this desktop.
     pub paste_select_unavailable: bool,
     /// The service cannot tell which program copied.
@@ -126,6 +128,7 @@ impl ConfigWindowState {
             perm_editor: macro_editor::EditorState::default(),
             clear_history_confirm: false,
             autostart_portable: false,
+            monitor_names: Vec::new(),
             paste_select_unavailable: false,
             target_program_unknown: false,
             capture_program_unknown: false,
@@ -179,6 +182,10 @@ pub(super) fn choice_label<'a>(key: &str, choice: &'a str) -> Cow<'a, str> {
         ("popup.search_mode", "regex") => "search_mode.regex",
         ("popup.layout", "sets") => "layout.sets",
         ("popup.layout", "tabs") => "layout.tabs",
+        ("bar.edge", "top") => "bar_edge.top",
+        ("bar.edge", "bottom") => "bar_edge.bottom",
+        ("bar.edge", "left") => "bar_edge.left",
+        ("bar.edge", "right") => "bar_edge.right",
         ("popup.placement", "cursor") => "placement.cursor",
         ("popup.placement", "center") => "placement.center",
         ("popup.placement", "program") => "placement.program",
@@ -224,6 +231,34 @@ fn language_name(tag: &str) -> Cow<'_, str> {
                 language.name.into()
             }
         })
+}
+
+/// The screens to put the bar on: the main one, those the runner sees, and
+/// the stored one while it is unplugged. The new choice, if one was made.
+fn monitor_combo(ui: &mut egui::Ui, stored: &str, names: &[String]) -> Option<String> {
+    let label = |name: &str| {
+        if name.is_empty() {
+            strings::text("bar.main_screen").to_string()
+        } else {
+            // Windows names screens as devices: \\.\DISPLAY1.
+            name.trim_start_matches(r"\\.\").to_string()
+        }
+    };
+    let absent = (!stored.is_empty() && !names.iter().any(|name| name == stored))
+        .then(|| stored.to_string());
+    let mut picked = stored.to_string();
+    egui::ComboBox::from_id_salt("cfg_bar_monitor")
+        .selected_text(label(stored))
+        .show_ui(ui, |ui| {
+            for name in std::iter::once(String::new())
+                .chain(names.iter().cloned())
+                .chain(absent)
+            {
+                let text = label(&name);
+                ui.selectable_value(&mut picked, name, text);
+            }
+        });
+    (picked != stored).then_some(picked)
 }
 
 /// Render the action row identically for measurement and interaction.
@@ -579,9 +614,27 @@ pub fn render_config_viewport(
                         }
                     }
                     let focus_field = config.focus_field.take();
+                    let no_bar = crate::bar::wayland_session();
                     for (heading, key, kind, label, current, _dirty) in &rows {
                         if let Some(heading) = heading {
                             ui.heading(strings::text(heading));
+                        }
+                        if no_bar && key.starts_with("bar.") {
+                            // Greyed: the sentence under the first row says why.
+                            ui.add_enabled_ui(false, |ui| {
+                                if *kind == config_model::Kind::Bool {
+                                    let mut flag = config_model::ticked(key, current);
+                                    ui.checkbox(&mut flag, label.as_str());
+                                } else {
+                                    ui.label(label);
+                                    let mut text = current.clone();
+                                    ui.text_edit_singleline(&mut text);
+                                }
+                            });
+                            if key == "bar.enabled" {
+                                ui.label(strings::text("config.bar_wayland"));
+                            }
+                            continue;
                         }
                         // The key list is a section headed by its label.
                         // A yes/no setting's checkbox carries its name.
@@ -618,6 +671,22 @@ pub fn render_config_viewport(
                                 if let Some(command) = config.autostart_command.clone() {
                                     manual_hotkey_hint(ui, "config.autostart_manual", &command);
                                 }
+                            }
+                        } else if key == "bar.opacity" {
+                            let stored = current.trim().parse().unwrap_or(100);
+                            // Compared with the clamped value, so that showing
+                            // a value out of range does not stage a change.
+                            let before = crate::bar_layout::clamp_opacity(stored);
+                            let mut percent = before;
+                            let min = u8::try_from(crate::bar_layout::MIN_OPACITY);
+                            let range = min.unwrap_or(0)..=100;
+                            ui.add(egui::Slider::new(&mut percent, range));
+                            if percent != before {
+                                stage_edits.push((key.clone(), Value::from(percent)));
+                            }
+                        } else if key == "bar.monitor" {
+                            if let Some(name) = monitor_combo(ui, current, &config.monitor_names) {
+                                stage_edits.push((key.clone(), Value::String(name)));
                             }
                         } else if *kind == config_model::Kind::ChordMap {
                             let keys = config

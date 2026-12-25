@@ -62,6 +62,10 @@ pub const SETTINGS: &[&str] = &[
     "privacy.skip_unlisted_types",
     "privacy.block_programs",
     "updates.check",
+    "bar.enabled",
+    "bar.items",
+    "bar.edge",
+    "bar.opacity",
     "ui.theme",
     "ui.locale",
     "ui.fallback_locale",
@@ -77,6 +81,7 @@ pub const MACHINE_ONLY: &[&str] = &[
     "autostart.",
     "windows.",
     "updates.notice_shown",
+    "bar.monitor",
 ];
 
 /// Lists of what must not be stored, which a reset keeps unless asked.

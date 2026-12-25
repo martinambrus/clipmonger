@@ -141,6 +141,51 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "diagnostic on stderr, for a bug report",
     ),
     (
+        "runner/bar.rs",
+        r"cannot create the clipboard bar: {error}",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/bar.rs",
+        r"the bar has no X11 window",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/bar.rs",
+        r"no X11 screen",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/bar.rs",
+        r"the bar has no native window",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/bar.rs",
+        r"the bar has no AppKit view",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/bar.rs",
+        r"cannot make the bar a panel",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/windows_popup.rs",
+        r"the bar has no native Windows handle",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/windows_popup.rs",
+        r"cannot install the bar's window policy",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "runner/windows_popup.rs",
+        r"cannot apply the bar's window policy",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
         "runner/windows_popup.rs",
         r"popup has no native Windows handle",
         "diagnostic on stderr, for a bug report",

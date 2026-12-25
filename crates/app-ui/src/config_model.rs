@@ -408,6 +408,36 @@ pub const ROWS: &[Row] = &[
         kind: Kind::Bool,
         label: "config.native_notices",
     },
+    Row {
+        key: "bar.enabled",
+        tab: Tab::Popup,
+        kind: Kind::Bool,
+        label: "config.bar_enabled",
+    },
+    Row {
+        key: "bar.items",
+        tab: Tab::Popup,
+        kind: Kind::Int,
+        label: "config.bar_items",
+    },
+    Row {
+        key: "bar.edge",
+        tab: Tab::Popup,
+        kind: Kind::Enum,
+        label: "config.bar_edge",
+    },
+    Row {
+        key: "bar.monitor",
+        tab: Tab::Popup,
+        kind: Kind::Text,
+        label: "config.bar_monitor",
+    },
+    Row {
+        key: "bar.opacity",
+        tab: Tab::Popup,
+        kind: Kind::Int,
+        label: "config.bar_opacity",
+    },
 ];
 
 /// Row indices the config window renders for `tab` (P-F1): the
@@ -529,6 +559,7 @@ pub fn enum_choices(key: &str) -> Vec<String> {
         }
         "ui.fallback_locale" => return language_choices(),
         "popup.placement" => &["cursor", "center", "program", "last"],
+        "bar.edge" => &["top", "bottom", "left", "right"],
         "popup.search_mode" => &["substring", "words", "fuzzy", "regex"],
         "popup.layout" => &["sets", "tabs"],
         "popup.middle_click" | "popup.double_click" => {
@@ -586,6 +617,8 @@ fn int_bounds(key: &str) -> (i64, i64) {
         | "popup.unicode_limit"
         | "monitor.poll_ms" => (1, i64::MAX),
         "popup.clips_per_set" => (5, 45),
+        "bar.items" => (1, i64::from(crate::bar_layout::MAX_ITEMS)),
+        "bar.opacity" => (i64::from(crate::bar_layout::MIN_OPACITY), 100),
         _ => (0, i64::MAX),
     }
 }

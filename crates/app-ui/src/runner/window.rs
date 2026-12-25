@@ -44,6 +44,34 @@ pub fn popup_builder(title: &str, size: [f32; 2], position: Option<[f32; 2]>) ->
     builder
 }
 
+/// Windows class name of the clipboard bar.
+pub const BAR_CLASS: &str = "ClipmongerBar";
+/// Its title, the same on every system.
+pub const BAR_TITLE: &str = "clipmonger-bar";
+
+/// Viewport builder of the clipboard bar: undecorated, without taskbar entry,
+/// not resizable, created hidden and not active. On X11 it is a dock and gets
+/// no window level: "above" would cover full-screen video.
+#[must_use]
+pub fn bar_builder() -> ViewportBuilder {
+    let builder = ViewportBuilder::default()
+        .with_title(BAR_TITLE)
+        .with_app_id(clipmonger_core::DESKTOP_APP_ID)
+        .with_icon(window_icon())
+        .with_inner_size([156.0, 48.0])
+        .with_decorations(false)
+        .with_taskbar(false)
+        .with_active(false)
+        .with_resizable(false)
+        .with_visible(false)
+        .with_window_type(egui::X11WindowType::Dock);
+    if cfg!(target_os = "linux") {
+        builder
+    } else {
+        builder.with_window_level(egui::WindowLevel::AlwaysOnTop)
+    }
+}
+
 /// Viewport builder of the settings window, size in points: decorated,
 /// resizable, taskbar entry, active, visible at creation, app id [`clipmonger_core::DESKTOP_APP_ID`].
 #[must_use]

@@ -94,6 +94,7 @@ impl SmokeApp {
 impl App for SmokeApp {
     fn logic(&mut self, ctx: &egui::Context, kind: WindowKind) {
         let n = match kind {
+            WindowKind::Bar => unreachable!("the smoke app has no bar"),
             WindowKind::Popup => {
                 self.logic_popup += 1;
                 self.logic_popup
@@ -108,6 +109,7 @@ impl App for SmokeApp {
         map.insert(
             "kind".to_string(),
             json!(match kind {
+                WindowKind::Bar => unreachable!("the smoke app has no bar"),
                 WindowKind::Popup => "popup",
                 WindowKind::Settings => "settings",
             }),
@@ -117,6 +119,7 @@ impl App for SmokeApp {
 
         if ctx.input(|i| i.viewport().close_requested()) {
             match kind {
+                WindowKind::Bar => unreachable!("the smoke app has no bar"),
                 WindowKind::Popup => self.popup_open = false,
                 WindowKind::Settings => self.settings_open = false,
             }
@@ -148,6 +151,7 @@ impl App for SmokeApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, kind: WindowKind) {
         let n = match kind {
+            WindowKind::Bar => unreachable!("the smoke app has no bar"),
             WindowKind::Popup => {
                 self.ui_popup += 1;
                 self.ui_popup
@@ -162,6 +166,7 @@ impl App for SmokeApp {
         map.insert(
             "kind".to_string(),
             json!(match kind {
+                WindowKind::Bar => unreachable!("the smoke app has no bar"),
                 WindowKind::Popup => "popup",
                 WindowKind::Settings => "settings",
             }),
@@ -170,6 +175,7 @@ impl App for SmokeApp {
         write_trace(&self.trace, self.start, map);
 
         match kind {
+            WindowKind::Bar => unreachable!("the smoke app has no bar"),
             WindowKind::Popup => {
                 ui.heading("clipmonger smoke");
                 ui.label(format!("ui calls: {n}"));

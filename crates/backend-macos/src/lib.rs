@@ -20,6 +20,8 @@ pub mod live;
 pub mod main_loop;
 pub mod mime;
 pub mod monitor;
+#[cfg(target_os = "macos")]
+pub mod panel;
 pub mod paste;
 pub mod plist;
 pub mod text;

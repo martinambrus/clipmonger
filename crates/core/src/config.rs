@@ -803,6 +803,55 @@ impl FileFallback {
     }
 }
 
+/// `[bar]` section: the clipboard bar, a strip with the last clips docked to
+/// a screen edge. Off by default. Values out of range are clamped where they
+/// are used, so a hand-edited file never loses the rest of the section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BarConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// How many clips it shows (1 to 20).
+    #[serde(default = "default_bar_items")]
+    pub items: u32,
+    /// `top`, `bottom`, `left` or `right`.
+    #[serde(default = "default_bar_edge")]
+    pub edge: String,
+    /// The monitor's name; empty is the main screen.
+    #[serde(default)]
+    pub monitor: String,
+    /// Percent (30 to 100).
+    #[serde(default = "default_bar_opacity")]
+    pub opacity: u32,
+    /// Unknown keys preserved for forward compatibility.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, toml::Value>,
+}
+
+fn default_bar_items() -> u32 {
+    5
+}
+
+fn default_bar_edge() -> String {
+    "bottom".to_string()
+}
+
+fn default_bar_opacity() -> u32 {
+    100
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            items: default_bar_items(),
+            edge: default_bar_edge(),
+            monitor: String::new(),
+            opacity: default_bar_opacity(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
 /// Top-level config. Unknown root keys (e.g. future `[tray]`, `[ui]`
 /// sections) survive in `extra`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -823,6 +872,8 @@ pub struct Config {
     pub windows: WindowsConfig,
     #[serde(default)]
     pub updates: UpdatesConfig,
+    #[serde(default)]
+    pub bar: BarConfig,
     /// Unknown root-level keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -861,6 +912,7 @@ impl Default for Config {
             autostart: AutostartConfig::default(),
             windows: WindowsConfig::default(),
             updates: UpdatesConfig::default(),
+            bar: BarConfig::default(),
             extra: BTreeMap::new(),
             warned_newer_version: false,
             load_problems: Vec::new(),
