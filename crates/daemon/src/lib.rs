@@ -3618,6 +3618,12 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         }
     }
 
+    fn written_unnumbered(&self, id: u64) {
+        if let Ok(mut registry) = self.0.self_writes.lock() {
+            registry.finalize_unnumbered(id);
+        }
+    }
+
     fn failed(&self, id: u64) {
         if let Ok(mut registry) = self.0.self_writes.lock() {
             registry.cancel_tracked(id);
