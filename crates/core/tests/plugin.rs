@@ -707,9 +707,31 @@ fn remove_deletes_one_folder() {
     fs::create_dir(plugins.join("other")).unwrap();
     remove(&plugins, "demo").unwrap();
     assert_eq!(names(&plugins), ["other"]);
-    assert!(remove(&plugins, "..").is_err());
-    assert!(remove(&plugins, "").is_err());
+    for name in [
+        "..",
+        "",
+        ".",
+        "../plugins",
+        "other/..",
+        ".hidden",
+        "No such",
+    ] {
+        assert!(remove(&plugins, name).is_err(), "{name}");
+    }
     assert!(plugins.is_dir());
+}
+
+#[test]
+fn remove_deletes_a_listed_folder_that_is_no_plugin() {
+    let root = temp();
+    let plugins = root.path().join("plugins");
+    fs::create_dir_all(plugins.join("My Plugin/deep")).unwrap();
+    fs::create_dir(plugins.join(".kept Folder")).unwrap();
+    assert!(remove(&plugins, "My Plugin/deep").is_err());
+    assert!(remove(&plugins, ".kept Folder").is_err());
+    remove(&plugins, "My Plugin").unwrap();
+    assert!(!plugins.join("My Plugin").exists());
+    assert!(plugins.join(".kept Folder").is_dir());
 }
 
 #[cfg(unix)]

@@ -425,14 +425,15 @@ fn delete(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Delete the installed plugin `id`.
+/// Delete the folder `id` in `plugins_dir`, one that [`discover`] lists. It
+/// need not be the id of a plugin.
 ///
 /// # Errors
 ///
-/// Returns why nothing was, or only part was, deleted: `id` is not an id, or
-/// the file system refused.
+/// Returns why nothing was, or only part was, deleted: there is no such name
+/// in the list, or the file system refused.
 pub fn remove(plugins_dir: &Path, id: &str) -> io::Result<()> {
-    if !valid_id(id) {
+    if !valid_id(id) && !discover(plugins_dir).iter().any(|name| name == id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a plugin id",

@@ -620,7 +620,11 @@ impl DaemonState {
     }
 
     fn remove_plugin(&self, params: &Value) -> Result<Value, IpcError> {
-        let id = id_of(params)?;
+        let id = text(params, "id")?;
+        if !plugin::valid_id(id) {
+            // Never a plugin, so nothing of it runs, is approved or logs.
+            return self.remove_folder(id);
+        }
         lock(&self.plugins.live).questions.remove(id);
         self.stop_plugin(id);
         approval::forget(&self.profile_path(), id).map_err(unwritten)?;
@@ -631,14 +635,17 @@ impl DaemonState {
             }
             _ => {}
         }
-        plugin::remove(&self.plugin_folder(), id).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                error("not_found", "There is no such plugin.")
-            } else {
-                error("unavailable", "The plugin could not be removed.")
-            }
-        })?;
+        let removed = self.remove_folder(id)?;
         self.plugin_audit("removed", id);
+        Ok(removed)
+    }
+
+    fn remove_folder(&self, name: &str) -> Result<Value, IpcError> {
+        plugin::remove(&self.plugin_folder(), name).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => error("not_found", "There is no such plugin."),
+            std::io::ErrorKind::InvalidInput => error("invalid_params", "not a plugin id"),
+            _ => error("unavailable", "The plugin could not be removed."),
+        })?;
         Ok(json!({"ok": true}))
     }
 }
