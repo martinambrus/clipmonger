@@ -82,6 +82,7 @@ pub const MACHINE_ONLY: &[&str] = &[
     "config_version",
     "autostart.",
     "windows.",
+    "plugins.",
     "updates.notice_shown",
     "bar.monitor",
 ];

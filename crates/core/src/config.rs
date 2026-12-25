@@ -694,6 +694,30 @@ impl Default for UpdatesConfig {
     }
 }
 
+/// `[plugins]` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PluginsConfig {
+    /// The switch for every plugin.
+    #[serde(default = "plugins_enabled")]
+    pub enabled: bool,
+    /// The `[plugins.<id>]` tables, which belong to the plugins.
+    #[serde(flatten)]
+    pub tables: BTreeMap<String, toml::Value>,
+}
+
+fn plugins_enabled() -> bool {
+    true
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: plugins_enabled(),
+            tables: BTreeMap::new(),
+        }
+    }
+}
+
 /// `[windows]` section (Windows-only, ignored elsewhere).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WindowsConfig {
@@ -893,6 +917,8 @@ pub struct Config {
     pub updates: UpdatesConfig,
     #[serde(default)]
     pub bar: BarConfig,
+    #[serde(default)]
+    pub plugins: PluginsConfig,
     /// Unknown root-level keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -932,6 +958,7 @@ impl Default for Config {
             windows: WindowsConfig::default(),
             updates: UpdatesConfig::default(),
             bar: BarConfig::default(),
+            plugins: PluginsConfig::default(),
             extra: BTreeMap::new(),
             warned_newer_version: false,
             load_problems: Vec::new(),
@@ -1247,7 +1274,7 @@ fn safer_fallback(path: &str) -> Option<toml::Value> {
         | "privacy.skip_unlisted_types"
         | "privacy.block_programs"
         | "popup.hide_from_capture" => return Some(toml::Value::Boolean(true)),
-        "updates.check" => return Some(toml::Value::Boolean(false)),
+        "updates.check" | "plugins.enabled" => return Some(toml::Value::Boolean(false)),
         "privacy" => {
             return Some(toml::Value::Table(toml::Table::from_iter(
                 ["strict", "block_programs"].map(|key| (key.into(), toml::Value::Boolean(true))),
@@ -1255,6 +1282,7 @@ fn safer_fallback(path: &str) -> Option<toml::Value> {
         }
         "popup" => ("hide_from_capture", true),
         "updates" => ("check", false),
+        "plugins" => ("enabled", false),
         _ => return None,
     };
     Some(toml::Value::Table(toml::Table::from_iter([(

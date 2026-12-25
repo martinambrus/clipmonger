@@ -74,12 +74,22 @@ fn path(profile: &Path, file: &str) -> Option<PathBuf> {
     (!profile.as_os_str().is_empty()).then(|| profile.join(file))
 }
 
-fn read(profile: &Path, file: &str) -> String {
+pub(super) fn read(profile: &Path, file: &str) -> String {
     let mut text = String::new();
-    if let Some(file) = path(profile, file).and_then(|path| std::fs::File::open(path).ok()) {
+    if let Some(file) = path(profile, file).and_then(|path| open_file(&path)) {
         let _ = file.take(MAX_FILE).read_to_string(&mut text);
     }
     text
+}
+
+/// The regular file at `path`. A pipe there must not be waited for.
+fn open_file(path: &Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 pub(super) fn approved(profile: &Path, hash: &str) -> bool {
@@ -96,7 +106,7 @@ pub(super) fn remember(profile: &Path, hashes: &[String]) -> std::io::Result<()>
     replace(profile, FILE, &text)
 }
 
-fn replace(profile: &Path, file: &str, text: &str) -> std::io::Result<()> {
+pub(super) fn replace(profile: &Path, file: &str, text: &str) -> std::io::Result<()> {
     let Some(path) = path(profile, file) else {
         return Ok(());
     };
@@ -117,7 +127,7 @@ pub(super) fn forget(profile: &Path) -> std::io::Result<()> {
     remove(profile, FILE)
 }
 
-fn remove(profile: &Path, file: &str) -> std::io::Result<()> {
+pub(super) fn remove(profile: &Path, file: &str) -> std::io::Result<()> {
     match path(profile, file).map(std::fs::remove_file) {
         Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),

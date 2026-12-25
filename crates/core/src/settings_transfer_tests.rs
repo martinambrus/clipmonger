@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::config::{
     AutostartConfig, BarConfig, HistoryConfig, MonitorConfig, PasteChord, PasteDelivery,
-    PasteSeparator, PopupConfig, UpdatesConfig, WindowsConfig,
+    PasteSeparator, PluginsConfig, PopupConfig, UpdatesConfig, WindowsConfig,
 };
 use crate::search_matcher::SearchMode;
 
@@ -104,6 +104,10 @@ fn everything() -> Config {
             monitor: "DP-1".into(),
             opacity: 50,
             extra: BTreeMap::new(),
+        },
+        plugins: PluginsConfig {
+            enabled: false,
+            tables: BTreeMap::from([("wordcount".into(), table("limit = 3"))]),
         },
         extra: BTreeMap::from([
             (
