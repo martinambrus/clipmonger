@@ -154,6 +154,9 @@ const HISTORY_LIST_BUDGET: usize = 768 * 1024;
 /// room left on the line for every hotkey.
 const PERMANENT_ROW_MAX: usize = 900 * 1024;
 
+/// How much of an omitted permanent body is sent for searching.
+const PERMANENT_SEARCH_MAX: usize = 64 * 1024;
+
 /// Largest `history.get` reply body: the line, less room for the envelope.
 const REPLY_MAX: usize = clipmonger_ipc::proto::MAX_LINE_BYTES - 4096;
 
@@ -8088,6 +8091,14 @@ impl DaemonState {
                     permanent["needs_clip"] =
                         clipmonger_macrolib::parse(body).needs().clicked.into();
                 }
+                // The start of it, to be searched by.
+                let body = permanent["body"].as_str().unwrap_or_default();
+                let mut end = body.len().min(PERMANENT_SEARCH_MAX);
+                while !body.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let search = body[..end].to_string();
+                permanent["search_body"] = search.into();
                 permanent["body"] = "".into();
                 permanent["js"] = Value::Null;
                 permanent["body_omitted"] = true.into();
@@ -16194,6 +16205,13 @@ mod tests {
             assert_eq!(row["name"], "Big");
             assert_eq!(row["body"], "");
             assert_eq!(row["body_omitted"], true);
+            // Enough of it to search, cut between two characters.
+            let search = row["search_body"].as_str().unwrap_or_default();
+            assert!(
+                body.starts_with(search) && search.len() <= 64 * 1024,
+                "{tag}"
+            );
+            assert!(search.len() > 60 * 1024, "{tag}: {}", search.len());
             assert_eq!(listed["extra_hotkeys"], serde_json::json!([]));
 
             let mut edited = row.clone();

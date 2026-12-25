@@ -59,6 +59,8 @@ pub struct PermanentsVm {
     pub body_omitted: std::collections::HashSet<Uuid>,
     /// Those of them that are macros working on a clicked clip.
     pub omitted_need_clip: std::collections::HashSet<Uuid>,
+    // The start of each omitted body, to search by and for nothing else.
+    omitted_search: std::collections::HashMap<Uuid, String>,
     groups: Vec<PermanentGroupInfo>,
     // The editor's own selection: the popup's must never reach a hidden group.
     editor_group: Option<String>,
@@ -158,6 +160,11 @@ impl PermanentsVm {
             .filter(|(_, row)| row["needs_clip"] == true)
             .map(|(clip, _)| clip.id)
             .collect();
+        self.omitted_search = list
+            .iter()
+            .zip(raw.as_array().into_iter().flatten())
+            .filter_map(|(clip, row)| Some((clip.id, row["search_body"].as_str()?.to_string())))
+            .collect();
         self.permanents = list;
         self.oversized = body.get("oversized").and_then(Value::as_u64).unwrap_or(0);
         self.clamp();
@@ -233,10 +240,16 @@ impl PermanentsVm {
                 if q.is_empty() {
                     return true;
                 }
-                clip.name.to_lowercase().contains(&q) || clip.body.to_lowercase().contains(&q)
+                clip.name.to_lowercase().contains(&q)
+                    || self.searchable(clip).to_lowercase().contains(&q)
             })
             .map(|(index, _)| index)
             .collect()
+    }
+
+    /// The body to search: the start of it where the list left it out.
+    fn searchable<'a>(&'a self, clip: &'a PermanentClip) -> &'a str {
+        self.omitted_search.get(&clip.id).unwrap_or(&clip.body)
     }
 
     /// Permanents of every user-visible group matching `query` over name and
@@ -251,7 +264,7 @@ impl PermanentsVm {
                 clip.kind != PermanentKind::System
                     && shown.contains(&clip.group)
                     && (clip.name.to_lowercase().contains(&q)
-                        || clip.body.to_lowercase().contains(&q))
+                        || self.searchable(clip).to_lowercase().contains(&q))
             })
             .collect()
     }
@@ -268,7 +281,7 @@ impl PermanentsVm {
             .filter(|clip| clip.kind != PermanentKind::System && shown.contains(&clip.group))
             .filter_map(|clip| {
                 pattern
-                    .rank_parts(&[&clip.name, &clip.body])
+                    .rank_parts(&[&clip.name, self.searchable(clip)])
                     .map(|tier| (clip, tier))
             })
             .collect()
@@ -470,5 +483,38 @@ impl PermanentsVm {
         } else if self.selected >= visible {
             self.selected = visible - 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod omitted_body_tests {
+    use super::PermanentsVm;
+    use clipmonger_core::search_matcher::{SearchMode, SearchPattern};
+    use serde_json::json;
+
+    #[test]
+    fn a_clip_listed_without_its_body_is_found_by_the_start_of_it() {
+        let mut vm = PermanentsVm::new();
+        assert!(
+            vm.apply_groups(&json!({"groups": [{"name": "Work", "system": false, "count": 1}]}))
+        );
+        assert!(vm.apply_list(&json!({"permanents": [{
+            "id": "00000000-0000-0000-0000-000000000001",
+            "group": "Work",
+            "name": "Big",
+            "kind": "Paste",
+            "body": "",
+            "body_omitted": true,
+            "search_body": "Needle and hay",
+            "rev": {"wall_ms": 1, "dev": "test"},
+        }]})));
+        assert_eq!(vm.visible("needle"), [0]);
+        assert_eq!(vm.search("needle").len(), 1);
+        let pattern = SearchPattern::new("needle", SearchMode::Words).expect("pattern");
+        assert_eq!(vm.search_pattern(&pattern).len(), 1);
+        // It is for search only: the body is not there to paste or save.
+        assert_eq!(vm.permanents[0].body, "");
+        assert!(vm.apply_list(&json!({"permanents": []})));
+        assert_eq!(vm.visible("needle"), [] as [usize; 0]);
     }
 }

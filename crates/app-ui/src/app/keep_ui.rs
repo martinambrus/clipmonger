@@ -135,8 +135,14 @@ impl PopupApp {
         }
         let rows = self.vm.compact_rows()?;
         let row = self.vm.selected;
+        let Some(selected) = rows.get(row) else {
+            // The page's only clip is gone already: show the page before.
+            let page = self.compact.page_index();
+            let emptied = rows.is_empty() && !self.compact.loading && !self.compact.searching();
+            return (emptied && page > 0).then(|| Kept::LastOf { page: page - 1 });
+        };
         Some(Kept::Page {
-            id: rows.get(row)?.id,
+            id: selected.id,
             below: rows[row + 1..]
                 .iter()
                 .map(|row| (row.id, row.last_used_ms))
