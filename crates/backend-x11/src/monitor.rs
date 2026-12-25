@@ -30,6 +30,9 @@ use crate::session::{self, Atoms, ServerState, TRANSFER_TIMEOUT};
 /// Minimum PRIMARY text length captured (harness: 20-char bursts pass, a
 /// 2-byte probe is dropped, so any `3 <= min_len <= 20` works).
 const PRIMARY_MIN_LEN: u64 = 3;
+/// How long a clipboard whose owner quit has to find a new one before it
+/// counts as emptied: a clipboard manager may take over.
+const QUIT_SETTLE: Duration = Duration::from_millis(200);
 /// Password-hint target marking a capture sensitive.
 use clipmonger_platform::types::PASSWORD_HINT;
 
@@ -299,6 +302,11 @@ struct Worker {
     /// Owner and time of the last `CLIPBOARD` change handled, subscribed or
     /// not. `None` when the copy is older than the monitor.
     clipboard_seen: Option<(Window, u32)>,
+    /// When the `CLIPBOARD` owner quit without releasing it, if nothing has
+    /// taken it since.
+    owner_quit: Option<Instant>,
+    /// The `CLIPBOARD` without an owner is reported, and nobody took it since.
+    reported_empty: bool,
     /// Property our reads land in; replaced after an abandoned transfer.
     prop: Atom,
     prop_generation: u8,
@@ -333,6 +341,17 @@ fn run_worker(
             .ok()
             .and_then(|cookie| cookie.check().ok());
         }
+        // An owner that quits releases nothing; only these tell of it.
+        let _ = xfixes::select_selection_input(
+            &conn,
+            win,
+            atoms.clipboard,
+            SelectionEventMask::SET_SELECTION_OWNER
+                | SelectionEventMask::SELECTION_WINDOW_DESTROY
+                | SelectionEventMask::SELECTION_CLIENT_CLOSE,
+        )
+        .ok()
+        .and_then(|cookie| cookie.check().ok());
         session::mark_reader(&conn, &atoms, win);
         Some((win, atoms))
     });
@@ -360,6 +379,8 @@ fn run_worker(
         primary_token: None,
         deferred: session::DeferredQueue::new(),
         clipboard_seen: None,
+        owner_quit: None,
+        reported_empty: false,
         prop,
         prop_generation: 0,
     };
@@ -374,16 +395,16 @@ fn run_worker(
             manager_checked = Instant::now();
             worker.manager_watch();
         }
-        if worker.eval_primary().is_err() {
+        if worker.eval_primary().is_err() || worker.eval_owner_quit().is_err() {
             break;
         }
         // Drain last, so the socket is dry when the wait below starts.
         if worker.pump_events().is_err() {
             break;
         }
-        // Wake on the next X event; a pending primary debounce or the stop
-        // flag still gets a short timeout.
-        let timeout = if worker.primary_armed {
+        // Wake on the next X event; a pending primary debounce, a quit owner
+        // or the stop flag still gets a short timeout.
+        let timeout = if worker.primary_armed || worker.owner_quit.is_some() {
             Duration::from_millis(10)
         } else {
             IDLE_WAIT
@@ -438,6 +459,8 @@ impl Worker {
                     if event.subtype == SelectionEvent::SET_SELECTION_OWNER {
                         self.note_change(&event);
                         self.on_owner_change(event.selection, capture_event_token(&event))?;
+                    } else if event.selection == self.atoms.clipboard {
+                        self.owner_quit = Some(Instant::now());
                     }
                 }
                 Some(Event::SelectionRequest(req))
@@ -484,7 +507,27 @@ impl Worker {
         self.server.note_owner_change(event);
         if event.selection == self.atoms.clipboard {
             self.clipboard_seen = Some((event.owner, event.selection_timestamp));
+            self.owner_quit = None;
         }
+    }
+
+    /// Report the clipboard of a quit owner as emptied once
+    /// [`QUIT_SETTLE`] has passed and it still has none.
+    fn eval_owner_quit(&mut self) -> Result<()> {
+        if self.owner_quit.is_none_or(|at| at.elapsed() < QUIT_SETTLE) {
+            return Ok(());
+        }
+        self.owner_quit = None;
+        // A change still queued reports the clipboard itself.
+        self.defer_pending()?;
+        if !self.reported_empty
+            && self.queued_copies().next().is_none()
+            && session::selection_owner(&self.conn, self.atoms.clipboard) == 0
+            && self.listening(SubscribeKind::Clipboard)
+        {
+            push_event(&self.shared, CaptureEvent::emptied());
+        }
+        Ok(())
     }
 
     /// Queue every event the server has sent up to now: it sends the changes
@@ -500,21 +543,27 @@ impl Worker {
     /// The `CLIPBOARD` changes still waiting in the queue, oldest first.
     fn queued_copies(&self) -> impl DoubleEndedIterator<Item = (Window, u32)> + '_ {
         self.deferred.iter().filter_map(|event| match event {
-            Event::XfixesSelectionNotify(change) if change.selection == self.atoms.clipboard => {
+            Event::XfixesSelectionNotify(change)
+                if change.selection == self.atoms.clipboard
+                    && change.subtype == SelectionEvent::SET_SELECTION_OWNER =>
+            {
                 Some((change.owner, change.selection_timestamp))
             }
             _ => None,
         })
     }
 
+    /// Whether changes of `kind` are reported. A kind subscribed but not yet
+    /// snapshotted is left to its snapshot.
+    fn listening(&self, kind: SubscribeKind) -> bool {
+        self.snapshotted_kinds.contains(&kind) && self.subscribed().contains(&kind)
+    }
+
     fn on_owner_change(&mut self, selection: Atom, indicator: String) -> Result<()> {
-        // A kind subscribed but not yet snapshotted is left to its snapshot.
-        let listening =
-            |kind| self.snapshotted_kinds.contains(&kind) && self.subscribed().contains(&kind);
-        if selection == self.atoms.clipboard && listening(SubscribeKind::Clipboard) {
+        if selection == self.atoms.clipboard && self.listening(SubscribeKind::Clipboard) {
             self.clipboard_changed(false, Some(indicator))?;
         } else if selection == self.atoms.primary
-            && listening(SubscribeKind::Primary)
+            && self.listening(SubscribeKind::Primary)
             && self.opts.capture_primary
         {
             self.primary_changed(false, Some(indicator))?;
@@ -565,7 +614,10 @@ impl Worker {
         let mut covered = Vec::new();
         self.deferred.retain(|event| match event {
             Event::XfixesSelectionNotify(change) if change.selection == selection => {
-                covered.push(*change);
+                // A quit the snapshot covers is dropped with the changes.
+                if change.subtype == SelectionEvent::SET_SELECTION_OWNER {
+                    covered.push(*change);
+                }
                 false
             }
             _ => true,
@@ -639,7 +691,8 @@ impl Worker {
     fn clipboard_changed(&mut self, initial: bool, mut indicator: Option<String>) -> Result<()> {
         self.deferred.check_terminal()?;
         let owner = session::selection_owner(&self.conn, self.atoms.clipboard);
-        if owner == 0 && !initial {
+        self.reported_empty = owner == 0 && !initial;
+        if self.reported_empty {
             push_event(&self.shared, CaptureEvent::emptied());
         }
         if owner == 0 || owner == self.win {
@@ -1254,6 +1307,152 @@ mod lifecycle_tests {
         }
     }
 
+    /// A program that owns `CLIPBOARD` and leaves without releasing it.
+    struct OwnerApp {
+        stop: Arc<AtomicBool>,
+        leave: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl OwnerApp {
+        /// `keeps_running`: on [`Self::leave`] only the owner window goes, and
+        /// the connection stays until the drop.
+        fn copy(display: &str, keeps_running: bool) -> Self {
+            let (conn, screen) = session::connect(Some(display)).expect("owner");
+            let win = session::create_window(&conn, screen).expect("window");
+            let atoms = Atoms::intern(&conn).expect("atoms");
+            session::claim_selection(&conn, win, atoms.clipboard).expect("claim");
+            let stop = Arc::new(AtomicBool::new(false));
+            let leave = Arc::new(AtomicBool::new(false));
+            let (stopping, leaving) = (Arc::clone(&stop), Arc::clone(&leave));
+            let thread = std::thread::spawn(move || {
+                let mut server = ServerState::new();
+                server.store.payloads = vec![("text/plain".to_string(), b"copied".to_vec())];
+                let mut window = true;
+                while !stopping.load(Ordering::Relaxed) {
+                    while let Ok(Some(event)) = conn.poll_for_event() {
+                        if let Event::SelectionRequest(req) = event {
+                            session::serve_selection_request(&conn, &atoms, &req, &mut server);
+                        }
+                    }
+                    if window && leaving.load(Ordering::Relaxed) {
+                        if !keeps_running {
+                            return;
+                        }
+                        window = false;
+                        xproto::destroy_window(&conn, win).expect("destroy");
+                        conn.flush().expect("flush");
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            Self {
+                stop,
+                leave,
+                thread: Some(thread),
+            }
+        }
+
+        /// Returns once a program that does not keep running has quit.
+        fn leave(&mut self, keeps_running: bool) {
+            self.leave.store(true, Ordering::Relaxed);
+            if !keeps_running {
+                if let Some(thread) = self.thread.take() {
+                    thread.join().expect("owner thread");
+                }
+            }
+        }
+    }
+
+    impl Drop for OwnerApp {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn clipboard_monitor(display: &str) -> X11Monitor {
+        let opts = MonitorOpts {
+            capture_primary: false,
+            debounce_ms: 0,
+            denylist: Vec::new(),
+            max_bytes: 1 << 20,
+        };
+        let mut monitor = X11Monitor::connect(Some(display), opts).expect("monitor");
+        monitor
+            .subscribe(&[SubscribeKind::Clipboard])
+            .expect("subscribe");
+        // Let the snapshot of the empty clipboard pass.
+        assert_eq!(watch(&mut monitor, Duration::from_millis(600)), Vec::new());
+        monitor
+    }
+
+    fn watch(monitor: &mut X11Monitor, time: Duration) -> Vec<CaptureEvent> {
+        let until = Instant::now() + time;
+        let mut events = Vec::new();
+        while Instant::now() < until {
+            events.extend(monitor.poll(Duration::from_millis(50)).expect("poll"));
+        }
+        events
+    }
+
+    #[test]
+    fn an_owner_that_quits_leaves_an_emptied_clipboard() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let mut monitor = clipboard_monitor(&display);
+        for keeps_running in [false, true] {
+            let mut owner = OwnerApp::copy(&display, keeps_running);
+            let copied = watch(&mut monitor, Duration::from_millis(600));
+            assert_eq!(copied.len(), 1, "{copied:?}");
+            assert!(!copied[0].is_emptied(), "{copied:?}");
+            owner.leave(keeps_running);
+            let events = watch(&mut monitor, Duration::from_millis(900));
+            assert_eq!(
+                events,
+                vec![CaptureEvent::emptied()],
+                "keeps running: {keeps_running}"
+            );
+        }
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn a_clipboard_taken_over_right_after_a_quit_is_not_emptied() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let mut monitor = clipboard_monitor(&display);
+        let mut first = OwnerApp::copy(&display, false);
+        assert_eq!(watch(&mut monitor, Duration::from_millis(600)).len(), 1);
+        first.leave(false);
+        let _second = OwnerApp::copy(&display, false);
+        let events = watch(&mut monitor, Duration::from_millis(900));
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(!events[0].is_emptied(), "{events:?}");
+    }
+
+    #[test]
+    fn a_copy_left_before_it_is_read_is_reported_as_emptied_once() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let mut monitor = clipboard_monitor(&display);
+        let (conn, screen) = session::connect(Some(&display)).expect("owner");
+        let win = session::create_window(&conn, screen).expect("window");
+        let atoms = Atoms::intern(&conn).expect("atoms");
+        // One flush: the window is gone before anybody can ask who owns it.
+        xproto::set_selection_owner(&conn, win, atoms.clipboard, x11rb14::CURRENT_TIME)
+            .expect("claim");
+        xproto::destroy_window(&conn, win).expect("destroy");
+        conn.flush().expect("flush");
+        let events = watch(&mut monitor, Duration::from_millis(900));
+        assert_eq!(events, vec![CaptureEvent::emptied()]);
+    }
+
     #[test]
     fn a_monitor_that_cannot_connect_reports_it() {
         let server = crate::session::silent_server::SilentDisplay::new();
@@ -1385,6 +1584,8 @@ mod lifecycle_tests {
                 primary_token: None,
                 deferred: session::DeferredQueue::new(),
                 clipboard_seen: None,
+                owner_quit: None,
+                reported_empty: false,
                 prop: 0,
                 prop_generation: 0,
             }
