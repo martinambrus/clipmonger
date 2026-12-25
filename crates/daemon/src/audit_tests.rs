@@ -1,4 +1,4 @@
-//! The audit log must never hold up whoever writes to it.
+//! The audit log must never hold up whoever writes to it or reads it.
 
 use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::append_audit;
+use crate::{append_audit, read_audit};
 
 struct TestDir(PathBuf);
 
@@ -77,4 +77,20 @@ fn a_link_to_a_file_is_still_written_through() {
     append(&dir.0);
     let written = std::fs::read_to_string(&target).expect("read");
     assert!(written.contains("\"action\":\"test\""), "{written}");
+}
+
+#[test]
+fn a_pipe_in_its_place_is_refused_and_not_read() {
+    let dir = TestDir::new("tail");
+    let log = dir.0.join("audit.log");
+    append(&dir.0);
+    assert!(read_audit(&log).expect("a file").contains("\"test\""));
+    std::fs::remove_file(&log).expect("remove");
+    pipe(&log);
+    let (done, end) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(read_audit(&log).is_err());
+    });
+    let refused = end.recv_timeout(Duration::from_secs(5));
+    assert!(refused.expect("the reader waited"));
 }

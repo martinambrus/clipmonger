@@ -472,6 +472,22 @@ pub fn append_audit(profile_dir: &Path, event: Value) {
     }
 }
 
+/// The text of the audit log at `path`. A pipe put there is refused, not waited
+/// for.
+fn read_audit(path: &Path) -> std::io::Result<String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a file"));
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut file, &mut text)?;
+    Ok(text)
+}
+
 /// Paste refusal while no verified elevated helper is connected.
 #[cfg(all(windows, feature = "backend-windows"))]
 const HELPER_NOT_RUNNING: &str = "unavailable: admin helper is not running";
@@ -7894,7 +7910,7 @@ impl DaemonState {
                     .profile_dir
                     .lock()
                     .map_or_else(|_| PathBuf::new(), |dir| dir.join("audit.log"));
-                let text = match fs::read_to_string(&path) {
+                let text = match read_audit(&path) {
                     Ok(text) => text,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         return Ok(serde_json::json!({"lines": []}));
