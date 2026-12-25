@@ -5273,38 +5273,49 @@ impl DaemonState {
                     }
                 }
             }
-            match self.note_retention(store.enforce_retention(&limits)) {
-                Ok(0) => {}
-                Ok(purged) => {
-                    daemon_runtime_emit(
-                        clipmonger_core::runtime_log::Severity::Info,
-                        "retention.purged",
-                        &[
-                            ("count", &purged.to_string()),
-                            ("origin", runtime_origin(origin)),
-                        ],
-                    );
-                    eprintln!("daemon: retention purged {purged} clips");
-                }
-                Err(e) => {
-                    daemon_runtime_emit(
-                        clipmonger_core::runtime_log::Severity::Warn,
-                        "retention.failed",
-                        &[
-                            ("operation", "retention"),
-                            ("class", clipmonger_core::runtime_log::core_class(&e)),
-                            ("code", &clipmonger_core::runtime_log::core_code(&e)),
-                        ],
-                    );
-                    eprintln!("daemon: retention failed: {e}");
-                }
-            }
+            self.apply_retention(store, &limits, origin);
             self.notify_history_changed();
         }
         Ok(match decision {
             StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) => IngestOutcome::Stored(id),
             _ => IngestOutcome::Skipped("private"),
         })
+    }
+
+    /// Apply the limits after a copy was stored. A failure is logged: the
+    /// copy is stored all the same.
+    fn apply_retention(
+        &self,
+        store: &Store,
+        limits: &clipmonger_core::policy::Limits,
+        origin: &str,
+    ) {
+        match self.note_retention(store.enforce_retention(&limits)) {
+            Ok(0) => {}
+            Ok(purged) => {
+                daemon_runtime_emit(
+                    clipmonger_core::runtime_log::Severity::Info,
+                    "retention.purged",
+                    &[
+                        ("count", &purged.to_string()),
+                        ("origin", runtime_origin(origin)),
+                    ],
+                );
+                eprintln!("daemon: retention purged {purged} clips");
+            }
+            Err(e) => {
+                daemon_runtime_emit(
+                    clipmonger_core::runtime_log::Severity::Warn,
+                    "retention.failed",
+                    &[
+                        ("operation", "retention"),
+                        ("class", clipmonger_core::runtime_log::core_class(&e)),
+                        ("code", &clipmonger_core::runtime_log::core_code(&e)),
+                    ],
+                );
+                eprintln!("daemon: retention failed: {e}");
+            }
+        }
     }
 
     /// Remember for `status` whether this attempt to apply the limits failed.
@@ -6304,8 +6315,7 @@ impl DaemonState {
             // A stub keeps no formats, so no later copy matches it.
             self.set_last_capture(Some((id, Vec::new())));
         }
-        self.note_retention(store.enforce_retention(&retention_limits(&cfg)))
-            .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
+        self.apply_retention(store, &retention_limits(&cfg), origin);
         if capture {
             self.clear_skip_of(primary);
         }
