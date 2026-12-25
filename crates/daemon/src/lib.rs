@@ -6897,6 +6897,10 @@ impl DaemonState {
                         .map_err(|e| IpcError::new("backend", e.to_string()))?,
                     None => false,
                 };
+                // The clipboard bar is a second view of the history.
+                if changed {
+                    self.notify_history_changed();
+                }
                 Ok(serde_json::json!({"pinned": changed && pinned}))
             }
             "history.purge_removed" => self.handle_purge_removed(),

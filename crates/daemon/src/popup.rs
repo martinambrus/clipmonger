@@ -2850,6 +2850,40 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_pin_pushes_history_changed_and_an_unknown_clip_does_not() {
+        let (state, sock, _) = served("pin-history").await;
+        let payload = vec![("text/plain".to_string(), b"kept".to_vec())];
+        assert!(state.ingest_capture("test", false, &payload));
+        let clip =
+            state.handle("history.list", &json!({})).expect("list")["clips"][0]["id"].clone();
+        let mut stream = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[HISTORY_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((method, _)) = stream.next_event() {
+                if tx.send(method).is_err() {
+                    break;
+                }
+            }
+        });
+        let pin = |clip: serde_json::Value| {
+            state
+                .handle("history.pin", &json!({"clip": clip, "pinned": true}))
+                .expect("pin")
+        };
+
+        pin(json!(uuid::Uuid::from_u128(1).to_string()));
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        pin(clip);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).expect("an event"),
+            HISTORY_CHANGED_TOPIC
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_stored_capture_pushes_history_changed_once() {
         let (state, sock, _) = served("history-changed").await;
         let mut stream = Client::connect(&sock, TOKEN)
