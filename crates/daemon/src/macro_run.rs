@@ -1725,6 +1725,16 @@ impl DaemonState {
         Ok(())
     }
 
+    /// Refuses the keys a run of `program` would press, with no window to ask.
+    fn test_strokes(&self, program: &Program) -> Result<(), Fail> {
+        let mut strokes = strokes_of(program);
+        if program.needs().copy_chord {
+            // A run asks its window; most programs copy with this.
+            strokes.push(keys::copy_chord(PasteMethod::CtrlV));
+        }
+        self.refuse_own_hotkeys(&strokes)
+    }
+
     /// `macro.test`: what `body` would do to the history as it is, without
     /// doing any of it.
     pub(super) fn test_macro(&self, params: &Value) -> Result<Value, IpcError> {
@@ -1754,14 +1764,7 @@ impl DaemonState {
             .refusal(clicked.is_some())
             .map(|problem| refusal(problem.code))
             .or_else(|| self.program_refusal(&program, shell, script.is_some()))
-            .or_else(|| {
-                let mut strokes = strokes_of(&program);
-                if program.needs().copy_chord {
-                    // A run asks its window; most programs copy with this.
-                    strokes.push(keys::copy_chord(PasteMethod::CtrlV));
-                }
-                self.refuse_own_hotkeys(&strokes).err()
-            });
+            .or_else(|| self.test_strokes(&program).err());
         let reply = |actions: Vec<Value>, text: &str, refused: Option<Fail>, stop: Option<Stop>| {
             let stopped = stop.map(|stop| {
                 let mut value = json!({"code": stop.code(), "message": sentence(stop)});
