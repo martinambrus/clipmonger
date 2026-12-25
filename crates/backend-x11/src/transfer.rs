@@ -131,8 +131,8 @@ impl CaptureWatch {
 
     /// An event can wait while the content is replaced, by a restore that
     /// puts a password back for one, so without the watch the server is asked
-    /// who owns the selection now. An event that names no owner cannot be
-    /// compared and is read as it is.
+    /// who owns the selection now. Our own writes are never captures. An event
+    /// that names no owner cannot be compared and is read as it is.
     fn guard_without_watch(
         &self,
         origin: CaptureOrigin,
@@ -153,7 +153,9 @@ impl CaptureWatch {
             .strip_prefix("owner:")
             .and_then(|token| token.split_once("-ts:"))
             .and_then(|(named, _)| named.parse::<Window>().ok());
-        if named != Some(owner) {
+        // Our paste writes and restores from one window, so for one of ours
+        // the owner alone does not tell which of the two is there.
+        if named != Some(owner) || (owner != 0 && session::is_own_writer(&conn, &atoms, owner)?) {
             return Err(Error::CaptureChanged);
         }
         Ok(Some(expected.to_string()))
@@ -402,6 +404,7 @@ impl X11Transfer {
             let (conn, screen) = session::connect(display_name.as_deref())?;
             let win = session::create_window(&conn, screen)?;
             let atoms = Atoms::intern(&conn)?;
+            session::mark_writer(&conn, &atoms, win)?;
             let selection = if primary {
                 atoms.primary
             } else {
@@ -1122,6 +1125,21 @@ mod capture_guard_tests {
             watch.read_guard(&reported_copy(first)),
             Err(Error::CaptureChanged)
         ));
+    }
+
+    /// A paste writes and restores from one window, so a late report of the
+    /// write would pass for the restored content.
+    #[test]
+    fn without_a_watch_a_report_of_our_own_write_is_not_read() {
+        let Some((_server, display)) = crate::session::incr_receive_tests::start_server() else {
+            return;
+        };
+        let transfer = X11Transfer::connect(Some(&display)).expect("transfer");
+        transfer
+            .write(&[("text/plain".to_string(), b"ours".to_vec())])
+            .expect("write");
+        let outcome = unanswering(&display).read_guard(&reported_copy(transfer.win));
+        assert!(matches!(outcome, Err(Error::CaptureChanged)), "{outcome:?}");
     }
 
     #[test]
