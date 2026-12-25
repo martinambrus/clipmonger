@@ -41,8 +41,12 @@ Help**) starts with two theme controls. They apply at once, without
 
 | Label | What it does | Default | Range |
 |---|---|---|---|
-| **Dark theme** | Dark colours for the popup and Settings. Untick for the light theme. | On | On or off |
+| **Theme** | Colours of the popup and Settings. **High contrast** is dark with text that stands out more. | **Follow the system** in a new profile; an existing profile keeps its theme | **Follow the system**, **Dark**, **Light**, **High contrast** |
 | **Font scale** | Text size of the popup and Settings. | 1.0 | 0.8 to 1.6 |
+
+**Follow the system** changes with the system's light or dark setting while
+Clipmonger runs. On Linux this needs the desktop's settings portal, which GNOME
+and KDE have; without it the theme is dark.
 
 ## History
 
@@ -76,7 +80,7 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | **Popup hotkey** | Global hotkey that opens the popup. | `ctrl+alt+h` (Ctrl+Option+H on macOS) | A chord | See the notes below the table. |
 | **Popup layout** | `sets`: pinned clips on top, the history in clip sets with one open at a time, then the permanent groups as sections, as in ArsClip. `tabs`: permanent groups as tabs, the history in pages (Clipmonger 0.5 and earlier). | **Clip sets** (`sets`) | **Clip sets** (`sets`), **Tabs** (`tabs`) | See [The popup](popup.md). |
 | **Clips per history set** | How many clips one clip set holds in the `sets` layout. | `15` | 5 to 45 | |
-| **Popup placement** | Where the popup opens: at the mouse pointer (`cursor`) or centred on the monitor under the pointer (`center`). | **At the mouse pointer** (`cursor`) | **At the mouse pointer** (`cursor`), **Middle of the screen** (`center`) | The popup is always kept inside the monitor. Where the desktop does not let apps position their windows (most Wayland sessions), the desktop decides. |
+| **Popup placement** | Where the popup opens. See [Where it appears](popup.md#where-it-appears). | **At the mouse pointer** (`cursor`) | **At the mouse pointer** (`cursor`), **Middle of the screen** (`center`), **Over the window you opened it from** (`program`), **Where you last moved it** (`last`) | The popup is always kept inside the monitor. Where the desktop does not let apps position their windows (most Wayland sessions), the desktop decides. |
 | **Popup preview width** | Width of the entry previews, in characters. | `80` | 1 or more | The popup is never wider than 30% of the monitor's work area. |
 | **Popup preview lines** | Number of text lines shown per entry. | `3` | 1 or more | |
 | **Dismiss popup on focus loss** | Closes the popup when you click another window. | On | On or off | |
@@ -204,6 +208,7 @@ Full instructions: [Permanent clips](permanent-clips.md).
 |---|---|---|---|---|
 | **Language** | The language of the popup, Settings, the tray, notifications and `clipmonger-cli`. Changes at once, without a restart. | Follow the system | Follow the system, or a language Clipmonger has texts for | Without texts for the system's language, Clipmonger is in English. To add a language, see [Translating](translating.md). |
 | **Fallback language** | Used for texts that the chosen language lacks. What this one lacks too is shown in English. | English | A language Clipmonger has texts for | |
+| **Show system notifications** | Shows a notification when recording or saving the clipboard keeps failing, at most once an hour for each. Off also hides the hints to press Ctrl+V yourself. | On | On or off | The failure notifications are for Windows and Linux; macOS has none. |
 | **Permanent clip groups** | Older group list kept for compatibility. | Not set | Comma-separated names | Not used as of 0.5.0. Manage groups on the **Permanent Clips** tab. |
 | **Check for updates** | Once a day, asks GitHub whether a newer Clipmonger exists and says so at the bottom of the popup, with a **Download** button that opens the release page. Nothing is downloaded or installed. | On | On or off | The first check waits until the popup has shown its notice once. Uses the system `curl` or `wget`; without both, or offline, the check is skipped silently. |
 

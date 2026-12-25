@@ -34,6 +34,7 @@ path**.
 | `logs/daemon.log`, `logs/ui.log` | Diagnostic logs. Each is rotated to a `.1` file at 1 MiB. Metadata only, never clip contents. |
 | `token`, `rendezvous.json`, `clipmonger.sock`, `*.lock` | Connection details and locks of the running program. `token` is the secret the UI and the CLI use to talk to the background service. |
 | `ui-window-state.json` | Size and position of the Settings window. |
+| `ui-popup-position.json` | Where you last moved the popup. |
 | `backup.zip` | Present only if you created a backup at the default path. |
 
 On Unix systems `config.toml` and `token` are readable by your user only.
