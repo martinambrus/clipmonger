@@ -12,9 +12,9 @@ use std::ptr::NonNull;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
-use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
+use objc2::{class, define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSPanel, NSResponder, NSView, NSWindow};
-use objc2_foundation::NSObject;
+use objc2_foundation::{NSObject, NSPoint};
 
 define_class!(
     // SAFETY: NSPanel has no subclassing requirements beyond NSWindow's, and
@@ -128,4 +128,52 @@ impl Drop for Panel {
             objc2::ffi::object_setClass(std::ptr::from_ref(object).cast_mut(), self.class);
         }
     }
+}
+
+/// Let the user go on moving the window of `view` with the held button.
+///
+/// `performWindowDragWithEvent:` keeps the point of a mouse-down event under
+/// the pointer. The press is long over when a drag is known to be one, and
+/// with the event of the moment the window's corner jumps to the pointer, so
+/// this hands over a press at the pointer's present place. `false` when there
+/// is nothing to move.
+///
+/// # Safety
+/// `view` must point to a live `NSView`.
+#[must_use]
+pub unsafe fn drag(view: NonNull<c_void>) -> bool {
+    const LEFT_MOUSE_DOWN: usize = 1;
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
+    // Safety: a live view, says the caller.
+    let view: &NSView = unsafe { view.cast().as_ref() };
+    let Some(window) = view.window() else {
+        return false;
+    };
+    // Safety: documented selectors with their documented types, on the main
+    // thread; the event may have no graphics context.
+    unsafe {
+        let at: NSPoint = msg_send![&*window, mouseLocationOutsideOfEventStream];
+        let number: isize = msg_send![&*window, windowNumber];
+        let process: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
+        let now: f64 = msg_send![&*process, systemUptime];
+        let press: Option<Retained<AnyObject>> = msg_send![
+            class!(NSEvent),
+            mouseEventWithType: LEFT_MOUSE_DOWN,
+            location: at,
+            modifierFlags: 0_usize,
+            timestamp: now,
+            windowNumber: number,
+            context: std::ptr::null::<AnyObject>(),
+            eventNumber: 0_isize,
+            clickCount: 1_isize,
+            pressure: 1.0_f32,
+        ];
+        let Some(press) = press else {
+            return false;
+        };
+        let _: () = msg_send![&*window, performWindowDragWithEvent: &*press];
+    }
+    true
 }
