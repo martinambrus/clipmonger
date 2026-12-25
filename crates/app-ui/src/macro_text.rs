@@ -10,6 +10,7 @@ pub const CODES: &[(&str, &str)] = &[
     ("run_has_insert", "macro.code_run_has_insert"),
     ("needs_clip", "macro.code_needs_clip"),
     ("bad_key", "macro.code_bad_key"),
+    ("own_hotkey", "macro.code_own_hotkey"),
     ("too_many_keys", "macro.code_too_many_keys"),
     ("move_not_to_top", "macro.code_move_not_to_top"),
     ("bad_number", "macro.code_bad_number"),

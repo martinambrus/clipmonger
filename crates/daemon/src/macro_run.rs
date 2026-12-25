@@ -1227,6 +1227,10 @@ impl DaemonState {
                     copy: needs.copy_chord,
                 },
             )?;
+            state.refuse_own_hotkeys(&strokes)?;
+            if needs.copy_chord {
+                state.refuse_own_hotkeys(&[made.copy_stroke()])?;
+            }
             target = Some(made);
         }
         if program.waits_for_copy() && (state.paused() || state.skip_next_armed()) {
@@ -1479,6 +1483,28 @@ impl DaemonState {
         json!({"stopped": self.macros.cancel().is_some()})
     }
 
+    /// A key that is one of our own hotkeys would run that instead of
+    /// reaching the window, wherever the desktop holds the hotkeys.
+    fn refuse_own_hotkeys(&self, strokes: &[KeyStroke]) -> Result<(), Fail> {
+        if strokes.is_empty() {
+            return Ok(());
+        }
+        let bound = self.permanent_hotkeys().unwrap_or_default();
+        let taken = bound
+            .into_iter()
+            .map(|(_, chord)| chord)
+            .chain([self.popup_hotkey()])
+            .filter_map(|chord| clipmonger_platform::chord::parse(&chord).ok())
+            .any(|chord| strokes.contains(&KeyStroke::from(&chord)));
+        if taken {
+            return Err(Fail::new(
+                "own_hotkey",
+                "The macro presses a key that is one of Clipmonger's own hotkeys.",
+            ));
+        }
+        Ok(())
+    }
+
     /// `macro.test`: what `body` would do to the history as it is, without
     /// doing any of it.
     pub(super) fn test_macro(&self, params: &Value) -> Result<Value, IpcError> {
@@ -1500,7 +1526,14 @@ impl DaemonState {
         let refused = program
             .refusal(clicked.is_some())
             .map(|problem| refusal(problem.code))
-            .or_else(|| self.program_refusal(&program, shell));
+            .or_else(|| self.program_refusal(&program, shell))
+            .or_else(|| {
+                let strokes: Vec<KeyStroke> = program
+                    .keys()
+                    .map(|(key, mods)| stroke(key, mods))
+                    .collect();
+                self.refuse_own_hotkeys(&strokes).err()
+            });
         let reply = |actions: Vec<Value>, text: &str, refused: Option<Fail>, stop: Option<Stop>| {
             json!({
                 "actions": actions,

@@ -699,6 +699,29 @@ fn a_deleted_current_clip_is_never_put_back() {
 }
 
 #[test]
+fn a_macro_that_presses_one_of_our_hotkeys_is_refused() {
+    let desk = Desk::new("macro-own-hotkey", &["kept"]);
+    desk.state
+        .handle(
+            "permanent.create",
+            &json!({"group": "Work", "name": "bound", "body": "x", "hotkey": "shift+ctrl+s"}),
+        )
+        .unwrap();
+    // Ctrl+Shift+S, and the popup's own.
+    desk.state.config.lock().unwrap().popup.hotkey = "ctrl+alt+h".into();
+    for body in [r#"a[KEY="011053"]"#, r#"a[KEY="110048"]"#] {
+        assert_eq!(desk.exec(body).expect_err(body).code, "own_hotkey");
+        let reply = desk
+            .state
+            .handle("macro.test", &json!({ "body": body }))
+            .unwrap();
+        assert_eq!(reply["refused"]["code"], "own_hotkey", "{reply}");
+    }
+    desk.assert_untouched();
+    assert_eq!(desk.run(r#"[KEY="010053"]"#).last().unwrap(), "done");
+}
+
+#[test]
 fn a_test_run_reads_the_clipboard_as_a_run_does() {
     let desk = Desk::new("macro-test-moved", &["older", "copied"]);
     desk.run("[MOVECLIP=1 TO=0]");
