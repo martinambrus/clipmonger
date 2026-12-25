@@ -461,3 +461,29 @@ fn a_native_notices_value_of_the_wrong_type_is_reported_and_left_out() {
     assert_eq!(config.load_problems[0].key, "ui.native_notices");
     assert_eq!(config.extra["ui"], table("locale = \"sk\""));
 }
+
+#[test]
+fn earlier_theme_and_placement_values_load_unchanged() {
+    let dir = std::env::temp_dir().join(format!("cm-earlier-values-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    for (placement, mode) in [("cursor", "dark"), ("center", "light")] {
+        std::fs::write(
+            &path,
+            format!("[popup]\nplacement = \"{placement}\"\n[ui.theme]\nmode = \"{mode}\"\nfont_scale = 1.25\n"),
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        assert!(
+            config.load_problems.is_empty(),
+            "{:?}",
+            config.load_problems
+        );
+        assert_eq!(config.popup.placement, placement);
+        assert_eq!(
+            config.extra["ui"],
+            table(&format!("theme = {{ mode = '{mode}', font_scale = 1.25 }}"))
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
