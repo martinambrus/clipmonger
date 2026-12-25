@@ -407,8 +407,9 @@ impl Supervisor {
         let captured: Vec<uuid::Uuid> = talk.events.as_ref().map_or_else(Vec::new, |events| {
             events.try_iter().take(READ_QUEUE).collect()
         });
+        let reader = talk.permissions.contains(&Permission::ClipsRead);
         for id in captured {
-            if let Some(params) = views::captured(&daemon, id) {
+            if let Some(params) = views::captured(&daemon, id, reader) {
                 talk.event("clip.captured", params);
             }
         }
