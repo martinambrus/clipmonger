@@ -659,6 +659,10 @@ const ENTRIES: &[(&str, &str)] = &[
     ("macro.test_text", "Text that would be pasted"),
     ("macro.test_no_text", "No text would be pasted."),
     ("macro.test_output_note", "Program output is not part of this text."),
+    (
+        "macro.test_newest_clip",
+        "Tested with the newest clip in the history.",
+    ),
     ("macro.test_steps", "Steps"),
     ("macro.step_paste", "Paste: {text}"),
     ("macro.step_key", "Press {key}, {count} times"),
@@ -1482,6 +1486,7 @@ pub const IDS: &[&str] = &[
     "macro.test_text",
     "macro.test_no_text",
     "macro.test_output_note",
+    "macro.test_newest_clip",
     "macro.test_steps",
     "macro.step_paste",
     "macro.step_key",

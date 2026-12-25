@@ -271,6 +271,9 @@ fn a_test_reply_is_told_in_words_and_dies_with_the_source() {
         .clone()
         .unwrap();
     assert_eq!(view.text, "b");
+    assert!(!view.newest_clip);
+    let newest = json!({"text": "", "actions": [], "newest_clip": true});
+    assert!(macro_editor::TestView::from_reply(&newest).newest_clip);
     assert!(view.output_missing);
     assert_eq!(
         view.steps,

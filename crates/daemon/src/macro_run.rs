@@ -1755,7 +1755,7 @@ impl DaemonState {
             .get("body")
             .and_then(Value::as_str)
             .ok_or_else(|| IpcError::new("invalid_params", "body required".to_string()))?;
-        let clicked = match params.get("clip") {
+        let mut clicked = match params.get("clip") {
             None | Some(Value::Null) => None,
             Some(_) => Some(self.requested_clip(params)?.ok_or_else(|| error(GONE))?),
         };
@@ -1766,6 +1766,17 @@ impl DaemonState {
         let mut program = macrolib::parse(body);
         if script.is_some() {
             program.drop_blank_text();
+        }
+        // The editor has no clip to click, so the newest one stands in.
+        let mut newest_clip = false;
+        if clicked.is_none() && program.needs().clicked {
+            clicked = self.with_store(|store| {
+                store
+                    .list_history(1, 0, false)
+                    .map(|clips| clips.first().map(|clip| clip.id))
+                    .map_err(|e| IpcError::new(e.code(), e.to_string()))
+            })?;
+            newest_clip = clicked.is_some();
         }
         let warnings: Vec<Value> = program
             .warnings()
@@ -1790,6 +1801,7 @@ impl DaemonState {
                 "warnings": warnings,
                 "refused": refused.map(|f| json!({"code": f.code, "message": f.message})),
                 "stopped": stopped,
+                "newest_clip": newest_clip,
             })
         };
         if refused.is_some() {

@@ -811,6 +811,30 @@ fn a_macros_shortcut_says_that_it_runs_it() {
 }
 
 #[test]
+fn a_test_of_a_clip_menu_macro_uses_the_newest_clip() {
+    let desk = Desk::new("macro-test-index", &["older", "newest"]);
+    let body = "[INDEX=$i][TOCLIPBOARD=$i][CLIPBRDCURRENT]";
+    let test = |params: Value| desk.state.handle("macro.test", &params).unwrap();
+    let reply = test(json!({ "body": body }));
+    assert_eq!(reply["refused"], Value::Null, "{reply}");
+    assert_eq!(reply["text"], "newest", "{reply}");
+    assert_eq!(reply["newest_clip"], true, "{reply}");
+    // A clip that is named wins.
+    let reply = test(json!({ "body": body, "clip": desk.id_of(1) }));
+    assert_eq!(reply["text"], "older", "{reply}");
+    assert_eq!(reply["newest_clip"], false, "{reply}");
+    let reply = test(json!({ "body": "[CLIPBRD]" }));
+    assert_eq!(reply["newest_clip"], false, "{reply}");
+    let empty = Desk::new("macro-test-index-empty", &[]);
+    let reply = empty
+        .state
+        .handle("macro.test", &json!({ "body": body }))
+        .unwrap();
+    assert_eq!(reply["refused"]["code"], "needs_clip", "{reply}");
+    assert_eq!(reply["newest_clip"], false, "{reply}");
+}
+
+#[test]
 fn a_test_run_reports_and_changes_nothing() {
     let desk = Desk::new("macro-test", &["older", "new"]);
     let reply = desk

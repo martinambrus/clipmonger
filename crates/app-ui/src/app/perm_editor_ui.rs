@@ -473,6 +473,9 @@ fn test_view(ui: &mut egui::Ui, view: &TestView) {
         ui.label(strings::text("macro.test_text"));
         ui.monospace(&view.text);
     }
+    if view.newest_clip {
+        ui.label(strings::text("macro.test_newest_clip"));
+    }
     if view.output_missing {
         ui.label(strings::text("macro.test_output_note"));
     }
