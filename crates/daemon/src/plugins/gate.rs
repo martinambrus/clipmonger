@@ -225,6 +225,10 @@ impl Supervisor {
             paste["target"] = target.into();
             paste["target_hwnd"] = target.into();
         }
+        if let Some(focus) = grant.focus {
+            // Looked at again right before the keys are pressed.
+            paste["focus"] = focus.into();
+        }
         self.aside(Arc::clone(daemon), move |daemon| {
             daemon
                 .handle_paste_execute(&paste)

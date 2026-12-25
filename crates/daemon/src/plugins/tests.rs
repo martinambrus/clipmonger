@@ -231,6 +231,23 @@ fn a_focus_change_ends_the_grant_where_only_it_can_be_seen() {
     assert!(!grant::still_there(&state, &held));
 }
 
+#[cfg(linux_wayland)]
+#[test]
+fn the_window_of_a_paste_is_looked_at_until_the_keys_are_pressed() {
+    let profile = profile("focus-kept");
+    let state = daemon(&profile);
+    let activate = |id: &str| {
+        let mut focus = state.focus.lock().expect("focus");
+        focus.activated(vec![id.to_string()]);
+        focus.changes
+    };
+    let since = activate("editor");
+    assert!(state.focus_kept(&json!({"focus": since})));
+    activate("terminal");
+    assert!(!state.focus_kept(&json!({"focus": since})));
+    assert!(state.focus_kept(&json!({})), "an ordinary paste names none");
+}
+
 #[test]
 fn a_capture_is_not_told_once_monitoring_is_paused() {
     let profile = profile("paused");
