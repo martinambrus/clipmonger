@@ -349,3 +349,94 @@ async fn a_config_change_outside_the_popup_is_read_again() {
     assert_eq!(hub.publish(CONFIG_CHANGED_TOPIC, json!({})), 1);
     assert!(read_again(), "read again on config.changed");
 }
+
+/// A server that knows `topics`, and a listener subscribed to it.
+#[cfg(unix)]
+async fn listening(
+    name: &str,
+    topics: &[&str],
+) -> (
+    clipmonger_ipc::server::EventHub,
+    std::sync::mpsc::Receiver<UiEvent>,
+    impl Drop,
+) {
+    use clipmonger_app_ui::push::spawn_listener;
+    use clipmonger_ipc::client::Client;
+    use clipmonger_ipc::server::{EventHub, Handler, ServeOptions, Server, TopicRule};
+    const TOKEN: &str = "ui-push-token";
+    let dir = temp_dir(name);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let sock = dir.join("u.sock");
+    let hub = EventHub::new(
+        topics
+            .iter()
+            .map(|topic| TopicRule {
+                topic: (*topic).to_string(),
+                exclusive: *topic == SHOW_POPUP_TOPIC,
+            })
+            .collect(),
+    );
+    let handler: Handler = std::sync::Arc::new(|_, _| Ok(json!({})));
+    let options = ServeOptions {
+        hub: Some(hub.clone()),
+        ..ServeOptions::default()
+    };
+    let server = Server::bind_with(&sock, TOKEN.to_string(), handler, options)
+        .await
+        .expect("bind");
+    std::mem::forget(server);
+    let (tx, rx) = std::sync::mpsc::channel();
+    spawn_listener(
+        move || Client::connect(&sock, TOKEN).ok(),
+        || {},
+        json!({}),
+        tx,
+        std::sync::Arc::new(|| {}),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while hub.subscribers(SHOW_POPUP_TOPIC).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "listener subscribes");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (hub, rx, dir)
+}
+
+/// The topics of a daemon that has macros and no notices.
+#[cfg(unix)]
+const BEFORE_NOTICES: &[&str] = &[
+    SHOW_POPUP_TOPIC,
+    HISTORY_CHANGED_TOPIC,
+    CAPS_CHANGED_TOPIC,
+    clipmonger_ipc::proto::methods::PERMANENTS_CHANGED_TOPIC,
+    clipmonger_ipc::proto::methods::CONFIG_CHANGED_TOPIC,
+    clipmonger_ipc::proto::methods::MACRO_CONFIRM_TOPIC,
+    clipmonger_ipc::proto::methods::MACRO_STATE_TOPIC,
+    clipmonger_ipc::proto::methods::UI_OPEN_TOPIC,
+];
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daemon_without_notices_keeps_the_macro_topics() {
+    use clipmonger_ipc::proto::methods::{MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, UI_OPEN_TOPIC};
+    let (hub, _events, _dir) = listening("no-notice", BEFORE_NOTICES).await;
+    for topic in [MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, UI_OPEN_TOPIC] {
+        assert_eq!(hub.subscribers(topic).len(), 1, "{topic}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_push_reaches_the_shell() {
+    let mut topics = BEFORE_NOTICES.to_vec();
+    topics.push("ui.notice");
+    let (hub, events, _dir) = listening("notice", &topics).await;
+    assert_eq!(hub.publish("ui.notice", json!({"kind": "store"})), 1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let event = events.recv_timeout(left).expect("the notice arrives");
+        if format!("{event:?}").starts_with("Notice(") {
+            break;
+        }
+    }
+}

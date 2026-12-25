@@ -9,7 +9,7 @@ use clipmonger_ipc::client::Client;
 use clipmonger_ipc::proto::methods::{
     ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
     MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, PERMANENTS_CHANGED_TOPIC, SHOW_POPUP_TOPIC,
-    UI_OPEN_TOPIC,
+    UI_NOTICE_TOPIC, UI_OPEN_TOPIC,
 };
 use serde_json::Value;
 
@@ -20,8 +20,9 @@ use crate::lifecycle::next_backoff;
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Topics the listener subscribes to. A daemon that answers `unknown_topic`
-/// gets [`CHANGE_TOPICS`] of them (one without macros), then the popup topic
-/// alone (one without the change topics).
+/// gets all but the last (one without failure notices), then
+/// [`CHANGE_TOPICS`] of them (one without macros), then the popup topic alone
+/// (one without the change topics).
 const TOPICS: &[&str] = &[
     SHOW_POPUP_TOPIC,
     HISTORY_CHANGED_TOPIC,
@@ -31,6 +32,7 @@ const TOPICS: &[&str] = &[
     MACRO_CONFIRM_TOPIC,
     MACRO_STATE_TOPIC,
     UI_OPEN_TOPIC,
+    UI_NOTICE_TOPIC,
 ];
 /// How many of [`TOPICS`] a daemon without macros knows.
 const CHANGE_TOPICS: usize = 5;
@@ -56,6 +58,11 @@ pub fn push_event(topic: &str, params: Value) -> Option<UiEvent> {
         MACRO_CONFIRM_TOPIC => Some(UiEvent::MacroConfirm(params)),
         MACRO_STATE_TOPIC => Some(UiEvent::MacroState(params)),
         UI_OPEN_TOPIC => Some(UiEvent::UiOpen(params)),
+        UI_NOTICE_TOPIC => match params.get("kind")?.as_str()? {
+            "capture" => Some(UiEvent::Notice("notice.capture")),
+            "store" => Some(UiEvent::Notice("notice.store")),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -110,7 +117,9 @@ pub fn spawn_listener(
                     return;
                 }
                 Err(e) if e.code == "unknown_topic" && topics.len() > 1 => {
-                    let fewer = if topics.len() > CHANGE_TOPICS {
+                    let fewer = if topics.len() == TOPICS.len() {
+                        TOPICS.len() - 1
+                    } else if topics.len() > CHANGE_TOPICS {
                         CHANGE_TOPICS
                     } else {
                         1

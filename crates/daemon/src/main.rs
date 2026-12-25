@@ -1396,6 +1396,10 @@ async fn async_main(args: Vec<String>) {
             exclusive: false,
         },
         clipmonger_ipc::server::TopicRule {
+            topic: clipmonger_ipc::proto::methods::UI_NOTICE_TOPIC.to_string(),
+            exclusive: false,
+        },
+        clipmonger_ipc::server::TopicRule {
             topic: clipmonger_ipc::proto::methods::MACRO_CONFIRM_TOPIC.to_string(),
             exclusive: false,
         },

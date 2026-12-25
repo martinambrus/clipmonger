@@ -324,6 +324,25 @@ test('a focus change while the paste waits sends no key into the other window', 
   }
 });
 
+test('the paste hints follow the system notifications setting', async () => {
+  const none = { id: 1, mime: 'text/plain', data_b64: 'aGk=', inject: true, methods: [{ app: '*', chord: 'none' }] };
+  for (const [notices, expected] of [[true, ['paste.manual']], [false, []]] as const) {
+    const h = harness();
+    h.assist.notices = notices;
+    await h.assist.assist(none);
+    assert.deepEqual(h.notices, expected);
+    const moved = harness();
+    moved.assist.notices = notices;
+    const { settle, fire } = manualTimers(moved);
+    const running = moved.assist.assist(textRequest('ctrl+v'));
+    await settle();
+    (globalThis as any).global.display.get_focus_window = () => ({ get_stable_sequence: () => 9, get_title: () => 'other' });
+    await fire();
+    assert.equal((await running).injected, false);
+    assert.deepEqual(moved.notices, notices ? ['gext.copied_press_ctrl_v'] : []);
+  }
+});
+
 // A macro session over the real Shell glue: the window 7 the user works in.
 async function macroSession(ids = ['editor']) {
   const h = popupHarness(ids);

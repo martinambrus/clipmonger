@@ -29,6 +29,8 @@ function modifiersHeld() {
 /** Module memory: every screen unlock makes a new PasteAssist. */
 let primaryWarned = false;
 export class PasteAssist {
+    /** `ui.native_notices`: whether the hints to paste by hand are shown. */
+    notices = true;
     capture;
     keyboard = null;
     focusHandler = null;
@@ -163,7 +165,7 @@ export class PasteAssist {
         if (clipboardOnly) {
             // A macro's pastes are reported by the daemon.
             if (!req.clipboard_only && !into)
-                notify('Clipmonger', text('paste.manual'));
+                this.hint(text('paste.manual'));
             return { id, ok: true, injected: false, ...(method === 'none' ? { clipboard_only: true } : {}) };
         }
         // Each popup's target serves one paste. A macro's paste leaves it alone.
@@ -198,7 +200,7 @@ export class PasteAssist {
                 const focused = globalThis.global?.display?.get_focus_window?.()?.get_stable_sequence?.();
                 if (!released || focused !== target?.id) {
                     if (!into)
-                        notify('Clipmonger', text('gext.copied_press_ctrl_v'));
+                        this.hint(text('gext.copied_press_ctrl_v'));
                     return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
                 }
                 if (into && !into.alive())
@@ -216,9 +218,13 @@ export class PasteAssist {
                     continue;
             }
             if (!into)
-                notify('Clipmonger', text('gext.copied_press_ctrl_v'));
+                this.hint(text('gext.copied_press_ctrl_v'));
             return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
         }
+    }
+    hint(body) {
+        if (this.notices)
+            notify('Clipmonger', body);
     }
     async pressWithPrimary(mime, bytes, restore, target, fallback, alive = () => true) {
         let selection;

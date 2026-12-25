@@ -305,6 +305,8 @@ pub struct PopupApp {
     /// again: the request sent at start fails when the daemon is not up yet,
     /// and the popup would keep the default theme and keys.
     config_loaded: bool,
+    /// `ui.native_notices`: whether Windows balloons may be shown.
+    native_notices: bool,
     /// Update check (seg-12 §4): the newer release found, the check running
     /// in the background, when the last one started, and the first-run
     /// notice shown in this run.
@@ -354,7 +356,22 @@ pub struct PopupApp {
     current_wanted: bool,
 }
 
+/// The service shows notices on Linux itself, and macOS has none.
+fn native_balloon(message: &str) {
+    #[cfg(windows)]
+    crate::windows_notice::show(message);
+    #[cfg(not(windows))]
+    let _ = message;
+}
+
 impl PopupApp {
+    /// A Windows balloon, unless system notifications are turned off.
+    fn balloon(&self, message: &str) {
+        if self.native_notices {
+            native_balloon(message);
+        }
+    }
+
     /// Build the app around `parts`: a shell with the popup open or closed, an
     /// empty popup view-model, fresh Settings state for the profile, the status
     /// poll clock started now. Sends the commands of `Shell::start()` to the
@@ -415,6 +432,7 @@ impl PopupApp {
             theme_applied: [None, None],
             desktop_theme: None,
             config_loaded: false,
+            native_notices: true,
             update: None,
             update_job: None,
             update_started: None,
@@ -1203,8 +1221,7 @@ impl PopupApp {
             }
             UiEvent::PermanentCopied => {
                 // The service shows this on Linux itself.
-                #[cfg(windows)]
-                crate::windows_notice::show(strings::text("paste.manual"));
+                self.balloon(strings::text("paste.manual"));
             }
             UiEvent::PermanentCopyFailed(error) => {
                 let _ = clipmonger_core::runtime_log::global_emit(
@@ -1404,6 +1421,8 @@ impl PopupApp {
                 let doc = config_model::ConfigDoc::from_snapshot(&body);
                 let language = |key| doc.get(key).and_then(Value::as_str);
                 strings::apply_language(language("ui.locale"), language("ui.fallback_locale"));
+                self.native_notices =
+                    doc.get("ui.native_notices").and_then(Value::as_bool) != Some(false);
                 if self
                     .config
                     .lock()
@@ -1514,10 +1533,10 @@ impl PopupApp {
                 self.feed(Event::Bridge(UiEvent::ShowPopup(push)));
             }
             UiEvent::PasteNotice(message) => {
-                #[cfg(windows)]
-                crate::windows_notice::show(&message);
+                self.balloon(&message);
                 self.feed(Event::Bridge(UiEvent::PasteNotice(message)));
             }
+            UiEvent::Notice(id) => self.balloon(strings::text(id)),
             UiEvent::ExecFailed(id, error) => self.exec_failed(id, error),
             UiEvent::Offline(message) => {
                 // A service that is gone took its macro with it.

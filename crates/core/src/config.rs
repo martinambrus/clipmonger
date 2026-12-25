@@ -957,6 +957,7 @@ impl Config {
             message: e.to_string(),
         })?;
         sanitize_table(&mut table, defaults.as_table().unwrap(), &[], problems);
+        sanitize_native_notices(&mut table, problems);
         toml::Value::Table(table)
             .try_into()
             .map_err(|e: toml::de::Error| CoreError::Config {
@@ -1149,6 +1150,23 @@ fn sanitize_table(
         }
         false
     });
+}
+
+/// `[ui]` is not part of the schema, so its yes/no setting is checked here.
+fn sanitize_native_notices(table: &mut toml::Table, problems: &mut Vec<ConfigLoadProblem>) {
+    let Some(ui) = table.get_mut("ui").and_then(toml::Value::as_table_mut) else {
+        return;
+    };
+    if ui
+        .get("native_notices")
+        .is_some_and(|value| !value.is_bool())
+    {
+        ui.remove("native_notices");
+        problems.push(ConfigLoadProblem {
+            key: "ui.native_notices".into(),
+            reason: "invalid type or value".into(),
+        });
+    }
 }
 
 fn safer_fallback(path: &str) -> Option<toml::Value> {

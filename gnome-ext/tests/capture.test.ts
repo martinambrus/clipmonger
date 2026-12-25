@@ -3548,6 +3548,8 @@ for (const source of ['privacy.denylist', 'gsettings', 'monitor.ignores']) {
       assert.deepEqual(relay.diff.denylist, ['daemon-private', 'second-edit', 'ignore-private']);
       prefDenylist = []; (changed as unknown as () => void)();
       assert.deepEqual(relay.diff.denylist, ['daemon-private', 'ignore-private']);
+      ipc.onConfig({ config: { ui: { native_notices: false } } });
+      assert.equal(extension.paste.notices, false, 'the paste hints follow the setting');
     } finally { extension.disable(); }
     assert.equal(disconnected, true);
   });

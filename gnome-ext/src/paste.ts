@@ -30,6 +30,8 @@ function modifiersHeld(): boolean {
 let primaryWarned = false;
 
 export class PasteAssist {
+  /** `ui.native_notices`: whether the hints to paste by hand are shown. */
+  notices = true;
   private capture: CaptureRelay | null;
   private keyboard: any = null;
   private focusHandler: number | null = null;
@@ -144,7 +146,7 @@ export class PasteAssist {
     // A copy must leave a pending popup target intact and never touch focus.
     if (clipboardOnly) {
       // A macro's pastes are reported by the daemon.
-      if (!req.clipboard_only && !into) notify('Clipmonger', text('paste.manual'));
+      if (!req.clipboard_only && !into) this.hint(text('paste.manual'));
       return { id, ok: true, injected: false, ...(method === 'none' ? { clipboard_only: true } : {}) };
     }
     // Each popup's target serves one paste. A macro's paste leaves it alone.
@@ -172,7 +174,7 @@ export class PasteAssist {
         // The focus may have moved during the waits: no key for another window.
         const focused = (globalThis as any).global?.display?.get_focus_window?.()?.get_stable_sequence?.();
         if (!released || focused !== target?.id) {
-          if (!into) notify('Clipmonger', text('gext.copied_press_ctrl_v'));
+          if (!into) this.hint(text('gext.copied_press_ctrl_v'));
           return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
         }
         if (into && !into.alive()) return { id, ok: true, injected: false };
@@ -184,9 +186,13 @@ export class PasteAssist {
         } catch { /* fall back to the toast */ }
         if (this.disabled) continue;
       }
-      if (!into) notify('Clipmonger', text('gext.copied_press_ctrl_v'));
+      if (!into) this.hint(text('gext.copied_press_ctrl_v'));
       return { id, ok: true, injected: false, ...(unsupported ? { method_unsupported: true } : {}) };
     }
+  }
+
+  private hint(body: string): void {
+    if (this.notices) notify('Clipmonger', body);
   }
 
   private async pressWithPrimary(mime: string, bytes: Uint8Array, restore: boolean, target: number | null, fallback: ReturnType<typeof resolvePasteMethod>, alive: () => boolean = () => true): Promise<void> {

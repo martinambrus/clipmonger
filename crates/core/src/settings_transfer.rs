@@ -65,6 +65,7 @@ pub const SETTINGS: &[&str] = &[
     "ui.theme",
     "ui.locale",
     "ui.fallback_locale",
+    "ui.native_notices",
     "tray.enabled",
     "logging.level",
     "permanents.groups",

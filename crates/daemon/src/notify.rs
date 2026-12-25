@@ -42,23 +42,44 @@ fn notify_args(body: &str, replaces: u32) -> NotifyArgs<'_> {
     )
 }
 
+/// Build the `Notify` call for a failure: normal urgency, and it stays in the
+/// desktop's list until it is read.
+#[cfg_attr(test, allow(dead_code))]
+fn failure_args(body: &str, replaces: u32) -> NotifyArgs<'_> {
+    let mut args = notify_args(body, replaces);
+    args.6 = HashMap::from([("urgency", Value::from(1u8))]);
+    args.7 = -1;
+    args
+}
+
 /// Id of the last hint shown, so the next one replaces it.
 static LAST_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The same for failures, which a paste hint must not replace.
+static LAST_FAILURE_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 async fn send(body: &str) -> zbus::Result<()> {
     let conn = zbus::Connection::session().await?;
-    let replaces = LAST_ID.load(std::sync::atomic::Ordering::Relaxed);
+    deliver(&conn, body, notify_args, &LAST_ID).await
+}
+
+async fn deliver(
+    conn: &zbus::Connection,
+    body: &str,
+    args: for<'a> fn(&'a str, u32) -> NotifyArgs<'a>,
+    last: &std::sync::atomic::AtomicU32,
+) -> zbus::Result<()> {
+    let replaces = last.load(std::sync::atomic::Ordering::Relaxed);
     let reply = conn
         .call_method(
             Some("org.freedesktop.Notifications"),
             "/org/freedesktop/Notifications",
             Some("org.freedesktop.Notifications"),
             "Notify",
-            &notify_args(body, replaces),
+            &args(body, replaces),
         )
         .await?;
     let id: u32 = reply.body().deserialize()?;
-    LAST_ID.store(id, std::sync::atomic::Ordering::Relaxed);
+    last.store(id, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
@@ -77,6 +98,20 @@ pub(crate) fn manual_paste(fallback: Option<&tokio::runtime::Handle>) {
     };
     handle.spawn(async {
         let _ = send(crate::texts::manual_paste_body()).await;
+    });
+}
+
+/// Tell the user that capture or saving keeps failing.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn failure(fallback: Option<&tokio::runtime::Handle>, body: &'static str) {
+    let Some(handle) = notification_handle(fallback) else {
+        return;
+    };
+    handle.spawn(async move {
+        let Ok(conn) = zbus::Connection::session().await else {
+            return;
+        };
+        let _ = deliver(&conn, body, failure_args, &LAST_FAILURE_ID).await;
     });
 }
 
@@ -142,5 +177,109 @@ mod live {
             .await
             .unwrap();
         assert_ne!(super::LAST_ID.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(all(test, linux_wayland))]
+mod private_bus {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use ashpd::zbus::{self, zvariant::OwnedValue};
+    use futures_util::StreamExt;
+
+    type Received = (
+        String,
+        u32,
+        String,
+        String,
+        String,
+        Vec<String>,
+        std::collections::HashMap<String, OwnedValue>,
+        i32,
+    );
+
+    /// A bus of its own that can start no service.
+    struct Bus(Child, String, #[allow(dead_code)] crate::test_dir::TestDir);
+
+    impl Bus {
+        fn start() -> Self {
+            let dir = std::env::temp_dir().join(format!("cm-notice-bus-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = dir.join("bus.conf");
+            std::fs::write(
+                &config,
+                format!(
+                    "<busconfig><type>session</type><listen>unix:dir={}</listen>\
+                     <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                     <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            let mut daemon = Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", config.display()))
+                .args(["--nofork", "--print-address"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("dbus-daemon starts");
+            let mut address = String::new();
+            BufReader::new(daemon.stdout.take().unwrap())
+                .read_line(&mut address)
+                .unwrap();
+            Self(
+                daemon,
+                address.trim().to_string(),
+                crate::test_dir::TestDir(dir),
+            )
+        }
+    }
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failure_notice_has_normal_urgency_and_stays_listed() {
+        let bus = Bus::start();
+        let connect = || zbus::connection::Builder::address(bus.1.as_str()).unwrap();
+        let server = connect()
+            .name("org.freedesktop.Notifications")
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let mut calls = zbus::MessageStream::from(&server);
+        let client = connect().build().await.unwrap();
+        let last = AtomicU32::new(0);
+        let body = "Clipmonger cannot save what you copy.";
+        let serve = async {
+            loop {
+                let call = calls.next().await.unwrap().unwrap();
+                if call.header().member().is_some_and(|name| name == "Notify") {
+                    server.reply(&call.header(), &(42_u32,)).await.unwrap();
+                    return call.body().deserialize::<Received>().unwrap();
+                }
+            }
+        };
+        let both = async {
+            tokio::join!(
+                super::deliver(&client, body, super::failure_args, &last),
+                serve
+            )
+        };
+        let (sent, received) = tokio::time::timeout(std::time::Duration::from_secs(5), both)
+            .await
+            .unwrap();
+        sent.unwrap();
+        assert_eq!(last.load(Ordering::Relaxed), 42);
+        assert_eq!(received.4, body);
+        assert_eq!(u8::try_from(&received.6["urgency"]).unwrap(), 1);
+        assert!(!received.6.contains_key("transient"));
+        assert_eq!(received.7, -1);
     }
 }

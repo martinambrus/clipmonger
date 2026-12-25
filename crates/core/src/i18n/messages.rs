@@ -8,6 +8,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "paste.press_ctrl_v",
         "Copied to clipboard. Press Ctrl+V to paste.",
     ),
+    ("notice.capture", "Clipmonger stopped recording the clipboard."),
+    ("notice.store", "Clipmonger cannot save what you copy."),
     ("daemon.shortcut_popup", "Clipmonger popup"),
     ("daemon.shortcut_paste", "Clipmonger: paste {name}"),
     ("daemon.shortcut_macro", "Clipmonger: run {name}"),

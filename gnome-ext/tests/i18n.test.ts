@@ -136,9 +136,9 @@ test('a text is looked up when it is shown, in the language set by then', () => 
 });
 
 test('the config carries the language settings', () => {
-  assert.deepEqual(mergeConfig(null).ui, { locale: 'system', fallback: 'en' });
+  assert.deepEqual(mergeConfig(null).ui, { locale: 'system', fallback: 'en', notices: true });
   assert.deepEqual(mergeConfig({ config: { ui: { locale: 'sk', fallback_locale: 'de' } } }).ui,
-    { locale: 'sk', fallback: 'de' });
+    { locale: 'sk', fallback: 'de', notices: true });
 });
 
 test('every text the extension asks for has its English', () => {

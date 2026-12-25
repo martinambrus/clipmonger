@@ -99,7 +99,8 @@ fn everything() -> Config {
                 "ui".into(),
                 table(
                     "theme = { mode = 'light', font_scale = 1.5 }\n\
-                     locale = 'sk'\nfallback_locale = 'de'",
+                     locale = 'sk'\nfallback_locale = 'de'\n\
+                     native_notices = false",
                 ),
             ),
             ("tray".into(), table("enabled = false")),
@@ -432,4 +433,31 @@ fn a_new_profile_file_holds_only_the_theme_a_reset_gives() {
         serde_json::to_value(file).unwrap(),
         json!({"ui": {"theme": new_profile_theme()}})
     );
+}
+
+#[test]
+fn the_native_notices_setting_travels_and_resets() {
+    let mut config = everything();
+    config
+        .extra
+        .insert("ui".into(), table("native_notices = false"));
+    let parsed = parse(&export_toml(&config).unwrap()).unwrap();
+    assert!(parsed
+        .entries
+        .contains(&("ui.native_notices", json!(false))));
+    let plan = reset_plan(Some(&["ui.native_notices".to_string()]), false);
+    assert_eq!(plan.targets, [("ui.native_notices", None)]);
+}
+
+#[test]
+fn a_native_notices_value_of_the_wrong_type_is_reported_and_left_out() {
+    let dir = std::env::temp_dir().join(format!("cm-notices-type-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[ui]\nnative_notices = \"no\"\nlocale = \"sk\"\n").unwrap();
+    let config = Config::load(&path).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(config.load_problems.len(), 1);
+    assert_eq!(config.load_problems[0].key, "ui.native_notices");
+    assert_eq!(config.extra["ui"], table("locale = \"sk\""));
 }

@@ -1,10 +1,13 @@
 //! Shared capture polling loop, with injectable waiting and diagnostics.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipmonger_platform::traits::ClipboardMonitor;
 use clipmonger_platform::types::{CaptureEvent, Error, Result};
+
+use crate::failure_notice::MonitorStreak;
 
 /// Match the configured canonical MIME, retaining charset variants.
 #[must_use]
@@ -74,16 +77,26 @@ pub fn run_backend<M: ClipboardMonitor>(
     state: &crate::DaemonState,
     backend: &str,
     reconnect: impl FnMut() -> Result<M>,
-    capture: impl FnMut(&[CaptureEvent]),
+    mut capture: impl FnMut(&[CaptureEvent]),
     log: impl FnMut(&str),
 ) {
+    let streak = RefCell::new(MonitorStreak::default());
     run_opt(
         monitor,
         timeout,
         shutdown,
         reconnect,
-        capture,
-        |delay| sleep_interruptible(shutdown, delay, std::thread::sleep),
+        |events| {
+            streak.borrow_mut().polled();
+            capture(events);
+        },
+        // `run_opt` waits once after every failure.
+        |delay| {
+            if streak.borrow_mut().failed() {
+                state.capture_failing(backend, Instant::now());
+            }
+            sleep_interruptible(shutdown, delay, std::thread::sleep);
+        },
         log,
         || state.set_monitor_available(backend, false),
         || state.set_monitor_available(backend, true),
