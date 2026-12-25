@@ -123,6 +123,8 @@ pub(super) struct Live {
     /// Counts the restores after a paste.
     restores: AtomicUsize,
     restored_as: Mutex<RestoredAs>,
+    /// What our latest write left on the clipboard.
+    record: Mutex<written::Record>,
 }
 
 /// How to recall what the latest restore after a paste put back, as told by
@@ -162,6 +164,8 @@ fn extension_takes(payloads: &[(String, Vec<u8>)]) -> bool {
 
 #[cfg(linux_wayland)]
 mod extension;
+mod written;
+pub(super) use written::{is_cleared, OnClipboard};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -359,6 +363,7 @@ impl DaemonState {
         let status = match outcome {
             Some(Ok(Replaced::Done)) => {
                 self.set_last_capture(None);
+                self.clipboard_emptied();
                 "emptied"
             }
             Some(Ok(Replaced::Changed)) => "changed",
@@ -567,8 +572,11 @@ impl DaemonState {
         if self.was_removed(text.as_ref(), &hashes) || self.picture_removed(payloads) {
             return Ok(());
         }
-        write()?;
+        written::restoring(write)?;
         self.remember_restored(hashes, text, clipboard.then_some(RestoredAs::Unnamed));
+        if clipboard {
+            self.restored_clipboard(payloads);
+        }
         Ok(())
     }
 
@@ -662,6 +670,7 @@ impl DaemonState {
             text_identity(payloads),
             Some(named),
         );
+        self.restored_clipboard(payloads);
     }
 
     /// Run `remove` for the clips `only` (every unpinned one for `None`),
@@ -779,6 +788,7 @@ impl DaemonState {
                     "put_back"
                 } else {
                     self.set_last_capture(None);
+                    self.clipboard_emptied();
                     "emptied"
                 }
             }
@@ -882,6 +892,7 @@ impl DaemonState {
                 });
                 if outcome == Replaced::Done {
                     self.remember_named(&[id], &payloads, clipboard.written_token());
+                    self.put_back(id, &payloads);
                 }
                 (outcome, true)
             }

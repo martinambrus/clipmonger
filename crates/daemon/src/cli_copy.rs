@@ -90,6 +90,9 @@ impl DaemonState {
             }
             if !x11_session_or_absent() {
                 if let Some(result) = self.copy_via_extension(payloads) {
+                    if result.is_ok() {
+                        self.wrote_by_extension(payloads);
+                    }
                     return result;
                 }
             }

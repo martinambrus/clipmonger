@@ -3592,13 +3592,17 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
         let hash = filtered_write_hash(&mut projected, &cfg.monitor);
         let all_limited = projected.is_empty();
         drop(cfg);
-        self.0.self_writes.lock().ok().map(|mut registry| {
+        let id = self.0.self_writes.lock().ok().map(|mut registry| {
             let id = registry.register_pending(hash.clone(), self.0.self_write_now());
             if all_limited {
                 registry.register_hash_alias(id, hash, mime_identity);
             }
             id
-        })
+        });
+        if let Some(id) = id {
+            self.0.stage_write(id, payloads);
+        }
+        id
     }
 
     fn written(&self, id: u64, sequence: Option<u32>, synthesised: u32) {
@@ -3608,6 +3612,9 @@ impl clipmonger_backend_windows::paste::ClipboardWriteObserver for WindowsWriteO
             } else {
                 registry.cancel_tracked(id);
             }
+        }
+        if sequence.is_some() {
+            self.0.staged_written(id);
         }
     }
 
@@ -3735,7 +3742,14 @@ impl DaemonState {
         origin: &str,
         write: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        self.forget_last_capture();
+        // A selection beside the clipboard leaves the record of that alone.
+        let number = if origin.ends_with("-primary") {
+            self.set_refused(None);
+            self.set_last_capture(None);
+            None
+        } else {
+            Some(self.forget_last_capture())
+        };
         let expected = self.config.lock().ok().and_then(|cfg| {
             let hash = |items: &[(String, Vec<u8>)]| {
                 let mut wanted = Vec::new();
@@ -3808,6 +3822,10 @@ impl DaemonState {
                     registry.cancel_tracked(id);
                 }
             }
+        } else if let Some(number) = number {
+            // For X11 `payloads` is the projection of what is written.
+            let written = alternate.filter(|_| origin == "x11").unwrap_or(payloads);
+            self.wrote_clipboard(number, written);
         }
         result
     }
@@ -4116,48 +4134,28 @@ impl DaemonState {
         true
     }
 
-    /// The clip on the clipboard as one plain-text payload, which after a
+    /// The text on the clipboard as one plain-text payload, which after a
     /// clip was moved or typed out is not the top of the history. Refused
-    /// when the latest clipboard copy was not stored (the clipboard then holds
-    /// something else, maybe a password) and when the clip has no text or
-    /// file list.
+    /// when the clipboard may hold what was not stored, maybe a password,
+    /// and when it has no text or file list.
     fn plain_paste_payloads(&self) -> Result<Vec<(String, Vec<u8>)>, IpcError> {
-        // A refused mouse selection says nothing about the clipboard.
-        if self.capture_paused()?
-            || self
-                .last_skip
-                .lock()
-                .map_or(true, |slot| slot.is_some_and(|note| !note.selection))
-        {
-            return Err(IpcError::new(
-                "unavailable",
-                "plain paste: the latest copy was not stored".to_string(),
-            ));
-        }
-        // Before the store is locked: it may read the history itself.
-        let id = self.clip_on_clipboard()?;
-        let guard = self.store_read()?;
-        let store = guard
-            .as_ref()
-            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
-        let core_err = |e: CoreError| IpcError::new(e.code(), e.to_string());
-        let found = match id {
-            Some(id) => store
-                .get_clip(id)
-                .map_err(core_err)?
-                .filter(|(clip, _)| !clip.removed)
-                .map(|(_, payloads)| (id, payloads)),
-            None => None,
+        let refused = |why: &str| IpcError::new("unavailable", format!("plain paste: {why}"));
+        let found = match self.on_clipboard(true)? {
+            live_clipboard::OnClipboard::MayNot => {
+                return Err(refused("the latest copy was not stored"))
+            }
+            live_clipboard::OnClipboard::Holds { payloads, clips }
+                if !live_clipboard::is_cleared(&payloads) =>
+            {
+                clipmonger_core::plain_text::plain_text(&payloads).map(|text| (clips, text))
+            }
+            _ => None,
         };
-        let (id, text) = found
-            .and_then(|(id, payloads)| {
-                Some((id, clipmonger_core::plain_text::plain_text(&payloads)?))
-            })
-            .ok_or_else(|| {
-                IpcError::new("unavailable", "plain paste: no text to paste".to_string())
-            })?;
+        let (clips, text) = found.ok_or_else(|| refused("no text to paste"))?;
         let payloads = vec![("text/plain;charset=utf-8".to_string(), text.into_bytes())];
-        self.remember_written(&[id], &payloads);
+        if !clips.is_empty() {
+            self.remember_written(&clips, &payloads);
+        }
         Ok(payloads)
     }
 
@@ -4834,6 +4832,9 @@ impl DaemonState {
         let mut trimmed = trim_text_terminators(payloads);
         let payloads: &[(String, Vec<u8>)] = &trimmed;
         if self.sensitive_text_echo(origin, payloads) {
+            if capture && !extras.primary {
+                self.clipboard_withheld();
+            }
             return Ok(IngestOutcome::Skipped("private"));
         }
         let cfg = self
@@ -4894,6 +4895,10 @@ impl DaemonState {
         }
         if compare && !ignored_by_pattern && self.owner_exit_capture(payloads) {
             self.clear_capture_skip(extras.primary);
+            // Copied again over what we wrote.
+            if !extras.primary {
+                self.clipboard_seen(payloads);
+            }
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
         if ignored_by_pattern {
@@ -5054,6 +5059,9 @@ impl DaemonState {
     }
 
     fn set_last_capture(&self, last: Option<LastCapture>) {
+        if last.is_some() {
+            self.clipboard_stored();
+        }
         *self
             .last_captured
             .lock()
@@ -5068,10 +5076,11 @@ impl DaemonState {
         linux_wayland,
         macos_backend
     ))]
-    pub(crate) fn forget_last_capture(&self) {
+    pub(crate) fn forget_last_capture(&self) -> u64 {
         // Something else is about to be written over it.
         self.set_refused(None);
         self.set_last_capture(None);
+        self.begin_write()
     }
 
     fn clear_capture_skip(&self, primary: bool) {
@@ -5438,6 +5447,7 @@ impl DaemonState {
     /// Remember why the latest copy was not stored (see `last_skip`).
     fn note_skip(&self, reason: &'static str) {
         self.macros.copy_refused();
+        self.clipboard_withheld();
         let _push = self.hold_note_push();
         self.set_refused(None);
         if let Ok(mut slot) = self.last_skip.lock() {
@@ -5480,6 +5490,15 @@ impl DaemonState {
     /// Record that the latest capture read nothing (see `last_capture_read`).
     /// A mouse selection says nothing about the clipboard.
     fn note_capture_unread(&self, primary: bool) {
+        if !primary {
+            self.clipboard_withheld();
+        }
+        self.note_capture_superseded(primary);
+    }
+
+    /// [`Self::note_capture_unread`] for a copy that another has replaced
+    /// already: that one, reported next, says what the clipboard holds.
+    fn note_capture_superseded(&self, primary: bool) {
         if !primary {
             self.last_capture_read
                 .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -5598,12 +5617,19 @@ impl DaemonState {
                 OversizeObservation::from_event(event),
             );
         }
-        let Ok(selection) = transfer
-            .capture_read_guard(event)
-            .inspect_err(log_capture_read_skipped)
-        else {
-            self.note_capture_unread(primary);
-            return Ok(false);
+        let selection = match transfer.capture_read_guard(event) {
+            Ok(selection) => selection,
+            Err(error) => {
+                log_capture_read_skipped(&error);
+                // A late report of a change that was replaced, often one of
+                // our own writes, says nothing about the clipboard now.
+                if matches!(error, clipmonger_platform::types::Error::CaptureChanged) {
+                    self.note_capture_superseded(primary);
+                } else {
+                    self.note_capture_unread(primary);
+                }
+                return Ok(false);
+            }
         };
         let mut payloads = Vec::new();
         let mut read_failed = false;
@@ -5669,7 +5695,7 @@ impl DaemonState {
         }
         if capture_selection_changed(transfer, event, selection.as_deref()) {
             // The monitor will deliver the new selection separately; never store a mixture.
-            self.note_capture_unread(primary);
+            self.note_capture_superseded(primary);
             return Ok(false);
         }
         payloads.retain(|(mime, _)| !format_dropped.companion(mime));
@@ -5687,8 +5713,9 @@ impl DaemonState {
             self.note_capture_unread(primary);
             return Ok(false);
         }
-        if self.capture_is_short(origin, event, &cfg.monitor, &payloads)?
-            || (!read_failed && self.suppress_capture(origin, event, &payloads))
+        // Our own write first: a short one is not a skipped copy.
+        if (!read_failed && self.suppress_capture(origin, event, &payloads))
+            || self.capture_is_short(origin, event, &cfg.monitor, &payloads)?
         {
             return Ok(false);
         }
@@ -5760,6 +5787,13 @@ impl DaemonState {
             return Ok(None);
         };
         let Some(cfg) = self.capture_offers(event)? else {
+            // What was there at a start is no copy made meanwhile.
+            if !event.initial
+                && event.origin == clipmonger_platform::types::CaptureOrigin::Clipboard
+                && self.capture_paused()?
+            {
+                self.seen_while_paused(self.own_write_pending(origin, event));
+            }
             return Ok(None);
         };
         let wanted = wanted_offers(event, &cfg, |mime| !rules.skips(mime));
@@ -5807,6 +5841,9 @@ impl DaemonState {
     ) -> Result<Option<bool>, IpcError> {
         // Our own emptied clipboard: not a copy, so nothing is read or noted.
         if cleared_clipboard(event) || self.primary_capture_suppressed(event.origin) {
+            if event.origin == clipmonger_platform::types::CaptureOrigin::Clipboard {
+                self.echo_seen();
+            }
             return Ok(None);
         }
         if event.sensitive && origin != "windows" && !self.xwayland_mirror(origin) {
@@ -5963,7 +6000,7 @@ impl DaemonState {
                                 ))
                             }
                             clipmonger_platform::types::Error::CaptureChanged => {
-                                self.note_capture_unread(
+                                self.note_capture_superseded(
                                     event.origin
                                         == clipmonger_platform::types::CaptureOrigin::Primary,
                                 );
@@ -6059,14 +6096,18 @@ impl DaemonState {
             origin
         };
         let sequence = event.native_sequence.map(|value| value.to_string());
-        self.self_writes.lock().is_ok_and(|mut registry| {
+        let ours = self.self_writes.lock().is_ok_and(|mut registry| {
             registry.should_suppress_from(
                 hash,
                 sequence.as_deref(),
                 self.self_write_now(),
                 Some(origin),
             )
-        })
+        });
+        if ours && event.origin == clipmonger_platform::types::CaptureOrigin::Clipboard {
+            self.echo_seen();
+        }
+        ours
     }
 
     fn ingest_oversize_checked(
@@ -6228,6 +6269,8 @@ impl DaemonState {
                 .lock()
                 .is_ok_and(|last| repeat_stub(last.as_ref(), &seen))
         {
+            // It may be a copy made again over what we wrote.
+            self.clipboard_withheld();
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
         if capture && self.skip_capture_identity(identity, primary) {
@@ -7020,6 +7063,10 @@ impl DaemonState {
             .map_err(|_| IpcError::new("internal", "config state poisoned".to_string()))?
             .clone();
         if self.capture_paused()? {
+            // The extension does not report our own writes.
+            if !initial {
+                self.clipboard_withheld();
+            }
             return Ok(serde_json::json!({"accepted": false}));
         }
         let mut meta = read_report_metadata(params)?;
@@ -8942,6 +8989,7 @@ impl DaemonState {
         {
             if let Some(result) = self.paste_via_extension(payloads) {
                 if result.is_ok() {
+                    self.wrote_by_extension(payloads);
                     let _ = self
                         .store_read()?
                         .as_ref()

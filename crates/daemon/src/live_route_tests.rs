@@ -335,3 +335,25 @@ fn a_primary_restore_does_not_bring_a_removed_clip_back() {
     write("secret");
     assert_eq!(writes, ["pasted"]);
 }
+
+/// Windows cuts copies below `monitor.min_len`; our own short write is not
+/// one, or "paste as plain text" would be refused after it.
+#[cfg(any(linux_x11, linux_wayland, macos_backend))]
+#[test]
+fn our_own_short_write_is_not_noted_as_a_short_copy() {
+    let (_dir, state) = fresh_state("own-short-write");
+    state.config.lock().unwrap().monitor.min_len = 20;
+    let written = [("text/plain".to_string(), b"copied".to_vec())];
+    state
+        .self_write_with(&written, None, "windows", || Ok::<_, ()>(()))
+        .unwrap();
+    assert!(!state
+        .capture_event("windows", &event(Some(3)), &Text, |_| {})
+        .unwrap());
+    assert!(state.status_reply()["last_skip"].is_null());
+    // The same text copied again is a short copy.
+    assert!(!state
+        .capture_event("windows", &event(Some(4)), &Text, |_| {})
+        .unwrap());
+    assert_eq!(state.status_reply()["last_skip"]["reason"], "short");
+}

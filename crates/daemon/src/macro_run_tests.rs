@@ -879,6 +879,8 @@ mod x11 {
 
     const TEXT: &str = "text/plain;charset=utf-8";
 
+    mod on_clipboard_tests;
+
     struct Display(Child, String);
     impl Drop for Display {
         fn drop(&mut self) {

@@ -20,6 +20,7 @@ use clipmonger_platform::paste_policy::PasteMethod;
 use clipmonger_scripthost as scripthost;
 use serde_json::{json, Value};
 
+use super::live_clipboard::{is_cleared, OnClipboard};
 use super::macro_approval as approval;
 use super::macro_program::{self as program_run, BadCommand, Exit, Launch, Tree, Unfinished};
 use super::macro_target::{self, Demands, Fail, MacroTarget, Payloads, StepError};
@@ -401,8 +402,8 @@ struct Run {
     target: Option<Box<dyn MacroTarget>>,
     cancel: Arc<AtomicBool>,
     clicked: Option<uuid::Uuid>,
-    /// The newest clip when the macro began, when it was the clipboard.
-    start_id: Option<uuid::Uuid>,
+    /// The clips the start value was made from.
+    start_ids: Vec<uuid::Uuid>,
     start: Option<Payloads>,
     clipboard: Clipboard,
     /// Whether the system clipboard was last written with something else than
@@ -936,7 +937,7 @@ impl Actions for Run {
             .handle("history.delete", &json!({ "clip": id.to_string() }))
             .map_err(|_| Stop::Failed)?;
         let current = match &self.clipboard {
-            Clipboard::Start => self.start_id == Some(id),
+            Clipboard::Start => self.start_ids.contains(&id),
             Clipboard::Own(own, _) => *own == Some(id),
             Clipboard::Empty => false,
         };
@@ -1452,26 +1453,21 @@ impl DaemonState {
                 "The macro waits for a copy, but the next one would not be stored.",
             ));
         }
-        // The clipboard is known only while the latest copy was stored.
-        let stored = !state.capture_paused().unwrap_or(true)
-            && state
-                .last_skip
-                .lock()
-                .is_ok_and(|note| note.is_none_or(|note| note.selection));
-        let start_id = if stored {
-            state.clip_on_clipboard().ok().flatten()
-        } else {
-            None
+        let reads = program.reads_start_clipboard() || script.is_some();
+        let (value, start_ids) = match state.on_clipboard(reads) {
+            Ok(OnClipboard::Holds { payloads, clips }) => (Some(payloads), clips),
+            _ => (None, Vec::new()),
         };
+        let cleared = value.as_deref().is_some_and(is_cleared);
         let mut start = None;
         if program.reads_start_clipboard() {
-            start = start_id.and_then(|id| clip_payloads(&state, id));
+            start = value;
             if start.is_none() {
                 return Err(NOT_STORED);
             }
         } else if script.is_some() {
             // For the script's getClipboard, which fails if it has none.
-            start = start_id.and_then(|id| clip_payloads(&state, id));
+            start = value;
         }
         Ok(Prepared {
             program,
@@ -1480,9 +1476,13 @@ impl DaemonState {
                 target,
                 cancel,
                 clicked,
-                start_id,
+                start_ids,
                 start,
-                clipboard: Clipboard::Start,
+                clipboard: if cleared {
+                    Clipboard::Empty
+                } else {
+                    Clipboard::Start
+                },
                 other_written: false,
                 wrote: false,
                 keyed: Duration::ZERO,
@@ -1836,15 +1836,12 @@ impl DaemonState {
                 text
             })
             .collect();
-        let stored = !self.capture_paused()?
-            && self
-                .last_skip
-                .lock()
-                .is_ok_and(|note| note.is_none_or(|note| note.selection));
-        let start = if stored {
-            self.clip_on_clipboard()?.and_then(|id| clip_text(self, id))
-        } else {
-            None
+        let start = match self.on_clipboard(true)? {
+            OnClipboard::Holds { payloads, .. } if is_cleared(&payloads) => Some(String::new()),
+            OnClipboard::Holds { payloads, .. } => {
+                clipmonger_core::plain_text::plain_text(&payloads)
+            }
+            _ => None,
         };
         let mut recorder = Recorder::new(history, start, ZonedDateTime::now());
         if let Some(at) = clicked.and_then(|id| ids.iter().position(|other| *other == id)) {
