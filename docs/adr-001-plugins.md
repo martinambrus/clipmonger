@@ -22,8 +22,9 @@ sample plugin + docs; v3+ evaluates a curated plugin list.
   dedupe), `paste.execute` (foreground target only, explicit user trigger),
   `events.capture` (post-policy-filter events ONLY — F-104 drops and denied
   content are never delivered), `ui.contribute` (popup/tray items),
-  `config.read` (own keys only). No network, no store/backend access, no
-  token/secret access — ever.
+  `config.read` (own keys only). Clipmonger gives a plugin no network, store,
+  backend, token or secret access. It does not confine the process: a plugin
+  is a program with the user's rights, and the prompt says so.
 - Lifecycle: install (folder drop or config-UI import) → permission prompt →
   enable; disable keeps files (Notepad++ Deactivate); remove deletes the
   folder. Per-plugin crash/slow isolation: a dead plugin flips its own status,

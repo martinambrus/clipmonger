@@ -226,7 +226,7 @@ MUST NOT be promised in v1.
   | ui.locale | `system` or string (BCP-47) | system | General | v2 (ADR-002) |
   | ui.fallback_locale | string (BCP-47) | en | General | v2 (ADR-002) |
   | plugins.enabled | bool | true | Plugins | v2 (ADR-001) |
-  | plugins.<id>.enabled | bool (managed in UI) | true | Plugins | v2 (ADR-001) |
+  | plugins.<id> | table the plugin `<id>` may read with `config.read`; approvals are not settings but in `<profile>/plugin-approvals` | none | none | v2 (ADR-001) |
   | run.confirm_policy | enum | permanent-only | Permanents | v2 (macros) |
 - Windows monitoring: the default-off Scroll Lock control observes physical
   rising edges every 50 ms. Minimum length counts decoded UTF-8 bytes and uses

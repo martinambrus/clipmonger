@@ -33,6 +33,9 @@ path**.
 | `audit.log` | Security events, such as paste refusals. Metadata only. |
 | `logs/daemon.log`, `logs/ui.log` | Diagnostic logs. Each is rotated to a `.1` file at 1 MiB. Metadata only, never clip contents. |
 | `token`, `rendezvous.json`, `clipmonger.sock`, `*.lock` | Connection details and locks of the running program. `token` is the secret the UI and the CLI use to talk to the background service. |
+| `plugins/` | The [plugins](plugins.md) you installed, one folder each. |
+| `plugin-approvals` | Which plugins you allowed, and for which contents of their folders. |
+| `logs/plugin-<name>.log` | What a plugin printed as errors when it last ran. |
 | `ui-window-state.json` | Size and position of the Settings window. |
 | `ui-popup-position.json` | Where you last moved the popup. |
 | `backup.zip` | Present only if you created a backup at the default path. |
@@ -237,7 +240,8 @@ To share one group of permanent clips, right-click the group in the popup, or
 select it on the **Permanent Clips** tab, and choose **Export this group…**.
 
 **Export settings…** writes only the settings, as a readable `.toml` file.
-Settings that belong to one computer, such as **Start on login**, are left out.
+Settings that belong to one computer, such as **Start on login**, and those of
+plugins are left out.
 
 Clips whose content was never stored (the "Too large" entries) are not
 exported.
