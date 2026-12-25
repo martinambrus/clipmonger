@@ -1537,7 +1537,11 @@ impl DaemonState {
                 .last_skip
                 .lock()
                 .is_ok_and(|note| note.is_none_or(|note| note.selection));
-        let start = history.first().filter(|_| stored).cloned();
+        let start = if stored {
+            self.clip_on_clipboard()?.and_then(|id| clip_text(self, id))
+        } else {
+            None
+        };
         let mut recorder = Recorder::new(history, start, ZonedDateTime::now());
         if let Some(at) = clicked.and_then(|id| ids.iter().position(|other| *other == id)) {
             recorder = recorder.with_clicked(at);

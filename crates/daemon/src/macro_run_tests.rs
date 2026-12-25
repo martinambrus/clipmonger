@@ -699,6 +699,17 @@ fn a_deleted_current_clip_is_never_put_back() {
 }
 
 #[test]
+fn a_test_run_reads_the_clipboard_as_a_run_does() {
+    let desk = Desk::new("macro-test-moved", &["older", "copied"]);
+    desk.run("[MOVECLIP=1 TO=0]");
+    let reply = desk
+        .state
+        .handle("macro.test", &json!({"body": "[CLIPBRD],[POPUPITEM=0]"}))
+        .unwrap();
+    assert_eq!(reply["text"], "copied,older", "{reply}");
+}
+
+#[test]
 fn a_test_run_reports_and_changes_nothing() {
     let desk = Desk::new("macro-test", &["older", "new"]);
     let reply = desk
