@@ -2666,6 +2666,42 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_pause_state_pushes_caps_changed() {
+        let (state, sock, _) = served("pause-caps-changed").await;
+        let mut stream = Client::connect(&sock, TOKEN)
+            .expect("connect")
+            .subscribe(&[CAPS_CHANGED_TOPIC], json!({}))
+            .expect("subscribe");
+        // Neither leaves the pause state as it was, so only the two real
+        // changes may push.
+        for params in [
+            json!({"skip_next": true}),
+            json!({"toggle": true}),
+            json!({"state": "Paused"}),
+            json!({"state": "On"}),
+        ] {
+            state.handle("monitor.set", &params).expect("monitor.set");
+        }
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let _ = tx.send(stream.next_event().map(|(method, _)| method));
+            }
+        });
+        for which in ["pause", "resume"] {
+            let method = rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap_or_else(|_| panic!("{which} pushes caps.changed"))
+                .expect("event");
+            assert_eq!(method, CAPS_CHANGED_TOPIC, "{which}");
+        }
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "only a change of the pause state pushes"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_stored_capture_pushes_history_changed_once() {
         let (state, sock, _) = served("history-changed").await;
         let mut stream = Client::connect(&sock, TOKEN)
