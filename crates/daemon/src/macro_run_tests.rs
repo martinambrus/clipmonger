@@ -770,6 +770,30 @@ fn a_test_run_reads_the_clipboard_as_a_run_does() {
     assert_eq!(reply["text"], "copied,older", "{reply}");
 }
 
+fn plain_paste(desk: &Desk) -> Result<String, String> {
+    desk.state
+        .plain_paste_payloads()
+        .map(|payloads| text_of(&payloads))
+        .map_err(|e| e.code)
+}
+
+#[test]
+fn plain_paste_takes_the_clipboard_and_not_the_top_of_the_history() {
+    let desk = Desk::new("plain-paste-moved", &["older", "copied"]);
+    desk.run("[MOVECLIP=1 TO=0]");
+    assert_eq!(desk.history(), ["older", "copied"]);
+    assert_eq!(plain_paste(&desk).as_deref(), Ok("copied"));
+}
+
+#[test]
+fn plain_paste_is_refused_while_capture_is_paused() {
+    let desk = Desk::new("plain-paste-paused", &["kept"]);
+    desk.state
+        .handle("monitor.set", &json!({"toggle": true}))
+        .unwrap();
+    assert_eq!(plain_paste(&desk), Err("unavailable".to_string()));
+}
+
 #[test]
 fn a_test_run_reports_and_changes_nothing() {
     let desk = Desk::new("macro-test", &["older", "new"]);
