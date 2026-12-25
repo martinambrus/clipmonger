@@ -29,6 +29,12 @@ shows the exact command with a **Copy** button. See
 If another application already holds the popup hotkey, the popup shows
 **Popup shortcut ... is already in use. Reassign it in Settings.**
 
+The popup can also open when the mouse pointer rests at a screen edge or
+corner you choose: Settings, Popup tab, **Open the popup when the pointer rests
+at a screen edge or corner**. It is off at first. Nothing opens while a mouse
+button is held or a full-screen window is in front. An edge shared by two
+screens does not count. This does not work in a Wayland session.
+
 ## Where it appears
 
 The **Popup placement** setting (Settings, Popup tab) has four values:
@@ -312,6 +318,22 @@ The popup closes when you:
 
 On Windows, Alt+Tab from the popup closes it and switches to the most recently
 used window, which may not be the window you came from.
+
+## The clipboard bar
+
+A narrow bar at a screen edge can show your latest clips all the time. Turn it
+on with **Show the clipboard bar at a screen edge** (Settings, Popup tab).
+
+- Click a clip to paste it into the window you are working in. The bar never
+  takes the keyboard from that window.
+- **Pause** stops recording, **Resume** starts it again, and **Open** opens the
+  popup.
+- The bar lies over other windows and does not make them smaller. It stays out
+  of the way of full-screen windows.
+- **Hide the popup from screenshots and screen sharing** hides the bar too.
+
+The bar is for Windows, macOS and X11. In a Wayland session a program cannot
+place its window at an edge.
 
 ## What happens when you paste
 
