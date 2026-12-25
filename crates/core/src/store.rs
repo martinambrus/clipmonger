@@ -394,14 +394,18 @@ fn perm_from_row(row: PermRow) -> Result<PermanentClip, CoreError> {
             ctr: u64::try_from(ctr.max(0)).unwrap_or(u64::MAX),
         },
         run_in_shell,
+        js_on: false,
     })
 }
 
-/// Validate and trim permanent group/name/body; body stays verbatim.
+/// Validate and trim permanent group/name/body; body stays verbatim. A macro
+/// with a script needs no text.
 fn validate_perm_fields(
     group: &str,
     name: &str,
     body: &str,
+    kind: PermanentKind,
+    js: Option<&str>,
 ) -> Result<(String, String), CoreError> {
     let group = group.trim();
     let name = name.trim();
@@ -415,7 +419,8 @@ fn validate_perm_fields(
             message: "permanent name must be non-empty".to_string(),
         });
     }
-    if body.is_empty() {
+    let scripted = kind == PermanentKind::Macro && js.is_some_and(|js| !js.trim().is_empty());
+    if body.is_empty() && !scripted {
         return Err(CoreError::Config {
             message: "permanent body must be non-empty".to_string(),
         });
@@ -3476,7 +3481,8 @@ impl Store {
         hotkey: Option<&str>,
         body: &str,
     ) -> Result<PermanentClip, CoreError> {
-        self.create_permanent_as(group, name, hotkey, body, PermanentKind::Paste, false)
+        let kind = PermanentKind::Paste;
+        self.create_permanent_as(group, name, hotkey, body, kind, false, None)
     }
 
     /// [`Self::create_permanent`] of the paste or macro kind.
@@ -3485,6 +3491,7 @@ impl Store {
     ///
     /// As [`Self::create_permanent`], and [`CoreError::Config`] for the
     /// system kind.
+    #[allow(clippy::too_many_arguments)] // The fields of one clip.
     pub fn create_permanent_as(
         &self,
         group: &str,
@@ -3493,11 +3500,12 @@ impl Store {
         body: &str,
         kind: PermanentKind,
         run_in_shell: bool,
+        js: Option<&str>,
     ) -> Result<PermanentClip, CoreError> {
         if self.read_only {
             return Err(readonly_err());
         }
-        let (group, name) = validate_perm_fields(group, name, body)?;
+        let (group, name) = validate_perm_fields(group, name, body, kind, js)?;
         let hotkey = norm_hotkey(hotkey);
         let kind_text = saved_kind(kind)?;
         let clip = PermanentClip {
@@ -3507,8 +3515,11 @@ impl Store {
             hotkey,
             kind,
             body: body.to_string(),
-            js: None,
+            js: js
+                .filter(|js| !js.trim().is_empty())
+                .map(ToString::to_string),
             run_in_shell,
+            js_on: false,
             rev: Rev {
                 wall_ms: now_ms(),
                 dev: machine_name(),
@@ -3538,7 +3549,7 @@ impl Store {
         .map_err(|e| db_err(&e))?;
         tx.execute(
             "INSERT INTO permanents(id, grp, name, hotkey, kind, body, js, rev_ms, rev_dev, rev_ctr) \
-             VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,?8,0)",
+             VALUES(?1,?2,?3,?4,?5,?6,?9,?7,?8,0)",
             params![
                 clip.id.to_string(),
                 clip.group,
@@ -3547,7 +3558,8 @@ impl Store {
                 kind_text,
                 clip.body,
                 clip.rev.wall_ms,
-                clip.rev.dev
+                clip.rev.dev,
+                clip.js
             ],
         )
         .map_err(|e| db_err(&e))?;
@@ -3658,7 +3670,13 @@ impl Store {
             return Err(readonly_err());
         }
         let kind = saved_kind(clip.kind)?;
-        let (group, name) = validate_perm_fields(&clip.group, &clip.name, &clip.body)?;
+        let (group, name) = validate_perm_fields(
+            &clip.group,
+            &clip.name,
+            &clip.body,
+            clip.kind,
+            clip.js.as_deref(),
+        )?;
         let hotkey = norm_hotkey(clip.hotkey.as_deref());
         let conn = self.lock();
         let tx = write_tx(&conn).map_err(|e| db_err(&e))?;

@@ -126,17 +126,19 @@ impl Store {
             .collect::<Result<_, _>>()
             .map_err(|e| db_err(&e))?;
         let mut stmt = conn
-            .prepare("SELECT grp, name, hotkey, kind, body FROM permanents")
+            .prepare("SELECT grp, name, hotkey, kind, body, js FROM permanents")
             .map_err(|e| db_err(&e))?;
         snapshot.permanents = stmt
             .query_map([], |r| {
                 let kind: String = r.get(3)?;
                 let body: String = r.get(4)?;
+                let js: Option<String> = r.get(5)?;
                 Ok(StoredPermanent {
                     group: r.get(0)?,
                     name: r.get(1)?,
                     hotkey: r.get(2)?,
-                    body: (kind != "System").then(|| permanent_digest(kind == "Macro", &body)),
+                    body: (kind != "System")
+                        .then(|| permanent_digest(kind == "Macro", &body, js.as_deref())),
                 })
             })
             .map_err(|e| db_err(&e))?
@@ -305,6 +307,7 @@ impl ImportTx<'_, '_> {
         hotkey: Option<&str>,
         is_macro: bool,
         body: &str,
+        js: Option<&str>,
     ) -> Result<(), CoreError> {
         let next = if let Some(&next) = self.next_clip.get(group) {
             next
@@ -318,7 +321,7 @@ impl ImportTx<'_, '_> {
         let id = Uuid::now_v7().to_string();
         self.run(
             "INSERT INTO permanents(id, grp, name, hotkey, kind, body, js, rev_ms, rev_dev, rev_ctr) \
-             VALUES(?1,?2,?3,?4,?5,?6,NULL,?7,?8,0)",
+             VALUES(?1,?2,?3,?4,?5,?6,?9,?7,?8,0)",
             params![
                 id,
                 group,
@@ -327,7 +330,8 @@ impl ImportTx<'_, '_> {
                 if is_macro { "Macro" } else { "Paste" },
                 body,
                 now_ms(),
-                super::machine_name()
+                super::machine_name(),
+                js.filter(|js| !js.trim().is_empty())
             ],
         )?;
         set_clip_pos(self.tx, &id, next)?;

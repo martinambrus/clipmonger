@@ -62,6 +62,7 @@ mod macro_program;
 mod macro_run;
 #[cfg(test)]
 mod macro_run_tests;
+mod macro_script;
 mod macro_target;
 pub use macro_run::MacroRunner;
 mod paste_many;
@@ -7644,9 +7645,11 @@ impl DaemonState {
         }
         // Approvals were given for the macros that are about to be replaced.
         self.forget_approvals()?;
+        self.forget_scripts()?;
         let installed = self.install_prepared_restore(prepared);
         // And one given meanwhile is for those too.
         let _ = self.forget_approvals();
+        let _ = self.forget_scripts();
         let mut result = installed?;
         self.load_auto_switch();
         self.end_paste_queue();
@@ -7870,6 +7873,10 @@ impl DaemonState {
                 found
             };
             let mut permanent = permanent
+                .map(|mut clip| {
+                    clip.js_on = self.script_is_on(&clip);
+                    clip
+                })
                 .map(serde_json::to_value)
                 .transpose()
                 .map_err(|e| IpcError::new("internal", e.to_string()))?;
@@ -7934,12 +7941,16 @@ impl DaemonState {
                 let clip: clipmonger_core::model::PermanentClip =
                     serde_json::from_value(raw.clone())
                         .map_err(|e| IpcError::new("backend", format!("permanent.update: {e}")))?;
-                let updated = self
-                    .store_read()?
+                // Held until the approval is written too.
+                let guard = self.store_read()?;
+                let updated = guard
                     .as_ref()
                     .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
                     .update_permanent(&clip)
                     .map_err(perm_err)?;
+                if updated {
+                    self.set_script_on(&clip)?;
+                }
                 Ok(serde_json::json!({"updated": updated}))
             }
             "permanent.delete" => {
@@ -8011,8 +8022,9 @@ impl DaemonState {
                 .map_err(|e| IpcError::new("backend", format!("permanent.create: {e}")))?,
         };
         let text = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or("");
-        let created = self
-            .store_read()?
+        // Held until the approval is written too.
+        let guard = self.store_read()?;
+        let mut created = guard
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
             .create_permanent_as(
@@ -8022,8 +8034,17 @@ impl DaemonState {
                 text("body"),
                 kind,
                 params.get("run_in_shell").and_then(Value::as_bool) == Some(true),
+                params.get("js").and_then(Value::as_str),
             )
             .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        if params.get("js_on").and_then(Value::as_bool) == Some(true) {
+            created.js_on = true;
+            // The clip exists by now: the answer says that its script is off.
+            if self.set_script_on(&created).is_err() {
+                eprintln!("daemon: the script could not be turned on");
+            }
+            created.js_on = self.script_is_on(&created);
+        }
         Ok(serde_json::json!({"permanent": created}))
     }
 

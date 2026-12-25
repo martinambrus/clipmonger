@@ -95,6 +95,18 @@ pub struct PermanentClip {
     /// it is neither exported nor imported.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub run_in_shell: bool,
+    /// The user allowed this script on this computer. The service fills it in;
+    /// it is never stored with the clip.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub js_on: bool,
+}
+
+impl PermanentClip {
+    /// The script, unless it is blank.
+    #[must_use]
+    pub fn script(&self) -> Option<&str> {
+        self.js.as_deref().filter(|js| !js.trim().is_empty())
+    }
 }
 
 #[cfg(test)]

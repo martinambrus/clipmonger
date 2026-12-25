@@ -211,6 +211,7 @@ fn zip_holds_history_permanents_and_a_manifest() {
             Record::Group("work".into()),
             Record::Permanent(PermanentRecord {
                 is_macro: false,
+                js: None,
                 group: "work".into(),
                 name: "sig".into(),
                 hotkey: Some("ctrl+alt+1".into()),

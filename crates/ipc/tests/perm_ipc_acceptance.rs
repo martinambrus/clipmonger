@@ -33,6 +33,7 @@ where
 fn sample_clip() -> PermanentClip {
     PermanentClip {
         run_in_shell: false,
+        js_on: false,
         id: Uuid::now_v7(),
         group: "Work".to_string(),
         name: "Sig".to_string(),
@@ -86,6 +87,8 @@ fn i1_permanent_struct_roundtrips_and_wire_shapes() {
     roundtrip(&PermanentCreateParams {
         kind: None,
         run_in_shell: false,
+        js: None,
+        js_on: false,
         group: "Work".to_string(),
         name: "Sig".to_string(),
         hotkey: Some("ctrl+alt+1".to_string()),
@@ -94,6 +97,8 @@ fn i1_permanent_struct_roundtrips_and_wire_shapes() {
     let no_key = PermanentCreateParams {
         kind: None,
         run_in_shell: false,
+        js: None,
+        js_on: false,
         group: "Work".to_string(),
         name: "Sig".to_string(),
         hotkey: None,

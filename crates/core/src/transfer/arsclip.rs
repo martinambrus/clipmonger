@@ -708,6 +708,7 @@ fn permanent_record(
         hotkey: None,
         text,
         is_macro,
+        js: None,
     };
     emit(each, digest, Record::Permanent(record))
 }

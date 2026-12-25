@@ -223,6 +223,7 @@ impl Staged<'_> {
                                 hotkey.as_deref(),
                                 record.is_macro,
                                 &record.text,
+                                record.js.as_deref(),
                             )?;
                         }
                     }

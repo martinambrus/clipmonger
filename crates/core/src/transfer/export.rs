@@ -339,7 +339,9 @@ impl Job<'_> {
                 self.summary.skipped.changed += 1;
                 continue;
             }
+            let js = permanent.script().map(ToString::to_string);
             let record = Record::Permanent(PermanentRecord {
+                js,
                 group: permanent.group,
                 name: permanent.name,
                 hotkey: permanent.hotkey,

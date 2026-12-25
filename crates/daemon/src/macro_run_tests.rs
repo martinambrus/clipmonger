@@ -29,6 +29,10 @@ struct World {
     refuse: Option<Fail>,
     /// Runs when the copy chord arrives.
     on_copy: Option<Hook>,
+    /// Log each wait for the window to come back.
+    note_returns: bool,
+    /// Log each time the window is made ready.
+    note_ready: bool,
 }
 
 impl World {
@@ -76,6 +80,18 @@ impl MacroTarget for Fake {
     }
 
     fn ready(&mut self, _: &DaemonState) -> Step {
+        let mut world = world(&self.0);
+        if world.note_ready {
+            world.note("ready".to_string());
+        }
+        Ok(())
+    }
+
+    fn returned(&mut self, _: &DaemonState, _: &mut dyn FnMut() -> bool) -> Step {
+        let mut world = world(&self.0);
+        if world.note_returns {
+            world.note("returned".to_string());
+        }
         Ok(())
     }
 
@@ -1178,6 +1194,10 @@ mod x11 {
 #[cfg(target_os = "linux")]
 #[path = "macro_run_program_tests.rs"]
 mod programs;
+
+#[cfg(unix)]
+#[path = "macro_run_script_tests.rs"]
+mod scripts;
 
 #[cfg(linux_wayland)]
 #[path = "macro_target_tests.rs"]

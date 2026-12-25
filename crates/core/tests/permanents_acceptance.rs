@@ -196,6 +196,7 @@ fn c4_update_bumps_rev_and_moves_group() {
     );
     let ghost = PermanentClip {
         run_in_shell: false,
+        js_on: false,
         id: Uuid::now_v7(),
         ..edited
     };

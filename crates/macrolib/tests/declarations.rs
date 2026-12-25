@@ -63,13 +63,21 @@ fn a_declaration_takes_its_own_line() {
     assert_eq!(pasted(&format!("{decl}\n\nb")), "\nb");
     assert_eq!(pasted(&format!("a\n  {decl}  ")), "a\n");
     assert_eq!(pasted(&format!("a  {decl}  b")), "a    b");
-    assert_eq!(pasted(&format!("a  {decl}\nb")), "a  b");
+    assert_eq!(pasted(&format!("a  {decl}\nb")), "a  \nb");
     assert_eq!(pasted(&format!("  {decl}  b\n")), "  b\n");
     let other = "[RUN NAME=y]date[ENDRUN]";
     assert_eq!(pasted(&format!("{decl}\n  {other}\nz")), "z");
-    assert_eq!(pasted(&format!("{decl} {other}\nz")), " z");
+    // Declarations side by side are one line of their own.
+    assert_eq!(pasted(&format!("{decl} {other}\nz")), "z");
+    assert_eq!(pasted(&format!("a\n  {decl}{other}  \nz")), "a\nz");
+    assert_eq!(pasted(&format!("{decl} x {other}\nz")), " x \nz");
     // A [RUN] that runs keeps its surroundings.
     assert_eq!(pasted("a\n [RUN]date[ENDRUN] \nb"), "a\n  \nb");
+}
+
+#[test]
+fn a_declaration_at_the_end_of_a_line_leaves_its_break() {
+    assert_eq!(pasted("Dear [RUN NAME=x]c[ENDRUN]\nBob"), "Dear \nBob");
 }
 
 #[test]
