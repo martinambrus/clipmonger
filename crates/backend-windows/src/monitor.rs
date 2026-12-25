@@ -56,6 +56,10 @@ const SELF_WRITE_DEFER: Duration = Duration::from_millis(150);
 /// programs write one copy in several steps.
 #[cfg(any(windows, test))]
 const SETTLE: Duration = Duration::from_millis(50);
+/// How long the clipboard must stay empty to be reported as emptied: a
+/// program may empty it and fill it in two visits.
+#[cfg(any(windows, test))]
+const EMPTIED_SETTLE: Duration = Duration::from_millis(500);
 
 impl WinMonitor {
     /// Start the pump thread and install the clipboard listener.
@@ -417,6 +421,12 @@ fn read_event(
 ) -> Result<CaptureEvent> {
     let sequence = clip.sequence();
     let owner = clip.owner();
+    // Nothing to read or refuse, whoever emptied it.
+    if sequence.is_some() && clip.formats().is_empty() {
+        let mut event = CaptureEvent::emptied();
+        event.native_sequence = sequence;
+        return Ok(event);
+    }
     if let Some(number) = sequence {
         let still = refused.still(number, &clip.formats(), owner.is_some(), clip.owner_pid());
         if let Some(ignored_app) = still {
@@ -458,9 +468,24 @@ fn read_event(
     Ok(event)
 }
 
-/// Build the capture event for the current clipboard content.
+/// Build the capture event for the current clipboard content; an empty
+/// clipboard offers nothing.
 #[cfg(windows)]
 pub(crate) fn current_event(
+    policy: &crate::capture_policy::CapturePolicy,
+    refused: &RefusedCopy,
+) -> Result<CaptureEvent> {
+    let mut event = observed_event(policy, refused)?;
+    if event.is_emptied() {
+        event.offers.clear();
+    }
+    Ok(event)
+}
+
+/// [`current_event`] as the monitor needs it: an empty clipboard is told
+/// apart from a copy without a known format.
+#[cfg(windows)]
+fn observed_event(
     policy: &crate::capture_policy::CapturePolicy,
     refused: &RefusedCopy,
 ) -> Result<CaptureEvent> {
@@ -516,6 +541,7 @@ impl ClipboardMonitor for WinMonitor {
         {
             self.subscribed_clipboard = kinds.contains(&SubscribeKind::Clipboard);
             self.poll_state.last_seq = current_seq();
+            self.poll_state.empty_since = None;
             Ok(())
         }
         #[cfg(not(windows))]
@@ -544,7 +570,7 @@ impl ClipboardMonitor for WinMonitor {
                 timeout,
                 current_seq,
                 |seq| self_writes.as_ref().is_some_and(|probe| probe(seq)),
-                || current_event(&self.policy, &refused),
+                || observed_event(&self.policy, &refused),
                 |event| content_fingerprint(event, &self.policy),
                 std::thread::sleep,
             )
@@ -570,6 +596,8 @@ struct PollState {
     self_write: Option<(u32, Instant)>,
     /// The refused copy, filled in by whoever reads the clipboard.
     refused: RefusedCopy,
+    /// The number at which the clipboard was first seen empty, and when.
+    empty_since: Option<(u32, Instant)>,
 }
 
 #[cfg(any(windows, test))]
@@ -617,6 +645,25 @@ impl PollState {
             .filter(|until| Instant::now() < *until)
     }
 
+    /// Whether the clipboard has stayed empty at `seq` for
+    /// [`EMPTIED_SETTLE`].
+    fn stayed_empty(&mut self, seq: Option<u32>) -> bool {
+        match self.empty_since {
+            Some((first, since)) if seq == Some(first) => since.elapsed() >= EMPTIED_SETTLE,
+            _ => {
+                self.empty_since = seq.map(|seq| (seq, Instant::now()));
+                false
+            }
+        }
+    }
+
+    /// When an empty clipboard is due for its next look, if still ahead.
+    fn settle_end(&self) -> Option<Instant> {
+        self.empty_since
+            .map(|(_, since)| since + EMPTIED_SETTLE)
+            .filter(|end| Instant::now() < *end)
+    }
+
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn poll(
         &mut self,
@@ -638,9 +685,11 @@ impl PollState {
             let now = Instant::now();
             // A deferred self-write is read when its deferral ends, not
             // after a full poll timeout, so its registration is still live.
-            let limit = self
-                .deferral_end()
-                .map_or(deadline, |until| until.min(deadline));
+            // An emptied clipboard is likewise looked at when its settle ends.
+            let limit = [self.deferral_end(), self.settle_end()]
+                .into_iter()
+                .flatten()
+                .fold(deadline, Instant::min);
             if now >= limit {
                 break;
             }
@@ -661,6 +710,12 @@ impl PollState {
                         }
                         match current_event() {
                             Ok(event) => {
+                                if event.is_emptied() {
+                                    // Reported below, once it has stayed so.
+                                    self.stayed_empty(event.native_sequence);
+                                    sleep(std::time::Duration::from_millis(40));
+                                    continue;
+                                }
                                 if event.offers.is_empty() {
                                     sleep(std::time::Duration::from_millis(40));
                                     continue;
@@ -703,6 +758,14 @@ impl PollState {
             if let Some(seq) = seq {
                 if Some(seq) != self.last_seq {
                     match current_event() {
+                        Ok(event) if event.is_emptied() => {
+                            if self.stayed_empty(event.native_sequence) {
+                                self.empty_since = None;
+                                self.last_seq = event.native_sequence;
+                                self.last_hash = Some(fingerprint_parts(None, &event.offers));
+                                events.push(event);
+                            }
+                        }
                         Ok(mut event) => {
                             event.initial = false;
                             let fp = self.fingerprint(&event, &mut content_fingerprint);
@@ -723,7 +786,7 @@ impl PollState {
                     event.initial = self.last_hash.is_none()
                         && event.native_sequence.is_some()
                         && event.native_sequence == self.last_seq;
-                    if !event.offers.is_empty() {
+                    if !event.offers.is_empty() && !event.is_emptied() {
                         let fp = self.fingerprint(&event, &mut content_fingerprint);
                         if self.last_hash.as_deref() != Some(&fp) {
                             self.last_hash = Some(fp);
@@ -1564,7 +1627,9 @@ mod tests {
                 let name = crate::optout::EXCLUDE_FORMAT.to_string();
                 (name, super::MarkerValue::Decoded(None))
             });
-            (vec![offer("text/plain")], probe.into_iter().collect())
+            let offered = !self.formats.borrow().is_empty();
+            let offers = offered.then(|| offer("text/plain"));
+            (offers.into_iter().collect(), probe.into_iter().collect())
         }
     }
 
@@ -1983,5 +2048,64 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored(&events), 1, "the capture boundary suppresses it");
+    }
+
+    /// Wait out the settle and look again.
+    fn settled(
+        board: &Board,
+        state: &mut super::PollState,
+    ) -> Vec<clipmonger_platform::types::CaptureEvent> {
+        std::thread::sleep(super::EMPTIED_SETTLE);
+        board.idle(state)
+    }
+
+    fn all_emptied(events: &[clipmonger_platform::types::CaptureEvent]) -> bool {
+        events.len() == 1 && events[0].is_emptied() && !events[0].sensitive
+    }
+
+    #[test]
+    fn an_emptied_clipboard_is_reported_once_after_the_settle() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.change(1, None, &[]);
+        assert_eq!(board.wake(&mut state), Vec::new());
+        assert_eq!(board.idle(&mut state), Vec::new());
+        let events = settled(&board, &mut state);
+        assert!(all_emptied(&events), "{events:?}");
+        assert_eq!(settled(&board, &mut state), Vec::new());
+        assert_eq!(board.wake(&mut state), Vec::new());
+    }
+
+    #[test]
+    fn a_copy_that_follows_the_emptying_cancels_it() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.change(1, None, &[]);
+        assert_eq!(board.wake(&mut state), Vec::new());
+        board.copy(Some((200, r"C:\Windows\write.exe")), &[UNICODETEXT]);
+        let events = board.wake(&mut state);
+        assert_eq!(stored(&events), 1);
+        assert!(!events[0].is_emptied());
+        assert_eq!(settled(&board, &mut state), Vec::new());
+    }
+
+    #[test]
+    fn a_listed_program_that_empties_the_clipboard_is_not_a_refused_copy() {
+        let (board, mut state) = Board::refused_copy(&[UNICODETEXT]);
+        board.change(1, Some((100, NOTEPAD)), &[]);
+        assert_eq!(board.wake(&mut state), Vec::new());
+        let events = settled(&board, &mut state);
+        assert!(all_emptied(&events), "{events:?}");
+    }
+
+    // Pins today's behaviour.
+    #[test]
+    fn an_empty_clipboard_at_start_is_not_reported() {
+        let (board, _) = Board::refused_copy(&[UNICODETEXT]);
+        board.change(1, None, &[]);
+        let mut state = super::PollState {
+            last_seq: Some(board.sequence.get()),
+            ..super::PollState::default()
+        };
+        assert_eq!(board.idle(&mut state), Vec::new());
+        assert_eq!(settled(&board, &mut state), Vec::new());
     }
 }

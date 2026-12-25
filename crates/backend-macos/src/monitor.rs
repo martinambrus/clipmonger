@@ -24,7 +24,8 @@ use crate::transfer::sequence_of;
 pub const DEFAULT_POLL_MS: u64 = 500;
 /// How often the privacy state is re-read.
 const ACCESS_REFRESH: Duration = Duration::from_secs(5);
-/// How long an empty pasteboard after a change is re-read for its data.
+/// How long an empty pasteboard after a change is re-read for its data, before
+/// it counts as emptied.
 const EMPTY_SETTLE: Duration = Duration::from_secs(2);
 
 /// Monitor options.
@@ -111,6 +112,37 @@ fn observe(
     })
 }
 
+/// A change that left the pasteboard without types. A writer clears it
+/// (changeCount + 1) and then sets its data, which does not move the count
+/// again, so the types are read again until data appears or [`EMPTY_SETTLE`]
+/// passes.
+#[derive(Debug, Default)]
+struct EmptyWatch {
+    since: Option<Instant>,
+}
+
+impl EmptyWatch {
+    /// Note a look that reported no copy; `types` is `None` when they could
+    /// not be read. `true`, once: the pasteboard has stayed empty.
+    fn settled(
+        &mut self,
+        types: Option<&[String]>,
+        access: PasteboardAccess,
+        now: Instant,
+    ) -> bool {
+        if access == PasteboardAccess::Denied || types.is_some_and(|types| !types.is_empty()) {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.duration_since(since) < EMPTY_SETTLE {
+            return false;
+        }
+        self.since = None;
+        types.is_some()
+    }
+}
+
 impl MacMonitor {
     /// Start the poll worker. Changes before the start are not reported.
     ///
@@ -165,51 +197,41 @@ fn run_worker(
     let mut last = start;
     let mut access = os::access();
     let mut access_at = Instant::now();
-    // A writer clears the pasteboard (changeCount + 1) and then sets its
-    // data, which does not move the count again: a poll in between sees an
-    // empty pasteboard. Such a change stays pending and its types are read
-    // again until data appears or EMPTY_SETTLE passes.
-    let mut empty_since: Option<Instant> = None;
+    let mut empty = EmptyWatch::default();
     while !stop.load(Ordering::Relaxed) {
         sleep_unless_stopped(poll, stop);
         let Ok(count) = os::change_count() else {
             // Pasteboard gone (session ending): stop; poll reports it.
             return;
         };
-        if count == last {
-            match empty_since {
-                Some(since) if since.elapsed() < EMPTY_SETTLE => {}
-                _ => {
-                    empty_since = None;
-                    continue;
-                }
-            }
-        } else {
+        if count != last {
             last = count;
-            empty_since = None;
+            empty = EmptyWatch::default();
+        } else if empty.since.is_none() {
+            continue;
         }
         if access_at.elapsed() >= ACCESS_REFRESH {
             access = os::access();
             access_at = Instant::now();
         }
-        let types = os::types().unwrap_or_default();
+        let types = os::types().ok();
         let front = MacForeground::frontmost_app();
-        let Some(event) = observe(
+        let copy = observe(
             count,
             access,
-            &types,
+            types.as_deref().unwrap_or_default(),
             front.as_ref(),
             &denylist.get(),
             names,
-        ) else {
-            if types.is_empty() && access != PasteboardAccess::Denied {
-                empty_since.get_or_insert_with(Instant::now);
-            } else {
-                empty_since = None;
-            }
+        );
+        let event = if let Some(copy) = copy {
+            empty = EmptyWatch::default();
+            copy
+        } else if empty.settled(types.as_deref(), access, Instant::now()) {
+            CaptureEvent::emptied()
+        } else {
             continue;
         };
-        empty_since = None;
         let mut guard = match shared.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -409,6 +431,34 @@ mod tests {
             &names
         )
         .is_none());
+    }
+
+    #[test]
+    fn a_pasteboard_that_stays_empty_is_reported_once() {
+        let mut watch = EmptyWatch::default();
+        let start = Instant::now();
+        let access = PasteboardAccess::Unrestricted;
+        assert!(!watch.settled(Some(&[]), access, start));
+        assert!(!watch.settled(Some(&[]), access, start + EMPTY_SETTLE / 2));
+        assert!(watch.since.is_some());
+        assert!(watch.settled(Some(&[]), access, start + EMPTY_SETTLE));
+        assert!(watch.since.is_none(), "not looked at again");
+    }
+
+    #[test]
+    fn a_failed_read_or_denied_access_is_no_emptied_pasteboard() {
+        let start = Instant::now();
+        let text = types(&["public.utf8-plain-text"]);
+        for (last, access) in [
+            (None, PasteboardAccess::Unrestricted),
+            (Some(&text[..]), PasteboardAccess::Unrestricted),
+            (Some(&[][..]), PasteboardAccess::Denied),
+        ] {
+            let mut watch = EmptyWatch::default();
+            assert!(!watch.settled(Some(&[]), PasteboardAccess::Ask, start));
+            assert!(!watch.settled(last, access, start + EMPTY_SETTLE));
+            assert!(watch.since.is_none());
+        }
     }
 
     #[cfg(not(target_os = "macos"))]
