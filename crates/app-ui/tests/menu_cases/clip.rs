@@ -1,7 +1,7 @@
 //! The clip menu through the whole app, in both layouts.
 
 use super::*;
-use clipmonger_app_ui::plugin_panel::Request as PluginRequest;
+use clipmonger_app_ui::plugin_panel::{line, Request as PluginRequest, LABEL_CHARS};
 use clipmonger_core::text_transform::TextTransform;
 
 pub(super) const PLUGIN_ENTRY: &str = "Word count: Count words";
@@ -256,6 +256,51 @@ fn the_clip_menu_has_the_same_entries_and_effects_in_both_layouts() {
         assert!(
             matches!(&plugin[..], [UiCmd::Plugin(PluginRequest::Invoke { clip, .. })] if *clip == Some(id(2))),
             "sets {sets}: {plugin:?}"
+        );
+    }
+}
+
+/// Right-click `row` and open "Run macro".
+fn macro_submenu(rig: &mut Rig, row: &str) -> Pass {
+    right_click(rig, row);
+    click_popup_widget(rig, strings::text("popup.run_macro"));
+    rig.show();
+    rig.show()
+}
+
+#[test]
+fn a_macro_name_is_drawn_as_one_bounded_line_that_cannot_reorder_itself() {
+    let reversed = "Tidy\u{202e}txt.exe\u{2069}\nand more";
+    let endless = "W".repeat(200);
+    for show in both(1) {
+        let mut rig = menu_rig(show);
+        let mut permanents = Vec::new();
+        for (n, name) in [(1, reversed), (2, endless.as_str())] {
+            let mut entry = permanent_json(1000 + n, "Work", name);
+            entry["kind"] = json!("Macro");
+            entry["body"] = json!("[INDEX=i][TOCLIPBOARD=i][UPPERCASE]");
+            permanents.push(entry);
+        }
+        rig.push(UiEvent::Permanents(json!({ "permanents": permanents })));
+        rig.tick();
+        rig.show();
+        let _ = rig.cmds();
+        let menu = macro_submenu(&mut rig, "History row 1");
+        let sets = show.sets;
+        for name in [reversed, endless.as_str()] {
+            let shown = line(name, LABEL_CHARS);
+            let rect = menu
+                .bounds
+                .iter()
+                .find(|(painted, ..)| *painted == shown)
+                .unwrap_or_else(|| panic!("sets {sets}: no {shown:?} in {:?}", menu.texts))
+                .1;
+            assert!(rect.height() < 20.0, "sets {sets}: one line, not {rect:?}");
+        }
+        assert!(
+            !menu.texts.iter().any(|text| text.contains('\u{202e}')),
+            "sets {sets}: {:?}",
+            menu.texts
         );
     }
 }
