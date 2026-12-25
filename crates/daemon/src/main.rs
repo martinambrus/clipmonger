@@ -1276,6 +1276,7 @@ async fn async_main(args: Vec<String>) {
         eprintln!("daemon: runtime log init failed: {e}");
     }
 
+    let new_profile = clipmonger_daemon::new_profile::is_new(&profile);
     let store = match clipmonger_core::Store::open(&profile) {
         Ok(store) => store,
         Err(e) => {
@@ -1293,6 +1294,9 @@ async fn async_main(args: Vec<String>) {
             std::process::exit(1);
         }
     };
+    if new_profile {
+        clipmonger_daemon::new_profile::save_settings(&profile);
+    }
     // A backup that was killed left a copy of the history behind.
     clipmonger_core::store::erase_abandoned_backup_copies();
 

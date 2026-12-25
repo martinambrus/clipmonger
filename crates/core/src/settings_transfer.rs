@@ -544,6 +544,17 @@ pub struct ResetPlan {
     pub ignored: Vec<Note>,
 }
 
+/// The `config.toml` a new profile starts with: only what differs from the
+/// defaults, so that a later change of a default still reaches it.
+pub const NEW_PROFILE_CONFIG: &str = "[ui.theme]\nmode = \"system\"\nfont_scale = 1.0\n";
+
+/// The `ui.theme` a new profile starts with and a reset puts back. A profile
+/// without the key stays dark, so it is not among `Config::default`.
+#[must_use]
+pub fn new_profile_theme() -> Value {
+    serde_json::json!({ "mode": "system", "font_scale": 1.0 })
+}
+
 /// Plan the reset of `keys`, or of every setting for `None`.
 #[must_use]
 pub fn reset_plan(keys: Option<&[String]>, privacy_lists: bool) -> ResetPlan {
@@ -569,7 +580,11 @@ pub fn reset_plan(keys: Option<&[String]>, privacy_lists: bool) -> ResetPlan {
             plan.privacy_kept.push(key);
             continue;
         }
-        let default = lookup(&defaults, key);
+        let default = if key == "ui.theme" {
+            new_profile_theme()
+        } else {
+            lookup(&defaults, key)
+        };
         plan.targets
             .push((key, (!default.is_null()).then_some(default)));
     }

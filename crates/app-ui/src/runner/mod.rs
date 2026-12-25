@@ -674,6 +674,15 @@ fn run_slot_pass<A: App>(app: &mut A, slot: &mut Slot, kind: WindowKind, paintab
     let mut raw = std::mem::take(&mut slot.pending_raw);
     if let Some(host) = slot.host.as_mut() {
         egui_winit::update_viewport_info(&mut host.info, &ctx, &host.window, false);
+        // macOS reports no change while a window is forced to one theme, so
+        // the last report may be old when it follows the system again.
+        #[cfg(target_os = "macos")]
+        if let Some(theme) = host.window.theme() {
+            host.state.egui_input_mut().system_theme = Some(match theme {
+                winit::window::Theme::Light => egui::Theme::Light,
+                winit::window::Theme::Dark => egui::Theme::Dark,
+            });
+        }
         let mut fresh = host.state.take_egui_input(&host.window);
         fresh.viewports = std::iter::once((ViewportId::ROOT, host.info.clone())).collect();
         host.info.events.clear();

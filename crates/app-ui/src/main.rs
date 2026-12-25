@@ -584,6 +584,8 @@ fn build_app(
         clipmonger_app_ui::thumbnail_worker::Worker::start(profile.clone(), wake.clone()).ok();
     #[cfg(windows)]
     let quit_asked = watch_quit_event(wake.clone());
+    #[cfg(target_os = "linux")]
+    let desktop_theme = clipmonger_app_ui::system_theme::watch(wake.clone());
     let tray = create_tray(wake, online);
     #[cfg(windows)]
     let tray = TrayParts {
@@ -604,6 +606,8 @@ fn build_app(
     if let Some(worker) = worker {
         app.attach_thumbnails(worker);
     }
+    #[cfg(target_os = "linux")]
+    app.follow_desktop_theme(desktop_theme);
     app.enable_update_check(clipmonger_app_ui::update_check::feed());
     app
 }

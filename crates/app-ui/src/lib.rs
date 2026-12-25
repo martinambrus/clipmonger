@@ -28,8 +28,10 @@ pub mod runner;
 pub mod search;
 pub mod shell;
 pub mod strings;
+pub mod system_theme;
 #[cfg(test)]
 mod test_dir;
+pub mod theme;
 #[cfg(feature = "gui")]
 pub mod thumbnail_transport;
 #[cfg(feature = "gui")]

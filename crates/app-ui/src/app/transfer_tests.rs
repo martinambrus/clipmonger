@@ -10,6 +10,7 @@ use crate::config_model::ConfigDoc;
 use crate::reset_panel::{Request as Reset, Scope};
 use crate::runner::App;
 use crate::strings;
+use crate::theme::ThemeMode;
 use crate::transfer_panel::{Permanents, Request};
 
 fn groups() -> Value {
@@ -255,7 +256,7 @@ fn a_reset_reads_the_form_again_and_drops_what_was_typed_over_it() {
         config
             .edits
             .insert("popup.preview_lines".into(), "3".into());
-        config.dark = false;
+        config.theme = ThemeMode::Light;
         config.reset.open(Scope::All).unwrap()
     };
     let listed = json!({"changes": [{"key": "history.max_items"}, {"key": "ui.theme"}]});
@@ -265,7 +266,7 @@ fn a_reset_reads_the_form_again_and_drops_what_was_typed_over_it() {
     app.on_bridge(UiEvent::ConfigReset(confirm, Ok(listed)));
     assert!(sent.try_iter().any(|cmd| cmd == UiCmd::ConfigGet));
     let config = app.config.lock().unwrap();
-    assert!(config.dark);
+    assert_eq!(config.theme, ThemeMode::Dark);
     assert!(!config.edits.contains_key("history.max_items"));
     assert!(config.edits.contains_key("popup.preview_lines"));
 }

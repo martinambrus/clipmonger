@@ -23,6 +23,7 @@ use clipmonger_app_ui::shell::{
     Context, Desired, Effect, Event, Millis, Shell, PASTE_DELAY_MS, QUIT_TIMEOUT_MS, TRAY_GUARD_MS,
 };
 use clipmonger_app_ui::strings;
+use clipmonger_app_ui::theme::ThemeMode;
 use clipmonger_core::model::Clip;
 use clipmonger_ipc::proto::methods::ShowPopupEvent;
 use clipmonger_ipc::proto::IpcError;
@@ -1757,7 +1758,12 @@ fn r12_offline_is_set_by_transport_errors_and_malformed_history_only() {
 // ---------------------------------------------------------------------------
 
 fn theme_fx(dark: bool, font_scale: Option<f64>) -> Effect {
-    Effect::ApplyTheme { dark, font_scale }
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Effect::ApplyTheme { mode, font_scale }
 }
 
 fn keys_fx(pairs: &[(&str, &str)]) -> Effect {

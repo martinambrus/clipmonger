@@ -16,6 +16,7 @@ use crate::config_model::ConfigDoc;
 use crate::ipc_bridge::{UiCmd, UiEvent};
 use crate::popup;
 use crate::strings;
+use crate::theme::ThemeMode;
 
 /// Monotonic milliseconds on a clock the host chooses; only differences matter.
 pub type Millis = u64;
@@ -138,8 +139,8 @@ pub enum Effect {
     FocusSearch,
     /// Apply the saved theme.
     ApplyTheme {
-        /// Dark unless the saved mode is `"light"`.
-        dark: bool,
+        /// The saved mode, dark when there is none.
+        mode: ThemeMode,
         /// The saved font scale, when there is one.
         font_scale: Option<f64>,
     },
@@ -316,9 +317,9 @@ impl Shell {
         }
         let mut effects = Vec::new();
         if let Some(theme) = doc.get("ui.theme") {
-            let dark = theme.get("mode").and_then(Value::as_str) != Some("light");
+            let mode = ThemeMode::from_saved(theme.get("mode").and_then(Value::as_str));
             let font_scale = theme.get("font_scale").and_then(Value::as_f64);
-            effects.push(Effect::ApplyTheme { dark, font_scale });
+            effects.push(Effect::ApplyTheme { mode, font_scale });
         }
         if let Some(keys) = doc.get("popup.keys") {
             if let Ok(map) = serde_json::from_value::<BTreeMap<String, String>>(keys.clone()) {
@@ -565,9 +566,9 @@ impl Shell {
     ///   error line the text `app.error`.
     /// - `Bridge(Config(body))`: `"popup.dismiss_on_focus_loss"` when it is a
     ///   bool sets the flag (absent or not a bool keeps it). Effects: when
-    ///   `"ui.theme"` exists `ApplyTheme { dark, font_scale }` (`dark` unless
-    ///   its `"mode"` is the string `"light"`, so also when the mode is
-    ///   missing; `font_scale` from the number `"font_scale"`, else `None`),
+    ///   `"ui.theme"` exists `ApplyTheme { mode, font_scale }` (`mode` from
+    ///   its `"mode"` string, dark when that is missing or unknown;
+    ///   `font_scale` from the number `"font_scale"`, else `None`),
     ///   then when `"popup.keys"` parses as a string map `ApplyKeys(map)`
     ///   (an empty map included). Keys are dotted paths in the
     ///   `{"config": ..}` snapshot, see `config_model::ConfigDoc`.

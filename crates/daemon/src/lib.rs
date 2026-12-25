@@ -29,6 +29,7 @@ mod clip_files;
 mod config_safety;
 mod config_transfer;
 mod extension_update;
+pub mod new_profile;
 mod temp_sweep;
 pub mod texts;
 mod transfer_jobs;
