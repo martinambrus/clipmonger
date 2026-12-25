@@ -1748,6 +1748,30 @@ impl DaemonState {
         self.refuse_own_hotkeys(&strokes)
     }
 
+    /// The clip a test takes as the clicked one. The editor has none to
+    /// give, so for a macro that needs one the newest stands in, which the
+    /// second value says.
+    fn tested_clip(
+        &self,
+        params: &Value,
+        needed: bool,
+    ) -> Result<(Option<uuid::Uuid>, bool), IpcError> {
+        if params.get("clip").is_some_and(|clip| !clip.is_null()) {
+            let clip = self.requested_clip(params)?.ok_or_else(|| error(GONE))?;
+            return Ok((Some(clip), false));
+        }
+        if !needed {
+            return Ok((None, false));
+        }
+        let newest = self.with_store(|store| {
+            store
+                .list_history(1, 0, false)
+                .map(|clips| clips.first().map(|clip| clip.id))
+                .map_err(|e| IpcError::new(e.code(), e.to_string()))
+        })?;
+        Ok((newest, newest.is_some()))
+    }
+
     /// `macro.test`: what `body` would do to the history as it is, without
     /// doing any of it.
     pub(super) fn test_macro(&self, params: &Value) -> Result<Value, IpcError> {
@@ -1755,10 +1779,6 @@ impl DaemonState {
             .get("body")
             .and_then(Value::as_str)
             .ok_or_else(|| IpcError::new("invalid_params", "body required".to_string()))?;
-        let mut clicked = match params.get("clip") {
-            None | Some(Value::Null) => None,
-            Some(_) => Some(self.requested_clip(params)?.ok_or_else(|| error(GONE))?),
-        };
         let script = params
             .get("js")
             .and_then(Value::as_str)
@@ -1767,17 +1787,7 @@ impl DaemonState {
         if script.is_some() {
             program.drop_blank_text();
         }
-        // The editor has no clip to click, so the newest one stands in.
-        let mut newest_clip = false;
-        if clicked.is_none() && program.needs().clicked {
-            clicked = self.with_store(|store| {
-                store
-                    .list_history(1, 0, false)
-                    .map(|clips| clips.first().map(|clip| clip.id))
-                    .map_err(|e| IpcError::new(e.code(), e.to_string()))
-            })?;
-            newest_clip = clicked.is_some();
-        }
+        let (clicked, newest_clip) = self.tested_clip(params, program.needs().clicked)?;
         let warnings: Vec<Value> = program
             .warnings()
             .iter()

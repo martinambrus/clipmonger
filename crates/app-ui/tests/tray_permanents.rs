@@ -4,6 +4,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use std::collections::HashSet;
+
 use clipmonger_app_ui::app::{AppParts, PopupApp};
 use clipmonger_app_ui::ipc_bridge::{Bridge, Transport, UiCmd, UiEvent};
 use clipmonger_app_ui::linux_tray::{action_for_id, linux_menu, linux_menu_with, LinuxMenuRow};
@@ -50,7 +52,7 @@ fn clips_are_grouped_in_group_order_without_empty_or_system_groups() {
             clip(3, "Hidden", "no"),
             clip(4, "A", "four"),
         ],
-        &Default::default(),
+        &HashSet::<Uuid>::new(),
     );
     let listed: Vec<_> = menu
         .groups
@@ -79,7 +81,7 @@ fn long_lists_and_labels_are_cut() {
     clips.push(clip(2, "g0", &exact));
     clips.push(clip(3, "g0", "two\r\nlines\nand\ttab"));
     clips.extend((4..24).map(|n| clip(n, "g0", "more")));
-    let menu = permanents_menu(&groups, &clips, &Default::default());
+    let menu = permanents_menu(&groups, &clips, &HashSet::<Uuid>::new());
     assert_eq!((menu.groups.len(), menu.more), (20, 3));
     let first = &menu.groups[0];
     assert_eq!((first.clips.len(), first.more), (20, 3));
@@ -103,14 +105,14 @@ fn labels(rows: &[LinuxMenuRow]) -> Vec<String> {
 #[test]
 fn the_submenu_follows_show_popup_and_is_absent_without_clips() {
     let inputs = TrayInputs::default();
-    let empty = permanents_menu(&[group("Work", false)], &[], &Default::default());
+    let empty = permanents_menu(&[group("Work", false)], &[], &HashSet::<Uuid>::new());
     assert_eq!(empty, PermanentsMenu::default());
     assert_eq!(linux_menu_with(&inputs, &empty), linux_menu(&inputs));
 
     let mut menu = permanents_menu(
         &[group("R_D", false)],
         &[clip(1, "R_D", "a_b & c")],
-        &Default::default(),
+        &HashSet::<Uuid>::new(),
     );
     menu.groups[0].more = 2;
     menu.more = 5;

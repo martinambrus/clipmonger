@@ -33,9 +33,9 @@ pub struct PermanentDraft {
 /// Whether the macro `clip` works on a clicked history clip.
 /// `omitted_need_clip` answers for a body that was left out of the list.
 #[must_use]
-pub fn needs_clip(
+pub fn needs_clip<S: std::hash::BuildHasher>(
     clip: &PermanentClip,
-    omitted_need_clip: &std::collections::HashSet<Uuid>,
+    omitted_need_clip: &std::collections::HashSet<Uuid, S>,
 ) -> bool {
     clip.kind == PermanentKind::Macro
         && (omitted_need_clip.contains(&clip.id)
