@@ -8,6 +8,9 @@ mod auto_group_tests;
 mod colour_ui;
 mod compact;
 mod contrast;
+mod drag;
+#[cfg(test)]
+mod drag_tests;
 mod edit_ui;
 #[cfg(test)]
 mod extension_update_tests;
@@ -160,6 +163,8 @@ struct PopupFrame {
     top: Option<i32>,
     /// The window the popup stays centred over.
     over: Option<placement::Rect>,
+    /// The dragged spot the popup stays at.
+    spot: Option<(i32, i32)>,
     /// Wayland: size before the last grow. Changing the size hints makes
     /// Mutter answer that grow with a configure of the old size, which winit
     /// applies; any other height is the Shell extension's trim, which stands.
@@ -188,6 +193,22 @@ impl PopupFrame {
             || placement::popup_size(fit, scale, work),
             |top| placement::popup_size_from_top(fit, scale, work, top),
         )
+    }
+
+    /// The user dropped the popup at `spot`; it is left there until it grows.
+    fn moved_to(&mut self, spot: (i32, i32)) {
+        self.pos = Some(spot);
+        self.spot = Some(spot);
+        self.top = Some(spot.1);
+        self.over = None;
+        if let Some((size, pos)) = self.before_qr.as_mut() {
+            *pos = Some(placement::place(
+                placement::Placement::Cursor,
+                spot,
+                &[self.work],
+                *size,
+            ));
+        }
     }
 
     /// Ask the window for the frame's size and, where known, its position.
@@ -265,6 +286,7 @@ pub struct PopupApp {
     placement: placement::Placement,
     /// The window the open popup was opened from.
     anchor: Option<placement::Anchor>,
+    drag: drag::Dragging,
     /// Desktop snapshot to size and place the popup with at the next pass.
     pending_desktop: Option<placement::DesktopContext>,
     /// Popup size in points the clips need, from the last unfiltered pass.
@@ -356,6 +378,7 @@ impl PopupApp {
         let mut app = Self {
             shell: Shell::new(open).with_toggle_opening(cfg!(target_os = "macos")),
             vm: popup::PopupVm::new(),
+            drag: drag::Dragging::new(profile.clone()),
             config: Arc::new(Mutex::new(ConfigWindowState::new(profile))),
             cmds,
             events,
@@ -562,6 +585,7 @@ impl PopupApp {
             self.vm.forget_clear_note();
             self.send(UiCmd::Status);
         } else if was_open && !is_open {
+            self.drag.close();
             self.anchor = None;
             self.pending_desktop = None;
             self.popup_frame = None;
@@ -1408,6 +1432,7 @@ impl PopupApp {
                 let new_placement = match placement_str {
                     "cursor" => placement::Placement::Cursor,
                     "program" => placement::Placement::Program,
+                    "last" => placement::Placement::Last,
                     _ => placement::Placement::Center,
                 };
                 let placement_changed = new_placement != self.placement;
@@ -1654,6 +1679,11 @@ impl PopupApp {
         self.popup_focused = open && focused == Some(true);
         if self.popup_focused {
             self.macros.focused();
+        }
+        // The window manager holds the keyboard while it moves a window.
+        if self.drag.running() {
+            self.focus.lost_at = None;
+            return;
         }
         // Unsaved typing must survive a look at another window.
         if self.focus.observe(open, focused, self.millis()) {
@@ -1968,6 +1998,9 @@ impl PopupApp {
             pause,
             self.shell.next_deadline().and_then(shell_clock),
             self.focus.deadline().and_then(shell_clock),
+            self.drag
+                .running()
+                .then(|| Instant::now() + drag::DRAG_POLL),
         ]
         .into_iter()
         .flatten()
@@ -2002,12 +2035,30 @@ impl PopupApp {
             self.placement_pending = true;
         }
         self.last_ppp = Some(ppp);
+        // A position sent now would fight the drag.
+        if self.drag.running() {
+            return;
+        }
         let Some(mut desktop) = self.pending_desktop.take() else {
             return;
         };
-        let work = desktop.destination(self.placement);
+        // A spot the popup was dragged to counts in every mode.
+        let (mode, spot) = match desktop.anchor {
+            Some(placement::Anchor::Spot(spot, _)) => (placement::Placement::Last, Some(spot)),
+            _ => (self.placement, None),
+        };
+        let work = desktop.destination(mode);
         let scale = ctx.zoom_factor() * desktop.destination_scale as f32;
-        let top = (self.placement == placement::Placement::Cursor)
+        if std::mem::take(&mut self.drag.dropped) {
+            // Dropped on the same monitor: neither move nor resize it.
+            if let (Some(spot), Some(frame)) = (spot, self.popup_frame.as_mut()) {
+                if work == Some(frame.work) && (scale - frame.scale).abs() <= f32::EPSILON {
+                    frame.moved_to(spot);
+                    return;
+                }
+            }
+        }
+        let cursor_top = (mode == placement::Placement::Cursor)
             .then(|| {
                 desktop.cursor.map(|cursor| cursor.1).or_else(|| {
                     (!desktop.supports_global_position && shell_trims_height())
@@ -2016,6 +2067,7 @@ impl PopupApp {
                 })
             })
             .flatten();
+        let top = spot.map(|spot| spot.1).or(cursor_top);
         // A Wayland window is new at every show, and winit drops a size
         // requested before its first configure: `grow_popup` sizes it once
         // it paints.
@@ -2029,7 +2081,7 @@ impl PopupApp {
                 h as f32 / scale,
             )));
         }
-        let pos = placement::place_with_context(self.placement, &desktop);
+        let pos = placement::place_with_context(mode, &desktop);
         if let Some(pos) = pos {
             let egui_pos = egui::pos2(pos.0 as f32 / ppp, pos.1 as f32 / ppp);
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui_pos));
@@ -2043,12 +2095,10 @@ impl PopupApp {
                 let size = PopupFrame::size_for(work, scale, top, fit);
                 let mut listed = desktop.clone();
                 listed.popup_physical_size = size;
-                (size, placement::place_with_context(self.placement, &listed))
+                (size, placement::place_with_context(mode, &listed))
             });
         let over = match desktop.anchor {
-            Some(placement::Anchor::Window(window, _))
-                if self.placement == placement::Placement::Program =>
-            {
+            Some(placement::Anchor::Window(window, _)) if mode == placement::Placement::Program => {
                 Some(window)
             }
             _ => None,
@@ -2060,6 +2110,7 @@ impl PopupApp {
             size: desktop.popup_physical_size,
             top,
             over,
+            spot,
             grown_from: None,
             regrows_left: REGROW_LIMIT,
             before_qr,
@@ -2103,7 +2154,7 @@ impl PopupApp {
     /// has, up to the work-area cap; it shrinks only at the next show.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     fn grow_popup(&mut self, ctx: &egui::Context) {
-        if self.placement_pending || self.pending_desktop.is_some() {
+        if self.placement_pending || self.pending_desktop.is_some() || self.drag.running() {
             return;
         }
         let Some(fit) = self.wanted_fit(ctx.pixels_per_point()) else {
@@ -2143,9 +2194,11 @@ impl PopupApp {
             frame.size = (frame.size.0.max(width), frame.size.1.max(height));
         }
         if let Some(pos) = frame.pos {
-            frame.pos = Some(match frame.over {
-                Some(window) => placement::over_window(window, frame.work, frame.size),
-                None => placement::place(self.placement, pos, &[frame.work], frame.size),
+            let cursor = placement::Placement::Cursor;
+            frame.pos = Some(match (frame.spot, frame.over) {
+                (Some(spot), _) => placement::place(cursor, spot, &[frame.work], frame.size),
+                (None, Some(window)) => placement::over_window(window, frame.work, frame.size),
+                (None, None) => placement::place(self.placement, pos, &[frame.work], frame.size),
             });
         }
         frame.send(ctx);
@@ -2402,7 +2455,7 @@ impl runner::App for PopupApp {
     }
 
     fn wants_desktop_context(&self) -> bool {
-        self.shell.desired().popup_open && self.placement_pending
+        self.shell.desired().popup_open && self.placement_pending && !self.drag.running()
     }
 
     fn hide_popup_from_capture(&self) -> bool {
@@ -2420,8 +2473,28 @@ impl runner::App for PopupApp {
     }
 
     fn placement_anchor(&self) -> Option<crate::placement::Anchor> {
-        self.anchor
-            .filter(|_| self.placement == placement::Placement::Program)
+        let spot = |spot| placement::Anchor::Spot(spot, None);
+        if let Some(moved) = self.drag.moved {
+            return Some(spot(moved));
+        }
+        match self.placement {
+            placement::Placement::Program => self.anchor,
+            placement::Placement::Last => self
+                .config
+                .lock()
+                .ok()
+                .and_then(|config| crate::popup_position::load(&config.profile))
+                .map(spot),
+            _ => None,
+        }
+    }
+
+    fn popup_dragging(&self) -> bool {
+        self.drag.running()
+    }
+
+    fn popup_drag(&mut self, position: Option<(i32, i32)>, over: bool) {
+        self.sample_drag(position, over);
     }
 
     fn provide_desktop_context(&mut self, ctx: crate::placement::DesktopContext) {

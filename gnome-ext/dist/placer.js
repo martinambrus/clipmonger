@@ -4,12 +4,22 @@
 import GLib from 'gi://GLib?version=2.0';
 import Meta from 'gi://Meta';
 import { POPUP_TITLE } from './config.js';
-import { overWindow, placePopup, popupHeight } from './placement.js';
+import { atSpot, nearestArea, overWindow, placePopup, popupHeight } from './placement.js';
 import { isWaylandSession } from './session.js';
 /** How long after the first placement Mutter's own moves are undone. */
 const SETTLE_MS = 1500;
+const SPOT_KEY = 'popup-position';
+/** Mutter's flag on a move grab that is not held to the work area. */
+const GRAB_UNCONSTRAINED = 1024;
 export class PopupPlacer {
     placement = 'cursor';
+    /** The extension's own settings, which hold the dragged spot. */
+    settings = null;
+    grabHandlers = [];
+    /** Where the popup was when the running move grab began. */
+    grabbed = null;
+    /** Ends the re-placing of each popup being settled. */
+    settlers = new Map();
     handler = null;
     focusHandler = null;
     /** The window that last had the focus, our popup aside; null for none. */
@@ -29,6 +39,45 @@ export class PopupPlacer {
         this.focusHandler = display?.connect('notify::focus-window', follow) ?? null;
         if (display)
             follow();
+        const moving = (win, op) => win?.get_title?.() === POPUP_TITLE
+            && (op & ~GRAB_UNCONSTRAINED) === Meta.GrabOp.MOVING;
+        for (const [signal, on] of [
+            ['grab-op-begin', (win) => {
+                    this.settlers.get(win)?.();
+                    const { x, y } = win.get_frame_rect();
+                    this.grabbed = { win, x, y };
+                }],
+            ['grab-op-end', (win) => this.remember(win)],
+        ]) {
+            const id = display?.connect(signal, (_display, win, op) => {
+                if (moving(win, op))
+                    on(win);
+            });
+            if (id !== undefined)
+                this.grabHandlers.push(id);
+        }
+    }
+    /** A settings object of a schema compiled before the key has no spot, and
+     * asking it for one aborts the Shell. */
+    hasSpot() {
+        return this.settings?.settings_schema?.has_key(SPOT_KEY) === true;
+    }
+    savedSpot() {
+        if (!this.hasSpot())
+            return null;
+        const spot = this.settings.get_value(SPOT_KEY).deepUnpack();
+        return spot.length === 2 ? [spot[0], spot[1]] : null;
+    }
+    /** Store where the user dropped the popup; a press without a move is none. */
+    remember(win) {
+        const from = this.grabbed;
+        this.grabbed = null;
+        if (!from || from.win !== win || !this.hasSpot())
+            return;
+        const { x, y } = win.get_frame_rect();
+        if (x === from.x && y === from.y)
+            return;
+        this.settings.set_value(SPOT_KEY, new GLib.Variant('ai', [x, y]));
     }
     /** Mutter places a new window after it is shown and the UI then sizes
      * the popup to its clips, so the position is re-applied whenever the
@@ -43,6 +92,7 @@ export class PopupPlacer {
         let settle = null;
         let activated = false;
         let settled = false;
+        let saved = null;
         const ids = [];
         let actor = null;
         // Once the window is unmanaged its actor is already disposed: touching
@@ -62,6 +112,7 @@ export class PopupPlacer {
                 settle = null;
             }
             this.watches.delete(done);
+            this.settlers.delete(win);
         };
         this.watches.add(done);
         const attempt = () => {
@@ -71,7 +122,18 @@ export class PopupPlacer {
                     done();
                 return;
             }
-            pointer ??= globalThis.global.get_pointer().slice(0, 2);
+            if (pointer === null) {
+                pointer = globalThis.global.get_pointer().slice(0, 2);
+                if (this.placement === 'last')
+                    saved = this.savedSpot();
+                this.settlers.set(win, () => {
+                    settled = true;
+                    if (settle !== null) {
+                        GLib.source_remove(settle);
+                        settle = null;
+                    }
+                });
+            }
             // Mutter's focus-stealing prevention (GNOME 48+) can map the popup
             // behind the focused window's input: it shows, but typing goes to
             // the window below. The popup opens on the user's own hotkey, so
@@ -85,7 +147,7 @@ export class PopupPlacer {
             }
             if (settled)
                 return;
-            if (this.place(win, pointer, target) && settle === null) {
+            if (this.place(win, pointer, target, saved) && settle === null) {
                 settle = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SETTLE_MS, () => { settle = null; settled = true; return GLib.SOURCE_REMOVE; });
             }
         };
@@ -114,8 +176,8 @@ export class PopupPlacer {
     trim(win) {
         try {
             const frame = win.get_frame_rect();
-            // Over a window, the popup need not be on the pointer's monitor.
-            const monitor = this.placement === 'program' ? win.get_monitor() : globalThis.global.display.get_current_monitor();
+            // Over a window or at a saved spot, the popup need not be on the pointer's monitor.
+            const monitor = this.placement === 'program' || this.placement === 'last' ? win.get_monitor() : globalThis.global.display.get_current_monitor();
             const area = win.get_work_area_for_monitor(monitor);
             const bounds = { x: area.x, y: area.y, width: area.width, height: area.height };
             const height = popupHeight('cursor', [frame.x, frame.y], bounds, frame.height);
@@ -125,15 +187,19 @@ export class PopupPlacer {
         catch { /* best effort */ }
     }
     /** Move the popup into place; false until its size is known. */
-    place(win, pointer, target) {
+    place(win, pointer, target, saved) {
         try {
             const frame = win.get_frame_rect();
             if (!(frame.width > 0 && frame.height > 0))
                 return false;
             const area = win.get_work_area_for_monitor(globalThis.global.display.get_current_monitor());
             const bounds = { x: area.x, y: area.y, width: area.width, height: area.height };
-            const height = popupHeight(this.placement, pointer, bounds, frame.height);
-            const [x, y] = (this.placement === 'program' ? this.over(win, target, [frame.width, height]) : null)
+            // A saved spot bounds the height as the pointer does.
+            const height = saved
+                ? popupHeight('cursor', saved, nearestArea(saved, this.areas(win)), frame.height)
+                : popupHeight(this.placement, pointer, bounds, frame.height);
+            const [x, y] = (saved ? atSpot(saved, this.areas(win), [frame.width, height]) : null)
+                ?? (this.placement === 'program' ? this.over(win, target, [frame.width, height]) : null)
                 ?? placePopup(this.placement, pointer, bounds, [frame.width, height]);
             if (height !== frame.height)
                 win.move_resize_frame(false, x, y, frame.width, height);
@@ -144,6 +210,14 @@ export class PopupPlacer {
         catch {
             return false; /* placement is best effort; the popup still opens */
         }
+    }
+    /** The work area of every monitor. */
+    areas(win) {
+        const count = globalThis.global.display.get_n_monitors();
+        return Array.from({ length: count }, (_, i) => {
+            const area = win.get_work_area_for_monitor(i);
+            return { x: area.x, y: area.y, width: area.width, height: area.height };
+        });
     }
     /** Centred over `target` on its monitor; null when it is not on screen. */
     over(win, target, size) {
@@ -168,6 +242,14 @@ export class PopupPlacer {
             this.focusHandler = null;
         }
         this.focused = null;
+        for (const id of this.grabHandlers) {
+            try {
+                globalThis.global?.display?.disconnect(id);
+            }
+            catch { /* shell gone */ }
+        }
+        this.grabHandlers = [];
+        this.grabbed = null;
         if (this.handler !== null) {
             try {
                 globalThis.global?.display?.disconnect(this.handler);

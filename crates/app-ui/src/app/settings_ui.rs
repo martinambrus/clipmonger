@@ -182,6 +182,7 @@ pub(super) fn choice_label<'a>(key: &str, choice: &'a str) -> Cow<'a, str> {
         ("popup.placement", "cursor") => "placement.cursor",
         ("popup.placement", "center") => "placement.center",
         ("popup.placement", "program") => "placement.program",
+        ("popup.placement", "last") => "placement.last",
         ("popup.delivery", "clipboard_restore") => "delivery.clipboard",
         ("popup.delivery", "unicode_inject") => "delivery.type",
         ("logging.level", "trace") => "log_level.trace",
@@ -710,8 +711,11 @@ pub fn render_config_viewport(
                                 response.request_focus();
                             }
                         }
-                        if key == "popup.placement" && cfg!(target_os = "linux") {
-                            ui.label(strings::text("config.popup_placement_help"));
+                        if key == "popup.placement" {
+                            ui.label(strings::text("config.popup_placement_drag_help"));
+                            if cfg!(target_os = "linux") {
+                                ui.label(strings::text("config.popup_placement_help"));
+                            }
                         }
                         if key == "monitor.office_picture_split" {
                             ui.label(strings::text("config.monitor_office_picture_split_help"));

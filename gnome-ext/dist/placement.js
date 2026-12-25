@@ -23,8 +23,20 @@ export function overWindow(window, area, size) {
         along(window.y, window.height, size[1], area.y, area.height),
     ];
 }
+/** The area containing `spot`, else the nearest one. */
+export function nearestArea(spot, areas) {
+    const away = (area) => Math.hypot(spot[0] - clamp(spot[0], area.x, area.x + area.width), spot[1] - clamp(spot[1], area.y, area.y + area.height));
+    return [...areas].sort((a, b) => away(a) - away(b))[0] ?? null;
+}
+/** Top-left for a `size` popup at `spot`, kept inside the area nearest to it;
+ * null without any area (mirrors the `Spot` anchor in placement.rs). */
+export function atSpot(spot, areas, size) {
+    const nearest = nearestArea(spot, areas);
+    return nearest ? placePopup('cursor', spot, nearest, size) : null;
+}
 /** Top-left for a `size` popup: at the pointer (clamped inside `area`) or
- * centered in `area`, which is also `program` without a window. */
+ * centered in `area`, which is also `program` without a window and `last`
+ * without a spot. */
 export function placePopup(mode, pointer, area, size) {
     const [w, h] = size;
     if (mode !== 'cursor') {

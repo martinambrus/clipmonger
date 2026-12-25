@@ -23,6 +23,9 @@ pub enum Placement {
     /// Open centered over the window the popup was opened from; without one,
     /// as [`Placement::Center`].
     Program,
+    /// Open where the user last dragged the popup; without a spot, as
+    /// [`Placement::Center`].
+    Last,
 }
 
 /// What the popup is placed against, other than the pointer and the monitor.
@@ -31,6 +34,9 @@ pub enum Anchor {
     /// The window the popup was opened from and, from [`resolve_anchor`] on,
     /// the monitor it is mostly on.
     Window(Rect, Option<Rect>),
+    /// The top-left the user dragged the popup to and, from [`resolve_anchor`]
+    /// on, the monitor holding it, else the nearest one.
+    Spot((i32, i32), Option<Rect>),
 }
 
 /// Area the two rectangles share.
@@ -43,7 +49,18 @@ fn overlap(a: Rect, b: Rect) -> i64 {
     side(a.x, a.w, b.x, b.w).saturating_mul(side(a.y, a.h, b.y, b.h))
 }
 
-/// The anchor in the monitors' pixels, `None` when it is on none of them.
+/// Squared distance from `point` to the pixels of `area`, 0 inside it.
+fn distance(point: (i32, i32), area: Rect) -> i64 {
+    let off = |at: i32, low: i32, len: i32| {
+        let high = low.saturating_add(len.saturating_sub(1)).max(low);
+        i64::from(clamp(at, low, high).saturating_sub(at))
+    };
+    let dx = off(point.0, area.x, area.w);
+    let dy = off(point.1, area.y, area.h);
+    dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy))
+}
+
+/// The anchor in the monitors' pixels, `None` for a window on none of them.
 /// Each monitor comes with its scale. With `in_points` (macOS) the anchor is
 /// in points, and a monitor covers its pixels divided by its scale. The monitor
 /// is chosen here: in pixels, monitors of different scales cover each other.
@@ -53,7 +70,13 @@ fn overlap(a: Rect, b: Rect) -> i64 {
 )]
 #[must_use]
 pub fn resolve_anchor(anchor: Anchor, monitors: &[(Rect, f64)], in_points: bool) -> Option<Anchor> {
-    let Anchor::Window(window, _) = anchor;
+    let unit = |scale: f64| {
+        if in_points && scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
+    };
     let scaled = |rect: Rect, factor: f64| {
         let by = |value: i32| (f64::from(value) * factor).round() as i32;
         Rect {
@@ -63,14 +86,33 @@ pub fn resolve_anchor(anchor: Anchor, monitors: &[(Rect, f64)], in_points: bool)
             h: by(rect.h),
         }
     };
+    let window = match anchor {
+        Anchor::Window(window, _) => window,
+        Anchor::Spot(spot, _) => {
+            let (_, scale, monitor) = monitors
+                .iter()
+                .map(|&(monitor, scale)| {
+                    let scale = unit(scale);
+                    let area = scaled(monitor, scale.recip());
+                    (distance(spot, area), scale, monitor)
+                })
+                .min_by_key(|&(away, ..)| away)?;
+            let point = scaled(
+                Rect {
+                    x: spot.0,
+                    y: spot.1,
+                    w: 0,
+                    h: 0,
+                },
+                scale,
+            );
+            return Some(Anchor::Spot((point.x, point.y), Some(monitor)));
+        }
+    };
     let (shared, scale, monitor) = monitors
         .iter()
         .map(|&(monitor, scale)| {
-            let scale = if in_points && scale.is_finite() && scale > 0.0 {
-                scale
-            } else {
-                1.0
-            };
+            let scale = unit(scale);
             (
                 overlap(window, scaled(monitor, scale.recip())),
                 scale,
@@ -250,7 +292,7 @@ pub fn place(
                 clamp(cursor.1, monitor.y.min(max_y), max_y.max(monitor.y)),
             )
         }
-        Placement::Center | Placement::Program => {
+        Placement::Center | Placement::Program | Placement::Last => {
             let x = if w >= monitor.w {
                 monitor.x
             } else {
@@ -293,16 +335,29 @@ impl DesktopContext {
         }
     }
 
+    /// The dragged spot to open at and its monitor.
+    fn spot(&self, mode: Placement) -> Option<((i32, i32), Rect)> {
+        match self.anchor {
+            Some(Anchor::Spot(spot, Some(monitor))) if mode == Placement::Last => {
+                Some((spot, monitor))
+            }
+            _ => None,
+        }
+    }
+
     /// The monitor the popup opens on.
     pub(crate) fn destination(&self, mode: Placement) -> Option<Rect> {
-        self.window(mode).map(|(_, monitor)| monitor).or_else(|| {
-            destination_monitor(
-                self.cursor,
-                &self.monitors,
-                self.current_monitor,
-                self.primary_monitor,
-            )
-        })
+        self.window(mode)
+            .map(|(_, monitor)| monitor)
+            .or_else(|| self.spot(mode).map(|(_, monitor)| monitor))
+            .or_else(|| {
+                destination_monitor(
+                    self.cursor,
+                    &self.monitors,
+                    self.current_monitor,
+                    self.primary_monitor,
+                )
+            })
     }
 }
 
@@ -363,6 +418,10 @@ pub fn place_with_context(mode: Placement, ctx: &DesktopContext) -> Option<(i32,
     if let Some((window, monitor)) = ctx.window(mode) {
         return Some(over_window(window, monitor, ctx.popup_physical_size));
     }
+    if let Some((spot, monitor)) = ctx.spot(mode) {
+        let size = ctx.popup_physical_size;
+        return Some(place(Placement::Cursor, spot, &[monitor], size));
+    }
     match mode {
         Placement::Cursor => {
             if let Some(cursor) = ctx.cursor {
@@ -392,7 +451,7 @@ pub fn place_with_context(mode: Placement, ctx: &DesktopContext) -> Option<(i32,
                 Some((x, y))
             }
         }
-        Placement::Center | Placement::Program => {
+        Placement::Center | Placement::Program | Placement::Last => {
             if let Some(cursor) = ctx.cursor {
                 // center on cursor's containing/nearest monitor
                 let monitor = pick(cursor, &ctx.monitors);
@@ -659,7 +718,9 @@ mod program_tests {
             (rect(-200, 0, 600, 400), Some(MAIN)),
             (rect(1920, 0, 600, 400), None),
         ] {
-            let monitor = resolved(window, &[LEFT, MAIN]).map(|Anchor::Window(_, monitor)| monitor);
+            let monitor = resolved(window, &[LEFT, MAIN]).map(|anchor| match anchor {
+                Anchor::Window(_, monitor) | Anchor::Spot(_, monitor) => monitor,
+            });
             assert_eq!(monitor.flatten(), expected, "{window:?}");
         }
     }
@@ -699,6 +760,78 @@ mod program_tests {
         assert_eq!(
             resolve_anchor(Anchor::Window(pixels, None), &monitors, false),
             Some(Anchor::Window(pixels, Some(retina)))
+        );
+    }
+}
+
+#[cfg(test)]
+mod last_tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    fn resolved(spot: (i32, i32), monitors: &[(Rect, f64)], in_points: bool) -> Option<Anchor> {
+        resolve_anchor(Anchor::Spot(spot, None), monitors, in_points)
+    }
+
+    #[test]
+    fn a_spot_takes_the_monitor_holding_it_else_the_nearest() {
+        let left = rect(-2560, -360, 2560, 1440);
+        let main = rect(0, 0, 1920, 1080);
+        let monitors = [(left, 1.0), (main, 1.0)];
+        for (spot, monitor) in [
+            ((-1, 0), left),
+            ((0, 0), main),
+            ((-2000, -300), left),
+            ((5000, 4000), main),
+            ((-9000, 0), left),
+            ((100, -100), main),
+        ] {
+            assert_eq!(
+                resolved(spot, &monitors, false),
+                Some(Anchor::Spot(spot, Some(monitor))),
+                "{spot:?}"
+            );
+        }
+        assert_eq!(resolved((0, 0), &[], false), None);
+    }
+
+    #[test]
+    fn on_macos_a_spot_is_in_points() {
+        // A 1440x900 point screen at scale 2 and one right of it at scale 1,
+        // whose pixels the first one covers.
+        let retina = rect(0, 0, 2880, 1800);
+        let external = rect(1440, 0, 1920, 1080);
+        let monitors = [(retina, 2.0), (external, 1.0)];
+        assert_eq!(
+            resolved((2000, 100), &monitors, true),
+            Some(Anchor::Spot((2000, 100), Some(external)))
+        );
+        assert_eq!(
+            resolved((1000, 50), &monitors, true),
+            Some(Anchor::Spot((2000, 100), Some(retina)))
+        );
+    }
+
+    #[test]
+    fn only_the_last_mode_uses_the_spot() {
+        let main = rect(0, 0, 1920, 1080);
+        let ctx = DesktopContext {
+            monitors: vec![main],
+            cursor: Some((100, 100)),
+            current_monitor: None,
+            primary_monitor: None,
+            popup_physical_size: (480, 360),
+            supports_global_position: true,
+            destination_scale: 1.0,
+            anchor: resolved((1800, 900), &[(main, 1.0)], false),
+        };
+        assert_eq!(place_with_context(Placement::Last, &ctx), Some((1440, 720)));
+        assert_eq!(
+            place_with_context(Placement::Center, &ctx),
+            Some((720, 360))
         );
     }
 }

@@ -86,6 +86,7 @@ mod imp {
     unsafe extern "C" {
         fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
         fn CGEventGetLocation(event: *mut std::ffi::c_void) -> CGPoint;
+        fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     }
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -133,6 +134,11 @@ mod imp {
         }
     }
 
+    pub(super) fn left_button_down() -> bool {
+        // Safety: reads the session's button state.
+        unsafe { CGEventSourceButtonState(0, 0) }
+    }
+
     pub(super) fn hide_app() {
         if let Some(mtm) = MainThreadMarker::new() {
             NSApplication::sharedApplication(mtm).hide(None);
@@ -162,6 +168,19 @@ pub fn cursor() -> Option<(i32, i32)> {
     {
         let (x, y) = imp::cursor_points()?;
         point_in(&imp::screens(), x, y)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Whether the primary mouse button is held, whoever receives its events.
+#[must_use]
+pub fn left_button_down() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(imp::left_button_down())
     }
     #[cfg(not(target_os = "macos"))]
     {

@@ -75,6 +75,7 @@ export default class ClipmongerExtension extends Extension {
     };
     const placer = new PopupPlacer();
     this.placer = placer;
+    placer.settings = settings;
     let cfg = mergeConfig(null);
     const updateDenylist = () => {
       diff.denylist = [...cfg.privacy.denylist, ...(settings.get_strv('denylist') ?? []), ...cfg.monitor.ignores];

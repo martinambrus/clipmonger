@@ -62,7 +62,7 @@ export function mergeConfig(partial) {
         out.popup.hotkey = pop.hotkey;
     if (typeof cfg.hotkey === 'string' && cfg.hotkey)
         out.popup.hotkey = cfg.hotkey;
-    if (pop.placement === 'cursor' || pop.placement === 'center' || pop.placement === 'program')
+    if (pop.placement === 'cursor' || pop.placement === 'center' || pop.placement === 'program' || pop.placement === 'last')
         out.popup.placement = pop.placement;
     if (typeof priv.strict === 'boolean')
         out.privacy.strict = priv.strict;

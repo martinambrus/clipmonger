@@ -1,6 +1,6 @@
 // Pure popup placement: mirrors crates/app-ui/src/placement.rs `place`.
 // No gi:// imports.
-export type Placement = 'cursor' | 'center' | 'program';
+export type Placement = 'cursor' | 'center' | 'program' | 'last';
 export interface Area { x: number; y: number; width: number; height: number }
 
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
@@ -32,8 +32,24 @@ export function overWindow(window: Area, area: Area, size: [number, number]): [n
   ];
 }
 
+/** The area containing `spot`, else the nearest one. */
+export function nearestArea(spot: [number, number], areas: Area[]): Area | null {
+  const away = (area: Area) => Math.hypot(
+    spot[0] - clamp(spot[0], area.x, area.x + area.width),
+    spot[1] - clamp(spot[1], area.y, area.y + area.height));
+  return [...areas].sort((a, b) => away(a) - away(b))[0] ?? null;
+}
+
+/** Top-left for a `size` popup at `spot`, kept inside the area nearest to it;
+ * null without any area (mirrors the `Spot` anchor in placement.rs). */
+export function atSpot(spot: [number, number], areas: Area[], size: [number, number]): [number, number] | null {
+  const nearest = nearestArea(spot, areas);
+  return nearest ? placePopup('cursor', spot, nearest, size) : null;
+}
+
 /** Top-left for a `size` popup: at the pointer (clamped inside `area`) or
- * centered in `area`, which is also `program` without a window. */
+ * centered in `area`, which is also `program` without a window and `last`
+ * without a spot. */
 export function placePopup(mode: Placement, pointer: [number, number], area: Area, size: [number, number]): [number, number] {
   const [w, h] = size;
   if (mode !== 'cursor') {

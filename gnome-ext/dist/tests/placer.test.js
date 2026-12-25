@@ -178,3 +178,151 @@ test('disable stops following the focus', () => {
     h.placer.disable();
     assert.equal(h.handlers.size, 0);
 });
+/** Settings with the stored popup spot; `keys` is what the compiled schema has. */
+function fakeSettings(spot, keys = ['popup-position']) {
+    const writes = [];
+    const known = (key) => {
+        if (!keys.includes(key))
+            throw new Error(`unknown key ${key}: GSettings aborts the Shell`);
+    };
+    return {
+        writes,
+        settings_schema: { has_key: (key) => keys.includes(key) },
+        get_value: (key) => { known(key); return { deepUnpack: () => [...spot] }; },
+        set_value: (key, value) => { known(key); spot = value.value; writes.push(value.value); },
+    };
+}
+/** A `last` placer on two monitors, the pointer on the left one, and the popup in it. */
+function lastHarness(spot, keys, mode = 'last', title = 'clipmonger') {
+    const areas = [{ x: 0, y: 0, width: 1000, height: 800 }, { x: 1000, y: 0, width: 1000, height: 800 }];
+    const handlers = new Map();
+    const sources = new Set();
+    let nextId = 1;
+    const emitter = () => ({
+        connect: (signal, fn) => { const id = nextId++; handlers.set(id, { signal, fn }); return id; },
+        disconnect: (id) => { handlers.delete(id); },
+    });
+    const emit = (signal, ...args) => {
+        for (const h of [...handlers.values()])
+            if (h.signal === signal)
+                h.fn(...args);
+    };
+    let created = () => { };
+    const display = Object.assign(emitter(), {
+        get_current_monitor: () => 0, get_focus_window: () => null, get_n_monitors: () => areas.length,
+    });
+    const connect = display.connect;
+    display.connect = (signal, fn) => { if (signal === 'window-created')
+        created = fn; return connect(signal, fn); };
+    const Meta = { WindowType: { NORMAL: 0, DESKTOP: 1, DOCK: 2 }, GrabOp: { MOVING: 1, RESIZING_E: 4097, KEYBOARD_MOVING: 257 } };
+    const mocks = {
+        ...placement, POPUP_TITLE: 'clipmonger', Meta, isWaylandSession: () => true,
+        GLib: { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false,
+            timeout_add: () => { const id = nextId++; sources.add(id); return id; },
+            source_remove: (id) => { sources.delete(id); },
+            Variant: class {
+                type;
+                value;
+                constructor(type, value) {
+                    this.type = type;
+                    this.value = value;
+                    assert.equal(type, 'ai');
+                }
+            } },
+    };
+    const source = readFileSync(new URL('../../src/placer.ts', import.meta.url), 'utf8');
+    const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+        .replace(/^import .*;\n/gm, '').replace(/export /g, '');
+    const Placer = new Function(...Object.keys(mocks), `${code}; return PopupPlacer;`)(...Object.values(mocks));
+    globalThis.global = { display, get_pointer: () => [10, 10, 0], get_current_time: () => 0 };
+    const settings = fakeSettings(spot, keys);
+    const placer = new Placer();
+    placer.placement = mode;
+    placer.settings = settings;
+    placer.enable();
+    const frame = { x: 0, y: 0, width: 200, height: 100 };
+    const popup = Object.assign(emitter(), {
+        get_title: () => title, get_compositor_private: () => ({ ...emitter() }), activate: () => { },
+        get_frame_rect: () => ({ ...frame }),
+        get_monitor: () => (frame.x >= 1000 ? 1 : 0),
+        get_work_area_for_monitor: (i) => areas[i],
+        move_frame: (_, x, y) => { Object.assign(frame, { x, y }); },
+        move_resize_frame: (_, x, y, width, height) => { Object.assign(frame, { x, y, width, height }); },
+    });
+    const show = () => created(null, popup);
+    const moveTo = (x, y) => { Object.assign(frame, { x, y }); emit('position-changed'); };
+    const grab = (op, to, win = popup) => {
+        emit('grab-op-begin', display, win, op);
+        moveTo(...to);
+        emit('grab-op-end', display, win, op);
+    };
+    return { placer, popup, frame, settings, show, moveTo, grab, emit, display, handlers, sources };
+}
+const at = (h) => [h.frame.x, h.frame.y];
+test('last popup opens at the saved spot, in the nearest work area', () => {
+    for (const [spot, expected] of [
+        [[1300, 100], [1300, 100]],
+        [[1950, 750], [1800, 700]],
+        [[5000, 100], [1800, 100]],
+        [[-700, -500], [0, 0]],
+        [[], [400, 350]],
+    ]) {
+        const h = lastHarness(spot);
+        h.show();
+        assert.deepEqual(at(h), expected, JSON.stringify(spot));
+    }
+});
+test('a settings object without the key is the centre and is not written', () => {
+    const h = lastHarness([1300, 100], []);
+    h.show();
+    assert.deepEqual(at(h), [400, 350]);
+    h.grab(1, [20, 30]);
+    assert.deepEqual(h.settings.writes, []);
+});
+test('the end of a move grab of the popup stores where it is, in every mode', () => {
+    for (const mode of ['last', 'center']) {
+        for (const op of [1, 1 | 1024]) {
+            const h = lastHarness([], undefined, mode);
+            h.show();
+            h.grab(op, [20, 30]);
+            assert.deepEqual(h.settings.writes, [[20, 30]], `${mode} ${op}`);
+        }
+    }
+});
+test('a grab that is not a move of the popup stores nothing', () => {
+    const h = lastHarness([]);
+    h.show();
+    h.grab(1, at(h));
+    h.grab(4097, [20, 30]);
+    h.grab(257, [40, 50]);
+    const other = { x: 0, y: 0, width: 1, height: 1 };
+    const editor = { get_title: () => 'editor', get_frame_rect: () => ({ ...other }) };
+    h.emit('grab-op-begin', h.display, editor, 1);
+    other.x = 60;
+    h.emit('grab-op-end', h.display, editor, 1);
+    assert.deepEqual(h.settings.writes, []);
+});
+test('a drag is not undone by the placement that is still settling', () => {
+    const h = lastHarness([1300, 100]);
+    h.show();
+    h.grab(1, [20, 30]);
+    h.emit('size-changed');
+    assert.deepEqual(at(h), [20, 30]);
+});
+test('a last popup that grows is trimmed on its own monitor', () => {
+    const h = lastHarness([1300, 600]);
+    const areas = [{ x: 0, y: 0, width: 1000, height: 700 }, { x: 1000, y: 0, width: 1000, height: 800 }];
+    h.popup.get_work_area_for_monitor = (i) => areas[i];
+    h.show();
+    h.grab(1, [1300, 600]);
+    h.frame.height = 500;
+    h.emit('size-changed');
+    assert.equal(h.frame.height, 320);
+});
+test('disable stops following grabs', () => {
+    const h = lastHarness([]);
+    h.show();
+    h.placer.disable();
+    assert.equal(h.handlers.size, 0);
+    assert.equal(h.sources.size, 0);
+});

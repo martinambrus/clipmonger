@@ -522,7 +522,7 @@ pub fn enum_choices(key: &str) -> Vec<String> {
             return choices;
         }
         "ui.fallback_locale" => return language_choices(),
-        "popup.placement" => &["cursor", "center", "program"],
+        "popup.placement" => &["cursor", "center", "program", "last"],
         "popup.search_mode" => &["substring", "words", "fuzzy", "regex"],
         "popup.layout" => &["sets", "tabs"],
         "popup.middle_click" | "popup.double_click" => {
@@ -1224,7 +1224,7 @@ mod enum_default_tests {
     #[test]
     fn placement_over_the_window_is_a_choice() {
         let choices = super::enum_choices("popup.placement");
-        assert_eq!(choices, ["cursor", "center", "program"]);
+        assert_eq!(choices, ["cursor", "center", "program", "last"]);
     }
 
     #[test]

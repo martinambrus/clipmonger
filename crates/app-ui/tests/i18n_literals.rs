@@ -66,6 +66,16 @@ const PANICS: &[&str] = &[
 /// File (under `src`), literal as written, and why it stays out of the catalog.
 const ALLOWED: &[(&str, &str, &str)] = &[
     (
+        "runner/drag.rs",
+        r"cannot drag the popup: {error}",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
+        "app/drag.rs",
+        r"cannot save the popup position: {}",
+        "diagnostic on stderr, for a bug report",
+    ),
+    (
         "feedback.rs",
         r"**What happened, or what would you like?**\n\n\n**What did you expect instead?**\n\n\n---\nClipmonger {version}\nSystem: {system}\n",
         "outline of a GitHub issue, which is written in English",

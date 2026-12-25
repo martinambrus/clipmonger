@@ -13,5 +13,9 @@
       <default>[]</default>
       <summary>App ids whose clipboard contents are never reported</summary>
     </key>
+    <key name="popup-position" type="ai">
+      <default>[]</default>
+      <summary>Top-left the popup was last dragged to</summary>
+    </key>
   </schema>
 </schemalist>

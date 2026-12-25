@@ -45,7 +45,7 @@ struct Rig {
     events: mpsc::Sender<UiEvent>,
     _cmds: mpsc::Receiver<UiCmd>,
     // Last, so that it drops after the app.
-    _profile: crate::test_dir::TestDir,
+    profile: crate::test_dir::TestDir,
 }
 
 impl Rig {
@@ -82,7 +82,7 @@ impl Rig {
             popup: egui::Context::default(),
             events,
             _cmds: cmd_rx,
-            _profile: guard,
+            profile: guard,
         };
         rig.config(&json!({"popup": {"placement": mode}}));
         assert!(rig.pass(false).is_empty(), "wait for native context");
@@ -371,4 +371,94 @@ fn the_window_picks_the_destination_monitor_and_scale() {
     assert_eq!(context.destination(Placement::Program), Some(right));
     // Other modes go by the pointer as before.
     assert_eq!(context.destination(Placement::Center), Some(left));
+}
+
+/// The popup opens with `saved` as the profile's stored position, on a left
+/// monitor at a negative origin and a right one; returns where it was put.
+fn opened_last(saved: Option<&str>, scales: (f64, f64)) -> egui::Pos2 {
+    let mut rig = Rig::opened("last");
+    if let Some(saved) = saved {
+        std::fs::write(rig.profile.0.join("ui-popup-position.json"), saved).expect("seed");
+    }
+    let context = desktop_context_from_snapshot(
+        (480, 360),
+        1.0,
+        &[
+            (rect(-1920, -200, 1920, 1080), scales.0),
+            (rect(0, 100, 2560, 1440), scales.1),
+        ],
+        Some((100, 200)),
+        None,
+        None,
+        true,
+        rig.app.placement_anchor(),
+    );
+    rig.deliver(context);
+    let positions = rig.pass(false);
+    assert_eq!(positions.len(), 1, "one position per show: {positions:?}");
+    positions[0]
+}
+
+fn spot(x: i32, y: i32) -> String {
+    format!(r#"{{"version":1,"x":{x},"y":{y}}}"#)
+}
+
+#[test]
+fn last_opens_at_the_saved_spot_inside_a_monitor_that_exists() {
+    for (saved, expected) in [
+        // As saved, on the monitor at a negative origin, the pointer elsewhere.
+        ((-1800, 0), egui::pos2(-1800.0, 0.0)),
+        ((300, 400), egui::pos2(300.0, 400.0)),
+        // Across an edge: wholly inside.
+        ((-1900, -300), egui::pos2(-1900.0, -200.0)),
+        // A monitor that is gone: the nearest one.
+        ((5000, 4000), egui::pos2(2080.0, 1180.0)),
+        ((-6000, -5000), egui::pos2(-1920.0, -200.0)),
+    ] {
+        let saved_text = spot(saved.0, saved.1);
+        assert_eq!(
+            opened_last(Some(&saved_text), (1.0, 1.0)),
+            expected,
+            "{saved:?}"
+        );
+    }
+}
+
+#[test]
+fn last_takes_the_size_and_scale_of_the_saved_monitor() {
+    // 960x720 on the scale-2 monitor, so it moves in from the right and bottom.
+    assert_eq!(
+        opened_last(Some(&spot(2400, 1400)), (1.0, 2.0)),
+        egui::pos2(1600.0, 820.0)
+    );
+}
+
+#[test]
+fn a_client_that_cannot_place_itself_ignores_a_stored_spot() {
+    // A spot stored under X11 would only bound the popup's height on Wayland.
+    let screen = rect(0, 0, 1920, 1080);
+    let context = desktop_context_from_snapshot(
+        (480, 360),
+        1.0,
+        &[(screen, 1.0)],
+        None,
+        None,
+        Some(screen),
+        false,
+        Some(Anchor::Spot((100, 900), None)),
+    );
+    assert_eq!(context.anchor, None);
+}
+
+#[test]
+fn last_without_a_readable_spot_is_the_centre() {
+    let centre = egui::pos2(1040.0, 640.0);
+    for saved in [
+        None,
+        Some("{not json"),
+        Some(r#"{"version":2,"x":1,"y":1}"#),
+        Some(r#"{"version":1,"x":1}"#),
+    ] {
+        assert_eq!(opened_last(saved, (1.0, 1.0)), centre, "{saved:?}");
+    }
 }
