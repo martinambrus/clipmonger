@@ -8708,3 +8708,6 @@ fn greyed_wayland_rows_name_their_choices() {
 
 #[path = "plugin_cases/menu.rs"]
 mod plugin_menu_cases;
+
+#[path = "menu_cases/clip.rs"]
+mod clip_menu_cases;
