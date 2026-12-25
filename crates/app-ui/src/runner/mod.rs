@@ -1454,9 +1454,22 @@ impl<A: App> Runner<A> {
         let host = self.popup.host.as_ref()?;
         let physical = host.window.inner_size();
         let current_scale = host.window.scale_factor();
+        // A Wayland client cannot place itself, and the X11 property there is
+        // Xwayland's.
+        #[cfg(target_os = "linux")]
+        let panels = (!self.per_show).then(bar::desktop_work_area).flatten();
+        let usable = |monitor: winit::monitor::MonitorHandle| {
+            let area = work_rect(&monitor);
+            #[cfg(target_os = "linux")]
+            let area = panels.map_or(area, |work| crate::bar_layout::within(area, work));
+            area
+        };
         let monitors: Vec<_> = event_loop
             .available_monitors()
-            .map(|monitor| (work_rect(&monitor), monitor.scale_factor()))
+            .map(|monitor| {
+                let scale = monitor.scale_factor();
+                (usable(monitor), scale)
+            })
             .collect();
         let anchor = self.app.as_ref().and_then(App::placement_anchor);
         let desktop = desktop_context_from_snapshot(
@@ -1464,8 +1477,8 @@ impl<A: App> Runner<A> {
             current_scale,
             &monitors,
             query_cursor(event_loop),
-            host.window.current_monitor().as_ref().map(work_rect),
-            event_loop.primary_monitor().as_ref().map(work_rect),
+            host.window.current_monitor().map(usable),
+            event_loop.primary_monitor().map(usable),
             !self.per_show,
             anchor,
         );
@@ -1609,7 +1622,7 @@ fn monitor_rect(monitor: &winit::monitor::MonitorHandle) -> crate::placement::Re
 
 /// Usable area of a monitor for the popup: the work area without the taskbar
 /// on Windows, without the menu bar and Dock on macOS, the whole monitor
-/// elsewhere.
+/// elsewhere (X11 panels are cut off by the caller).
 fn work_rect(monitor: &winit::monitor::MonitorHandle) -> crate::placement::Rect {
     #[cfg(target_os = "windows")]
     {

@@ -193,6 +193,11 @@ fn move_to(window: &Window, layout: Layout) {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn desktop_work_area() -> Option<crate::placement::Rect> {
+    x11::desktop_work_area()
+}
+
 /// X11: a dock that takes no input focus, on every desktop.
 #[cfg(target_os = "linux")]
 struct Native {
@@ -335,38 +340,52 @@ mod x11 {
             }
         }
 
-        fn cardinals(&self, name: &str) -> Option<Vec<u32>> {
-            let property = self.atom(name)?;
-            let reply = self
-                .connection
-                .get_property(false, self.root, property, AtomEnum::CARDINAL, 0, 256)
-                .ok()?
-                .reply()
-                .ok()?;
-            let values = reply.value32()?.collect();
-            Some(values)
-        }
-
-        /// `_NET_WORKAREA` of the current desktop: the screen without panels.
         pub(super) fn work_area(&self) -> Option<Rect> {
-            let all = self.cardinals("_NET_WORKAREA")?;
-            let desktop = self
-                .cardinals("_NET_CURRENT_DESKTOP")
-                .and_then(|current| current.first().copied())
-                .and_then(|current| usize::try_from(current).ok())
-                .unwrap_or(0);
-            let start = desktop.saturating_mul(4);
-            let area = all
-                .get(start..start.saturating_add(4))
-                .or_else(|| all.get(..4))?;
-            let number = |value: u32| i32::try_from(value).ok();
-            Some(Rect {
-                x: number(area[0])?,
-                y: number(area[1])?,
-                w: number(area[2])?,
-                h: number(area[3])?,
-            })
+            net_work_area(&self.connection, self.root)
         }
+    }
+
+    fn cardinals(connection: &RustConnection, root: u32, name: &str) -> Option<Vec<u32>> {
+        let property = connection
+            .intern_atom(false, name.as_bytes())
+            .ok()?
+            .reply()
+            .ok()?
+            .atom;
+        let reply = connection
+            .get_property(false, root, property, AtomEnum::CARDINAL, 0, 256)
+            .ok()?
+            .reply()
+            .ok()?;
+        let values = reply.value32()?.collect();
+        Some(values)
+    }
+
+    /// `_NET_WORKAREA` of the current desktop: the screen without panels.
+    fn net_work_area(connection: &RustConnection, root: u32) -> Option<Rect> {
+        let all = cardinals(connection, root, "_NET_WORKAREA")?;
+        let desktop = cardinals(connection, root, "_NET_CURRENT_DESKTOP")
+            .and_then(|current| current.first().copied())
+            .and_then(|current| usize::try_from(current).ok())
+            .unwrap_or(0);
+        let start = desktop.saturating_mul(4);
+        let area = all
+            .get(start..start.saturating_add(4))
+            .or_else(|| all.get(..4))?;
+        let number = |value: u32| i32::try_from(value).ok();
+        Some(Rect {
+            x: number(area[0])?,
+            y: number(area[1])?,
+            w: number(area[2])?,
+            h: number(area[3])?,
+        })
+    }
+
+    /// The work area of the default screen, over a connection of its own.
+    pub(super) fn desktop_work_area() -> Option<Rect> {
+        let (connection, screen) = x11rb::connect(None).ok()?;
+        let root = connection.setup().roots.get(screen)?.root;
+        net_work_area(&connection, root)
     }
 }
 

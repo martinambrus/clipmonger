@@ -303,6 +303,16 @@ fn positions(commands: &[ViewportCommand]) -> Vec<(i32, i32)> {
         .collect()
 }
 
+/// The first show is placed before anything was measured, at the height the
+/// window was created with.
+#[test]
+fn the_first_popup_takes_a_measured_size_that_is_smaller() {
+    let mut rig = Rig::placed();
+    assert_eq!(rig.grow(200.0), [(720, 440)]);
+    // From then on an open popup only grows.
+    assert_eq!(rig.grow(150.0), []);
+}
+
 fn past_the_grace() {
     std::thread::sleep(Duration::from_millis(super::FOCUS_LOSS_GRACE_MS + 60));
 }

@@ -155,6 +155,18 @@ fn anchor_of(event: &Event) -> Option<placement::Anchor> {
     })
 }
 
+/// The position to give egui for a window at `pos`. egui multiplies it by the
+/// window's pixels per point, `window`, as it is now.
+#[allow(clippy::cast_precision_loss)]
+/// X11 and Windows positions are physical pixels and reach winit as such. On
+/// macOS they are points times the scale of the screen they are on, and winit
+/// divides by the window's scale instead: divide by that screen's,
+/// `destination`, here.
+fn position_points(pos: (i32, i32), window: f32, destination: f32, macos: bool) -> egui::Pos2 {
+    let scale = if macos { destination } else { window };
+    egui::pos2(pos.0 as f32 / scale, pos.1 as f32 / scale)
+}
+
 /// Size and position the open popup was given, in physical pixels.
 struct PopupFrame {
     /// Usable area of the popup's monitor.
@@ -178,6 +190,9 @@ struct PopupFrame {
     regrows_left: u8,
     /// Size and top-left to return to after the QR view grew the popup.
     before_qr: Option<PlacedSize>,
+    /// Placed before the clips were measured, at whatever height the window
+    /// had: the first measured size applies also when it is smaller.
+    unmeasured: bool,
 }
 
 /// Physical size and top-left of the popup.
@@ -225,10 +240,11 @@ impl PopupFrame {
             h as f32 / self.scale,
         )));
         if let Some(pos) = self.pos {
-            let ppp = ctx.pixels_per_point();
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                pos.0 as f32 / ppp,
-                pos.1 as f32 / ppp,
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position_points(
+                pos,
+                ctx.pixels_per_point(),
+                self.scale,
+                cfg!(target_os = "macos"),
             )));
         }
     }
@@ -2138,7 +2154,7 @@ impl PopupApp {
         }
         let pos = placement::place_with_context(mode, &desktop);
         if let Some(pos) = pos {
-            let egui_pos = egui::pos2(pos.0 as f32 / ppp, pos.1 as f32 / ppp);
+            let egui_pos = position_points(pos, ppp, scale, cfg!(target_os = "macos"));
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui_pos));
         }
         // A re-placement while the QR view is up sizes for the code; closing it
@@ -2158,6 +2174,7 @@ impl PopupApp {
             }
             _ => None,
         };
+        let unmeasured = self.wanted_fit(ppp).is_none() && desktop.supports_global_position;
         self.popup_frame = work.map(|work| PopupFrame {
             work,
             scale,
@@ -2169,6 +2186,7 @@ impl PopupApp {
             grown_from: None,
             regrows_left: REGROW_LIMIT,
             before_qr,
+            unmeasured,
         });
     }
 
@@ -2212,7 +2230,8 @@ impl PopupApp {
     }
 
     /// Grow the open popup when its unfiltered clips need more room than it
-    /// has, up to the work-area cap; it shrinks only at the next show.
+    /// has, up to the work-area cap; it shrinks only at the next show, or with
+    /// the first measure of a popup placed before there was one.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     fn grow_popup(&mut self, ctx: &egui::Context) {
         if self.placement_pending || self.pending_desktop.is_some() || self.drag.running() {
@@ -2240,19 +2259,25 @@ impl PopupApp {
         if undone {
             frame.regrows_left -= 1;
         }
+        let first = std::mem::take(&mut frame.unmeasured);
         let grows =
             width > frame.size.0.saturating_add(2) || height > frame.size.1.saturating_add(2);
-        if !grows && !undone {
+        let shrinks = first && height < frame.size.1.saturating_sub(2);
+        if !grows && !shrinks && !undone {
             return;
         }
-        if grows {
+        if grows || shrinks {
             if self.qr.visible() && frame.before_qr.is_none() {
                 frame.before_qr = Some((frame.size, frame.pos));
             }
             if frame.pos.is_none() {
                 frame.grown_from = Some(actual);
             }
-            frame.size = (frame.size.0.max(width), frame.size.1.max(height));
+            frame.size = if first {
+                (width, height)
+            } else {
+                (frame.size.0.max(width), frame.size.1.max(height))
+            };
         }
         if let Some(pos) = frame.pos {
             let cursor = placement::Placement::Cursor;
@@ -3075,6 +3100,31 @@ mod tests {
                 .iter()
                 .any(|(text, _)| text.contains("the clipboard already holds something else")),
             "{texts:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::position_points;
+
+    #[test]
+    fn a_position_is_divided_by_the_scale_its_platform_works_in() {
+        // Physical pixels: winit converts nothing, so the window's scale.
+        assert_eq!(
+            position_points((600, 400), 2.0, 1.0, false),
+            egui::pos2(300.0, 200.0)
+        );
+        // macOS: points times the destination screen's scale, which winit
+        // divides by the window's. A window on a Retina screen (2.0) sent to
+        // an ordinary one (1.0) at (600, 400).
+        assert_eq!(
+            position_points((600, 400), 2.0, 1.0, true),
+            egui::pos2(600.0, 400.0)
+        );
+        assert_eq!(
+            position_points((600, 400), 1.0, 2.0, true),
+            egui::pos2(300.0, 200.0)
         );
     }
 }
