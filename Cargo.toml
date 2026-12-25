@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/platform", "crates/ipc", "crates/daemon", "crates/app-cli", "crates/app-ui", "crates/backend-windows", "crates/backend-x11", "crates/backend-wayland", "crates/backend-macos", "crates/macrolib", "crates/scripthost"]
+members = ["crates/core", "crates/platform", "crates/ipc", "crates/daemon", "crates/app-cli", "crates/app-ui", "crates/backend-windows", "crates/backend-x11", "crates/backend-wayland", "crates/backend-macos", "crates/macrolib", "crates/scripthost", "plugins/wordcount"]
 
 [workspace.package]
 publish = false
