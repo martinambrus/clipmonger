@@ -8519,6 +8519,8 @@ impl DaemonState {
         queue: bool,
         factory: impl FnOnce() -> clipmonger_platform::types::Result<Box<dyn PermanentX11Engine>>,
     ) -> clipmonger_platform::types::Result<()> {
+        // Before the engine is locked: the wait asks it what was read.
+        self.await_left_paste(&|| true);
         let restore = self.paste_budget().3;
         let mut engine = self.permanent_x11_engine.lock().map_err(|_| {
             clipmonger_platform::types::Error::Unavailable(
@@ -8788,6 +8790,7 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
         params: &Value,
     ) -> Result<Value, IpcError> {
+        self.await_left_paste(&|| true);
         dispatch_delivery(
             params,
             || self.copy_clip_with(clip, || self.copy_payloads(payloads)),

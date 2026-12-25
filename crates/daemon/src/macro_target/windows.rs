@@ -152,6 +152,10 @@ impl Desktop for Windows {
         }
     }
 
+    fn forget(&mut self) {
+        self.swap = None;
+    }
+
     fn restore(&mut self, state: &DaemonState, value: Option<Payloads>) {
         let Some(mut swap) = self.swap.take() else {
             return;

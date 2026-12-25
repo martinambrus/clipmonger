@@ -90,6 +90,8 @@ pub(crate) trait Desktop: Send {
     ) -> bool;
     fn copied(&mut self, state: &DaemonState, payloads: &[(String, Vec<u8>)]);
     fn restore(&mut self, state: &DaemonState, value: Option<Payloads>);
+    /// The run is over: let go of what [`Self::save`] kept.
+    fn forget(&mut self) {}
 }
 
 fn ours(window: &PasteTarget) -> bool {
@@ -307,6 +309,10 @@ impl<D: Desktop> MacroTarget for NativeTarget<D> {
             None if self.focused(state) => Err(StepError::Failed),
             None => Err(StepError::Focus),
         }
+    }
+
+    fn end(&mut self, _: &DaemonState) {
+        self.desktop.forget();
     }
 
     fn copy_stroke(&self) -> KeyStroke {
