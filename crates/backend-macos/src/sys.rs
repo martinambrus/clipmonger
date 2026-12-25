@@ -21,6 +21,7 @@ const HID_EVENT_TAP: u32 = 0;
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(cf: CFTypeRef);
+    fn CFEqual(a: CFTypeRef, b: CFTypeRef) -> u8;
     fn CFStringCreateWithCString(
         alloc: *const c_void,
         s: *const std::ffi::c_char,
@@ -42,6 +43,7 @@ unsafe extern "C" {
     fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
     static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXUIElementCreateSystemWide() -> CFTypeRef;
+    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
     fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
     fn AXUIElementCopyAttributeValue(
         element: CFTypeRef,
@@ -119,6 +121,59 @@ pub(crate) fn ax_focused_app_pid() -> Option<i32> {
         let err = AXUIElementGetPid(app, &raw mut pid);
         CFRelease(app);
         (err == 0 && pid > 0).then_some(pid)
+    }
+}
+
+/// `kAXErrorNoValue`: the application has no focused window.
+const AX_NO_VALUE: i32 = -25212;
+
+/// A window of another application, as the Accessibility API names it.
+pub struct FocusedWindow(CFTypeRef);
+
+// Safety: an `AXUIElement` is an immutable reference with an atomic count.
+unsafe impl Send for FocusedWindow {}
+
+impl Drop for FocusedWindow {
+    fn drop(&mut self) {
+        // Safety: created with a count of its own and released once.
+        unsafe { CFRelease(self.0) }
+    }
+}
+
+impl PartialEq for FocusedWindow {
+    fn eq(&self, other: &Self) -> bool {
+        // Safety: both are live CF objects.
+        unsafe { CFEqual(self.0, other.0) != 0 }
+    }
+}
+
+/// The window of the application `pid` that takes its keys, if it has one; an
+/// error when the application does not say.
+pub(crate) fn ax_focused_window(pid: i32) -> Result<Option<FocusedWindow>> {
+    const UTF8: u32 = 0x0800_0100;
+    let unknown = || Error::Internal("no answer about the focused window".to_string());
+    // Safety: every CF object created here is checked for null and released
+    // once; the out pointer is a local that lives across the call.
+    unsafe {
+        let attr = CFStringCreateWithCString(std::ptr::null(), c"AXFocusedWindow".as_ptr(), UTF8);
+        if attr.is_null() {
+            return Err(unknown());
+        }
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            CFRelease(attr);
+            return Err(unknown());
+        }
+        AXUIElementSetMessagingTimeout(app, 0.25);
+        let mut window: CFTypeRef = std::ptr::null();
+        let err = AXUIElementCopyAttributeValue(app, attr, &raw mut window);
+        CFRelease(attr);
+        CFRelease(app);
+        match err {
+            0 if !window.is_null() => Ok(Some(FocusedWindow(window))),
+            AX_NO_VALUE => Ok(None),
+            _ => Err(unknown()),
+        }
     }
 }
 

@@ -1,13 +1,14 @@
-//! The macOS calls of [`super::native`]. Focus is per application, and keys
-//! are those of the US layout's positions.
+//! The macOS calls of [`super::native`]. A target is an application and the
+//! window of it that had the focus; keys are those of the US layout's
+//! positions.
 
 use std::time::Duration;
 
 use clipmonger_backend_macos::foreground::handle_for;
 use clipmonger_backend_macos::mime::Item;
 use clipmonger_backend_macos::{
-    accessibility_trusted, pid_of, secure_input_enabled, wait_modifiers_released, MacForeground,
-    MacKeys, MacPaste, MacTransfer,
+    accessibility_trusted, pid_of, secure_input_enabled, wait_modifiers_released, FocusedWindow,
+    MacForeground, MacKeys, MacPaste, MacTransfer,
 };
 use clipmonger_platform::keys::{send_strokes, KeyStroke};
 use clipmonger_platform::paste_policy::{guarded_restore_decision, PasteMethod};
@@ -42,6 +43,7 @@ struct Written {
 pub(crate) struct Mac {
     saved: Option<Vec<Item>>,
     written: Option<Written>,
+    window: Option<FocusedWindow>,
 }
 
 impl Mac {
@@ -69,6 +71,22 @@ impl Desktop for Mac {
 
     fn focus(&self) -> Option<PlatformHandle> {
         MacForeground::focused_pid().map(handle_for)
+    }
+
+    fn note_window(&mut self, target: &PasteTarget) {
+        self.window = pid_of(target)
+            .and_then(|pid| MacForeground::focused_window(pid).ok())
+            .flatten();
+    }
+
+    // Only the program is known of an application that does not say.
+    fn same_window(&self, target: &PasteTarget) -> bool {
+        let Some(noted) = &self.window else {
+            return true;
+        };
+        pid_of(target)
+            .and_then(|pid| MacForeground::focused_window(pid).ok())
+            .is_none_or(|now| now.as_ref() == Some(noted))
     }
 
     fn target(&self, window: u64) -> Option<PasteTarget> {

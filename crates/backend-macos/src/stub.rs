@@ -81,3 +81,11 @@ pub(crate) fn post_unicode(_units: &[u16]) -> Result<()> {
 pub(crate) fn ax_focused_app_pid() -> Option<i32> {
     None
 }
+
+/// Never made here.
+#[derive(PartialEq)]
+pub struct FocusedWindow(());
+
+pub(crate) fn ax_focused_window(_pid: i32) -> Result<Option<FocusedWindow>> {
+    unavailable()
+}

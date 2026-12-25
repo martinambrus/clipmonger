@@ -9,6 +9,9 @@ use crate::tests::fresh_state;
 
 #[derive(Default)]
 struct World {
+    /// Another window of the same program has the keys after so many.
+    window_after: Option<usize>,
+    other_window: bool,
     /// What is in front at each look; the last one stays.
     fronts: Vec<Option<PasteTarget>>,
     focus: Option<u64>,
@@ -69,6 +72,10 @@ impl Desktop for Fake {
         self.world().focus.map(handle)
     }
 
+    fn same_window(&self, _: &PasteTarget) -> bool {
+        !self.world().other_window
+    }
+
     fn target(&self, number: u64) -> Option<PasteTarget> {
         Some(window(number, "picked.exe"))
     }
@@ -115,6 +122,9 @@ impl Desktop for Fake {
             let mut world = self.world();
             if world.moves_after == Some(sent + 1) {
                 world.focus = Some(99);
+            }
+            if world.window_after == Some(sent + 1) {
+                world.other_window = true;
             }
         }
         Some(strokes.len())
@@ -262,6 +272,18 @@ fn keys_stop_when_another_window_takes_the_focus() {
     assert!(!target.focused(&state));
     assert_eq!(target.paste(&state, &[], &|| true), Err(StepError::Focus));
     assert_eq!(fake.world().log, ["key a", "key b", "save"]);
+}
+
+#[test]
+fn keys_stop_when_another_window_of_the_program_takes_them() {
+    let (_dir, state) = fresh_state("native-window");
+    let (mut target, fake) = target();
+    fake.world().window_after = Some(1);
+    let sent = target.send(&state, &strokes(&["a", "b"]), &mut || true);
+    assert_eq!(sent, Ok(1));
+    assert!(!target.focused(&state));
+    assert_eq!(target.paste(&state, &[], &|| true), Err(StepError::Focus));
+    assert_eq!(fake.world().log, ["key a", "save"]);
 }
 
 #[test]

@@ -27,8 +27,10 @@ use crate::foreground::RunningApp;
 use crate::mime::{Item, TypeNames, WritePlan};
 use crate::sys;
 
+pub use crate::sys::FocusedWindow;
 pub(crate) use crate::sys::{
-    ax_focused_app_pid, held_modifier_flags, post_key, post_unicode, secure_input_enabled,
+    ax_focused_app_pid, ax_focused_window, held_modifier_flags, post_key, post_unicode,
+    secure_input_enabled,
 };
 
 /// Refusal when there is no per-user pasteboard (system daemon context).

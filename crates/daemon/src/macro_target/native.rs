@@ -57,6 +57,13 @@ pub(crate) trait Desktop: Send {
     fn front(&self) -> Option<PasteTarget>;
     /// The window or program that keys sent now would reach.
     fn focus(&self) -> Option<PlatformHandle>;
+    /// Remember which window of `target` takes the keys, where
+    /// [`Self::focus`] names only the program.
+    fn note_window(&mut self, _target: &PasteTarget) {}
+    /// Whether that window still takes the keys of the program.
+    fn same_window(&self, _target: &PasteTarget) -> bool {
+        true
+    }
     fn target(&self, window: u64) -> Option<PasteTarget>;
     /// Whether `window` is somewhere to type, not the desktop or a panel.
     fn usable(&self, window: &PasteTarget) -> bool;
@@ -124,8 +131,8 @@ fn returned_to(front: Option<&PasteTarget>, target: &PasteTarget) -> bool {
 }
 
 /// Whether keys sent now reach `target`.
-fn in_front(focus: Option<&PlatformHandle>, target: &PasteTarget) -> bool {
-    focus == Some(&target.handle)
+fn in_front(desktop: &impl Desktop, target: &PasteTarget) -> bool {
+    desktop.focus().as_ref() == Some(&target.handle) && desktop.same_window(target)
 }
 
 pub(crate) struct NativeTarget<D> {
@@ -173,6 +180,7 @@ impl<D: Desktop> MacroTarget for NativeTarget<D> {
         if (demands.paste || demands.copy) && self.method == PasteMethod::None {
             return Err(PASTE_OFF);
         }
+        self.desktop.note_window(target);
         let copy = demands.copy.then(|| copy_chord(self.method));
         for stroke in demands.keys.iter().chain(&copy) {
             let mods = stroke.mods;
@@ -225,7 +233,7 @@ impl<D: Desktop> MacroTarget for NativeTarget<D> {
     fn focused(&mut self, _: &DaemonState) -> bool {
         self.target
             .as_ref()
-            .is_some_and(|target| in_front(self.desktop.focus().as_ref(), target))
+            .is_some_and(|target| in_front(&self.desktop, target))
     }
 
     fn program(&self) -> Option<String> {
@@ -292,7 +300,7 @@ impl<D: Desktop> MacroTarget for NativeTarget<D> {
     ) -> Step<usize> {
         let target = self.target.as_ref().ok_or(StepError::Failed)?;
         let sent = self.desktop.send(target, strokes, &mut || {
-            keep_going() && in_front(self.desktop.focus().as_ref(), target)
+            keep_going() && in_front(&self.desktop, target)
         });
         match sent {
             Some(sent) => Ok(sent),
