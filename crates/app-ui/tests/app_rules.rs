@@ -1550,7 +1550,7 @@ fn rule_replies_fill_the_settings_state() {
     ));
     rig.tick();
     let config = rig.app.config().lock().expect("settings");
-    assert_eq!(config.caps_text, json!({"clipboard": "ok"}).to_string());
+    assert_eq!(config.caps, Some(json!({"clipboard": "ok"})));
     assert_eq!(config.log_lines, vec!["one".to_string(), "two".to_string()]);
     assert_eq!(config.error, "bad config");
     assert_eq!(config.perm_vm.group_names(), vec!["Work".to_string()]);
