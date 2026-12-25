@@ -610,6 +610,17 @@ impl Run {
         }
     }
 
+    /// How much of `dwell` since the last paste is still to be waited for:
+    /// none once the window has the text.
+    fn unread_paste(&mut self, dwell: Duration) -> Option<Duration> {
+        let left = dwell.checked_sub(self.pasted_at?.elapsed())?;
+        let taken = self
+            .target
+            .as_mut()
+            .is_some_and(|target| target.paste_taken(&self.state));
+        (!left.is_zero() && !taken).then_some(left)
+    }
+
     /// Before the clipboard is changed: the last paste has been read.
     fn before_write(&mut self) -> Result<(), Stop> {
         // The window takes the clipboard for its copy a moment after the key.
@@ -618,7 +629,9 @@ impl Run {
         }
         if self.pasted_at.is_some() {
             let dwell = Duration::from_millis(self.state.paste_budget().1);
-            self.after_paste(dwell)?;
+            while let Some(left) = self.unread_paste(dwell) {
+                self.sleep(left.min(POLL))?;
+            }
             self.step(|target, state| {
                 target.settle(state);
                 Ok(())
@@ -722,9 +735,9 @@ impl Run {
         }
         let value = if start { None } else { self.value() };
         // Also after a stop: the last paste may not have been read.
-        if let Some(at) = self.pasted_at {
-            let dwell = Duration::from_millis(self.state.paste_budget().1).min(LAST_DWELL);
-            std::thread::sleep(dwell.saturating_sub(at.elapsed()));
+        let dwell = Duration::from_millis(self.state.paste_budget().1).min(LAST_DWELL);
+        while let Some(left) = self.unread_paste(dwell) {
+            std::thread::sleep(left.min(POLL));
         }
         let state = Arc::clone(&self.state);
         if let Some(target) = self.target.as_mut() {

@@ -85,6 +85,10 @@ pub(crate) trait MacroTarget: Send {
     ) -> Step;
     /// Wait until the last paste has been read.
     fn settle(&mut self, state: &DaemonState);
+    /// Whether the window is known to have the text of the last paste.
+    fn paste_taken(&mut self, _state: &DaemonState) -> bool {
+        false
+    }
     /// Press `strokes` while the window has the focus and `keep_going` says
     /// so; returns how many were sent.
     fn send(
@@ -485,6 +489,11 @@ pub(crate) mod x11 {
                 engine.wait_for_paste();
                 Ok(())
             });
+        }
+
+        fn paste_taken(&mut self, state: &DaemonState) -> bool {
+            self.engine(state, |engine| Ok(engine.paste_was_read()))
+                .unwrap_or(false)
         }
 
         fn send(

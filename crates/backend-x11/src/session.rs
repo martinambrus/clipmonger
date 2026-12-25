@@ -873,6 +873,11 @@ impl ServerState {
         }
     }
 
+    /// Whether a transfer in parts to this property is unfinished.
+    pub(crate) fn sending(&self, requestor: Window, property: Atom) -> bool {
+        self.pending.contains_key(&(requestor, property))
+    }
+
     /// Keep the time of an ownership change that made us the owner.
     pub(crate) fn note_owner_change(&mut self, event: &xfixes::SelectionNotifyEvent) {
         if event.owner == event.window {
@@ -916,16 +921,18 @@ pub(crate) fn serve_owner_event(
 }
 
 /// Answer one `SelectionRequest` from `store` (direct or INCR-send).
-/// A server that stops answering loses the connection.
+/// A server that stops answering loses the connection. Returns the target's
+/// name when its bytes were stored or their transfer in parts announced.
 pub(crate) fn serve_selection_request(
     conn: &RustConnection,
     atoms: &Atoms,
     req: &x11rb14::protocol::xproto::SelectionRequestEvent,
     state: &mut ServerState,
-) {
+) -> Option<String> {
     bounded(conn, Instant::now() + TRANSFER_TIMEOUT, || {
-        answer_selection_request(conn, atoms, req, state);
-    });
+        answer_selection_request(conn, atoms, req, state)
+    })
+    .flatten()
 }
 
 #[allow(clippy::too_many_lines)]
@@ -934,7 +941,7 @@ fn answer_selection_request(
     atoms: &Atoms,
     req: &x11rb14::protocol::xproto::SelectionRequestEvent,
     state: &mut ServerState,
-) {
+) -> Option<String> {
     // Obsolete requestors name no property (ICCCM 2.2).
     let property = if req.property == 0 {
         req.target
@@ -995,7 +1002,7 @@ fn answer_selection_request(
             req.target,
             property,
         );
-        return;
+        return None;
     }
     if req.target == atoms.timestamp {
         // The request's own time stands in until ours is known.
@@ -1025,7 +1032,7 @@ fn answer_selection_request(
             req.target,
             property,
         );
-        return;
+        return None;
     }
     // The saved clipboard is never readable through the manager selection.
     let served = (req.selection != atoms.manager)
@@ -1041,7 +1048,7 @@ fn answer_selection_request(
     });
     let Some(bytes) = served else {
         let _ = send_selection_notify(conn, req.time, req.requestor, req.selection, req.target, 0);
-        return;
+        return None;
     };
     let reply_type = match name.as_str() {
         "STRING" if string_for_others => atoms.string_atom,
@@ -1058,7 +1065,7 @@ fn answer_selection_request(
     if bytes.len() <= max_request_bytes(conn).max(1024) {
         let owned: Vec<u8> = bytes.to_vec();
         let count = u32::try_from(owned.len()).unwrap_or(u32::MAX);
-        let _ = xproto::change_property(
+        let stored = xproto::change_property(
             conn,
             PropMode::REPLACE,
             req.requestor,
@@ -1078,7 +1085,7 @@ fn answer_selection_request(
             req.target,
             property,
         );
-        return;
+        return stored.map(|()| name);
     }
     // INCR send: announce, then feed chunks as the requestor deletes. The
     // deletes are PropertyNotify events on the requestor's window, which
@@ -1111,7 +1118,7 @@ fn answer_selection_request(
     .is_some();
     if !ok {
         let _ = send_selection_notify(conn, req.time, req.requestor, req.selection, req.target, 0);
-        return;
+        return None;
     }
     state.pending.insert(
         (req.requestor, property),
@@ -1131,6 +1138,7 @@ fn answer_selection_request(
         req.target,
         property,
     );
+    Some(name)
 }
 
 /// Advance INCR sends when a requestor deletes our property.
