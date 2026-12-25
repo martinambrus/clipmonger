@@ -10,6 +10,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("daemon.shortcut_popup", "Clipmonger popup"),
     ("daemon.shortcut_paste", "Clipmonger: paste {name}"),
+    ("daemon.shortcut_macro", "Clipmonger: run {name}"),
     (
         "daemon.shortcut_ignore_next",
         "Clipmonger: ignore next copy",

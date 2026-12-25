@@ -49,13 +49,18 @@ pub(crate) fn popup_shortcut() -> &'static str {
 /// The description of a permanent clip's shortcut; the reserved ids have
 /// their own, whatever name they were given.
 #[cfg(linux_wayland)]
-pub(crate) fn permanent_shortcut(id: uuid::Uuid, name: &str) -> String {
+pub(crate) fn permanent_shortcut(id: uuid::Uuid, name: &str, is_macro: bool) -> String {
     let fixed = match id {
         crate::IGNORE_NEXT_ID => "daemon.shortcut_ignore_next",
         crate::PLAIN_PASTE_ID => "daemon.shortcut_paste_plain",
         crate::PASTE_QUEUE_ID => "daemon.shortcut_paste_queued",
         _ => {
-            let text = messages::filled("daemon.shortcut_paste", &[("name", &name)]);
+            let message = if is_macro {
+                "daemon.shortcut_macro"
+            } else {
+                "daemon.shortcut_paste"
+            };
+            let text = messages::filled(message, &[("name", &name)]);
             log_warnings();
             return text;
         }

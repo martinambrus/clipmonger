@@ -794,6 +794,22 @@ fn plain_paste_is_refused_while_capture_is_paused() {
     assert_eq!(plain_paste(&desk), Err("unavailable".to_string()));
 }
 
+#[cfg(linux_wayland)]
+#[test]
+fn a_macros_shortcut_says_that_it_runs_it() {
+    let desk = Desk::new("macro-shortcut", &["kept"]);
+    desk.create("[TAB]");
+    let mut clip =
+        desk.state.handle("permanent.list", &json!({})).unwrap()["permanents"][0].clone();
+    clip["hotkey"] = json!("ctrl+alt+m");
+    let name = clip["name"].as_str().unwrap().to_string();
+    desk.state
+        .handle("permanent.update", &json!({ "permanent": clip }))
+        .unwrap();
+    let bindings = crate::portal::plan_bindings("", &desk.state.portal_permanents());
+    assert_eq!(bindings[0].label, format!("Clipmonger: run {name}"));
+}
+
 #[test]
 fn a_test_run_reports_and_changes_nothing() {
     let desk = Desk::new("macro-test", &["older", "new"]);

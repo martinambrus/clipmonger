@@ -82,7 +82,7 @@ name = "Skúška"
     }
     #[cfg(linux_wayland)]
     {
-        let clip = |id, chord: &str, name: &str| (id, chord.to_string(), name.to_string());
+        let clip = |id, chord: &str, name: &str| (id, chord.to_string(), name.to_string(), false);
         let labels = clipmonger_daemon::portal::shortcut_labels(
             "ctrl+alt+h",
             &[

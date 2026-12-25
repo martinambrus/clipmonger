@@ -87,11 +87,11 @@ fn permanent_id(id: uuid::Uuid, chord: &str) -> String {
 }
 
 /// The shortcuts to hold: the popup chord, then each permanent clip with a
-/// chord (`(id, chord, name)`). A permanent chord equal to the popup chord
+/// chord (`(id, chord, name, is_macro)`). A permanent chord equal to the popup chord
 /// or to an earlier permanent is left out; the popup wins.
 pub(crate) fn plan_bindings(
     popup: &str,
-    permanents: &[(uuid::Uuid, String, String)],
+    permanents: &[(uuid::Uuid, String, String, bool)],
 ) -> Vec<Binding> {
     let norm = |chord: &str| {
         clipmonger_platform::chord::parse(chord)
@@ -109,7 +109,7 @@ pub(crate) fn plan_bindings(
             action: Action::Popup,
         });
     }
-    for (id, chord, name) in permanents {
+    for (id, chord, name, is_macro) in permanents {
         let key = norm(chord);
         if chord.trim().is_empty() || seen.contains(&key) {
             continue;
@@ -118,7 +118,7 @@ pub(crate) fn plan_bindings(
         out.push(Binding {
             id: permanent_id(*id, chord),
             chord: chord.clone(),
-            label: crate::texts::permanent_shortcut(*id, name),
+            label: crate::texts::permanent_shortcut(*id, name, *is_macro),
             name: name.clone(),
             action: Action::Permanent(*id),
         });
@@ -128,7 +128,10 @@ pub(crate) fn plan_bindings(
 
 /// The descriptions [`plan_bindings`] gives the desktop.
 #[must_use]
-pub fn shortcut_labels(popup: &str, permanents: &[(uuid::Uuid, String, String)]) -> Vec<String> {
+pub fn shortcut_labels(
+    popup: &str,
+    permanents: &[(uuid::Uuid, String, String, bool)],
+) -> Vec<String> {
     plan_bindings(popup, permanents)
         .into_iter()
         .map(|binding| binding.label)
@@ -467,7 +470,12 @@ mod tests {
     #[test]
     fn a_reworded_label_alone_binds_nothing_again() {
         use super::{plan_bindings, portal_step, PortalStep};
-        let rows = [(uuid::Uuid::from_u128(1), "ctrl+alt+1".into(), "Sig".into())];
+        let rows = [(
+            uuid::Uuid::from_u128(1),
+            "ctrl+alt+1".into(),
+            "Sig".into(),
+            false,
+        )];
         let bound = plan_bindings("ctrl+alt+h", &rows);
         let mut wanted = bound.clone();
         for binding in &mut wanted {
@@ -481,7 +489,7 @@ mod tests {
             portal_step(&wanted, false, None, Some(&bound)),
             PortalStep::Idle
         );
-        let renamed = [(rows[0].0, rows[0].1.clone(), "Sig 2".into())];
+        let renamed = [(rows[0].0, rows[0].1.clone(), "Sig 2".into(), false)];
         let renamed = plan_bindings("ctrl+alt+h", &renamed);
         assert_eq!(
             portal_step(&renamed, false, Some(&bound), None),
@@ -535,9 +543,9 @@ mod tests {
         let b = uuid::Uuid::from_u128(2);
         let c = uuid::Uuid::from_u128(3);
         let rows = vec![
-            (a, "Ctrl+Alt+J".to_string(), "Sig".to_string()),
-            (b, "ctrl+alt+h".to_string(), "Clash".to_string()),
-            (c, "ctrl+alt+j".to_string(), "Dup".to_string()),
+            (a, "Ctrl+Alt+J".to_string(), "Sig".to_string(), false),
+            (b, "ctrl+alt+h".to_string(), "Clash".to_string(), false),
+            (c, "ctrl+alt+j".to_string(), "Dup".to_string(), false),
         ];
         let set = plan_bindings("Ctrl+Alt+H", &rows);
         assert_eq!(set.len(), 2, "popup clash and duplicate dropped: {set:?}");
@@ -545,7 +553,7 @@ mod tests {
         assert_eq!(set[0].id, "ctrl-alt-h");
         assert_eq!(set[1].action, Action::Permanent(a));
         assert_eq!(set[1].id, format!("permanent-{}-ctrl-alt-j", a.simple()));
-        let edited = vec![(a, "Ctrl+Alt+L".to_string(), "Sig".to_string())];
+        let edited = vec![(a, "Ctrl+Alt+L".to_string(), "Sig".to_string(), false)];
         assert_ne!(
             plan_bindings("Ctrl+Alt+H", &edited)[1].id,
             set[1].id,

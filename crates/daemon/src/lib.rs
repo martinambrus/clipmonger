@@ -8233,9 +8233,9 @@ impl DaemonState {
     }
 
     /// Permanent clips with a chord, with their names, for the portal
-    /// session (`(id, chord, name)`); empty when the store is unavailable.
+    /// session (`(id, chord, name, is_macro)`); empty when the store is unavailable.
     #[cfg(linux_wayland)]
-    pub(crate) fn portal_permanents(&self) -> Vec<(uuid::Uuid, String, String)> {
+    pub(crate) fn portal_permanents(&self) -> Vec<(uuid::Uuid, String, String, bool)> {
         let Ok(rows) = self.permanent_hotkeys() else {
             return Vec::new();
         };
@@ -8248,21 +8248,20 @@ impl DaemonState {
         rows.into_iter()
             .map(|(id, chord)| {
                 if id == PLAIN_PASTE_ID {
-                    return (id, chord, "as plain text".to_string());
+                    return (id, chord, "as plain text".to_string(), false);
                 }
                 if id == IGNORE_NEXT_ID {
-                    return (id, chord, "Ignore next copy".to_string());
+                    return (id, chord, "Ignore next copy".to_string(), false);
                 }
                 if id == PASTE_QUEUE_ID {
-                    return (id, chord, "next queued clip".to_string());
+                    return (id, chord, "next queued clip".to_string(), false);
                 }
-                let name = store
-                    .get_permanent(id)
-                    .ok()
-                    .flatten()
-                    .map(|perm| perm.name)
-                    .unwrap_or_default();
-                (id, chord, name)
+                let perm = store.get_permanent(id).ok().flatten();
+                let is_macro = perm
+                    .as_ref()
+                    .is_some_and(|perm| perm.kind == clipmonger_core::model::PermanentKind::Macro);
+                let name = perm.map(|perm| perm.name).unwrap_or_default();
+                (id, chord, name, is_macro)
             })
             .collect()
     }
