@@ -1,0 +1,23 @@
+# A sample plugin for authors to read. Not packaged and not enabled.
+[package]
+name = "clipmonger-wordcount"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wordcount"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+# Only the test needs the daemon: the program speaks the protocol by itself.
+[dev-dependencies]
+clipmonger-core = { path = "../../crates/core" }
+clipmonger-daemon = { path = "../../crates/daemon" }
+
+[lints]
+workspace = true
