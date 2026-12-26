@@ -117,6 +117,7 @@ pub(crate) struct Core {
     accepting: bool,
     window: Option<i64>,
     unseen_replay: usize,
+    consumed: Vec<Button>,
 }
 
 impl Core {
@@ -127,6 +128,7 @@ impl Core {
             accepting: false,
             window: None,
             unseen_replay: 0,
+            consumed: Vec::new(),
         }
     }
 
@@ -141,6 +143,14 @@ impl Core {
 
     /// Returns whether to swallow the event. `press` matters for a right press only.
     pub fn mouse(&mut self, input: Input, at: Point, press: Press) -> bool {
+        if let Input::Down(button) | Input::Up(button) = input {
+            if let Some(index) = self.consumed.iter().position(|b| *b == button) {
+                self.consumed.remove(index);
+                if input == Input::Up(button) {
+                    return true;
+                }
+            }
+        }
         if input == Input::Down(Button::Right) {
             if press.bypass {
                 // An earlier hold may still wait for a release that was lost,
@@ -153,6 +163,32 @@ impl Core {
         let decision = self.machine.mouse(input, at, self.accepting && press.hold);
         self.pending.extend(decision.actions);
         decision.swallow
+    }
+
+    pub fn mouse_on(
+        &mut self,
+        desktop: &impl Desktop,
+        input: Input,
+        at: Point,
+        press: Press,
+    ) -> bool {
+        if !matches!(input, Input::Down(Button::Right) | Input::Up(Button::Right)) {
+            self.check_held_button(desktop);
+        }
+        self.mouse(input, at, press)
+    }
+
+    pub fn stop_on(&mut self, desktop: &impl Desktop) {
+        self.check_held_button(desktop);
+        self.stop();
+    }
+
+    fn check_held_button(&mut self, desktop: &impl Desktop) {
+        if matches!(self.machine.state(), State::Held { .. })
+            && !desktop.button_down(physical(Button::Right, desktop.swapped()))
+        {
+            self.pending.extend(self.machine.abandon());
+        }
     }
 
     pub fn delay_elapsed(&mut self, press: u64) {
@@ -184,42 +220,63 @@ impl Core {
             return;
         }
         self.machine.cancelled();
-        let up = Step::Up(Button::Right);
-        let down = Step::Down(Button::Right);
         let missing = &steps[sent..];
-        if missing.contains(&down) && !missing.contains(&up) && !self.discard_following_release() {
-            let origin = steps
-                .iter()
-                .find_map(|step| match step {
-                    Step::MoveTo(at) => Some(*at),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            self.machine.consume_press(origin);
-        }
-        if kind != ReplayKind::LostRelease && !missing.contains(&down) && missing.contains(&up) {
-            self.pending.push_front(self.machine.repair_release());
+        for button in [
+            Button::Left,
+            Button::Right,
+            Button::Middle,
+            Button::X1,
+            Button::X2,
+        ] {
+            let up = Step::Up(button);
+            let down = Step::Down(button);
+            if missing.contains(&down)
+                && !missing.contains(&up)
+                && !self.discard_following_release(button)
+            {
+                if button == Button::Right {
+                    let origin = steps
+                        .iter()
+                        .find_map(|step| match step {
+                            Step::MoveTo(at) => Some(*at),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    self.machine.consume_press(origin);
+                } else if !self.consumed.contains(&button) {
+                    self.consumed.push(button);
+                }
+            }
+            if kind != ReplayKind::LostRelease && !missing.contains(&down) && missing.contains(&up)
+            {
+                self.pending.push_front(self.machine.repair_release(button));
+            }
         }
     }
 
     /// Input already swallowed behind a refused press must not replay a lone
     /// release. A later press supersedes a release that never arrived.
-    fn discard_following_release(&mut self) -> bool {
+    fn discard_following_release(&mut self, button: Button) -> bool {
         let mut accounted = false;
-        let mut kept = VecDeque::new();
-        while let Some(action) = self.pending.pop_front() {
-            if let Action::Replay(_, steps) = &action {
-                if !accounted && steps.contains(&Step::Down(Button::Right)) {
+        for action in &mut self.pending {
+            if let Action::Replay(_, steps) = action {
+                if !accounted && steps.contains(&Step::Down(button)) {
                     accounted = true;
-                } else if !accounted && steps.contains(&Step::Up(Button::Right)) {
-                    self.machine.cancelled();
+                } else if !accounted && steps.contains(&Step::Up(button)) {
+                    steps.retain(|step| *step != Step::Up(button));
                     accounted = true;
-                    continue;
                 }
             }
-            kept.push_back(action);
         }
-        self.pending = kept;
+        self.pending.retain(|action| {
+            if let Action::Replay(_, steps) = action {
+                if steps.iter().all(|step| matches!(step, Step::MoveTo(_))) {
+                    self.machine.cancelled();
+                    return false;
+                }
+            }
+            true
+        });
         accounted
     }
 
@@ -240,7 +297,7 @@ impl Core {
 
     /// A consumed hold keeps the hook swallowing until release or the stop grace expires.
     pub fn owes_release(&self) -> bool {
-        matches!(self.machine.state(), State::Opened { .. })
+        matches!(self.machine.state(), State::Opened { .. }) || !self.consumed.is_empty()
     }
 
     /// The window under the right press.
@@ -518,6 +575,106 @@ mod tests {
             actions(&mut core).is_empty(),
             "a refused repair must not retry forever"
         );
+    }
+
+    #[test]
+    fn fix2_lost_held_release_is_not_replayed_on_stop_or_far_move() {
+        for swapped in [false, true] {
+            for stop in [false, true] {
+                let mut core = ready();
+                press(&mut core, OTHER);
+                actions(&mut core);
+                let desktop = Fake { swapped, ..OTHER };
+                if stop {
+                    core.stop_on(&desktop);
+                } else {
+                    core.mouse_on(
+                        &desktop,
+                        Input::Move,
+                        Point { x: 500, y: 600 },
+                        Press::default(),
+                    );
+                }
+                assert!(!actions(&mut core).iter().any(|a| matches!(a, Action::Replay(_, steps) if steps.contains(&Step::Down(Button::Right)))));
+                assert!(!core.owes_release());
+            }
+        }
+    }
+
+    #[test]
+    fn fix2_still_down_swapped_button_is_replayed_on_stop() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        core.stop_on(&Fake {
+            swapped: true,
+            down: &[Button::Left],
+            ..OTHER
+        });
+        assert!(actions(&mut core)
+            .iter()
+            .any(|a| matches!(a, Action::Replay(ReplayKind::Press, _))));
+    }
+
+    #[test]
+    fn fix2_refused_other_button_press_consumes_its_release() {
+        for button in [Button::Left, Button::Middle, Button::X1, Button::X2] {
+            let mut core = ready();
+            core.expect_replay(1);
+            core.replay_result(ReplayKind::Queued, &[Step::Down(button)], 0);
+            assert!(core.owes_release());
+            assert!(core.mouse(Input::Up(button), AT, Press::default()));
+            assert!(!core.owes_release());
+            assert!(actions(&mut core).iter().all(
+                |a| !matches!(a, Action::Replay(_, steps) if steps.contains(&Step::Up(button)))
+            ));
+        }
+    }
+
+    #[test]
+    fn fix2_partly_inserted_other_button_click_repairs_release_once() {
+        for button in [Button::Left, Button::Middle, Button::X1, Button::X2] {
+            let mut core = ready();
+            core.expect_replay(2);
+            core.replay_result(
+                ReplayKind::Queued,
+                &[Step::Down(button), Step::Up(button)],
+                1,
+            );
+            assert_eq!(
+                actions(&mut core),
+                [Action::Replay(
+                    ReplayKind::LostRelease,
+                    vec![Step::Up(button)]
+                )]
+            );
+            core.expect_replay(1);
+            core.replay_result(ReplayKind::LostRelease, &[Step::Up(button)], 0);
+            assert_eq!(actions(&mut core), []);
+        }
+    }
+
+    #[test]
+    fn refused_other_press_removes_queued_release_without_losing_other_input() {
+        let mut core = ready();
+        core.pending.push_back(Action::Replay(
+            ReplayKind::Queued,
+            vec![
+                Step::MoveTo(AT),
+                Step::Up(Button::Left),
+                Step::Up(Button::Middle),
+            ],
+        ));
+        core.expect_replay(1);
+        core.replay_result(ReplayKind::Queued, &[Step::Down(Button::Left)], 0);
+        assert_eq!(
+            actions(&mut core),
+            [Action::Replay(
+                ReplayKind::Queued,
+                vec![Step::MoveTo(AT), Step::Up(Button::Middle)]
+            )]
+        );
+        assert!(!core.owes_release());
     }
 
     const UP: Input = Input::Up(Button::Right);
