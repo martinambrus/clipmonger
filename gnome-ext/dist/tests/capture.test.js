@@ -10289,6 +10289,67 @@ for (const changed of [false, true]) {
         }
     });
 }
+test('t65 item2 the copy before our write is reported again after the denylist block', async () => {
+    const diff = new PollDiff();
+    const f = fixture(true, diff);
+    const now = Date.now;
+    let time = now();
+    Date.now = () => time;
+    try {
+        const earlier = text;
+        await f.poll();
+        assert.equal(f.frames.length, 1, 'the first copy is reported');
+        text = 'synthetic pasted clip';
+        f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+        await f.poll();
+        diff.denylist = ['private-editor'];
+        await f.poll();
+        time += 6000;
+        diff.denylist = [];
+        await f.poll();
+        await f.poll();
+        assert.equal(f.frames.length, 1, 'our own write is not a new copy');
+        text = earlier;
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'copying the earlier text again is a new copy');
+    }
+    finally {
+        Date.now = now;
+        f.relay.stop();
+    }
+});
+test('t65 item2 an unreadable copy after the denylist block is reported again', async () => {
+    const diff = new PollDiff();
+    const f = fixture(true, diff);
+    const now = Date.now;
+    let time = now();
+    Date.now = () => time;
+    try {
+        await f.poll();
+        textRead = done => done(null);
+        for (let poll = 0; poll < 3; poll++)
+            await f.poll();
+        assert.deepEqual(nothingSent(f.frames), [undefined, 'unsupported']);
+        textRead = done => done(text);
+        text = 'synthetic pasted clip';
+        f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+        diff.denylist = ['private-editor'];
+        await f.poll();
+        time += 6000;
+        diff.denylist = [];
+        await f.poll();
+        await f.poll();
+        assert.deepEqual(nothingSent(f.frames), [undefined, 'unsupported'], 'our own write is not a new copy');
+        textRead = done => done(null);
+        for (let poll = 0; poll < 3; poll++)
+            await f.poll();
+        assert.deepEqual(nothingSent(f.frames), [undefined, 'unsupported', 'unsupported'], 'a later unreadable copy is reported');
+    }
+    finally {
+        Date.now = now;
+        f.relay.stop();
+    }
+});
 unsignalledTest('a later copy that cannot be read is reported once', async (f) => {
     textRead = done => done(null);
     for (let poll = 0; poll < 6; poll++)
