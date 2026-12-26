@@ -1172,7 +1172,7 @@ impl Run {
         Ok(ready)
     }
 
-    fn drive(mut self, program: &Program, name: &str, running: Done) {
+    fn drive(mut self, program: &Program, name: &str, running: Done, clip: uuid::Uuid) {
         let state = Arc::clone(&self.state);
         // The restore at the end may put a refused copy back.
         let (refused, result, restored) = state.keeping_refusal(|| {
@@ -1180,7 +1180,12 @@ impl Run {
             let refused = begun.as_ref().err().copied();
             let result = begun
                 .unwrap_or(Err(Stop::Cancelled))
-                .and_then(|()| macrolib::run(program, &mut self, &Limits::default()))
+                .and_then(|()| {
+                    if let Some(exe) = self.target.as_ref().and_then(|target| target.program()) {
+                        self.state.remember_group_paste(clip, exe);
+                    }
+                    macrolib::run(program, &mut self, &Limits::default())
+                })
                 .and_then(|()| self.run_script(program));
             let restored = self.finish();
             (refused, result, restored)
@@ -1423,14 +1428,12 @@ impl DaemonState {
             },
         );
         let Prepared { program, run } = prepared.map_err(refuse)?;
-        if let Some(exe) = run.target.as_ref().and_then(|target| target.program()) {
-            self.remember_group_paste(clip.id, exe);
-        }
         let name = clip.name.clone();
         self.macro_state("running", None, &name);
+        let id = clip.id;
         let worker = std::thread::Builder::new()
             .name("macro".into())
-            .spawn(move || run.drive(&program, &name, finished))
+            .spawn(move || run.drive(&program, &name, finished, id))
             .map_err(|_| refuse(NO_RUNNER))?;
         if let Some(job) = lock(&self.macros.slot)
             .job

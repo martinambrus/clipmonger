@@ -25,6 +25,7 @@ struct World {
     expected: String,
     saved: Option<String>,
     unfocused: bool,
+    program: Option<String>,
     /// Lose the focus once this has been logged.
     focus_until: Option<&'static str>,
     refuse: Option<Fail>,
@@ -116,7 +117,7 @@ impl MacroTarget for Fake {
     }
 
     fn program(&self) -> Option<String> {
-        None
+        world(&self.0).program.clone()
     }
 
     fn save(&mut self, _: &DaemonState) -> Step {
