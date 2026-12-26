@@ -8610,3 +8610,51 @@ test('t65 fix2 item4 interrupted skip precedes a newer skip when readiness chang
     }
   } finally { f.relay.stop(); }
 });
+
+for (const count of [2, 6]) {
+  test(`t65 fix2 item5 retains ${Math.min(count, 4)} of ${count} interrupted observations oldest first`, async () => {
+    const f = fixture(); const ipc = (f.relay as any).ipc;
+    try {
+      ownerChanged!(); ipc.captureReady = false;
+      mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+      const tokens: Array<string | undefined> = [];
+      for (let copy = 0; copy < count; copy++) {
+        tokens.push(f.relay.clipboardToken());
+        textRead = done => { ownerChanged!(); done(null); };
+        await f.poll();
+      }
+      assert.equal(f.frames.length, 0);
+      ipc.captureReady = true; mimeRead = () => ['image/png'];
+      for (let poll = 0; poll < count + 3; poll++) await f.poll();
+      const reports = f.frames.filter(frame => (frame.params as any).event.sensitive);
+      assert.equal(reports.length, Math.min(count, 4), 'distinct interrupted observations survive the outage within the bound');
+      assert.deepEqual(reports.map(frame => (frame.params as any).token), tokens.slice(-4));
+      assert.equal(new Set(reports.map(frame => (frame.params as any).report_key)).size, reports.length);
+      for (const frame of reports) {
+        const { event, payloads } = frame.params as any;
+        assert.equal(event.initial, false); assert.deepEqual(event.offers, []); assert.deepEqual(payloads, {});
+      }
+    } finally { f.relay.stop(); }
+  });
+}
+
+test('t65 fix2 item5 pin: repeated interruption of a known fallback digest reports once', async () => {
+  const f = fixture(true); const ipc = (f.relay as any).ipc;
+  let release: (value: string | null) => void = () => {};
+  try {
+    ipc.captureReady = false;
+    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    textRead = done => { release = done; };
+    let pending = f.poll(); await Promise.resolve();
+    f.relay.stop(); release(null); await pending;
+    f.relay.start(); textRead = done => done(text);
+    await f.poll();
+    textRead = done => { release = done; };
+    pending = f.poll(); await Promise.resolve();
+    f.relay.stop(); release(null); await pending;
+    f.relay.start(); textRead = done => done(text); ipc.captureReady = true;
+    for (let poll = 0; poll < 6; poll++) await f.poll();
+    mimeRead = () => ['image/png']; await f.poll(); await f.poll();
+    assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 1);
+  } finally { release(null); f.relay.stop(); }
+});
