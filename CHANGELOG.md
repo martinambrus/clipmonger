@@ -308,6 +308,42 @@ reserved for the release that passes all seg-11 §5 gates.
 
 - Backing up a large history needs much less memory.
 
+- On macOS, a copy whose data arrives a moment after the clipboard was emptied
+  is no longer missed. Clipmonger cannot tell which program made it, so it
+  leaves out whatever any denylist entry or rule that could apply would leave
+  out.
+
+- On macOS, typing a clip waits until the target window is in front, and
+  selecting a pasted clip checks that it is still the same window, so neither
+  can reach another window.
+
+- On macOS, a paste refused by Secure Input or missing Accessibility access
+  keeps the clip on the clipboard for Cmd+V. **Type the text** no longer says
+  so, because it copies nothing. The messages are translated, also in the
+  clipboard bar, and Windows and X11 show "Paste is not available right now"
+  again instead of an English detail.
+
+- On Windows, turning **Hold right-click** off or quitting while the button is
+  held no longer leaves the window with a release and no press.
+
+- In the popup, closing a menu or a row disappearing under the pointer no
+  longer swallows or doubles the next click, and clicking a disabled
+  **Paste as** keeps its menu open. Names keep flags and emoji whole, and
+  hidden characters are written out in more places.
+
+- GNOME without clipboard-owner signals: Clipmonger's own paste is recognised
+  after capture was off because the denylist was not empty, and a copy is
+  checked by its content rather than its format names.
+
+- Macros stop when macOS no longer lets Clipmonger see the window in front.
+  A macro stopped at its question or at a script's alert no longer counts as a
+  paste from its group for **Open on the permanent group last used with the
+  program in front**.
+
+- **Popup delivery dwell** waits at least 100 ms on Windows and Linux, so a
+  paste is not undone before the target has read it. The saved value is kept
+  and Settings shows the time used.
+
 - While a menu is open in the popup, a click outside it only closes the menu.
   Before, it could paste the clip under the pointer.
 

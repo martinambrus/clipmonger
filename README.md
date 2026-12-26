@@ -240,7 +240,8 @@ and needs macOS 10.15 Catalina or newer.
    needs **Accessibility** access: allow it when macOS asks, or turn
    Clipmonger on in System Settings (System Preferences on 12 and older),
    Privacy & Security, Accessibility. Without it Clipmonger copies the clip
-   and tells you to press Cmd+V.
+   and tells you to press Cmd+V. A clip set to **Type the text** is neither
+   typed nor copied without it.
 4. Press **Ctrl+Option+H** to open the popup.
 
 Your history lives in `~/Library/Application Support/clipmonger`. The command
