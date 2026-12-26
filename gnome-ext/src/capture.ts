@@ -494,6 +494,11 @@ function structuredTextMime(mime: string): boolean {
   return /^(application\/(json|xml)|image\/svg\+xml)$/.test(name) || /\+(json|xml)$/.test(name);
 }
 
+interface PendingSensitive {
+  key: string; initial: boolean; ownerGeneration: number; hashed: boolean; strictMimes: string[];
+  token?: string; interrupted?: boolean; reportKey?: string;
+}
+
 export interface CapturePrivacyMemory {
   ownerGeneration: number;
   copySource: { generation: number; focus: FocusIds | null; selection: any; mimes: string | null;
@@ -512,9 +517,10 @@ export interface CapturePrivacyMemory {
   uncertainText: boolean;
   uncertainSource: { generation: number; key: string | null } | null;
   uncertainRefusedKey: string | null;
+  pendingSensitive: PendingSensitive | null;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
+  return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null, pendingSensitive: null };
 }
 
 let epochCounter = 0;
@@ -575,7 +581,8 @@ export class CaptureRelay {
   private sensitiveReported: string | null = null;
   /** The owner generation whose denylist refusal needs no report any more. */
   private refusalReported: number | null = null;
-  private pendingSensitive: { key: string; initial: boolean; ownerGeneration: number; hashed: boolean; strictMimes: string[] } | null = null;
+  private get pendingSensitive(): PendingSensitive | null { return this.privacyMemory.pendingSensitive; }
+  private set pendingSensitive(value: PendingSensitive | null) { this.privacyMemory.pendingSensitive = value; }
   /** Native digests survive clipboard-manager re-offers, without retaining
    * secret bytes. Each copy keeps its original prefix bound and lifetime. */
   private get sensitiveTextHash(): string | null { return this.privacyMemory.sensitiveTexts.at(-1)?.hash ?? null; }
@@ -598,7 +605,7 @@ export class CaptureRelay {
   private mayCarryPassword(mime: string): boolean {
     return couldCarryPassword(mime) || (structuredTextMime(mime) && this.diff.configuredWants(mime));
   }
-  private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number; uncertain: boolean } | null = null;
+  private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number; uncertain: boolean; reported?: boolean } | null = null;
   private selectionHandler: number | null = null;
   private focusDisplay: any = null;
   private focusHandler: number | null = null;
@@ -921,13 +928,16 @@ export class CaptureRelay {
     if (!pending) return;
     const fingerprint = `sensitive:${pending.ownerGeneration}:${pending.key}`;
     const report = this.beginReport(fingerprint, pending.initial, pending.ownerGeneration);
+    pending.reportKey ??= report.reportKey;
     const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
       clip: newClipId(), origin: 'Clipboard', source_app: null,
       sensitive: pending.strictMimes.length === 0,
       offers: pending.strictMimes.map(mime => ({ mime, bytes_hint: null })), initial: report.initial,
-    }, {}, report.reportKey, this.clipboardToken(pending.ownerGeneration))));
+    }, {}, pending.reportKey, pending.token)));
     if (delivered) {
       if (pending.ownerGeneration === this.ownerGeneration) this.sensitiveReported = pending.key;
+      if (this.sensitiveRead?.generation === pending.ownerGeneration && this.sensitiveRead.key === pending.key)
+        this.sensitiveRead.reported = true;
       this.pendingSensitive = null;
       this.pendingReport = null;
     }
@@ -1090,6 +1100,13 @@ export class CaptureRelay {
     };
     this.initialCapture = false;
     try {
+      // The hint was seen before the read was interrupted. Report that private
+      // observation even if a lock replaced the relay or the owner is gone.
+      if (this.pendingSensitive?.interrupted) {
+        if (!readyAfterRead()) return;
+        await this.deliverSensitive();
+        if (!readyAfterRead()) return;
+      }
       // The original was refused, or we emptied the clipboard ourselves: there
       // is nothing to look at or report.
       if (retainedSeen === null || ownerGeneration === this.emptied
@@ -1231,7 +1248,14 @@ export class CaptureRelay {
             this.armUncertainText(ownerGeneration, reads.cancelled ? null : key);
             observation.uncertain = true;
           }
-          if (reads.cancelled || ownerGeneration !== this.ownerGeneration) return;
+          if (reads.cancelled || ownerGeneration !== this.ownerGeneration) {
+            if (!observation.reported) {
+              this.pendingSensitive = { key, initial, ownerGeneration, hashed: false, strictMimes: [],
+                interrupted: true, token: this.clipboardToken(ownerGeneration) };
+              if (readyAfterRead()) await this.deliverSensitive();
+            }
+            return;
+          }
           if (!secret || emptyIdentity) {
             observation.failures++;
             if (observation.failures === 3) console.warn('clipmonger: sensitive clipboard identity unavailable after three attempts');
@@ -1261,7 +1285,7 @@ export class CaptureRelay {
         }
         if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
           this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: observation.hashed,
-            strictMimes: privacy.reason === 'strict' ? this.diff.strictRefusalMimes(mimes) : [] };
+            strictMimes: privacy.reason === 'strict' ? this.diff.strictRefusalMimes(mimes) : [], token: this.clipboardToken(ownerGeneration) };
         this.pendingSensitive.hashed = observation.hashed;
         this.pendingSensitive.initial &&= ownerGeneration === this.ownerGeneration;
         if (!readyAfterRead()) return;
