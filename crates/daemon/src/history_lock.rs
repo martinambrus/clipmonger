@@ -162,8 +162,8 @@ struct Info {
 pub(crate) struct HistoryLock {
     locked: AtomicBool,
     info: Mutex<Info>,
-    /// Serialises unlock and lock.
-    attempt: Mutex<()>,
+    /// Serialises unlock and lock; changes cancel a pending keychain read.
+    attempt: Mutex<u64>,
     /// Held over each keychain store or removal and its marker change.
     keychain_change: Arc<Mutex<()>>,
     held: Mutex<Queue>,
@@ -337,9 +337,13 @@ impl DaemonState {
         let Some(profile) = self.lockable_profile() else {
             return;
         };
-        if !self.history_locked() || !keychain_marked(&profile) {
-            return;
-        }
+        let generation = {
+            let attempt = lock(&self.history_lock.attempt);
+            if !self.history_locked() || !keychain_marked(&profile) {
+                return;
+            }
+            *attempt
+        };
         let Some(keychain) = lock(&self.history_lock.keychain).clone() else {
             return;
         };
@@ -348,8 +352,12 @@ impl DaemonState {
         let Ok(Some(key)) = keychain.load() else {
             return;
         };
-        let _attempt = lock(&self.history_lock.attempt);
-        if self.converting() || !self.history_locked() {
+        let attempt = lock(&self.history_lock.attempt);
+        if *attempt != generation
+            || self.converting()
+            || !self.history_locked()
+            || !keychain_marked(&profile)
+        {
             return;
         }
         let Some(spare) = copy_key(&key) else {
@@ -447,10 +455,8 @@ impl DaemonState {
         if self.converting() {
             return Err(conversion::converting_error());
         }
-        if !self.history_locked() {
-            return Ok(json!({"unlocked": true}));
-        }
-        let attempt = lock(&self.history_lock.attempt);
+        let mut attempt = lock(&self.history_lock.attempt);
+        *attempt = attempt.wrapping_add(1);
         if self.converting() {
             return Err(conversion::converting_error());
         }
@@ -591,7 +597,8 @@ impl DaemonState {
     }
 
     fn lock_history(&self) -> Result<Value, IpcError> {
-        let _attempt = lock(&self.history_lock.attempt);
+        let mut attempt = lock(&self.history_lock.attempt);
+        *attempt = attempt.wrapping_add(1);
         if self.converting() {
             return Err(conversion::converting_error());
         }
@@ -666,6 +673,10 @@ impl DaemonState {
             .get("enable")
             .and_then(Value::as_bool)
             .ok_or_else(|| IpcError::new("bad_params", "enable required".into()))?;
+        if !enable {
+            let mut attempt = lock(&self.history_lock.attempt);
+            *attempt = attempt.wrapping_add(1);
+        }
         if self.converting() {
             return Err(conversion::converting_error());
         }

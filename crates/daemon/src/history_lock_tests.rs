@@ -815,6 +815,117 @@ fn the_keychain_unlocks_when_asked_to() {
     assert!(!dir.join(KEYCHAIN_MARKER).exists());
 }
 
+/// A system prompt that returns the key it read before it was dismissed.
+struct PromptKeychain {
+    held: MemoryKeychain,
+    reached: mpsc::Sender<()>,
+    released: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Keychain for PromptKeychain {
+    fn load(&self) -> crate::keychain::Result<Option<DataKey>> {
+        let key = self.held.load()?;
+        self.reached.send(()).unwrap();
+        self.released
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
+        Ok(key)
+    }
+
+    fn store(&self, key: &DataKey) -> crate::keychain::Result<()> {
+        self.held.store(key)
+    }
+
+    fn remove(&self) -> crate::keychain::Result<()> {
+        self.held.remove()
+    }
+}
+
+fn pending_keychain_unlock(
+    state: &Arc<DaemonState>,
+    key: &DataKey,
+) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (reached, waiting) = mpsc::channel();
+    let (go, released) = mpsc::channel();
+    let keychain = PromptKeychain {
+        held: MemoryKeychain::default(),
+        reached,
+        released: Mutex::new(released),
+    };
+    keychain.store(key).unwrap();
+    state.set_keychain(Arc::new(keychain));
+    let unlocking = Arc::clone(state);
+    let task = std::thread::spawn(move || unlocking.unlock_from_keychain());
+    waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+    (go, task)
+}
+
+#[test]
+fn a_pending_keychain_read_respects_lock_now_in_both_orders() {
+    for keychain_first in [false, true] {
+        for manual_first in [false, true] {
+            let (dir, key) = encrypted("prompt-lock", |_| {});
+            std::fs::write(dir.join(KEYCHAIN_MARKER), b"").unwrap();
+            let state = started(&dir);
+            let (go, task) = pending_keychain_unlock(&state, &key);
+            if manual_first {
+                unlock(&state);
+            }
+            if keychain_first {
+                go.send(()).unwrap();
+                task.join().unwrap();
+                call(&state, "encryption.lock", &json!({}));
+            } else {
+                call(&state, "encryption.lock", &json!({}));
+                go.send(()).unwrap();
+                task.join().unwrap();
+            }
+            assert!(
+                state.history_locked(),
+                "keychain_first={keychain_first}, manual_first={manual_first}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_pending_keychain_read_respects_opt_out_and_lock_in_both_orders() {
+    for keychain_first in [false, true] {
+        let (dir, key) = encrypted("prompt-opt-out", |_| {});
+        std::fs::write(dir.join(KEYCHAIN_MARKER), b"").unwrap();
+        let state = started(&dir);
+        let (go, task) = pending_keychain_unlock(&state, &key);
+        unlock(&state);
+        call(&state, "encryption.keychain", &json!({"enable": false}));
+        if keychain_first {
+            go.send(()).unwrap();
+            task.join().unwrap();
+            call(&state, "encryption.lock", &json!({}));
+        } else {
+            call(&state, "encryption.lock", &json!({}));
+            go.send(()).unwrap();
+            task.join().unwrap();
+        }
+        assert!(state.history_locked(), "keychain_first={keychain_first}");
+        assert_eq!(status(&state)["keychain"], false);
+    }
+}
+
+#[test]
+fn a_manual_unlock_attempt_supersedes_a_pending_keychain_read() {
+    let (dir, key) = encrypted("prompt-manual", |_| {});
+    std::fs::write(dir.join(KEYCHAIN_MARKER), b"").unwrap();
+    let state = started(&dir);
+    let (go, task) = pending_keychain_unlock(&state, &key);
+    let reply = unlock_with(&state, "wrong");
+    go.send(()).unwrap();
+    task.join().unwrap();
+    assert_eq!(reply["error"], "wrong_passphrase");
+    assert!(state.history_locked());
+}
+
 #[test]
 fn a_new_profile_is_not_one_with_an_encrypted_history() {
     for name in [KEY_FILE, ENCRYPTED_DB] {
