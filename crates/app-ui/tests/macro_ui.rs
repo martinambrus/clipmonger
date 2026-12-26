@@ -1027,3 +1027,20 @@ fn ok_has_the_focus_also_after_the_question_about_a_program() {
     rig.key(egui::Key::Space);
     assert_eq!(rig.requests("macro.confirm_answer"), answer(true));
 }
+
+#[test]
+fn the_macro_name_cannot_reorder_or_break_the_question_or_the_message() {
+    for shape in [json!({"command": "sort"}), json!({"alert": "hello"})] {
+        let mut rig = Rig::new(true);
+        let mut params = shape.clone();
+        params["id"] = json!("q1");
+        params["name"] = json!("Sorter\u{202E}txt\nexe");
+        rig.push("macro.confirm", params);
+        assert!(
+            rig.shows("Sorter<U+202E>txt<U+000A>exe"),
+            "{shape}: {:?}",
+            rig.painted()
+        );
+        assert!(!rig.shows("\u{202E}"), "{shape}");
+    }
+}
