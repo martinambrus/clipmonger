@@ -194,7 +194,8 @@ pub struct MacPaste {
 }
 
 impl MacPaste {
-    /// Ask `still` right before pasting or typing, and do neither on a no.
+    /// Ask `still` right before writing the clipboard for a paste and again
+    /// before pasting or typing; on a no, do nothing further.
     #[must_use]
     pub fn with_still(mut self, still: Box<dyn Fn() -> bool + Send>) -> Self {
         self.still = Some(still);
@@ -338,6 +339,8 @@ impl MacPaste {
     /// [`Error::Unavailable`] for a dead target, [`Error::Denied`] when the
     /// target cannot be brought back, Secure Input is on or Accessibility
     /// is missing (the clip stays on the clipboard), and write/hook errors.
+    /// A no from [`Self::with_still`] before the write leaves the clipboard
+    /// alone.
     pub fn paste_payloads_restoring(
         &self,
         target: &PasteTarget,
@@ -376,6 +379,7 @@ impl MacPaste {
             None
         };
         let mut written = None;
+        self.check_still()?;
         write(payloads, &mut || {
             written = Some(self.transfer.write_counted(payloads)?);
             Ok(())
