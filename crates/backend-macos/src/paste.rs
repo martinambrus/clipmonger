@@ -6,6 +6,7 @@
 //! Refusals after the write (target lost, Secure Input, no Accessibility)
 //! leave the clip on the clipboard so the user can press Cmd+V (B-29).
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use clipmonger_platform::chord::Chord;
@@ -16,7 +17,7 @@ use clipmonger_platform::traits::{ClipboardTransfer as _, PasteEngine};
 use clipmonger_platform::types::{Affinity, ClipRef, Error, PasteStrategy, PasteTarget, Result};
 
 use crate::caps::NEEDS_ACCESSIBILITY;
-use crate::foreground::{pid_of, MacForeground};
+use crate::foreground::{pid_of, FocusedWindow, MacForeground};
 use crate::keys::{self, KeyChord, Modifier};
 use crate::mime;
 use crate::os;
@@ -201,11 +202,12 @@ pub struct MacPaste {
     foreground: MacForeground,
     select_back: Option<usize>,
     still: Option<Box<dyn Fn() -> bool + Send>>,
+    window: RefCell<Option<(i32, Option<FocusedWindow>)>>,
 }
 
 impl MacPaste {
     /// Ask `still` right before writing the clipboard for a paste and again
-    /// before pasting or typing and each select-back chunk; on a no, do
+    /// before pasting and each typing or select-back chunk; on a no, do
     /// nothing further.
     #[must_use]
     pub fn with_still(mut self, still: Box<dyn Fn() -> bool + Send>) -> Self {
@@ -217,6 +219,22 @@ impl MacPaste {
         if self.still.as_ref().is_some_and(|still| !still()) {
             return Err(Error::Denied("target changed".to_string()));
         }
+        if let Some((pid, window)) = self.window.borrow().as_ref() {
+            if MacForeground::focused_pid() != Some(*pid)
+                || window.as_ref().is_some_and(|noted| {
+                    MacForeground::focused_window(*pid).ok().flatten().as_ref() != Some(noted)
+                })
+            {
+                return Err(Error::Denied("target changed".to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    fn note_window(&self, pid: i32) -> Result<()> {
+        // Only a reported absence of a window permits program-only checks.
+        let window = MacForeground::focused_window(pid)?;
+        *self.window.borrow_mut() = Some((pid, window));
         Ok(())
     }
 
@@ -282,6 +300,7 @@ impl MacPaste {
             method: PasteMethod::CtrlV,
             select_back: None,
             still: None,
+            window: RefCell::new(None),
             transfer: MacTransfer::new()?,
             foreground: MacForeground::new()?,
         })
@@ -294,14 +313,14 @@ impl MacPaste {
     /// [`Error::Denied`] when it does not come to the front in time.
     pub fn bring_to_front(&self, pid: i32) -> Result<()> {
         if MacForeground::focused_pid() == Some(pid) {
-            return Ok(());
+            return self.note_window(pid);
         }
         let _ = self.foreground.activate(pid);
         let deadline = Instant::now() + Duration::from_millis(ACTIVATE_TIMEOUT_MS);
         loop {
             if MacForeground::focused_pid() == Some(pid) {
                 std::thread::sleep(Duration::from_millis(CHORD_SETTLE_MS));
-                return Ok(());
+                return self.note_window(pid);
             }
             if Instant::now() >= deadline {
                 return Err(Error::Denied("target changed".to_string()));
@@ -443,7 +462,11 @@ impl MacPaste {
     /// from [`Self::with_still`].
     pub fn type_unicode(&self, text: &str) -> Result<()> {
         input_allowed()?;
-        self.check_still()?;
+        if self.window.borrow().is_none() {
+            let pid = MacForeground::focused_pid()
+                .ok_or_else(|| Error::Denied("target changed".to_string()))?;
+            self.note_window(pid)?;
+        }
         for (i, chunk) in crate::text::utf16_chunks(text, UNICODE_CHUNK)
             .iter()
             .enumerate()
@@ -451,6 +474,7 @@ impl MacPaste {
             if i > 0 {
                 std::thread::sleep(Duration::from_millis(UNICODE_GAP_MS));
             }
+            self.check_still()?;
             os::post_unicode(chunk)?;
         }
         Ok(())
@@ -602,5 +626,142 @@ mod method_tests {
             method_chord(PasteMethod::CtrlV).unwrap().flags(),
             keys::FLAG_COMMAND
         );
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod ordinary_tests {
+    use super::*;
+    use crate::stub::session::{self, State};
+
+    fn target() -> PasteTarget {
+        PasteTarget {
+            app: clipmonger_platform::types::AppId {
+                exe: "test.editor".into(),
+                title_hash: 0,
+            },
+            window_title_hash: 0,
+            handle: crate::foreground::handle_for(7),
+            captured_ms: 0,
+        }
+    }
+    fn paste(paste: &MacPaste) -> Result<Option<u32>> {
+        paste.paste_payloads_restoring(
+            &target(),
+            &ClipRef(uuid::Uuid::nil()),
+            &[(mime::TEXT.into(), b"test".to_vec())],
+            false,
+            &mut |_, write| write(),
+        )
+    }
+    #[test]
+    fn ordinary_paste_checks_its_own_window_before_command_v() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            change_on_window_check: true,
+            ..State::default()
+        });
+        assert!(matches!(
+            paste(&MacPaste::new().unwrap()),
+            Err(Error::Denied(_))
+        ));
+        session::with(|s| assert_eq!(s.paste_presses, 0));
+    }
+    #[test]
+    fn ordinary_paste_checks_its_own_window_before_select_back() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            change_after_input: true,
+            ..State::default()
+        });
+        paste(&MacPaste::new().unwrap().with_select_back(Some(5))).unwrap();
+        session::with(|s| {
+            assert_eq!(s.paste_presses, 1);
+            assert_eq!(s.left_presses, 0);
+        });
+    }
+    #[test]
+    fn ordinary_select_back_checks_each_chunk() {
+        use clipmonger_platform::select_back::CHUNK;
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            change_after_left: CHUNK,
+            ..State::default()
+        });
+        paste(
+            &MacPaste::new()
+                .unwrap()
+                .with_select_back(Some(CHUNK * 2 + 1)),
+        )
+        .unwrap();
+        session::with(|s| assert_eq!(s.left_presses, CHUNK));
+    }
+
+    #[test]
+    fn ordinary_typing_checks_each_chunk() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            change_after_input: true,
+            ..State::default()
+        });
+        let paste = MacPaste::new().unwrap();
+        paste.bring_to_front(7).unwrap();
+        assert!(matches!(
+            paste.type_unicode(&"x".repeat(UNICODE_CHUNK * 3)),
+            Err(Error::Denied(_))
+        ));
+        session::with(|s| assert_eq!(s.unicode_chunks, 1));
+    }
+    // Pins today's backend activation semantics used by ordinary typing.
+    #[test]
+    fn ordinary_typing_wait_tolerates_refused_activation_when_already_front() {
+        let _guard = session::start(State {
+            front: true,
+            refuse_activation: true,
+            ..State::default()
+        });
+        let paste = MacPaste::new().unwrap();
+        paste.bring_to_front(7).unwrap();
+        paste.type_unicode("x").unwrap();
+        session::with(|s| {
+            assert_eq!(s.activations, 0);
+            assert_eq!(s.unicode_chunks, 1);
+        });
+    }
+
+    // Pins today's bounded backend wait: a timeout never proceeds to typing.
+    #[test]
+    fn ordinary_typing_wait_timeout_sends_no_text() {
+        let _guard = session::start(State {
+            refuse_activation: true,
+            ..State::default()
+        });
+        let paste = MacPaste::new().unwrap();
+        let result = paste
+            .bring_to_front(7)
+            .and_then(|()| paste.type_unicode("x"));
+        assert!(matches!(result, Err(Error::Denied(_))));
+        session::with(|s| {
+            assert_eq!(s.activations, 1);
+            assert_eq!(s.unicode_chunks, 0);
+        });
+    }
+
+    // Pins the lenience for applications that report no focused window at all.
+    #[test]
+    fn ordinary_paste_without_a_reported_window_uses_program_focus() {
+        let _guard = session::start(State {
+            front: true,
+            ..State::default()
+        });
+        paste(&MacPaste::new().unwrap().with_select_back(Some(3))).unwrap();
+        session::with(|s| {
+            assert_eq!(s.paste_presses, 1);
+            assert_eq!(s.left_presses, 3);
+        });
     }
 }
