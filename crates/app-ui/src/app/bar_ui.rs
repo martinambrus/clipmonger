@@ -107,7 +107,10 @@ impl PopupApp {
                     self.balloon(notice);
                 }
             }
-            UiEvent::BarFailed(message) => bar.fail(message.clone(), Instant::now()),
+            UiEvent::BarFailed(message) => bar.fail(
+                strings::paste_refusal(message).unwrap_or_else(|| message.clone()),
+                Instant::now(),
+            ),
             UiEvent::BarOpened => {}
             UiEvent::Disconnected => {
                 // The status call finds out whether it is still there.
@@ -510,6 +513,27 @@ mod tests {
         rig.deliver(UiEvent::BarFailed("refused".into()));
         assert!(!rig.app.shell.desired().popup_open);
         assert_eq!(rig.app.bar.model.message(), Some("refused"));
+    }
+
+    #[test]
+    fn bar_paste_refusals_use_the_catalog_without_opening_the_popup() {
+        let mut rig = Rig::loaded();
+        for id in [
+            "paste.macos_secure_input",
+            "paste.macos_secure_clipboard",
+            "paste.macos_accessibility_clipboard",
+        ] {
+            for message in [
+                strings::english(id).to_string(),
+                format!("paste.execute: denied: {}", strings::english(id)),
+            ] {
+                rig.deliver(UiEvent::BarFailed(message));
+                assert_eq!(rig.app.bar.model.message(), Some(strings::text(id)));
+                assert!(!rig.app.shell.desired().popup_open);
+            }
+        }
+        rig.deliver(UiEvent::BarFailed("unknown diagnostic".into()));
+        assert_eq!(rig.app.bar.model.message(), Some("unknown diagnostic"));
     }
 
     #[test]
