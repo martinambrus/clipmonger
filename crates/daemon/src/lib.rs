@@ -3534,8 +3534,17 @@ struct CaptureReportReply {
     reply: Result<Value, IpcError>,
 }
 
+#[cfg(test)]
+type TestPasteDelivery = std::sync::Arc<
+    dyn Fn(clipmonger_platform::types::ClipRef, &[(String, Vec<u8>)]) -> Result<Value, IpcError>
+        + Send
+        + Sync,
+>;
+
 /// Shared daemon request state behind the IPC handler.
 pub struct DaemonState {
+    #[cfg(test)]
+    paste_delivery: Mutex<Option<TestPasteDelivery>>,
     self_writes: std::sync::Arc<Mutex<clipmonger_platform::paste_policy::SuppressionRegistry>>,
     self_write_clock: std::time::Instant,
     /// Whether an encrypted history is locked, and what is kept meanwhile.
@@ -4031,6 +4040,8 @@ impl DaemonState {
         config: clipmonger_core::Config,
     ) -> Self {
         Self {
+            #[cfg(test)]
+            paste_delivery: Mutex::new(None),
             history_lock: history_lock::HistoryLock::default(),
             self_writes: std::sync::Arc::new(Mutex::new(
                 clipmonger_platform::paste_policy::SuppressionRegistry::new(),
@@ -9083,6 +9094,15 @@ impl DaemonState {
     /// with `unavailable` when no live backend is compiled in.
     #[allow(clippy::unused_self)] // self used only in backend cfg branches
     fn handle_paste_execute(&self, params: &Value) -> Result<Value, IpcError> {
+        #[cfg(test)]
+        {
+            let delivery = self.paste_delivery.lock().unwrap().clone();
+            if let Some(deliver) = delivery {
+                // Resolve and validate the same history request before replacing
+                // desktop delivery, so lock tests cannot pass on backend errors.
+                return self.paste_execute_with(params, |clip, payloads| deliver(clip, payloads));
+            }
+        }
         #[cfg(any(
             all(windows, feature = "backend-windows"),
             linux_x11,
