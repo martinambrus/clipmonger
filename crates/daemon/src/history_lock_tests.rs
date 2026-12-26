@@ -964,6 +964,30 @@ fn a_pending_keychain_read_respects_opt_out_and_lock_in_both_orders() {
 }
 
 #[test]
+fn opting_out_while_locked_cancels_a_pending_keychain_read_without_manual_unlock() {
+    let (dir, key) = encrypted("prompt-opt-out-locked", |_| {});
+    std::fs::write(dir.join(KEYCHAIN_MARKER), b"").unwrap();
+    let state = started(&dir);
+    let (go, task) = pending_keychain_unlock(&state, &key);
+    assert!(copy(&state, "held"));
+
+    let result = code(&state, "encryption.keychain", &json!({"enable": false}));
+    go.send(()).unwrap();
+    task.join().unwrap();
+
+    assert_eq!(result, "locked");
+    assert!(
+        dir.join(KEYCHAIN_MARKER).exists(),
+        "the refused request leaves the marker"
+    );
+    assert!(
+        state.history_locked(),
+        "opt-out alone cancels the pending install"
+    );
+    assert_eq!(state.held_count(), 1);
+}
+
+#[test]
 fn a_manual_unlock_attempt_supersedes_a_pending_keychain_read() {
     let (dir, key) = encrypted("prompt-manual", |_| {});
     std::fs::write(dir.join(KEYCHAIN_MARKER), b"").unwrap();
