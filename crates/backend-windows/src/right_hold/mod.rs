@@ -183,32 +183,6 @@ impl Core {
         decision.swallow
     }
 
-    pub fn mouse_on(
-        &mut self,
-        desktop: &impl Desktop,
-        input: Input,
-        at: Point,
-        press: Press,
-    ) -> bool {
-        if !matches!(input, Input::Down(Button::Right) | Input::Up(Button::Right)) {
-            self.check_held_button(desktop);
-        }
-        self.mouse(input, at, press)
-    }
-
-    pub fn stop_on(&mut self, desktop: &impl Desktop) {
-        self.check_held_button(desktop);
-        self.stop();
-    }
-
-    fn check_held_button(&mut self, desktop: &impl Desktop) {
-        if matches!(self.machine.state(), State::Held { .. })
-            && !desktop.button_down(physical(Button::Right, desktop.swapped()))
-        {
-            self.pending.extend(self.machine.abandon());
-        }
-    }
-
     pub fn delay_elapsed(&mut self, press: u64) {
         let actions = self.machine.delay_elapsed(press);
         self.pending.extend(actions);
@@ -614,42 +588,82 @@ mod tests {
     }
 
     #[test]
-    fn fix2_lost_held_release_is_not_replayed_on_stop_or_far_move() {
-        for swapped in [false, true] {
-            for stop in [false, true] {
-                let mut core = ready();
-                press(&mut core, OTHER);
-                actions(&mut core);
-                let desktop = Fake { swapped, ..OTHER };
-                if stop {
-                    core.stop_on(&desktop);
-                } else {
-                    core.mouse_on(
-                        &desktop,
-                        Input::Move,
-                        Point { x: 500, y: 600 },
-                        Press::default(),
-                    );
-                }
-                assert!(!actions(&mut core).iter().any(|a| matches!(a, Action::Replay(_, steps) if steps.contains(&Step::Down(Button::Right)))));
-                assert!(!core.owes_release());
-            }
-        }
+    fn fix3_swallowed_press_moves_one_pixel_then_releases_as_a_click() {
+        let mut core = ready();
+        assert!(core.mouse(DOWN, AT, look(&OTHER, AT)));
+        assert_eq!(actions(&mut core), [Action::StartDelay(1)]);
+        let moved = Point { x: AT.x + 1, ..AT };
+        assert!(!core.mouse(Input::Move, moved, Press::default()));
+        assert_eq!(actions(&mut core), []);
+        assert!(core.mouse(UP, moved, Press::default()));
+        assert_eq!(
+            actions(&mut core),
+            [
+                Action::CancelDelay,
+                Action::Replay(
+                    ReplayKind::Click,
+                    vec![
+                        Step::MoveTo(AT),
+                        Step::Down(Button::Right),
+                        Step::MoveTo(moved),
+                        Step::Up(Button::Right),
+                    ]
+                ),
+            ]
+        );
     }
 
     #[test]
-    fn fix2_still_down_swapped_button_is_replayed_on_stop() {
+    fn fix3_swallowed_press_far_move_replays_press_before_move() {
         let mut core = ready();
-        press(&mut core, OTHER);
+        assert!(core.mouse(DOWN, AT, look(&OTHER, AT)));
         actions(&mut core);
-        core.stop_on(&Fake {
-            swapped: true,
-            down: &[Button::Left],
-            ..OTHER
-        });
-        assert!(actions(&mut core)
-            .iter()
-            .any(|a| matches!(a, Action::Replay(ReplayKind::Press, _))));
+        let moved = Point { x: 500, y: 600 };
+        assert!(core.mouse(Input::Move, moved, Press::default()));
+        assert_eq!(
+            actions(&mut core),
+            [
+                Action::CancelDelay,
+                Action::Replay(
+                    ReplayKind::Press,
+                    vec![
+                        Step::MoveTo(AT),
+                        Step::Down(Button::Right),
+                        Step::MoveTo(moved),
+                    ]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn fix3_swallowed_press_stop_replays_then_physical_release_passes() {
+        let mut core = ready();
+        assert!(core.mouse(DOWN, AT, look(&OTHER, AT)));
+        actions(&mut core);
+        core.stop();
+        let steps = vec![Step::MoveTo(AT), Step::Down(Button::Right)];
+        assert_eq!(
+            actions(&mut core),
+            [
+                Action::CancelDelay,
+                Action::Replay(ReplayKind::Press, steps.clone()),
+            ]
+        );
+        core.expect_replay(steps.len());
+        core.replay_result(ReplayKind::Press, &steps, steps.len());
+        assert!(!core.mouse(UP, AT, Press::default()));
+        assert_eq!(actions(&mut core), []);
+    }
+
+    #[test]
+    fn fix3_swallowed_press_small_move_still_opens_after_delay() {
+        let mut core = ready();
+        assert!(core.mouse(DOWN, AT, look(&OTHER, AT)));
+        actions(&mut core);
+        core.mouse(Input::Move, Point { x: AT.x + 1, ..AT }, Press::default());
+        core.delay_elapsed(1);
+        assert_eq!(actions(&mut core), [Action::Open(AT)]);
     }
 
     #[test]

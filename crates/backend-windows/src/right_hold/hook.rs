@@ -194,7 +194,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
             }
             WM_STOP => {
                 stopping.get_or_insert_with(Instant::now);
-                with_core(|core| core.stop_on(&Screen));
+                with_core(Core::stop);
             }
             _ => {}
         }
@@ -478,7 +478,7 @@ fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
     };
     with_core(|core| {
         let queued = core.has_pending();
-        let swallow = core.mouse_on(&Screen, input, at, press);
+        let swallow = core.mouse(input, at, press);
         if !queued && core.has_pending() {
             // SAFETY: posting plain integers to our own thread.
             unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_RUN, 0, 0) };
