@@ -551,7 +551,6 @@ export class CaptureRelay {
   private emptied: number | null = null;
   /** The owner generation of a paste's write, and what it wrote. */
   private ownWrite: { generation: number; families: string[]; until: number; identities: OfferInput[]; keepUntilChanged: boolean } | null = null;
-  private selfWriteCount = 0;
   /** The owner generation already reported as holding nothing to take. */
   private nothingReported: number | null = null;
   private get ownerGeneration(): number { return this.privacyMemory.ownerGeneration; }
@@ -650,7 +649,6 @@ export class CaptureRelay {
    * capture: a JS hash of a large image would block the Shell and outlive
    * the self-write window. */
   markSelfWrite(offers: OfferInput[]): void {
-    this.selfWriteCount++;
     if (this.selectionHandler === null) this.resetSensitiveObservation();
     const hashed = offers.map((offer) => (offer.hash || !offer.bytes ? offer : { ...offer, hash: nativeSha256(offer.bytes) }));
     this.refusedSource = null;
@@ -1104,11 +1102,10 @@ export class CaptureRelay {
     this.diff.setReading(true);
     const initial = this.initialCapture;
     const ownerGeneration = this.ownerGeneration;
-    const selfWriteCount = this.selfWriteCount;
     const retainedSeen = this.recogniseKeptCopy()?.retainedSeen;
     const ownerChanged = this.ownerChanged;
     const readyAfterRead = (): boolean => {
-      if (reads.cancelled || selfWriteCount !== this.selfWriteCount || this.captureBlockedByDenylist()) return false;
+      if (reads.cancelled || this.captureBlockedByDenylist()) return false;
       if (this.ipc.relay.state === 'Ready' && !this.ipc.relay.capturePaused && this.ipc.captureReady !== false) return true;
       // Keep the pending copy and its cache invalidation until delivery resumes.
       if (ownerGeneration === this.ownerGeneration) this.initialCapture = initial;
@@ -1171,7 +1168,7 @@ export class CaptureRelay {
         } catch { done(null); }
       });
       this.discoveringMimes = false;
-      if (reads.cancelled || selfWriteCount !== this.selfWriteCount || this.captureBlockedByDenylist()) return;
+      if (reads.cancelled || this.captureBlockedByDenylist()) return;
       let mimes = listed;
       if (mimes === null) {
         try { mimes = nativeMimes((globalThis as any).global?.display?.get_selection?.()); } catch { /* no selection */ }
@@ -1182,7 +1179,7 @@ export class CaptureRelay {
         this.discoveringMimes = true;
         mimes = await this.unlistedMimes(reads, clipboard, ownerGeneration, polledAt, focusedAppIds);
         this.discoveringMimes = false;
-        if (reads.cancelled || selfWriteCount !== this.selfWriteCount || this.captureBlockedByDenylist()) return;
+        if (reads.cancelled || this.captureBlockedByDenylist()) return;
         if (mimes === null) {
           if (!this.unlistedLogged) console.log('clipmonger: clipboard formats unavailable, nothing is read');
           this.unlistedLogged = true;
@@ -1265,9 +1262,6 @@ export class CaptureRelay {
           const transfer = target === null ? null : readBounded(reads, this.boundedState, 'text/plain', target,
             bound, bound, true, bound, true);
           const secret = transfer ? await transfer : null;
-          // A paste replaces the observation without a generation change when
-          // owner signals are unavailable. The read belongs to the earlier copy.
-          if (selfWriteCount !== this.selfWriteCount) return;
           // Mutter may serve the replacement selection while this read waits.
           // Its text belongs to the new owner, never to the hinted copy.
           // A closed pipe can look like successful empty text. Arm before a

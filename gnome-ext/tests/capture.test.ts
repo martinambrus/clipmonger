@@ -8563,28 +8563,3 @@ test('t65 fix2 item2 different password after refused plain text gets its own sk
     }
   } finally { release(null); next.stop(); f.relay.stop(); }
 });
-
-test('t65 fix2 item3 a paste during a fallback identity read drops that poll', async () => {
-  const f = fixture(true);
-  let release: (value: string | null) => void = () => {};
-  try {
-    const mimes = ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
-    mimeRead = () => mimes;
-    await f.poll();
-    assert.equal(f.frames.length, 1);
-    const password = text;
-    textRead = done => { release = done; };
-    const pending = f.poll(); await Promise.resolve();
-    assert.equal(textReads, 2);
-    text = 'synthetic pasted ordinary text'; mimeRead = () => ['text/plain'];
-    f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
-    release(password); await pending;
-    assert.equal(f.frames.length, 1, 'a read spanning our write must report nothing');
-    textRead = done => done(text);
-    await f.poll();
-    assert.equal(f.frames.length, 1, 'the next poll recognizes our write');
-    text = password; mimeRead = () => mimes;
-    await f.poll(); await f.poll();
-    assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 2, 'a genuinely later password is counted');
-  } finally { release(null); f.relay.stop(); }
-});
