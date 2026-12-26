@@ -678,13 +678,46 @@ fn a_refused_selection_does_not_block_plain_paste() {
 }
 
 #[test]
-fn fix2_late_unknown_macos_copy_obeys_every_named_store_nothing_rule() {
+fn fix3_unknown_macos_copy_ignores_named_rules_shadowed_by_wildcard() {
     let (_dir, state) = state(
-        "late-unknown-nothing",
+        "unknown-shadowed-wildcard",
         json!([
-            {"app": "*", "store": true}, {"app": "secret.editor", "store": false}
+            {"app": "*", "store": true},
+            {"app": "secret.editor", "store": false, "skip": ["image"], "ignore_patterns": ["copy"]}
         ]),
     );
+    assert_unknown_copy_ignores_shadowed_restrictions(&state);
+}
+
+#[test]
+fn fix3_unknown_macos_copy_ignores_later_rules_for_the_same_program() {
+    let (_dir, state) = state(
+        "unknown-shadowed-named",
+        json!([
+            {"app": "Secret.Editor", "store": true},
+            {"app": "secret.editor", "store": false, "skip": ["image"], "ignore_patterns": ["copy"]}
+        ]),
+    );
+    assert_unknown_copy_ignores_shadowed_restrictions(&state);
+}
+
+fn assert_unknown_copy_ignores_shadowed_restrictions(state: &DaemonState) {
+    let formats = [(TEXT, b"copy".as_slice()), ("image/png", b"png".as_slice())];
+    let rules = state
+        .native_rules("macos", &event(&[], &formats), &board(&formats))
+        .unwrap()
+        .expect("shadowed refusal must not apply");
+    assert!(!rules.skips("image/png"));
+    assert_eq!(rules.patterns.len(), 0);
+    assert!(state
+        .capture_event("macos", &event(&[], &formats), &board(&formats), |_| {})
+        .unwrap());
+    assert_eq!(rows(state).len(), 1);
+}
+
+#[test]
+fn fix3_unknown_macos_copy_obeys_an_effective_named_refusal() {
+    let (_dir, state) = state("unknown-effective-named", store_nothing("secret.editor"));
     let formats = [(TEXT, b"copy".as_slice())];
     assert!(!state
         .capture_event("macos", &event(&[], &formats), &board(&formats), |_| {})
