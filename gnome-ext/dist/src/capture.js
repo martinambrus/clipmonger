@@ -1024,14 +1024,6 @@ export class CaptureRelay {
         }
     }
     /** Privacy observations survive the owner exiting before delivery resumes. */
-    async deliverPendingSensitive(ready) {
-        // The daemon retains the last refused token, so newer observations must
-        // follow those whose reads were interrupted.
-        if (this.privacyMemory.interruptedSensitive && ready())
-            await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
-        if (!this.privacyMemory.interruptedSensitive && ready())
-            await this.deliverSensitive();
-    }
     async deliverSensitive(pending = this.pendingSensitive) {
         if (!pending)
             return;
@@ -1253,7 +1245,7 @@ export class CaptureRelay {
                 // Already handled, so there is nothing to report as refused.
                 || (unknownProgram && retainedSeen !== undefined)) {
                 if (this.pendingSensitive && readyAfterRead()) {
-                    await this.deliverPendingSensitive(readyAfterRead);
+                    await this.deliverSensitive();
                     this.ipc.relay.recordSuccess();
                 }
                 // The kept copy of a marked password that no poll looked at.
@@ -1502,7 +1494,7 @@ export class CaptureRelay {
                 this.pendingSensitive.initial &&= ownerGeneration === this.ownerGeneration;
                 if (!readyAfterRead())
                     return;
-                await this.deliverPendingSensitive(readyAfterRead);
+                await this.deliverSensitive();
                 this.ipc.relay.recordSuccess();
                 return;
             }
@@ -1541,7 +1533,7 @@ export class CaptureRelay {
             if (!readyAfterRead())
                 return;
             if (this.pendingSensitive)
-                await this.deliverPendingSensitive(readyAfterRead);
+                await this.deliverSensitive();
             if (!readyAfterRead())
                 return;
             if (refused) {
