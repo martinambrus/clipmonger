@@ -220,12 +220,27 @@ impl MacPaste {
             return Err(Error::Denied("target changed".to_string()));
         }
         if let Some((pid, window)) = self.window.borrow().as_ref() {
-            if MacForeground::focused_pid() != Some(*pid)
-                || window.as_ref().is_some_and(|noted| {
-                    MacForeground::focused_window(*pid).ok().flatten().as_ref() != Some(noted)
-                })
-            {
+            if MacForeground::focused_pid() != Some(*pid) {
                 return Err(Error::Denied("target changed".to_string()));
+            }
+            if let Some(noted) = window {
+                // A busy program may time out while processing our last chunk.
+                // Only an answer can establish that its window changed.
+                for _ in 0..3 {
+                    match MacForeground::focused_window(*pid) {
+                        Ok(current) => {
+                            if current.as_ref() != Some(noted) {
+                                return Err(Error::Denied("target changed".to_string()));
+                            }
+                            break;
+                        }
+                        Err(error @ Error::Denied(_)) => return Err(error),
+                        Err(_) => input_allowed()?,
+                    }
+                }
+                if MacForeground::focused_pid() != Some(*pid) {
+                    return Err(Error::Denied("target changed".to_string()));
+                }
             }
         }
         Ok(())
@@ -710,6 +725,73 @@ mod ordinary_tests {
             assert_eq!(s.clipboard, saved);
             assert_eq!(s.paste_presses, 0);
         });
+    }
+
+    #[test]
+    fn fix2_busy_query_between_typing_chunks_is_retried() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            query_errors_at: vec![3],
+            ..State::default()
+        });
+        let paste = MacPaste::new().unwrap();
+        paste.bring_to_front(7).unwrap();
+        paste.type_unicode(&"x".repeat(UNICODE_CHUNK * 3)).unwrap();
+        session::with(|s| {
+            assert_eq!(s.unicode_chunks, 3);
+            assert_eq!(s.window_reads, 5);
+        });
+    }
+
+    #[test]
+    fn fix2_busy_query_between_select_chunks_is_retried() {
+        use clipmonger_platform::select_back::CHUNK;
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            query_errors_at: vec![4],
+            ..State::default()
+        });
+        paste(&MacPaste::new().unwrap().with_select_back(Some(CHUNK + 1))).unwrap();
+        session::with(|s| assert_eq!(s.left_presses, CHUNK + 1));
+    }
+
+    #[test]
+    fn fix2_query_retry_still_refuses_a_different_window() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            query_errors_at: vec![2],
+            change_on_window_check: true,
+            ..State::default()
+        });
+        let paste = MacPaste::new().unwrap();
+        paste.bring_to_front(7).unwrap();
+        assert!(paste.type_unicode("x").is_err());
+        session::with(|s| {
+            assert_eq!(s.unicode_chunks, 0);
+            assert_eq!(s.window_reads, 3);
+        });
+    }
+
+    #[test]
+    fn fix2_unanswered_chunk_query_has_a_bounded_retry_and_checks_program_focus() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            query_errors_at: vec![2, 3, 4],
+            ..State::default()
+        });
+        let paste = MacPaste::new().unwrap();
+        paste.bring_to_front(7).unwrap();
+        paste.type_unicode("x").unwrap();
+        session::with(|s| {
+            assert_eq!(s.window_reads, 4);
+            assert_eq!(s.unicode_chunks, 1);
+            s.front = false;
+        });
+        assert!(paste.type_unicode("y").is_err());
     }
 
     #[test]

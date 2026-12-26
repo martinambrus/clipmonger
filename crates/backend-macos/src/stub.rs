@@ -179,6 +179,16 @@ pub(crate) fn ax_focused_window(_pid: i32) -> Result<Option<FocusedWindow>> {
         if session::with(|s| s.query_fails) {
             return Err(Error::Internal("no answer about the focused window".into()));
         }
+        if session::with(|s| {
+            if s.query_errors_at.contains(&(s.window_reads + 1)) {
+                s.window_reads += 1;
+                true
+            } else {
+                false
+            }
+        }) {
+            return Err(Error::Internal("target busy".into()));
+        }
         return Ok(session::window());
     }
     unavailable()
@@ -194,6 +204,7 @@ pub(crate) mod session {
     pub struct State {
         pub window: Option<u32>,
         pub query_fails: bool,
+        pub query_errors_at: Vec<usize>,
         pub clipboard_count: isize,
         pub clipboard: Vec<Item>,
         pub restores: usize,
