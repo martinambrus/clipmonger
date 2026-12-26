@@ -3158,6 +3158,15 @@ impl Store {
         self.uri_epoch.fetch_add(1, Ordering::SeqCst);
         self.uri_incomplete.store(true, Ordering::SeqCst);
         let tx = write_tx(&conn).map_err(|e| db_err(&e))?;
+        // Only a clip that is there already can have a row in the search index.
+        // The index is not indexed by clip: looking for one reads all of it.
+        let replaces: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM clips WHERE id=?1)",
+                params![clip.id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(|e| db_err(&e))?;
         let inserted = tx.execute(
             "INSERT INTO clips(id, created_ms, source_app, source_os, pinned, removed, \
             preview, search_text, bytes_total, content_hash, rev_ms, rev_dev, rev_ctr, \
@@ -3240,11 +3249,13 @@ impl Store {
         if let Some(names) = uri_names {
             tx.execute("INSERT INTO uri_search(clip_id, version, parser_version, names) VALUES(?1, COALESCE((SELECT version FROM uri_payload_versions WHERE clip_id=?1),0), 3, ?2)", params![clip.id.to_string(), names]).map_err(|e| db_err(&e))?;
         }
-        tx.execute(
-            "DELETE FROM clips_fts WHERE clip_id=?1",
-            params![clip.id.to_string()],
-        )
-        .map_err(|e| db_err(&e))?;
+        if replaces {
+            tx.execute(
+                "DELETE FROM clips_fts WHERE clip_id=?1",
+                params![clip.id.to_string()],
+            )
+            .map_err(|e| db_err(&e))?;
+        }
         tx.execute(
             "INSERT INTO clips_fts(clip_id, text) VALUES(?1,?2)",
             params![clip.id.to_string(), clip.search_text],
@@ -7575,6 +7586,45 @@ mod tests {
             "repaired.txt"
         );
         let _ = std::fs::remove_dir_all(profile);
+    }
+
+    #[test]
+    fn only_a_replaced_clip_is_looked_for_in_the_search_index() {
+        let profile = unique_dir("fts-replace");
+        let store = Store::open(&profile).unwrap();
+        // The index is not indexed by clip: a delete from it reads all of it.
+        let deletes = std::sync::Arc::new(AtomicU64::new(0));
+        let seen = deletes.clone();
+        store
+            .lock()
+            .authorizer(Some(move |ctx: rusqlite::hooks::AuthContext<'_>| {
+                use rusqlite::hooks::{AuthAction, Authorization};
+                if let AuthAction::Delete { table_name } = ctx.action {
+                    if table_name == "clips_fts" {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let id = Uuid::now_v7();
+        let mut clip = sample_clip(id, "first", "first", 1);
+        store.insert_clip(&clip, &text_payloads("first")).unwrap();
+        assert_eq!(deletes.load(Ordering::SeqCst), 0);
+        clip.preview = "second".to_string();
+        clip.search_text = "second".to_string();
+        store.insert_clip(&clip, &text_payloads("second")).unwrap();
+        assert_eq!(deletes.load(Ordering::SeqCst), 1);
+        let conn = store.lock();
+        let mut rows = conn
+            .prepare("SELECT text FROM clips_fts WHERE clip_id=?1")
+            .unwrap();
+        let rows: Vec<String> = rows
+            .query_map([id.to_string()], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows, ["second"]);
     }
 
     #[test]
