@@ -236,6 +236,18 @@ pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
         )
 }
 
+/// Keep activation and text delivery together so a refused target sends nothing.
+#[cfg(any(macos_backend, test))]
+pub(super) fn type_macos_text(
+    activate: impl FnOnce() -> clipmonger_platform::types::Result<()>,
+    wait_front: impl FnOnce() -> clipmonger_platform::types::Result<()>,
+    type_text: impl FnOnce() -> clipmonger_platform::types::Result<()>,
+) -> clipmonger_platform::types::Result<()> {
+    activate()?;
+    wait_front()?;
+    type_text()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +257,67 @@ mod tests {
     } else {
         PasteMethod::CtrlShiftV
     };
+
+    #[test]
+    fn macos_typing_waits_for_frontmost_before_sending_text() {
+        use std::cell::{Cell, RefCell};
+        let front = Cell::new(false);
+        let events = RefCell::new(Vec::new());
+        type_macos_text(
+            || {
+                events.borrow_mut().push("activate");
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push("wait");
+                front.set(true);
+                Ok(())
+            },
+            || {
+                assert!(front.get(), "activation can succeed before focus changes");
+                events.borrow_mut().push("type");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(*events.borrow(), ["activate", "wait", "type"]);
+    }
+
+    #[test]
+    fn macos_typing_timeout_sends_no_text() {
+        let error = type_macos_text(
+            || Ok(()),
+            || {
+                Err(clipmonger_platform::types::Error::Denied(
+                    "target changed".into(),
+                ))
+            },
+            || panic!("a target that never comes forward must get no text"),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            clipmonger_platform::types::Error::Denied(_)
+        ));
+    }
+
+    #[test]
+    fn macos_typing_activation_failure_sends_no_text() {
+        let error = type_macos_text(
+            || {
+                Err(clipmonger_platform::types::Error::Unavailable(
+                    "target dead".into(),
+                ))
+            },
+            || panic!("no wait after activation failed"),
+            || panic!("no text after activation failed"),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            clipmonger_platform::types::Error::Unavailable(_)
+        ));
+    }
 
     #[test]
     fn macos_global_typing_preserves_rich_payloads_and_counts_characters() {
