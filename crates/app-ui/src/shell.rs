@@ -374,10 +374,10 @@ impl Shell {
                 Vec::new()
             }
             UiEvent::ExecFailed(_, error) => {
-                let message = if error.code == "unavailable" || error.code == "denied" {
+                let message = if error.code == "unavailable" {
                     strings::text("popup.paste_blocked").to_string()
                 } else {
-                    error.message
+                    strings::paste_refusal(&error.message)
                 };
                 self.on_paste_failed(message)
             }
@@ -584,8 +584,8 @@ impl Shell {
     ///   open sequence, then the error line is `msg`; open: the error line is
     ///   `msg`, nothing else.
     /// - `Bridge(ExecFailed(_, error))`: the same as `PasteFailed`, with the
-    ///   text `popup.paste_blocked` for unavailable or denied failures and
-    ///   the daemon message for other errors.
+    ///   text `popup.paste_blocked` for unavailable failures and
+    ///   the translated daemon detail for known paste refusals; other errors keep their message.
     /// - `Bridge(Error(msg))`: the error line is `msg`.
     /// - `Bridge(Status(_))`: not offline. `Bridge(Offline(_))`: offline, error
     ///   line unchanged.
