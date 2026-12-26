@@ -479,6 +479,28 @@ fn other_formats_are_named_before_new_text_removes_them() {
 }
 
 #[test]
+fn other_format_hidden_marks_are_written_out_before_new_text_removes_them() {
+    for sets in [true, false] {
+        let get = loaded(
+            "",
+            &[
+                "text/plain",
+                "text/html",
+                "application/x-\u{202e}hidden\u{200b}\u{2066}\u{feff}\u{fe0f}\u{e007f}",
+            ],
+            Some("body"),
+        );
+        let mut rig = Rig::new(sets, vec![row(1)], get);
+        rig.edit();
+        let expected = strings::text("popup.edit_formats").replace(
+            "{formats}",
+            "text/html, application/x-<U+202E>hidden<U+200B><U+2066><U+FEFF><U+FE0F><U+E007F>",
+        );
+        assert!(rig.shows(&expected), "sets={sets}: {:?}", rig.texts());
+    }
+}
+
+#[test]
 fn a_refused_save_stays_in_the_editor_with_the_draft() {
     for (code, message, sentence) in [
         (

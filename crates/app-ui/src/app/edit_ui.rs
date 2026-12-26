@@ -165,7 +165,10 @@ impl Form {
             }
         };
         if !self.other_formats.is_empty() {
-            ui.label(strings::text("popup.edit_formats").replace("{formats}", &self.other_formats));
+            ui.label(
+                strings::text("popup.edit_formats")
+                    .replace("{formats}", &visible(&self.other_formats)),
+            );
         }
         let label = ui.label(strings::text("popup.edit_text"));
         let row = ui.text_style_height(&egui::TextStyle::Body);
