@@ -81,7 +81,8 @@ pub fn secure_input_enabled() -> bool {
     os::secure_input_enabled()
 }
 
-const SECURE_INPUT_DENIED: &str =
+const SECURE_INPUT_DENIED: &str = "secure input is on (a password field or Secure Keyboard Entry)";
+const SECURE_INPUT_CLIPBOARD: &str =
     "secure input is on (a password field or Secure Keyboard Entry): press Cmd+V";
 
 /// Refuse synthetic input that macOS would drop.
@@ -468,7 +469,12 @@ impl MacPaste {
         if matches!(&pasted, Err(Error::Denied(reason))
             if reason == SECURE_INPUT_DENIED || reason == NEEDS_ACCESSIBILITY)
         {
-            return pasted.map(|()| None);
+            return pasted.map(|()| None).map_err(|error| match error {
+                Error::Denied(reason) if reason == SECURE_INPUT_DENIED => {
+                    Error::Denied(SECURE_INPUT_CLIPBOARD.to_string())
+                }
+                other => other,
+            });
         }
         let Some(saved) = saved else {
             return pasted.map(|()| None);
@@ -790,6 +796,29 @@ mod ordinary_tests {
     }
 
     #[test]
+    fn refusal_typing_never_offers_the_previous_clipboard() {
+        let saved = vec![vec![(
+            crate::mime::test_names().string,
+            b"previous".to_vec(),
+        )]];
+        let _guard = session::start(State {
+            front: true,
+            secure_input: true,
+            clipboard: saved.clone(),
+            ..State::default()
+        });
+        let error = MacPaste::new()
+            .unwrap()
+            .type_unicode("selected")
+            .unwrap_err();
+        assert!(!error.to_string().contains("Cmd+V"));
+        session::with(|s| {
+            assert_eq!(s.clipboard, saved);
+            assert_eq!(s.unicode_chunks, 0);
+        });
+    }
+
+    #[test]
     fn fix3_manual_paste_refusals_keep_the_selected_clipboard() {
         for secure in [false, true] {
             let saved = vec![vec![(
@@ -815,7 +844,10 @@ mod ordinary_tests {
                     Ok(())
                 },
             );
-            assert!(matches!(result, Err(Error::Denied(_))));
+            assert!(matches!(&result, Err(Error::Denied(_))));
+            if secure {
+                assert!(result.unwrap_err().to_string().contains("Cmd+V"));
+            }
             session::with(|s| {
                 assert_eq!(s.restores, 0);
                 assert_eq!(s.clipboard[0][0].1, b"test");

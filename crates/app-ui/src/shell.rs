@@ -366,7 +366,7 @@ impl Shell {
     fn on_bridge(&mut self, event: UiEvent) -> Vec<Effect> {
         match event {
             UiEvent::ShowPopup(push) => self.on_push(&push),
-            UiEvent::PasteFailed(message) => self.on_paste_failed(message),
+            UiEvent::PasteFailed(message) => self.on_paste_failed(strings::paste_refusal(&message)),
             UiEvent::PasteNotice(message) => {
                 if self.want.popup_open {
                     self.error = Some(message);

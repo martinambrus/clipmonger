@@ -1144,3 +1144,6 @@ draft = true
 "encryption.backup_note" = "Zálohy tejto histórie sú šifrované. Na obnovenie je potrebná ich heslová fráza."
 "encryption.restore_ask" = "Táto záloha je šifrovaná. Zadajte jej heslovú frázu."
 "encryption.restore" = "Obnoviť"
+
+"paste.macos_secure_input" = "je zapnutý zabezpečený vstup (pole hesla alebo Secure Keyboard Entry)"
+"paste.macos_secure_clipboard" = "je zapnutý zabezpečený vstup (pole hesla alebo Secure Keyboard Entry): vložte klip stlačením Cmd+V"

@@ -34,6 +34,8 @@ name = "Skúška"
 "popup.results" = { one = "{count} výsledok", few = "{count} výsledky", other = "{count} výsledkov" }
 "popup.fact_size" = "{zle}"
 "paste.manual" = "Skopírované"
+"paste.macos_secure_input" = "Zabezpečený vstup"
+"paste.macos_secure_clipboard" = "Vložte klip pomocou Cmd+V"
 "#,
     )
     .unwrap();
@@ -66,6 +68,13 @@ name = "Skúška"
     assert_eq!(strings::text("popup.loading"), "Lädt");
     assert_eq!(strings::text("popup.searching"), "Searching…");
     assert_eq!(strings::text("paste.manual"), "Skopírované");
+    for (id, translated) in [
+        ("paste.macos_secure_input", "Zabezpečený vstup"),
+        ("paste.macos_secure_clipboard", "Vložte klip pomocou Cmd+V"),
+    ] {
+        let backend_message = format!("paste.execute: denied: {}", strings::english(id));
+        assert_eq!(strings::paste_refusal(&backend_message), translated);
+    }
     assert_eq!(strings::text("no.such.id"), "no.such.id");
     assert_eq!(strings::counted("popup.results", 1), "1 výsledok");
     assert_eq!(strings::counted("popup.results", 2), "2 výsledky");
