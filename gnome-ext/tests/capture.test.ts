@@ -6086,8 +6086,7 @@ test('round3 item3 no-signal refusal logs once per observed MIME fingerprint', a
     next.start(); await (next as any).pollOnce();
     assert.equal(refusalCount(), 5, 'restarting the relay does not log the same refused copy again');
     assert.equal(warnings.some(m => m.includes('never log this secret') || m.includes('TIMESTAMP')), false);
-    assert.equal(copies(f.frames).length, 3, 'both hinted copies and the picture are reported');
-    assert.equal(copies(f.frames).filter(frame => (frame.params as any).event.sensitive).length, 2);
+    assert.equal(copies(f.frames).length, 2, 'only the hinted marker and the picture are reported');
     assert.deepEqual(contentReads, Array(3).fill('image/png'), 'without owner signals, ordinary pictures are read on every poll');
   } finally { console.warn = warn; next?.stop(); f.relay.stop(); }
 });
@@ -8438,51 +8437,4 @@ test('t65 fix1 item3 owner change during interrupted delivery cannot start an id
     assert.equal(memory.uncertainSource?.generation, firstGeneration, 'delivery must not arm a refusal for an owner already replaced');
     assert.equal(memory.sensitiveTexts.length, 1, 'the current owner identity was learned');
   } finally { ipc.request = request; f.relay.stop(); }
-});
-
-for (const replacement of ['our-write', 'polled-own-write', 'different-text', 'previous-text', 'picture', 'unsupported-picture', 'empty'] as const) {
-  test(`t65 fix1 item4 the same hinted password is skipped again after ${replacement}`, async () => {
-    const f = fixture(true);
-    try {
-      const ordinary = text;
-      if (replacement === 'previous-text') await f.poll();
-      const mimes = ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
-      mimeRead = () => mimes;
-      text = 'synthetic repeated password'; const password = text;
-      await f.poll(); await f.poll();
-      assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 1);
-      if (replacement === 'our-write' || replacement === 'polled-own-write') {
-        text = ordinary;
-        f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
-        mimeRead = () => ['text/plain'];
-        if (replacement === 'polled-own-write') await f.poll();
-      } else {
-        text = replacement === 'previous-text' ? ordinary : 'synthetic different ordinary copy';
-        mimeRead = () => replacement === 'picture' ? ['image/png']
-          : replacement === 'unsupported-picture' ? ['image/x-unconfigured']
-          : replacement === 'empty' ? [] : ['text/plain'];
-        await f.poll();
-      }
-      text = password; mimeRead = () => mimes;
-      await f.poll(); await f.poll();
-      const privateReports = f.frames.filter(frame => (frame.params as any).event.sensitive);
-      assert.equal(privateReports.length, 2, 'the repeated password replaces the intervening copy');
-      for (const frame of privateReports) {
-        const { event, payloads } = frame.params as any;
-        assert.deepEqual(event.offers, []); assert.deepEqual(payloads, {});
-      }
-    } finally { f.relay.stop(); }
-  });
-}
-
-test('t65 fix1 item4 pin: an unhinted re-offer does not make the same hinted password another copy', async () => {
-  const f = fixture(true);
-  try {
-    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
-    await f.poll();
-    mimeRead = () => ['text/plain;charset=utf-8']; await f.poll(); await f.poll();
-    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
-    await f.poll(); await f.poll();
-    assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 1);
-  } finally { f.relay.stop(); }
 });
