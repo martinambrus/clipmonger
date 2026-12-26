@@ -21,16 +21,17 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSE_EVENT_FLAGS, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, FindWindowExW, GetAncestor, GetMessageW, GetSystemMetrics, IsWindowVisible,
-    KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
-    WindowFromPoint, GA_ROOT, HC_ACTION, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-    SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SYSTEM_METRICS_INDEX, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    CallNextHookEx, FindWindowExW, GetAncestor, GetCursorPos, GetMessageW, GetSystemMetrics,
+    IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+    UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HC_ACTION, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SYSTEM_METRICS_INDEX, WH_MOUSE_LL, WM_APP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
+    XBUTTON2,
 };
 
-use super::machine::{absolute, physical, Action, Button, Input, Point, Step};
+use super::machine::{absolute, physical, place, Action, Button, Input, Point, Step};
 use super::{look, Core, Desktop, Event, Fronted, Held, Press};
 use crate::window_rect::SHELL_CLASSES;
 
@@ -248,10 +249,20 @@ fn kill(timer: &mut Option<(usize, u64)>) {
     }
 }
 
-/// Injects the steps as one batch, which other input cannot split.
+fn pointer() -> Option<Point> {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: `at` is writable.
+    (unsafe { GetCursorPos(&raw mut at) } != 0).then_some(Point { x: at.x, y: at.y })
+}
+
+/// Injects the steps as one batch, which other input cannot split, each at the
+/// point where it happened.
 fn send(steps: &[Step]) -> bool {
     let swapped = metric(SM_SWAPBUTTON) != 0;
-    let inputs: Vec<INPUT> = steps.iter().map(|&step| input(step, swapped)).collect();
+    let inputs: Vec<INPUT> = place(steps, pointer())
+        .into_iter()
+        .map(|step| input(step, swapped))
+        .collect();
     inject(&inputs)
 }
 
