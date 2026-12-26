@@ -7,6 +7,7 @@ use clipmonger_core::runtime_log;
 use clipmonger_core::store::ClipFacts;
 
 const ENTRIES: &[(&str, &str)] = &[
+    ("paste.macos_accessibility_clipboard", "needs Accessibility permission: turn Clipmonger on in System Settings > Privacy & Security > Accessibility (macOS 12 and older: System Preferences > Security & Privacy > Privacy > Accessibility); press Cmd+V to paste the selected clip"),
     ("paste.macos_secure_input", "secure input is on (a password field or Secure Keyboard Entry)"),
     ("paste.macos_secure_clipboard", "secure input is on (a password field or Secure Keyboard Entry): press Cmd+V"),
     ("config.ui_locale", "Language"),
@@ -2402,7 +2403,11 @@ pub fn counted<N: std::fmt::Display>(id: &str, count: N) -> String {
 /// Translate known backend refusal details while preserving unknown diagnostics.
 #[must_use]
 pub fn paste_refusal(message: &str) -> String {
-    for id in ["paste.macos_secure_input", "paste.macos_secure_clipboard"] {
+    for id in [
+        "paste.macos_secure_input",
+        "paste.macos_secure_clipboard",
+        "paste.macos_accessibility_clipboard",
+    ] {
         if message == english(id) || message.ends_with(&format!(": {}", english(id))) {
             return text(id).to_string();
         }
@@ -2494,7 +2499,11 @@ mod paste_refusal_tests {
 
     #[test]
     fn known_paste_refusals_use_the_catalog_and_unknown_details_survive() {
-        for id in ["paste.macos_secure_input", "paste.macos_secure_clipboard"] {
+        for id in [
+            "paste.macos_secure_input",
+            "paste.macos_secure_clipboard",
+            "paste.macos_accessibility_clipboard",
+        ] {
             assert_eq!(
                 paste_refusal(&format!("paste.execute: denied: {}", english(id))),
                 text(id)
