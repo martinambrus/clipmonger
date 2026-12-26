@@ -143,15 +143,13 @@ pub fn name_prefix(shown: &str, max: usize) -> &str {
 
 fn push_visible(shown: &mut String, c: char) {
     if c.is_control()
-        // Unicode Default_Ignorable_Code_Point and Cf, plus line separators.
+        // Unicode default ignorables and hidden format marks, plus line separators.
         || matches!(c,
-            '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}'
-            | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{115f}'..='\u{1160}'
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}'
             | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
             | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}'
-            | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
     {
         let _ = write!(shown, "<U+{:04X}>", u32::from(c));
@@ -263,17 +261,35 @@ mod tests {
     }
 
     #[test]
-    fn unicode_default_ignorables_and_format_characters_are_written_out() {
-        // Unicode 17.0.0: Default_Ignorable_Code_Point and General_Category=Cf.
+    fn visible_format_signs_pass_through_unchanged() {
         let ranges = [
-            (0x00ad, 0x00ad),
-            (0x034f, 0x034f),
             (0x0600, 0x0605),
-            (0x061c, 0x061c),
             (0x06dd, 0x06dd),
             (0x070f, 0x070f),
             (0x0890, 0x0891),
             (0x08e2, 0x08e2),
+            (0x110bd, 0x110bd),
+            (0x110cd, 0x110cd),
+            (0x13430, 0x1343f),
+        ];
+        for (start, end) in ranges {
+            for point in start..=end {
+                let sign = char::from_u32(point).unwrap();
+                let text = format!("a{sign}b");
+                assert_eq!(super::visible(&text), text, "U+{point:04X}");
+                assert_eq!(visible_name(&text), text, "U+{point:04X}");
+                assert_eq!(super::visible_lines(&text), text, "U+{point:04X}");
+            }
+        }
+    }
+
+    #[test]
+    fn unicode_default_ignorables_and_hidden_format_marks_are_written_out() {
+        // Unicode 17.0.0: default ignorables and Cf, excluding visible signs.
+        let ranges = [
+            (0x00ad, 0x00ad),
+            (0x034f, 0x034f),
+            (0x061c, 0x061c),
             (0x115f, 0x1160),
             (0x17b4, 0x17b5),
             (0x180b, 0x180f),
@@ -285,9 +301,6 @@ mod tests {
             (0xfeff, 0xfeff),
             (0xffa0, 0xffa0),
             (0xfff0, 0xfffb),
-            (0x110bd, 0x110bd),
-            (0x110cd, 0x110cd),
-            (0x13430, 0x1343f),
             (0x1bca0, 0x1bca3),
             (0x1d173, 0x1d17a),
             (0xe0000, 0xe0fff),
