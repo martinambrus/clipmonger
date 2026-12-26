@@ -182,6 +182,9 @@ struct PopupFrame {
     scale: f32,
     /// Top-left, unknown where the compositor places the popup (Wayland).
     pos: Option<(i32, i32)>,
+    /// Pointer the popup was placed from. `pos` is clamped for `size`, which
+    /// before the first measure is an estimate: a shorter popup may go lower.
+    pointer: Option<(i32, i32)>,
     size: (i32, i32),
     /// Top edge the height is measured from, for popups that open at the cursor.
     top: Option<i32>,
@@ -2206,6 +2209,7 @@ impl PopupApp {
             work,
             scale,
             pos,
+            pointer: desktop.cursor,
             size: desktop.popup_physical_size,
             top,
             over,
@@ -2311,7 +2315,10 @@ impl PopupApp {
             frame.pos = Some(match (frame.spot, frame.over) {
                 (Some(spot), _) => placement::place(cursor, spot, &[frame.work], frame.size),
                 (None, Some(window)) => placement::over_window(window, frame.work, frame.size),
-                (None, None) => placement::place(self.placement, pos, &[frame.work], frame.size),
+                (None, None) => {
+                    let from = frame.pointer.unwrap_or(pos);
+                    placement::place(self.placement, from, &[frame.work], frame.size)
+                }
             });
         }
         frame.send(ctx);
