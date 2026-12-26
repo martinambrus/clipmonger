@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     XBUTTON2,
 };
 
-use super::machine::{absolute, physical, place, Action, Button, Input, Point, Step};
+use super::machine::{absolute, physical, place, Action, Button, Input, Point, ReplayKind, Step};
 use super::{look, Core, Desktop, Event, Fronted, Held, Press};
 use crate::window_rect::SHELL_CLASSES;
 
@@ -123,6 +123,31 @@ fn metric(index: SYSTEM_METRICS_INDEX) -> i32 {
     unsafe { GetSystemMetrics(index) }
 }
 
+/// Keep dispatching hook callbacks without blocking the shutdown deadline.
+fn read_message(msg: &mut MSG, stopping: bool, events: &impl Fn(Event)) {
+    if stopping {
+        // SAFETY: `msg` is writable. Peek also dispatches hook callbacks,
+        // even when there is no posted message to retrieve.
+        if unsafe { PeekMessageW(msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
+            msg.message = WM_RUN;
+            thread::sleep(Duration::from_millis(1));
+        }
+    } else {
+        // SAFETY: `msg` is writable. The hook callback runs inside this call.
+        let got = unsafe { GetMessageW(msg, null_mut(), 0, 0) };
+        if got <= 0 {
+            if got < 0 {
+                events(Event::Failed {
+                    operation: "message_loop",
+                    class: "failed",
+                });
+            }
+            // Quit must hand back pending input through the same pump.
+            msg.message = WM_STOP;
+        }
+    }
+}
+
 fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static str>>) {
     crate::pointer::init_thread();
     // SAFETY: MSG is plain data, valid when zeroed.
@@ -152,27 +177,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
     let mut stopping: Option<Instant> = None;
     let mut replay_reported = false;
     loop {
-        if stopping.is_some() {
-            // SAFETY: `msg` is writable. Peek also dispatches hook callbacks,
-            // even when there is no posted message to retrieve.
-            if unsafe { PeekMessageW(&raw mut msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
-                msg.message = WM_RUN;
-                thread::sleep(Duration::from_millis(1));
-            }
-        } else {
-            // SAFETY: `msg` is writable. The hook callback runs inside this call.
-            let got = unsafe { GetMessageW(&raw mut msg, null_mut(), 0, 0) };
-            if got <= 0 {
-                if got < 0 {
-                    events(Event::Failed {
-                        operation: "message_loop",
-                        class: "failed",
-                    });
-                }
-                // Quit must hand back pending input through the same pump.
-                msg.message = WM_STOP;
-            }
-        }
+        read_message(&mut msg, stopping.is_some(), events);
         match msg.message {
             WM_TIMER => {
                 if let Some((id, press)) = timer {
@@ -206,15 +211,15 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                     timer = Some((id, press));
                 }
                 Action::CancelDelay => kill(&mut timer),
-                Action::Replay(_, steps) => {
-                    if !send(&steps) && !replay_reported {
+                Action::Replay(kind, steps) => {
+                    let sent = send(kind, &steps);
+                    if !sent && !replay_reported {
                         replay_reported = true;
                         events(Event::Failed {
                             operation: "replay",
                             class: "blocked",
                         });
                     }
-                    with_core(Core::sent);
                 }
                 Action::Open(at) => {
                     // This process then has the last input, so it may set the
@@ -269,25 +274,30 @@ fn pointer() -> Option<Point> {
 
 /// Injects the steps as one batch, which other input cannot split, each at the
 /// point where it happened.
-fn send(steps: &[Step]) -> bool {
+fn send(kind: ReplayKind, steps: &[Step]) -> bool {
     let swapped = metric(SM_SWAPBUTTON) != 0;
-    let inputs: Vec<INPUT> = place(steps, pointer())
-        .into_iter()
+    let placed = place(steps, pointer());
+    let inputs: Vec<INPUT> = placed
+        .iter()
+        .copied()
         .map(|step| input(step, swapped))
         .collect();
     with_core(|core| core.expect_replay(inputs.len()));
-    inject(&inputs)
+    let sent = inject(&inputs);
+    with_core(|core| core.replay_result(kind, &placed, sent));
+    sent == inputs.len()
 }
 
-fn inject(inputs: &[INPUT]) -> bool {
+fn inject(inputs: &[INPUT]) -> usize {
     let (Ok(count), Ok(size)) = (
         u32::try_from(inputs.len()),
         i32::try_from(size_of::<INPUT>()),
     ) else {
-        return false;
+        return 0;
     };
     // SAFETY: `inputs` holds `count` initialised elements of the size given.
-    unsafe { SendInput(count, inputs.as_ptr(), size) == count }
+    let sent = unsafe { SendInput(count, inputs.as_ptr(), size) };
+    usize::try_from(sent).unwrap_or_default()
 }
 
 fn mouse_input(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS, tag: usize) -> INPUT {

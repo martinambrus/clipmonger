@@ -12,7 +12,7 @@ mod shutdown;
 
 use std::collections::VecDeque;
 
-use machine::{physical, Action, Button, Input, Machine, Point, State};
+use machine::{physical, Action, Button, Input, Machine, Point, ReplayKind, State, Step};
 
 #[cfg(windows)]
 pub use hook::{bring_to_front, install, Hook};
@@ -174,6 +174,53 @@ impl Core {
 
     pub fn sent(&mut self) {
         self.machine.sent();
+    }
+
+    pub fn replay_result(&mut self, kind: ReplayKind, steps: &[Step], sent: usize) {
+        let sent = sent.min(steps.len());
+        self.unseen_replay = self.unseen_replay.saturating_sub(steps.len() - sent);
+        if sent == steps.len() {
+            self.sent();
+            return;
+        }
+        self.machine.cancelled();
+        let up = Step::Up(Button::Right);
+        let down = Step::Down(Button::Right);
+        let missing = &steps[sent..];
+        if missing.contains(&down) && !missing.contains(&up) && !self.discard_following_release() {
+            let origin = steps
+                .iter()
+                .find_map(|step| match step {
+                    Step::MoveTo(at) => Some(*at),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            self.machine.consume_press(origin);
+        }
+        if kind != ReplayKind::LostRelease && !missing.contains(&down) && missing.contains(&up) {
+            self.pending.push_front(self.machine.repair_release());
+        }
+    }
+
+    /// Input already swallowed behind a refused press must not replay a lone
+    /// release. A later press supersedes a release that never arrived.
+    fn discard_following_release(&mut self) -> bool {
+        let mut accounted = false;
+        let mut kept = VecDeque::new();
+        while let Some(action) = self.pending.pop_front() {
+            if let Action::Replay(_, steps) = &action {
+                if !accounted && steps.contains(&Step::Down(Button::Right)) {
+                    accounted = true;
+                } else if !accounted && steps.contains(&Step::Up(Button::Right)) {
+                    self.machine.cancelled();
+                    accounted = true;
+                    continue;
+                }
+            }
+            kept.push_back(action);
+        }
+        self.pending = kept;
+        accounted
     }
 
     /// No new holds; a held press goes back to programs.
@@ -366,6 +413,111 @@ mod tests {
         assert!(core.mouse(UP, AT, Press::default()));
         assert_eq!(actions(&mut core), [Action::ReleaseSwallowed]);
         assert!(!core.owes_release());
+    }
+
+    #[test]
+    fn rejected_stop_replay_swallows_the_matching_release() {
+        for sent in 0..2 {
+            let mut core = ready();
+            press(&mut core, OTHER);
+            actions(&mut core);
+            core.stop();
+            let queued = actions(&mut core);
+            let Action::Replay(_, steps) = &queued[1] else {
+                panic!("expected a held press")
+            };
+            core.expect_replay(steps.len());
+            core.replay_result(ReplayKind::Press, steps, sent);
+            for _ in 0..sent {
+                core.replay_seen();
+            }
+            assert_eq!(
+                core.unseen_replay(),
+                0,
+                "refused input is not awaiting delivery"
+            );
+            assert!(core.owes_release());
+            assert!(core.mouse(UP, AT, Press::default()));
+            assert!(!core.owes_release());
+            assert_eq!(actions(&mut core), [Action::ReleaseSwallowed]);
+        }
+    }
+
+    #[test]
+    fn rejected_press_drops_a_release_already_queued_behind_it() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        core.stop();
+        let queued = actions(&mut core);
+        let Action::Replay(_, steps) = &queued[1] else {
+            panic!("expected a held press")
+        };
+        assert!(core.mouse(UP, AT, Press::default()));
+        core.expect_replay(steps.len());
+        core.replay_result(ReplayKind::Press, steps, 0);
+        assert!(
+            actions(&mut core).is_empty(),
+            "a release without a delivered press must never replay"
+        );
+        assert!(!core.owes_release());
+    }
+
+    #[test]
+    fn partly_inserted_click_repairs_the_missing_release() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        assert!(core.mouse(UP, AT, Press::default()));
+        actions(&mut core);
+        let steps = [Step::Down(Button::Right), Step::Up(Button::Right)];
+        core.expect_replay(steps.len());
+        core.replay_result(ReplayKind::Click, &steps, 1);
+        core.replay_seen();
+        assert_eq!(core.unseen_replay(), 0);
+        assert_eq!(
+            actions(&mut core),
+            [Action::Replay(
+                ReplayKind::LostRelease,
+                vec![Step::Up(Button::Right)]
+            )]
+        );
+    }
+
+    #[test]
+    fn rejected_queued_release_gets_one_repair_attempt() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        core.stop();
+        let queued = actions(&mut core);
+        let Action::Replay(_, steps) = &queued[1] else {
+            panic!("expected a held press")
+        };
+        assert!(core.mouse(UP, AT, Press::default()));
+        core.expect_replay(steps.len());
+        core.replay_result(ReplayKind::Press, steps, steps.len());
+        for _ in steps {
+            core.replay_seen();
+        }
+        assert!(matches!(
+            actions(&mut core).as_slice(),
+            [Action::Replay(ReplayKind::Queued, _)]
+        ));
+        let release = [Step::Up(Button::Right)];
+        core.expect_replay(1);
+        core.replay_result(ReplayKind::Queued, &release, 0);
+        assert_eq!(core.unseen_replay(), 0);
+        assert_eq!(
+            actions(&mut core),
+            [Action::Replay(ReplayKind::LostRelease, release.to_vec())]
+        );
+        core.expect_replay(1);
+        core.replay_result(ReplayKind::LostRelease, &release, 0);
+        assert!(
+            actions(&mut core).is_empty(),
+            "a refused repair must not retry forever"
+        );
     }
 
     const UP: Input = Input::Up(Button::Right);

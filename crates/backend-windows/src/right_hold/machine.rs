@@ -212,6 +212,24 @@ impl Machine {
         self.outstanding = self.outstanding.saturating_sub(1);
     }
 
+    /// Retire a refused replay without crediting its input as delivered.
+    pub fn cancelled(&mut self) {
+        self.outstanding = self.outstanding.saturating_sub(1);
+    }
+
+    /// A replayed press was refused and its physical release is still due.
+    pub fn consume_press(&mut self, origin: Point) {
+        if self.state == State::Passing {
+            self.state = State::Opened { origin };
+        }
+    }
+
+    /// Finish a click whose press was inserted but whose release was refused.
+    pub fn repair_release(&mut self) -> Action {
+        self.outstanding += 1;
+        Action::Replay(ReplayKind::LostRelease, vec![Step::Up(Button::Right)])
+    }
+
     /// Hand back a press still waiting for its delay. An opened hold remains
     /// consumed, so the hook must keep swallowing its release during shutdown.
     pub fn stop(&mut self) -> Vec<Action> {
@@ -658,41 +676,39 @@ mod tests {
 
     #[test]
     fn stopping_a_withheld_press_replays_before_an_early_release() {
-        for mut m in [held()] {
-            assert_eq!(
-                m.stop(),
-                vec![
-                    Action::CancelDelay,
-                    replay(ReplayKind::Press, &[Step::MoveTo(O), Step::Down(R)])
-                ]
-            );
-            assert_eq!(m.state(), State::Passing);
-            assert_eq!(
-                m.mouse(Input::Up(R), at(2, 1), false),
-                swallow(vec![replay(
-                    ReplayKind::Queued,
-                    &[Step::MoveTo(at(2, 1)), Step::Up(R)]
-                )])
-            );
-            m.sent();
-            m.sent();
-            assert_eq!(m.outstanding, 0);
-            assert_eq!(m.state(), State::Idle);
-        }
+        let mut m = held();
+        assert_eq!(
+            m.stop(),
+            vec![
+                Action::CancelDelay,
+                replay(ReplayKind::Press, &[Step::MoveTo(O), Step::Down(R)])
+            ]
+        );
+        assert_eq!(m.state(), State::Passing);
+        assert_eq!(
+            m.mouse(Input::Up(R), at(2, 1), false),
+            swallow(vec![replay(
+                ReplayKind::Queued,
+                &[Step::MoveTo(at(2, 1)), Step::Up(R)]
+            )])
+        );
+        m.sent();
+        m.sent();
+        assert_eq!(m.outstanding, 0);
+        assert_eq!(m.state(), State::Idle);
     }
 
     #[test]
     fn stopping_a_withheld_press_returns_it_before_hook_removal() {
-        for mut m in [held()] {
-            let actions = m.stop();
-            assert_eq!(replayed(&actions), [Step::MoveTo(O), Step::Down(R)]);
-            m.sent();
-            assert_eq!(m.state(), State::Passing);
-            assert!(m.stop().is_empty(), "the press is replayed only once");
-            assert!(m.delay_elapsed(1).is_empty(), "a stopped delay cannot open");
-            assert_eq!(m.mouse(Input::Up(R), at(1, 1), false), pass());
-            assert_eq!(m.state(), State::Idle);
-        }
+        let mut m = held();
+        let actions = m.stop();
+        assert_eq!(replayed(&actions), [Step::MoveTo(O), Step::Down(R)]);
+        m.sent();
+        assert_eq!(m.state(), State::Passing);
+        assert!(m.stop().is_empty(), "the press is replayed only once");
+        assert!(m.delay_elapsed(1).is_empty(), "a stopped delay cannot open");
+        assert_eq!(m.mouse(Input::Up(R), at(1, 1), false), pass());
+        assert_eq!(m.state(), State::Idle);
     }
 
     #[test]
