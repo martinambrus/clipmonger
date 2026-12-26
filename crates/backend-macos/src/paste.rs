@@ -184,6 +184,16 @@ fn content_hash(bytes: &[u8]) -> u64 {
     clipmonger_core::hash::fnv1a64(bytes)
 }
 
+/// A program can stay in front while its focused window changes.
+fn select_pasted_with(
+    count: usize,
+    mut ready: impl FnMut(Duration) -> bool,
+    mut still: impl FnMut() -> bool,
+    press: impl FnMut(usize) -> Result<()>,
+) -> usize {
+    select_back(count, |wait| ready(wait) && still(), press)
+}
+
 /// macOS paste engine (`ClipboardRestore`).
 pub struct MacPaste {
     method: PasteMethod,
@@ -195,7 +205,8 @@ pub struct MacPaste {
 
 impl MacPaste {
     /// Ask `still` right before writing the clipboard for a paste and again
-    /// before pasting or typing; on a no, do nothing further.
+    /// before pasting or typing and each select-back chunk; on a no, do
+    /// nothing further.
     #[must_use]
     pub fn with_still(mut self, still: Box<dyn Fn() -> bool + Send>) -> Self {
         self.still = Some(still);
@@ -223,7 +234,7 @@ impl MacPaste {
         }
     }
 
-    /// Shift+Left over the pasted text while `pid` stays in front.
+    /// Shift+Left while `pid` and the bound window stay focused.
     fn select_pasted(&self, pid: i32) {
         let Some(count) = self.select_back else {
             return;
@@ -236,11 +247,12 @@ impl MacPaste {
             }],
             key: keys::KVK_LEFT,
         };
-        select_back(
+        select_pasted_with(
             count,
             |wait| {
                 wait_modifiers_released(wait).is_ok() && MacForeground::focused_pid() == Some(pid)
             },
+            || self.check_still().is_ok(),
             |presses| {
                 input_allowed()?;
                 for _ in 0..presses {
@@ -478,6 +490,61 @@ impl PasteEngine for MacPaste {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_back_refuses_another_window_of_the_same_program() {
+        let target_pid = 7;
+        let focused_pid = 7;
+        let sent = select_pasted_with(
+            5,
+            |_| focused_pid == target_pid,
+            || false,
+            |_| panic!("the other window must get no Shift+Left"),
+        );
+        assert_eq!(sent, 0);
+    }
+
+    #[test]
+    fn select_back_stops_when_window_changes_between_chunks() {
+        use clipmonger_platform::select_back::CHUNK;
+        use std::cell::Cell;
+        let window_kept = Cell::new(true);
+        let mut chunks = Vec::new();
+        let sent = select_pasted_with(
+            2 * CHUNK + 3,
+            |_| true,
+            || window_kept.get(),
+            |n| {
+                chunks.push(n);
+                window_kept.set(false);
+                Ok(())
+            },
+        );
+        assert_eq!(sent, CHUNK);
+        assert_eq!(chunks, [CHUNK]);
+    }
+
+    #[test]
+    fn select_back_with_a_kept_window_selects_every_chunk() {
+        use clipmonger_platform::select_back::{CHUNK, FIRST_WAIT, NEXT_WAIT};
+        let mut waits = Vec::new();
+        let mut chunks = Vec::new();
+        let sent = select_pasted_with(
+            CHUNK + 3,
+            |wait| {
+                waits.push(wait);
+                true
+            },
+            || true,
+            |n| {
+                chunks.push(n);
+                Ok(())
+            },
+        );
+        assert_eq!(sent, CHUNK + 3);
+        assert_eq!(waits, [FIRST_WAIT, NEXT_WAIT]);
+        assert_eq!(chunks, [CHUNK, 3]);
+    }
 
     #[test]
     fn primary_payload_prefers_text() {
