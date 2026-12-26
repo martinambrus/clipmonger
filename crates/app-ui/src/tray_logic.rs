@@ -9,7 +9,7 @@ use clipmonger_platform::types::{TrayEvent, TrayState};
 use uuid::Uuid;
 
 use crate::config_model::ExtensionUpdate;
-use crate::macro_text::visible_name;
+use crate::macro_text::{name_prefix, visible_name};
 use crate::permanents::needs_clip;
 use crate::strings;
 
@@ -360,7 +360,7 @@ fn menu_label(name: &str) -> String {
     if line.chars().count() <= MENU_LABEL_CHARS {
         return line;
     }
-    let mut cut: String = line.chars().take(MENU_LABEL_CHARS - 1).collect();
+    let mut cut = name_prefix(&line, MENU_LABEL_CHARS - 1).to_string();
     cut.push('…');
     cut
 }

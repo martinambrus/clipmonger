@@ -119,6 +119,28 @@ pub fn visible_name(text: &str) -> String {
     shown
 }
 
+/// A prefix of a [`visible_name`] result, at most `max` characters long.
+/// A subdivision flag stays whole so its tags never lose their flag.
+#[must_use]
+pub fn name_prefix(shown: &str, max: usize) -> &str {
+    let end = shown
+        .char_indices()
+        .nth(max)
+        .map_or(shown.len(), |(at, _)| at);
+    let prefix = &shown[..end];
+    let Some(flag) = prefix.rfind('\u{1f3f4}') else {
+        return prefix;
+    };
+    if shown[end..].starts_with(|c| matches!(c, '\u{e0061}'..='\u{e007a}' | '\u{e007f}'))
+        && prefix[flag + '\u{1f3f4}'.len_utf8()..]
+            .chars()
+            .all(|c| matches!(c, '\u{e0061}'..='\u{e007a}'))
+    {
+        return &prefix[..flag];
+    }
+    prefix
+}
+
 fn push_visible(shown: &mut String, c: char) {
     if c.is_control()
         || matches!(c,
