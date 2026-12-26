@@ -110,6 +110,24 @@ pub(crate) fn look(desktop: &impl Desktop, at: Point) -> Press {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ReplayProgress {
+    Expected(usize),
+    Finished(usize),
+}
+
+/// Count inserted input before waiting for its callbacks, discounting refusals.
+pub(super) fn replay(
+    count: usize,
+    mut progress: impl FnMut(ReplayProgress),
+    inject: impl FnOnce() -> usize,
+) -> bool {
+    progress(ReplayProgress::Expected(count));
+    let sent = inject();
+    progress(ReplayProgress::Finished(sent));
+    sent == count
+}
+
 /// The hook's state, without the operating system.
 pub(crate) struct Core {
     machine: Machine,
@@ -196,12 +214,26 @@ impl Core {
         self.pending.extend(actions);
     }
 
+    pub fn replay_progress(&mut self, kind: ReplayKind, steps: &[Step], progress: ReplayProgress) {
+        match progress {
+            ReplayProgress::Expected(count) => self.expect_replay(count),
+            ReplayProgress::Finished(sent) => self.replay_result(kind, steps, sent),
+        }
+    }
+
     pub fn expect_replay(&mut self, count: usize) {
         self.unseen_replay += count;
     }
 
     pub fn stop_finished(&mut self) {
         self.unseen_replay = 0;
+    }
+
+    pub fn injected(&mut self, replay: bool) -> bool {
+        if replay {
+            self.replay_seen();
+        }
+        false
     }
 
     pub fn replay_seen(&mut self) {
@@ -694,6 +726,29 @@ mod tests {
             false,
             core.unseen_replay()
         ));
+    }
+
+    #[test]
+    fn fix2_replay_counts_inserted_events_and_callbacks_but_not_refusals() {
+        for sent in 0..=2 {
+            let mut core = ready();
+            let steps = [Step::MoveTo(AT), Step::MoveTo(AT)];
+            assert_eq!(
+                replay(
+                    steps.len(),
+                    |progress| core.replay_progress(ReplayKind::Queued, &steps, progress),
+                    || sent
+                ),
+                sent == 2
+            );
+            assert_eq!(core.unseen_replay(), sent);
+            assert!(!core.injected(false));
+            assert_eq!(core.unseen_replay(), sent);
+            for _ in 0..sent {
+                assert!(!core.injected(true));
+            }
+            assert_eq!(core.unseen_replay(), 0);
+        }
     }
 
     const UP: Input = Input::Up(Button::Right);

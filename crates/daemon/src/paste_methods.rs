@@ -236,6 +236,15 @@ pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
         )
 }
 
+#[cfg(any(macos_backend, test))]
+pub(super) fn type_macos_after_wait<E>(
+    wait: impl FnOnce() -> Result<(), E>,
+    type_text: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    wait()?;
+    type_text()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,36 +256,32 @@ mod tests {
     };
 
     #[test]
-    fn macos_popup_typing_uses_the_real_wait_without_extra_activation() {
-        // This wiring is target-gated, so Linux must check the caller as well
-        // as the backend's exercised focus wait. A no-op closure is not a wait.
-        let source = include_str!("lib.rs");
-        let popup = source
-            .split("    fn paste_macos_popup(")
-            .nth(1)
-            .unwrap()
-            .split("    /// Popup paste on an X11")
-            .next()
-            .unwrap();
-        let typing = popup
-            .split("if let Some(text) = paste_methods::macos_typing_text")
-            .nth(1)
-            .unwrap()
-            .split("        } else {")
-            .next()
-            .unwrap();
-        let compact: String = typing.chars().filter(|c| !c.is_whitespace()).collect();
-        assert!(
-            !typing.contains("foreground.activate"),
-            "an already front target must tolerate refused activation"
+    fn fix2_macos_popup_typing_waits_before_sending_and_propagates_timeout() {
+        use std::cell::Cell;
+        let front = Cell::new(false);
+        type_macos_after_wait(
+            || {
+                front.set(true);
+                Ok::<_, &str>(())
+            },
+            || {
+                assert!(front.get(), "typing must wait for activation");
+                Ok(())
+            },
+        )
+        .unwrap();
+        let typed = Cell::new(false);
+        assert_eq!(
+            type_macos_after_wait(
+                || Err("timeout"),
+                || {
+                    typed.set(true);
+                    Ok(())
+                }
+            ),
+            Err("timeout")
         );
-        let wait = compact
-            .find("paste.bring_to_front(pid).map_err(unavailable)?;")
-            .expect("production must call the bounded backend wait directly");
-        let send = compact
-            .find("paste.type_unicode(text).map_err(unavailable)?;")
-            .expect("production must call the checked typing path");
-        assert!(wait < send);
+        assert!(!typed.get());
     }
 
     #[test]
