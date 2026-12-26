@@ -240,3 +240,182 @@ fn an_import_summary_writes_out_marks_in_everything_the_file_named() {
     }
     assert_no_marks(&shown);
 }
+
+#[test]
+fn import_details_write_out_marks_in_paths_and_errors() {
+    let window = window("databases");
+    window.state.lock().unwrap().transfer.checked = Some(crate::transfer_panel::Checked {
+        request: Request::Plan {
+            path: "/✔\u{fe0f}\u{202e}.zip".into(),
+            settings: true,
+        },
+        reply: json!({"settings_error": {"message": "bad ✔\u{fe0f}\u{200b}"}}),
+    });
+    let shown = window.texts();
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("/✔<U+FE0F><U+202E>.zip")),
+        "{shown:#?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("bad ✔<U+FE0F><U+200B>")),
+        "{shown:#?}"
+    );
+}
+
+#[test]
+fn import_details_write_out_marks_in_scalar_and_list_values() {
+    let window = window("databases");
+    window.state.lock().unwrap().transfer.checked = Some(crate::transfer_panel::Checked {
+        request: Request::CheckSettings {
+            path: "/settings.toml".into(),
+        },
+        reply: json!({"changes": [
+            {"key": "backup.path", "old": "old\u{202e}", "new": "✔\u{fe0f}"},
+            {"key": "privacy.only_programs", "removed": [{"value": "a\u{200b}"}],
+             "added": [{"value": "✔\u{fe0f}"}]}
+        ]}),
+    });
+    let shown = window.texts();
+    for part in ["old<U+202E>", "✔<U+FE0F>", "a<U+200B>"] {
+        assert!(
+            shown.iter().any(|text| text.contains(part)),
+            "{part}: {shown:#?}"
+        );
+    }
+    assert_no_marks(&shown);
+}
+
+const EXTERNAL: &str = "file✔\u{fe0f}\u{202e}";
+const EXTERNAL_SHOWN: &str = "file✔<U+FE0F><U+202E>";
+
+fn assert_external(shown: &[String]) {
+    assert!(
+        shown.iter().any(|text| text.contains(EXTERNAL_SHOWN)),
+        "{shown:#?}"
+    );
+    assert!(
+        !shown.iter().any(|text| text.contains(EXTERNAL)),
+        "{shown:#?}"
+    );
+}
+
+#[test]
+fn sibling_display_writes_out_marks_in_export_paths_and_outcomes() {
+    use crate::transfer_panel::Outcome;
+    let requests = [
+        Request::ExportSettings {
+            path: EXTERNAL.into(),
+            overwrite: false,
+        },
+        Request::Export {
+            path: EXTERNAL.into(),
+            history: true,
+            permanents: Permanents::All,
+            settings: true,
+            sources: false,
+            overwrite: false,
+        },
+    ];
+    for request in requests {
+        let window = window("databases");
+        window.state.lock().unwrap().transfer.overwrite = Some(request.clone());
+        assert_external(&window.texts());
+        let settings = matches!(request, Request::ExportSettings { .. });
+        for outcome in [
+            Outcome::Done(request, json!({})),
+            Outcome::Failed(EXTERNAL.into()),
+            Outcome::Cancelled(EXTERNAL.into()),
+        ] {
+            let mut state = window.state.lock().unwrap();
+            state.transfer.overwrite = None;
+            state.transfer.export_outcome = Some((settings, outcome));
+            drop(state);
+            assert_external(&window.texts());
+        }
+    }
+}
+
+#[test]
+fn sibling_display_writes_out_marks_in_settings_notices_errors_and_profile_paths() {
+    for field in ["notice", "error", "profile", "health"] {
+        let window = window("databases");
+        let mut state = window.state.lock().unwrap();
+        match field {
+            "notice" => state.load_notice = Some(EXTERNAL.into()),
+            "error" => state.error = EXTERNAL.into(),
+            "profile" => state.profile = EXTERNAL.into(),
+            _ => state.db_info = Some(json!({"health": "corrupt", "health_detail": EXTERNAL})),
+        }
+        drop(state);
+        assert_external(&window.texts());
+    }
+}
+
+#[test]
+fn sibling_display_writes_out_marks_in_reset_and_field_errors() {
+    let window = window("Advanced");
+    window.state.lock().unwrap().reset.outcome = Some(Err(EXTERNAL.into()));
+    assert_external(&window.texts());
+    let window = self::window("Popup");
+    window
+        .state
+        .lock()
+        .unwrap()
+        .field_errors
+        .insert("popup.hotkey".into(), EXTERNAL.into());
+    assert_external(&window.texts());
+}
+
+#[test]
+fn sibling_display_writes_out_marks_in_log_errors() {
+    let window = window("about");
+    window.state.lock().unwrap().log_error = EXTERNAL.into();
+    assert_external(&window.texts());
+}
+
+#[test]
+fn sibling_display_writes_out_marks_in_popup_errors_and_settings_paths() {
+    use clipmonger_ipc::proto::IpcError;
+    for event in [
+        UiEvent::Error(EXTERNAL.into()),
+        UiEvent::PasteFailed(EXTERNAL.into()),
+        UiEvent::PasteNotice(EXTERNAL.into()),
+        UiEvent::ExecFailed(Uuid::from_u128(9), IpcError::new("failed", EXTERNAL.into())),
+        UiEvent::Status(json!({"settings_file": {"path": EXTERNAL, "using": "nothing"}})),
+    ] {
+        let (mut app, _sent, ctx) = filled(true);
+        app.on_bridge(event);
+        assert_external(&texts(&mut app, &ctx));
+    }
+}
+
+#[test]
+fn sibling_display_writes_out_marks_in_editor_load_and_save_errors() {
+    use clipmonger_ipc::proto::IpcError;
+    let (mut app, sent, ctx) = filled(true);
+    app.open_editor(Uuid::from_u128(9));
+    let tag = sent
+        .try_iter()
+        .find_map(|cmd| match cmd {
+            UiCmd::EditLoad(_, tag) => Some(tag),
+            _ => None,
+        })
+        .unwrap();
+    app.editor_loaded(tag, Err(IpcError::new("failed", EXTERNAL.into())));
+    assert_external(&texts(&mut app, &ctx));
+    app.editor_loaded(
+        tag,
+        Ok(json!({
+            "clip": {"id": Uuid::from_u128(9), "created_ms": 1, "source_os": "test",
+                "preview": "text", "content_hash": "hash", "formats": ["text/plain"],
+                "rev": {"wall_ms": 1, "dev": "test"}},
+            "title": "title", "plain_text": "text"
+        })),
+    );
+    app.editor_saved(tag, Err(IpcError::new("failed", EXTERNAL.into())));
+    assert_external(&texts(&mut app, &ctx));
+}

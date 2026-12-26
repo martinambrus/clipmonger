@@ -202,4 +202,29 @@ mod tests {
             assert_eq!(visible_name(name), shown);
         }
     }
+
+    #[test]
+    fn subdivision_flags_keep_only_well_formed_tag_sequences() {
+        let scotland = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+        assert_eq!(visible_name(scotland), scotland);
+        assert_eq!(
+            visible_name(&format!("{scotland} name")),
+            format!("{scotland} name")
+        );
+        for bad in [
+            "\u{e0067}\u{e0062}\u{e007f}",
+            "\u{1f3f4}\u{e0067}\u{e0062}",
+            "\u{1f3f4}\u{e007f}",
+            "\u{1f3f4}\u{e0067}x\u{e007f}",
+            "\u{1f3f4}\u{e0067}\u{e0020}\u{e007f}",
+            "\u{1f3f4}\u{e0067}\u{e0042}\u{e007f}",
+        ] {
+            assert_eq!(visible_name(bad), super::visible(bad));
+        }
+        assert_eq!(
+            visible_name(&format!("{scotland}\u{e0061}")),
+            format!("{scotland}<U+E0061>")
+        );
+        assert!(super::visible(scotland).contains("<U+E0067>"));
+    }
 }

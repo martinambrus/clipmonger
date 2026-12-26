@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{now_ms, HotkeyCycle, PopupApp};
 use crate::ipc_bridge::{UiCmd, UiEvent};
-use crate::macro_text::{placed, reason, visible, visible_lines};
+use crate::macro_text::{placed, reason, visible, visible_lines, visible_name};
 use crate::permanents::needs_clip;
 use crate::plugin_panel;
 use crate::shell::Event;
@@ -424,9 +424,11 @@ impl PopupApp {
             self.menu.begin_submenu();
             let ((), size) = super::menu_ui::scrolled(ui, |ui| {
                 for (id, name) in &macros {
-                    // A name can come from a synced or imported file: it is
-                    // drawn like a plugin's label, so that it cannot mislead.
-                    let label = plugin_panel::line(name, plugin_panel::LABEL_CHARS);
+                    let shown = visible_name(name);
+                    let mut label: String = shown.chars().take(plugin_panel::LABEL_CHARS).collect();
+                    if label.len() < shown.len() {
+                        label.push('…');
+                    }
                     let button = ui.add(egui::Button::new(label).truncate());
                     if self.menu.entry(&id.to_string(), &button) {
                         picked = Some((*id, clip));
@@ -546,6 +548,6 @@ fn focus_ring(ui: &egui::Ui, button: &egui::Response) {
 
 fn notice(name: &str, code: &str) -> String {
     strings::text("macro.notice")
-        .replace("{name}", &visible(name))
+        .replace("{name}", &visible_name(name))
         .replace("{reason}", reason(code))
 }

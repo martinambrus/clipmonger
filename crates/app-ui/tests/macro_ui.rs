@@ -1044,3 +1044,63 @@ fn the_macro_name_cannot_reorder_or_break_the_question_or_the_message() {
         assert!(!rig.shows("\u{202E}"), "{shape}");
     }
 }
+
+#[test]
+fn macro_names_keep_emoji_in_running_and_failure_notices() {
+    for sets in [false, true] {
+        for state in ["running", "failed"] {
+            let mut rig = Rig::new(sets);
+            rig.open();
+            rig.push(
+                "macro.state",
+                json!({
+                    "state": state, "code": "failed", "name": "✔\u{fe0f} Do\u{202e}ne"
+                }),
+            );
+            assert!(
+                rig.shows("✔\u{fe0f} Do<U+202E>ne"),
+                "{state}: {:?}",
+                rig.painted()
+            );
+        }
+    }
+}
+
+#[test]
+fn macro_names_keep_emoji_and_the_menu_length_limit() {
+    for sets in [false, true] {
+        let mut rig = Rig::new(sets);
+        rig.open();
+        let name = format!("✔\u{fe0f} Do\u{202e}ne{}", "x".repeat(80));
+        rig.send(UiEvent::Permanents(json!({"permanents": [{
+            "id": id(3), "group": "Work", "name": name, "kind": "Macro",
+            "body": "[INDEX=i][TOCLIPBOARD=i]", "rev": {"wall_ms": 1, "dev": "d", "ctr": 0}
+        }]})));
+        rig.frame();
+        rig.click("copied text", egui::PointerButton::Secondary);
+        rig.click("Run macro", egui::PointerButton::Primary);
+        let label = rig
+            .painted()
+            .into_iter()
+            .find(|text| text.starts_with('✔'))
+            .expect("macro label");
+        assert!(label.starts_with("✔\u{fe0f} Do<U+202E>ne"), "{label:?}");
+        assert_eq!(
+            label.chars().count(),
+            clipmonger_app_ui::plugin_panel::LABEL_CHARS + 1
+        );
+        assert!(label.ends_with('…'));
+    }
+}
+
+#[test]
+fn sibling_display_keeps_emoji_in_macro_confirmation_names() {
+    for shape in [json!({"command": "sort"}), json!({"alert": "hello"})] {
+        let mut rig = Rig::new(false);
+        let mut params = shape;
+        params["id"] = json!("q1");
+        params["name"] = json!("✔\u{fe0f} Do\u{202e}ne");
+        rig.push("macro.confirm", params);
+        assert!(rig.shows("✔\u{fe0f} Do<U+202E>ne"), "{:?}", rig.painted());
+    }
+}
