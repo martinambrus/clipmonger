@@ -92,6 +92,16 @@ pub(crate) struct PopupTrigger {
     next_assist: u64,
 }
 
+/// Older popup clients registered their window even where its handle is null.
+fn shows_macro_questions(params: &serde_json::Value) -> bool {
+    params
+        .get("macro_questions")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_else(|| {
+            params.get("popup_hwnd").is_some() || params.get("popup_x11_window").is_some()
+        })
+}
+
 impl DaemonState {
     /// Drop the bytes of extension pastes.
     #[cfg(linux_wayland)]
@@ -652,7 +662,9 @@ impl DaemonState {
             .lock()
             .ok()
             .and_then(|trigger| trigger.hub.clone());
-        let shown = hub.is_some_and(|hub| hub.publish_or_hold(MACRO_CONFIRM_TOPIC, question) > 0);
+        let shown = hub.is_some_and(|hub| {
+            hub.publish_or_hold_for(MACRO_CONFIRM_TOPIC, question, shows_macro_questions) > 0
+        });
         if !shown {
             self.spawn_ui();
         }
@@ -673,10 +685,11 @@ impl DaemonState {
 
     pub(crate) fn confirm_listened(&self) -> bool {
         self.popup.lock().is_ok_and(|trigger| {
-            trigger
-                .hub
-                .as_ref()
-                .is_some_and(|hub| !hub.subscribers(MACRO_CONFIRM_TOPIC).is_empty())
+            trigger.hub.as_ref().is_some_and(|hub| {
+                hub.subscribers(MACRO_CONFIRM_TOPIC)
+                    .iter()
+                    .any(|sub| shows_macro_questions(&sub.params))
+            })
         })
     }
 
