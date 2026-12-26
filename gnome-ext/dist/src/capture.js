@@ -566,7 +566,7 @@ function structuredTextMime(mime) {
     return /^(application\/(json|xml)|image\/svg\+xml)$/.test(name) || /\+(json|xml)$/.test(name);
 }
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null, pendingSensitive: null };
+    return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null };
 }
 let epochCounter = 0;
 export class CaptureRelay {
@@ -626,8 +626,7 @@ export class CaptureRelay {
     sensitiveReported = null;
     /** The owner generation whose denylist refusal needs no report any more. */
     refusalReported = null;
-    get pendingSensitive() { return this.privacyMemory.pendingSensitive; }
-    set pendingSensitive(value) { this.privacyMemory.pendingSensitive = value; }
+    pendingSensitive = null;
     /** Native digests survive clipboard-manager re-offers, without retaining
      * secret bytes. Each copy keeps its original prefix bound and lifetime. */
     get sensitiveTextHash() { return this.privacyMemory.sensitiveTexts.at(-1)?.hash ?? null; }
@@ -1019,17 +1018,14 @@ export class CaptureRelay {
             return;
         const fingerprint = `sensitive:${pending.ownerGeneration}:${pending.key}`;
         const report = this.beginReport(fingerprint, pending.initial, pending.ownerGeneration);
-        pending.reportKey ??= report.reportKey;
         const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
             clip: newClipId(), origin: 'Clipboard', source_app: null,
             sensitive: pending.strictMimes.length === 0,
             offers: pending.strictMimes.map(mime => ({ mime, bytes_hint: null })), initial: report.initial,
-        }, {}, pending.reportKey, pending.token)));
+        }, {}, report.reportKey, this.clipboardToken(pending.ownerGeneration))));
         if (delivered) {
             if (pending.ownerGeneration === this.ownerGeneration)
                 this.sensitiveReported = pending.key;
-            if (this.sensitiveRead?.generation === pending.ownerGeneration && this.sensitiveRead.key === pending.key)
-                this.sensitiveRead.reported = true;
             this.pendingSensitive = null;
             this.pendingReport = null;
         }
@@ -1209,15 +1205,6 @@ export class CaptureRelay {
         };
         this.initialCapture = false;
         try {
-            // The hint was seen before the read was interrupted. Report that private
-            // observation even if a lock replaced the relay or the owner is gone.
-            if (this.pendingSensitive?.interrupted) {
-                if (!readyAfterRead())
-                    return;
-                await this.deliverSensitive();
-                if (!readyAfterRead())
-                    return;
-            }
             // The original was refused, or we emptied the clipboard ourselves: there
             // is nothing to look at or report.
             if (retainedSeen === null || ownerGeneration === this.emptied
@@ -1385,15 +1372,8 @@ export class CaptureRelay {
                         this.armUncertainText(ownerGeneration, reads.cancelled ? null : key);
                         observation.uncertain = true;
                     }
-                    if (reads.cancelled || ownerGeneration !== this.ownerGeneration) {
-                        if (!observation.reported) {
-                            this.pendingSensitive = { key, initial, ownerGeneration, hashed: false, strictMimes: [],
-                                interrupted: true, token: this.clipboardToken(ownerGeneration) };
-                            if (readyAfterRead())
-                                await this.deliverSensitive();
-                        }
+                    if (reads.cancelled || ownerGeneration !== this.ownerGeneration)
                         return;
-                    }
                     if (!secret || emptyIdentity) {
                         observation.failures++;
                         if (observation.failures === 3)
@@ -1429,7 +1409,7 @@ export class CaptureRelay {
                 }
                 if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
                     this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: observation.hashed,
-                        strictMimes: privacy.reason === 'strict' ? this.diff.strictRefusalMimes(mimes) : [], token: this.clipboardToken(ownerGeneration) };
+                        strictMimes: privacy.reason === 'strict' ? this.diff.strictRefusalMimes(mimes) : [] };
                 this.pendingSensitive.hashed = observation.hashed;
                 this.pendingSensitive.initial &&= ownerGeneration === this.ownerGeneration;
                 if (!readyAfterRead())

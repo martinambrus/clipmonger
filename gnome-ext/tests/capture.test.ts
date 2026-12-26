@@ -1480,17 +1480,15 @@ for (const startup of [false, true]) {
   }
 }
 
-test('owner change during the startup sensitive read preserves the initial private observation', async () => {
+test('owner change during the startup sensitive read removes initial', async () => {
   const f = fixture();
   try {
     mimeRead = () => ['text/plain', PASSWORD_HINT_MIME];
     textRead = done => { ownerChanged!(); done(text); };
     await f.poll();
-    assert.deepEqual(flags(f.frames), [true], 'the startup copy is a metadata-only private observation');
-    assert.deepEqual((f.frames[0].params as any).event.offers, []);
-    assert.deepEqual((f.frames[0].params as any).payloads, {});
+    assert.deepEqual(flags(f.frames), [], 'discard the stale owner observation');
     textRead = done => done(text); await f.poll();
-    assert.deepEqual(flags(f.frames), [true, false]);
+    assert.deepEqual(flags(f.frames), [false]);
   } finally { f.relay.stop(); }
 });
 
@@ -3189,12 +3187,9 @@ test('fix1 item10 owner replacement during hinted read cannot poison the secret 
     };
     await f.poll();
     assert.equal((f.relay as any).sensitiveTextHash, previous);
-    assert.equal(copies(f.frames).length, 2, 'the interrupted password is reported without content');
-    assert.equal((f.frames[1].params as any).event.sensitive, true);
-    assert.deepEqual((f.frames[1].params as any).event.offers, []);
-    assert.deepEqual((f.frames[1].params as any).payloads, {});
+    assert.equal(copies(f.frames).length, 1, 'stale sensitive observation must not be delivered');
     boundedTransfer = null; await f.poll();
-    assert.equal(copies(f.frames).length, 2, 'the interrupted hinted identity stays private');
+    assert.equal(copies(f.frames).length, 1, 'the interrupted hinted identity stays private');
   } finally { f.relay.stop(); }
 });
 
@@ -6251,19 +6246,13 @@ for (const stage of ['discovery', 'identity', 'answered-identity'] as const) {
         next.start();
         assert.equal(memory.copySource, null, 'changed native formats forget the old source');
         await (next as any).pollOnce();
-        const refusals = stage === 'discovery' ? 0 : 1;
-        assert.equal(copies(f.frames).length, refusals, 'the cancelled identity reports only a private observation');
-        if (refusals) {
-          assert.equal((copies(f.frames)[0].params as any).event.sensitive, true);
-          assert.deepEqual((copies(f.frames)[0].params as any).event.offers, []);
-          assert.deepEqual((copies(f.frames)[0].params as any).payloads, {});
-        }
+        assert.equal(copies(f.frames).length, 0, 'the first unhinted poll after restart must refuse the cancelled password');
         nativeMimeTypes = ['image/png']; ownerChanged!(); await (next as any).pollOnce();
-        assert.equal(copies(f.frames).length, refusals + 1, 'an image without text is still captured during the refusal');
-        assert.deepEqual((copies(f.frames)[refusals].params as any).event.offers.map((offer: any) => offer.mime), ['image/png']);
+        assert.equal(copies(f.frames).length, 1, 'an image without text is still captured during the refusal');
+        assert.deepEqual((copies(f.frames)[0].params as any).event.offers.map((offer: any) => offer.mime), ['image/png']);
         nativeMimeTypes = ['text/plain;charset=utf-8']; ownerChanged!();
-        now += 3600 * 1000000 - 1; await (next as any).pollOnce(); assert.equal(copies(f.frames).length, refusals + 1);
-        now++; await (next as any).pollOnce(); assert.equal(copies(f.frames).length, refusals + 2, 'the uncertain refusal expires after one hour');
+        now += 3600 * 1000000 - 1; await (next as any).pollOnce(); assert.equal(copies(f.frames).length, 1);
+        now++; await (next as any).pollOnce(); assert.equal(copies(f.frames).length, 2, 'the uncertain refusal expires after one hour');
       } finally { glib.get_monotonic_time = monotonic; next.stop(); f.relay.stop(); }
     });
   }
@@ -8009,54 +7998,6 @@ for (const changed of [false, true]) {
     } finally { Date.now = now; f.relay.stop(); }
   });
 }
-
-for (const interruption of ['exit', 'stop', 'replace'] as const) {
-  for (const startup of [false, true]) {
-    test(`t65 item3 interrupted password identity reports a private skip, ${interruption}, startup=${startup}`, async () => {
-      const cancelled = interruption !== 'exit';
-      const f = fixture();
-      let next = f.relay;
-      let release: (value: string | null) => void = () => {};
-      try {
-        if (!startup) { await f.poll(); f.frames.length = 0; }
-        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
-        if (!startup) ownerChanged!();
-        textRead = done => { release = done; };
-        const pending = f.poll(); await Promise.resolve();
-        assert.equal(textReads, startup ? 1 : 2, 'the password identity read has started');
-        if (cancelled) f.relay.stop();
-        else { for (const handler of selectionHandlers.values()) handler(nativeSelection, 1, null as any); }
-        release(null); await pending;
-        assert.equal(f.frames.length, cancelled ? 0 : 1, 'stopped relays deliver only after restart');
-        if (cancelled) {
-          mimeRead = () => ['image/png'];
-          if (interruption === 'replace') next = new CaptureRelay((f.relay as any).ipc, new PollDiff(), 500, (f.relay as any).privacyMemory);
-          next.start(); await (next as any).pollOnce();
-        }
-        const privateFrames = f.frames.filter(frame => (frame.params as any).event?.sensitive);
-        assert.equal(privateFrames.length, 1, 'the interrupted password is counted once');
-        const { event, payloads } = privateFrames[0].params as any;
-        assert.deepEqual(event.offers, []); assert.deepEqual(payloads, {});
-        assert.equal(event.source_app, null); assert.equal(event.initial, startup);
-        mimeRead = () => ['image/png'];
-        await (next as any).pollOnce();
-        assert.equal(f.frames.filter(frame => (frame.params as any).event?.sensitive).length, 1);
-      } finally { release(null); next.stop(); f.relay.stop(); }
-    });
-  }
-}
-
-test('t65 item3 pin: an already reported password is not counted again when its retry loses the owner', async () => {
-  const f = fixture();
-  try {
-    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
-    textRead = done => done(null); ownerChanged!(); await f.poll();
-    assert.equal(f.frames.length, 1);
-    textRead = done => { ownerChanged!(); done(null); };
-    await f.poll();
-    assert.equal(f.frames.length, 1, 'a delivered private observation remains delivered');
-  } finally { f.relay.stop(); }
-});
 
 unsignalledTest('a later copy that cannot be read is reported once', async f => {
   textRead = done => done(null);
