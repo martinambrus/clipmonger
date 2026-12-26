@@ -149,6 +149,35 @@ test('self-write suppressed within TTL (one-shot), real copy after TTL kept', ()
     d2.markSelfWrite(text('pasted'), 0);
     assert.equal(d2.decide({ offers: text('pasted'), nowMs: 6001 }).kind, 'Report');
 });
+for (const expired of [false, true]) {
+    test(`t65 item4 same content copied after our write is reported, expired=${expired}`, () => {
+        const d = new PollDiff();
+        const first = d.decide({ offers: text('synthetic prior copy'), nowMs: 0 });
+        assert.equal(first.kind, 'Report');
+        if (first.kind === 'Report')
+            d.commitReport(first);
+        d.markSelfWrite(text('synthetic paste'), 1);
+        assert.equal(d.decide({ offers: text('synthetic paste'), nowMs: 2 }).kind, 'Ignore');
+        const next = d.decide({ offers: text('synthetic prior copy'), nowMs: expired ? 6000 : 3 });
+        assert.equal(next.kind, 'Report', 'the earlier stored fingerprint must not shadow a later copy');
+    });
+}
+test('t65 item4 polling echoes stay suppressed only until their TTL', () => {
+    const d = new PollDiff();
+    d.markSelfWrite(text('synthetic paste'), 1);
+    assert.equal(d.decide({ offers: text('synthetic paste'), nowMs: 2 }).kind, 'Ignore');
+    assert.equal(d.decide({ offers: text('synthetic paste'), nowMs: 3 }).kind, 'Ignore', 'a second echo is still our write');
+    assert.equal(d.decide({ offers: text('synthetic paste'), nowMs: 6000 }).kind, 'Report', 'the self fingerprint expires');
+});
+test('t65 item4 a different polling copy retires the unused self-write marker', () => {
+    const d = new PollDiff();
+    d.markSelfWrite(text('synthetic paste'), 1);
+    const first = d.decide({ offers: text('synthetic different copy'), nowMs: 2 });
+    assert.equal(first.kind, 'Report');
+    if (first.kind === 'Report')
+        d.commitReport(first);
+    assert.equal(d.decide({ offers: text('synthetic paste'), nowMs: 3 }).kind, 'Report', 'the paste content was copied again');
+});
 test('owning tick decides while guard flag is set (pollOnce flow)', () => {
     // Mirrors capture.ts pollOnce: guard set -> read offers -> decide -> clear.
     // The guard must only stop overlapping ticks, never the owning tick.

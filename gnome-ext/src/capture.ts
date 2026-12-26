@@ -647,8 +647,10 @@ export class CaptureRelay {
    * the self-write window. */
   markSelfWrite(offers: OfferInput[]): void {
     const hashed = offers.map((offer) => (offer.hash || !offer.bytes ? offer : { ...offer, hash: nativeSha256(offer.bytes) }));
+    // Shell can deliver the owner signal after the write was registered.
+    this.binaryOffers.clear(); this.textOffer = null; this.identityOffers.clear();
     this.refusedSource = null;
-    // Shell's write has already changed the owner. A paste into a denylisted
+    // Shell's write owns this selection. A paste into a denylisted
     // program must not be reported as a copy it made.
     this.refusalReported = this.ownerGeneration;
     this.ownWrite = { generation: this.ownerGeneration, families: offers.map(offer => contentFamily(offer.mime)),
@@ -1206,7 +1208,7 @@ export class CaptureRelay {
         this.ipc.relay.recordSuccess();
       };
       if (privacy?.kind === 'Sensitive') {
-        if (this.selectionHandler === null) this.ownWrite = null;
+        if (this.selectionHandler === null) { this.ownWrite = null; this.diff.forget(); }
         markHandled(null);
         // A hinted copy separates unhinted re-offers even without owner signals.
         if (this.selectionHandler === null) this.privacyMemory.uncertainRefusedKey = null;
