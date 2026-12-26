@@ -17,7 +17,7 @@ use clipmonger_core::config::PopupConfig;
 use crate::DaemonState;
 
 /// Dropping the hook waits up to 500 ms for a replay, or five seconds for a
-/// consumed release. Only the trigger's thread waits for that shutdown.
+/// consumed release. Daemon quit also waits: `Control::stop` joins that thread.
 pub(crate) type Guard = Box<dyn Any + Send>;
 
 /// Installs the hook with a delay; the closure runs on the hook's thread. The

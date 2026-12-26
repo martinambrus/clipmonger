@@ -331,7 +331,8 @@ impl MacPaste {
     ///
     /// # Errors
     ///
-    /// [`Error::Denied`] when it does not come to the front in time.
+    /// [`Error::Denied`] for activation timeout, missing Accessibility (including
+    /// AX refusal), or Secure Input; other AX query errors use program focus.
     pub fn bring_to_front(&self, pid: i32) -> Result<()> {
         if MacForeground::focused_pid() == Some(pid) {
             return self.note_window(pid);
@@ -401,6 +402,7 @@ impl MacPaste {
         restore: bool,
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<Option<u32>> {
+        *self.window.borrow_mut() = None;
         let _ = clip;
         if self.method == PasteMethod::None {
             write(payloads, &mut || {
@@ -489,7 +491,7 @@ impl MacPaste {
     /// # Errors
     ///
     /// [`Error::Denied`] for Secure Input, missing Accessibility, or a no
-    /// from [`Self::with_still`].
+    /// from [`Self::with_still`], a different front program or a window change.
     pub fn type_unicode(&self, text: &str) -> Result<()> {
         input_allowed()?;
         if self.window.borrow().is_none() {
@@ -792,6 +794,20 @@ mod ordinary_tests {
             s.front = false;
         });
         assert!(paste.type_unicode("y").is_err());
+    }
+
+    #[test]
+    fn fix2_reused_paste_clears_the_previous_window_before_writing() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            ..State::default()
+        });
+        let engine = MacPaste::new().unwrap();
+        paste(&engine).unwrap();
+        session::with(|s| s.window = Some(2));
+        paste(&engine).unwrap();
+        session::with(|s| assert_eq!(s.paste_presses, 2));
     }
 
     #[test]
