@@ -150,6 +150,7 @@ Settings, Popup tab.
 | Esc | Unselect the selected clips; with none selected, close the popup without pasting |
 | Delete | Delete the selected history clip |
 | Ctrl+E | Edit the selected history clip |
+| Shift+F10, or the Menu key | Open the menu of the selected line (see [The menu by keyboard](#the-menu-by-keyboard)) |
 | Ctrl+P | Pin or unpin the selected history clip |
 | Alt+1 to Alt+9 | Open permanent group 1 to 9 (a tab in the tabs layout) |
 | F5 | Reload the list |
@@ -179,6 +180,22 @@ modifier keys (for example Ctrl+Alt), tap the letter to step down the list,
 and let go of the modifiers to paste the selected clip, as with Alt-Tab. If
 you press and release the whole hotkey quickly, the selection only moves;
 press Enter to paste. Holding the hotkey down does not race down the list.
+
+### The menu by keyboard
+
+**Shift+F10** or the **Menu** key opens the menu that a right-click opens: of
+the selected history clip, of the selected clips when several are, or of a
+permanent group in the sets layout.
+
+- Up and Down move through the entries, and Enter chooses one.
+- Right opens **Paste as** or another submenu.
+- Left closes a submenu. Esc closes a submenu, then the menu; the popup stays
+  open.
+- What you type while a menu is open does not reach the search field.
+
+To use another key, change **Open the entry menu** under **Popup key bindings**
+in Settings, Popup tab. If you gave Shift+F10 or the Menu key to another action
+in an earlier version, that action keeps it.
 
 ## Using the mouse
 
