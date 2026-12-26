@@ -68,6 +68,13 @@ impl Listeners {
 }
 
 impl DaemonState {
+    #[cfg(test)]
+    pub(crate) fn plugin_captures_for_test(&self) -> mpsc::Receiver<uuid::Uuid> {
+        let (sender, events) = mpsc::sync_channel(EVENT_QUEUE);
+        lock(&self.plugins.listeners.0).insert("capture-test".into(), sender);
+        events
+    }
+
     /// A copy was stored. Never waits: a plugin that is behind misses it.
     pub(crate) fn plugin_captured(&self, id: uuid::Uuid) {
         lock(&self.plugins.listeners.0).retain(|_, listener| {

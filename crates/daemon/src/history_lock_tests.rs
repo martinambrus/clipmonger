@@ -363,6 +363,35 @@ fn report(
 }
 
 #[test]
+fn held_copies_notify_plugins_only_after_the_history_opens() {
+    let (dir, _key) = encrypted("held-plugin-events", |_| {});
+    let state = started(&dir);
+    let events = state.plugin_captures_for_test();
+    assert!(copy(&state, "held copy"));
+    assert!(state.ingest_oversize(
+        "x11",
+        &[OversizeEntry {
+            mime: "image/png".into(),
+            bytes_hint: Some(900 * 1024 * 1024),
+        }]
+    ));
+    assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+    unlock(&state);
+
+    let captured: Vec<_> = events.try_iter().collect();
+    let expected: Vec<uuid::Uuid> = history(&state)
+        .iter()
+        .rev()
+        .map(|clip| clip["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(captured, expected);
+    assert!(copy(&state, "unlocked copy"));
+    assert!(events.try_recv().is_ok());
+}
+
+#[test]
 fn held_copies_are_stored_once_in_order_with_their_times() {
     let (dir, _key) = encrypted("held", |state| {
         assert!(copy(state, "stored before"));

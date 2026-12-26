@@ -559,7 +559,8 @@ impl DaemonState {
             } else {
                 self.remove_side_list();
             }
-            self.store_held(store, passphrase);
+            let mut captured = Vec::new();
+            self.store_held(store, passphrase, &mut captured);
             let mut info = lock(&self.history_lock.info);
             info.key = key;
             info.failures = 0;
@@ -571,6 +572,9 @@ impl DaemonState {
                 self.conversion_ended(report);
             }
             self.history_lock.locked.store(false, Ordering::SeqCst);
+            for id in captured {
+                self.plugin_captured(id);
+            }
         }
         if !self.auto_switch_on() {
             self.forget_auto_switch();
@@ -752,7 +756,11 @@ impl DaemonState {
             return;
         };
         if let Some(store) = guard.as_ref() {
-            let stored = self.store_held(store, None);
+            let mut captured = Vec::new();
+            let stored = self.store_held(store, None, &mut captured);
+            for id in captured {
+                self.plugin_captured(id);
+            }
             drop(guard);
             if stored > 0 {
                 self.notify_history_changed();
@@ -763,7 +771,12 @@ impl DaemonState {
     /// Store the held copies, oldest first, and count those stored. Those that
     /// fail stay queued, in their order, for the next try. The caller holds
     /// `capture_ingest` and `profile_op`.
-    fn store_held(&self, store: &Store, passphrase: Option<&SecretString>) -> usize {
+    fn store_held(
+        &self,
+        store: &Store,
+        passphrase: Option<&SecretString>,
+        captured: &mut Vec<uuid::Uuid>,
+    ) -> usize {
         let Ok(cfg) = self.config.lock().map(|config| config.clone()) else {
             return 0;
         };
@@ -786,7 +799,7 @@ impl DaemonState {
             if passphrase.is_some_and(|text| !text.is_empty() && held.says(text)) {
                 continue;
             }
-            if Self::store_one_held(store, &cfg, &held) {
+            if Self::store_one_held(store, &cfg, &held, captured) {
                 stored += 1;
             } else {
                 failed.push(held);
@@ -799,7 +812,12 @@ impl DaemonState {
         stored
     }
 
-    fn store_one_held(store: &Store, cfg: &clipmonger_core::Config, held: &Held) -> bool {
+    fn store_one_held(
+        store: &Store,
+        cfg: &clipmonger_core::Config,
+        held: &Held,
+        captured: &mut Vec<uuid::Uuid>,
+    ) -> bool {
         match &held.body {
             HeldBody::Copy {
                 payloads,
@@ -828,6 +846,9 @@ impl DaemonState {
                     held.program.as_deref(),
                 );
                 let stored = !matches!(decision, StoreDecision::Failed);
+                if let StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) = decision {
+                    captured.push(id);
+                }
                 if let (false, Some(picture)) = (stored, &picture) {
                     let _ = Self::rollback_office_picture(store, picture);
                 }
@@ -840,7 +861,7 @@ impl DaemonState {
                 {
                     return true;
                 }
-                crate::store_stub(
+                let stored = crate::store_stub(
                     store,
                     &held.origin,
                     entries,
@@ -849,8 +870,11 @@ impl DaemonState {
                     clipmonger_core::entropy::random_u64,
                     false,
                     held.program.as_deref(),
-                )
-                .is_ok()
+                );
+                if let Ok(id) = stored {
+                    captured.push(id);
+                }
+                stored.is_ok()
             }
         }
     }
