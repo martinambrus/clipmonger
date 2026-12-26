@@ -80,8 +80,10 @@ pub enum State {
     },
     /// Programs have the press.
     Passing,
-    /// No program has the press; its release has to disappear too.
-    Opened,
+    /// No program has the press; keep its origin so stopping can hand it back.
+    Opened {
+        origin: Point,
+    },
 }
 
 pub struct Machine {
@@ -120,7 +122,7 @@ impl Machine {
                         vec![Step::MoveTo(at), Step::Up(Button::Right)],
                         &mut actions,
                     ),
-                    State::Idle | State::Opened => {}
+                    State::Idle | State::Opened { .. } => {}
                 }
                 if may_hold {
                     self.presses += 1;
@@ -164,7 +166,7 @@ impl Machine {
                 self.state = State::Idle;
                 self.forward(input, at, &mut actions)
             }
-            (State::Opened, Input::Up(Button::Right)) => {
+            (State::Opened { .. }, Input::Up(Button::Right)) => {
                 self.state = State::Idle;
                 actions.push(Action::ReleaseSwallowed);
                 true
@@ -182,7 +184,7 @@ impl Machine {
                 press: held,
                 origin,
             } if held == press => {
-                self.state = State::Opened;
+                self.state = State::Opened { origin };
                 vec![Action::Open(origin)]
             }
             _ => Vec::new(),
@@ -197,7 +199,7 @@ impl Machine {
                 self.state = State::Idle;
                 vec![Action::CancelDelay]
             }
-            State::Opened => {
+            State::Opened { .. } => {
                 self.state = State::Idle;
                 Vec::new()
             }
@@ -210,10 +212,11 @@ impl Machine {
         self.outstanding = self.outstanding.saturating_sub(1);
     }
 
-    /// The hook is about to be removed: hand a held press back to programs.
+    /// The hook is about to be removed: hand every withheld press back.
+    /// A release can arrive arbitrarily late, after any grace timer expires.
     pub fn stop(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
-        if let State::Held { origin, .. } = self.state {
+        if let State::Held { origin, .. } | State::Opened { origin } = self.state {
             self.end_hold(press_steps(origin), &mut actions);
         }
         actions
@@ -514,7 +517,7 @@ mod tests {
     fn the_delay_opens_at_the_press() {
         let mut m = held();
         assert_eq!(m.delay_elapsed(1), vec![Action::Open(O)]);
-        assert_eq!(m.state(), State::Opened);
+        assert_eq!(m.state(), State::Opened { origin: O });
         assert_eq!(m.delay_elapsed(1), vec![]);
     }
 
@@ -654,7 +657,46 @@ mod tests {
     }
 
     #[test]
-    fn stopping_hands_back_a_held_press_only() {
+    fn stopping_a_withheld_press_replays_before_an_early_release() {
+        for mut m in [held(), opened()] {
+            assert_eq!(
+                m.stop(),
+                vec![
+                    Action::CancelDelay,
+                    replay(ReplayKind::Press, &[Step::MoveTo(O), Step::Down(R)])
+                ]
+            );
+            assert_eq!(m.state(), State::Passing);
+            assert_eq!(
+                m.mouse(Input::Up(R), at(2, 1), false),
+                swallow(vec![replay(
+                    ReplayKind::Queued,
+                    &[Step::MoveTo(at(2, 1)), Step::Up(R)]
+                )])
+            );
+            m.sent();
+            m.sent();
+            assert_eq!(m.outstanding, 0);
+            assert_eq!(m.state(), State::Idle);
+        }
+    }
+
+    #[test]
+    fn stopping_a_withheld_press_returns_it_before_hook_removal() {
+        for mut m in [held(), opened()] {
+            let actions = m.stop();
+            assert_eq!(replayed(&actions), [Step::MoveTo(O), Step::Down(R)]);
+            m.sent();
+            assert_eq!(m.state(), State::Passing);
+            assert!(m.stop().is_empty(), "the press is replayed only once");
+            assert!(m.delay_elapsed(1).is_empty(), "a stopped delay cannot open");
+            assert_eq!(m.mouse(Input::Up(R), at(1, 1), false), pass());
+            assert_eq!(m.state(), State::Idle);
+        }
+    }
+
+    #[test]
+    fn stopping_hands_back_a_held_press_and_leaves_passed_presses_alone() {
         let mut m = held();
         assert_eq!(
             m.stop(),
@@ -665,7 +707,6 @@ mod tests {
         );
         assert_eq!(machine().stop(), vec![]);
         assert_eq!(passing().stop(), vec![]);
-        assert_eq!(opened().stop(), vec![]);
     }
 
     #[test]
