@@ -1,7 +1,8 @@
 //! Removing what a killed import left in the temporary folder: plaintext
 //! copies that their owner never got to delete.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// The folders of an `ArsClip` import (core) and of the CLI's stdin and
@@ -16,16 +17,17 @@ const CREATION_GRACE: Duration = Duration::from_secs(60);
 /// before `now` and that no running transfer holds. Links are never followed. Errors are ignored: another user's
 /// folders, for one, cannot be removed.
 pub fn sweep_leftover_copies(temp: &Path, now: SystemTime) {
-    sweep(temp, |written| {
+    sweep(temp, |_, written| {
         now.duration_since(written)
             .is_ok_and(|age| age > LEFT_AFTER)
     });
 }
 
-/// Remove abandoned plaintext copies after a short creation grace period
-/// when the history is encrypted, without waiting for the ordinary hour.
+/// Remove abandoned plaintext copies immediately when the history is encrypted.
+/// Empty folders get a short grace period for their owner to acquire the lock.
 pub(crate) fn sweep_every_leftover_copy(temp: &Path, now: SystemTime) {
-    if !sweep_after_creation_grace(temp, now) {
+    let mut first_seen = HashMap::new();
+    if !sweep_after_creation_grace(temp, now, &mut first_seen) {
         return;
     }
     let temp = temp.to_path_buf();
@@ -34,6 +36,7 @@ pub(crate) fn sweep_every_leftover_copy(temp: &Path, now: SystemTime) {
         .spawn(move || {
             finish_encryption_sweep(
                 &temp,
+                &mut first_seen,
                 || std::thread::sleep(CREATION_GRACE),
                 SystemTime::now,
             );
@@ -45,23 +48,37 @@ pub(crate) fn sweep_every_leftover_copy(temp: &Path, now: SystemTime) {
 
 fn finish_encryption_sweep(
     temp: &Path,
+    first_seen: &mut HashMap<PathBuf, SystemTime>,
     mut wait: impl FnMut(),
     mut now: impl FnMut() -> SystemTime,
 ) {
     loop {
         wait();
-        if !sweep_after_creation_grace(temp, now()) {
+        if !sweep_after_creation_grace(temp, now(), first_seen) {
             break;
         }
     }
 }
 
 /// Whether a folder still needs checking once its owner has had time to lock it.
-fn sweep_after_creation_grace(temp: &Path, now: SystemTime) -> bool {
+fn sweep_after_creation_grace(
+    temp: &Path,
+    now: SystemTime,
+    first_seen: &mut HashMap<PathBuf, SystemTime>,
+) -> bool {
     let mut pending = false;
-    sweep(temp, |written| {
+    sweep(temp, |path, written| {
+        // Owners lock before writing, so any unheld content is abandoned.
+        if std::fs::read_dir(path).is_ok_and(|mut entries| {
+            entries.any(|entry| entry.is_ok_and(|entry| entry.file_name() != "lock"))
+        }) {
+            return true;
+        }
+        // A clock correction must not extend an empty folder's grace forever.
+        let seen = *first_seen.entry(path.to_path_buf()).or_insert(now);
+        let since = written.min(seen);
         let old = now
-            .duration_since(written)
+            .duration_since(since)
             .is_ok_and(|age| age >= CREATION_GRACE);
         pending |= !old;
         old
@@ -69,7 +86,7 @@ fn sweep_after_creation_grace(temp: &Path, now: SystemTime) -> bool {
     pending
 }
 
-fn sweep(temp: &Path, mut is_left: impl FnMut(SystemTime) -> bool) {
+fn sweep(temp: &Path, mut is_left: impl FnMut(&Path, SystemTime) -> bool) {
     let Ok(entries) = std::fs::read_dir(temp) else {
         return;
     };
@@ -80,10 +97,14 @@ fn sweep(temp: &Path, mut is_left: impl FnMut(SystemTime) -> bool) {
             continue;
         }
         // Of the entry itself: a link is not a directory here.
-        let left = entry
-            .metadata()
-            .is_ok_and(|metadata| metadata.is_dir() && metadata.modified().is_ok_and(&mut is_left));
-        if left && !clipmonger_core::temp_folder::in_use(&entry.path()) {
+        let left = entry.metadata().is_ok_and(|metadata| {
+            metadata.is_dir()
+                && !clipmonger_core::temp_folder::in_use(&entry.path())
+                && metadata
+                    .modified()
+                    .is_ok_and(|written| is_left(&entry.path(), written))
+        });
+        if left {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -191,11 +212,13 @@ mod tests {
         let held = std::fs::File::create(live.join("lock")).unwrap();
         held.lock().unwrap();
         let now = SystemTime::now();
-        assert!(sweep_after_creation_grace(&root.0, now));
+        let mut first_seen = HashMap::new();
+        assert!(sweep_after_creation_grace(&root.0, now, &mut first_seen));
         let clock = std::cell::Cell::new(now);
         let mut waits = 0;
         finish_encryption_sweep(
             &root.0,
+            &mut first_seen,
             || {
                 assert!(
                     left.exists(),
@@ -212,9 +235,57 @@ mod tests {
         );
         assert!(
             !left.exists(),
-            "deferred cleanup removes abandoned plaintext"
+            "deferred cleanup removes abandoned creation"
         );
         assert!(live.exists(), "a running transfer keeps its folder");
+    }
+
+    #[test]
+    fn encryption_sweep_removes_future_dated_folders_with_content() {
+        let root = TestDir(
+            std::env::temp_dir().join(format!("cm-sweep-future-content-{}", std::process::id())),
+        );
+        let left = root.0.join("cm-transfer-leftover");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("copy"), "text").unwrap();
+        let written = std::fs::metadata(&left).unwrap().modified().unwrap();
+
+        sweep_every_leftover_copy(&root.0, written - 10 * CREATION_GRACE);
+
+        assert!(
+            !left.exists(),
+            "a future timestamp cannot preserve plaintext"
+        );
+    }
+
+    #[test]
+    fn encryption_cleanup_gives_future_dated_empty_folders_one_grace_period() {
+        let root = TestDir(
+            std::env::temp_dir().join(format!("cm-sweep-future-empty-{}", std::process::id())),
+        );
+        let left = root.0.join("cm-transfer-leftover");
+        std::fs::create_dir_all(&left).unwrap();
+        let written = std::fs::metadata(&left).unwrap().modified().unwrap();
+        let now = written - 10 * CREATION_GRACE;
+        let mut first_seen = HashMap::new();
+        assert!(sweep_after_creation_grace(&root.0, now, &mut first_seen));
+        assert!(
+            left.exists(),
+            "an empty folder gets time to acquire its lock"
+        );
+        let clock = std::cell::Cell::new(now);
+        let mut waits = 0;
+        finish_encryption_sweep(
+            &root.0,
+            &mut first_seen,
+            || {
+                waits += 1;
+                assert_eq!(waits, 1, "a future timestamp must not renew the grace");
+                clock.set(clock.get() + CREATION_GRACE);
+            },
+            || clock.get(),
+        );
+        assert!(!left.exists(), "the recheck removes abandoned creation");
     }
 
     #[test]
