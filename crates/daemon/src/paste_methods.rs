@@ -236,18 +236,6 @@ pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
         )
 }
 
-/// Keep activation and text delivery together so a refused target sends nothing.
-#[cfg(any(macos_backend, test))]
-pub(super) fn type_macos_text(
-    activate: impl FnOnce() -> clipmonger_platform::types::Result<()>,
-    wait_front: impl FnOnce() -> clipmonger_platform::types::Result<()>,
-    type_text: impl FnOnce() -> clipmonger_platform::types::Result<()>,
-) -> clipmonger_platform::types::Result<()> {
-    activate()?;
-    wait_front()?;
-    type_text()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,64 +247,36 @@ mod tests {
     };
 
     #[test]
-    fn macos_typing_waits_for_frontmost_before_sending_text() {
-        use std::cell::{Cell, RefCell};
-        let front = Cell::new(false);
-        let events = RefCell::new(Vec::new());
-        type_macos_text(
-            || {
-                events.borrow_mut().push("activate");
-                Ok(())
-            },
-            || {
-                events.borrow_mut().push("wait");
-                front.set(true);
-                Ok(())
-            },
-            || {
-                assert!(front.get(), "activation can succeed before focus changes");
-                events.borrow_mut().push("type");
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(*events.borrow(), ["activate", "wait", "type"]);
-    }
-
-    #[test]
-    fn macos_typing_timeout_sends_no_text() {
-        let error = type_macos_text(
-            || Ok(()),
-            || {
-                Err(clipmonger_platform::types::Error::Denied(
-                    "target changed".into(),
-                ))
-            },
-            || panic!("a target that never comes forward must get no text"),
-        )
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            clipmonger_platform::types::Error::Denied(_)
-        ));
-    }
-
-    #[test]
-    fn macos_typing_activation_failure_sends_no_text() {
-        let error = type_macos_text(
-            || {
-                Err(clipmonger_platform::types::Error::Unavailable(
-                    "target dead".into(),
-                ))
-            },
-            || panic!("no wait after activation failed"),
-            || panic!("no text after activation failed"),
-        )
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            clipmonger_platform::types::Error::Unavailable(_)
-        ));
+    fn macos_popup_typing_uses_the_real_wait_without_extra_activation() {
+        // This wiring is target-gated, so Linux must check the caller as well
+        // as the backend's exercised focus wait. A no-op closure is not a wait.
+        let source = include_str!("lib.rs");
+        let popup = source
+            .split("    fn paste_macos_popup(")
+            .nth(1)
+            .unwrap()
+            .split("    /// Popup paste on an X11")
+            .next()
+            .unwrap();
+        let typing = popup
+            .split("if let Some(text) = paste_methods::macos_typing_text")
+            .nth(1)
+            .unwrap()
+            .split("        } else {")
+            .next()
+            .unwrap();
+        let compact: String = typing.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            !typing.contains("foreground.activate"),
+            "an already front target must tolerate refused activation"
+        );
+        let wait = compact
+            .find("paste.bring_to_front(pid).map_err(unavailable)?;")
+            .expect("production must call the bounded backend wait directly");
+        let send = compact
+            .find("paste.type_unicode(text).map_err(unavailable)?;")
+            .expect("production must call the checked typing path");
+        assert!(wait < send);
     }
 
     #[test]

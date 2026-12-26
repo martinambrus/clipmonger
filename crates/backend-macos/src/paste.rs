@@ -232,6 +232,7 @@ impl MacPaste {
     }
 
     fn note_window(&self, pid: i32) -> Result<()> {
+        input_allowed()?;
         // Only a reported absence of a window permits program-only checks.
         let window = MacForeground::focused_window(pid)?;
         *self.window.borrow_mut() = Some((pid, window));
@@ -654,6 +655,19 @@ mod ordinary_tests {
             &mut |_, write| write(),
         )
     }
+    #[test]
+    fn ordinary_paste_reports_input_denial_before_querying_the_window() {
+        let _guard = session::start(State {
+            front: true,
+            refuse_input: true,
+            ..State::default()
+        });
+        assert!(matches!(
+            paste(&MacPaste::new().unwrap()),
+            Err(Error::Denied(_))
+        ));
+    }
+
     #[test]
     fn ordinary_paste_checks_its_own_window_before_command_v() {
         let _guard = session::start(State {

@@ -89,7 +89,7 @@ pub(crate) fn activate(_pid: i32) -> bool {
 pub(crate) fn accessibility_trusted(_prompt: bool) -> bool {
     #[cfg(test)]
     if session::active() {
-        return true;
+        return session::with(|s| !s.refuse_input);
     }
     false
 }
@@ -137,6 +137,9 @@ pub(crate) fn ax_window_frame(_pid: i32) -> crate::window_rect::Frame {
 pub(crate) fn ax_focused_window(_pid: i32) -> Result<Option<FocusedWindow>> {
     #[cfg(test)]
     if session::active() {
+        if session::with(|s| s.refuse_input) {
+            return Err(Error::Internal("focused window unavailable".into()));
+        }
         return Ok(session::window());
     }
     unavailable()
@@ -148,6 +151,7 @@ pub(crate) mod session {
     use std::cell::RefCell;
 
     #[derive(Default)]
+    #[allow(clippy::struct_excessive_bools)] // Independent session and input conditions.
     pub struct State {
         pub window: Option<u32>,
         pub change_on_window_check: bool,
@@ -160,6 +164,7 @@ pub(crate) mod session {
         pub activations: usize,
         pub front: bool,
         pub refuse_activation: bool,
+        pub refuse_input: bool,
     }
 
     thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
