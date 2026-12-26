@@ -112,12 +112,12 @@ pub fn create(
     let written = write_checked(&mut file, &new, passphrase, key, work_factor);
     // Windows renames and removes no open file.
     drop(file);
-    let placed = written.and_then(|()| {
-        fs::rename(&new, path).map_err(KeyFileError::Io)?;
-        sync_parent(path)
-    });
-    if placed.is_err() {
-        let _ = fs::remove_file(&new);
+    let placed = written.and_then(|()| fs::rename(&new, path).map_err(KeyFileError::Io));
+    match &placed {
+        Ok(()) => sync_or_note(path),
+        Err(_) => {
+            let _ = fs::remove_file(&new);
+        }
     }
     placed
 }
@@ -180,12 +180,12 @@ pub fn change_passphrase(
     let mut file = create_new(&new_file)?;
     let written = write_checked(&mut file, &new_file, new, &key, work_factor);
     drop(file);
-    let placed = written.and_then(|()| {
-        fs::rename(&new_file, path).map_err(KeyFileError::Io)?;
-        sync_parent(path)
-    });
-    if placed.is_err() {
-        let _ = fs::remove_file(&new_file);
+    let placed = written.and_then(|()| fs::rename(&new_file, path).map_err(KeyFileError::Io));
+    match &placed {
+        Ok(()) => sync_or_note(path),
+        Err(_) => {
+            let _ = fs::remove_file(&new_file);
+        }
     }
     placed
 }
@@ -239,7 +239,24 @@ fn write_checked(
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    static SYNC_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// After the rename. A folder that cannot be synced does not undo it, so the
+/// caller must not be told that nothing changed.
+fn sync_or_note(path: &Path) {
+    if let Err(error) = sync_parent(path) {
+        eprintln!("key file: written, but its folder could not be synced: {error:?}");
+    }
+}
+
 fn sync_parent(path: &Path) -> Result<(), KeyFileError> {
+    #[cfg(test)]
+    if SYNC_FAILS.get() {
+        return Err(KeyFileError::Io(std::io::Error::other("test")));
+    }
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -434,6 +451,29 @@ mod tests {
         let back = open(&dir.key(), &pass("battery")).unwrap();
         assert_eq!(back.expose(), key.expose());
         assert_eq!(dir.names(), ["clipstore.key"]);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_synced_after_the_rename_is_no_failure() {
+        let changed = TestDir::new();
+        let key = made(&changed);
+        let created = TestDir::new();
+        SYNC_FAILS.set(true);
+        let change = change_passphrase(
+            &changed.key(),
+            &pass("correct horse"),
+            &pass("battery"),
+            LOW,
+        );
+        let create = create(&created.key(), &pass("correct horse"), &key, LOW);
+        SYNC_FAILS.set(false);
+        change.unwrap();
+        create.unwrap();
+        for (dir, passphrase) in [(&changed, "battery"), (&created, "correct horse")] {
+            let back = open(&dir.key(), &pass(passphrase)).unwrap();
+            assert_eq!(back.expose(), key.expose());
+            assert_eq!(dir.names(), ["clipstore.key"]);
+        }
     }
 
     #[test]
