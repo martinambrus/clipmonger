@@ -653,6 +653,10 @@ fn int_bounds(key: &str) -> (i64, i64) {
         | "history.max_store_bytes"
         | "popup.unicode_limit"
         | "monitor.poll_ms" => (1, i64::MAX),
+        "popup.delivery_dwell_ms" => (
+            i64::try_from(clipmonger_core::config::MIN_DELIVERY_DWELL_MS).unwrap_or(i64::MAX),
+            i64::MAX,
+        ),
         "popup.clips_per_set" => (5, 45),
         "popup.edge_delay_ms" => (100, 5000),
         "popup.right_hold_delay_ms" => (200, 2000),
@@ -1326,5 +1330,17 @@ mod ticked_tests {
         assert!(!super::ticked("ui.native_notices", "false"));
         assert!(!super::ticked("tray.enabled", ""));
         assert!(super::ticked("tray.enabled", "true"));
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod dwell_floor_tests {
+    use super::*;
+
+    #[test]
+    fn delivery_dwell_settings_range_starts_at_the_runtime_floor() {
+        assert_eq!(int_bounds("popup.delivery_dwell_ms").0, 100);
+        assert!(validate_inner("popup.delivery_dwell_ms", &Value::from(99)).is_err());
+        assert!(validate_inner("popup.delivery_dwell_ms", &Value::from(100)).is_ok());
     }
 }
