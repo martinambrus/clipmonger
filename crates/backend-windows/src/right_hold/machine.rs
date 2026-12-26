@@ -260,8 +260,9 @@ fn press_steps(origin: Point) -> Vec<Step> {
 /// What to inject for the steps of a replay, with `pointer` where the pointer is just
 /// before. In a replay every button and wheel step follows a move to the point where it
 /// happened, and a move at the very end is one that was swallowed. Moves to where the
-/// pointer already is are left out. Unless a swallowed move ends the batch, the pointer
-/// goes back. An unknown pointer keeps every move.
+/// pointer already is are left out. The pointer goes back unless a swallowed move or a
+/// press ends the batch: with the button down, going back would be a drag. An unknown
+/// pointer keeps every move.
 pub fn place(steps: &[Step], pointer: Option<Point>) -> Vec<Step> {
     let mut placed = Vec::with_capacity(steps.len() + 1);
     let mut here = pointer;
@@ -275,10 +276,9 @@ pub fn place(steps: &[Step], pointer: Option<Point>) -> Vec<Step> {
         }
         placed.push(step);
     }
-    if let (Some(back), false) = (pointer, matches!(steps.last(), Some(Step::MoveTo(_)))) {
-        if here != Some(back) {
-            placed.push(Step::MoveTo(back));
-        }
+    let stays = matches!(steps.last(), Some(Step::MoveTo(_) | Step::Down(_)));
+    if let Some(back) = pointer.filter(|&back| !stays && here != Some(back)) {
+        placed.push(Step::MoveTo(back));
     }
     placed
 }
@@ -731,13 +731,29 @@ mod tests {
         m.mouse(Input::Up(R), O, false);
         let down = m.mouse(Input::Down(L), at(50, 0), false);
         let up = m.mouse(Input::Up(L), at(50, 0), false);
-        // The pointer is further on by the time each is injected.
-        for (actions, button) in [(down.actions, Step::Down(L)), (up.actions, Step::Up(L))] {
-            assert_eq!(
-                place(replayed(&actions), Some(at(90, 0))),
-                [Step::MoveTo(at(50, 0)), button, Step::MoveTo(at(90, 0))]
-            );
-        }
+        // The pointer is further on by the time each is injected. Moving back
+        // with the button down would drag.
+        assert_eq!(
+            place(replayed(&down.actions), Some(at(90, 0))),
+            [Step::MoveTo(at(50, 0)), Step::Down(L)]
+        );
+        assert_eq!(
+            place(replayed(&up.actions), Some(at(90, 0))),
+            [
+                Step::MoveTo(at(50, 0)),
+                Step::Up(L),
+                Step::MoveTo(at(90, 0))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_press_handed_back_does_not_drag_to_the_pointer() {
+        let steps = held().stop();
+        assert_eq!(
+            place(replayed(&steps), Some(at(30, 40))),
+            [Step::MoveTo(O), Step::Down(R)]
+        );
     }
 
     #[test]
@@ -841,6 +857,7 @@ mod tests {
                 }
                 match steps.last() {
                     Some(&Step::MoveTo(to)) => assert_eq!(self.pointer, to),
+                    Some(Step::Down(_)) => {}
                     _ => assert_eq!(self.pointer, before),
                 }
                 m.sent();
