@@ -233,8 +233,13 @@ impl MacPaste {
 
     fn note_window(&self, pid: i32) -> Result<()> {
         input_allowed()?;
-        // Only a reported absence of a window permits program-only checks.
-        let window = MacForeground::focused_window(pid)?;
+        // Some trusted programs cannot report a focused window.
+        let window = match MacForeground::focused_window(pid) {
+            Ok(window) => window,
+            Err(error @ Error::Denied(_)) => return Err(error),
+            Err(_) => None,
+        };
+        input_allowed()?;
         *self.window.borrow_mut() = Some((pid, window));
         Ok(())
     }
@@ -412,29 +417,37 @@ impl MacPaste {
         };
         let mut written = None;
         self.check_still()?;
-        write(payloads, &mut || {
+        let write_result = write(payloads, &mut || {
             written = Some(self.transfer.write_counted(payloads)?);
             Ok(())
-        })?;
+        });
         let written = match written {
             Some(count) => count,
-            None => self.transfer.change_count()?,
+            None => {
+                write_result?;
+                return Ok(None);
+            }
         };
         let primary = primary_payload(payloads);
         let written_hash = primary.map(|(_, bytes)| content_hash(bytes));
 
-        self.bring_to_front(pid)?;
-        input_allowed()?;
-        if let Some(chord) = method_chord(self.method) {
-            self.check_still()?;
-            post_chord(&chord)?;
-            self.select_pasted(pid);
-        }
+        let pasted = write_result.and_then(|()| {
+            self.bring_to_front(pid)?;
+            input_allowed()?;
+            if let Some(chord) = method_chord(self.method) {
+                self.check_still()?;
+                post_chord(&chord)?;
+                self.select_pasted(pid);
+            }
+            Ok(())
+        });
 
         let Some(saved) = saved else {
-            return Ok(None);
+            return pasted.map(|()| None);
         };
-        std::thread::sleep(Duration::from_millis(DWELL_MS));
+        if pasted.is_ok() {
+            std::thread::sleep(Duration::from_millis(DWELL_MS));
+        }
         let indicator_same = self.transfer.change_count().ok() == Some(written);
         let hash_same = primary.is_some_and(|(mime, _)| {
             self.transfer
@@ -451,6 +464,7 @@ impl MacPaste {
                 Ok(())
             })?;
         }
+        pasted?;
         Ok(restored)
     }
 
@@ -655,6 +669,49 @@ mod ordinary_tests {
             &mut |_, write| write(),
         )
     }
+    #[test]
+    fn fix2_unanswered_window_query_pastes_and_types_in_a_trusted_session() {
+        let _guard = session::start(State {
+            front: true,
+            query_fails: true,
+            ..State::default()
+        });
+        let engine = MacPaste::new().unwrap();
+        paste(&engine).unwrap();
+        engine.type_unicode("x").unwrap();
+        session::with(|s| {
+            assert_eq!(s.paste_presses, 1);
+            assert_eq!(s.unicode_chunks, 1);
+        });
+    }
+
+    #[test]
+    fn fix2_denied_paste_after_write_restores_the_saved_clipboard() {
+        let saved = vec![vec![(
+            crate::mime::test_names().string,
+            b"previous".to_vec(),
+        )]];
+        let _guard = session::start(State {
+            front: true,
+            deny_after_write: true,
+            clipboard: saved.clone(),
+            ..State::default()
+        });
+        let result = MacPaste::new().unwrap().paste_payloads_restoring(
+            &target(),
+            &ClipRef(uuid::Uuid::nil()),
+            &[(mime::TEXT.into(), b"test".to_vec())],
+            true,
+            &mut |_, write| write(),
+        );
+        assert!(matches!(result, Err(Error::Denied(_))));
+        session::with(|s| {
+            assert_eq!(s.restores, 1);
+            assert_eq!(s.clipboard, saved);
+            assert_eq!(s.paste_presses, 0);
+        });
+    }
+
     #[test]
     fn ordinary_paste_reports_input_denial_before_querying_the_window() {
         let _guard = session::start(State {

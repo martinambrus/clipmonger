@@ -181,6 +181,7 @@ pub(crate) fn ax_focused_window(pid: i32) -> Result<Option<FocusedWindow>> {
         match err {
             0 if !window.is_null() => Ok(Some(FocusedWindow(window))),
             AX_NO_VALUE => Ok(None),
+            -25211 => Err(Error::Denied(crate::caps::NEEDS_ACCESSIBILITY.to_string())),
             _ => Err(unknown()),
         }
     }
