@@ -674,3 +674,125 @@ fn a_group_tab_menu_opened_by_the_mouse_is_chosen_by_keys() {
     assert!(rig.desired().settings_open);
     assert_eq!(rig.app.vm().query, "");
 }
+
+/// All of `keys`, pressed and released, in one pass.
+fn in_one_pass(rig: &mut Rig, keys: &[Key]) {
+    for &key in keys {
+        for pressed in [true, false] {
+            rig.input(key_event(key, pressed, NONE));
+        }
+    }
+    rig.show();
+}
+
+/// The passes in which keys of one pass take their turns.
+fn passes(rig: &mut Rig) {
+    for _ in 0..8 {
+        rig.show();
+    }
+}
+
+#[test]
+fn keys_of_one_pass_never_act_on_the_entry_before() {
+    for show in both(2) {
+        let context = format!("sets {}", show.sets);
+        let mut rig = menu_rig(show);
+        open_by_key(&mut rig);
+        down_to(&mut rig, t("popup.delete"));
+        let _ = rig.cmds();
+        in_one_pass(&mut rig, &[Key::ArrowUp, Key::ArrowUp, Key::ArrowRight]);
+        passes(&mut rig);
+        assert!(
+            rig.show().painted(t("popup.transform_plain")),
+            "{context}: Paste as is open"
+        );
+        assert_eq!(requests_after(&mut rig), [], "{context}");
+        assert!(rig.is_open(), "{context}");
+    }
+}
+
+#[test]
+fn a_submenu_opens_when_its_key_shares_a_pass_with_the_arrow() {
+    for show in both(2) {
+        for (from, first) in [
+            ("popup.show_qr", t("popup.transform_plain")),
+            ("popup.make_permanent", MACRO),
+        ] {
+            for second in [Key::ArrowRight, Key::Enter] {
+                let context = format!("sets {} {from} {second:?}", show.sets);
+                let mut rig = menu_rig(show);
+                open_by_key(&mut rig);
+                down_to(&mut rig, t(from));
+                let _ = rig.cmds();
+                in_one_pass(&mut rig, &[Key::ArrowDown, second]);
+                passes(&mut rig);
+                on(&mut rig, first, &context);
+                assert_eq!(requests_after(&mut rig), [], "{context}");
+                assert!(rig.is_open(), "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn arrows_and_right_of_one_pass_paste_nothing_in_a_mouse_menu() {
+    for show in both(2) {
+        let context = format!("sets {}", show.sets);
+        let mut rig = menu_rig(show);
+        right_click(&mut rig, "History row 1");
+        let _ = rig.cmds();
+        in_one_pass(
+            &mut rig,
+            &[
+                Key::ArrowDown,
+                Key::ArrowDown,
+                Key::ArrowDown,
+                Key::ArrowDown,
+                Key::ArrowRight,
+            ],
+        );
+        passes(&mut rig);
+        on(&mut rig, MACRO, &context);
+        assert_eq!(requests_after(&mut rig), [], "{context}");
+        assert!(rig.is_open(), "{context}");
+    }
+}
+
+#[test]
+fn down_down_enter_of_one_pass_choose_the_third_entry() {
+    for show in both(2) {
+        let context = format!("sets {}", show.sets);
+        let mut rig = menu_rig(show);
+        open_by_key(&mut rig);
+        let _ = rig.cmds();
+        in_one_pass(&mut rig, &[Key::ArrowDown, Key::ArrowDown, Key::Enter]);
+        passes(&mut rig);
+        // "Make permanent…": its form, with the clip's preview.
+        assert!(!menu_is_open(&mut rig), "{context}");
+        on(&mut rig, "History row 1", &context);
+        assert_eq!(requests_after(&mut rig), [], "{context}");
+    }
+}
+
+#[test]
+fn keys_waiting_for_a_row_that_is_gone_do_not_keep_the_menu_open() {
+    for show in both(3) {
+        let context = format!("sets {}", show.sets);
+        let mut rig = menu_rig(show);
+        open_by_key(&mut rig);
+        down_to(&mut rig, t("popup.paste_as"));
+        let _ = rig.cmds();
+        // The reload is never answered, so the menu's row is not drawn.
+        rig.push(UiEvent::HistoryChanged);
+        rig.show();
+        in_one_pass(&mut rig, &[Key::ArrowRight, Key::Enter, Key::Escape]);
+        for _ in 0..90 {
+            rig.show();
+        }
+        assert_eq!(requests_after(&mut rig), [], "{context}");
+        assert!(rig.is_open(), "{context}");
+        // The list has the keys again, so this Escape closes the popup.
+        press(&mut rig, Key::Escape);
+        assert!(!rig.is_open(), "{context}");
+    }
+}

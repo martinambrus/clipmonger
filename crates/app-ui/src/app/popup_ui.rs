@@ -954,6 +954,9 @@ impl PopupApp {
     #[allow(clippy::too_many_lines)]
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
         self.qr.begin_frame();
+        // The keys of a pass with a menu are the menu's, and so is the Enter
+        // that it makes up for a submenu button.
+        let had_menu = self.menu.is_open();
         self.menu_input(ui.ctx());
         if self.macros.asking() {
             self.menu.close();
@@ -1624,7 +1627,12 @@ impl PopupApp {
             && self.make_permanent.is_none()
             && !self.qr.visible()
         {
-            self.handle_keys(ui.ctx(), search_focused, delete_free, &events);
+            if had_menu {
+                // A choice may have closed the popup.
+                self.forget_closing_key(ui.ctx());
+            } else {
+                self.handle_keys(ui.ctx(), search_focused, delete_free, &events);
+            }
         }
         self.last_query.clone_from(&self.vm.query);
     }

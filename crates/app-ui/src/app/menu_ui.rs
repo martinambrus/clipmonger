@@ -6,6 +6,8 @@
 //! grows around it. egui does none of this by itself, so which menu is open
 //! and which entry the keys are on is kept here.
 
+use std::collections::VecDeque;
+
 use clipmonger_core::text_transform::TextTransform;
 use uuid::Uuid;
 
@@ -17,6 +19,10 @@ const MENU_MARGIN: f32 = 24.0;
 
 /// The passes a keyboard menu waits for its row to be scrolled into view.
 const SCROLL_PASSES: u8 = 3;
+
+/// The passes a key waits for the menu to draw what the key before it did.
+/// A row that a reload hides must not keep Escape from closing the menu.
+const KEY_PASSES: u8 = 20;
 
 /// `contents`, scrolled where the window cannot hold them, and their full
 /// size.
@@ -141,11 +147,18 @@ struct Open {
     sub: Option<egui::Id>,
     sub_drawing: Option<egui::Id>,
     in_sub: bool,
-    /// The submenu is to be opened, or closed, in this pass's drawing.
-    opening: bool,
+    /// The button of the submenu to open in this pass's drawing.
+    opening: Option<egui::Id>,
+    /// The open submenu is to be closed in this pass's drawing.
     closing: bool,
     /// The passes spent scrolling to the row.
     waited: u8,
+    /// Keys still to be acted on, each with whether it is a repeat.
+    queued: VecDeque<(egui::Key, bool)>,
+    /// The last pass drew the entries.
+    drawn: bool,
+    /// The passes the next key has waited.
+    stalled: u8,
 }
 
 /// What a key asks of the menu as a whole.
@@ -177,9 +190,12 @@ impl Open {
             sub: None,
             sub_drawing: None,
             in_sub: false,
-            opening: false,
+            opening: None,
             closing: false,
             waited: 0,
+            queued: VecDeque::new(),
+            drawn: false,
+            stalled: 0,
         }
     }
 
@@ -227,7 +243,7 @@ impl Open {
             return false;
         };
         // The mouse may have opened it already.
-        self.opening = self.sub != Some(entry.widget);
+        self.opening = (self.sub != Some(entry.widget)).then_some(entry.widget);
         self.cursor = Cursor::First(1);
         true
     }
@@ -273,6 +289,20 @@ impl Open {
             _ => {}
         }
         Turn::Stay
+    }
+
+    /// The key whose turn it is. Each one acts on the menu as drawn after the
+    /// one before, so that it never lands on the entry that one has left.
+    fn next_key(&mut self) -> Option<(egui::Key, bool)> {
+        let ready = self.drawn && !matches!(self.cursor, Cursor::First(_));
+        if !ready && !self.queued.is_empty() && self.stalled < KEY_PASSES {
+            self.stalled += 1;
+            return None;
+        }
+        self.stalled = 0;
+        let (key, repeat) = self.queued.pop_front()?;
+        // With nothing on the screen, only leaving is safe.
+        (self.drawn || key == egui::Key::Escape).then_some((key, repeat))
     }
 
     /// Record an entry that was just drawn, and show it if the keys are on it.
@@ -392,7 +422,7 @@ pub(super) struct MenuClip<'a> {
 
 impl PopupApp {
     /// Keep the keys from everything but the open menu, and do what they ask
-    /// of it. Runs before anything is drawn or reads a key.
+    /// of it, one a pass. Runs before anything is drawn or reads a key.
     pub(super) fn menu_input(&mut self, ctx: &egui::Context) {
         if self.menu.hold_enter {
             let mut hold = true;
@@ -446,7 +476,6 @@ impl PopupApp {
                 _ => true,
             });
         });
-        let mut click = false;
         for (key, repeat) in keys {
             if super::popup_keys_ui::is_modifier(key) {
                 continue;
@@ -456,36 +485,46 @@ impl PopupApp {
             if key == egui::Key::Tab {
                 continue;
             }
-            let Some(open) = &mut self.menu.open else {
-                break;
-            };
-            match open.key(key, repeat) {
-                Turn::Stay => click |= std::mem::take(&mut open.opening),
-                Turn::Chose => {
-                    self.menu.hold_enter = true;
-                    break;
-                }
-                Turn::Close => {
-                    // A held Escape must not go on to close the popup.
-                    self.qr.hold_escape();
-                    self.dismiss_menu(ctx);
-                }
+            if let Some(open) = &mut self.menu.open {
+                open.queued.push_back((key, repeat));
             }
         }
-        // egui opens a submenu for a click alone, and takes Enter on the
-        // focused button for one.
-        if click {
-            ctx.input_mut(|input| {
-                input.events.push(egui::Event::Key {
-                    key: egui::Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                });
-            });
-        }
+        self.menu_key(ctx);
         ctx.request_repaint();
+    }
+
+    /// Act on the next key the menu has waiting.
+    fn menu_key(&mut self, ctx: &egui::Context) {
+        let Some(open) = &mut self.menu.open else {
+            return;
+        };
+        let Some((key, repeat)) = open.next_key() else {
+            return;
+        };
+        match open.key(key, repeat) {
+            Turn::Stay => {
+                // egui opens a submenu for a click alone, and takes Enter on
+                // the focused button for one.
+                if let Some(button) = open.opening.take() {
+                    ctx.memory_mut(|memory| memory.request_focus(button));
+                    ctx.input_mut(|input| {
+                        input.events.push(egui::Event::Key {
+                            key: egui::Key::Enter,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    });
+                }
+            }
+            Turn::Chose => self.menu.hold_enter = true,
+            Turn::Close => {
+                // A held Escape must not go on to close the popup.
+                self.qr.hold_escape();
+                self.dismiss_menu(ctx);
+            }
+        }
     }
 
     /// Close the menu and give the focus back.
@@ -623,9 +662,11 @@ impl PopupApp {
             return;
         };
         open.chosen = None;
+        open.drawn = false;
         if std::mem::take(&mut open.seen) {
             // The row may still be scrolling into view.
             if !open.drawing.is_empty() {
+                open.drawn = true;
                 open.entries = std::mem::take(&mut open.drawing);
                 let before = std::mem::replace(&mut open.sub, open.sub_drawing.take());
                 // The mouse can close a submenu the keys are in.
