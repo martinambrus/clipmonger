@@ -593,6 +593,21 @@ impl DaemonState {
         Ok(())
     }
 
+    /// Name the restore before returning the paste's result, including a
+    /// refusal after the clipboard was already restored.
+    #[cfg(any(macos_backend, all(test, linux_x11)))]
+    pub(super) fn with_numbered_restore<T, E>(
+        &self,
+        paste: impl FnOnce(&mut Option<u32>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut restored = None;
+        let result = paste(&mut restored);
+        if let Some(sequence) = restored {
+            self.restore_numbered(sequence);
+        }
+        result
+    }
+
     /// The write of the latest [`Self::restore_write`] was given the number
     /// `sequence`.
     #[cfg(any(macos_backend, all(test, linux_x11)))]

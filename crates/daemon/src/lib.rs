@@ -9509,8 +9509,8 @@ impl DaemonState {
         } else {
             // The second write is the restore.
             let mut written = false;
-            let restored = paste
-                .paste_payloads_restoring(
+            self.with_numbered_restore(|restored| {
+                paste.paste_payloads_restoring_numbered(
                     &target,
                     &clip,
                     payloads,
@@ -9525,11 +9525,10 @@ impl DaemonState {
                             write()
                         }
                     },
+                    restored,
                 )
-                .map_err(unavailable)?;
-            if let Some(sequence) = restored {
-                self.restore_numbered(sequence);
-            }
+            })
+            .map_err(unavailable)?;
         }
         self.bump_recency(clip.0);
         Ok(serde_json::json!({"pasted": true}))

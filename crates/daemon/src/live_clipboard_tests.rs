@@ -475,6 +475,78 @@ fn a_refused_copy_restored_after_a_paste_is_still_refused() {
     }
 }
 
+#[test]
+fn a_failed_numbered_paste_restores_the_clear_offer() {
+    for (failure, restore, newer) in [
+        (false, true, false),
+        (true, true, false),
+        (true, true, true),
+        (true, false, false),
+    ] {
+        let probe = Probe {
+            sequence: Some(7),
+            any_token: true,
+            ..Probe::default()
+        };
+        let Some(mut desk) = desk_with("live-failed-numbered-paste", probe) else {
+            return;
+        };
+        desk.copy(&text("older"));
+        desk.put(&text("private"));
+        let live = Watched {
+            inner: X11Live::new(Some(&desk.display.1), desk.state.native_denylist()),
+            probe: Arc::clone(&desk.probe),
+        };
+        let event = live
+            .open(Instant::now() + Duration::from_secs(2))
+            .unwrap()
+            .unwrap()
+            .event()
+            .clone();
+        desk.state.note_refused("x11", &event);
+        let result = desk.state.keeping_refusal(|| {
+            desk.state.with_numbered_restore(|restored| {
+                desk.state.forget_last_capture();
+                desk.app.write(&text("selected")).unwrap();
+                desk.probe.writes.fetch_add(1, Ordering::SeqCst);
+                if restore {
+                    desk.state.restore_write(&text("private"), true, || {
+                        desk.app.write(&text("private")).unwrap();
+                        desk.probe.writes.fetch_add(1, Ordering::SeqCst);
+                        *restored = Some(9);
+                        Ok::<(), ()>(())
+                    })?;
+                }
+                if newer {
+                    desk.app.write(&text("newer")).unwrap();
+                    desk.probe.writes.fetch_add(1, Ordering::SeqCst);
+                }
+                if failure {
+                    Err(())
+                } else {
+                    Ok(())
+                }
+            })
+        });
+        assert_eq!(result.is_err(), failure);
+        let token = desk.state.refusal().and_then(|refused| refused.token);
+        assert_eq!(token.as_deref(), restore.then_some("9"));
+        let reply = desk
+            .state
+            .handle("clipboard.clear_refused", &json!({}))
+            .unwrap();
+        let expected = if !restore || newer {
+            "changed"
+        } else {
+            "emptied"
+        };
+        assert_eq!(reply["clipboard"], expected, "{reply}");
+        if !restore || newer {
+            assert_eq!(desk.holds_text(), if newer { "newer" } else { "selected" });
+        }
+    }
+}
+
 /// macOS numbers the restore's own write: a copy made before anything looks
 /// at the clipboard again is not the refused one.
 #[test]
