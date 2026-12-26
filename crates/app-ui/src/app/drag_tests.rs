@@ -597,3 +597,16 @@ fn a_shown_wayland_popup_shrinks_only_in_a_new_window() {
     rig.pass(Vec::new());
     assert_eq!(rig.resize(360.0, 200.0), [(480, 200)]);
 }
+
+#[test]
+fn a_locked_wayland_popup_does_not_wait_for_list_measurement() {
+    let mut rig = Rig::unplaceable();
+    assert!(rig.app.popup_unsized());
+    rig.app
+        .on_bridge(UiEvent::Status(serde_json::json!({"locked": true})));
+    assert!(!rig.app.popup_unsized());
+    rig.app.on_bridge(UiEvent::Encryption(Ok(
+        serde_json::json!({"locked": false}),
+    )));
+    assert!(rig.app.popup_unsized());
+}

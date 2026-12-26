@@ -2629,7 +2629,8 @@ impl runner::App for PopupApp {
     }
 
     fn popup_unsized(&self) -> bool {
-        !self.popup_shown
+        !self.lock.locked()
+            && !self.popup_shown
             && self.shell.desired().popup_open
             && (self.placement_pending
                 || self.pending_desktop.is_some()
