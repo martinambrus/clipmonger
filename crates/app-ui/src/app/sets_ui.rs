@@ -288,6 +288,7 @@ impl PopupApp {
         bottom: f32,
         demand: &mut Vec<crate::thumbnail_worker::Key>,
         clicks: &mut SetsClicks,
+        discard_clicks: [bool; 2],
     ) -> f32 {
         let items = self.sets.items();
         let selected = self.sets.selected_index(&items);
@@ -402,7 +403,7 @@ impl PopupApp {
                 if is_selected && reveal {
                     response.scroll_to_me(None);
                 }
-                if let Some(click) = Click::of(&response) {
+                if let Some(click) = Click::of(&response, discard_clicks) {
                     clicks.activate = Some((index, click));
                 }
             }

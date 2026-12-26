@@ -154,10 +154,10 @@ pub(super) enum Click {
 
 impl Click {
     /// How `response` was clicked this pass, if it was.
-    pub(super) fn of(response: &egui::Response) -> Option<Self> {
-        if response.middle_clicked() {
+    pub(super) fn of(response: &egui::Response, discard: [bool; 2]) -> Option<Self> {
+        if !discard[1] && response.middle_clicked() {
             Some(Self::Middle)
-        } else if response.clicked_by(egui::PointerButton::Primary) {
+        } else if !discard[0] && response.clicked_by(egui::PointerButton::Primary) {
             Some(if response.triple_clicked() {
                 Self::Triple
             } else {
@@ -166,7 +166,8 @@ impl Click {
                 }
             })
         } else {
-            response.clicked().then_some(Self::Activate)
+            (response.clicked() && !response.clicked_by(egui::PointerButton::Primary))
+                .then_some(Self::Activate)
         }
     }
 }
@@ -1000,6 +1001,9 @@ impl PopupApp {
         // that it makes up for a submenu button.
         let had_menu = self.menu.is_open();
         let menu_pointer = self.menu.owns_pointer(ui.ctx());
+        // Keep all clicks available to the dismissal check when a menu was
+        // open. Otherwise filter before choosing between simultaneous buttons.
+        let discard_clicks = if had_menu { [false; 2] } else { menu_pointer };
         if had_menu {
             self.last_row_click = None;
         }
@@ -1150,6 +1154,7 @@ impl PopupApp {
                     content_bottom,
                     &mut thumbnail_demand,
                     &mut sets_clicks,
+                    discard_clicks,
                 ));
             } else {
                 let group_names = self
@@ -1244,7 +1249,7 @@ impl PopupApp {
                             {
                                 response.scroll_to_me(None);
                             }
-                            if let Some(click) = Click::of(&response) {
+                            if let Some(click) = Click::of(&response, discard_clicks) {
                                 clicked_perm_row = Some((*row, click));
                             }
                         }
@@ -1460,7 +1465,7 @@ impl PopupApp {
                             {
                                 response.scroll_to_me(None);
                             }
-                            if let Some(click) = Click::of(&response) {
+                            if let Some(click) = Click::of(&response, discard_clicks) {
                                 clicked_row = Some((row, click));
                             }
                             if permanent_result {
@@ -1556,35 +1561,45 @@ impl PopupApp {
         // A click outside an open menu only closes it. egui also hands it to
         // the widget beneath, and the menu's own entries are none of these.
         // Keyboard and accessibility activation has no pointer click.
-        if (had_menu || menu_pointer)
-            && ui.input(|input| {
-                input.pointer.primary_clicked()
-                    || input.pointer.button_clicked(egui::PointerButton::Middle)
-            })
-        {
-            let footer = Footer {
-                drag: footer_actions.drag,
-                notice_shown: footer_actions.notice_shown,
-                ..Footer::default()
+        let discard_primary =
+            (had_menu || menu_pointer[0]) && ui.input(|input| input.pointer.primary_clicked());
+        let discard_middle = (had_menu || menu_pointer[1])
+            && ui.input(|input| input.pointer.button_clicked(egui::PointerButton::Middle));
+        if discard_primary || discard_middle {
+            let discard_row = |click: &mut (usize, Click)| match click.1 {
+                Click::Primary { .. } | Click::Triple => discard_primary,
+                Click::Middle => discard_middle,
+                Click::Activate => had_menu,
             };
-            let footer = std::mem::replace(&mut footer_actions, footer);
-            let landed = [
-                clicked_row.take().is_some(),
-                clicked_perm_row.take().is_some(),
-                perm_tab_click.take().is_some(),
-                sets_clicks.activate.take().is_some(),
-                std::mem::take(&mut first_page),
-                std::mem::take(&mut previous_page),
-                std::mem::take(&mut next_page),
-                footer.settings,
-                footer.notice_ok,
-                footer.notice_off,
-                footer.download.is_some(),
-                footer.cancel_queue,
-                footer.clear_refused,
+            let rows = [
+                clicked_row.take_if(discard_row).is_some(),
+                clicked_perm_row.take_if(discard_row).is_some(),
+                sets_clicks.activate.take_if(discard_row).is_some(),
             ];
+            let mut landed = rows.contains(&true);
+            if discard_primary || had_menu {
+                let footer = Footer {
+                    drag: footer_actions.drag,
+                    notice_shown: footer_actions.notice_shown,
+                    ..Footer::default()
+                };
+                let footer = std::mem::replace(&mut footer_actions, footer);
+                let buttons = [
+                    perm_tab_click.take().is_some(),
+                    std::mem::take(&mut first_page),
+                    std::mem::take(&mut previous_page),
+                    std::mem::take(&mut next_page),
+                    footer.settings,
+                    footer.notice_ok,
+                    footer.notice_off,
+                    footer.download.is_some(),
+                    footer.cancel_queue,
+                    footer.clear_refused,
+                ];
+                landed |= buttons.contains(&true);
+            }
             // egui leaves a menu with an open submenu up.
-            if landed.contains(&true) {
+            if landed {
                 self.dismiss_menu(ui.ctx());
             }
         }

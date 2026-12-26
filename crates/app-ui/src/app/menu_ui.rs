@@ -373,23 +373,43 @@ impl Menu {
         self.open.is_some()
     }
 
-    /// A press made with a menu open keeps its release, even if its row goes.
-    pub(super) fn owns_pointer(&mut self, ctx: &egui::Context) -> bool {
+    /// Buttons whose clicks belong to a menu, primary then middle. A press
+    /// keeps its release even if the menu's row goes away.
+    pub(super) fn owns_pointer(&mut self, ctx: &egui::Context) -> [bool; 2] {
         let open = self.is_open();
         ctx.input(|input| {
-            let mut owned = false;
-            for (down, button) in self
-                .pointer_down
-                .iter_mut()
-                .zip([egui::PointerButton::Primary, egui::PointerButton::Middle])
+            let mut discard = [false; 2];
+            for (index, button) in [egui::PointerButton::Primary, egui::PointerButton::Middle]
+                .into_iter()
+                .enumerate()
             {
-                let pressed = input.pointer.button_pressed(button);
-                // Only a new press of this button can recover a lost release.
-                // A release in this pass still belongs to the old gesture.
-                owned |= *down && (!pressed || input.pointer.button_released(button));
-                *down = input.pointer.button_down(button) && (open || (*down && !pressed));
+                let mut old_press = self.pointer_down[index];
+                for event in &input.events {
+                    if let egui::Event::PointerButton {
+                        button: event_button,
+                        pressed,
+                        ..
+                    } = event
+                    {
+                        if *event_button != button {
+                            continue;
+                        }
+                        if *pressed {
+                            // A new press recovers a lost release for this button.
+                            old_press = false;
+                            self.pointer_down[index] = open;
+                        } else {
+                            discard[index] |= old_press;
+                            old_press = false;
+                            self.pointer_down[index] = false;
+                        }
+                    }
+                }
+                // The popup aggregates clicks per button for the whole pass,
+                // so an old release also discards a later click of that button.
+                discard[index] |= self.pointer_down[index];
             }
-            owned || self.pointer_down.contains(&true)
+            discard
         })
     }
 
@@ -873,7 +893,15 @@ mod tests {
     }
 
     fn pointer_events(menu: &mut Menu, ctx: &egui::Context, events: Vec<egui::Event>) -> bool {
-        let mut owned = false;
+        pointer_buttons(menu, ctx, events).contains(&true)
+    }
+
+    fn pointer_buttons(
+        menu: &mut Menu,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> [bool; 2] {
+        let mut owned = [false; 2];
         let raw = egui::RawInput {
             events,
             ..Default::default()
@@ -976,5 +1004,157 @@ mod tests {
             menu.open = Some(Open::new(Target::Clip(uuid::Uuid::nil()), None, None));
             assert!(press(&mut menu, &ctx, button));
         }
+    }
+
+    // Masks are relative to A and B, tested with either button as A.
+    // Each pass gives menu visibility, events, discarded buttons, held ownership.
+    type PointerPass = (bool, &'static [(usize, bool)], u8, u8);
+    type PointerTrace = (&'static str, bool, &'static [PointerPass]);
+    const POINTER_TRACES: &[PointerTrace] = &[
+        ("press with menu open", false, &[(true, &[(0, true)], 1, 1)]),
+        (
+            "release after menu gone",
+            true,
+            &[(false, &[(0, false)], 1, 0)],
+        ),
+        (
+            "whole click with menu open",
+            false,
+            &[(true, &[(0, true), (0, false)], 0, 0)],
+        ),
+        (
+            "whole click without menu",
+            false,
+            &[(false, &[(0, true), (0, false)], 0, 0)],
+        ),
+        (
+            "release then same press",
+            true,
+            &[
+                (false, &[(0, false), (0, true)], 1, 0),
+                (false, &[(0, false)], 0, 0),
+            ],
+        ),
+        (
+            "release then other press",
+            true,
+            &[
+                (false, &[(0, false), (1, true)], 1, 0),
+                (false, &[(1, false)], 0, 0),
+            ],
+        ),
+        // Click actions are aggregated per button for the whole pass.
+        (
+            "old release then whole new click",
+            true,
+            &[(false, &[(0, false), (0, true), (0, false)], 1, 0)],
+        ),
+        (
+            "other press while held",
+            true,
+            &[(false, &[(1, true)], 1, 1)],
+        ),
+        (
+            "other release while held",
+            true,
+            &[
+                (false, &[(1, true)], 1, 1),
+                (false, &[(1, false)], 1, 1),
+                (false, &[(0, false)], 1, 0),
+            ],
+        ),
+        (
+            "owned release before other release",
+            true,
+            &[
+                (false, &[(1, true)], 1, 1),
+                (false, &[(0, false)], 1, 0),
+                (false, &[(1, false)], 0, 0),
+            ],
+        ),
+        (
+            "other press and owned release",
+            true,
+            &[
+                (false, &[(1, true), (0, false)], 1, 0),
+                (false, &[(1, false)], 0, 0),
+            ],
+        ),
+        (
+            "both release together",
+            true,
+            &[
+                (false, &[(1, true)], 1, 1),
+                (false, &[(0, false), (1, false)], 1, 0),
+            ],
+        ),
+        (
+            "both pressed with menu open",
+            true,
+            &[
+                (true, &[(1, true)], 3, 3),
+                (false, &[(0, false), (1, false)], 3, 0),
+            ],
+        ),
+        (
+            "lost release then same press",
+            true,
+            &[(false, &[(0, true)], 0, 0), (false, &[(0, false)], 0, 0)],
+        ),
+        (
+            "lost release then whole click",
+            true,
+            &[(false, &[(0, true), (0, false)], 0, 0)],
+        ),
+        (
+            "lost release then other clicks",
+            true,
+            &[
+                (false, &[(1, true), (1, false)], 1, 1),
+                (false, &[(1, true), (1, false)], 1, 1),
+            ],
+        ),
+    ];
+
+    #[test]
+    fn pointer_ownership_trace_covers_each_button_and_event_order() {
+        for buttons in [
+            [egui::PointerButton::Primary, egui::PointerButton::Middle],
+            [egui::PointerButton::Middle, egui::PointerButton::Primary],
+        ] {
+            let mask = |bits| {
+                let a = bits & 1 != 0;
+                let b = bits & 2 != 0;
+                if buttons[0] == egui::PointerButton::Primary {
+                    [a, b]
+                } else {
+                    [b, a]
+                }
+            };
+            for &(name, owned, passes) in POINTER_TRACES {
+                let ctx = egui::Context::default();
+                let mut menu = Menu::default();
+                if owned {
+                    menu.open = Some(Open::new(Target::Clip(uuid::Uuid::nil()), None, None));
+                    press(&mut menu, &ctx, buttons[0]);
+                }
+                for &(open, events, discard, held) in passes {
+                    menu.open =
+                        open.then(|| Open::new(Target::Clip(uuid::Uuid::nil()), None, None));
+                    let events = events
+                        .iter()
+                        .map(|&(button, down)| pointer_event(buttons[button], down))
+                        .collect();
+                    assert_eq!(
+                        pointer_buttons(&mut menu, &ctx, events),
+                        mask(discard),
+                        "{name}, {buttons:?}"
+                    );
+                    assert_eq!(menu.pointer_down, mask(held), "{name}, {buttons:?}");
+                }
+            }
+        }
+        // The popup-close row is exercised through Dismiss and TrayToggle by
+        // pointer_ownership_ends_when_the_popup_closes.
     }
 }
