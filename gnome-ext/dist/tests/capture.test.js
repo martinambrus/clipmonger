@@ -10254,6 +10254,41 @@ for (const same of [false, true]) {
         }
     });
 }
+for (const changed of [false, true]) {
+    test(`t65 item2 own write survives denylist block, changed=${changed}`, async () => {
+        const diff = new PollDiff();
+        const f = fixture(true, diff);
+        const now = Date.now;
+        let time = now();
+        Date.now = () => time;
+        try {
+            f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+            await f.poll();
+            diff.denylist = ['private-editor'];
+            await f.poll();
+            const reads = textReads;
+            time += 6000;
+            if (changed)
+                text = 'synthetic replacement copy';
+            await f.poll();
+            assert.equal(textReads, reads, 'capture stays off');
+            assert.equal(f.frames.length, 0, 'capture stays off');
+            diff.denylist = [];
+            await f.poll();
+            await f.poll();
+            assert.equal(f.frames.length, changed ? 1 : 0, 'an unchanged own write is not a new copy');
+            if (changed) {
+                const event = f.frames[0].params.event;
+                assert.equal(event.source_app, null, 'unknown focus must remain unknown');
+                assert.equal(event.sensitive, false);
+            }
+        }
+        finally {
+            Date.now = now;
+            f.relay.stop();
+        }
+    });
+}
 unsignalledTest('a later copy that cannot be read is reported once', async (f) => {
     textRead = done => done(null);
     for (let poll = 0; poll < 6; poll++)
