@@ -130,6 +130,10 @@ pub(crate) fn accessibility_trusted(_prompt: bool) -> bool {
     false
 }
 pub(crate) fn secure_input_enabled() -> bool {
+    #[cfg(test)]
+    if session::active() {
+        return session::with(|s| s.secure_input);
+    }
     false
 }
 pub(crate) fn held_modifier_flags() -> u64 {
@@ -222,6 +226,7 @@ pub(crate) mod session {
         pub front: bool,
         pub refuse_activation: bool,
         pub refuse_input: bool,
+        pub secure_input: bool,
     }
 
     thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
