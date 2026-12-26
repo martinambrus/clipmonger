@@ -704,8 +704,14 @@ export class CaptureRelay {
         this.refusalReported = this.ownerGeneration;
         this.ownWrite = { generation: this.ownerGeneration, families: offers.map(offer => contentFamily(offer.mime)),
             until: Date.now() + this.diff.selfWriteTtlMs,
-            identities: hashed.map(offer => ({ mime: offer.mime, hash: offer.hash, sizeHint: offer.bytes?.length ?? offer.sizeHint })) };
+            identities: hashed.map(offer => ({ mime: offer.mime, hash: offer.hash, sizeHint: offer.bytes?.length ?? offer.sizeHint })),
+            keepUntilChanged: this.denylistBlocked };
         this.diff.markSelfWrite(hashed, Date.now());
+    }
+    matchesOwnWrite(offers) {
+        const own = this.ownWrite;
+        return own?.generation === this.ownerGeneration && offers.length > 0 && offers.every(offer => offer.hash && !offer.sizeUnknown && own.identities.some(old => contentFamily(old.mime) === contentFamily(offer.mime) && old.hash === offer.hash
+            && old.sizeHint === (offer.bytes?.length ?? offer.sizeHint)));
     }
     /** Names the content of the clipboard, or that of `generation`, so the
      * daemon can ask to replace exactly it. A kept copy keeps the name of the
@@ -955,6 +961,10 @@ export class CaptureRelay {
             return true;
         // Blank entries match no program, so they must not turn capture off.
         const blocked = this.selectionHandler === null && this.diff.denylist.some((entry) => programName(entry) !== '');
+        // Capture can stay off longer than the echo TTL. Keep only the write's
+        // identity until a read after resuming proves the clipboard has changed.
+        if (blocked && this.ownWrite)
+            this.ownWrite.keepUntilChanged = true;
         if (blocked !== this.denylistBlocked) {
             this.denylistBlocked = blocked;
             if (!blocked) {
@@ -1049,14 +1059,16 @@ export class CaptureRelay {
         // Matching format names alone cannot identify it as a write of ours.
         const own = this.ownWrite?.generation === generation ? this.ownWrite : null;
         const matchesOwn = checked === undefined ? mimes.some(mime => own?.families.includes(contentFamily(mime)))
-            : checked.length > 0 && checked.every(offer => offer.hash && !offer.sizeUnknown && own?.identities.some(old => contentFamily(old.mime) === contentFamily(offer.mime) && old.hash === offer.hash
-                && old.sizeHint === (offer.bytes?.length ?? offer.sizeHint)));
-        const ours = own !== null && (this.selectionHandler !== null || (!unread && Date.now() <= own.until
+            : this.matchesOwnWrite(checked);
+        const ours = own !== null && (this.selectionHandler !== null || (!unread
+            && (Date.now() <= own.until || (own.keepUntilChanged && checked !== undefined))
             && matchesOwn));
         if (initial)
             this.nothingReported = generation;
         if (initial || kept || ours || !ready())
             return;
+        if (this.selectionHandler === null)
+            this.ownWrite = null;
         const fingerprint = `nothing:${generation}`;
         const report = this.beginReport(fingerprint, false, generation);
         const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
@@ -1316,6 +1328,8 @@ export class CaptureRelay {
                 this.ipc.relay.recordSuccess();
             };
             if (privacy?.kind === 'Sensitive') {
+                if (this.selectionHandler === null)
+                    this.ownWrite = null;
                 markHandled(null);
                 // A hinted copy separates unhinted re-offers even without owner signals.
                 if (this.selectionHandler === null)
@@ -1708,6 +1722,14 @@ export class CaptureRelay {
                 if (complete)
                     markHandled(Object.fromEntries(offers.flatMap((offer) => offer.hash ? [[contentFamily(offer.mime), offer.hash]] : [])), handledMimes);
             };
+            if (this.selectionHandler === null && this.ownWrite?.keepUntilChanged) {
+                if (offers.length === this.ownWrite.identities.length && this.matchesOwnWrite(offers)) {
+                    markFinished();
+                    this.ipc.relay.recordSuccess();
+                    return;
+                }
+                this.ownWrite = null;
+            }
             const recopy = this.recopyFrom !== null && ownerGeneration >= this.recopyFrom;
             const decision = this.diff.decide({ offers, focusedAppId: focusedAppIds, nowMs: Date.now(),
                 ownerGeneration: this.selectionHandler === null ? undefined : ownerGeneration, recopy });
