@@ -796,3 +796,26 @@ fn keys_waiting_for_a_row_that_is_gone_do_not_keep_the_menu_open() {
         assert!(!rig.is_open(), "{context}");
     }
 }
+
+#[test]
+fn escape_closes_the_menu_with_the_pointer_resting_on_a_submenu_button() {
+    for show in both(1) {
+        for by_mouse in [true, false] {
+            for submenu in ["popup.paste_as", "popup.run_macro"] {
+                let context = format!("sets {} mouse {by_mouse} {submenu}", show.sets);
+                let mut rig = menu_rig(show);
+                if by_mouse {
+                    right_click(&mut rig, "History row 1");
+                } else {
+                    open_by_key(&mut rig);
+                }
+                let at = popup_widget(&mut rig, t(submenu)).rect.center();
+                rig.input(egui::Event::PointerMoved(at));
+                passes(&mut rig);
+                press(&mut rig, Key::Escape);
+                assert!(!menu_is_open(&mut rig), "{context}");
+                assert!(rig.is_open(), "{context}");
+            }
+        }
+    }
+}

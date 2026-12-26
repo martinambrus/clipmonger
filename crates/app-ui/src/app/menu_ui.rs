@@ -275,8 +275,11 @@ impl Open {
             egui::Key::ArrowLeft => {
                 self.leave_submenu();
             }
+            // A submenu that only the pointer holds open is not one the keys
+            // can leave: egui would open it again under the resting pointer.
             egui::Key::Escape => {
-                if !self.leave_submenu() {
+                let inside = matches!(self.cursor, Cursor::At(1, _) | Cursor::First(1));
+                if !(inside && self.leave_submenu()) {
                     return Turn::Close;
                 }
             }
