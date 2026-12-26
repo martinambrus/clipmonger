@@ -425,9 +425,17 @@ impl Supervisor {
             let params = match views::captured(&daemon, id, reader) {
                 Ok(Some(params)) => params,
                 Ok(None) => continue,
-                Err(_) => {
+                Err(error) if matches!(error.code.as_str(), "locked" | "unavailable") => {
                     talk.pending_capture = Some(id);
                     break;
+                }
+                Err(error) => {
+                    crate::daemon_runtime_emit(
+                        clipmonger_core::runtime_log::Severity::Warn,
+                        "plugin.capture_failed",
+                        &[("plugin", &self.id), ("code", &error.code)],
+                    );
+                    continue;
                 }
             };
             if !talk.event("clip.captured", params) {
