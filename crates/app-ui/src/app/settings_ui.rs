@@ -748,6 +748,17 @@ pub fn render_config_viewport(
                                     manual_hotkey_hint(ui, "config.autostart_manual", &command);
                                 }
                             }
+                        } else if key == "popup.delivery_dwell_ms" {
+                            let (before, range) = config_model::integer_field(key, current);
+                            let mut dwell = before;
+                            let response = ui.add(egui::DragValue::new(&mut dwell).range(range));
+                            // Merely showing the runtime floor must not stage it.
+                            if dwell != before {
+                                stage_edits.push((key.clone(), Value::from(dwell)));
+                            }
+                            if focus_field.as_deref() == Some(key.as_str()) {
+                                response.request_focus();
+                            }
                         } else if key == "bar.opacity" {
                             let stored = current.trim().parse().unwrap_or(100);
                             // Compared with the clamped value, so that showing
