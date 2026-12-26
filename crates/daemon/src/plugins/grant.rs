@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::macro_run::lock;
-#[cfg(any(macos_backend, test))]
+#[cfg(any(macos_backend, all(test, unix)))]
 use crate::macro_target::window_kept;
 use crate::DaemonState;
 
@@ -38,7 +38,7 @@ impl std::fmt::Debug for Window {
 
 impl Window {
     /// The window `focused` names now; it is asked again by [`Self::kept`].
-    #[cfg(any(macos_backend, test))]
+    #[cfg(any(macos_backend, all(test, unix)))]
     pub(super) fn of<W: PartialEq + Send + 'static, E: 'static>(
         focused: impl Fn() -> Result<Option<W>, E> + Send + Sync + 'static,
     ) -> Self {
@@ -59,10 +59,10 @@ pub(super) type Windows = Arc<dyn Fn(u64) -> Window + Send + Sync>;
 
 /// The window each program has the focus in; a program not listed does not
 /// tell.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) type Desk = Arc<Mutex<HashMap<u64, u32>>>;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl DaemonState {
     pub(crate) fn fake_windows(&self) -> Desk {
         let desk = Desk::default();
@@ -114,7 +114,7 @@ pub(super) fn while_bound<T>(window: &Window, paste: impl FnOnce() -> T) -> T {
 }
 
 /// Whether the paste running on this thread may still press its keys.
-#[cfg(any(macos_backend, test))]
+#[cfg(any(macos_backend, all(test, unix)))]
 pub(crate) fn paste_window_kept() -> bool {
     PASTING.with_borrow(Window::kept)
 }

@@ -142,7 +142,7 @@ const BAD_KEY: Fail = Fail::new("bad_key", "This keyboard cannot send one of the
 
 /// Whether the window noted of a program still has its focus. Of a program
 /// that did not say, or does not now, only the program is known.
-#[cfg(any(macos_backend, test))]
+#[cfg(any(macos_backend, all(test, unix)))]
 pub(crate) fn window_kept<W: PartialEq, E>(
     noted: Option<&W>,
     focused: impl FnOnce() -> Result<Option<W>, E>,
