@@ -160,3 +160,86 @@ fn a_request_during_a_slow_two_hundred_capture_replay_keeps_running() {
     }
     assert_eq!(received, captured);
 }
+
+struct CaptureRig {
+    supervisor: Supervisor,
+    talk: Talk,
+    written: Receiver<QueuedLine>,
+    state: Arc<DaemonState>,
+    profile: TestDir,
+}
+
+impl CaptureRig {
+    fn new(name: &str) -> Self {
+        let profile = TestDir(
+            std::env::temp_dir().join(format!("cm-plugin-capture-{name}-{}", std::process::id())),
+        );
+        std::fs::create_dir_all(&profile).unwrap();
+        let state = Arc::new(DaemonState::new(Store::open(&profile).unwrap()));
+        state.set_profile_dir(&profile);
+        let events = state.plugin_captures_for_test();
+        let (writer, written) = Writer::channel(WRITE_QUEUE);
+        let talk = Talk {
+            writer,
+            hello: true,
+            window: Instant::now(),
+            requests: 0,
+            denials: 0,
+            sent: 0,
+            permissions: vec![Permission::ClipsRead, Permission::EventsCapture],
+            events: Some(events),
+            pending_capture: None,
+        };
+        let supervisor = Supervisor {
+            state: Arc::downgrade(&state),
+            profile: profile.to_path_buf(),
+            id: "capture-test".into(),
+            limits: PluginLimits::default(),
+            stop: Arc::new(AtomicBool::new(false)),
+            run: Arc::new(Mutex::new(Run::starting())),
+            adds: Mutex::new(Vec::new()),
+        };
+        Self {
+            supervisor,
+            talk,
+            written,
+            state,
+            profile,
+        }
+    }
+
+    fn capture(&self, text: Vec<u8>) -> uuid::Uuid {
+        assert!(self
+            .state
+            .ingest_capture("x11", false, &[("text/plain".into(), text)]));
+        self.state
+            .with_store(|store| Ok(store.list_history(1, 0, false).unwrap()[0].id))
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_missing_blob_does_not_block_later_plugin_captures() {
+    let mut rig = CaptureRig::new("missing-blob");
+    let damaged = rig.capture(vec![b'x'; 300 << 10]);
+    let blobs = std::fs::read_dir(rig.profile.join("blobs"))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(blobs.len(), 1);
+    std::fs::remove_file(blobs[0].path()).unwrap();
+    assert_eq!(
+        views::captured(&rig.state, damaged, true).unwrap_err().code,
+        "corrupt"
+    );
+    let healthy = rig.capture(b"later fixture".to_vec());
+    rig.supervisor.tell_captures(&mut rig.talk);
+    let bytes = rig
+        .written
+        .try_recv()
+        .expect("an unreadable clip must not block later captures");
+    let frame: Envelope = serde_json::from_slice(&bytes.bytes).unwrap();
+    assert_eq!(frame.params.unwrap()["id"], json!(healthy));
+    assert!(rig.talk.pending_capture.is_none());
+    assert!(rig.written.try_recv().is_err());
+}
