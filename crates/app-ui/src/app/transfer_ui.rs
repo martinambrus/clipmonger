@@ -11,6 +11,7 @@ use crate::chord::{display_chord, parse_popup_chord};
 use crate::config_model::Kind;
 use crate::ipc_bridge::UiCmd;
 use crate::keymap::CONFIG_ACTIONS;
+use crate::macro_text::visible_name;
 use crate::strings;
 use crate::theme::ThemeMode;
 use crate::transfer_panel::{unshown_keys, Busy, Checked, Outcome, Panel, Request, POLL_EVERY};
@@ -195,9 +196,9 @@ fn export_part(
                 for name in groups {
                     let mut on = panel.groups.contains(name);
                     let label = if hidden.contains(name) {
-                        strings::text("perm.group_hidden").replace("{name}", name)
+                        strings::text("perm.group_hidden").replace("{name}", &visible_name(name))
                     } else {
-                        name.clone()
+                        visible_name(name)
                     };
                     if ui.checkbox(&mut on, label).changed() {
                         if on {
@@ -469,7 +470,11 @@ fn clip_summary(ui: &mut egui::Ui, reply: &Value, done: bool) {
     refusals(ui, "transfer.lines_refused", &reply["lines_refused"]);
     let items = |key: &str| reply[key]["items"].as_array().cloned().unwrap_or_default();
     let count = |key: &str| reply[key]["count"].as_u64().unwrap_or(0);
-    let word = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
+    // Everything quoted from the file is painted as a name is.
+    let word = |value: &Value, key: &str| visible_name(value[key].as_str().unwrap_or_default());
+    let quoted = |value: &Value| -> Vec<String> {
+        texts(value).iter().map(|text| visible_name(text)).collect()
+    };
     let renamed: Vec<String> = items("renamed")
         .iter()
         .map(|item| {
@@ -522,7 +527,7 @@ fn clip_summary(ui: &mut egui::Ui, reply: &Value, done: bool) {
         count("hotkeys_dropped"),
         LIST_SHOWN,
     );
-    let groups = texts(&reply["new_groups"]["items"]);
+    let groups = quoted(&reply["new_groups"]["items"]);
     list(
         ui,
         "transfer.new_groups",
@@ -530,7 +535,7 @@ fn clip_summary(ui: &mut egui::Ui, reply: &Value, done: bool) {
         count("new_groups"),
         LIST_SHOWN,
     );
-    let unknown = texts(&reply["unknown_fields"]);
+    let unknown = quoted(&reply["unknown_fields"]);
     if !unknown.is_empty() {
         ui.label(strings::text("transfer.unknown_fields").replace("{names}", &unknown.join(", ")));
     }
@@ -540,7 +545,7 @@ fn clip_summary(ui: &mut egui::Ui, reply: &Value, done: bool) {
             &reply["unknown_types"],
         ));
     }
-    for message in texts(&reply["messages"]) {
+    for message in quoted(&reply["messages"]) {
         ui.label(message);
     }
     if reply["only_listed_programs_not_applied"] == true {

@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use uuid::Uuid;
 
+use crate::macro_text::visible_name;
 use crate::{keymap, search, strings};
 
 /// Effect the shell or bridge must execute for one key press.
@@ -263,21 +264,22 @@ impl CompactRow {
         )
     }
 
-    /// A search-result row for a permanent clip, shown by its name.
+    /// A search-result row for a permanent clip, shown by its name. The row
+    /// is only painted, so its name and group are made safe to paint here.
     #[must_use]
     pub fn from_permanent(clip: &clipmonger_core::model::PermanentClip) -> Self {
         Self {
             id: clip.id,
             match_tier: 0,
             pinned: false,
-            preview: clip.name.clone(),
+            preview: visible_name(&clip.name),
             preview_truncated: false,
             kind: CompactKind::Text,
             thumbnail_hash: None,
             title: None,
             last_used_ms: 0,
             facts: ClipFacts::default(),
-            group: Some(clip.group.clone()),
+            group: Some(visible_name(&clip.group)),
         }
     }
 }

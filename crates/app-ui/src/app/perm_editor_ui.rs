@@ -7,6 +7,7 @@ use super::settings_ui::permanent_command;
 use super::ConfigWindowState;
 use crate::ipc_bridge::UiCmd;
 use crate::macro_editor::{self, TestView};
+use crate::macro_text::visible_name;
 use crate::{permanents::PermanentDraft, strings};
 
 /// What the keys and buttons move.
@@ -134,9 +135,9 @@ fn groups(
     let mut focused = false;
     for group in &groups {
         let label = if group.system {
-            strings::text("perm.group_hidden").replace("{name}", &group.name)
+            strings::text("perm.group_hidden").replace("{name}", &visible_name(&group.name))
         } else {
-            group.name.clone()
+            visible_name(&group.name)
         };
         let selected = open.as_ref().is_some_and(|g| g.name == group.name);
         let response = row(ui, selected, &label);
@@ -190,6 +191,7 @@ fn clips(
                 label.push(' ');
                 label.push_str(hotkey);
             }
+            label = visible_name(&label);
             if clip.kind == PermanentKind::Macro {
                 label = strings::text("perm.row_macro").replace("{name}", &label);
             }

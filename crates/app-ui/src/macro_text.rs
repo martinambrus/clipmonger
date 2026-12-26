@@ -65,20 +65,71 @@ pub const CODES: &[(&str, &str)] = &[
 pub fn visible(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_control()
-            || matches!(c,
-                '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
-                // Shown as nothing or as a blank.
-                | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{ffa0}'
-                | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e01ef}')
-        {
-            let _ = write!(shown, "<U+{:04X}>", u32::from(c));
-        } else {
+        push_visible(&mut shown, c);
+    }
+    shown
+}
+
+/// [`visible`] for a group or permanent name: the marks that only shape an
+/// emoji stay, so that the emoji in a name is drawn as one.
+#[must_use]
+pub fn visible_name(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut shown = String::with_capacity(text.len());
+    for (at, &c) in chars.iter().enumerate() {
+        if shapes_emoji(&chars, at) {
             shown.push(c);
+        } else {
+            push_visible(&mut shown, c);
         }
     }
     shown
+}
+
+fn push_visible(shown: &mut String, c: char) {
+    if c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}'
+            // Shown as nothing or as a blank.
+            | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{ffa0}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e01ef}')
+    {
+        let _ = write!(shown, "<U+{:04X}>", u32::from(c));
+    } else {
+        shown.push(c);
+    }
+}
+
+/// Whether the character at `at` is a variation selector or a joiner that
+/// does its work on the emoji around it.
+fn shapes_emoji(chars: &[char], at: usize) -> bool {
+    let before = |back: usize| at.checked_sub(back).map(|i| chars[i]);
+    let after = |on: usize| chars.get(at + on).copied();
+    match chars[at] {
+        selector @ ('\u{fe0e}' | '\u{fe0f}') => {
+            before(1).is_some_and(is_emoji)
+                || (selector == '\u{fe0f}'
+                    && matches!(before(1), Some('0'..='9' | '#' | '*'))
+                    && after(1) == Some('\u{20e3}'))
+        }
+        '\u{200d}' => {
+            let joined = match before(1) {
+                Some('\u{fe0f}') => before(2),
+                other => other,
+            };
+            joined.is_some_and(is_emoji) && after(1).is_some_and(is_emoji)
+        }
+        _ => false,
+    }
+}
+
+fn is_emoji(c: char) -> bool {
+    matches!(c,
+        '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}'
+        | '\u{2194}'..='\u{21aa}' | '\u{231a}'..='\u{23ff}' | '\u{24c2}'
+        | '\u{25aa}'..='\u{27bf}' | '\u{2934}' | '\u{2935}' | '\u{2b05}'..='\u{2b55}'
+        | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}' | '\u{1f000}'..='\u{1faff}')
 }
 
 /// [`visible`] for a message of several lines: its line breaks stay.
@@ -115,4 +166,40 @@ pub fn placed(sentence: &str, line: Option<u64>, column: Option<u64>) -> String 
         .replace("{column}", &column.unwrap_or_default().to_string())
         // Last, so that nothing in the sentence is taken for a placeholder.
         .replace("{reason}", sentence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::visible_name;
+
+    #[test]
+    fn a_name_keeps_the_marks_that_shape_an_emoji() {
+        for name in [
+            "\u{2714}\u{fe0f} Done",
+            "\u{a9}\u{fe0e}",
+            "1\u{fe0f}\u{20e3} first",
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+            "\u{1f469}\u{1f3fd}\u{200d}\u{2695}\u{fe0f}",
+        ] {
+            assert_eq!(visible_name(name), name);
+        }
+    }
+
+    #[test]
+    fn a_name_writes_out_direction_and_invisible_marks() {
+        for (name, shown) in [
+            ("a\u{202e}b\u{200b}", "a<U+202E>b<U+200B>"),
+            ("a\u{fe0f}", "a<U+FE0F>"),
+            ("1\u{fe0f}", "1<U+FE0F>"),
+            ("\u{200d}", "<U+200D>"),
+            ("a\u{200d}b", "a<U+200D>b"),
+            ("\u{1f468}\u{200d}", "\u{1f468}<U+200D>"),
+            ("\u{200d}\u{1f468}", "<U+200D>\u{1f468}"),
+            ("\u{2714}\u{fe0f}\u{fe0f}", "\u{2714}\u{fe0f}<U+FE0F>"),
+            ("two\nlines", "two<U+000A>lines"),
+        ] {
+            assert_eq!(visible_name(name), shown);
+        }
+    }
 }

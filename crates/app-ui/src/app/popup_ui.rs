@@ -1,5 +1,6 @@
 //! The popup window contents: rendering and key handling.
 
+use crate::macro_text::visible_name;
 use crate::runner::shortcut_key;
 use crate::shell::Event;
 use crate::{ipc_bridge, keymap, popup, strings};
@@ -1125,7 +1126,8 @@ impl PopupApp {
                             perm_tab_click = Some(None);
                         }
                         for (index, name) in group_names.iter().enumerate() {
-                            let tab = ui.selectable_label(perm_source == Some(index), name);
+                            let tab =
+                                ui.selectable_label(perm_source == Some(index), visible_name(name));
                             choice = self.group_menu(&tab, name).or(choice.take());
                             if tab.clicked() {
                                 perm_tab_click = Some(Some(index));
@@ -1184,7 +1186,7 @@ impl PopupApp {
                             );
                             let response =
                                 hinted_row(ui, *selected, hint.as_deref(), |ui, color| {
-                                    row_text(ui, name, color);
+                                    row_text(ui, &visible_name(name), color);
                                 });
                             if *selected
                                 && pending.as_ref().is_some_and(
