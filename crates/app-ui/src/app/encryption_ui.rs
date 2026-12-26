@@ -53,6 +53,8 @@ pub(super) struct Panel {
     pub(super) unlock: Secret,
     pub(super) restore: Secret,
     pub(super) keychain_box: bool,
+    /// The choice submitted with the pending turn-on request.
+    pending_keychain: Option<bool>,
     /// Set up the keychain once encryption is on.
     want_keychain: bool,
     /// A change is on its way.
@@ -125,11 +127,11 @@ impl Panel {
             return;
         }
         self.sending = false;
+        if step == Step::Enable {
+            self.want_keychain = self.pending_keychain.take().unwrap_or(false) && outcome.is_ok();
+        }
         match outcome {
             Ok(_) => {
-                if step == Step::Enable {
-                    self.want_keychain = self.keychain_box;
-                }
                 if step == Step::Passphrase {
                     self.changed = true;
                 }
@@ -175,6 +177,7 @@ impl Panel {
         self.sending = false;
         self.unlocking = false;
         self.want_keychain = false;
+        self.pending_keychain = None;
     }
 
     /// Nothing typed stays.
@@ -542,6 +545,7 @@ fn off(ui: &mut egui::Ui, panel: &mut Panel, send: &mut Vec<UiCmd>) {
             panel.wipe_widgets = true;
             let typed = panel.new.take();
             panel.again.clear();
+            panel.pending_keychain = Some(panel.keychain_box);
             send.push(UiCmd::EncryptionEnable(typed, std::mem::take(&mut remove)));
         }
         if ui.button(strings::text("encryption.cancel")).clicked() {

@@ -259,6 +259,85 @@ fn progress_is_shown_and_the_keychain_is_set_up_after_success() {
 }
 
 #[test]
+fn keychain_choice_survives_leaving_settings_before_enable_reply() {
+    for close_window in [false, true] {
+        let mut rig = Rig::turn_on_dialog(plan());
+        rig.type_twice(PASSPHRASE);
+        rig.click("Unlock automatically with the system keychain");
+        rig.click("Turn on");
+        rig.sent();
+        if close_window {
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .events
+                .push(egui::ViewportEvent::Close);
+            let app = &mut rig.app;
+            let _ = rig
+                .ctx
+                .run_logic(&input, |ctx| app.logic(ctx, WindowKind::Settings));
+        } else {
+            rig.app.config.lock().unwrap().tab = "History".into();
+            rig.frame(Vec::new());
+        }
+        rig.panel(|panel| {
+            assert!(panel.form == super::encryption_ui::Form::Closed);
+            assert!(!panel.keychain_box);
+        });
+        rig.reply(EncryptionStep::Enable, json!({"started": true}));
+        rig.status(&json!({"locked": true, "reason": "converting",
+            "converting": {"direction": "encrypt", "phase": "copying"}}));
+        assert!(!rig.sent().contains(&UiCmd::EncryptionKeychain(true)));
+        rig.status(&json!({"encryption": "on",
+            "last": {"direction": "encrypt", "ok": true}}));
+        assert!(
+            rig.sent().contains(&UiCmd::EncryptionKeychain(true)),
+            "close_window={close_window}"
+        );
+        rig.status(&json!({"encryption": "on",
+            "last": {"direction": "encrypt", "ok": true}}));
+        assert!(!rig.sent().contains(&UiCmd::EncryptionKeychain(true)));
+    }
+}
+
+#[test]
+fn enabling_uses_the_keychain_choice_at_submission() {
+    for opt_in in [false, true] {
+        let mut rig = Rig::turn_on_dialog(plan());
+        rig.type_twice(PASSPHRASE);
+        rig.panel(|panel| panel.keychain_box = opt_in);
+        rig.click("Turn on");
+        rig.sent();
+        rig.panel(|panel| panel.keychain_box = !opt_in);
+        rig.reply(EncryptionStep::Enable, json!({"started": true}));
+        rig.status(&json!({"encryption": "on",
+            "last": {"direction": "encrypt", "ok": true}}));
+        assert_eq!(
+            rig.sent().contains(&UiCmd::EncryptionKeychain(true)),
+            opt_in
+        );
+    }
+}
+
+#[test]
+fn a_failed_enable_discards_the_pending_keychain_choice() {
+    let mut rig = Rig::turn_on_dialog(plan());
+    rig.type_twice(PASSPHRASE);
+    rig.click("Unlock automatically with the system keychain");
+    rig.click("Turn on");
+    rig.sent();
+    rig.app.on_bridge(UiEvent::EncryptionReply(
+        EncryptionStep::Enable,
+        Err(clipmonger_ipc::proto::IpcError::new("busy", "x".into())),
+    ));
+    rig.status(&json!({"encryption": "on",
+        "last": {"direction": "encrypt", "ok": true}}));
+    assert!(!rig.sent().contains(&UiCmd::EncryptionKeychain(true)));
+}
+
+#[test]
 fn a_success_that_no_longer_holds_is_not_shown() {
     let mut rig = Rig::new("encryption");
     rig.status(&json!({"encryption": "on",
