@@ -353,7 +353,7 @@ impl Open {
 #[derive(Debug, Default)]
 pub(super) struct Menu {
     open: Option<Open>,
-    pointer_down: bool,
+    pointer_down: [bool; 2],
     /// Tells one opening from the next.
     serial: u64,
     /// The Enter that chose an entry is still down: its repeats do nothing.
@@ -366,7 +366,7 @@ impl Menu {
     /// Close whatever is open, for good.
     pub(super) fn close(&mut self) {
         self.open = None;
-        self.pointer_down = false;
+        self.pointer_down = [false; 2];
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -375,17 +375,22 @@ impl Menu {
 
     /// A press made with a menu open keeps its release, even if its row goes.
     pub(super) fn owns_pointer(&mut self, ctx: &egui::Context) -> bool {
-        // A fresh press ends ownership whose release never reached us.
-        let pressed = ctx.input(|input| {
-            input.pointer.button_pressed(egui::PointerButton::Primary)
-                || input.pointer.button_pressed(egui::PointerButton::Middle)
-        });
-        let owned = self.pointer_down && !pressed;
-        self.pointer_down = ctx.input(|input| {
-            (input.pointer.primary_down() || input.pointer.button_down(egui::PointerButton::Middle))
-                && (owned || self.is_open())
-        });
-        owned || self.pointer_down
+        let open = self.is_open();
+        ctx.input(|input| {
+            let mut owned = false;
+            for (down, button) in self
+                .pointer_down
+                .iter_mut()
+                .zip([egui::PointerButton::Primary, egui::PointerButton::Middle])
+            {
+                let pressed = input.pointer.button_pressed(button);
+                // Only a new press of this button can recover a lost release.
+                // A release in this pass still belongs to the old gesture.
+                owned |= *down && (!pressed || input.pointer.button_released(button));
+                *down = input.pointer.button_down(button) && (open || (*down && !pressed));
+            }
+            owned || self.pointer_down.contains(&true)
+        })
     }
 
     /// Take an entry that was just drawn; whether it was chosen. `key` tells
@@ -858,20 +863,86 @@ impl PopupApp {
 mod tests {
     use super::{Menu, Open, Target};
 
-    fn press(menu: &mut Menu, ctx: &egui::Context, button: egui::PointerButton) -> bool {
+    fn pointer_event(button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: egui::pos2(10.0, 10.0),
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn pointer_events(menu: &mut Menu, ctx: &egui::Context, events: Vec<egui::Event>) -> bool {
         let mut owned = false;
         let raw = egui::RawInput {
-            events: vec![egui::Event::PointerButton {
-                pos: egui::pos2(10.0, 10.0),
-                button,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            }],
+            events,
             ..Default::default()
         };
         let mut output = ctx.run_ui(raw, |ui| owned = menu.owns_pointer(ui.ctx()));
         output.textures_delta.clear();
         owned
+    }
+
+    fn press(menu: &mut Menu, ctx: &egui::Context, button: egui::PointerButton) -> bool {
+        pointer_events(menu, ctx, vec![pointer_event(button, true)])
+    }
+
+    #[test]
+    fn pointer_ownership_keeps_a_release_before_the_next_press_in_one_pass() {
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+            for next in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+                let ctx = egui::Context::default();
+                let mut menu = Menu {
+                    open: Some(Open::new(Target::Clip(uuid::Uuid::nil()), None, None)),
+                    ..Default::default()
+                };
+                assert!(press(&mut menu, &ctx, button));
+                menu.open = None;
+                assert!(
+                    pointer_events(
+                        &mut menu,
+                        &ctx,
+                        vec![pointer_event(button, false), pointer_event(next, true)],
+                    ),
+                    "owned={button:?}, next={next:?}"
+                );
+                assert!(!pointer_events(
+                    &mut menu,
+                    &ctx,
+                    vec![pointer_event(next, false)],
+                ));
+                assert!(!press(&mut menu, &ctx, next));
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_ownership_survives_another_button_pressed_while_held() {
+        for (button, other) in [
+            (egui::PointerButton::Primary, egui::PointerButton::Middle),
+            (egui::PointerButton::Middle, egui::PointerButton::Primary),
+        ] {
+            let ctx = egui::Context::default();
+            let mut menu = Menu {
+                open: Some(Open::new(Target::Clip(uuid::Uuid::nil()), None, None)),
+                ..Default::default()
+            };
+            assert!(press(&mut menu, &ctx, button));
+            menu.open = None;
+            assert!(press(&mut menu, &ctx, other), "owned={button:?}");
+            assert!(pointer_events(&mut menu, &ctx, Vec::new()));
+            assert!(pointer_events(
+                &mut menu,
+                &ctx,
+                vec![pointer_event(button, false)],
+            ));
+            assert!(!pointer_events(
+                &mut menu,
+                &ctx,
+                vec![pointer_event(other, false)],
+            ));
+            assert!(!press(&mut menu, &ctx, button));
+        }
     }
 
     #[test]
@@ -883,7 +954,7 @@ mod tests {
             assert!(press(&mut app.menu, &ctx, button));
             app.feed(crate::shell::Event::Dismiss);
             assert!(!app.shell.desired().popup_open);
-            assert!(!app.menu.pointer_down);
+            assert_eq!(app.menu.pointer_down, [false; 2]);
             app.feed(crate::shell::Event::TrayToggle);
             assert!(app.shell.desired().popup_open);
             assert!(!press(&mut app.menu, &ctx, button));
