@@ -31,6 +31,11 @@ pub(super) fn scrolled<R>(
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (R, egui::Vec2) {
     let room = ui.ctx().content_rect().height() - MENU_MARGIN;
+    // The scroll area rounds its width to whole pixels, and a menu as wide as
+    // its last pass would lose some in each one until its widest entry wraps.
+    if !ui.is_sizing_pass() {
+        ui.set_min_width(ui.available_width().ceil());
+    }
     let area = egui::ScrollArea::vertical()
         .animated(false)
         .max_height(room)

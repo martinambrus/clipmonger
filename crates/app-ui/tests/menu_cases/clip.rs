@@ -443,3 +443,35 @@ fn a_macro_list_taller_than_the_screen_scrolls() {
         assert_inside(&mut rig, &["Macro number 69".to_string()], &context);
     }
 }
+
+#[test]
+fn a_menu_opened_by_key_keeps_each_entry_on_one_line_at_large_text() {
+    for mut show in both(1) {
+        show.plugin = false;
+        for scale in [1.1f32, 1.25, 1.3, 1.4, 1.5, 1.6, 1.75, 2.0] {
+            let context = format!("sets {} scale {scale}", show.sets);
+            let mut rig = short_popup(show, scale);
+            for pressed in [true, false] {
+                rig.input(key_event(egui::Key::F10, pressed, egui::Modifiers::SHIFT));
+                rig.show();
+            }
+            // A width lost in each pass shows only after many of them.
+            for _ in 0..40 {
+                rig.show();
+            }
+            let pass = rig.show();
+            let height = |label: &str| {
+                pass.bounds
+                    .iter()
+                    .find(|(text, ..)| text == label)
+                    .unwrap_or_else(|| panic!("{context}: no {label:?} in {:?}", pass.texts))
+                    .1
+                    .height()
+            };
+            let one_line = height(strings::text("popup.edit"));
+            for label in entry_labels().iter().filter(|label| *label != PLUGIN_ENTRY) {
+                assert!(height(label) < 1.5 * one_line, "{context}: {label:?} wraps");
+            }
+        }
+    }
+}
