@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::macro_run::lock;
 #[cfg(any(macos_backend, all(test, unix)))]
-use crate::macro_target::window_kept;
+use crate::macro_target::{window_answer, window_kept};
 use crate::DaemonState;
 
 #[derive(Debug, Clone)]
@@ -39,12 +39,14 @@ impl std::fmt::Debug for Window {
 impl Window {
     /// The window `focused` names now; it is asked again by [`Self::kept`].
     #[cfg(any(macos_backend, all(test, unix)))]
-    pub(super) fn of<W: PartialEq + Send + 'static, E: 'static>(
-        focused: impl Fn() -> Result<Option<W>, E> + Send + Sync + 'static,
+    pub(super) fn of<W: PartialEq + Send + 'static>(
+        focused: impl Fn() -> clipmonger_platform::types::Result<Option<W>> + Send + Sync + 'static,
     ) -> Self {
-        let noted = Mutex::new(focused().ok().flatten());
+        let noted = Mutex::new(window_answer(focused()));
         Self(Some(Arc::new(move || {
-            window_kept(lock(&noted).as_ref(), &focused)
+            lock(&noted)
+                .as_ref()
+                .is_ok_and(|noted| window_kept(noted.as_ref(), &focused))
         })))
     }
 
@@ -67,10 +69,15 @@ impl DaemonState {
     pub(crate) fn fake_windows(&self) -> Desk {
         let desk = Desk::default();
         let seen = Arc::clone(&desk);
-        *lock(&self.plugins.windows) = Some(Arc::new(move |pid| {
-            let seen = Arc::clone(&seen);
-            Window::of(move || lock(&seen).get(&pid).copied().map(Some).ok_or(()))
-        }));
+        *lock(&self.plugins.windows) =
+            Some(Arc::new(move |pid| {
+                let seen = Arc::clone(&seen);
+                Window::of(move || {
+                    lock(&seen).get(&pid).copied().map(Some).ok_or_else(|| {
+                        clipmonger_platform::types::Error::Internal("no answer".into())
+                    })
+                })
+            }));
         desk
     }
 
@@ -227,5 +234,25 @@ pub(super) fn still_there(state: &DaemonState, grant: &Grant) -> bool {
     {
         let _ = state;
         grant.focus.is_none()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod window_tests {
+    use super::Window;
+    use clipmonger_platform::types::Error;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn an_initial_permission_error_cannot_become_program_only_focus() {
+        let first = AtomicBool::new(true);
+        let window = Window::of(move || {
+            if first.swap(false, Ordering::SeqCst) {
+                Err(Error::Denied("permission".into()))
+            } else {
+                Ok(Some(7))
+            }
+        });
+        assert!(!window.kept());
     }
 }

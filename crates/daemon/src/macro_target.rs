@@ -140,14 +140,29 @@ const NO_TARGET: Fail = Fail::new("no_target", "There is no window to type into.
 ))]
 const BAD_KEY: Fail = Fail::new("bad_key", "This keyboard cannot send one of the keys.");
 
-/// Whether the window noted of a program still has its focus. Of a program
-/// that did not say, or does not now, only the program is known.
+/// A query that cannot name the window leaves only program focus known.
+/// Permission and backend failures must still stop input.
 #[cfg(any(macos_backend, all(test, unix)))]
-pub(crate) fn window_kept<W: PartialEq, E>(
+pub(crate) fn window_answer<W>(
+    answer: clipmonger_platform::types::Result<Option<W>>,
+) -> clipmonger_platform::types::Result<Option<W>> {
+    match answer {
+        Err(clipmonger_platform::types::Error::Internal(_)) => Ok(None),
+        other => other,
+    }
+}
+
+/// Whether the window noted of a program still has its focus.
+#[cfg(any(macos_backend, all(test, unix)))]
+pub(crate) fn window_kept<W: PartialEq>(
     noted: Option<&W>,
-    focused: impl FnOnce() -> Result<Option<W>, E>,
+    focused: impl FnOnce() -> clipmonger_platform::types::Result<Option<W>>,
 ) -> bool {
-    noted.is_none_or(|noted| focused().ok().is_none_or(|now| now.as_ref() == Some(noted)))
+    match focused() {
+        Err(clipmonger_platform::types::Error::Internal(_)) => true,
+        Err(_) => false,
+        Ok(now) => noted.is_none_or(|noted| now.as_ref() == Some(noted)),
+    }
 }
 
 #[cfg(macos_backend)]
@@ -1196,5 +1211,26 @@ pub(crate) mod wayland {
         }
 
         fn restore(&mut self, _: &DaemonState, _: Option<Payloads>) {}
+    }
+}
+
+#[cfg(all(test, unix))]
+mod window_tests {
+    use super::window_kept;
+    use clipmonger_platform::types::Error;
+
+    #[test]
+    fn window_queries_refuse_permission_errors_and_keep_unanswered_queries() {
+        for noted in [None, Some(&7)] {
+            assert!(!window_kept(noted, || Err::<Option<i32>, _>(
+                Error::Denied("permission".into())
+            )));
+            assert!(window_kept(noted, || Err::<Option<i32>, _>(
+                Error::Internal("no answer".into())
+            )));
+        }
+        assert!(window_kept(Some(&7), || Ok::<_, Error>(Some(7))));
+        assert!(!window_kept(Some(&7), || Ok::<_, Error>(Some(8))));
+        assert!(!window_kept(Some(&7), || Ok::<_, Error>(None)));
     }
 }
