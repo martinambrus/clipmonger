@@ -589,7 +589,7 @@ fn transfer_folder(temp: &Path, name: &str) -> (std::path::PathBuf, std::fs::Fil
 }
 
 #[test]
-fn turning_on_removes_every_leftover_copy_nobody_holds() {
+fn turning_on_sweeps_leftover_copies_after_creation_grace() {
     let temp = folder("leftovers");
     let dir = plain("swept", |state| {
         assert!(copy(state, "one"));
@@ -607,7 +607,19 @@ fn turning_on_removes_every_leftover_copy_nobody_holds() {
         json!({"passphrase": PASSPHRASE}),
     );
     assert_eq!(last["ok"], true, "{last}");
-    assert!(!left.exists());
+    assert!(
+        left.join("copy").exists(),
+        "creation grace also protects an unacquired lock"
+    );
+    assert!(running.join("copy").exists());
+    crate::temp_sweep::sweep_every_leftover_copy(
+        &temp,
+        std::time::SystemTime::now() + Duration::from_secs(120),
+    );
+    assert!(
+        !left.exists(),
+        "abandoned plaintext is swept without waiting an hour"
+    );
     assert!(running.join("copy").exists());
 
     // Turning off keeps the young ones.

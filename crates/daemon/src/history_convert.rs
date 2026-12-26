@@ -317,7 +317,7 @@ impl DaemonState {
             self.remove_side_list();
         }
         if encrypted && !was_encrypted {
-            crate::temp_sweep::sweep_every_leftover_copy(&self.temp_folder());
+            crate::temp_sweep::sweep_every_leftover_copy(&self.temp_folder(), SystemTime::now());
             self.notify_lock_changed();
         }
     }
@@ -645,7 +645,10 @@ impl DaemonState {
                 self.read_converted_state(key.is_some());
                 let report = success_report(job.direction, &cleanup);
                 if job.direction == Direction::Encrypt {
-                    crate::temp_sweep::sweep_every_leftover_copy(&self.temp_folder());
+                    crate::temp_sweep::sweep_every_leftover_copy(
+                        &self.temp_folder(),
+                        SystemTime::now(),
+                    );
                 }
                 let attempt = lock(&self.history_lock.attempt);
                 self.install_history(store, key, Some(&job.passphrase), Some(report));

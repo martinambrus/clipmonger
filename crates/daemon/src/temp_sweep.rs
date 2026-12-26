@@ -9,6 +9,8 @@ use std::time::{Duration, SystemTime};
 const PREFIXES: [&str; 2] = ["cm-arsclip-", "cm-transfer-"];
 /// Younger ones may be of a transfer that has not locked its folder yet.
 const LEFT_AFTER: Duration = Duration::from_secs(60 * 60);
+/// Folder creation and acquiring its lock must finish before it can be swept.
+const CREATION_GRACE: Duration = Duration::from_secs(60);
 
 /// Remove the leftover folders of `temp` that were not written for an hour
 /// before `now` and that no running transfer holds. Links are never followed. Errors are ignored: another user's
@@ -20,13 +22,54 @@ pub fn sweep_leftover_copies(temp: &Path, now: SystemTime) {
     });
 }
 
-/// Like [`sweep_leftover_copies`] but of any age, for when no plain copy may
-/// stay: the history was just encrypted.
-pub(crate) fn sweep_every_leftover_copy(temp: &Path) {
-    sweep(temp, |_| true);
+/// Remove abandoned plaintext copies after a short creation grace period
+/// when the history is encrypted, without waiting for the ordinary hour.
+pub(crate) fn sweep_every_leftover_copy(temp: &Path, now: SystemTime) {
+    if !sweep_after_creation_grace(temp, now) {
+        return;
+    }
+    let temp = temp.to_path_buf();
+    let spawned = std::thread::Builder::new()
+        .name("encrypted-temp-sweep".into())
+        .spawn(move || {
+            finish_encryption_sweep(
+                &temp,
+                || std::thread::sleep(CREATION_GRACE),
+                SystemTime::now,
+            );
+        });
+    if let Err(error) = spawned {
+        eprintln!("daemon: temporary copy cleanup not started: {error}");
+    }
 }
 
-fn sweep(temp: &Path, is_left: impl Fn(SystemTime) -> bool) {
+fn finish_encryption_sweep(
+    temp: &Path,
+    mut wait: impl FnMut(),
+    mut now: impl FnMut() -> SystemTime,
+) {
+    loop {
+        wait();
+        if !sweep_after_creation_grace(temp, now()) {
+            break;
+        }
+    }
+}
+
+/// Whether a folder still needs checking once its owner has had time to lock it.
+fn sweep_after_creation_grace(temp: &Path, now: SystemTime) -> bool {
+    let mut pending = false;
+    sweep(temp, |written| {
+        let old = now
+            .duration_since(written)
+            .is_ok_and(|age| age >= CREATION_GRACE);
+        pending |= !old;
+        old
+    });
+    pending
+}
+
+fn sweep(temp: &Path, mut is_left: impl FnMut(SystemTime) -> bool) {
     let Ok(entries) = std::fs::read_dir(temp) else {
         return;
     };
@@ -39,7 +82,7 @@ fn sweep(temp: &Path, is_left: impl Fn(SystemTime) -> bool) {
         // Of the entry itself: a link is not a directory here.
         let left = entry
             .metadata()
-            .is_ok_and(|metadata| metadata.is_dir() && metadata.modified().is_ok_and(&is_left));
+            .is_ok_and(|metadata| metadata.is_dir() && metadata.modified().is_ok_and(&mut is_left));
         if left && !clipmonger_core::temp_folder::in_use(&entry.path()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
@@ -95,6 +138,83 @@ mod tests {
             .collect();
         assert_eq!(names(), after);
         assert!(kept.join("file").exists());
+    }
+
+    #[test]
+    fn encryption_sweep_preserves_folders_while_their_lock_is_being_created() {
+        let root =
+            TestDir(std::env::temp_dir().join(format!("cm-sweep-creating-{}", std::process::id())));
+        let before_lock = root.0.join("cm-transfer-before-lock");
+        let before_acquire = root.0.join("cm-arsclip-before-acquire");
+        for dir in [&before_lock, &before_acquire] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::File::create(before_acquire.join("lock")).unwrap();
+
+        let now = SystemTime::now();
+        sweep_every_leftover_copy(&root.0, now);
+
+        assert!(
+            before_lock.exists(),
+            "the owner has not created its lock file yet"
+        );
+        assert!(
+            before_acquire.exists(),
+            "the owner has not acquired its lock yet"
+        );
+
+        let live = root.0.join("cm-transfer-running");
+        std::fs::create_dir(&live).unwrap();
+        let held = std::fs::File::create(live.join("lock")).unwrap();
+        held.lock().unwrap();
+        sweep_every_leftover_copy(&root.0, now + 2 * CREATION_GRACE);
+        assert!(
+            !before_lock.exists(),
+            "abandoned creation is swept after the grace period"
+        );
+        assert!(
+            !before_acquire.exists(),
+            "a recent abandoned copy need not wait an hour"
+        );
+        assert!(live.exists(), "a running transfer keeps its folder");
+    }
+
+    #[test]
+    fn encryption_cleanup_rechecks_folders_skipped_during_creation() {
+        let root =
+            TestDir(std::env::temp_dir().join(format!("cm-sweep-retry-{}", std::process::id())));
+        let left = root.0.join("cm-transfer-leftover");
+        let live = root.0.join("cm-arsclip-running");
+        for dir in [&left, &live] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let held = std::fs::File::create(live.join("lock")).unwrap();
+        held.lock().unwrap();
+        let now = SystemTime::now();
+        assert!(sweep_after_creation_grace(&root.0, now));
+        let clock = std::cell::Cell::new(now);
+        let mut waits = 0;
+        finish_encryption_sweep(
+            &root.0,
+            || {
+                assert!(
+                    left.exists(),
+                    "a new folder survives until its grace period ends"
+                );
+                waits += 1;
+                clock.set(clock.get() + 2 * CREATION_GRACE);
+            },
+            || clock.get(),
+        );
+        assert_eq!(
+            waits, 1,
+            "cleanup stops once no folder is awaiting creation"
+        );
+        assert!(
+            !left.exists(),
+            "deferred cleanup removes abandoned plaintext"
+        );
+        assert!(live.exists(), "a running transfer keeps its folder");
     }
 
     #[test]
