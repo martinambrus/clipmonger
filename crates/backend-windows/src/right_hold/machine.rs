@@ -89,6 +89,7 @@ pub enum State {
 pub struct Machine {
     state: State,
     drag: Point,
+    origin: Point,
     presses: u64,
     outstanding: u32,
 }
@@ -99,6 +100,7 @@ impl Machine {
         Machine {
             state: State::Idle,
             drag,
+            origin: Point::default(),
             presses: 0,
             outstanding: 0,
         }
@@ -119,11 +121,12 @@ impl Machine {
                     State::Held { .. } => actions.push(Action::CancelDelay),
                     State::Passing => self.replay(
                         ReplayKind::LostRelease,
-                        vec![Step::MoveTo(at), Step::Up(Button::Right)],
+                        vec![Step::MoveTo(self.origin), Step::Up(Button::Right)],
                         &mut actions,
                     ),
                     State::Idle | State::Opened { .. } => {}
                 }
+                self.origin = at;
                 if may_hold {
                     self.presses += 1;
                     self.state = State::Held {
@@ -225,9 +228,9 @@ impl Machine {
     }
 
     /// Finish a click whose press was inserted but whose release was refused.
-    pub fn repair_release(&mut self) -> Action {
+    pub fn repair_release(&mut self, button: Button) -> Action {
         self.outstanding += 1;
-        Action::Replay(ReplayKind::LostRelease, vec![Step::Up(Button::Right)])
+        Action::Replay(ReplayKind::LostRelease, vec![Step::Up(button)])
     }
 
     /// Hand back a press still waiting for its delay. An opened hold remains
@@ -378,6 +381,16 @@ mod tests {
 
     fn replay(kind: ReplayKind, steps: &[Step]) -> Action {
         Action::Replay(kind, steps.to_vec())
+    }
+
+    #[test]
+    fn fix2_lost_release_is_repaired_at_the_original_press() {
+        let mut m = passing();
+        let d = m.mouse(Input::Down(R), at(500, 500), true);
+        assert!(d.actions.contains(&replay(
+            ReplayKind::LostRelease,
+            &[Step::MoveTo(O), Step::Up(R)]
+        )));
     }
 
     #[test]
@@ -934,6 +947,7 @@ mod tests {
             if !matches!(input, Input::Down(R) | Input::Up(R)) {
                 self.others_sent.extend(step(input));
             }
+            let previous_press = self.pressed_at;
             if input == Input::Down(R) {
                 self.pressed_at = p;
             }
@@ -950,13 +964,14 @@ mod tests {
                 }
             }
             for action in &d.actions {
-                let Action::Replay(_, steps) = action else {
+                let Action::Replay(kind, steps) = action else {
                     continue;
                 };
                 for &step in steps {
                     let point = match step {
                         Step::MoveTo(_) => continue,
                         Step::Down(R) => self.pressed_at,
+                        Step::Up(R) if *kind == ReplayKind::LostRelease => previous_press,
                         _ => p,
                     };
                     self.expected.push((step, point));
