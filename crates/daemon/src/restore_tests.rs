@@ -283,7 +283,7 @@ fn capture_waits_for_cutover_before_taking_retention_config_snapshot() {
     );
 }
 
-const RAW_CONFIG: &[u8] = b"# restored comment\nconfig_version = 99\nfuture = 'retained'\n[history]\nmax_items = 1\nfuture_limit = 42\n[popup]\nunicode_limit = 23\ndelivery_dwell_ms = 45\ndelivery = 'unicode_inject'\nrestore_clipboard = false\n";
+const RAW_CONFIG: &[u8] = b"# restored comment\nconfig_version = 99\nfuture = 'retained'\n[history]\nmax_items = 1\nfuture_limit = 42\n[popup]\nunicode_limit = 23\ndelivery_dwell_ms = 245\ndelivery = 'unicode_inject'\nrestore_clipboard = false\n";
 fn archive_config(fixture: &Fixture) {
     fs::write(fixture.path.join("config.toml"), RAW_CONFIG).unwrap();
     fixture
@@ -330,7 +330,7 @@ fn config_restore_publishes_same_daemon_settings_caps_and_preserves_unknown() {
         fixture.state.paste_budget(),
         (
             23,
-            clipmonger_core::config::effective_delivery_dwell_ms(45),
+            clipmonger_core::config::effective_delivery_dwell_ms(245),
             clipmonger_core::PasteDelivery::UnicodeInject,
             false
         )
@@ -404,11 +404,11 @@ fn legacy_zip4_keeps_existing_live_config_and_fresh_absence() {
 fn paste_snapshot_is_wholly_old_or_new_during_actual_restore_publication() {
     let fixture = Fixture::new();
     archive_config(&fixture);
-    fixture.state.set_paste_limits(71, 83);
+    fixture.state.set_paste_limits(71, 183);
     let old = fixture.state.paste_budget();
     let new = (
         23,
-        clipmonger_core::config::effective_delivery_dwell_ms(45),
+        clipmonger_core::config::effective_delivery_dwell_ms(245),
         clipmonger_core::PasteDelivery::UnicodeInject,
         false,
     );
