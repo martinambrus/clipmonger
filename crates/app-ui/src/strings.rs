@@ -7,6 +7,8 @@ use clipmonger_core::runtime_log;
 use clipmonger_core::store::ClipFacts;
 
 const ENTRIES: &[(&str, &str)] = &[
+    ("paste.macos_secure_input", "secure input is on (a password field or Secure Keyboard Entry)"),
+    ("paste.macos_secure_clipboard", "secure input is on (a password field or Secure Keyboard Entry): press Cmd+V"),
     ("config.ui_locale", "Language"),
     ("config.ui_fallback_locale", "Fallback language"),
     ("locale.system", "Follow the system"),
@@ -2397,6 +2399,17 @@ pub fn counted<N: std::fmt::Display>(id: &str, count: N) -> String {
     i18n::plural(id, &count, one.unwrap_or_else(|| english(id))).replace("{count}", &count)
 }
 
+/// Translate known backend refusal details while preserving unknown diagnostics.
+#[must_use]
+pub fn paste_refusal(message: &str) -> String {
+    for id in ["paste.macos_secure_input", "paste.macos_secure_clipboard"] {
+        if message == english(id) || message.ends_with(&format!(": {}", english(id))) {
+            return text(id).to_string();
+        }
+    }
+    message.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2472,5 +2485,22 @@ mod tests {
         let message = super::text("popup.file_search_incomplete").to_lowercase();
         assert!(message.contains("incomplete") && message.contains("repair"));
         assert!(!message.contains("continues"));
+    }
+}
+
+#[cfg(test)]
+mod paste_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn known_paste_refusals_use_the_catalog_and_unknown_details_survive() {
+        for id in ["paste.macos_secure_input", "paste.macos_secure_clipboard"] {
+            assert_eq!(
+                paste_refusal(&format!("paste.execute: denied: {}", english(id))),
+                text(id)
+            );
+            assert_eq!(paste_refusal(english(id)), text(id));
+        }
+        assert_eq!(paste_refusal("unknown refusal"), "unknown refusal");
     }
 }
