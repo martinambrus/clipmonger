@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use clipmonger_core::model::Clip;
+use clipmonger_ipc::proto::IpcError;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -60,27 +61,35 @@ pub(super) fn fetched(clip: &Clip, payloads: &[(String, Vec<u8>)]) -> Value {
     view
 }
 
-/// The `clip.captured` event of the clip `id`, unless monitoring is paused by
-/// now or the clip is gone. Only a plugin that may read clips is told their
-/// types (`with_types`).
-pub(super) fn captured(state: &DaemonState, id: uuid::Uuid, with_types: bool) -> Option<Value> {
-    if state.capture_paused() != Ok(false) {
-        return None;
+/// Build an event, distinguishing a missing clip from a history or capture
+/// pause so the caller can keep unavailable ids for later. Only a plugin
+/// that may read clips is told their types (`with_types`).
+pub(super) fn captured(
+    state: &DaemonState,
+    id: uuid::Uuid,
+    with_types: bool,
+) -> Result<Option<Value>, IpcError> {
+    if state.capture_paused()? {
+        return Err(IpcError::new(
+            "unavailable",
+            "capture delivery paused".into(),
+        ));
     }
-    let (clip, _) = state
-        .with_store(|store| {
-            store
-                .get_clip_text(id)
-                .map_err(|e| clipmonger_ipc::proto::IpcError::new(e.code(), e.to_string()))
-        })
-        .ok()??;
-    (!clip.removed).then(|| {
+    let Some((clip, _)) = state.with_store(|store| {
+        store
+            .get_clip_text(id)
+            .map_err(|e| clipmonger_ipc::proto::IpcError::new(e.code(), e.to_string()))
+    })?
+    else {
+        return Ok(None);
+    };
+    Ok((!clip.removed).then(|| {
         let mut event = json!({"id": clip.id, "created_ms": clip.created_ms});
         if with_types {
             event["mimes"] = json!(mimes(&clip));
         }
         event
-    })
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

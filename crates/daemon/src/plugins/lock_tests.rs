@@ -180,3 +180,89 @@ fn plugin_history_gate_refuses_converting_history_and_an_earlier_paste_grant() {
         2
     );
 }
+
+fn interrupted_replay(name: &str, encrypted: bool) {
+    let mut rig = Rig::new(name);
+    if encrypted {
+        rig.enable();
+        drop(rig.jobs.take());
+    }
+    for number in 1..crate::history_lock::HELD_COPIES {
+        assert!(rig.state.ingest_capture(
+            "x11",
+            false,
+            &[(
+                "text/plain".into(),
+                format!("interrupted fixture {number}").into_bytes()
+            )]
+        ));
+    }
+    let captured = rig
+        .state
+        .with_store(|store| {
+            Ok(store
+                .list_history(500, 0, false)
+                .unwrap()
+                .iter()
+                .rev()
+                .map(|clip| clip.id)
+                .collect::<Vec<_>>())
+        })
+        .unwrap();
+    assert_eq!(captured.len(), 200);
+    rig.talk.permissions.push(Permission::EventsCapture);
+    rig.talk.events = Some(rig.state.plugin_captures_for_test());
+    let (writer, written) = Writer::channel(1);
+    rig.talk.writer = writer;
+    rig.state.plugin_held_captured(&captured);
+    rig.supervisor.tell_captures(&mut rig.talk);
+    drop(written.recv_timeout(Duration::from_secs(2)).unwrap());
+    assert!(rig.talk.pending_capture.is_some());
+    if encrypted {
+        rig.state.handle("encryption.lock", &json!({})).unwrap();
+    } else {
+        rig.state
+            .handle("monitor.set", &json!({"state": "Off"}))
+            .unwrap();
+    }
+    for _ in 0..200 {
+        rig.supervisor.tell_captures(&mut rig.talk);
+        std::thread::yield_now();
+    }
+    assert!(
+        written.try_recv().is_err(),
+        "no capture may go out during interruption"
+    );
+    if encrypted {
+        rig.state
+            .handle_owned("encryption.unlock", json!({"passphrase": PASSPHRASE}))
+            .unwrap();
+    } else {
+        rig.state
+            .handle("monitor.set", &json!({"state": "On"}))
+            .unwrap();
+    }
+    for expected in &captured[1..] {
+        rig.supervisor.tell_captures(&mut rig.talk);
+        let bytes = written
+            .recv_timeout(Duration::from_millis(100))
+            .expect("an interrupted replay must retain every remaining id");
+        let frame: Envelope = serde_json::from_slice(&bytes.bytes).unwrap();
+        assert_eq!(frame.params.unwrap()["id"], json!(expected));
+    }
+    rig.supervisor.tell_captures(&mut rig.talk);
+    assert!(
+        written.try_recv().is_err(),
+        "resumed captures are sent once"
+    );
+}
+
+#[test]
+fn replay_retains_pending_ids_across_a_history_lock() {
+    interrupted_replay("replay-lock", true);
+}
+
+#[test]
+fn replay_retains_pending_ids_across_a_capture_pause() {
+    interrupted_replay("replay-pause", false);
+}
