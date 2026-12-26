@@ -254,7 +254,6 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                         class: "timeout",
                     });
                 }
-                with_core(Core::stop_finished);
                 break;
             }
         }
