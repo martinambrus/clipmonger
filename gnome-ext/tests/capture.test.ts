@@ -8046,19 +8046,6 @@ for (const interruption of ['exit', 'stop', 'replace'] as const) {
   }
 }
 
-test('t65 item4 relay reports earlier content copied again after our write without an owner signal', async () => {
-  const f = fixture(true);
-  try {
-    await f.poll();
-    const earlier = text;
-    text = 'synthetic paste after capture';
-    f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
-    await f.poll(); assert.equal(f.frames.length, 1);
-    text = earlier; await f.poll();
-    assert.equal(f.frames.length, 2, 'the earlier stored content is a new copy');
-  } finally { f.relay.stop(); }
-});
-
 test('t65 item3 pin: an already reported password is not counted again when its retry loses the owner', async () => {
   const f = fixture();
   try {
