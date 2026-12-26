@@ -410,13 +410,40 @@ impl MacPaste {
         restore: bool,
         write: &mut ClipboardWriteHook<'_>,
     ) -> Result<Option<u32>> {
+        let mut restored = None;
+        self.paste_payloads_restoring_numbered(
+            target,
+            clip,
+            payloads,
+            restore,
+            write,
+            &mut restored,
+        )?;
+        Ok(restored)
+    }
+
+    /// Paste as [`Self::paste_payloads_restoring`], naming any restore in
+    /// `restored` even when the paste fails.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::paste_payloads_restoring`].
+    pub fn paste_payloads_restoring_numbered(
+        &self,
+        target: &PasteTarget,
+        clip: &ClipRef,
+        payloads: &[(String, Vec<u8>)],
+        restore: bool,
+        write: &mut ClipboardWriteHook<'_>,
+        restored: &mut Option<u32>,
+    ) -> Result<()> {
+        *restored = None;
         *self.window.borrow_mut() = None;
         let _ = clip;
         if self.method == PasteMethod::None {
             write(payloads, &mut || {
                 self.transfer.write_counted(payloads).map(drop)
             })?;
-            return Ok(None);
+            return Ok(());
         }
         if payloads.is_empty() {
             return Err(Error::Unsupported("nothing to paste".to_string()));
@@ -448,7 +475,7 @@ impl MacPaste {
         });
         let Some(written) = written else {
             write_result?;
-            return Ok(None);
+            return Ok(());
         };
         let primary = primary_payload(payloads);
         let written_hash = primary.map(|(_, bytes)| content_hash(bytes));
@@ -468,7 +495,7 @@ impl MacPaste {
         if matches!(&pasted, Err(Error::Denied(reason))
             if reason == SECURE_INPUT_DENIED || reason == NEEDS_ACCESSIBILITY)
         {
-            return pasted.map(|()| None).map_err(|error| match error {
+            return pasted.map_err(|error| match error {
                 Error::Denied(reason) if reason == SECURE_INPUT_DENIED => {
                     Error::Denied(SECURE_INPUT_CLIPBOARD.to_string())
                 }
@@ -479,7 +506,7 @@ impl MacPaste {
             });
         }
         let Some(saved) = saved else {
-            return pasted.map(|()| None);
+            return pasted;
         };
         if pasted.is_ok() {
             std::thread::sleep(Duration::from_millis(DWELL_MS));
@@ -492,16 +519,14 @@ impl MacPaste {
                 .map(|bytes| content_hash(&bytes))
                 == written_hash
         });
-        let mut restored = None;
         if guarded_restore_decision(indicator_same, hash_same) {
             let canonical = self.transfer.canonical(&saved);
             write(&canonical, &mut || {
-                restored = Some(sequence_of(self.transfer.restore(&saved)?));
+                *restored = Some(sequence_of(self.transfer.restore(&saved)?));
                 Ok(())
             })?;
         }
-        pasted?;
-        Ok(restored)
+        pasted
     }
 
     /// Type `text` into the frontmost app (`UnicodeInject`), 20 UTF-16
@@ -903,6 +928,90 @@ mod ordinary_tests {
                 assert_eq!(s.restores, 1, "{reason}");
                 assert_eq!(s.clipboard, saved);
                 assert_eq!(s.paste_presses, 0);
+            });
+        }
+    }
+
+    #[test]
+    fn unrestored_refusals_do_not_report_an_old_restore_number() {
+        for reason in ["secure_input", "accessibility", "newer_copy", "no_snapshot"] {
+            let saved = vec![vec![(
+                crate::mime::test_names().string,
+                b"previous".to_vec(),
+            )]];
+            let _guard = session::start(State {
+                front: true,
+                clipboard: saved,
+                ..State::default()
+            });
+            let mut restored = Some(99);
+            let result = MacPaste::new().unwrap().paste_payloads_restoring_numbered(
+                &target(),
+                &ClipRef(uuid::Uuid::nil()),
+                &[(mime::TEXT.into(), b"test".to_vec())],
+                reason != "no_snapshot",
+                &mut |_, write| {
+                    write()?;
+                    session::with(|s| {
+                        s.secure_input = reason == "secure_input";
+                        s.refuse_input = reason == "accessibility";
+                        if reason == "newer_copy" {
+                            s.clipboard_count += 1;
+                        }
+                    });
+                    if matches!(reason, "newer_copy" | "no_snapshot") {
+                        Err(Error::Denied("target changed".into()))
+                    } else {
+                        Ok(())
+                    }
+                },
+                &mut restored,
+            );
+            assert!(result.is_err(), "{reason}");
+            assert_eq!(restored, None, "{reason}");
+            session::with(|s| assert_eq!(s.restores, 0, "{reason}"));
+        }
+    }
+
+    #[test]
+    fn failed_pastes_report_the_restores_own_number() {
+        for reason in ["window", "program", "activation", "write_hook"] {
+            let saved = vec![vec![(
+                crate::mime::test_names().string,
+                b"previous".to_vec(),
+            )]];
+            let _guard = session::start(State {
+                front: reason != "activation",
+                refuse_activation: reason == "activation",
+                window: Some(1),
+                change_on_window_check: reason == "window",
+                clipboard: saved.clone(),
+                ..State::default()
+            });
+            let engine = MacPaste::new().unwrap().with_still(Box::new(move || {
+                reason != "program" || session::with(|s| s.clipboard_count == 0)
+            }));
+            let mut restored = Some(99);
+            let result = engine.paste_payloads_restoring_numbered(
+                &target(),
+                &ClipRef(uuid::Uuid::nil()),
+                &[(mime::TEXT.into(), b"test".to_vec())],
+                true,
+                &mut |_, write| {
+                    write()?;
+                    if reason == "write_hook" {
+                        Err(Error::Denied("write hook refused".into()))
+                    } else {
+                        Ok(())
+                    }
+                },
+                &mut restored,
+            );
+            assert!(matches!(result, Err(Error::Denied(_))), "{reason}");
+            session::with(|s| {
+                assert_eq!(s.restores, 1, "{reason}");
+                assert_eq!(s.clipboard, saved);
+                assert_eq!(restored, Some(sequence_of(s.clipboard_count)), "{reason}");
             });
         }
     }
