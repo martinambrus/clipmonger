@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::db_open;
 use crate::error::{BackendKind, CoreError};
 use crate::hash::spelling_hashes;
-use crate::key_file::DataKey;
+use crate::key_file::{DataKey, SecretString};
 use crate::model::{Clip, PermanentClip, PermanentKind, Rev};
 use crate::policy::Limits;
 use crate::store_files::{self, ProfileState};
@@ -44,6 +44,7 @@ mod compact_registry;
 #[path = "convert.rs"]
 pub mod convert;
 pub use compact_registry::{SnapshotError, SnapshotToken};
+use convert::restore_encrypted::{self, Keyed};
 
 /// Schema version this code reads and writes (D-F1).
 const SCHEMA_VERSION: i64 = 1;
@@ -540,6 +541,7 @@ macro_rules! restore_point {
         }
     }};
 }
+use restore_point;
 
 /// What [`Store::diagnostics`] reports.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -777,6 +779,10 @@ fn is_ancestor_managed(src: &Path, profile: &Path, config: bool) -> Result<bool,
         "clipstore.sqlite3-wal",
         "clipstore.sqlite3-shm",
         "blobs",
+        store_files::ENCRYPTED_DB,
+        "clipstore.enc.sqlite3-wal",
+        "clipstore.enc.sqlite3-shm",
+        store_files::KEY_FILE,
     ]
     .into_iter()
     .chain(config.then_some("config.toml"))
@@ -798,12 +804,7 @@ fn is_ancestor_managed(src: &Path, profile: &Path, config: bool) -> Result<bool,
 }
 
 fn check_restore_components(profile: &Path, config: bool) -> Result<(), CoreError> {
-    #[cfg(unix)]
-    let anchor_device = {
-        use std::os::unix::fs::MetadataExt as _;
-        fs::metadata(profile).map_err(CoreError::Io)?.dev()
-    };
-    for name in [
+    let names: Vec<&str> = [
         DB_NAME,
         "clipstore.sqlite3-wal",
         "clipstore.sqlite3-shm",
@@ -811,7 +812,18 @@ fn check_restore_components(profile: &Path, config: bool) -> Result<(), CoreErro
     ]
     .into_iter()
     .chain(config.then_some("config.toml"))
-    {
+    .collect();
+    check_components(profile, &names)
+}
+
+/// That the files a restore replaces in `profile` are what they should be.
+fn check_components(profile: &Path, names: &[&str]) -> Result<(), CoreError> {
+    #[cfg(unix)]
+    let anchor_device = {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::metadata(profile).map_err(CoreError::Io)?.dev()
+    };
+    for &name in names {
         let path = profile.join(name);
         check_managed_not_symlink(&path)?;
         let metadata = match fs::symlink_metadata(&path) {
@@ -1000,6 +1012,40 @@ fn restore_stage_is_expendable(stage: &Path) -> bool {
             metadata.is_dir() && fs::read_dir(old).is_ok_and(|mut entries| entries.next().is_none())
         }
         Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Erase the stages of restores that ended without removing them. A stage
+/// that still holds the old database, with no sign that the restore
+/// finished, may be the only good copy and stays. Best effort.
+fn erase_abandoned_restores(profile: &Path) {
+    let Ok(entries) = fs::read_dir(profile) else {
+        return;
+    };
+    let stages: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(is_restore_stage_name)
+                // Does not follow a symlink.
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect();
+    if stages.is_empty() {
+        return;
+    }
+    let Ok(lock) = restore_lock(profile) else {
+        return;
+    };
+    // Refused while a restore, in any process, is under way.
+    if lock.try_lock().is_err() {
+        return;
+    }
+    for stage in stages.iter().filter(|s| restore_stage_is_expendable(s)) {
+        let _ = fs::remove_dir_all(stage);
     }
 }
 
@@ -2256,7 +2302,13 @@ impl Store {
         }
         match store_files::inspect(profile)? {
             ProfileState::Fresh | ProfileState::Plain { .. } => {}
-            ProfileState::Encrypted { .. } => return Err(CoreError::Locked),
+            ProfileState::Encrypted { .. } => {
+                // A cut-off restore may have left plain data in its stage.
+                if !read_only {
+                    erase_abandoned_restores(profile);
+                }
+                return Err(CoreError::Locked);
+            }
             ProfileState::Refused(reason) => return Err(CoreError::Refused { reason }),
         }
         Self::open_at(profile, &profile.join(DB_NAME), read_only, None)
@@ -2437,6 +2489,14 @@ impl Store {
             blob_gate: Mutex::new(()),
             last_erase: Mutex::new(None),
         })
+    }
+
+    /// A copy of the data key, for an encrypted history.
+    #[must_use]
+    pub fn data_key(&self) -> Option<DataKey> {
+        self.key
+            .as_ref()
+            .and_then(|key| DataKey::from_vec(key.expose().to_vec()))
     }
 
     /// Another connection to this history, keyed like the first.
@@ -4848,49 +4908,14 @@ impl Store {
             let _ = self.sweep_pending(None);
         }
         self.erase_abandoned_blobs();
-        self.erase_abandoned_restores();
+        if let Some(profile) = self.db_path.parent() {
+            erase_abandoned_restores(profile);
+        }
         let conn = self.lock();
         if erased > 0 || unreferenced || scrub_owed(&conn).is_some() {
             truncate_now(&conn);
         }
         let _ = conn.busy_timeout(STORE_BUSY_TIMEOUT);
-    }
-
-    /// Erase the stages of restores that ended without removing them. A stage
-    /// that still holds the old database, with no sign that the restore
-    /// finished, may be the only good copy and stays. Best effort.
-    fn erase_abandoned_restores(&self) {
-        let Some(profile) = self.db_path.parent() else {
-            return;
-        };
-        let Ok(entries) = fs::read_dir(profile) else {
-            return;
-        };
-        let stages: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(is_restore_stage_name)
-                    // Does not follow a symlink.
-                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            })
-            .map(|entry| entry.path())
-            .collect();
-        if stages.is_empty() {
-            return;
-        }
-        let Ok(lock) = restore_lock(profile) else {
-            return;
-        };
-        // Refused while a restore, in any process, is under way.
-        if lock.try_lock().is_err() {
-            return;
-        }
-        for stage in stages.iter().filter(|s| restore_stage_is_expendable(s)) {
-            let _ = fs::remove_dir_all(stage);
-        }
     }
 
     /// The handle on the blob lock file, creating it when needed.
@@ -5133,6 +5158,9 @@ impl Store {
     }
 
     /// Write a ZIP backup: manifest, DB copy (backup API), referenced blobs.
+    /// An encrypted history gives an encrypted copy under the same key, with
+    /// its key file, so that the passphrase restores it anywhere. The
+    /// settings are not encrypted.
     ///
     /// # Errors
     ///
@@ -5141,11 +5169,7 @@ impl Store {
     /// parse/bounded size failures are reported before opening `dest`.
     #[allow(clippy::too_many_lines)]
     pub fn backup_zip(&self, dest: &Path) -> Result<(), CoreError> {
-        if self.key.is_some() {
-            return Err(CoreError::Unsupported {
-                message: "backup of an encrypted history is not available yet".to_string(),
-            });
-        }
+        let encrypted = self.key.is_some();
         if let Some(parent) = dest.parent() {
             if !parent.as_os_str().is_empty() {
                 mkdir(parent)?;
@@ -5153,19 +5177,35 @@ impl Store {
         }
         let profile = self.db_path.parent().unwrap_or_else(|| Path::new("."));
         let config_data = config_bytes_for_backup(profile)?;
+        let key_file = encrypted
+            .then(|| fs::read(profile.join(store_files::KEY_FILE)))
+            .transpose()
+            .map_err(CoreError::Io)?;
         let tmp = create_private_dir("cm-backup")?;
         let mut guard = TmpGuard {
             path: tmp.clone(),
             lock: None,
         };
         guard.lock = lock_backup_dir(&tmp).map_err(CoreError::Io)?;
-        let tmp_db = tmp.join("clipstore.sqlite3");
+        let db_entry = if encrypted {
+            store_files::ENCRYPTED_DB
+        } else {
+            DB_NAME
+        };
+        let tmp_db = tmp.join(db_entry);
+        // An encrypted copy is compacted into a second file: a VACUUM in place
+        // would hold all of it in memory.
+        let snapshot = if encrypted {
+            tmp.join("snapshot.sqlite3")
+        } else {
+            tmp_db.clone()
+        };
         let tmp_blobs = tmp.join("blobs");
-        let (clips, referenced, blob_entries, db_bytes) = {
+        let (clips, referenced, blob_entries) = {
             let conn = self.lock();
             {
-                let mut out_db =
-                    db_open::open(&tmp_db, OpenFlags::default(), None).map_err(|e| db_err(&e))?;
+                let mut out_db = db_open::open(&snapshot, OpenFlags::default(), self.key.as_ref())
+                    .map_err(|e| db_err(&e))?;
                 let backup =
                     rusqlite::backup::Backup::new(&conn, &mut out_db).map_err(|e| db_err(&e))?;
                 if !matches!(
@@ -5179,8 +5219,8 @@ impl Store {
                     });
                 }
             }
-            let snap_conn =
-                db_open::open(&tmp_db, OpenFlags::default(), None).map_err(|e| db_err(&e))?;
+            let snap_conn = db_open::open(&snapshot, OpenFlags::default(), self.key.as_ref())
+                .map_err(|e| db_err(&e))?;
             snap_conn
                 .busy_timeout(Duration::from_secs(5))
                 .map_err(|e| db_err(&e))?;
@@ -5189,13 +5229,27 @@ impl Store {
             if self.fts5_index(&snap_conn) {
                 rebuild_index(&snap_conn)?;
             }
-            snap_conn
-                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
-                .map_err(|e| db_err(&e))?;
+            if encrypted {
+                snap_conn
+                    .execute(
+                        "VACUUM INTO CAST(?1 AS TEXT)",
+                        [tmp_db.as_os_str().as_encoded_bytes()],
+                    )
+                    .map_err(|e| db_err(&e))?;
+            } else {
+                snap_conn
+                    .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+                    .map_err(|e| db_err(&e))?;
+            }
             let clips: i64 = snap_conn
                 .query_row("SELECT COUNT(*) FROM clips", [], |r| r.get(0))
                 .map_err(|e| db_err(&e))?;
-            let referenced = referenced_keys(&snap_conn)?;
+            // An encrypted history holds its payloads itself.
+            let referenced = if encrypted {
+                HashSet::new()
+            } else {
+                referenced_keys(&snap_conn)?
+            };
             let mut blob_metadata = Vec::with_capacity(referenced.len());
             for key in &referenced {
                 let (sha, bytes): (String, i64) = snap_conn
@@ -5208,7 +5262,6 @@ impl Store {
                 validate_blob_metadata(key, &sha, bytes)?;
                 blob_metadata.push((key.clone(), sha));
             }
-            let db_bytes = fs::read(&tmp_db).map_err(CoreError::Io)?;
             mkdir(&tmp_blobs)?;
             let mut blob_entries = Vec::new();
             for (key, sha) in &blob_metadata {
@@ -5220,14 +5273,19 @@ impl Store {
                 ));
             }
             drop(snap_conn);
-            (clips, referenced, blob_entries, db_bytes)
+            (clips, referenced, blob_entries)
         };
-        let db_sha = hex_of(&Sha256::digest(&db_bytes));
+        let (db_sha, db_bytes) = file_digest(&tmp_db)?;
+        // Releases without encryption read version 1 only.
+        let version = if encrypted {
+            "2\nencrypted = true"
+        } else {
+            "1"
+        };
         let mut manifest = format!(
-            "schema_version = 1\ncreated_ms = {}\nclips = {clips}\ndb_sha256 = {db_sha:?}\n\
-            db_bytes = {}\nblobs = [{}]\n",
+            "schema_version = {version}\ncreated_ms = {}\nclips = {clips}\ndb_sha256 = {db_sha:?}\n\
+            db_bytes = {db_bytes}\nblobs = [{}]\n",
             now_ms(),
-            db_bytes.len(),
             blob_entries.join(",")
         );
         if let Some((_, cfg_len, cfg_sha)) = &config_data {
@@ -5252,9 +5310,20 @@ impl Store {
                     .as_slice(),
             )
             .map_err(CoreError::Io)?;
-            zip.start_file("clipstore.sqlite3", opts)
-                .map_err(|e| zip_err(&e))?;
-            zip.write_all(&db_bytes).map_err(CoreError::Io)?;
+            // Ciphertext does not compress.
+            let db_opts = if encrypted {
+                opts.compression_method(zip::CompressionMethod::Stored)
+            } else {
+                opts
+            };
+            zip.start_file(db_entry, db_opts).map_err(|e| zip_err(&e))?;
+            let mut db = fs::File::open(&tmp_db).map_err(CoreError::Io)?;
+            std::io::copy(&mut db, &mut zip).map_err(CoreError::Io)?;
+            if let Some(sealed) = &key_file {
+                zip.start_file(store_files::KEY_FILE, opts)
+                    .map_err(|e| zip_err(&e))?;
+                zip.write_all(sealed).map_err(CoreError::Io)?;
+            }
             if let Some((cfg_bytes, _, _)) = &config_data {
                 zip.start_file("config.toml", opts)
                     .map_err(|e| zip_err(&e))?;
@@ -5303,6 +5372,22 @@ impl Store {
     /// Returns archive-validation, unsafe-component or I/O errors before replacement.
     pub fn prepare_restore(src: &Path, profile: &Path) -> Result<PreparedRestore, CoreError> {
         PreparedRestore::prepare(src, profile)
+    }
+
+    /// [`Self::prepare_restore`] with the secrets that an encrypted backup or
+    /// an encrypted profile takes. The result is encrypted if either is.
+    ///
+    /// # Errors
+    /// [`CoreError::PassphraseRequired`] or [`CoreError::WrongPassphrase`] for
+    /// an encrypted backup, [`CoreError::Locked`] or [`CoreError::WrongKey`]
+    /// for an encrypted profile, all without a change to the profile; else the
+    /// errors of [`Self::prepare_restore`].
+    pub fn prepare_restore_with(
+        src: &Path,
+        profile: &Path,
+        secrets: RestoreSecrets<'_>,
+    ) -> Result<PreparedRestore, CoreError> {
+        PreparedRestore::prepare_with(src, profile, secrets)
     }
 
     /// Run `integrity_check` plus `foreign_key_check` (repair path).
@@ -5441,6 +5526,15 @@ impl Store {
     }
 }
 
+/// What a restore needs when the backup or the profile is encrypted.
+#[derive(Clone, Copy, Default)]
+pub struct RestoreSecrets<'a> {
+    /// The passphrase of an encrypted backup.
+    pub passphrase: Option<&'a SecretString>,
+    /// The data key of an encrypted profile, which keeps it.
+    pub current: Option<&'a DataKey>,
+}
+
 /// A validated archive bound to its canonical destination and private stage.
 pub struct PreparedRestore {
     stage_root: PathBuf,
@@ -5450,9 +5544,11 @@ pub struct PreparedRestore {
     cleanup: bool,
     has_config: bool,
     config_warning: Option<&'static str>,
+    /// Set when the restored history will be encrypted.
+    keyed: Option<Keyed>,
     /// Shared, so that restores do not block each other. Released after the
     /// stage is removed.
-    _lock: fs::File,
+    lock: fs::File,
 }
 
 /// Failed installation, with a usable original Store after successful rollback.
@@ -5475,15 +5571,34 @@ impl Drop for PreparedRestore {
 
 impl PreparedRestore {
     fn prepare(src: &Path, profile: &Path) -> Result<Self, CoreError> {
+        Self::prepare_with(src, profile, RestoreSecrets::default())
+    }
+
+    fn prepare_with(
+        src: &Path,
+        profile: &Path,
+        secrets: RestoreSecrets<'_>,
+    ) -> Result<Self, CoreError> {
         check_entry_count(src, restore_entry_cap())?;
-        if !matches!(
-            store_files::inspect(profile)?,
-            ProfileState::Fresh | ProfileState::Plain { .. }
-        ) {
-            return Err(CoreError::Unsupported {
-                message: "restore into an encrypted history is not available yet".to_string(),
-            });
-        }
+        let backup_key = restore_encrypted::backup_key(src, secrets.passphrase)?;
+        restore_encrypted::settle_journal(profile)?;
+        let keyed = match store_files::inspect(profile)? {
+            ProfileState::Refused(reason) => return Err(CoreError::Refused { reason }),
+            ProfileState::Encrypted { .. } => {
+                let current = secrets.current.ok_or(CoreError::Locked)?;
+                restore_encrypted::check_current_key(profile, current)?;
+                DataKey::from_vec(current.expose().to_vec()).map(Keyed::Into)
+            }
+            ProfileState::Fresh | ProfileState::Plain { .. } => {
+                if backup_key.is_some() {
+                    restore_encrypted::check_adoptable(profile)?;
+                }
+                backup_key
+                    .as_ref()
+                    .and_then(|key| DataKey::from_vec(key.expose().to_vec()))
+                    .map(Keyed::Adopt)
+            }
+        };
         ensure_profile_container(profile)?;
         let profile = profile.canonicalize().map_err(CoreError::Io)?;
         check_restore_components(&profile, false)?;
@@ -5510,17 +5625,25 @@ impl PreparedRestore {
             cleanup: true,
             has_config: false,
             config_warning: None,
-            _lock: lock,
+            keyed,
+            lock,
         };
         extract_zip(src, &prepared.incoming)?;
-        prepared.config_warning = validate_profile(&prepared.incoming)?;
+        prepared.config_warning = match &backup_key {
+            Some(key) => restore_encrypted::validate_encrypted(&prepared.incoming, key)?,
+            None => validate_profile(&prepared.incoming)?,
+        };
         if prepared.config_warning.is_some() {
             fs::remove_file(prepared.incoming.join("config.toml")).map_err(CoreError::Io)?;
         }
         prepared.has_config = prepared.incoming.join("config.toml").is_file();
         // Config is managed only when the validated archive supplies it. Legacy
         // archives must leave unrelated config links and bytes alone.
-        check_restore_components(&prepared.profile, prepared.has_config)?;
+        match prepared.keyed {
+            // The plain files of an encrypted profile are not its own.
+            Some(Keyed::Into(_)) => {}
+            _ => check_restore_components(&prepared.profile, prepared.has_config)?,
+        }
         if prepared.has_config {
             crate::config_stage::ConfigStage::check_target(&prepared.profile.join("config.toml"))?;
         }
@@ -5529,11 +5652,15 @@ impl PreparedRestore {
                 message: "restore source aliases managed component".to_string(),
             });
         }
-        let blobs = prepared.incoming.join("blobs");
-        if !blobs.exists() {
-            mkdir(&blobs)?;
+        if let Some(keyed) = &prepared.keyed {
+            restore_encrypted::stage(&prepared.incoming, keyed, backup_key.as_ref())?;
+        } else {
+            let blobs = prepared.incoming.join("blobs");
+            if !blobs.exists() {
+                mkdir(&blobs)?;
+            }
+            check_restore_components(&prepared.incoming, prepared.has_config)?;
         }
-        check_restore_components(&prepared.incoming, prepared.has_config)?;
         sync_extracted_directories(&prepared.incoming)?;
         Ok(prepared)
     }
@@ -5562,6 +5689,11 @@ impl PreparedRestore {
     #[allow(clippy::result_large_err)]
     #[allow(clippy::too_many_lines)]
     pub fn install_and_open(mut self) -> Result<Store, RestoreFailure> {
+        match self.keyed.take() {
+            Some(Keyed::Into(key)) => return self.install_into_encrypted(&key),
+            Some(Keyed::Adopt(key)) => return self.install_adopting(&key),
+            None => {}
+        }
         let had_database = self.profile.join(DB_NAME).is_file();
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut installed: Vec<PathBuf> = Vec::new();
@@ -5614,22 +5746,7 @@ impl PreparedRestore {
         })();
         match install {
             Ok(store) => {
-                // The restored store is already serving: best effort.
-                let synced = restore_point!(RestoreFault::ProfileSync)
-                    .and_then(|()| fsync_dir(&self.profile).map_err(CoreError::Io));
-                if synced.is_ok() {
-                    // Without it, a stage left by a crash is kept.
-                    let _ = fs::File::create(self.stage_root.join(RESTORE_DONE_NAME));
-                } else {
-                    // The new data may not survive a crash: keep the old.
-                    self.cleanup = false;
-                }
-                #[cfg(test)]
-                if check_restore_fault(RestoreFault::CrashAfterOpen).is_err() {
-                    self.cleanup = false;
-                }
-                // Cleanup errors leave an owned recovery directory; never roll back
-                // after a serving connection has been published to the caller.
+                self.retire_stage();
                 Ok(store)
             }
             Err(primary) => {
@@ -5653,16 +5770,39 @@ impl PreparedRestore {
                         store,
                         recovery_dir: None,
                     }),
-                    Err(recovery) => {
-                        self.cleanup = false;
-                        Err(RestoreFailure {
-                            error: CoreError::Backend { backend: "restore".to_string(), kind: BackendKind::Unavailable,
-                                message: format!("restore failed: {primary}; recovery failed: {recovery}; recovery at {} (original components may also be in {})", self.stage_root.display(), self.profile.display()) },
-                            store: None, recovery_dir: Some(self.stage_root.clone()),
-                        })
-                    }
+                    Err(recovery) => Err(self.unrecovered(&primary, &recovery)),
                 }
             }
+        }
+    }
+
+    /// After the restored store opened. Errors leave an owned recovery
+    /// directory; nothing is rolled back once a connection is serving.
+    fn retire_stage(&mut self) {
+        // The restored store is already serving: best effort.
+        let synced = restore_point!(RestoreFault::ProfileSync)
+            .and_then(|()| fsync_dir(&self.profile).map_err(CoreError::Io));
+        if synced.is_ok() {
+            // Without it, a stage left by a crash is kept.
+            let _ = fs::File::create(self.stage_root.join(RESTORE_DONE_NAME));
+        } else {
+            // The new data may not survive a crash: keep the old.
+            self.cleanup = false;
+        }
+        #[cfg(test)]
+        if check_restore_fault(RestoreFault::CrashAfterOpen).is_err() {
+            self.cleanup = false;
+        }
+    }
+
+    /// The rollback failed too: the stage is all that says what was there.
+    fn unrecovered(&mut self, primary: &CoreError, recovery: &CoreError) -> RestoreFailure {
+        self.cleanup = false;
+        RestoreFailure {
+            error: CoreError::Backend { backend: "restore".to_string(), kind: BackendKind::Unavailable,
+                message: format!("restore failed: {primary}; recovery failed: {recovery}; recovery at {} (original components may also be in {})", self.stage_root.display(), self.profile.display()) },
+            store: None,
+            recovery_dir: Some(self.stage_root.clone()),
         }
     }
 
@@ -6601,6 +6741,45 @@ fn validated_manifest_blobs(man: &toml::Value) -> Result<Vec<(String, u64, Strin
     Ok(out)
 }
 
+/// SHA-256 and length of a file, read in pieces: a database can be large.
+fn file_digest(path: &Path) -> Result<(String, u64), CoreError> {
+    let mut file = fs::File::open(path).map_err(CoreError::Io)?;
+    let mut hash = Sha256::new();
+    let mut piece = vec![0; 64 * 1024];
+    let mut length = 0_u64;
+    loop {
+        let read = file.read(&mut piece).map_err(CoreError::Io)?;
+        if read == 0 {
+            return Ok((hex_of(&hash.finalize()), length));
+        }
+        hash.update(&piece[..read]);
+        length += read as u64;
+    }
+}
+
+/// That the database is the one the manifest describes.
+fn check_database_digest(db: &Path, man: &toml::Value) -> Result<(), CoreError> {
+    let bad = |msg: &str| CoreError::Config {
+        message: msg.to_string(),
+    };
+    let (found, length) = file_digest(db)?;
+    if let Some(value) = man.get("db_bytes") {
+        let expected = value
+            .as_integer()
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| bad("restore manifest db_bytes not a nonnegative integer"))?;
+        if length != expected {
+            return Err(bad("restore database db_bytes mismatch"));
+        }
+    }
+    if let Some(sha) = man.get("db_sha256").and_then(toml::Value::as_str) {
+        if found != sha {
+            return Err(bad("restore database checksum mismatch"));
+        }
+    }
+    Ok(())
+}
+
 /// Validate an extracted profile: manifest, checksums, DB, blobs.
 fn validate_profile(tmp: &Path) -> Result<Option<&'static str>, CoreError> {
     let bad = |msg: &str| CoreError::Config {
@@ -6627,21 +6806,7 @@ fn validate_profile(tmp: &Path) -> Result<Option<&'static str>, CoreError> {
     if !db.is_file() {
         return Err(bad("restore archive missing clipstore.sqlite3"));
     }
-    let bytes = fs::read(&db).map_err(CoreError::Io)?;
-    if let Some(value) = man.get("db_bytes") {
-        let expected = value
-            .as_integer()
-            .and_then(|n| u64::try_from(n).ok())
-            .ok_or_else(|| bad("restore manifest db_bytes not a nonnegative integer"))?;
-        if u64::try_from(bytes.len()).ok() != Some(expected) {
-            return Err(bad("restore database db_bytes mismatch"));
-        }
-    }
-    if let Some(sha) = man.get("db_sha256").and_then(toml::Value::as_str) {
-        if hex_of(&Sha256::digest(&bytes)) != sha {
-            return Err(bad("restore database checksum mismatch"));
-        }
-    }
+    check_database_digest(&db, &man)?;
     let probe = open_conn(&db, true)?;
     let v: i64 = probe
         .query_row("PRAGMA user_version", [], |r| r.get(0))

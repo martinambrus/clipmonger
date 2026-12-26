@@ -75,8 +75,11 @@ const MANIFEST_KEYS: [&str; 9] = [
 ];
 /// Largest manifest: it names every group.
 const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
-/// The database entry only a backup has.
-const BACKUP_ENTRY: &str = "clipstore.sqlite3";
+/// The database entries only a backup has, plain and encrypted.
+const BACKUP_ENTRIES: [&str; 2] = [
+    crate::store_files::PLAIN_DB,
+    crate::store_files::ENCRYPTED_DB,
+];
 const BOM: &[u8] = b"\xef\xbb\xbf";
 const DAMAGED: TransferError = TransferError::BadFile("the archive is damaged");
 
@@ -128,7 +131,10 @@ fn read_zip(
     each: &mut dyn FnMut(ItemDigest, Item) -> Result<(), TransferError>,
 ) -> Result<(), TransferError> {
     let mut zip = ZipArchive::new(file).map_err(|_| DAMAGED)?;
-    if zip.index_for_name(BACKUP_ENTRY).is_some() {
+    if BACKUP_ENTRIES
+        .iter()
+        .any(|name| zip.index_for_name(name).is_some())
+    {
         return Err(TransferError::IsBackup);
     }
     // Every export has a manifest; a zipped ArsClip folder has a database.
