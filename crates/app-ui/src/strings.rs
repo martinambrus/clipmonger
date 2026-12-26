@@ -2270,7 +2270,8 @@ pub fn clip_facts(facts: &ClipFacts, last_used_ms: i64, now_ms: i64) -> String {
                 names.push(name);
             }
         }
-        lines.push(text("popup.fact_formats").replace("{formats}", &names.join(", ")));
+        let formats = crate::macro_text::visible(&names.join(", "));
+        lines.push(text("popup.fact_formats").replace("{formats}", &formats));
     }
     if let Some(created) = facts.created_ms {
         lines.push(text("popup.fact_copied").replace("{age}", &age(created, now_ms)));
