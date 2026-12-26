@@ -150,6 +150,16 @@ impl EmptyWatch {
         if types.is_empty() || access == PasteboardAccess::Denied {
             return None;
         }
+        if self
+            .since
+            .is_some_and(|since| since.elapsed() >= EMPTY_SETTLE)
+        {
+            let mut copy = observe(count, access, types, None, denylist, names)?;
+            // A late writer is unknown and might be excluded. Losing its name
+            // must not let it bypass a configured denylist.
+            copy.sensitive |= denylist.iter().any(|entry| !entry.trim().is_empty());
+            return Some(copy);
+        }
         let front = front();
         observe(count, access, types, front.as_ref(), denylist, names)
     }
@@ -375,6 +385,71 @@ mod tests {
                 &test_names()
             )
             .is_none());
+    }
+
+    #[test]
+    fn late_data_has_unknown_source_and_keeps_private_markers() {
+        let mut watch = EmptyWatch::default();
+        watch.settled(
+            Some(&[]),
+            PasteboardAccess::Unrestricted,
+            Instant::now().checked_sub(EMPTY_SETTLE).unwrap(),
+        );
+        for marker in [None, Some(mime::CONCEALED)] {
+            let mut types = types(&["public.utf8-plain-text"]);
+            types.extend(marker.map(str::to_string));
+            let copy = watch
+                .observe(
+                    7,
+                    PasteboardAccess::Unrestricted,
+                    &types,
+                    || panic!("a late writer cannot be identified by the foreground"),
+                    &[],
+                    &test_names(),
+                )
+                .unwrap();
+            assert_eq!(copy.source_apps, Vec::<String>::new());
+            assert_eq!(copy.sensitive, marker.is_some());
+        }
+    }
+
+    #[test]
+    fn late_unknown_data_cannot_bypass_a_configured_denylist() {
+        let mut watch = EmptyWatch::default();
+        watch.settled(
+            Some(&[]),
+            PasteboardAccess::Unrestricted,
+            Instant::now().checked_sub(EMPTY_SETTLE).unwrap(),
+        );
+        let copy = watch
+            .observe(
+                7,
+                PasteboardAccess::Unrestricted,
+                &types(&["public.utf8-plain-text"]),
+                || None,
+                &["private.app".into()],
+                &test_names(),
+            )
+            .unwrap();
+        assert_eq!(copy.source_apps, Vec::<String>::new());
+        assert!(copy.sensitive, "the unknown writer might be denylisted");
+    }
+
+    // Pins today's ordinary unknown-source handling; late writes keep at least this protection.
+    #[test]
+    fn ordinary_unknown_source_matches_no_named_denylist_entry() {
+        let copy = observe(
+            7,
+            PasteboardAccess::Unrestricted,
+            &types(&["public.utf8-plain-text"]),
+            None,
+            &["private.app".into()],
+            &test_names(),
+        )
+        .unwrap();
+        assert_eq!(copy.source_apps, Vec::<String>::new());
+        assert!(!copy.sensitive);
+        assert!(!copy.ignored_app);
     }
 
     #[test]
