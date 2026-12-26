@@ -8314,3 +8314,14 @@ t26Test('t66 pin: a program that quits before the first poll after the start is 
   t26Quit(); await t66Polls(f);
   assert.equal(f.frames.length, 0);
 });
+
+test('t65 fix1 item1 pin: pasting the newest captured clip with owner signals never reports it again', async () => {
+  const f = fixture();
+  try {
+    await f.poll();
+    ownerChanged!();
+    f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+    await f.poll(); await f.poll();
+    assert.equal(f.frames.length, 1, 'both polls suppress the captured clip');
+  } finally { f.relay.stop(); }
+});
