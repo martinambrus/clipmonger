@@ -199,10 +199,6 @@ impl Core {
         self.unseen_replay += count;
     }
 
-    pub fn stop_finished(&mut self) {
-        self.unseen_replay = 0;
-    }
-
     pub fn injected(&mut self, replay: bool) -> bool {
         if replay {
             self.replay_seen();
@@ -725,21 +721,6 @@ mod tests {
             )]
         );
         assert!(!core.owes_release());
-    }
-
-    #[test]
-    fn fix2_finished_stop_forgets_unseen_replays_before_later_stops() {
-        let mut core = ready();
-        core.expect_replay(2);
-        core.stop_finished();
-        assert_eq!(core.unseen_replay(), 0);
-        core.ready();
-        core.stop();
-        assert!(super::shutdown::ready(
-            std::time::Duration::ZERO,
-            false,
-            core.unseen_replay()
-        ));
     }
 
     #[test]
