@@ -127,29 +127,24 @@ impl DaemonState {
             cache.rules = config.privacy.program_rules();
             cache.patterns.clear();
         }
-        let mut decision = decide(&cache.rules, config.privacy.only_listed_programs, windows);
+        let mut candidates = windows.to_vec();
         if unknown_macos_source {
-            // A delayed writer may be any named program, regardless of which
-            // rule would normally match first. Unknown copies cannot safely
-            // lift any of those programs' restrictions.
-            for rule in &cache.rules {
-                if matches!(rule.app.trim(), "" | "*") {
-                    continue;
-                }
-                if !rule.store {
-                    decision.refusal = Some(Refusal::Rule);
-                }
-                for class in &rule.skip {
-                    if !decision.skip.contains(class) {
-                        decision.skip.push(class);
-                    }
-                }
-                if !rule.ignore_patterns.is_empty()
-                    && !decision.patterns.contains(&rule.ignore_patterns)
-                {
-                    decision.patterns.push(rule.ignore_patterns.clone());
-                }
-            }
+            // Each possible source gets its normal first matching rule, so
+            // shadowed rules cannot restrict a copy from an unknown program.
+            candidates.extend(cache.rules.iter().filter_map(|rule| {
+                let app = rule.app.trim();
+                (!matches!(app, "" | "*")).then(|| vec![app])
+            }));
+        }
+        let mut decision = decide(
+            &cache.rules,
+            config.privacy.only_listed_programs,
+            &candidates,
+        );
+        if unknown_macos_source {
+            // Possible identities cannot establish which program made a copy.
+            decision.named_refusal = false;
+            decision.named_skip = false;
         }
         Ok(decision)
     }
