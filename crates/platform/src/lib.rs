@@ -6,6 +6,7 @@ pub mod denylist;
 pub mod fakes;
 pub mod keys;
 pub mod live;
+pub mod macos_refusals;
 pub mod paste_policy;
 pub mod process;
 pub mod select_back;
