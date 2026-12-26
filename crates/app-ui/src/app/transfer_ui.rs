@@ -11,7 +11,7 @@ use crate::chord::{display_chord, parse_popup_chord};
 use crate::config_model::Kind;
 use crate::ipc_bridge::UiCmd;
 use crate::keymap::CONFIG_ACTIONS;
-use crate::macro_text::visible_name;
+use crate::macro_text::{visible, visible_name};
 use crate::strings;
 use crate::theme::ThemeMode;
 use crate::transfer_panel::{unshown_keys, Busy, Checked, Outcome, Panel, Request, POLL_EVERY};
@@ -318,7 +318,7 @@ fn summary(ui: &mut egui::Ui, panel: &mut Panel, checked: &Checked, send: &mut V
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let heading = ui.label(strings::text("transfer.summary_of").replace("{path}", &path));
+    let heading = ui.label(strings::text("transfer.summary_of").replace("{path}", &visible(&path)));
     // A result takes the place of the summary it came from.
     if panel.import_outcome.is_none() && std::mem::take(&mut panel.reveal_import) {
         heading.scroll_to_me(Some(egui::Align::TOP));
@@ -339,7 +339,8 @@ fn summary(ui: &mut egui::Ui, panel: &mut Panel, checked: &Checked, send: &mut V
                 let message = error["message"].as_str().unwrap_or_default();
                 warn(
                     ui,
-                    strings::text("transfer.settings_error").replace("{message}", message),
+                    strings::text("transfer.settings_error")
+                        .replace("{message}", &visible(message)),
                 );
             }
             let box_ = egui::Checkbox::new(
@@ -642,13 +643,13 @@ fn cut(text: &str) -> Option<String> {
 /// can be opened in full.
 fn value_change(ui: &mut egui::Ui, change: &Value, done: bool) {
     let key = change["key"].as_str().unwrap_or_default();
-    let old = worded_value(key, &change["old"]);
-    let new = worded_value(key, &change["new"]);
+    let old = visible(&worded_value(key, &change["old"]));
+    let new = visible(&worded_value(key, &change["new"]));
     let (old_cut, new_cut) = (cut(&old), cut(&new));
     let long = old_cut.is_some() || new_cut.is_some();
     let line = format!(
         "{}: {} → {}",
-        setting_name(key),
+        visible(setting_name(key)),
         old_cut.as_ref().unwrap_or(&old),
         new_cut.as_ref().unwrap_or(&new)
     );
@@ -745,7 +746,7 @@ fn entry_line(ui: &mut egui::Ui, salt: (&str, bool), at: usize, line: &str) {
 fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
     let key = change["key"].as_str().unwrap_or_default();
     let weakens = change["weakens"] == true;
-    let name = format!("{}:", setting_name(key));
+    let name = format!("{}:", visible(setting_name(key)));
     if weakens {
         warn(ui, format!("{name} {}", strings::text("transfer.weakens")));
     } else {
@@ -758,7 +759,9 @@ fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
     .into_iter()
     .flat_map(|(side, id)| {
         let entries = change[side].as_array().into_iter().flatten();
-        entries.map(move |entry| strings::text(id).replace("{entry}", &entry_text(key, entry)))
+        entries.map(move |entry| {
+            strings::text(id).replace("{entry}", &visible(&entry_text(key, entry)))
+        })
     })
     .collect();
     let hidden = change["hidden"].as_u64().unwrap_or(0);
@@ -793,7 +796,7 @@ fn list_change(ui: &mut egui::Ui, change: &Value, done: bool) {
 pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
     let worded = |before: &'static str, after: &'static str| if done { after } else { before };
     let rows = |key: &str| reply[key].as_array().cloned().unwrap_or_default();
-    let word = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_string();
+    let word = |value: &Value, key: &str| visible(value[key].as_str().unwrap_or_default());
     let changes = rows("changes");
     if changes.is_empty() {
         ui.label(strings::text(worded(
@@ -834,7 +837,10 @@ pub(super) fn settings_changes(ui: &mut egui::Ui, reply: &Value, done: bool) {
         ui.label(plural_line(id, &kept["removes"]).replace("{setting}", setting_name(&name)));
     }
     for key in texts(&reply["env_skipped"]) {
-        ui.label(strings::text("transfer.env_skipped").replace("{setting}", setting_name(&key)));
+        ui.label(
+            strings::text("transfer.env_skipped")
+                .replace("{setting}", &visible(setting_name(&key))),
+        );
     }
     for (list, id) in [
         ("refused", "transfer.setting_refused"),
@@ -859,7 +865,7 @@ pub(super) fn unshown(ui: &mut egui::Ui, reply: &Value, id: &str) {
     for key in unshown_keys(Some(reply)) {
         warn(
             ui,
-            strings::text(id).replace("{setting}", setting_name(key)),
+            strings::text(id).replace("{setting}", &visible(setting_name(key))),
         );
     }
 }
