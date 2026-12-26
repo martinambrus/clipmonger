@@ -223,6 +223,10 @@ impl Rig {
     }
 
     fn snapshot_where(&mut self, supports_global_position: bool) {
+        self.snapshot_from((10, 10), supports_global_position);
+    }
+
+    fn snapshot_from(&mut self, cursor: (i32, i32), supports_global_position: bool) {
         assert!(self.app.wants_desktop_context(), "no snapshot asked for");
         let monitors = [(MAIN, 1.0), (RIGHT, 1.0)];
         let anchor = self
@@ -231,7 +235,7 @@ impl Rig {
             .and_then(|anchor| placement::resolve_anchor(anchor, &monitors, false));
         self.app.provide_desktop_context(DesktopContext {
             monitors: vec![MAIN, RIGHT],
-            cursor: Some((10, 10)),
+            cursor: Some(cursor),
             current_monitor: Some(MAIN),
             primary_monitor: Some(MAIN),
             popup_physical_size: (480, 360),
@@ -360,6 +364,62 @@ fn a_new_wayland_popup_takes_a_measured_size_that_is_smaller() {
     assert_eq!(rig.resize(360.0, 200.0), [(480, 200)]);
     assert!(!rig.app.popup_unsized());
     assert_eq!(rig.resize(200.0, 150.0), []);
+}
+
+/// Where the first placement put a popup opened with the pointer at `cursor`,
+/// and where its first measure, `height` points high, moves it.
+fn first_measure(mut rig: Rig, cursor: (i32, i32), height: f32) -> [Vec<(i32, i32)>; 2] {
+    rig.snapshot_from(cursor, true);
+    let placed = positions(&rig.pass(Vec::new()).commands);
+    [placed, rig.grow(height)]
+}
+
+fn in_mode(mode: &str) -> Rig {
+    let mut rig = Rig::new();
+    rig.mode(mode);
+    rig
+}
+
+/// The estimate is taller than a short list: its clamped place must not stand
+/// in for the pointer.
+#[test]
+fn the_first_measure_places_a_short_list_from_the_pointer() {
+    assert_eq!(
+        first_measure(in_mode("cursor"), (100, 1000), 200.0),
+        [[(100, 720)], [(100, 880)]]
+    );
+    // Room below the pointer for the list, though not for the estimate.
+    assert_eq!(
+        first_measure(in_mode("cursor"), (100, 800), 200.0),
+        [[(100, 720)], [(100, 800)]]
+    );
+}
+
+#[test]
+fn the_first_measure_moves_a_long_list_up_as_far_as_it_must() {
+    assert_eq!(
+        first_measure(in_mode("cursor"), (100, 1000), 900.0),
+        [[(100, 720)], [(100, 648)]]
+    );
+}
+
+#[test]
+fn the_first_measure_keeps_a_centred_popup_centred() {
+    assert_eq!(
+        first_measure(in_mode("center"), (100, 1000), 200.0),
+        [[(720, 360)], [(720, 440)]]
+    );
+}
+
+/// A popup opened at a point a right button was held at, not at the pointer.
+#[test]
+fn the_first_measure_places_a_popup_at_a_point_from_that_point() {
+    let mut rig = in_mode("center");
+    rig.app.anchor = Some(placement::Anchor::Spot((100, 1000), None));
+    assert_eq!(
+        first_measure(rig, (10, 10), 200.0),
+        [[(100, 720)], [(100, 880)]]
+    );
 }
 
 fn past_the_grace() {
