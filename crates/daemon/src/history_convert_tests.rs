@@ -627,6 +627,47 @@ fn turning_on_sweeps_leftover_copies_immediately() {
 }
 
 #[test]
+fn turning_off_encryption_while_a_keychain_read_is_pending_keeps_plain_history() {
+    let (dir, key) = encrypted("prompt-turn-off", |state| {
+        assert!(copy(state, "kept"));
+    });
+    std::fs::write(dir.join(KEYCHAIN_MARKER), b"").unwrap();
+    let daemon = daemon(started(&dir), &dir);
+    let state = &daemon.state;
+    let (go, task) = pending_keychain_unlock(state, &key);
+    assert_eq!(
+        request(
+            state,
+            "encryption.disable",
+            json!({"passphrase": PASSPHRASE})
+        ),
+        Err("locked".into())
+    );
+    unlock(state);
+    let last = convert(
+        state,
+        "encryption.disable",
+        json!({"passphrase": PASSPHRASE}),
+    );
+    assert_eq!(last["ok"], true);
+    let before = files(&dir);
+
+    go.send(()).unwrap();
+    task.join().unwrap();
+
+    assert_eq!(status(state)["encryption"], "off");
+    assert!(!state.history_locked());
+    assert!(!dir.join(KEYCHAIN_MARKER).exists());
+    assert!(!dir.join(ENCRYPTED_DB).exists());
+    assert_eq!(previews(state), ["kept"]);
+    assert_eq!(
+        files(&dir),
+        before,
+        "a stale key must not reopen an encrypted store"
+    );
+}
+
+#[test]
 fn turning_on_waits_for_a_restore() {
     let dir = plain("restoring", |_| {});
     let daemon = open_plain(&dir);

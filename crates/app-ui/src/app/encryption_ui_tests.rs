@@ -338,6 +338,46 @@ fn a_failed_enable_discards_the_pending_keychain_choice() {
 }
 
 #[test]
+fn a_second_turn_on_after_failure_uses_its_own_keychain_choice() {
+    for first_choice in [false, true] {
+        let mut rig = Rig::turn_on_dialog(plan());
+        rig.type_twice(PASSPHRASE);
+        rig.panel(|panel| panel.keychain_box = first_choice);
+        rig.click("Turn on");
+        assert!(matches!(
+            rig.sent().as_slice(),
+            [UiCmd::EncryptionEnable(_, _)]
+        ));
+        rig.app.on_bridge(UiEvent::EncryptionReply(
+            EncryptionStep::Enable,
+            Err(clipmonger_ipc::proto::IpcError::new("busy", "x".into())),
+        ));
+        assert!(!rig.sent().contains(&UiCmd::EncryptionKeychain(true)));
+
+        let second_choice = !first_choice;
+        rig.type_twice(PASSPHRASE);
+        rig.panel(|panel| panel.keychain_box = second_choice);
+        rig.click("Turn on");
+        assert!(matches!(
+            rig.sent().as_slice(),
+            [UiCmd::EncryptionEnable(_, _)]
+        ));
+        rig.panel(|panel| panel.keychain_box = first_choice);
+        rig.reply(EncryptionStep::Enable, json!({"started": true}));
+        rig.status(&json!({"encryption": "on",
+            "last": {"direction": "encrypt", "ok": true}}));
+        assert_eq!(
+            rig.sent().contains(&UiCmd::EncryptionKeychain(true)),
+            second_choice,
+            "first_choice={first_choice}"
+        );
+        rig.status(&json!({"encryption": "on",
+            "last": {"direction": "encrypt", "ok": true}}));
+        assert!(!rig.sent().contains(&UiCmd::EncryptionKeychain(true)));
+    }
+}
+
+#[test]
 fn a_success_that_no_longer_holds_is_not_shown() {
     let mut rig = Rig::new("encryption");
     rig.status(&json!({"encryption": "on",
