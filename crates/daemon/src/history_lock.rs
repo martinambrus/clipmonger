@@ -572,9 +572,7 @@ impl DaemonState {
                 self.conversion_ended(report);
             }
             self.history_lock.locked.store(false, Ordering::SeqCst);
-            for id in captured {
-                self.plugin_captured(id);
-            }
+            self.plugin_held_captured(&captured);
         }
         if !self.auto_switch_on() {
             self.forget_auto_switch();
@@ -758,9 +756,7 @@ impl DaemonState {
         if let Some(store) = guard.as_ref() {
             let mut captured = Vec::new();
             let stored = self.store_held(store, None, &mut captured);
-            for id in captured {
-                self.plugin_captured(id);
-            }
+            self.plugin_held_captured(&captured);
             drop(guard);
             if stored > 0 {
                 self.notify_history_changed();

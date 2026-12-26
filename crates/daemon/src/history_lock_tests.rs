@@ -1137,3 +1137,30 @@ fn settings_that_lower_a_limit_need_the_history() {
 
 #[path = "history_convert_tests.rs"]
 mod conversion;
+
+#[test]
+fn all_two_hundred_held_copies_reach_plugins_after_unlock() {
+    let (dir, _key) = encrypted("held-plugin-full", |_| {});
+    let state = started(&dir);
+    let events = state.plugin_captures_for_test();
+    for number in 0..HELD_COPIES {
+        assert!(copy(&state, &format!("held copy {number}")));
+    }
+    assert_eq!(state.held_count(), HELD_COPIES);
+    assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    unlock(&state);
+    let expected: Vec<uuid::Uuid> = history(&state)
+        .iter()
+        .rev()
+        .map(|clip| clip["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(expected.len(), HELD_COPIES);
+    for (number, expected) in expected.into_iter().enumerate() {
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(2)),
+            Ok(expected),
+            "event {number}"
+        );
+    }
+    assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
+}

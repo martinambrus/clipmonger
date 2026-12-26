@@ -21,6 +21,10 @@ use crate::macro_program as program;
 use crate::macro_run::lock;
 use crate::DaemonState;
 
+#[cfg(test)]
+#[path = "capture_tests.rs"]
+mod capture_tests;
+
 pub(super) const POLL: Duration = Duration::from_millis(20);
 const CRASHES: usize = 3;
 const READ_QUEUE: usize = 8;
@@ -247,6 +251,7 @@ impl Supervisor {
             sent: 0,
             permissions: package.manifest.permissions.clone(),
             events: None,
+            pending_capture: None,
         };
         {
             let mut run = lock(&self.run);
@@ -404,13 +409,20 @@ impl Supervisor {
         let Some(daemon) = self.state.upgrade() else {
             return;
         };
-        let captured: Vec<uuid::Uuid> = talk.events.as_ref().map_or_else(Vec::new, |events| {
-            events.try_iter().take(READ_QUEUE).collect()
-        });
         let reader = talk.permissions.contains(&Permission::ClipsRead);
-        for id in captured {
+        for _ in 0..READ_QUEUE {
+            let Some(id) = talk
+                .pending_capture
+                .take()
+                .or_else(|| talk.events.as_ref()?.try_recv().ok())
+            else {
+                break;
+            };
             if let Some(params) = views::captured(&daemon, id, reader) {
-                talk.event("clip.captured", params);
+                if !talk.event("clip.captured", params) {
+                    talk.pending_capture = Some(id);
+                    break;
+                }
             }
         }
     }
@@ -426,6 +438,7 @@ pub(super) struct Talk {
     sent: u64,
     pub(super) permissions: Vec<Permission>,
     pub(super) events: Option<Receiver<uuid::Uuid>>,
+    pending_capture: Option<uuid::Uuid>,
 }
 
 impl Talk {
@@ -449,13 +462,13 @@ impl Talk {
         }
     }
 
-    /// Dropped when the queue is full.
-    fn event(&mut self, method: &str, params: Value) {
+    /// False when the writer is full, so a capture can be retried by id.
+    fn event(&mut self, method: &str, params: Value) -> bool {
         self.sent += 1;
         let mut frame = envelope(format!("d{}", self.sent), FrameKind::Event);
         frame.method = Some(method.into());
         frame.params = Some(params);
-        self.send(&frame);
+        self.send(&frame)
     }
 
     /// Lets the daemon notice a program that no longer reads.
