@@ -177,6 +177,16 @@ pub(crate) fn ax_window_frame(_pid: i32) -> crate::window_rect::Frame {
 pub(crate) fn ax_focused_window(_pid: i32) -> Result<Option<FocusedWindow>> {
     #[cfg(test)]
     if session::active() {
+        if session::with(|s| {
+            if s.query_denied_at.contains(&(s.window_reads + 1)) {
+                s.window_reads += 1;
+                true
+            } else {
+                false
+            }
+        }) {
+            return Err(Error::Denied(crate::caps::NEEDS_ACCESSIBILITY.into()));
+        }
         if session::with(|s| s.refuse_input) {
             return Err(Error::Internal("focused window unavailable".into()));
         }
@@ -209,6 +219,7 @@ pub(crate) mod session {
         pub window: Option<u32>,
         pub query_fails: bool,
         pub query_errors_at: Vec<usize>,
+        pub query_denied_at: Vec<usize>,
         pub clipboard_count: isize,
         pub clipboard: Vec<Item>,
         pub restores: usize,

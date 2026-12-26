@@ -248,12 +248,19 @@ impl MacPaste {
 
     fn note_window(&self, pid: i32) -> Result<()> {
         input_allowed()?;
-        // Some trusted programs cannot report a focused window.
-        let window = match MacForeground::focused_window(pid) {
-            Ok(window) => window,
-            Err(error @ Error::Denied(_)) => return Err(error),
-            Err(_) => None,
-        };
+        // A newly activated program may be busy before it can name its window.
+        // Retry once before falling back to program focus.
+        let mut window = None;
+        for _ in 0..2 {
+            match MacForeground::focused_window(pid) {
+                Ok(current) => {
+                    window = current;
+                    break;
+                }
+                Err(error @ Error::Denied(_)) => return Err(error),
+                Err(_) => input_allowed()?,
+            }
+        }
         input_allowed()?;
         *self.window.borrow_mut() = Some((pid, window));
         Ok(())
@@ -690,6 +697,82 @@ mod ordinary_tests {
             &mut |_, write| write(),
         )
     }
+    #[test]
+    fn fix3_note_window_retries_once_and_keeps_window_checks() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            query_errors_at: vec![1],
+            ..State::default()
+        });
+        let engine = MacPaste::new().unwrap();
+        engine.bring_to_front(7).unwrap();
+        session::with(|s| {
+            assert_eq!(s.window_reads, 2);
+            s.window = Some(2);
+        });
+        assert!(matches!(engine.type_unicode("x"), Err(Error::Denied(_))));
+        session::with(|s| assert_eq!(s.unicode_chunks, 0));
+    }
+
+    #[test]
+    fn fix3_note_window_retry_is_bounded_before_program_only_fallback() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            query_errors_at: vec![1, 2],
+            ..State::default()
+        });
+        let engine = MacPaste::new().unwrap();
+        engine.bring_to_front(7).unwrap();
+        engine.type_unicode("x").unwrap();
+        session::with(|s| {
+            assert_eq!(s.window_reads, 2);
+            assert_eq!(s.unicode_chunks, 1);
+        });
+    }
+
+    #[test]
+    fn fix3_note_window_query_denied_never_becomes_program_only() {
+        for errors in [vec![], vec![1]] {
+            let denied_at = errors.len() + 1;
+            let _guard = session::start(State {
+                front: true,
+                window: Some(1),
+                query_errors_at: errors,
+                query_denied_at: vec![denied_at],
+                ..State::default()
+            });
+            let engine = MacPaste::new().unwrap();
+            assert!(matches!(engine.bring_to_front(7),
+                Err(Error::Denied(reason)) if reason == NEEDS_ACCESSIBILITY));
+            session::with(|s| {
+                assert_eq!(s.window_reads, denied_at);
+                assert_eq!(s.unicode_chunks + s.paste_presses + s.left_presses, 0);
+                assert!(!s.refuse_input);
+            });
+        }
+    }
+
+    #[test]
+    fn fix3_chunk_window_query_denied_stops_before_typing() {
+        let _guard = session::start(State {
+            front: true,
+            window: Some(1),
+            query_denied_at: vec![2],
+            ..State::default()
+        });
+        let engine = MacPaste::new().unwrap();
+        engine.bring_to_front(7).unwrap();
+        assert!(matches!(engine.type_unicode("x"),
+            Err(Error::Denied(reason)) if reason == NEEDS_ACCESSIBILITY));
+        session::with(|s| {
+            assert_eq!(s.window_reads, 2);
+            assert_eq!(s.unicode_chunks, 0);
+            assert!(!s.refuse_input);
+        });
+    }
+
     #[test]
     fn fix2_unanswered_window_query_pastes_and_types_in_a_trusted_session() {
         let _guard = session::start(State {
