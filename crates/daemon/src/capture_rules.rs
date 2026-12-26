@@ -106,6 +106,14 @@ impl DaemonState {
         &self,
         windows: &[Vec<&str>],
     ) -> Result<CaptureDecision, IpcError> {
+        self.capture_decision_for(windows, false)
+    }
+
+    fn capture_decision_for(
+        &self,
+        windows: &[Vec<&str>],
+        unknown_macos_source: bool,
+    ) -> Result<CaptureDecision, IpcError> {
         let config = self
             .config
             .lock()
@@ -119,11 +127,31 @@ impl DaemonState {
             cache.rules = config.privacy.program_rules();
             cache.patterns.clear();
         }
-        Ok(decide(
-            &cache.rules,
-            config.privacy.only_listed_programs,
-            windows,
-        ))
+        let mut decision = decide(&cache.rules, config.privacy.only_listed_programs, windows);
+        if unknown_macos_source {
+            // A delayed writer may be any named program, regardless of which
+            // rule would normally match first. Unknown copies cannot safely
+            // lift any of those programs' restrictions.
+            for rule in &cache.rules {
+                if matches!(rule.app.trim(), "" | "*") {
+                    continue;
+                }
+                if !rule.store {
+                    decision.refusal = Some(Refusal::Rule);
+                }
+                for class in &rule.skip {
+                    if !decision.skip.contains(class) {
+                        decision.skip.push(class);
+                    }
+                }
+                if !rule.ignore_patterns.is_empty()
+                    && !decision.patterns.contains(&rule.ignore_patterns)
+                {
+                    decision.patterns.push(rule.ignore_patterns.clone());
+                }
+            }
+        }
+        Ok(decision)
     }
 
     /// Whether a text format matches a pattern of a matched rule.
@@ -168,7 +196,8 @@ impl DaemonState {
         transfer: &T,
     ) -> Result<Option<CaptureDecision>, IpcError> {
         let ids = event.source_apps.iter().map(String::as_str).collect();
-        let rules = self.capture_decision(&[ids])?;
+        let rules =
+            self.capture_decision_for(&[ids], origin == "macos" && event.source_apps.is_empty())?;
         let Some(refusal) = rules.refusal else {
             return Ok(Some(rules));
         };

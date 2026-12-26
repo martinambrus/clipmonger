@@ -676,3 +676,64 @@ fn a_refused_selection_does_not_block_plain_paste() {
     let payloads = state.plain_paste_payloads().expect("plain paste");
     assert_eq!(payloads[0].1, b"stored");
 }
+
+#[test]
+fn fix2_late_unknown_macos_copy_obeys_every_named_store_nothing_rule() {
+    let (_dir, state) = state(
+        "late-unknown-nothing",
+        json!([
+            {"app": "*", "store": true}, {"app": "secret.editor", "store": false}
+        ]),
+    );
+    let formats = [(TEXT, b"copy".as_slice())];
+    assert!(!state
+        .capture_event("macos", &event(&[], &formats), &board(&formats), |_| {})
+        .unwrap());
+    assert_eq!(rows(&state).len(), 0);
+}
+
+#[test]
+fn fix2_late_unknown_macos_copy_combines_named_skips_and_patterns() {
+    let (_dir, state) = state(
+        "late-unknown-filters",
+        json!([
+            {"app": "first.editor", "skip": ["image"]},
+            {"app": "second.editor", "skip": ["html"], "ignore_patterns": ["secret"]}
+        ]),
+    );
+    let formats = [
+        (TEXT, b"ordinary".as_slice()),
+        ("image/png", b"png".as_slice()),
+        ("text/html", b"html".as_slice()),
+    ];
+    let rules = state
+        .native_rules("macos", &event(&[], &formats), &board(&formats))
+        .unwrap()
+        .unwrap();
+    assert!(rules.skips("image/png"));
+    assert!(rules.skips("text/html"));
+    let secret = [(TEXT.to_string(), b"secret".to_vec())];
+    assert!(state.ignored_by_rule_pattern(&rules.patterns, &secret));
+    let formats = [(TEXT, b"secret".as_slice())];
+    assert!(!state
+        .capture_event("macos", &event(&[], &formats), &board(&formats), |_| {})
+        .unwrap());
+    assert_eq!(rows(&state).len(), 0);
+    let formats = [
+        (TEXT, b"ordinary".as_slice()),
+        ("image/png", b"png".as_slice()),
+        ("text/html", b"html".as_slice()),
+    ];
+    let board = board(&formats);
+    assert!(state
+        .capture_event("macos", &event(&[], &formats), &board, |_| {})
+        .unwrap());
+    assert_eq!(
+        rows(&state)
+            .into_iter()
+            .map(|clip| clip.formats)
+            .collect::<Vec<_>>(),
+        [[TEXT]]
+    );
+    assert!(!board.reads.borrow().iter().any(|mime| mime == "image/png"));
+}
