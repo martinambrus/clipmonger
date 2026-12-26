@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::OpenFlags;
 
+use crate::store::convert::{self, Direction};
 use crate::store::fsync_dir;
 use crate::{db_open, CoreError};
 
@@ -81,13 +82,18 @@ impl fmt::Display for RefusedReason {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum PlainFile {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlainFile {
     Absent,
     Empty,
     Stub,
     Database,
     Damaged,
+}
+
+/// What [`PLAIN_DB`] is, its header read whatever its size.
+pub(crate) fn plain_kind(path: &Path) -> Result<PlainFile, CoreError> {
+    plain_file(path, true)
 }
 
 /// The state of the history in `profile`. The only write: the stub of an
@@ -100,7 +106,19 @@ enum PlainFile {
 pub fn inspect(profile: &Path) -> Result<ProfileState, CoreError> {
     use ProfileState::{Encrypted, Fresh, Plain, Refused};
     if exists(&profile.join(CONVERT_JOURNAL))? {
-        return Ok(Refused(RefusedReason::UnfinishedConversion));
+        // Only a switch that was made leaves a history to open while its
+        // cleanup is still owed.
+        match convert::committed_direction(profile) {
+            Some(Direction::Decrypt)
+                if matches!(plain_kind(&profile.join(PLAIN_DB))?, PlainFile::Database) =>
+            {
+                return Ok(Plain {
+                    stray_encrypted_file: exists(&profile.join(ENCRYPTED_DB))?,
+                });
+            }
+            Some(_) => {}
+            None => return Ok(Refused(RefusedReason::UnfinishedConversion)),
+        }
     }
     let key = exists(&profile.join(KEY_FILE))?;
     let encrypted = exists(&profile.join(ENCRYPTED_DB))?;
@@ -141,7 +159,7 @@ fn exists(path: &Path) -> Result<bool, CoreError> {
 
 /// Whether a WAL or journal with content lies beside [`PLAIN_DB`]: SQLite would
 /// apply it to whatever takes that name.
-fn has_sidecar(profile: &Path) -> Result<bool, CoreError> {
+pub(crate) fn has_sidecar(profile: &Path) -> Result<bool, CoreError> {
     for suffix in ["-wal", "-journal"] {
         match fs::symlink_metadata(profile.join(format!("{PLAIN_DB}{suffix}"))) {
             Ok(found) if found.len() > 0 => return Ok(true),
@@ -203,7 +221,7 @@ pub(crate) fn write_stub(profile: &Path) -> Result<(), CoreError> {
 }
 
 /// A finished, synced stub under its temporary name.
-fn build_stub(profile: &Path) -> Result<PathBuf, CoreError> {
+pub(crate) fn build_stub(profile: &Path) -> Result<PathBuf, CoreError> {
     let new = profile.join(STUB_NEW);
     match fs::remove_file(&new) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(CoreError::Io(error)),

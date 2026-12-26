@@ -29,6 +29,7 @@ pub mod uri_search;
 
 pub use config::{AppPaths, Config, PasteDelivery};
 pub use error::{BackendKind, CoreError};
+pub use store::convert;
 pub use store::{
     EditError, GcReport, InsertOutcome, PayloadSnapshot, PermGroup, PermanentRef, Store,
 };
