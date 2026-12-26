@@ -153,8 +153,10 @@ MUST NOT be promised in v1.
   log and the blobs folder (`secure_delete`, WAL truncate, rewrite; since
   2026-12-22), but freed disk blocks are not overwritten (SSD overwrite is
   theater — documented, not promised); lock-screen = keep running
-  (documented); clear-on-exit = manual `clear-history` CLI (M-09); SQLCipher evaluated
-  only if encrypted-store demand arises (revisit gate, never v1).
+  (documented); clear-on-exit = manual `clear-history` CLI (M-09). Encrypted
+  history (v2, off by default) uses SQLCipher with a key file wrapped by a
+  passphrase and optionally the system keychain; see
+  docs/user/encrypted-history.md.
 
 ## 6. Config + paths
 

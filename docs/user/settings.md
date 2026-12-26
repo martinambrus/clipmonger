@@ -221,6 +221,18 @@ Full instructions: [Permanent clips](permanent-clips.md).
 | **Permanent clip groups** | Older group list kept for compatibility. | Not set | Comma-separated names | Not used as of 0.5.0. Manage groups on the **Permanent Clips** tab. |
 | **Check for updates** | Once a day, asks GitHub whether a newer Clipmonger exists and says so at the bottom of the popup, with a **Download** button that opens the release page. Nothing is downloaded or installed. | On | On or off | The first check waits until the popup has shown its notice once. Uses the system `curl` or `wget`; without both, or offline, the check is skipped silently. |
 
+## Encryption
+
+Turns [encrypted history](encrypted-history.md) on and off. These act at
+once; **Apply** is not used.
+
+| Control | What it does |
+|---|---|
+| **Turn on encryption…** | Asks for a passphrase twice and whether the system keychain may unlock the history automatically, lists what stays readable, then encrypts the history. Shows its progress. |
+| **Lock now** | Locks the history until you enter the passphrase. Also in the tray menu. |
+| **Change passphrase…** | Needs the current passphrase. Backups made before the change still open with the old one. |
+| **Turn off encryption…** | Needs the passphrase, then writes the history back unencrypted. |
+
 ## Databases
 
 Profile, database and backup actions. These act at once; **Apply** is not used.

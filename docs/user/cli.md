@@ -78,6 +78,9 @@ Windows Command Prompt:
 | `config export <FILE>`, `config import <FILE> [--yes]` | The same for the settings alone, as a `.toml` file. |
 | `db-info [--check]` | Prints the database size, schema version and clip counts as JSON; `--check` also runs the full integrity check (`health`: `ok` or `corrupt`). |
 | `db-compact` | Compacts the database and prints its size before and after. |
+| `unlock` | Unlocks an [encrypted history](encrypted-history.md). Reads the passphrase from standard input, one line. |
+| `lock` | Locks an encrypted history. |
+| `encryption status` | Prints whether encryption is on and whether the history is locked, as JSON. |
 | `stop` | Stops the background service. |
 | `uninstall [--delete-history]` | macOS only: stops Clipmonger and removes its login agent; with `--delete-history` also deletes the profile. |
 | `help` | Prints the command list. |
@@ -224,6 +227,22 @@ clipmonger-cli --profile-dir ~/.local/share/clipmonger db-compact
 
 The same as **Check integrity** and **Compact** on the Databases tab of
 Settings.
+
+### unlock, lock and encryption status
+
+```sh
+clipmonger-cli --profile-dir ~/.local/share/clipmonger unlock
+clipmonger-cli --profile-dir ~/.local/share/clipmonger lock
+clipmonger-cli --profile-dir ~/.local/share/clipmonger encryption status
+```
+
+`unlock` reads the passphrase from standard input; on a terminal it is not
+shown as you type. It is never taken as an argument, so it does not end up
+in your shell history. A wrong passphrase makes the next try wait.
+
+`encryption status` prints `encryption` (`on` or `off`), `locked`, `held`
+(copies kept in memory while locked) and `retry_after_ms`. While the history
+is locked, commands that read or change it are refused.
 
 ### stop
 
