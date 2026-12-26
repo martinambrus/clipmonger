@@ -258,3 +258,17 @@ fn file_rows_lead_with_an_icon_for_what_they_hold() {
         );
     }
 }
+
+#[test]
+fn source_program_hidden_marks_are_written_out_in_the_tooltip() {
+    for sets in [false, true] {
+        let facts = json!({"source_app": "Ed\u{202e}itor\n✔\u{fe0f}"});
+        let mut rig = Rig::new(sets, vec![row(1, "text", "source clip", &facts)]);
+        let shown = rig.hover("source clip");
+        assert!(
+            shown.contains("Ed<U+202E>itor<U+000A>✔<U+FE0F>"),
+            "{shown:?}"
+        );
+        assert!(!shown.contains(['\u{202e}', '\u{fe0f}']), "{shown:?}");
+    }
+}
