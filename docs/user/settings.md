@@ -83,6 +83,8 @@ How the popup opens, looks and pastes. For using the popup itself, see
 | **Popup placement** | Where the popup opens. See [Where it appears](popup.md#where-it-appears). | **At the mouse pointer** (`cursor`) | **At the mouse pointer** (`cursor`), **Middle of the screen** (`center`), **Over the window you opened it from** (`program`), **Where you last moved it** (`last`) | The popup is always kept inside the monitor. Where the desktop does not let apps position their windows (most Wayland sessions), the desktop decides. |
 | **Open the popup when the pointer rests at a screen edge or corner** | See [Opening the popup](popup.md#opening-the-popup). | **Off** | **Off**, an edge, or a corner | Not in a Wayland session. |
 | **How long the pointer must rest there (milliseconds)** | | `500` | 100 to 5000 | As above. |
+| **Open the popup when the right mouse button is held** | See [Opening the popup](popup.md#opening-the-popup). | Off | On or off | Windows only. |
+| **How long the button must be held (milliseconds)** | | `400` | 200 to 2000 | As above. |
 | **Show the clipboard bar at a screen edge** | See [The clipboard bar](popup.md#the-clipboard-bar). | Off | On or off | Not in a Wayland session. |
 | **Clips in the clipboard bar (1 to 20)** | How many of the latest clips the bar shows. | `5` | 1 to 20 | As above. |
 | **Screen edge of the clipboard bar** | | **Bottom** | **Top**, **Bottom**, **Left**, **Right** | As above. |

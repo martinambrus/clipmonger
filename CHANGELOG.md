@@ -14,6 +14,10 @@ reserved for the release that passes all seg-11 §5 gates.
 - The popup can open when the pointer rests at a screen edge or corner you
   choose. Windows, macOS and X11; off by default.
 
+- On Windows, holding the right mouse button can open the popup where you
+  pressed it. A short right-click still opens the normal menu. Off by default:
+  Settings › Popup.
+
 - The popup can open over the window you opened it from, or where you last
   moved it: Settings › Popup › **Popup placement**. Drag the popup's bottom line
   to move it.
@@ -294,6 +298,12 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Fixed
 
+- While a menu is open in the popup, a click outside it only closes the menu.
+  Before, it could paste the clip under the pointer.
+
+- Invisible characters that change the direction of text are written out in the
+  names of permanent clips and groups, so a name cannot look like another one.
+
 - **Paste as plain text** and `[CLIPBRD]` no longer give an earlier text after the
   clipboard was emptied, after its program quit (X11), or after a copy that is
   kept out or cannot be read (GNOME).
@@ -309,8 +319,8 @@ reserved for the release that passes all seg-11 §5 gates.
 - macOS: opening the app again brings Clipmonger back after its window process
   stopped, and the popup is placed right on screens of different scale.
 
-- The first popup after the start fits its clips, and on X11 it stays clear of
-  the panels. On Wayland a short list opens short, without changing size.
+- The first popup after the start fits its clips and opens at the pointer also
+  near the bottom of the screen, and on X11 it stays clear of the panels. On Wayland a short list opens short, without changing size.
 
 - Settings › **About and Help** says in words what works on this system. On Linux
   it no longer lists the tray as unavailable.
