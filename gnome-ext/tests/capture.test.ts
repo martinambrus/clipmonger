@@ -7964,7 +7964,7 @@ function unsignalledTest(name: string, run: (f: ReturnType<typeof fixture>, diff
 }
 
 for (const same of [false, true]) {
-  test(`t65 item1 private re-offer after our write, same content=${same}`, async () => {
+  test(`t65 item1 ${same ? 'pin: ' : ''}private re-offer after our write, same content=${same}`, async () => {
     const f = fixture(true);
     try {
       mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
@@ -7988,7 +7988,7 @@ for (const same of [false, true]) {
 }
 
 for (const changed of [false, true]) {
-  test(`t65 item2 own write survives denylist block, changed=${changed}`, async () => {
+  test(`t65 item2 ${changed ? 'pin: ' : ''}own write survives denylist block, changed=${changed}`, async () => {
     const diff = new PollDiff(); const f = fixture(true, diff);
     const now = Date.now; let time = now(); Date.now = () => time;
     try {
