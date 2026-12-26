@@ -4,7 +4,7 @@
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
@@ -51,7 +51,7 @@ pub(super) struct Run {
     /// What was last wrong with it.
     pub(super) problem: Option<&'static str>,
     pub(super) items: Vec<Item>,
-    writer: Option<SyncSender<Vec<u8>>>,
+    writer: Option<Writer>,
     /// The folder as it was before the program was started from it.
     pub(super) baseline: Option<Snapshot>,
     /// Invocations not answered yet, and until when they may be.
@@ -98,7 +98,7 @@ impl Run {
             return Err(Unsent::NotRunning);
         };
         grant(true);
-        if writer.try_send(line).is_err() {
+        if !writer.send(line, false) {
             grant(false);
             return Err(Unsent::Busy);
         }
@@ -434,7 +434,7 @@ impl Supervisor {
 
 /// The daemon's side of one run.
 pub(super) struct Talk {
-    writer: SyncSender<Vec<u8>>,
+    writer: Writer,
     hello: bool,
     window: Instant,
     requests: u32,
@@ -448,7 +448,7 @@ pub(super) struct Talk {
 impl Talk {
     /// Queue `frame` without waiting; false when the program is far behind.
     fn send(&self, frame: &Envelope) -> bool {
-        line(frame).is_some_and(|line| self.writer.try_send(line).is_ok())
+        line(frame).is_some_and(|line| self.writer.send(line, false))
     }
 
     fn reply(&self, id: String, outcome: Result<Value, IpcError>) -> Result<(), &'static str> {
@@ -472,7 +472,7 @@ impl Talk {
         let mut frame = envelope(format!("d{}", self.sent), FrameKind::Event);
         frame.method = Some(method.into());
         frame.params = Some(params);
-        self.send(&frame)
+        line(&frame).is_some_and(|line| self.writer.send(line, true))
     }
 
     /// Lets the daemon notice a program that no longer reads.
@@ -539,17 +539,61 @@ fn read_lines(from: ChildStdout, most: usize) -> std::io::Result<Reading> {
     Ok((lines, thread))
 }
 
+/// Captures use at most half the writer's slots, including the line blocked
+/// on the pipe, so replay cannot crowd out replies or user invocations.
+#[derive(Clone)]
+struct Writer {
+    sender: SyncSender<QueuedLine>,
+    queued: Arc<AtomicUsize>,
+}
+
+struct QueuedLine {
+    bytes: Vec<u8>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Drop for QueuedLine {
+    fn drop(&mut self) {
+        self.queued.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Writer {
+    fn channel(capacity: usize) -> (Self, Receiver<QueuedLine>) {
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        (
+            Self {
+                sender,
+                queued: Arc::new(AtomicUsize::new(0)),
+            },
+            receiver,
+        )
+    }
+
+    fn send(&self, bytes: Vec<u8>, capture: bool) -> bool {
+        let count = self.queued.fetch_add(1, Ordering::SeqCst);
+        let line = QueuedLine {
+            bytes,
+            queued: Arc::clone(&self.queued),
+        };
+        if capture && count >= WRITE_QUEUE / 2 {
+            return false;
+        }
+        self.sender.try_send(line).is_ok()
+    }
+}
+
 /// Writes on a thread: a program that stops reading must hold nothing else.
 fn write_lines(
     mut to: ChildStdin,
     failed: Arc<AtomicBool>,
-) -> std::io::Result<(SyncSender<Vec<u8>>, JoinHandle<()>)> {
-    let (sender, receiver) = mpsc::sync_channel::<Vec<u8>>(WRITE_QUEUE);
+) -> std::io::Result<(Writer, JoinHandle<()>)> {
+    let (sender, receiver) = Writer::channel(WRITE_QUEUE);
     let thread = std::thread::Builder::new()
         .name("plugin-input".into())
         .spawn(move || {
             for line in receiver {
-                if to.write_all(&line).and_then(|()| to.flush()).is_err() {
+                if to.write_all(&line.bytes).and_then(|()| to.flush()).is_err() {
                     failed.store(true, Ordering::SeqCst);
                     break;
                 }

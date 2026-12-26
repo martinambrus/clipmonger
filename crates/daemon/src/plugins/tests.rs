@@ -821,3 +821,64 @@ fn an_invocation_for_a_clip_is_bound_to_the_window_of_the_popup() {
     assert!(!grant::still_there(&state, &held));
     drop(host);
 }
+
+#[test]
+fn a_slow_plugin_gets_a_reply_during_two_hundred_capture_replay() {
+    let profile = profile("slow-replay-reply");
+    let script = frame("hello", r#"{"min":1,"max":1}"#)
+        + &frame("events.subscribe", r#"{"topics":["clip.captured"]}"#)
+        + "IFS= read -r hello\nIFS= read -r subscribed\n: > ../../ready\n\
+           while [ ! -f ../../ask ]; do sleep 0.02; done\n"
+        + &frame("status", "{}")
+        + "exec 3>&1 cat >../../got\n";
+    add_script(
+        &profile,
+        "slow",
+        "\"events.capture\", \"clips.read\"",
+        &script,
+    );
+    approve_plugin_folder(&profile, "slow").unwrap();
+    let state = daemon(&profile);
+    // Long type lists fill the OS pipe even when it holds 64 KiB.
+    let captured = state
+        .with_store(|store| {
+            Ok((0..crate::history_lock::HELD_COPIES)
+                .map(|number| {
+                    let payloads = (0..32)
+                        .map(|mime| {
+                            (
+                                format!("application/x-{number}-{mime}-{}", "t".repeat(90)),
+                                vec![1],
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let (crate::StoreDecision::Stored(id), _) =
+                        crate::store_payloads(store, "x11", false, &payloads, crate::now_ms())
+                    else {
+                        panic!("stored fixture")
+                    };
+                    id
+                })
+                .collect::<Vec<_>>())
+        })
+        .unwrap();
+    assert_eq!(captured.len(), 200);
+    let host = PluginHost::start_with(&state, PluginLimits::default());
+    wait_for("subscription", || profile.join("ready").exists());
+    state.plugin_held_captured(&captured);
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(profile.join("ask"), "").unwrap();
+    wait_for("reply during replay", || {
+        got(&profile).contains("monitoring_paused")
+    });
+    wait_for("replayed captures", || {
+        got(&profile)
+            .matches("\"method\":\"clip.captured\"")
+            .count()
+            == 200
+    });
+    let status = state.handle("plugin.list", &json!({})).unwrap();
+    assert_eq!(status["plugins"][0]["state"], "running");
+    assert!(status["plugins"][0]["problem"].is_null());
+    drop(host);
+}
