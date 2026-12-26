@@ -6538,6 +6538,9 @@ impl DaemonState {
         }
         drop(gate);
         let Some(store) = store else {
+            if !capture {
+                return Err(history_lock::locked_error());
+            }
             self.hold(history_lock::Held {
                 identity,
                 origin: origin.to_string(),

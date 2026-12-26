@@ -1164,3 +1164,24 @@ fn all_two_hundred_held_copies_reach_plugins_after_unlock() {
     }
     assert!(matches!(events.try_recv(), Err(mpsc::TryRecvError::Empty)));
 }
+
+#[test]
+fn an_oversize_add_after_the_outer_lock_check_is_refused_without_holding() {
+    let (dir, _key) = encrypted("locked-oversize-add", |_| {});
+    let state = started(&dir);
+    // Enter below handle's check, as when a lock wins the race with an add.
+    let error = state
+        .add_input(
+            "clipmonger-cli",
+            "text/plain",
+            900 * 1024 * 1024,
+            None,
+            false,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "locked");
+    assert_eq!(state.held_count(), 0);
+    unlock(&state);
+    assert_eq!(history(&state).len(), 0);
+}
