@@ -430,6 +430,29 @@ fn a_round_trip_keeps_every_row_and_leaves_nothing_plain_behind() {
     check_search(&store, &marker);
 }
 
+/// Leaving WAL mode moves the data version of a connection that has
+/// checkpointed: a daemon that had stored a few hundred copies since it started
+/// took its history for one changed by another program.
+#[test]
+fn a_history_written_a_lot_since_it_was_opened_can_be_encrypted() {
+    let dir = TempFolder::new("cm-conv-").unwrap();
+    let profile = dir.path().join("profile");
+    let marker = marker();
+    let store = Store::open(&profile).unwrap();
+    fill(&store, &marker, &[]);
+    for n in 0..300 {
+        add(&store, &marker, TEXT, format!("{marker} {n}").into_bytes());
+    }
+    let before = snapshot(&store);
+    // Also after an attempt that got as far as leaving WAL mode.
+    FAULT.with(|f| *f.borrow_mut() = Some(Fault::Fail(Step::SourceClose)));
+    let failed = turn_on(store, &[]).unwrap_err();
+    assert!(FAULT.with(|f| f.borrow().is_none()), "{:?}", failed.error);
+    let store = *failed.store.expect("a usable store");
+    let store = turn_on(store, &[]).unwrap().store;
+    assert_eq!(snapshot(&store), before);
+}
+
 #[test]
 fn a_returned_error_at_any_step_leaves_one_whole_history_and_recovery_finishes() {
     for (encrypting, steps) in [(true, &ENCRYPT_STEPS[..]), (false, &DECRYPT_STEPS[..])] {

@@ -998,11 +998,12 @@ fn changed_underneath() -> ConvertError {
 /// Leave the plain source as a single file without a WAL.
 fn close_source(source: &Connection, before: i64) -> Result<(), ConvertError> {
     let busy: i64 = source.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    // Read before leaving WAL mode, which by itself can move the number.
+    let now: i64 = source.query_row("PRAGMA data_version", [], |r| r.get(0))?;
     let mode: String = source.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
     if busy != 0 || mode != "delete" {
         return Err(unsupported("another program has the history open"));
     }
-    let now: i64 = source.query_row("PRAGMA data_version", [], |r| r.get(0))?;
     if now != before {
         return Err(changed_underneath());
     }
