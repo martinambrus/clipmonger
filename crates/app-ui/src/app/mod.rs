@@ -19,6 +19,9 @@ mod edit_ui;
 #[cfg(test)]
 mod extension_update_tests;
 mod keep_ui;
+mod lock_ui;
+#[cfg(test)]
+mod lock_ui_tests;
 mod macro_ui;
 mod marks_ui;
 mod menu_ui;
@@ -379,6 +382,7 @@ pub struct PopupApp {
     /// A click waiting to see whether it is half of a double click.
     pending_click: Option<popup_ui::PendingClick>,
     qr: qr_ui::QrState,
+    lock: lock_ui::LockState,
     /// The question, the running macro and what the popup started.
     macros: macro_ui::MacroState,
     /// The height an open clip menu with plugin entries needs.
@@ -499,6 +503,7 @@ impl PopupApp {
             edit_tag: 0,
             pending_click: None,
             qr: qr_ui::QrState::default(),
+            lock: lock_ui::LockState::default(),
             macros: macro_ui::MacroState::default(),
             menu: menu_ui::Menu::default(),
             menu_size: None,
@@ -684,6 +689,7 @@ impl PopupApp {
             self.qr.clear();
             self.menu.close();
             self.menu_size = None;
+            self.lock.forget_typed();
             // However the popup was closed, nobody can answer any more.
             self.refuse_program();
             self.hide_unconfirmed = true;
@@ -963,7 +969,7 @@ impl PopupApp {
     ///   and execution failures while Settings is open.
     #[allow(clippy::too_many_lines)]
     fn on_bridge(&mut self, event: UiEvent) {
-        if self.bar_bridge(&event) {
+        if self.bar_bridge(&event) || self.lock_bridge(&event) {
             return;
         }
         match event {
@@ -1135,7 +1141,12 @@ impl PopupApp {
                     self.reset_compact(false);
                 }
             }
-            UiEvent::CompactCancelled
+            // `lock_bridge` took these.
+            UiEvent::Encryption(_)
+            | UiEvent::Unlocked(_)
+            | UiEvent::Locked
+            | UiEvent::EncryptionChanged
+            | UiEvent::CompactCancelled
             | UiEvent::PasteDone(_)
             | UiEvent::MacroReplied
             | UiEvent::BarRows(_)
@@ -1708,6 +1719,7 @@ impl PopupApp {
             }
             TrayAction::StopMacro => self.send(UiCmd::MacroStop),
             TrayAction::PluginInvoke { plugin, item } => self.choose_in_tray(plugin, item),
+            TrayAction::LockNow => self.send(UiCmd::EncryptionLock),
             TrayAction::Quit => self.feed(Event::Quit),
         }
     }
@@ -1796,6 +1808,7 @@ impl PopupApp {
             && self.shell.desired().popup_open
             && self.popup_focused
             && !self.permanent_view()
+            && !self.lock.locked()
             && self.edit.is_none()
             && !self.macros.asking()
     }
@@ -2093,6 +2106,7 @@ impl PopupApp {
             pause,
             self.shell.next_deadline().and_then(shell_clock),
             self.focus.deadline().and_then(shell_clock),
+            self.lock_deadline(),
             self.drag
                 .running()
                 .then(|| Instant::now() + drag::DRAG_POLL),
@@ -2437,6 +2451,7 @@ impl runner::App for PopupApp {
                 if self.pending_event.is_some() {
                     ctx.request_repaint();
                 }
+                self.lock_tick(ctx);
                 let tray_inputs = TrayInputs {
                     paused: self.paused,
                     degraded: false,
@@ -2454,6 +2469,7 @@ impl runner::App for PopupApp {
                         .and_then(|config| config.extension_update)
                         .filter(|_| !self.shell.offline()),
                     macro_running: self.macros.running.is_some(),
+                    lockable: self.lock.lockable() && !self.shell.offline(),
                 };
                 for action in (self.tray)(tray_inputs, &self.tray_permanents) {
                     self.on_tray(&action);

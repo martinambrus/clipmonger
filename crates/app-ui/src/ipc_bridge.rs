@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::push::Wake;
 use crate::{plugin_panel, reset_panel, transfer_panel};
+use crate::secret::Secret;
 
 /// Blocking IPC call used by the bridge thread.
 pub trait Transport: Send {
@@ -185,6 +186,12 @@ pub enum UiCmd {
     /// Set recording paused or not, whatever it is now.
     MonitorSet(bool),
     Plugin(plugin_panel::Request),
+    /// Whether the history is encrypted or locked, and why.
+    EncryptionStatus,
+    /// Unlock the history with what was typed.
+    EncryptionUnlock(Secret),
+    /// "Lock now".
+    EncryptionLock,
 }
 
 /// Event delivered from the bridge thread to the shell.
@@ -346,6 +353,15 @@ pub enum UiEvent {
     PluginsChanged,
     /// `plugin.confirm`: the question before a plugin is enabled.
     PluginConfirm(Value),
+    /// `EncryptionStatus` was answered.
+    Encryption(Result<Value, IpcError>),
+    /// `EncryptionUnlock` was answered.
+    Unlocked(Result<Value, IpcError>),
+    /// The service says the history is locked.
+    Locked,
+    /// Daemon push: the history was locked or unlocked, or a conversion
+    /// started or ended.
+    EncryptionChanged,
 }
 
 /// Bridge handle spawner; the thread owns the transport alone.
@@ -403,7 +419,7 @@ impl Bridge {
             let mut transport = transport;
             while let Ok(cmd) = cmd_rx.recv() {
                 let method = method_for(&cmd);
-                let params = params_for(&cmd);
+                let mut params = params_for(&cmd);
                 let outcome = params_supported(transport.as_mut(), method, &params).and_then(
                     |()| match cmd {
                         UiCmd::ListPermanents => {
@@ -418,6 +434,7 @@ impl Bridge {
                         _ => transport.call(method, &params),
                     },
                 );
+                clipmonger_ipc::secret::wipe_params(&mut params);
                 let _ = evt_tx.send(handle(cmd, outcome));
                 if let Some(wake) = &wake {
                     wake();
@@ -629,6 +646,9 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::ConfigReset(_) => "config.reset",
         UiCmd::BarOpen => "popup.open",
         UiCmd::Plugin(request) => request.method(),
+        UiCmd::EncryptionStatus => "encryption.status",
+        UiCmd::EncryptionUnlock(_) => "encryption.unlock",
+        UiCmd::EncryptionLock => "encryption.lock",
     }
 }
 
@@ -667,7 +687,12 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         | UiCmd::PermGroups
         | UiCmd::QueueCancel
         | UiCmd::ClearRefused
-        | UiCmd::MacroStop => serde_json::json!({}),
+        | UiCmd::MacroStop
+        | UiCmd::EncryptionStatus
+        | UiCmd::EncryptionLock => serde_json::json!({}),
+        UiCmd::EncryptionUnlock(passphrase) => {
+            serde_json::json!({ "passphrase": passphrase.expose() })
+        }
         UiCmd::RunPermanent(id) => serde_json::json!({ "id": id.to_string() }),
         UiCmd::MacroAnswer(id, run) => serde_json::json!({ "id": id, "run": run }),
         UiCmd::ExecOnClip(id, clip, target, picked_ms, gesture) => {
@@ -825,6 +850,14 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
                 .then(|| crate::strings::text("paste.manual").into()),
         ),
         (UiCmd::BarOpen, Ok(_)) => UiEvent::BarOpened,
+        (UiCmd::EncryptionStatus, outcome) => UiEvent::Encryption(outcome),
+        (UiCmd::EncryptionUnlock(_), outcome) => UiEvent::Unlocked(outcome),
+        (UiCmd::EncryptionLock, Ok(_)) => UiEvent::Locked,
+        (UiCmd::EncryptionLock, Err(error)) => UiEvent::Error(error.message),
+        // Not an error to show: the popup asks for the passphrase instead.
+        (UiCmd::ListHistory | UiCmd::PermGroups, Err(error)) if error.code == "locked" => {
+            UiEvent::Locked
+        }
         (UiCmd::MonitorSet(_), Ok(body)) => UiEvent::MonitorPaused(
             body.get("monitoring_paused")
                 .and_then(Value::as_bool)

@@ -128,6 +128,13 @@ impl ClipSets {
         self.selected = None;
     }
 
+    /// Drop every clip and group: the history was locked.
+    pub fn forget(&mut self) {
+        self.reset(false);
+        self.groups.clear();
+        self.open_group = None;
+    }
+
     /// Change the set size; the first set opens again.
     pub fn set_per_set(&mut self, per_set: usize) {
         let per_set = per_set.clamp(5, 45);

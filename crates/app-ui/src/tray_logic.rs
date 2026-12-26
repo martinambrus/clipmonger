@@ -116,6 +116,8 @@ pub enum TrayAction {
     PluginInvoke { plugin: String, item: String },
     /// Empty the paste queue.
     CancelQueue,
+    /// Lock the encrypted history.
+    LockNow,
     /// Stop the daemon and exit.
     Quit,
 }
@@ -138,6 +140,7 @@ impl Default for TrayInputs {
             queued: 0,
             extension_update: None,
             macro_running: false,
+            lockable: false,
         }
     }
 }
@@ -168,6 +171,13 @@ pub fn menu_entries(inputs: &TrayInputs) -> Vec<MenuEntry> {
             .position(|entry| *entry == MenuEntry::Item("tray.skip_next"))
             .map_or(entries.len(), |at| at + 1);
         entries.insert(after, MenuEntry::Item("tray.cancel_queue"));
+    }
+    if inputs.lockable {
+        let before = entries
+            .iter()
+            .position(|entry| *entry == MenuEntry::Item("tray.config"))
+            .unwrap_or(entries.len());
+        entries.insert(before, MenuEntry::Item("tray.lock"));
     }
     if inputs.macro_running {
         entries.insert(1, MenuEntry::Item("tray.stop_macro"));
@@ -390,6 +400,7 @@ pub fn menu_id_action(id: &str) -> Option<TrayAction> {
         "tray.pause_1h" => TrayAction::PauseFor1h,
         "tray.skip_next" => TrayAction::SkipNextCopy,
         "tray.cancel_queue" => TrayAction::CancelQueue,
+        "tray.lock" => TrayAction::LockNow,
         "tray.stop_macro" => TrayAction::StopMacro,
         "tray.config" => TrayAction::OpenConfig,
         id if extension_updates().any(|update| update.text_id() == id) => TrayAction::OpenConfig,
@@ -415,6 +426,8 @@ pub struct TrayInputs {
     pub extension_update: Option<ExtensionUpdate>,
     /// A macro runs and can be stopped.
     pub macro_running: bool,
+    /// The history is encrypted and unlocked.
+    pub lockable: bool,
 }
 
 /// Menu labels for the current inputs, all from the string catalog.
@@ -539,6 +552,7 @@ mod tip_tests {
             queued: 0,
             extension_update: None,
             macro_running: false,
+            lockable: false,
         };
         let paused = TrayInputs {
             paused: true,

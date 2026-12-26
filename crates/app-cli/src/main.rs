@@ -8,12 +8,15 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use clipmonger_core::i18n::{self, messages};
+#[cfg(any(target_os = "macos", test))]
+use clipmonger_core::store_files;
 use serde_json::Value;
 
 mod add;
 mod config;
 mod interrupt;
 mod transfer;
+mod unlock;
 
 #[derive(Parser)]
 #[command(name = "clipmonger-cli")]
@@ -120,6 +123,15 @@ enum Cmd {
     /// Compact the database; prints the size before and after.
     #[command(name = "db-compact")]
     DbCompact,
+    /// Unlock an encrypted history; the passphrase is one line of stdin.
+    Unlock,
+    /// Lock an encrypted history now.
+    Lock,
+    /// History encryption.
+    Encryption {
+        #[command(subcommand)]
+        cmd: EncryptionCmd,
+    },
     /// Stop the serving daemon.
     Stop,
     /// macOS: stop Clipmonger, remove its start-on-login agent and, with
@@ -129,6 +141,12 @@ enum Cmd {
         #[arg(long)]
         delete_history: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum EncryptionCmd {
+    /// Whether the history is encrypted and locked, as JSON.
+    Status,
 }
 
 /// Exit-1 refusal used whenever the daemon cannot be reached.
@@ -238,6 +256,9 @@ fn main() -> ExitCode {
     if let Cmd::Add { mime } = &cli.cmd {
         return add::run(&profile, mime);
     }
+    if matches!(cli.cmd, Cmd::Unlock) {
+        return unlock::run(&profile);
+    }
     let client = connect(&profile);
     let own_output = match &cli.cmd {
         Cmd::Config { cmd } => Some(config::run(&client, cmd)),
@@ -298,13 +319,18 @@ fn main() -> ExitCode {
         Cmd::ClearHistory { .. } => ("history.clear", serde_json::json!({}), false),
         Cmd::DbInfo { check } => ("db.info", serde_json::json!({"check": check}), false),
         Cmd::DbCompact => ("db.compact", serde_json::json!({}), false),
+        Cmd::Lock => ("encryption.lock", serde_json::json!({}), false),
+        Cmd::Encryption {
+            cmd: EncryptionCmd::Status,
+        } => ("encryption.status", serde_json::json!({}), false),
         Cmd::Stop => ("daemon.stop", serde_json::json!({}), true),
         Cmd::Add { .. }
         | Cmd::Uninstall { .. }
         | Cmd::Config { .. }
         | Cmd::Export(_)
         | Cmd::Import(_)
-        | Cmd::PermanentList => unreachable!("handled above"),
+        | Cmd::PermanentList
+        | Cmd::Unlock => unreachable!("handled above"),
     };
 
     if params.get("deliver").is_some() {
@@ -353,6 +379,9 @@ fn print_result(result: Result<Value, clipmonger_ipc::proto::IpcError>, is_stop:
                 "connection_refused" | "connection_closed" | "io_failed"
             ) {
                 daemon_down();
+            } else if e.code == "locked" {
+                eprintln!("{}", messages::text("cli.locked"));
+                ExitCode::from(1)
             } else {
                 eprintln!("{e}");
                 ExitCode::from(1)
@@ -363,9 +392,9 @@ fn print_result(result: Result<Value, clipmonger_ipc::proto::IpcError>, is_stop:
 
 /// Files only a Clipmonger profile has; `--delete-history` refuses any
 /// other folder.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn is_profile(dir: &Path) -> bool {
-    dir.join("clipstore.sqlite3").is_file()
+    (dir.join(store_files::PLAIN_DB).is_file() || dir.join(store_files::ENCRYPTED_DB).is_file())
         && (dir.join("config.toml").exists() || dir.join("blobs").is_dir())
 }
 
@@ -445,4 +474,23 @@ fn uninstall(profile: &Path, delete_history: bool) -> ExitCode {
     let _ = (profile, delete_history);
     eprintln!("{}", messages::text("cli.uninstall_elsewhere"));
     ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_with_only_the_encrypted_history_is_one() {
+        let dir = std::env::temp_dir().join(format!(
+            "cm-is-profile-{:x}",
+            clipmonger_core::entropy::random_u64().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), "").unwrap();
+        assert!(!is_profile(&dir));
+        std::fs::write(dir.join(store_files::ENCRYPTED_DB), "x").unwrap();
+        assert!(is_profile(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

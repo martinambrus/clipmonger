@@ -35,7 +35,12 @@ pub(super) fn run(profile: &Path, mime: &str) -> ExitCode {
         Ok(_) => {}
     }
     let client = super::connect(profile);
-    super::print_result(add(&client, mime, first[0], input), false)
+    let reply = add(&client, mime, first[0], input);
+    if matches!(&reply, Err(error) if error.code == "locked") {
+        eprintln!("{}", messages::text("cli.add_locked"));
+        return ExitCode::from(1);
+    }
+    super::print_result(reply, false)
 }
 
 fn add(client: &Client, mime: &str, first: u8, input: impl Read) -> Result<Value, IpcError> {

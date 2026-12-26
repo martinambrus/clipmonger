@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use clipmonger_ipc::client::Client;
 use clipmonger_ipc::proto::methods::{
-    ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, HISTORY_CHANGED_TOPIC,
-    MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, PERMANENTS_CHANGED_TOPIC, PLUGINS_CHANGED_TOPIC,
-    PLUGIN_CONFIRM_TOPIC, SHOW_POPUP_TOPIC, UI_NOTICE_TOPIC, UI_OPEN_TOPIC,
+    ShowPopupEvent, CAPS_CHANGED_TOPIC, CONFIG_CHANGED_TOPIC, ENCRYPTION_CHANGED_TOPIC,
+    HISTORY_CHANGED_TOPIC, MACRO_CONFIRM_TOPIC, MACRO_STATE_TOPIC, PERMANENTS_CHANGED_TOPIC,
+    PLUGINS_CHANGED_TOPIC, PLUGIN_CONFIRM_TOPIC, SHOW_POPUP_TOPIC, UI_NOTICE_TOPIC, UI_OPEN_TOPIC,
 };
 use serde_json::Value;
 
@@ -33,12 +33,13 @@ const TOPICS: &[&str] = &[
     UI_NOTICE_TOPIC,
     PLUGINS_CHANGED_TOPIC,
     PLUGIN_CONFIRM_TOPIC,
+    ENCRYPTION_CHANGED_TOPIC,
 ];
 /// How many of [`TOPICS`] a daemon without plugins knows.
 const BEFORE_PLUGINS: usize = 9;
-/// How many of [`TOPICS`] older daemons know: without plugins, without failure
-/// notices, without macros, without the change topics.
-const OLDER: [usize; 4] = [BEFORE_PLUGINS, 8, 5, 1];
+/// How many of [`TOPICS`] older daemons know: without encryption, without
+/// plugins, without failure notices, without macros, without the change topics.
+const OLDER: [usize; 5] = [11, BEFORE_PLUGINS, 8, 5, 1];
 
 /// The shell event for one pushed frame, if the UI handles that topic.
 #[must_use]
@@ -61,6 +62,7 @@ pub fn push_event(topic: &str, params: Value) -> Option<UiEvent> {
         MACRO_CONFIRM_TOPIC => Some(UiEvent::MacroConfirm(params)),
         MACRO_STATE_TOPIC => Some(UiEvent::MacroState(params)),
         UI_OPEN_TOPIC => Some(UiEvent::UiOpen(params)),
+        ENCRYPTION_CHANGED_TOPIC => Some(UiEvent::EncryptionChanged),
         UI_NOTICE_TOPIC => match params.get("kind")?.as_str()? {
             "capture" => Some(UiEvent::Notice("notice.capture")),
             "store" => Some(UiEvent::Notice("notice.store")),

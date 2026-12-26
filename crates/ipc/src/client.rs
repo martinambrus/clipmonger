@@ -202,7 +202,7 @@ impl Client {
             .map_err(|_| IpcError::new("io_failed", "client lock poisoned".to_string()))?;
         let seq = link.next_id.fetch_add(1, Ordering::SeqCst);
         let id = format!("c{seq}");
-        let req = Envelope {
+        let mut req = Envelope {
             v: IPC_VERSION.to_string(),
             id: id.clone(),
             kind: FrameKind::Req,
@@ -212,8 +212,14 @@ impl Client {
             error: None,
             seq: None,
         };
-        let bytes = encode_line(&req)?;
-        write_line(&mut link.reader, &bytes)?;
+        let encoded = encode_line(&req);
+        if let Some(params) = &mut req.params {
+            crate::secret::wipe_params(params);
+        }
+        let mut bytes = encoded?;
+        let written = write_line(&mut link.reader, &bytes);
+        crate::secret::wipe(&mut bytes);
+        written?;
         loop {
             let frame = read_frame(&mut link.reader)?;
             if frame.id != id {

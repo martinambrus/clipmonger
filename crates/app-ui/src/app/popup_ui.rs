@@ -955,6 +955,11 @@ impl PopupApp {
     #[allow(clippy::too_many_lines)]
     pub(super) fn render(&mut self, ui: &mut egui::Ui) {
         self.qr.begin_frame();
+        // Before any key reaches the list.
+        if self.lock.locked() && !self.shell.offline() {
+            self.render_locked(ui);
+            return;
+        }
         // The keys of a pass with a menu are the menu's, and so is the Enter
         // that it makes up for a submenu button.
         let had_menu = self.menu.is_open();
