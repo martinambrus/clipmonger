@@ -304,6 +304,8 @@ pub mod kwin;
 #[cfg(any(linux_wayland, linux_x11))]
 mod notify;
 pub mod popup;
+#[cfg(feature = "backend-windows")]
+mod right_hold;
 mod window_rect;
 
 /// Reserved permanent id of the "paste as plain text" hotkey
@@ -3597,6 +3599,8 @@ pub struct DaemonState {
     /// Popup trigger path: event hub, UI launcher, debounce state.
     popup: Mutex<popup::PopupTrigger>,
     edge_trigger: edge_trigger::Control,
+    #[cfg(feature = "backend-windows")]
+    right_hold: right_hold::Control,
     /// Keep the X11 clipboard owner alive across hotkey-manager replacements.
     #[cfg(linux_x11)]
     permanent_x11_engine: Mutex<PermanentX11Cache>,
@@ -4057,6 +4061,8 @@ impl DaemonState {
             autostart: Mutex::new(None),
             popup: Mutex::new(popup::PopupTrigger::default()),
             edge_trigger: edge_trigger::Control::default(),
+            #[cfg(feature = "backend-windows")]
+            right_hold: right_hold::Control::default(),
             #[cfg(linux_x11)]
             permanent_x11_engine: Mutex::new(PermanentX11Cache { engine: None }),
             #[cfg(linux_wayland)]
@@ -4646,6 +4652,8 @@ impl DaemonState {
             },
         );
         self.edge_trigger.configure(&config.popup);
+        #[cfg(feature = "backend-windows")]
+        self.right_hold.configure(&config.popup);
         if plugins_switched {
             self.plugins_switched();
         }

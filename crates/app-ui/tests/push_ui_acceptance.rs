@@ -44,6 +44,7 @@ fn show_popup_push_maps_to_a_shell_event() {
             activation_token: None,
             group: None,
             target_rect: None,
+            at: None,
         }))
     );
     assert_eq!(

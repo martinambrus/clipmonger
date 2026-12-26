@@ -34,7 +34,7 @@ fn covers_monitor(front: &Front<'_>) -> bool {
 #[allow(unsafe_code)]
 mod win {
     use clipmonger_platform::types::{PlatformHandle, PointerSample};
-    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
         MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
@@ -76,6 +76,19 @@ mod win {
             rect.right - rect.left,
             rect.bottom - rect.top,
         )
+    }
+
+    /// Whether the window belongs to a Clipmonger program.
+    pub(crate) fn is_ours(window: HWND) -> bool {
+        let mut pid = 0;
+        // SAFETY: the value is valid for writing; a dead handle leaves it 0.
+        unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
+        crate::sys::process_image_path(pid).is_some_and(|path| {
+            std::path::Path::new(&path)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.to_ascii_lowercase().starts_with("clipmonger"))
+        })
     }
 
     /// `None` when the pointer cannot be read (the secure desktop).
@@ -139,6 +152,12 @@ mod win {
         {
             return true;
         }
+        front_covers_monitor()
+    }
+
+    /// The geometry half of [`fullscreen_in_front`]. It waits on no other
+    /// process, so a hook callback may call it.
+    pub(crate) fn front_covers_monitor() -> bool {
         // SAFETY: plain queries; a window that is gone answers with 0.
         unsafe {
             let window = GetForegroundWindow();
@@ -153,14 +172,7 @@ mod win {
             else {
                 return false;
             };
-            let mut pid = 0;
-            GetWindowThreadProcessId(window, &raw mut pid);
-            let ours = crate::sys::process_image_path(pid).is_some_and(|path| {
-                std::path::Path::new(&path)
-                    .file_stem()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.to_ascii_lowercase().starts_with("clipmonger"))
-            });
+            let ours = is_ours(window);
             let class = crate::sys::window_class(&PlatformHandle::WinHwnd(window as i64));
             let style = GetWindowLongPtrW(window, GWL_STYLE);
             let caption = isize::try_from(WS_CAPTION).unwrap_or(0);
@@ -175,6 +187,8 @@ mod win {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use win::{front_covers_monitor, is_ours};
 #[cfg(windows)]
 pub use win::{fullscreen_in_front, init_thread, sample};
 

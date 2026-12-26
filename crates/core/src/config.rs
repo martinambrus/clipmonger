@@ -367,6 +367,10 @@ fn default_edge_delay_ms() -> u32 {
     500
 }
 
+fn default_right_hold_delay_ms() -> u32 {
+    400
+}
+
 /// `[popup]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 // Each boolean is an independent user preference.
@@ -459,6 +463,14 @@ pub struct PopupConfig {
     /// where it is used).
     #[serde(default = "default_edge_delay_ms")]
     pub edge_delay_ms: u32,
+    /// Holding the right mouse button opens the popup at that spot
+    /// (Windows only; off by default).
+    #[serde(default)]
+    pub right_hold: bool,
+    /// How long the button must be held, in milliseconds (200 to 2000,
+    /// clamped where it is used).
+    #[serde(default = "default_right_hold_delay_ms")]
+    pub right_hold_delay_ms: u32,
     /// Unknown keys preserved for forward compatibility.
     #[serde(flatten)]
     pub extra: BTreeMap<String, toml::Value>,
@@ -494,6 +506,8 @@ impl Default for PopupConfig {
             auto_switch: false,
             edge_trigger: default_edge_trigger(),
             edge_delay_ms: default_edge_delay_ms(),
+            right_hold: false,
+            right_hold_delay_ms: default_right_hold_delay_ms(),
             extra: BTreeMap::new(),
         }
     }

@@ -435,6 +435,10 @@ pub struct ShowPopupEvent {
     /// Where the target window is, when the popup is to open over it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_rect: Option<WindowRect>,
+    /// Where the popup is to open, in physical screen pixels: the point the
+    /// right button was held at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<(i32, i32)>,
 }
 /// Empty params for `popup.open` (no gesture, no target).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

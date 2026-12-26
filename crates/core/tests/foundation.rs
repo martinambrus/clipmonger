@@ -109,6 +109,25 @@ fn t306_config_defaults() {
 }
 
 #[test]
+fn the_right_button_hold_is_off_and_round_trips() {
+    let popup = |cfg: &config::Config| {
+        let doc: toml::Value = toml::from_str(&toml::to_string(cfg).unwrap()).unwrap();
+        (
+            doc["popup"]
+                .get("right_hold")
+                .and_then(toml::Value::as_bool),
+            doc["popup"]
+                .get("right_hold_delay_ms")
+                .and_then(toml::Value::as_integer),
+        )
+    };
+    assert_eq!(popup(&config::Config::default()), (Some(false), Some(400)));
+    let set: config::Config =
+        toml::from_str("[popup]\nright_hold = true\nright_hold_delay_ms = 900\n").unwrap();
+    assert_eq!(popup(&set), (Some(true), Some(900)));
+}
+
+#[test]
 fn t306_config_parse_and_env_override() {
     let dir = std::env::temp_dir().join("cm-core-t306");
     std::fs::create_dir_all(&dir).unwrap();

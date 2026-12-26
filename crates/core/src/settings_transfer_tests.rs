@@ -72,6 +72,8 @@ fn everything() -> Config {
             auto_switch: true,
             edge_trigger: "top_left".into(),
             edge_delay_ms: 900,
+            right_hold: true,
+            right_hold_delay_ms: 700,
             extra: BTreeMap::new(),
         },
         privacy: PrivacyConfig {

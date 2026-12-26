@@ -296,6 +296,18 @@ const ENTRIES: &[(&str, &str)] = &[
         "How long the pointer must rest there (milliseconds)",
     ),
     (
+        "config.popup_right_hold",
+        "Open the popup when the right mouse button is held",
+    ),
+    (
+        "config.popup_right_hold_delay_ms",
+        "How long the button must be held (milliseconds)",
+    ),
+    (
+        "config.popup_right_hold_help",
+        "Holding the right mouse button opens the popup where you pressed it; a short right-click still opens the normal menu.",
+    ),
+    (
         "config.edge_wayland",
         "A Wayland program cannot read where the pointer is, so the screen-edge trigger is not available in a Wayland session.",
     ),
@@ -1368,6 +1380,9 @@ pub const IDS: &[&str] = &[
     "edge_trigger.bottom_right",
     "config.popup_edge_trigger",
     "config.popup_edge_delay_ms",
+    "config.popup_right_hold",
+    "config.popup_right_hold_delay_ms",
+    "config.popup_right_hold_help",
     "config.edge_wayland",
     "config.bar_enabled",
     "config.bar_items",

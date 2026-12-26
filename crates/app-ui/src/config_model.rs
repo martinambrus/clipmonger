@@ -216,6 +216,18 @@ pub const ROWS: &[Row] = &[
         label: "config.popup_edge_delay_ms",
     },
     Row {
+        key: "popup.right_hold",
+        tab: Tab::Popup,
+        kind: Kind::Bool,
+        label: "config.popup_right_hold",
+    },
+    Row {
+        key: "popup.right_hold_delay_ms",
+        tab: Tab::Popup,
+        kind: Kind::Int,
+        label: "config.popup_right_hold_delay_ms",
+    },
+    Row {
         key: "popup.preview_width",
         tab: Tab::Popup,
         kind: Kind::Int,
@@ -487,7 +499,9 @@ pub fn applies_here(key: &str) -> bool {
     let capture_absent = cfg!(target_os = "linux") && key == "popup.hide_from_capture";
     // Only the GNOME extension meets copies with unlisted types.
     let gnome_absent = !cfg!(target_os = "linux") && key == "privacy.skip_unlisted_types";
-    !(mac_only_absent || capture_absent || gnome_absent)
+    // Only Windows has a mouse hook for the right button.
+    let hold_absent = !cfg!(windows) && key.starts_with("popup.right_hold");
+    !(mac_only_absent || capture_absent || gnome_absent || hold_absent)
 }
 
 fn row_for(key: &str) -> Option<&'static Row> {
@@ -641,6 +655,7 @@ fn int_bounds(key: &str) -> (i64, i64) {
         | "monitor.poll_ms" => (1, i64::MAX),
         "popup.clips_per_set" => (5, 45),
         "popup.edge_delay_ms" => (100, 5000),
+        "popup.right_hold_delay_ms" => (200, 2000),
         "bar.items" => (1, i64::from(crate::bar_layout::MAX_ITEMS)),
         "bar.opacity" => (i64::from(crate::bar_layout::MIN_OPACITY), 100),
         _ => (0, i64::MAX),

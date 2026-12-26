@@ -418,6 +418,41 @@ fn opened_last(saved: Option<&str>, scales: (f64, f64)) -> egui::Pos2 {
     positions[0]
 }
 
+/// The push of a held right button carries the point it was pressed at.
+#[test]
+fn a_push_with_a_point_opens_there_whatever_the_placement() {
+    let screen = rect(0, 0, 2560, 1440);
+    for mode in ["cursor", "center"] {
+        let mut rig = Rig::opened(mode);
+        let push = |rig: &Rig, toggle, at| {
+            rig.events
+                .send(UiEvent::ShowPopup(ShowPopupEvent {
+                    source: "hotkey".into(),
+                    toggle,
+                    at,
+                    ..Default::default()
+                }))
+                .expect("show event");
+        };
+        push(&rig, true, None);
+        rig.pass(false);
+        push(&rig, false, Some((300, 400)));
+        rig.pass(false);
+        let context = desktop_context_from_snapshot(
+            (480, 360),
+            1.0,
+            &[(screen, 1.0)],
+            Some((1500, 900)),
+            None,
+            None,
+            true,
+            rig.app.placement_anchor(),
+        );
+        rig.deliver(context);
+        assert_eq!(rig.pass(false), vec![egui::pos2(300.0, 400.0)], "{mode}");
+    }
+}
+
 fn spot(x: i32, y: i32) -> String {
     format!(r#"{{"version":1,"x":{x},"y":{y}}}"#)
 }

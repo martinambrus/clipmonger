@@ -1603,10 +1603,16 @@ async fn async_main(args: Vec<String>) {
     // does so before any has started.
     let plugins = clipmonger_daemon::PluginHost::start(&state);
 
+    // Only now: a startup that fails exits, and would lose a held press.
+    #[cfg(feature = "backend-windows")]
+    state.start_right_hold();
+
     tokio::select! {
         () = stop.notified() => {}
         () = signalled => {}
     }
+    #[cfg(feature = "backend-windows")]
+    state.stop_right_hold();
     drop(plugins);
     let cleanup_ok = shutdown_thumbnails(&state).await;
     let _ = fs::remove_file(profile.join("rendezvous.json"));
