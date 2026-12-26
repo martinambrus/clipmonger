@@ -138,6 +138,22 @@ impl EmptyWatch {
         true
     }
 
+    fn observe(
+        &self,
+        count: isize,
+        access: PasteboardAccess,
+        types: &[String],
+        front: impl FnOnce() -> Option<RunningApp>,
+        denylist: &[String],
+        names: &TypeNames,
+    ) -> Option<CaptureEvent> {
+        if types.is_empty() || access == PasteboardAccess::Denied {
+            return None;
+        }
+        let front = front();
+        observe(count, access, types, front.as_ref(), denylist, names)
+    }
+
     /// Note a look that reported no copy; `types` is `None` when they could
     /// not be read. `true`, once: the pasteboard has stayed empty.
     fn settled(
@@ -230,12 +246,11 @@ fn run_worker(
             access_at = Instant::now();
         }
         let types = os::types().ok();
-        let front = MacForeground::frontmost_app();
-        let copy = observe(
+        let copy = empty.observe(
             count,
             access,
             types.as_deref().unwrap_or_default(),
-            front.as_ref(),
+            MacForeground::frontmost_app,
             &denylist.get(),
             names,
         );
@@ -327,6 +342,39 @@ mod tests {
 
     fn types(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn empty_retries_never_look_up_the_front_program() {
+        let mut watch = EmptyWatch::default();
+        let now = Instant::now();
+        watch.settled(Some(&[]), PasteboardAccess::Unrestricted, now);
+        for _ in 0..4 {
+            assert!(watch
+                .observe(
+                    1,
+                    PasteboardAccess::Unrestricted,
+                    &[],
+                    || panic!("empty pasteboard must cost no foreground query"),
+                    &[],
+                    &test_names()
+                )
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn denied_pasteboard_never_looks_up_the_front_program() {
+        assert!(EmptyWatch::default()
+            .observe(
+                1,
+                PasteboardAccess::Denied,
+                &types(&["public.utf8-plain-text"]),
+                || panic!("denied pasteboard needs no foreground query"),
+                &[],
+                &test_names()
+            )
+            .is_none());
     }
 
     #[test]
