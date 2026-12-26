@@ -396,6 +396,43 @@ fn a_plugin_that_subscribes_twice_is_one_listener_and_still_hears() {
 }
 
 #[test]
+fn a_subscribed_plugin_receives_all_two_hundred_copies_held_while_locked() {
+    let profile = profile("held-two-hundred");
+    let (state, host) = subscribed_twice(&profile);
+    state.set_work_factor(4);
+    let jobs = crate::EncryptionJobs::start(&state);
+    state
+        .handle_owned(
+            "encryption.enable",
+            json!({"passphrase": "plugin-event-test"}),
+        )
+        .unwrap();
+    drop(jobs);
+    state.handle("encryption.lock", &json!({})).unwrap();
+    for number in 0..crate::history_lock::HELD_COPIES {
+        assert!(state.ingest_capture(
+            "x11",
+            false,
+            &[("text/plain".into(), format!("held {number}").into_bytes())]
+        ));
+    }
+    assert!(!got(&profile).contains("clip.captured"));
+    state
+        .handle_owned(
+            "encryption.unlock",
+            json!({"passphrase": "plugin-event-test"}),
+        )
+        .unwrap();
+    wait_for("all held capture events", || {
+        got(&profile)
+            .matches("\"method\":\"clip.captured\"")
+            .count()
+            == crate::history_lock::HELD_COPIES
+    });
+    drop(host);
+}
+
+#[test]
 fn a_run_that_ended_leaves_no_listener() {
     let profile = profile("listener-gone");
     let (state, host) = subscribed_twice(&profile);

@@ -84,6 +84,40 @@ impl DaemonState {
             )
         });
     }
+
+    /// Unlock can save more copies than fit in a listener's queue. Only ids
+    /// wait on the feeder thread; neither the daemon nor its locks wait for a
+    /// plugin to read. Dropping the receiver ends the feeder too.
+    pub(crate) fn plugin_held_captured(&self, captured: &[uuid::Uuid]) {
+        if captured.is_empty() {
+            return;
+        }
+        let listeners: Vec<_> = lock(&self.plugins.listeners.0).values().cloned().collect();
+        for listener in listeners {
+            for (at, id) in captured.iter().enumerate() {
+                match listener.try_send(*id) {
+                    Ok(()) => {}
+                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        let remaining = captured[at..].to_vec();
+                        if let Err(error) = std::thread::Builder::new()
+                            .name("plugin-held-captures".into())
+                            .spawn(move || {
+                                for id in remaining {
+                                    if listener.send(id).is_err() {
+                                        break;
+                                    }
+                                }
+                            })
+                        {
+                            eprintln!("daemon: plugin capture feeder not started: {error}");
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn error(code: &str, message: &str) -> IpcError {
