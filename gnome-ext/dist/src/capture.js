@@ -566,7 +566,7 @@ function structuredTextMime(mime) {
     return /^(application\/(json|xml)|image\/svg\+xml)$/.test(name) || /\+(json|xml)$/.test(name);
 }
 export function createCapturePrivacyMemory() {
-    return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null, pendingSensitive: null, interruptedSensitive: [], interruptedIdentity: null };
+    return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null, pendingSensitive: null, interruptedSensitive: null, interruptedIdentity: null };
 }
 let epochCounter = 0;
 export class CaptureRelay {
@@ -1023,32 +1023,13 @@ export class CaptureRelay {
             return true;
         }
     }
-    /** Keep recent interruptions through locks without growing an outage backlog. */
-    queueInterruptedSensitive(pending) {
-        const queue = this.privacyMemory.interruptedSensitive;
-        const identity = this.privacyMemory.interruptedIdentity;
-        const same = pending.identityHash === undefined ? undefined
-            : queue.find(entry => entry.identityHash === pending.identityHash)
-                ?? (identity?.identityHash === pending.identityHash ? identity : undefined);
-        if (same) {
-            this.privacyMemory.interruptedIdentity = same;
-            return;
-        }
-        if (queue.length === 4)
-            queue.shift();
-        queue.push(pending);
-        this.privacyMemory.interruptedIdentity = pending;
-    }
+    /** Privacy observations survive the owner exiting before delivery resumes. */
     async deliverPendingSensitive(ready) {
         // The daemon retains the last refused token, so newer observations must
         // follow those whose reads were interrupted.
-        while (this.privacyMemory.interruptedSensitive.length > 0 && ready()) {
-            const first = this.privacyMemory.interruptedSensitive[0];
-            await this.deliverSensitive(first);
-            if (this.privacyMemory.interruptedSensitive[0] === first)
-                return;
-        }
-        if (this.privacyMemory.interruptedSensitive.length === 0 && ready())
+        if (this.privacyMemory.interruptedSensitive && ready())
+            await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
+        if (!this.privacyMemory.interruptedSensitive && ready())
             await this.deliverSensitive();
     }
     async deliverSensitive(pending = this.pendingSensitive) {
@@ -1069,9 +1050,8 @@ export class CaptureRelay {
                 this.sensitiveReported = pending.key;
             if (this.sensitiveRead?.generation === pending.ownerGeneration && this.sensitiveRead.key === pending.key && currentIdentity)
                 this.sensitiveRead.reported = true;
-            const interruptedIndex = this.privacyMemory.interruptedSensitive.indexOf(pending);
-            if (interruptedIndex !== -1)
-                this.privacyMemory.interruptedSensitive.splice(interruptedIndex, 1);
+            if (this.privacyMemory.interruptedSensitive === pending)
+                this.privacyMemory.interruptedSensitive = null;
             if (this.pendingSensitive === pending)
                 this.pendingSensitive = null;
             this.pendingReport = null;
@@ -1255,9 +1235,9 @@ export class CaptureRelay {
         try {
             // The hint was seen before the read was interrupted. Report that private
             // observation even if a lock replaced the relay or the owner is gone.
-            if (this.privacyMemory.interruptedSensitive.length > 0 && readyAfterRead()) {
+            if (this.privacyMemory.interruptedSensitive && readyAfterRead()) {
                 try {
-                    await this.deliverSensitive(this.privacyMemory.interruptedSensitive[0]);
+                    await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
                 }
                 finally {
                     // Delivery alone has not observed the clipboard found at startup.
@@ -1449,20 +1429,23 @@ export class CaptureRelay {
                         if (!observation.reported) {
                             // Keep the interrupted observation apart from a newer password
                             // whose identity can still be learned while delivery is paused.
-                            const pending = this.pendingSensitive;
-                            if (pending?.key === key && pending.ownerGeneration === ownerGeneration) {
-                                // An earlier attempt may have arrived without its reply.
-                                // Retry that skip with its original report key.
-                                pending.interrupted = true;
-                                this.queueInterruptedSensitive(pending);
-                                this.pendingSensitive = null;
-                            }
-                            else {
-                                this.queueInterruptedSensitive({ key, initial, ownerGeneration, hashed: observation.hashed, strictMimes: [],
-                                    interrupted: true, token: this.clipboardToken(ownerGeneration), identityHash: observation.identityHash });
+                            if (!this.privacyMemory.interruptedSensitive) {
+                                const pending = this.pendingSensitive;
+                                if (pending?.key === key && pending.ownerGeneration === ownerGeneration) {
+                                    // An earlier attempt may have arrived without its reply.
+                                    // Retry that skip with its original report key.
+                                    pending.interrupted = true;
+                                    this.privacyMemory.interruptedSensitive = pending;
+                                    this.pendingSensitive = null;
+                                }
+                                else {
+                                    this.privacyMemory.interruptedSensitive = { key, initial, ownerGeneration, hashed: false, strictMimes: [],
+                                        interrupted: true, token: this.clipboardToken(ownerGeneration) };
+                                }
+                                this.privacyMemory.interruptedIdentity = this.privacyMemory.interruptedSensitive;
                             }
                             if (readyAfterRead())
-                                await this.deliverSensitive(this.privacyMemory.interruptedSensitive[0]);
+                                await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
                         }
                         return;
                     }
@@ -1491,15 +1474,6 @@ export class CaptureRelay {
                                 // whether its skip is still queued or has already arrived.
                                 interrupted.identityHash ??= hash;
                                 identifiedInterrupted = interrupted.identityHash === hash;
-                                if (identifiedInterrupted) {
-                                    const queue = this.privacyMemory.interruptedSensitive;
-                                    // A newly learned digest can unite interruptions that were
-                                    // unidentified when queued. Keep the oldest delivery key.
-                                    const first = queue.includes(interrupted)
-                                        ? queue.find(entry => entry.identityHash === hash) : interrupted;
-                                    this.privacyMemory.interruptedSensitive = queue.filter(entry => entry === first || entry.identityHash !== hash);
-                                    this.privacyMemory.interruptedIdentity = first;
-                                }
                             }
                             if (identifiedInterrupted) {
                                 this.sensitiveReported = key;
