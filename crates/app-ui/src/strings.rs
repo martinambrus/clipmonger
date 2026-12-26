@@ -2277,7 +2277,9 @@ pub fn clip_facts(facts: &ClipFacts, last_used_ms: i64, now_ms: i64) -> String {
     }
     lines.push(text("popup.fact_last_used").replace("{age}", &age(last_used_ms, now_ms)));
     if let Some(program) = &facts.source_app {
-        lines.push(text("popup.fact_source").replace("{program}", program));
+        lines.push(
+            text("popup.fact_source").replace("{program}", &crate::macro_text::visible(program)),
+        );
     }
     if let (Some(chars), Some(count)) = (facts.chars, facts.lines) {
         lines.push(

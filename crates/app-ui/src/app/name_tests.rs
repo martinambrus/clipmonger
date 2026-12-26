@@ -454,3 +454,59 @@ fn sibling_display_writes_out_marks_in_import_refusal_reasons() {
     });
     assert_external(&window.texts());
 }
+
+#[test]
+fn source_program_hidden_marks_are_written_out_in_the_rules_menu() {
+    let program = "Ed\u{202e}itor\n✔\u{fe0f}";
+    for tabs in [false, true] {
+        let (app, sent) = popup();
+        let mut app = if tabs {
+            app.with_tabs_layout()
+        } else {
+            app.with_sets_layout()
+        };
+        let tag = sent
+            .try_iter()
+            .filter_map(|cmd| match cmd {
+                UiCmd::CompactHistory(tag) => Some(tag),
+                _ => None,
+            })
+            .last()
+            .expect("history request");
+        app.on_bridge(UiEvent::CompactHistory(
+            tag.clone(),
+            Ok(json!({
+                "owner": tag.params.owner, "generation": tag.params.generation,
+                "rows": [{"id": Uuid::from_u128(1).to_string(), "pinned": false,
+                    "last_used_ms": 1, "kind": "text", "preview": "source clip",
+                    "preview_truncated": false, "thumbnail_hash": null,
+                    "facts": {"source_app": program}}],
+                "cursor": null, "done": true, "bytes_read": 0,
+                "candidates": 1, "unpinned_total": 1
+            })),
+        ));
+        let ctx = egui::Context::default();
+        texts(&mut app, &ctx);
+        click(
+            &mut app,
+            &ctx,
+            "source clip",
+            egui::PointerButton::Secondary,
+        );
+        let label = crate::strings::text("popup.program_rules")
+            .replace("{program}", "Ed<U+202E>itor<U+000A>✔<U+FE0F>");
+        let shown = texts(&mut app, &ctx);
+        assert_painted(&shown, &label);
+        assert!(
+            !shown
+                .iter()
+                .any(|text| text.contains(['\u{202e}', '\u{fe0f}'])),
+            "{shown:?}"
+        );
+        click(&mut app, &ctx, &label, egui::PointerButton::Primary);
+        assert_eq!(
+            app.config.lock().unwrap().rule_focus.as_deref(),
+            Some(program)
+        );
+    }
+}

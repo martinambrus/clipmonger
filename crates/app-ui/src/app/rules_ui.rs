@@ -298,7 +298,8 @@ pub(super) fn menu_item(
     program: Option<&str>,
 ) -> Option<String> {
     let program = program.filter(|program| !program.trim().is_empty())?;
-    let label = strings::text("popup.program_rules").replace("{program}", program);
+    let label = strings::text("popup.program_rules")
+        .replace("{program}", &crate::macro_text::visible(program));
     if !menu.entry("popup.program_rules", &ui.button(label)) {
         return None;
     }
