@@ -867,3 +867,76 @@ fn text_in_the_pass_of_the_menu_key_stays_out_of_the_search_field() {
     rig.show();
     assert_eq!(rig.app.vm().query, "x");
 }
+
+/// The passes, of three after the menu has settled, that asked to be followed
+/// by another at once.
+fn immediate_repaints(rig: &mut Rig) -> usize {
+    for _ in 0..30 {
+        rig.show();
+    }
+    let _ = rig.requests();
+    for _ in 0..3 {
+        rig.show();
+    }
+    rig.requests()
+        .iter()
+        .filter(|request| request.delay.is_zero())
+        .count()
+}
+
+#[test]
+fn a_settled_open_menu_asks_for_no_repaint() {
+    for show in both(1) {
+        for by_mouse in [true, false] {
+            let context = format!("sets {} mouse {by_mouse}", show.sets);
+            let mut rig = menu_rig(show);
+            if by_mouse {
+                right_click(&mut rig, "History row 1");
+            } else {
+                open_by_key(&mut rig);
+            }
+            assert_eq!(immediate_repaints(&mut rig), 0, "{context}");
+            assert!(menu_is_open(&mut rig), "{context}");
+
+            // Nor after a key, with its submenu open.
+            press(&mut rig, Key::ArrowUp);
+            press(&mut rig, Key::ArrowUp);
+            press(&mut rig, Key::ArrowUp);
+            press(&mut rig, Key::ArrowRight);
+            assert_eq!(immediate_repaints(&mut rig), 0, "{context} submenu");
+        }
+    }
+}
+
+/// Show the popup only while the last pass asked for another, as the event
+/// loop does when nothing else wakes it.
+fn run_while_asked(rig: &mut Rig) {
+    for _ in 0..40 {
+        rig.show();
+        if !rig.requests().iter().any(|request| request.delay.is_zero()) {
+            return;
+        }
+    }
+    panic!("the popup never stops asking to be redrawn");
+}
+
+#[test]
+fn keys_of_one_pass_get_their_turns_without_other_events() {
+    for show in both(2) {
+        let context = format!("sets {}", show.sets);
+        let mut rig = menu_rig(show);
+        open_by_key(&mut rig);
+        down_to(&mut rig, t("popup.show_qr"));
+        for _ in 0..30 {
+            rig.show();
+        }
+        let _ = rig.requests();
+        for key in [Key::ArrowDown, Key::ArrowRight, Key::ArrowDown] {
+            for pressed in [true, false] {
+                rig.input(key_event(key, pressed, NONE));
+            }
+        }
+        run_while_asked(&mut rig);
+        on(&mut rig, t("popup.transform_trim"), &context);
+    }
+}

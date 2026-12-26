@@ -492,17 +492,27 @@ impl PopupApp {
                 open.queued.push_back((key, repeat));
             }
         }
-        self.menu_key(ctx);
-        ctx.request_repaint();
+        // What the key did shows in the next pass, and a waiting one takes
+        // its turn there; otherwise the popup sleeps with the menu open.
+        let acted = self.menu_key(ctx);
+        if acted
+            || self
+                .menu
+                .open
+                .as_ref()
+                .is_some_and(|open| !open.queued.is_empty())
+        {
+            ctx.request_repaint();
+        }
     }
 
-    /// Act on the next key the menu has waiting.
-    fn menu_key(&mut self, ctx: &egui::Context) {
+    /// Act on the next key the menu has waiting; whether one had its turn.
+    fn menu_key(&mut self, ctx: &egui::Context) -> bool {
         let Some(open) = &mut self.menu.open else {
-            return;
+            return false;
         };
         let Some((key, repeat)) = open.next_key() else {
-            return;
+            return false;
         };
         match open.key(key, repeat) {
             Turn::Stay => {
@@ -528,6 +538,7 @@ impl PopupApp {
                 self.dismiss_menu(ctx);
             }
         }
+        true
     }
 
     /// Close the menu and give the focus back.
@@ -716,6 +727,12 @@ impl PopupApp {
                     if let Cursor::At(1, _) | Cursor::First(1) = open.cursor {
                         open.cursor = Cursor::Nothing;
                     }
+                }
+            }
+            // The keys wait for a level that has not been drawn yet.
+            if let Cursor::First(level) = open.cursor {
+                if !loading && !open.entries.iter().any(|entry| entry.level == level) {
+                    ctx.request_repaint();
                 }
             }
         } else if !loading {
