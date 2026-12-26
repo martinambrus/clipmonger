@@ -142,7 +142,7 @@ const BAD_KEY: Fail = Fail::new("bad_key", "This keyboard cannot send one of the
 
 /// A query that cannot name the window leaves only program focus known.
 /// Permission and backend failures must still stop input.
-#[cfg(any(macos_backend, all(test, unix)))]
+#[cfg(any(macos_backend, test))]
 pub(crate) fn window_answer<W>(
     answer: clipmonger_platform::types::Result<Option<W>>,
 ) -> clipmonger_platform::types::Result<Option<W>> {
@@ -152,16 +152,52 @@ pub(crate) fn window_answer<W>(
     }
 }
 
+/// Keep note-time query failures distinct from an unnamed window.
+#[cfg(any(macos_backend, test))]
+pub(crate) struct NotedWindow<W> {
+    window: Option<W>,
+    failed: bool,
+}
+
+#[cfg(any(macos_backend, test))]
+impl<W> Default for NotedWindow<W> {
+    fn default() -> Self {
+        Self {
+            window: None,
+            failed: false,
+        }
+    }
+}
+
+#[cfg(any(macos_backend, test))]
+impl<W: PartialEq> NotedWindow<W> {
+    fn note(&mut self, answer: clipmonger_platform::types::Result<Option<W>>) {
+        let answer = window_answer(answer);
+        self.failed = answer.is_err();
+        self.window = answer.ok().flatten();
+    }
+
+    fn kept(
+        &self,
+        focused: impl FnOnce() -> clipmonger_platform::types::Result<Option<W>>,
+    ) -> bool {
+        !self.failed && window_kept(self.window.as_ref(), focused)
+    }
+}
+
 /// Whether the window noted of a program still has its focus.
-#[cfg(any(macos_backend, all(test, unix)))]
+#[cfg(any(macos_backend, test))]
 pub(crate) fn window_kept<W: PartialEq>(
     noted: Option<&W>,
     focused: impl FnOnce() -> clipmonger_platform::types::Result<Option<W>>,
 ) -> bool {
+    let Some(noted) = noted else {
+        return true;
+    };
     match focused() {
         Err(clipmonger_platform::types::Error::Internal(_)) => true,
         Err(_) => false,
-        Ok(now) => noted.is_none_or(|noted| now.as_ref() == Some(noted)),
+        Ok(now) => now.as_ref() == Some(noted),
     }
 }
 
@@ -1221,14 +1257,15 @@ mod window_tests {
 
     #[test]
     fn window_queries_refuse_permission_errors_and_keep_unanswered_queries() {
-        for noted in [None, Some(&7)] {
-            assert!(!window_kept(noted, || Err::<Option<i32>, _>(
-                Error::Denied("permission".into())
-            )));
-            assert!(window_kept(noted, || Err::<Option<i32>, _>(
-                Error::Internal("no answer".into())
-            )));
-        }
+        assert!(window_kept::<i32>(None, || panic!(
+            "an unnamed window must not be queried"
+        )));
+        assert!(!window_kept(Some(&7), || Err::<Option<i32>, _>(
+            Error::Denied("permission".into())
+        )));
+        assert!(window_kept(Some(&7), || Err::<Option<i32>, _>(
+            Error::Internal("no answer".into())
+        )));
         assert!(window_kept(Some(&7), || Ok::<_, Error>(Some(7))));
         assert!(!window_kept(Some(&7), || Ok::<_, Error>(Some(8))));
         assert!(!window_kept(Some(&7), || Ok::<_, Error>(None)));

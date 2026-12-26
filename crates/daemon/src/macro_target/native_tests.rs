@@ -2,7 +2,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use clipmonger_platform::chord::parse;
-use clipmonger_platform::types::AppId;
+use clipmonger_platform::types::{AppId, Error};
+
+use super::super::NotedWindow;
 
 use super::*;
 use crate::tests::fresh_state;
@@ -12,6 +14,8 @@ struct World {
     /// Another window of the same program has the keys after so many.
     window_after: Option<usize>,
     other_window: bool,
+    note_error: Option<Error>,
+    window_note: NotedWindow<u64>,
     /// What is in front at each look; the last one stays.
     fronts: Vec<Option<PasteTarget>>,
     focus: Option<u64>,
@@ -72,8 +76,15 @@ impl Desktop for Fake {
         self.world().focus.map(handle)
     }
 
+    fn note_window(&mut self, _: &PasteTarget) {
+        let mut world = self.world();
+        let answer = world.note_error.take().map_or(Ok(Some(1)), Err);
+        world.window_note.note(answer);
+    }
+
     fn same_window(&self, _: &PasteTarget) -> bool {
-        !self.world().other_window
+        let world = self.world();
+        !world.other_window && world.window_note.kept(|| Ok(Some(1)))
     }
 
     fn target(&self, number: u64) -> Option<PasteTarget> {
@@ -348,4 +359,34 @@ fn the_clipboard_is_saved_once_and_restored_once() {
         fake.world().log,
         ["save", "write", "paste", "copied", "restore"]
     );
+}
+
+#[test]
+fn a_note_time_window_error_stops_input_unless_the_window_cannot_be_named() {
+    let (_dir, state) = fresh_state("native-note-error");
+    for (error, allowed) in [
+        (Error::Denied("permission".into()), false),
+        (Error::Internal("no answer".into()), true),
+    ] {
+        let (mut target, fake) = target();
+        fake.world().note_error = Some(error);
+        let keys = strokes(&["a"]);
+        assert_eq!(target.check(&state, &demands(&keys)), Ok(()));
+        assert_eq!(
+            target.ready(&state),
+            if allowed {
+                Ok(())
+            } else {
+                Err(StepError::Focus)
+            }
+        );
+        assert_eq!(
+            target.send(&state, &keys, &mut || true),
+            Ok(usize::from(allowed))
+        );
+        assert_eq!(
+            fake.world().log.iter().any(|entry| entry == "key a"),
+            allowed
+        );
+    }
 }
