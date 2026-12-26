@@ -13,8 +13,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::push::Wake;
-use crate::{plugin_panel, reset_panel, transfer_panel};
 use crate::secret::Secret;
+use crate::{plugin_panel, reset_panel, transfer_panel};
 
 /// Blocking IPC call used by the bridge thread.
 pub trait Transport: Send {

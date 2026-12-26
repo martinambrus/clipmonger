@@ -350,6 +350,52 @@ fn locking_drops_every_clip_the_ui_holds() {
 }
 
 #[test]
+fn locking_closes_the_clip_menu_before_the_history_is_loaded_again() {
+    let mut rig = Rig::new();
+    rig.app.sets_layout = false;
+    rig.app.vm.set_compact_rows(vec![row(1, "private clip")]);
+    rig.app.open_menu_by_key(&rig.ctx);
+    assert!(rig.app.menu.is_open());
+    rig.app.menu_size = Some(egui::vec2(350.0, 700.0));
+    rig.app.submenu_size = egui::vec2(150.0, 400.0);
+
+    rig.app.on_bridge(UiEvent::Locked);
+
+    assert!(!rig.app.menu.is_open());
+    assert_eq!(rig.app.menu_size, None);
+    assert_eq!(rig.app.submenu_size, egui::Vec2::ZERO);
+    rig.status(&json!({"locked": false}));
+    assert!(!rig.app.menu.is_open());
+}
+
+#[test]
+fn locking_keeps_the_plugins_tray_entries_usable() {
+    let mut rig = Rig::new();
+    let entries = vec![crate::plugin_menu::Entry {
+        plugin: "wc".into(),
+        item: "status".into(),
+        label: "Word count: Status".into(),
+    }];
+    rig.app.tray_permanents.plugins = entries.clone();
+
+    rig.app.on_bridge(UiEvent::Locked);
+
+    assert_eq!(rig.app.tray_permanents.plugins, entries);
+    rig.app.on_tray(&TrayAction::PluginInvoke {
+        plugin: "wc".into(),
+        item: "status".into(),
+    });
+    assert!(rig
+        .sent()
+        .contains(&UiCmd::Plugin(crate::plugin_panel::Request::Invoke {
+            plugin: "wc".into(),
+            item: "status".into(),
+            clip: None,
+            target: None,
+        })));
+}
+
+#[test]
 fn a_locked_refusal_from_a_request_is_not_an_error_line() {
     let mut rig = Rig::new();
     let (cmds, events) = crate::ipc_bridge::Bridge::spawn(Box::new(Refusing));

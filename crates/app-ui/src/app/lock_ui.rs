@@ -292,9 +292,15 @@ impl PopupApp {
         self.make_permanent = None;
         self.edit = None;
         self.qr.clear();
+        self.menu.close();
+        self.menu_size = None;
+        self.submenu_size = egui::Vec2::ZERO;
         self.refuse_program();
         self.macros = super::macro_ui::MacroState::default();
-        self.tray_permanents = crate::tray_logic::PermanentsMenu::default();
+        self.tray_permanents = crate::tray_logic::PermanentsMenu {
+            plugins: std::mem::take(&mut self.tray_permanents.plugins),
+            ..crate::tray_logic::PermanentsMenu::default()
+        };
         if let Ok(mut config) = self.config.lock() {
             config.perm_vm = crate::permanents::PermanentsVm::new();
             config.perm_source = None;
