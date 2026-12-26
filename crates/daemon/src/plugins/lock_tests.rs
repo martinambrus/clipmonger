@@ -12,6 +12,7 @@ struct Rig {
     talk: Talk,
     state: Arc<DaemonState>,
     clip: uuid::Uuid,
+    deliveries: Arc<AtomicUsize>,
     _profile: TestDir,
 }
 
@@ -33,6 +34,14 @@ impl Rig {
         let clip = state
             .with_store(|store| Ok(store.list_history(1, 0, false).unwrap()[0].id))
             .unwrap();
+        let deliveries = Arc::new(AtomicUsize::new(0));
+        let delivered = Arc::clone(&deliveries);
+        *lock(&state.paste_delivery) = Some(Arc::new(move |found, payloads| {
+            assert_eq!(found, clipmonger_platform::types::ClipRef(clip));
+            assert!(payloads.iter().any(|(_, bytes)| bytes == b"gate fixture"));
+            delivered.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({"pasted": true}))
+        }));
         let supervisor = Supervisor {
             state: Arc::downgrade(&state),
             profile: profile.to_path_buf(),
@@ -65,6 +74,7 @@ impl Rig {
             talk,
             state,
             clip,
+            deliveries,
             _profile: profile,
         }
     }
@@ -93,6 +103,7 @@ impl Rig {
     }
 
     fn assert_open(&mut self) {
+        let before = self.deliveries.load(Ordering::SeqCst);
         assert!(self.request("history.list", json!({})).is_ok());
         assert!(self
             .request("history.get", json!({"id": self.clip}))
@@ -100,9 +111,17 @@ impl Rig {
         assert!(self
             .request("history.add", json!({"text": "added by the gate"}))
             .is_ok());
+        self.grant();
+        assert!(
+            self.request("paste.execute", json!({"id": self.clip}))
+                .is_ok(),
+            "the same plugin paste must succeed while history is open"
+        );
+        assert_eq!(self.deliveries.load(Ordering::SeqCst), before + 1);
     }
 
     fn assert_refused(&mut self) {
+        let before = self.deliveries.load(Ordering::SeqCst);
         assert!(self.state.history_locked());
         for (method, params, code) in [
             ("history.list", json!({}), "unavailable"),
@@ -127,6 +146,7 @@ impl Rig {
             .take("lock-test", Instant::now())
             .is_none());
         assert_eq!(self.state.held_count(), 0);
+        assert_eq!(self.deliveries.load(Ordering::SeqCst), before);
     }
 }
 
@@ -150,6 +170,8 @@ fn plugin_history_gate_refuses_locked_history_and_an_earlier_paste_grant() {
             .len(),
         2
     );
+    rig.assert_open();
+    assert_eq!(rig.deliveries.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -179,6 +201,8 @@ fn plugin_history_gate_refuses_converting_history_and_an_earlier_paste_grant() {
             .len(),
         2
     );
+    rig.assert_open();
+    assert_eq!(rig.deliveries.load(Ordering::SeqCst), 2);
 }
 
 fn interrupted_replay(name: &str, encrypted: bool) {
