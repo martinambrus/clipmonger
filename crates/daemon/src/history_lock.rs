@@ -435,7 +435,8 @@ impl DaemonState {
             "reason": reason,
             "held": held,
             "retry_after_ms": pause_left_ms(info.retry_at),
-            "keychain": marked,
+            // A marker left beside a plain history waits to be removed.
+            "keychain": marked && info.encrypted,
             "warnings": info.warnings,
             "converting": converting,
             "last": last,
