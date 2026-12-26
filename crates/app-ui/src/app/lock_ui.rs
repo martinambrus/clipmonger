@@ -42,6 +42,14 @@ pub(super) struct LockState {
     reported: Option<bool>,
     /// egui keeps typed text in its widget states: drop them at the next pass.
     wipe_widgets: bool,
+    /// The passphrase field keeps copies of what was typed to undo to: drop
+    /// them at the next pass.
+    wipe_field: bool,
+}
+
+/// The id of the passphrase field.
+fn passphrase_field() -> egui::Id {
+    egui::Id::unique("lock_passphrase")
 }
 
 impl LockState {
@@ -50,6 +58,7 @@ impl LockState {
         self.passphrase.clear();
         self.wrong = false;
         self.error = None;
+        self.wipe_field = true;
     }
 
     pub(super) fn locked(&self) -> bool {
@@ -320,6 +329,9 @@ impl PopupApp {
         if std::mem::take(&mut self.lock.wipe_widgets) {
             ctx.memory_mut(|memory| memory.data.clear());
         }
+        if std::mem::take(&mut self.lock.wipe_field) {
+            ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(passphrase_field()));
+        }
         if self.lock_deadline().is_some_and(|at| Instant::now() >= at) {
             self.ask_encryption();
         }
@@ -382,7 +394,7 @@ impl PopupApp {
     /// The passphrase field and its button; true when what is typed is to be
     /// tried.
     fn render_question(&mut self, ui: &mut egui::Ui) -> bool {
-        let id = egui::Id::unique("lock_passphrase");
+        let id = passphrase_field();
         let left = self.lock.pause_left();
         ui.label(strings::text("lock.passphrase"));
         let field = ui.add(
