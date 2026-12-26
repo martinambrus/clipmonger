@@ -422,11 +422,17 @@ impl Supervisor {
             else {
                 break;
             };
-            if let Some(params) = views::captured(&daemon, id, reader) {
-                if !talk.event("clip.captured", params) {
+            let params = match views::captured(&daemon, id, reader) {
+                Ok(Some(params)) => params,
+                Ok(None) => continue,
+                Err(_) => {
                     talk.pending_capture = Some(id);
                     break;
                 }
+            };
+            if !talk.event("clip.captured", params) {
+                talk.pending_capture = Some(id);
+                break;
             }
         }
     }
