@@ -194,9 +194,17 @@ struct HubInner {
     rules: Vec<TopicRule>,
     guard: Option<SubscribeGuard>,
     subs: HashMap<u64, HubSub>,
-    held: HashMap<String, (Envelope, Instant)>,
+    held: HashMap<String, HeldEvent>,
     hold_ttl: Duration,
     next_event: u64,
+}
+
+type Listener = fn(&Value) -> bool;
+
+struct HeldEvent {
+    event: Envelope,
+    at: Instant,
+    listener: Option<Listener>,
 }
 
 struct HubSub {
@@ -244,14 +252,26 @@ impl EventHub {
     /// Publish `params` on `topic`; returns how many subscribers got it.
     #[must_use]
     pub fn publish(&self, topic: &str, params: Value) -> usize {
-        self.send(topic, params, false)
+        self.send(topic, params, false, None)
     }
 
     /// Like [`EventHub::publish`], but with nobody subscribed the event is
     /// held and handed to the next subscriber of `topic` (returns 0 then).
     #[must_use]
     pub fn publish_or_hold(&self, topic: &str, params: Value) -> usize {
-        self.send(topic, params, true)
+        self.send(topic, params, true, None)
+    }
+
+    /// Publish to observers, counting only listeners that can handle the event.
+    /// Keep it for a matching listener when only observers are connected.
+    #[must_use]
+    pub fn publish_or_hold_for(
+        &self,
+        topic: &str,
+        params: Value,
+        listener: fn(&Value) -> bool,
+    ) -> usize {
+        self.send(topic, params, true, Some(listener))
     }
 
     /// Forget the event held for the next subscriber of `topic`.
@@ -275,17 +295,28 @@ impl EventHub {
             .collect()
     }
 
-    fn send(&self, topic: &str, params: Value, hold: bool) -> usize {
+    fn send(&self, topic: &str, params: Value, hold: bool, listener: Option<Listener>) -> usize {
         let Ok(mut inner) = self.inner.lock() else {
             return 0;
         };
         let env = inner.event(topic, params);
-        let count = inner.bus.subscriber_count(topic);
-        if count == 0 {
-            if hold {
-                inner.held.insert(topic.to_string(), (env, Instant::now()));
-            }
-            return 0;
+        let count = inner
+            .subs
+            .values()
+            .filter(|sub| {
+                sub.topics.iter().any(|t| t == topic)
+                    && listener.is_none_or(|listener| listener(&sub.info.params))
+            })
+            .count();
+        if count == 0 && hold {
+            inner.held.insert(
+                topic.to_string(),
+                HeldEvent {
+                    event: env.clone(),
+                    at: Instant::now(),
+                    listener,
+                },
+            );
         }
         inner.bus.publish(env);
         for sub in inner.subs.values() {
@@ -335,9 +366,13 @@ impl EventHub {
         let now = Instant::now();
         let ttl = inner.hold_ttl;
         for topic in &topics {
-            if let Some((env, at)) = inner.held.remove(topic) {
-                if now.saturating_duration_since(at) <= ttl {
-                    inner.bus.publish(env);
+            let ready = inner.held.get(topic).is_some_and(|held| {
+                now.saturating_duration_since(held.at) > ttl
+                    || held.listener.is_none_or(|listener| listener(&params))
+            });
+            if let Some(held) = ready.then(|| inner.held.remove(topic)).flatten() {
+                if now.saturating_duration_since(held.at) <= ttl {
+                    inner.bus.publish(held.event);
                 }
             }
         }
