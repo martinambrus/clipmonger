@@ -1645,7 +1645,7 @@ fn fix_c3_clip_failure_does_not_hide_a_later_exec_failure() {
             let before = rig.trace();
             rig.push(rx.recv_timeout(Duration::from_secs(2)).expect("exec reply"));
             rig.tick();
-            let message = if code == "unavailable" {
+            let message = if matches!(code, "unavailable" | "denied") {
                 clipmonger_app_ui::strings::text("popup.paste_blocked")
             } else {
                 "exec failed"
