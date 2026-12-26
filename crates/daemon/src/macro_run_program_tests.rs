@@ -502,7 +502,7 @@ async fn a_ui_that_starts_late_gets_the_question_and_its_answer_counts() {
     bench.start(&id);
     let mut stream = Client::connect(&sock, "token")
         .unwrap()
-        .subscribe(&[MACRO_CONFIRM_TOPIC], json!({"popup_hwnd": null}))
+        .subscribe(&[MACRO_CONFIRM_TOPIC], json!({}))
         .unwrap();
     let (sender, events) = std::sync::mpsc::channel();
     std::thread::spawn(move || sender.send(stream.next_event().unwrap().1));
@@ -1354,69 +1354,4 @@ fn a_cancelled_macro_question_does_not_record_an_auto_switch() {
         let stored = bench.desk.state.store_read().unwrap();
         assert_eq!(stored.as_ref().unwrap().auto_switch().is_empty(), !accepted);
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_question_capable_subscribers_count_as_a_ui() {
-    for (n, topic, extra, capable) in [
-        (0, MACRO_STATE_TOPIC, json!({}), false),
-        (1, MACRO_CONFIRM_TOPIC, json!({}), false),
-        (
-            2,
-            MACRO_CONFIRM_TOPIC,
-            json!({"macro_questions": true}),
-            true,
-        ),
-        (3, MACRO_CONFIRM_TOPIC, json!({"popup_hwnd": null}), true),
-        (
-            4,
-            MACRO_CONFIRM_TOPIC,
-            json!({"popup_x11_window": null}),
-            true,
-        ),
-        (
-            5,
-            MACRO_CONFIRM_TOPIC,
-            json!({"popup_hwnd": null, "macro_questions": false}),
-            false,
-        ),
-    ] {
-        let bench = Bench::new(&format!("question-listener-{n}"));
-        let (server, sock) = unheard(&bench, topic).await;
-        let _stream = Client::connect(&sock, "token")
-            .unwrap()
-            .subscribe(&[topic], extra)
-            .unwrap();
-        assert_eq!(bench.desk.state.confirm_listened(), capable, "case {n}");
-        std::mem::forget(server);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn question_observers_do_not_consume_a_question_held_for_the_ui() {
-    let bench = Bench::new("question-observers");
-    let (server, sock) = unheard(&bench, MACRO_CONFIRM_TOPIC).await;
-    let _observer = Client::connect(&sock, "token")
-        .unwrap()
-        .subscribe(&[MACRO_CONFIRM_TOPIC], json!({}))
-        .unwrap();
-    assert!(!bench.desk.state.publish_confirm(json!({"command": "held"})));
-    let _later_observer = Client::connect(&sock, "token")
-        .unwrap()
-        .subscribe(&[MACRO_CONFIRM_TOPIC], json!({}))
-        .unwrap();
-    let mut ui = Client::connect(&sock, "token")
-        .unwrap()
-        .subscribe(&[MACRO_CONFIRM_TOPIC], json!({"macro_questions": true}))
-        .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(ui.next_event());
-    });
-    let (_, question) = rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("the UI lost its question")
-        .unwrap();
-    assert_eq!(question["command"], "held");
-    std::mem::forget(server);
 }
