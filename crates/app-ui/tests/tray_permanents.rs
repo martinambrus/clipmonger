@@ -289,3 +289,37 @@ fn menu_labels_write_out_direction_marks_and_keep_emoji_shapes() {
         ["a<U+200B>b c", "\u{2714}\u{FE0F} Done", cut.as_str()]
     );
 }
+
+#[test]
+fn kept_flags_are_never_split_in_tray_labels() {
+    use clipmonger_app_ui::tray_logic::MENU_LABEL_CHARS;
+
+    for flag in [
+        "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+        "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+    ] {
+        for offset in 0..=7 {
+            let prefix = "x".repeat(MENU_LABEL_CHARS - 1 - offset);
+            let name = format!("{prefix}{flag}{}", "z".repeat(16));
+            let menu = permanents_menu(
+                &[group(&name, false)],
+                &[clip(1, &name, &name)],
+                &HashSet::new(),
+            );
+            let expected = if offset < 7 {
+                format!("{prefix}…")
+            } else {
+                format!("{prefix}{flag}…")
+            };
+            assert_eq!(menu.groups[0].label, expected, "offset={offset}");
+            assert_eq!(menu.groups[0].clips[0].1, expected, "offset={offset}");
+        }
+        let short = permanents_menu(
+            &[group("Work", false)],
+            &[clip(1, "Work", flag)],
+            &HashSet::new(),
+        );
+        assert_eq!(short.groups[0].clips[0].1, flag);
+    }
+}

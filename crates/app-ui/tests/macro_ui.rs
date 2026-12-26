@@ -1104,3 +1104,33 @@ fn sibling_display_keeps_emoji_in_macro_confirmation_names() {
         assert!(rig.shows("✔\u{fe0f} Do<U+202E>ne"), "{:?}", rig.painted());
     }
 }
+
+#[test]
+fn kept_flags_are_never_split_in_macro_menu_labels() {
+    let flag = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+    for sets in [false, true] {
+        for offset in 0..=7 {
+            let mut rig = Rig::new(sets);
+            rig.open();
+            let prefix = "x".repeat(clipmonger_app_ui::plugin_panel::LABEL_CHARS - offset);
+            let name = format!("{prefix}{flag}{}", "z".repeat(16));
+            rig.send(UiEvent::Permanents(json!({"permanents": [{
+                "id": id(3), "group": "Work", "name": name, "kind": "Macro",
+                "body": "[INDEX=i][TOCLIPBOARD=i]", "rev": {"wall_ms": 1, "dev": "d", "ctr": 0}
+            }]})));
+            rig.frame();
+            rig.click("copied text", egui::PointerButton::Secondary);
+            rig.click("Run macro", egui::PointerButton::Primary);
+            let expected = if offset < 7 {
+                format!("{prefix}…")
+            } else {
+                format!("{prefix}{flag}…")
+            };
+            assert!(
+                rig.painted().contains(&expected.as_str()),
+                "sets={sets} offset={offset}: {:?}",
+                rig.painted()
+            );
+        }
+    }
+}
