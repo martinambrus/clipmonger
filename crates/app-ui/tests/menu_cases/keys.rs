@@ -940,3 +940,35 @@ fn keys_of_one_pass_get_their_turns_without_other_events() {
         on(&mut rig, t("popup.transform_trim"), &context);
     }
 }
+
+#[test]
+fn keys_after_the_menu_key_in_its_pass_do_nothing_to_the_list() {
+    for show in both(2) {
+        for after in [Key::Backspace, Key::Enter, Key::Delete] {
+            let context = format!("sets {} {after:?}", show.sets);
+            let mut rig = menu_rig(show);
+            rig.input(egui::Event::Text("Hist".into()));
+            rig.show();
+            let commands = rig.cmds();
+            if commands
+                .iter()
+                .any(|cmd| matches!(cmd, UiCmd::CompactHistory(_)))
+            {
+                answer_rows(&commands, &rig, &[1, 2]);
+            }
+            rig.show();
+            rig.show();
+            let _ = rig.cmds();
+            assert_eq!(rig.app.vm().query, "Hist", "{context}");
+            rig.input(key_event(Key::F10, true, SHIFT));
+            rig.input(key_event(after, true, NONE));
+            rig.input(key_event(after, false, NONE));
+            rig.show();
+            settle(&mut rig);
+            assert_eq!(rig.app.vm().query, "Hist", "{context}");
+            assert_eq!(requests_after(&mut rig), [], "{context}");
+            assert!(rig.is_open(), "{context}");
+            assert!(menu_is_open(&mut rig), "{context}");
+        }
+    }
+}
