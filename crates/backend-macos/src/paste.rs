@@ -473,6 +473,9 @@ impl MacPaste {
                 Error::Denied(reason) if reason == SECURE_INPUT_DENIED => {
                     Error::Denied(SECURE_INPUT_CLIPBOARD.to_string())
                 }
+                Error::Denied(reason) if reason == NEEDS_ACCESSIBILITY => Error::Denied(format!(
+                    "{NEEDS_ACCESSIBILITY}; press Cmd+V to paste the selected clip"
+                )),
                 other => other,
             });
         }
@@ -815,6 +818,21 @@ mod ordinary_tests {
         session::with(|s| {
             assert_eq!(s.clipboard, saved);
             assert_eq!(s.unicode_chunks, 0);
+        });
+    }
+
+    #[test]
+    fn refusal_clipboard_accessibility_offers_manual_paste() {
+        let _guard = session::start(State {
+            front: true,
+            deny_after_write: true,
+            ..State::default()
+        });
+        let error = paste(&MacPaste::new().unwrap()).unwrap_err();
+        assert!(error.to_string().contains("Cmd+V"));
+        session::with(|s| {
+            assert_eq!(s.clipboard[0][0].1, b"test");
+            assert_eq!(s.paste_presses, 0);
         });
     }
 

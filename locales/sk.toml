@@ -1147,3 +1147,4 @@ draft = true
 
 "paste.macos_secure_input" = "je zapnutý zabezpečený vstup (pole hesla alebo Secure Keyboard Entry)"
 "paste.macos_secure_clipboard" = "je zapnutý zabezpečený vstup (pole hesla alebo Secure Keyboard Entry): vložte klip stlačením Cmd+V"
+"paste.macos_accessibility_clipboard" = "potrebné je povolenie Prístupnosť: povoľte Clipmonger v Systémové nastavenia > Súkromie a bezpečnosť > Prístupnosť (macOS 12 a starší: Systémové predvoľby > Bezpečnosť a súkromie > Súkromie > Prístupnosť); vybraný klip vložte stlačením Cmd+V"

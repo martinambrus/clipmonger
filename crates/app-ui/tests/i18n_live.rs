@@ -34,6 +34,7 @@ name = "Skúška"
 "popup.results" = { one = "{count} výsledok", few = "{count} výsledky", other = "{count} výsledkov" }
 "popup.fact_size" = "{zle}"
 "paste.manual" = "Skopírované"
+"paste.macos_accessibility_clipboard" = "Povoľte prístupnosť; vložte klip pomocou Cmd+V"
 "paste.macos_secure_input" = "Zabezpečený vstup"
 "paste.macos_secure_clipboard" = "Vložte klip pomocou Cmd+V"
 "#,
@@ -69,6 +70,10 @@ name = "Skúška"
     assert_eq!(strings::text("popup.searching"), "Searching…");
     assert_eq!(strings::text("paste.manual"), "Skopírované");
     for (id, translated) in [
+        (
+            "paste.macos_accessibility_clipboard",
+            "Povoľte prístupnosť; vložte klip pomocou Cmd+V",
+        ),
         ("paste.macos_secure_input", "Zabezpečený vstup"),
         ("paste.macos_secure_clipboard", "Vložte klip pomocou Cmd+V"),
     ] {
