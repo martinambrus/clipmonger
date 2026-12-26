@@ -9501,10 +9501,13 @@ impl DaemonState {
             .with_select_back(select)
             .with_still(Box::new(plugins::paste_window_kept));
         if let Some(text) = paste_methods::macos_typing_text(selection, payloads, unicode_limit) {
-            foreground
-                .activate(clipmonger_backend_macos::pid_of(&target).unwrap_or_default())
-                .map_err(unavailable)?;
-            paste.type_unicode(text).map_err(unavailable)?;
+            let pid = clipmonger_backend_macos::pid_of(&target).unwrap_or_default();
+            paste_methods::type_macos_text(
+                || foreground.activate(pid),
+                || paste.bring_to_front(pid),
+                || paste.type_unicode(text),
+            )
+            .map_err(unavailable)?;
             paste.select_typed(&target);
         } else {
             // The second write is the restore.
