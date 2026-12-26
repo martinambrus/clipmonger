@@ -12,9 +12,17 @@ fn unavailable<T>() -> Result<T> {
 }
 
 pub(crate) fn type_names() -> Result<TypeNames> {
+    #[cfg(test)]
+    if session::active() {
+        return Ok(crate::mime::test_names());
+    }
     unavailable()
 }
 pub(crate) fn change_count() -> Result<isize> {
+    #[cfg(test)]
+    if session::active() {
+        return Ok(1);
+    }
     unavailable()
 }
 pub(crate) fn types() -> Result<Vec<String>> {
@@ -36,6 +44,10 @@ pub(crate) fn clear() -> Result<()> {
     unavailable()
 }
 pub(crate) fn write(_plan: &WritePlan) -> Result<isize> {
+    #[cfg(test)]
+    if session::active() {
+        return Ok(1);
+    }
     unavailable()
 }
 pub(crate) fn restore(_items: &[Item]) -> Result<isize> {
@@ -51,18 +63,34 @@ pub(crate) fn png_to_tiff(_png: &[u8]) -> Option<Vec<u8>> {
     None
 }
 pub(crate) fn frontmost() -> Option<RunningApp> {
+    #[cfg(test)]
+    if session::active() {
+        return session::frontmost();
+    }
     None
 }
 pub(crate) fn app_for_pid(_pid: i32) -> Option<RunningApp> {
+    #[cfg(test)]
+    if session::active() {
+        return Some(session::app());
+    }
     None
 }
 pub(crate) fn process_exists(_pid: i32) -> bool {
     false
 }
 pub(crate) fn activate(_pid: i32) -> bool {
+    #[cfg(test)]
+    if session::active() {
+        return session::activate();
+    }
     false
 }
 pub(crate) fn accessibility_trusted(_prompt: bool) -> bool {
+    #[cfg(test)]
+    if session::active() {
+        return true;
+    }
     false
 }
 pub(crate) fn secure_input_enabled() -> bool {
@@ -72,24 +100,139 @@ pub(crate) fn held_modifier_flags() -> u64 {
     0
 }
 
-pub(crate) fn post_key(_code: u16, _down: bool, _flags: u64) -> Result<()> {
+pub(crate) fn post_key(code: u16, down: bool, _flags: u64) -> Result<()> {
+    #[cfg(not(test))]
+    let _ = (code, down);
+    #[cfg(test)]
+    if session::active() {
+        session::posted_key(code, down);
+        return Ok(());
+    }
     unavailable()
 }
 pub(crate) fn post_unicode(_units: &[u16]) -> Result<()> {
+    #[cfg(test)]
+    if session::active() {
+        session::posted_unicode();
+        return Ok(());
+    }
     unavailable()
 }
 pub(crate) fn ax_focused_app_pid() -> Option<i32> {
+    #[cfg(test)]
+    if session::active() {
+        return session::focused_pid();
+    }
     None
 }
 
 /// Never made here.
 #[derive(PartialEq)]
-pub struct FocusedWindow(());
+pub struct FocusedWindow(u32);
 
 pub(crate) fn ax_window_frame(_pid: i32) -> crate::window_rect::Frame {
     crate::window_rect::Frame::default()
 }
 
 pub(crate) fn ax_focused_window(_pid: i32) -> Result<Option<FocusedWindow>> {
+    #[cfg(test)]
+    if session::active() {
+        return Ok(session::window());
+    }
     unavailable()
+}
+
+#[cfg(test)]
+pub(crate) mod session {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    pub struct State {
+        pub window: Option<u32>,
+        pub change_on_window_check: bool,
+        pub change_after_input: bool,
+        pub change_after_left: usize,
+        pub window_reads: usize,
+        pub unicode_chunks: usize,
+        pub left_presses: usize,
+        pub paste_presses: usize,
+        pub activations: usize,
+        pub front: bool,
+        pub refuse_activation: bool,
+    }
+
+    thread_local! { static STATE: RefCell<Option<State>> = const { RefCell::new(None) }; }
+
+    pub struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            STATE.with(|s| *s.borrow_mut() = None);
+        }
+    }
+    pub fn start(state: State) -> Guard {
+        STATE.with(|s| *s.borrow_mut() = Some(state));
+        Guard
+    }
+    pub fn active() -> bool {
+        STATE.with(|s| s.borrow().is_some())
+    }
+    pub fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+        STATE.with(|s| f(s.borrow_mut().as_mut().unwrap()))
+    }
+    pub fn app() -> RunningApp {
+        RunningApp {
+            pid: 7,
+            bundle_id: Some("test.editor".into()),
+            executable: None,
+            name: None,
+        }
+    }
+    pub fn focused_pid() -> Option<i32> {
+        with(|s| s.front.then_some(7))
+    }
+    pub fn frontmost() -> Option<RunningApp> {
+        focused_pid().map(|_| app())
+    }
+    pub fn activate() -> bool {
+        with(|s| {
+            s.activations += 1;
+            if !s.refuse_activation {
+                s.front = true;
+            }
+            !s.refuse_activation
+        })
+    }
+    pub fn window() -> Option<FocusedWindow> {
+        with(|s| {
+            s.window_reads += 1;
+            if s.change_on_window_check && s.window_reads > 1 {
+                s.window = Some(2);
+            }
+            s.window.map(FocusedWindow)
+        })
+    }
+    pub fn posted_key(code: u16, down: bool) {
+        with(|s| {
+            if down && code == crate::keys::KVK_V {
+                s.paste_presses += 1;
+            }
+            if down && code == crate::keys::KVK_LEFT {
+                s.left_presses += 1;
+            }
+            if s.change_after_input
+                || (s.change_after_left > 0 && s.left_presses >= s.change_after_left)
+            {
+                s.window = Some(2);
+            }
+        });
+    }
+    pub fn posted_unicode() {
+        with(|s| {
+            s.unicode_chunks += 1;
+            if s.change_after_input {
+                s.window = Some(2);
+            }
+        });
+    }
 }
