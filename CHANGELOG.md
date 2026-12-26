@@ -77,6 +77,10 @@ reserved for the release that passes all seg-11 §5 gates.
   every popup key by pressing the new one, and gives middle click and double
   click an action.
 
+- Shift+F10 or the Menu key opens the menu of the selected clip, of several
+  selected clips or of a permanent group. The arrow keys, Enter and Esc work in
+  it. The popup grows when a menu does not fit.
+
 - Edit a clip's title and text with Ctrl+E or **Edit…**. The search finds
   titles.
 
