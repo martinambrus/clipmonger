@@ -1335,3 +1335,23 @@ fn what_outlives_a_waited_for_program_outside_its_group_ends_too() {
         "a started program was ended"
     );
 }
+
+#[test]
+fn a_cancelled_macro_question_does_not_record_an_auto_switch() {
+    for accepted in [false, true] {
+        let bench = Bench::new(if accepted { "switch-yes" } else { "switch-no" });
+        let mut config = bench.desk.state.config.lock().unwrap().clone();
+        config.popup.auto_switch = true;
+        bench.desk.state.set_config(config);
+        world(&bench.desk.world).program = Some("editor".into());
+        let id = bench.desk.create("[RUN]true[ENDRUN]text");
+        bench.ui.say(&[accepted]);
+        assert_eq!(bench.exec(&id), if accepted { DONE } else { NOT_ALLOWED });
+        assert_eq!(
+            bench.desk.state.auto_switch_group(Some("editor")),
+            accepted.then(|| "Work".into())
+        );
+        let stored = bench.desk.state.store_read().unwrap();
+        assert_eq!(stored.as_ref().unwrap().auto_switch().is_empty(), !accepted);
+    }
+}
