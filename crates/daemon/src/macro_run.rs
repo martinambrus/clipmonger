@@ -1178,12 +1178,14 @@ impl Run {
         let (refused, result, restored) = state.keeping_refusal(|| {
             let begun = self.begin(program, name);
             let refused = begun.as_ref().err().copied();
+            let reached = matches!(begun, Ok(Ok(())));
             let result = begun
                 .unwrap_or(Err(Stop::Cancelled))
                 .and_then(|()| macrolib::run(program, &mut self, &Limits::default()))
                 .and_then(|()| self.run_script(program));
-            // A later alert can still stop a run that already delivered text.
-            if !matches!(result, Err(Stop::Cancelled)) {
+            // A later alert can still stop a run that already delivered text,
+            // and a run that never reached its window pasted nothing.
+            if reached && !matches!(result, Err(Stop::Cancelled)) {
                 if let Some(exe) = self.target.as_ref().and_then(|target| target.program()) {
                     self.state.remember_group_paste(clip, exe);
                 }

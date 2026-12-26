@@ -594,6 +594,24 @@ fn a_script_does_not_let_the_text_press_one_of_our_hotkeys() {
 }
 
 #[test]
+fn a_macro_that_never_reaches_its_window_records_no_auto_switch() {
+    let rig = Rig::new("js-ready-switch");
+    let mut config = rig.desk.state.config.lock().unwrap().clone();
+    config.popup.auto_switch = true;
+    rig.desk.state.set_config(config);
+    {
+        let mut world = world(&rig.desk.world);
+        world.program = Some("editor".into());
+        world.fail_ready = true;
+    }
+    let id = rig.make("text", "paste('later')", true);
+    rig.say(&[true]);
+    let said = rig.exec(&id);
+    assert_ne!(said.last().map(String::as_str), Some("done"), "{said:?}");
+    assert_eq!(rig.desk.state.auto_switch_group(Some("editor")), None);
+}
+
+#[test]
 fn a_cancelled_script_alert_does_not_record_an_auto_switch() {
     for (n, body, accepted, script, expected, recorded) in [
         (

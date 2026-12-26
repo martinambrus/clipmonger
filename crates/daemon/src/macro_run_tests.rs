@@ -35,6 +35,8 @@ struct World {
     note_returns: bool,
     /// Log each time the window is made ready.
     note_ready: bool,
+    /// The window cannot be made ready (focus lost before the first step).
+    fail_ready: bool,
     /// Set for a window that tells: it has a paste once asked this often.
     reads_after: Option<u32>,
     /// A target that never puts the clipboard back.
@@ -100,6 +102,9 @@ impl MacroTarget for Fake {
         let mut world = world(&self.0);
         if world.note_ready {
             world.note("ready".to_string());
+        }
+        if world.fail_ready {
+            return Err(StepError::Focus);
         }
         Ok(())
     }
