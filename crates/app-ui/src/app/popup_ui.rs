@@ -999,6 +999,7 @@ impl PopupApp {
         // The keys of a pass with a menu are the menu's, and so is the Enter
         // that it makes up for a submenu button.
         let had_menu = self.menu.is_open();
+        let menu_pointer = self.menu.owns_pointer(ui.ctx());
         if had_menu {
             self.last_row_click = None;
         }
@@ -1555,7 +1556,7 @@ impl PopupApp {
         // A click outside an open menu only closes it. egui also hands it to
         // the widget beneath, and the menu's own entries are none of these.
         // Keyboard and accessibility activation has no pointer click.
-        if had_menu
+        if (had_menu || menu_pointer)
             && ui.input(|input| {
                 input.pointer.primary_clicked()
                     || input.pointer.button_clicked(egui::PointerButton::Middle)

@@ -353,6 +353,7 @@ impl Open {
 #[derive(Debug, Default)]
 pub(super) struct Menu {
     open: Option<Open>,
+    pointer_down: bool,
     /// Tells one opening from the next.
     serial: u64,
     /// The Enter that chose an entry is still down: its repeats do nothing.
@@ -369,6 +370,16 @@ impl Menu {
 
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// A press made with a menu open keeps its release, even if its row goes.
+    pub(super) fn owns_pointer(&mut self, ctx: &egui::Context) -> bool {
+        let owned = self.pointer_down;
+        self.pointer_down = ctx.input(|input| {
+            (input.pointer.primary_down() || input.pointer.button_down(egui::PointerButton::Middle))
+                && (owned || self.is_open())
+        });
+        owned || self.pointer_down
     }
 
     /// Take an entry that was just drawn; whether it was chosen. `key` tells
