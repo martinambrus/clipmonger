@@ -128,7 +128,14 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             if entry.file_type().unwrap().is_dir() {
                 folders.push(path);
             } else {
-                found.insert(path.clone(), std::fs::read(&path).unwrap());
+                // A running log holds its empty lock file locked, which
+                // Windows will not let anyone read; it holds no bytes anyway.
+                let bytes = if entry.metadata().unwrap().len() == 0 {
+                    Vec::new()
+                } else {
+                    std::fs::read(&path).unwrap()
+                };
+                found.insert(path.clone(), bytes);
             }
         }
     }
