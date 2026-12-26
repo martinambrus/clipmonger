@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::machine::{absolute, physical, place, Action, Button, Input, Point, ReplayKind, Step};
+use super::shutdown::{Message, Read};
 use super::{look, Core, Desktop, Event, Fronted, Held, Press};
 use crate::window_rect::SHELL_CLASSES;
 
@@ -123,34 +124,38 @@ fn metric(index: SYSTEM_METRICS_INDEX) -> i32 {
     unsafe { GetSystemMetrics(index) }
 }
 
-/// Keep dispatching hook callbacks without blocking the shutdown deadline.
-fn read_message(msg: &mut MSG, stopping: bool, events: &impl Fn(Event)) {
-    super::shutdown::message(
+fn message(msg: &MSG) -> Read {
+    Read::Message(match msg.message {
+        WM_STOP => Message::Stop,
+        WM_TIMER => Message::Timer(msg.wParam),
+        _ => Message::Run,
+    })
+}
+
+fn read_message(msg: &mut MSG, stopping: bool, events: &impl Fn(Event)) -> Message {
+    super::shutdown::pump(
         stopping,
         msg,
         |msg| {
             // SAFETY: `msg` is writable. The hook callback runs inside this call.
-            let got = unsafe { GetMessageW(msg, null_mut(), 0, 0) };
-            if got <= 0 {
-                if got < 0 {
-                    events(Event::Failed {
-                        operation: "message_loop",
-                        class: "failed",
-                    });
-                }
-                // Quit must hand back pending input through the same pump.
-                msg.message = WM_STOP;
+            match unsafe { GetMessageW(msg, null_mut(), 0, 0) } {
+                0 => Read::End,
+                n if n < 0 => Read::Failed,
+                _ => message(msg),
             }
         },
         |msg| {
             // SAFETY: `msg` is writable. Peek also dispatches hook callbacks,
             // even when there is no posted message to retrieve.
             if unsafe { PeekMessageW(msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
-                msg.message = WM_RUN;
-                thread::sleep(Duration::from_millis(1));
+                Read::Empty
+            } else {
+                message(msg)
             }
         },
-    );
+        || thread::sleep(Duration::from_millis(1)),
+        events,
+    )
 }
 
 fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static str>>) {
@@ -182,21 +187,20 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
     let mut stopping: Option<Instant> = None;
     let mut replay_reported = false;
     loop {
-        read_message(&mut msg, stopping.is_some(), events);
-        match msg.message {
-            WM_TIMER => {
+        match read_message(&mut msg, stopping.is_some(), events) {
+            Message::Timer(elapsed_id) => {
                 if let Some((id, press)) = timer {
-                    if msg.wParam == id {
+                    if elapsed_id == id {
                         kill(&mut timer);
                         with_core(|core| core.delay_elapsed(press));
                     }
                 }
             }
-            WM_STOP => {
+            Message::Stop => {
                 stopping.get_or_insert_with(Instant::now);
                 with_core(Core::stop);
             }
-            _ => {}
+            Message::Run => {}
         }
         // Injected input reaches the hook later through this thread's message
         // loop, after SendInput returns (LowLevelMouseProc delivery).
