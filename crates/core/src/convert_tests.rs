@@ -15,6 +15,9 @@ const PASS: &str = "correct horse";
 const TEXT: &str = "text/plain;charset=utf-8";
 const CHILD: &str = "CLIPMONGER_TEST_CONVERT";
 
+#[path = "restore_encrypted_tests.rs"]
+mod restore;
+
 const ENCRYPT_STEPS: [Step; 20] = [
     Step::Journal,
     Step::KeyFile,

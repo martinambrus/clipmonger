@@ -193,6 +193,17 @@ pub(crate) enum Step {
     RemoveKey,
     RemoveHotkeys,
     RemoveJournal,
+    RestoreStaged,
+    RestoreBuilt,
+    RestorePruned,
+    RestoreClosed,
+    RestoreKept,
+    RestoreSwapped,
+    RestoreSettled,
+    RestoreKeyPlaced,
+    RestoreHistoryPlaced,
+    RestoreStubWritten,
+    RestoreCommitted,
 }
 
 #[cfg(test)]
@@ -235,6 +246,9 @@ macro_rules! step {
         }
     }};
 }
+
+#[path = "restore_encrypted.rs"]
+pub(super) mod restore_encrypted;
 
 /// Look at what turning encryption on in `profile` would take. Writes nothing
 /// and opens no database.

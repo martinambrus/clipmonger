@@ -53,6 +53,12 @@ pub enum CoreError {
     /// The key does not open the encrypted history.
     #[error("wrong key or damaged history")]
     WrongKey,
+    /// An encrypted backup was to be restored without its passphrase.
+    #[error("the backup is encrypted and needs its passphrase")]
+    PassphraseRequired,
+    /// The passphrase does not open the backup.
+    #[error("wrong passphrase")]
+    WrongPassphrase,
     /// I/O failure.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
@@ -73,6 +79,8 @@ impl CoreError {
             Self::Locked => "locked",
             Self::Refused { .. } => "history_refused",
             Self::WrongKey => "wrong_key",
+            Self::PassphraseRequired => "passphrase_required",
+            Self::WrongPassphrase => "wrong_passphrase",
             Self::Io(_) => "io",
         }
     }

@@ -525,33 +525,6 @@ fn an_older_version_refuses_the_stub_untouched() {
     assert_eq!(files(&profile), before);
 }
 
-#[test]
-fn backup_and_restore_of_an_encrypted_history_are_refused() {
-    let dir = TestDir::new();
-    let source = dir.profile("source");
-    let plain = Store::open(&source).unwrap();
-    let archive = dir.0.join("plain.zip");
-    plain.backup_zip(&archive).unwrap();
-    drop(plain);
-
-    let profile = dir.profile("p");
-    let (store, _) = encrypted(&profile);
-    let target = dir.0.join("encrypted.zip");
-    let error = store.backup_zip(&target).unwrap_err();
-    assert!(matches!(error, CoreError::Unsupported { .. }), "{error:?}");
-    assert!(!target.exists());
-    let before = files(&profile);
-    for error in [
-        Store::restore_zip(&archive, &profile).unwrap_err(),
-        Store::prepare_restore(&archive, &profile)
-            .map(drop)
-            .unwrap_err(),
-    ] {
-        assert!(matches!(error, CoreError::Unsupported { .. }), "{error:?}");
-    }
-    assert_eq!(files(&profile), before);
-}
-
 /// Plant what every sweep of a plain history takes: the rows, and files that
 /// belong to a plain history lying beside the encrypted one.
 fn plant_sweepable(store: &Store) {

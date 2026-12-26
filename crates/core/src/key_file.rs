@@ -138,10 +138,18 @@ pub fn open(path: &Path, passphrase: &SecretString) -> Result<DataKey, KeyFileEr
     if sealed.len() as u64 > MAX_FILE {
         return Err(KeyFileError::Damaged);
     }
+    open_sealed(&sealed, passphrase)
+}
+
+/// [`open`], of the content of a key file.
+pub(crate) fn open_sealed(
+    sealed: &[u8],
+    passphrase: &SecretString,
+) -> Result<DataKey, KeyFileError> {
     let mut identity = age::scrypt::Identity::new(passphrase.clone());
     identity.set_max_work_factor(MAX_WORK_FACTOR);
     // age's own error text is dropped: only the kind is passed on.
-    let payload = age::decrypt(&identity, &sealed).map_err(|error| match error {
+    let payload = age::decrypt(&identity, sealed).map_err(|error| match error {
         age::DecryptError::DecryptionFailed => KeyFileError::WrongPassphrase,
         age::DecryptError::ExcessiveWork { .. } => KeyFileError::TooCostly,
         _ => KeyFileError::Damaged,
