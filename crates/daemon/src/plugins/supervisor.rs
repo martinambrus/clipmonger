@@ -1,6 +1,7 @@
 //! One thread per enabled plugin: it starts the program, speaks the protocol
 //! on its pipes, holds it to its limits and starts it again after a crash.
 
+use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStderr, ChildStdin, ChildStdout};
@@ -257,6 +258,9 @@ impl Supervisor {
             events: None,
             pending_capture: None,
         };
+        if let Some(daemon) = self.state.upgrade() {
+            talk.writer.attach(&daemon);
+        }
         {
             let mut run = lock(&self.run);
             run.writer = Some(talk.writer.clone());
@@ -342,6 +346,9 @@ impl Supervisor {
 
     /// One line from the program. The error is why it must be stopped.
     fn frame(&self, talk: &mut Talk, line: &[u8]) -> Result<(), &'static str> {
+        if let Some(daemon) = self.state.upgrade() {
+            talk.writer.attach(&daemon);
+        }
         if talk.window.elapsed() >= self.limits.request_window {
             talk.window = Instant::now();
             talk.requests = 0;
@@ -362,12 +369,23 @@ impl Supervisor {
         }
         let method = frame.method.as_deref().unwrap_or_default();
         if talk.hello {
+            let history = matches!(method, "history.get" | "history.list")
+                .then(|| talk.writer.history_epoch());
             let params = frame.params.unwrap_or_else(|| json!({}));
             let outcome = self.request(talk, method, params);
+            #[cfg(test)]
+            if matches!(method, "history.get" | "history.list") && outcome.is_ok() {
+                if let Some(daemon) = self.state.upgrade() {
+                    let hook = lock(&daemon.plugins.reply_hook).take();
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                }
+            }
             if outcome.as_ref().is_err_and(|error| error.code == "denied") {
                 self.count_denial(talk, method)?;
             }
-            return talk.reply(frame.id, outcome);
+            return talk.reply_history(frame.id, outcome, history);
         }
         if method != "hello" {
             return talk.reply(
@@ -413,27 +431,44 @@ impl Supervisor {
         let Some(daemon) = self.state.upgrade() else {
             return;
         };
+        talk.writer.attach(&daemon);
+        if daemon.history_locked() {
+            return;
+        }
         let reader = talk.permissions.contains(&Permission::ClipsRead);
         for _ in 0..READ_QUEUE {
-            let Some(id) = talk
-                .pending_capture
-                .take()
+            let epoch = talk.writer.history_epoch();
+            let retry = talk.writer.retry_capture();
+            let Some(id) = retry
+                .or_else(|| talk.pending_capture.take())
                 .or_else(|| talk.events.as_ref()?.try_recv().ok())
             else {
                 break;
             };
             if !talk.writer.capture_room() {
-                talk.pending_capture = Some(id);
+                if retry.is_none() {
+                    talk.pending_capture = Some(id);
+                }
                 break;
             }
             let params = match views::captured(&daemon, id, reader) {
                 Ok(Some(params)) => params,
-                Ok(None) => continue,
+                Ok(None) => {
+                    if retry.is_some() {
+                        talk.writer.discard_retry(id);
+                    }
+                    continue;
+                }
                 Err(error) if matches!(error.code.as_str(), "locked" | "unavailable") => {
-                    talk.pending_capture = Some(id);
+                    if retry.is_none() {
+                        talk.pending_capture = Some(id);
+                    }
                     break;
                 }
                 Err(error) => {
+                    if retry.is_some() {
+                        talk.writer.discard_retry(id);
+                    }
                     crate::daemon_runtime_emit(
                         clipmonger_core::runtime_log::Severity::Warn,
                         "plugin.capture_failed",
@@ -442,8 +477,10 @@ impl Supervisor {
                     continue;
                 }
             };
-            if !talk.event("clip.captured", params) {
-                talk.pending_capture = Some(id);
+            if !talk.capture(id, params, epoch, retry.is_some()) {
+                if retry.is_none() {
+                    talk.pending_capture = Some(id);
+                }
                 break;
             }
         }
@@ -470,14 +507,32 @@ impl Talk {
     }
 
     fn reply(&self, id: String, outcome: Result<Value, IpcError>) -> Result<(), &'static str> {
+        self.reply_history(id, outcome, None)
+    }
+
+    fn reply_history(
+        &self,
+        id: String,
+        outcome: Result<Value, IpcError>,
+        history: Option<usize>,
+    ) -> Result<(), &'static str> {
+        let history = history.filter(|_| outcome.is_ok());
         let (result, error) = match outcome {
             Ok(result) => (Some(result), None),
             Err(error) => (None, Some(error)),
         };
-        let mut frame = envelope(id, FrameKind::Res);
+        let mut frame = envelope(id.clone(), FrameKind::Res);
         frame.result = result;
         frame.error = error;
-        if self.send(&frame) {
+        let sent = if let Some(epoch) = history {
+            line(&frame).is_some_and(|bytes| {
+                self.writer
+                    .enqueue(bytes, false, HistoryLine::Reply(id), epoch, false)
+            })
+        } else {
+            self.send(&frame)
+        };
+        if sent {
             Ok(())
         } else {
             Err("stopped_reading")
@@ -491,6 +546,17 @@ impl Talk {
         frame.method = Some(method.into());
         frame.params = Some(params);
         line(&frame).is_some_and(|line| self.writer.send(line, true))
+    }
+
+    fn capture(&mut self, id: uuid::Uuid, params: Value, epoch: usize, retry: bool) -> bool {
+        self.sent += 1;
+        let mut frame = envelope(format!("d{}", self.sent), FrameKind::Event);
+        frame.method = Some("clip.captured".into());
+        frame.params = Some(params);
+        line(&frame).is_some_and(|bytes| {
+            self.writer
+                .enqueue(bytes, true, HistoryLine::Capture(id), epoch, retry)
+        })
     }
 
     /// Lets the daemon notice a program that no longer reads.
@@ -557,6 +623,83 @@ fn read_lines(from: ChildStdout, most: usize) -> std::io::Result<Reading> {
     Ok((lines, thread))
 }
 
+/// Queued history frames share the lock boundary with their senders. A
+/// generation also rejects replies built before a lock and queued after it.
+#[derive(Default)]
+pub(super) struct Outputs {
+    epoch: AtomicUsize,
+    queues: Mutex<Vec<Weak<Mutex<WriterState>>>>,
+}
+
+impl Outputs {
+    pub(super) fn forget_history(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        lock(&self.queues).retain(|queue| {
+            let Some(queue) = queue.upgrade() else {
+                return false;
+            };
+            let mut queue = lock(&queue);
+            let mut retry = VecDeque::new();
+            queue.lines.retain(|line| {
+                let Some(line) = line.upgrade() else {
+                    return false;
+                };
+                let mut line = lock(&line);
+                match &line.history {
+                    HistoryLine::Public => return true,
+                    HistoryLine::Reply(id) => {
+                        let replacement = locked_reply(id);
+                        line.forget_bytes();
+                        line.bytes = Some(replacement);
+                    }
+                    HistoryLine::Capture(id) => {
+                        retry.push_back(*id);
+                        line.forget_bytes();
+                    }
+                }
+                line.history = HistoryLine::Public;
+                true
+            });
+            // Frames in the writer precede both earlier retries that have
+            // not been admitted yet and the supervisor's pending id.
+            retry.append(&mut queue.retry);
+            queue.retry = retry;
+            true
+        });
+    }
+}
+
+fn locked_reply(id: &str) -> Vec<u8> {
+    let mut reply = envelope(id.into(), FrameKind::Res);
+    reply.error = Some(crate::history_lock::locked_error());
+    line(&reply).expect("a locked reply is serializable")
+}
+
+#[derive(Default)]
+struct WriterState {
+    lines: Vec<Weak<Mutex<QueuedPayload>>>,
+    retry: VecDeque<uuid::Uuid>,
+}
+
+enum HistoryLine {
+    Public,
+    Reply(String),
+    Capture(uuid::Uuid),
+}
+
+struct QueuedPayload {
+    bytes: Option<Vec<u8>>,
+    history: HistoryLine,
+}
+
+impl QueuedPayload {
+    fn forget_bytes(&mut self) {
+        if let Some(mut bytes) = self.bytes.take() {
+            bytes.fill(0);
+        }
+    }
+}
+
 /// Captures use at most half the writer's slots, including the line blocked
 /// on the pipe, so replay cannot crowd out replies or user invocations.
 #[derive(Clone)]
@@ -564,11 +707,21 @@ struct Writer {
     sender: SyncSender<QueuedLine>,
     queued: Arc<AtomicUsize>,
     capacity: usize,
+    state: Arc<Mutex<WriterState>>,
+    daemon: Weak<DaemonState>,
 }
 
 struct QueuedLine {
-    bytes: Vec<u8>,
+    payload: Arc<Mutex<QueuedPayload>>,
     queued: Arc<AtomicUsize>,
+}
+
+impl QueuedLine {
+    fn take_bytes(&self) -> Option<Vec<u8>> {
+        let mut payload = lock(&self.payload);
+        payload.history = HistoryLine::Public;
+        payload.bytes.take()
+    }
 }
 
 impl Drop for QueuedLine {
@@ -585,9 +738,39 @@ impl Writer {
                 sender,
                 queued: Arc::new(AtomicUsize::new(0)),
                 capacity,
+                state: Arc::new(Mutex::new(WriterState::default())),
+                daemon: Weak::new(),
             },
             receiver,
         )
+    }
+
+    fn attach(&mut self, daemon: &Arc<DaemonState>) {
+        let weak = Arc::downgrade(daemon);
+        if self.daemon.ptr_eq(&weak) {
+            return;
+        }
+        self.daemon = weak;
+        let mut queues = lock(&daemon.plugins.outputs.queues);
+        queues.retain(|queue| queue.strong_count() != 0);
+        queues.push(Arc::downgrade(&self.state));
+    }
+
+    fn history_epoch(&self) -> usize {
+        self.daemon.upgrade().map_or(0, |daemon| {
+            daemon.plugins.outputs.epoch.load(Ordering::SeqCst)
+        })
+    }
+
+    fn retry_capture(&self) -> Option<uuid::Uuid> {
+        lock(&self.state).retry.front().copied()
+    }
+
+    fn discard_retry(&self, id: uuid::Uuid) {
+        let mut state = lock(&self.state);
+        if let Some(at) = state.retry.iter().position(|pending| *pending == id) {
+            state.retry.remove(at);
+        }
     }
 
     fn capture_room(&self) -> bool {
@@ -595,15 +778,51 @@ impl Writer {
     }
 
     fn send(&self, bytes: Vec<u8>, capture: bool) -> bool {
+        self.enqueue(bytes, capture, HistoryLine::Public, 0, false)
+    }
+
+    fn enqueue(
+        &self,
+        mut bytes: Vec<u8>,
+        capture: bool,
+        mut history: HistoryLine,
+        epoch: usize,
+        retry: bool,
+    ) -> bool {
+        let mut state = lock(&self.state);
+        if !matches!(history, HistoryLine::Public) {
+            let available = self.daemon.upgrade().is_some_and(|daemon| {
+                !daemon.history_locked()
+                    && epoch == daemon.plugins.outputs.epoch.load(Ordering::SeqCst)
+            });
+            if !available {
+                bytes.fill(0);
+                match &history {
+                    HistoryLine::Reply(id) => bytes = locked_reply(id),
+                    _ => return false,
+                }
+                history = HistoryLine::Public;
+            }
+        }
         let count = self.queued.fetch_add(1, Ordering::SeqCst);
+        let payload = Arc::new(Mutex::new(QueuedPayload {
+            bytes: Some(bytes),
+            history,
+        }));
         let line = QueuedLine {
-            bytes,
+            payload: Arc::clone(&payload),
             queued: Arc::clone(&self.queued),
         };
         if capture && count >= self.capacity.min(WRITE_QUEUE / 2) {
             return false;
         }
-        self.sender.try_send(line).is_ok()
+        state.lines.retain(|line| line.strong_count() != 0);
+        state.lines.push(Arc::downgrade(&payload));
+        let sent = self.sender.try_send(line).is_ok();
+        if sent && retry {
+            state.retry.pop_front();
+        }
+        sent
     }
 }
 
@@ -617,7 +836,10 @@ fn write_lines(
         .name("plugin-input".into())
         .spawn(move || {
             for line in receiver {
-                if to.write_all(&line.bytes).and_then(|()| to.flush()).is_err() {
+                let Some(bytes) = line.take_bytes() else {
+                    continue;
+                };
+                if to.write_all(&bytes).and_then(|()| to.flush()).is_err() {
                     failed.store(true, Ordering::SeqCst);
                     break;
                 }

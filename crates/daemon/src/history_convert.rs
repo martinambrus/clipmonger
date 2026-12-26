@@ -521,6 +521,7 @@ impl DaemonState {
         {
             let _ingest = self.lock_capture_ingest();
             self.history_lock.locked.store(true, Ordering::SeqCst);
+            self.forget_plugin_history();
         }
         let spawned = std::thread::Builder::new()
             .name("encryption".into())

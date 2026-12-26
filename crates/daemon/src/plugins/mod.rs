@@ -76,8 +76,11 @@ pub(crate) struct Plugins {
     #[cfg(test)]
     windows: Mutex<Option<grant::Windows>>,
     listeners: gate::Listeners,
+    outputs: supervisor::Outputs,
     #[cfg(test)]
     capture_reads: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    reply_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Held for a look or a change only, never across file or process work.
@@ -227,6 +230,10 @@ fn source_id(source: &Path) -> Option<String> {
 }
 
 impl DaemonState {
+    pub(crate) fn forget_plugin_history(&self) {
+        self.plugins.outputs.forget_history();
+    }
+
     fn plugin_folder(&self) -> PathBuf {
         self.profile_path().join("plugins")
     }

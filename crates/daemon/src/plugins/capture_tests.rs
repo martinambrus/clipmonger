@@ -66,7 +66,7 @@ fn held_capture_delivery_retries_a_full_plugin_writer() {
             assert!(Instant::now() < deadline);
             std::thread::yield_now();
         };
-        let frame: Envelope = serde_json::from_slice(&bytes.bytes).unwrap();
+        let frame: Envelope = serde_json::from_slice(&bytes.take_bytes().unwrap()).unwrap();
         assert_eq!(frame.method.as_deref(), Some("clip.captured"));
         assert_eq!(frame.params.unwrap()["id"], json!(expected));
     }
@@ -143,7 +143,7 @@ fn a_request_during_a_slow_two_hundred_capture_replay_keeps_running() {
     while received.len() < captured.len() || !replied {
         supervisor.tell_captures(&mut talk);
         if let Ok(bytes) = written.try_recv() {
-            let frame: Envelope = serde_json::from_slice(&bytes.bytes).unwrap();
+            let frame: Envelope = serde_json::from_slice(&bytes.take_bytes().unwrap()).unwrap();
             if frame.id == "during-replay" {
                 assert!(frame.error.is_none());
                 assert!(frame.result.unwrap().get("monitoring_paused").is_some());
@@ -238,7 +238,7 @@ fn a_missing_blob_does_not_block_later_plugin_captures() {
         .written
         .try_recv()
         .expect("an unreadable clip must not block later captures");
-    let frame: Envelope = serde_json::from_slice(&bytes.bytes).unwrap();
+    let frame: Envelope = serde_json::from_slice(&bytes.take_bytes().unwrap()).unwrap();
     assert_eq!(frame.params.unwrap()["id"], json!(healthy));
     assert!(rig.talk.pending_capture.is_none());
     assert!(rig.written.try_recv().is_err());
@@ -272,7 +272,7 @@ fn a_stalled_plugin_does_not_reread_pending_capture_text() {
     );
     let mut received = Vec::new();
     while let Ok(bytes) = rig.written.try_recv() {
-        let frame: Envelope = serde_json::from_slice(&bytes.bytes).unwrap();
+        let frame: Envelope = serde_json::from_slice(&bytes.take_bytes().unwrap()).unwrap();
         received.push(frame.params.unwrap()["id"].clone());
     }
     assert_eq!(received.last(), Some(&json!(pending)));
