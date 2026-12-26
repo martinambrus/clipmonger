@@ -26,6 +26,16 @@ pub struct Held {
     pub window: Option<i64>,
 }
 
+/// What came of bringing the window under a hold to the front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fronted {
+    InFront,
+    /// Windows kept another window in front.
+    Refused,
+    /// The desktop or a taskbar: no program to paste into.
+    Shell,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Held(Held),

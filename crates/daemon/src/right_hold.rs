@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use clipmonger_backend_windows::right_hold::Event;
+use clipmonger_backend_windows::right_hold::{Event, Fronted};
 use clipmonger_core::config::PopupConfig;
 
 use crate::DaemonState;
@@ -26,7 +26,7 @@ pub(crate) type Install =
     Box<dyn FnMut(Duration, Box<dyn Fn(Event) + Send>) -> Result<Guard, &'static str> + Send>;
 
 /// Brings a window to the front; one already there stays.
-pub(crate) type Front = Box<dyn FnMut(i64) -> bool + Send>;
+pub(crate) type Front = Box<dyn FnMut(i64) -> Fronted + Send>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Settings {
@@ -96,8 +96,8 @@ impl DaemonState {
                     install(delay, events).map(|hook| Box::new(hook) as Guard)
                 }),
                 Box::new(bring_to_front),
-                |state, (x, y)| {
-                    state.trigger_popup(crate::popup::PopupSource::Hold(x, y));
+                |state, at, refused| {
+                    state.trigger_hold_popup(at, refused);
                 },
             );
         }
@@ -112,7 +112,7 @@ impl DaemonState {
         self: &Arc<Self>,
         install: Install,
         front: Front,
-        fire: impl Fn(&DaemonState, (i32, i32)) + Send + 'static,
+        fire: impl Fn(&DaemonState, (i32, i32), Option<i64>) + Send + 'static,
     ) {
         let (messages, inbox) = std::sync::mpsc::channel();
         // Held while the config is read, so that a change cannot slip between
@@ -142,7 +142,7 @@ fn run(
     state: &Weak<DaemonState>,
     mut install: Install,
     mut front: Front,
-    fire: impl Fn(&DaemonState, (i32, i32)),
+    fire: impl Fn(&DaemonState, (i32, i32), Option<i64>),
 ) {
     let mut settings = Settings::default();
     let mut hook: Option<Guard> = None;
@@ -171,15 +171,15 @@ fn run(
             }
             // A hold reported just before the setting went off opens nothing.
             Message::Hook(Event::Held(held)) if hook.is_some() => {
-                // The popup takes the window in front as its paste target, so
-                // a refused activation needs nothing here.
-                if let Some(window) = held.window {
-                    front(window);
-                }
+                // In front, or nothing to paste into there: the popup takes
+                // the window in front as its paste target.
+                let refused = held
+                    .window
+                    .filter(|&window| front(window) == Fronted::Refused);
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                fire(&state, (held.x, held.y));
+                fire(&state, (held.x, held.y), refused);
             }
             Message::Hook(Event::Held(_)) => {}
             Message::Hook(Event::Failed { operation, class }) => {

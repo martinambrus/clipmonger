@@ -31,7 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::machine::{absolute, physical, Action, Button, Input, Point, Step};
-use super::{look, Core, Desktop, Event, Held, Press};
+use super::{look, Core, Desktop, Event, Fronted, Held, Press};
 use crate::window_rect::SHELL_CLASSES;
 
 /// Marks the events the hook thread injects ("RHLD").
@@ -87,15 +87,19 @@ pub fn install(
     }
 }
 
-/// True when the window is in front. The desktop and the taskbars are refused:
-/// they are no program to open over.
+/// The desktop and the taskbars are left alone: they are no program to open
+/// over.
 #[must_use]
-pub fn bring_to_front(window: i64) -> bool {
+pub fn bring_to_front(window: i64) -> Fronted {
     let class = crate::sys::window_class(&PlatformHandle::WinHwnd(window));
     if SHELL_CLASSES.contains(&class.as_str()) {
-        return false;
+        return Fronted::Shell;
     }
-    crate::sys::activate_window(window as HWND)
+    if crate::sys::activate_window(window as HWND) {
+        Fronted::InFront
+    } else {
+        Fronted::Refused
+    }
 }
 
 impl Drop for Hook {
