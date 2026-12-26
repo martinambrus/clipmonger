@@ -10660,3 +10660,86 @@ test('t65 fix1 item1 pin: pasting the newest captured clip with owner signals ne
         f.relay.stop();
     }
 });
+test('t65 fix1 item2 interruption preserves the report key of a failed password skip', async () => {
+    const f = fixture(true);
+    let release = () => { };
+    try {
+        mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+        textRead = done => done(null);
+        f.fail();
+        await f.poll();
+        assert.equal(f.frames.length, 1);
+        const reportKey = f.frames[0].params.report_key;
+        textRead = done => { release = done; };
+        const pending = f.poll();
+        await Promise.resolve();
+        f.relay.stop();
+        release(null);
+        await pending;
+        f.recover();
+        textRead = done => done(null);
+        f.relay.start();
+        await f.poll();
+        assert.equal(f.frames.length, 2, 'the interrupted observation retries the original skip');
+        assert.equal(f.frames[1].params.report_key, reportKey, 'a lost reply must not count the same password twice');
+        assert.equal(f.relay.pendingSensitive, null, 'the promoted observation leaves no second pending skip');
+    }
+    finally {
+        release(null);
+        f.relay.stop();
+    }
+});
+for (const state of ['daemon-down', 'paused', 'config-pending']) {
+    test(`t65 fix1 item2 interrupted skip keeps reading and survives a later password while ${state}`, async () => {
+        const f = fixture();
+        const ipc = f.relay.ipc;
+        const memory = f.relay.privacyMemory;
+        const firstToken = f.relay.clipboardToken();
+        try {
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            textRead = done => {
+                if (state === 'daemon-down')
+                    f.connection.state = 'Degraded';
+                if (state === 'paused')
+                    f.connection.capturePaused = true;
+                if (state === 'config-pending')
+                    ipc.captureReady = false;
+                ownerChanged();
+                done(null);
+            };
+            await f.poll();
+            assert.equal(f.frames.length, 0, 'delivery waits for readiness');
+            const secondToken = f.relay.clipboardToken();
+            text = 'synthetic outage password';
+            textRead = done => done(text);
+            const before = textReads;
+            await f.poll();
+            assert.equal(textReads, before + 1, 'a pending interrupted skip must not stop identity reads');
+            assert.equal(memory.sensitiveTexts.length, 1, 'the outage password identity is remembered');
+            assert.equal(f.frames.length, 0, 'neither skip is delivered while unavailable');
+            f.connection.state = 'Ready';
+            f.connection.recordSuccess();
+            ipc.captureReady = true;
+            await f.poll();
+            await f.poll();
+            await f.poll();
+            const reports = f.frames.map(frame => frame.params);
+            assert.equal(reports.filter(report => report.event.sensitive).length, 2, 'both private observations survive');
+            assert.deepEqual(reports.map(report => report.token), [firstToken, secondToken]);
+            assert.notEqual(reports[0].report_key, reports[1].report_key);
+            for (const report of reports) {
+                assert.deepEqual(report.event.offers, []);
+                assert.deepEqual(report.payloads, {});
+                assert.equal(report.event.source_app, null);
+            }
+            mimeRead = () => ['text/plain;charset=utf-8'];
+            ownerChanged();
+            await f.poll();
+            await f.poll();
+            assert.equal(copies(f.frames).length, 2, 'the unhinted re-offer never enters history');
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}

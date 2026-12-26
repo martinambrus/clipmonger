@@ -518,9 +518,10 @@ export interface CapturePrivacyMemory {
   uncertainSource: { generation: number; key: string | null } | null;
   uncertainRefusedKey: string | null;
   pendingSensitive: PendingSensitive | null;
+  interruptedSensitive: PendingSensitive | null;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null, pendingSensitive: null };
+  return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null, pendingSensitive: null, interruptedSensitive: null };
 }
 
 let epochCounter = 0;
@@ -923,10 +924,9 @@ export class CaptureRelay {
   }
 
   /** Privacy observations survive the owner exiting before delivery resumes. */
-  private async deliverSensitive(): Promise<void> {
-    const pending = this.pendingSensitive;
+  private async deliverSensitive(pending = this.pendingSensitive): Promise<void> {
     if (!pending) return;
-    const fingerprint = `sensitive:${pending.ownerGeneration}:${pending.key}`;
+    const fingerprint = `${pending.interrupted ? 'interrupted-sensitive' : 'sensitive'}:${pending.ownerGeneration}:${pending.key}`;
     const report = this.beginReport(fingerprint, pending.initial, pending.ownerGeneration);
     pending.reportKey ??= report.reportKey;
     const delivered = await this.deliverReport(fingerprint, () => this.ipc.request(captureReportRequest(this.ipc.nextId(), {
@@ -938,7 +938,8 @@ export class CaptureRelay {
       if (pending.ownerGeneration === this.ownerGeneration) this.sensitiveReported = pending.key;
       if (this.sensitiveRead?.generation === pending.ownerGeneration && this.sensitiveRead.key === pending.key)
         this.sensitiveRead.reported = true;
-      this.pendingSensitive = null;
+      if (this.privacyMemory.interruptedSensitive === pending) this.privacyMemory.interruptedSensitive = null;
+      if (this.pendingSensitive === pending) this.pendingSensitive = null;
       this.pendingReport = null;
     }
   }
@@ -1102,9 +1103,8 @@ export class CaptureRelay {
     try {
       // The hint was seen before the read was interrupted. Report that private
       // observation even if a lock replaced the relay or the owner is gone.
-      if (this.pendingSensitive?.interrupted) {
-        if (!readyAfterRead()) return;
-        await this.deliverSensitive();
+      if (this.privacyMemory.interruptedSensitive && readyAfterRead()) {
+        await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
         if (!readyAfterRead()) return;
       }
       // The original was refused, or we emptied the clipboard ourselves: there
@@ -1250,9 +1250,22 @@ export class CaptureRelay {
           }
           if (reads.cancelled || ownerGeneration !== this.ownerGeneration) {
             if (!observation.reported) {
-              this.pendingSensitive = { key, initial, ownerGeneration, hashed: false, strictMimes: [],
-                interrupted: true, token: this.clipboardToken(ownerGeneration) };
-              if (readyAfterRead()) await this.deliverSensitive();
+              // Keep the interrupted observation apart from a newer password
+              // whose identity can still be learned while delivery is paused.
+              if (!this.privacyMemory.interruptedSensitive) {
+                const pending = this.pendingSensitive;
+                if (pending?.key === key && pending.ownerGeneration === ownerGeneration) {
+                  // An earlier attempt may have arrived without its reply.
+                  // Retry that skip with its original report key.
+                  pending.interrupted = true;
+                  this.privacyMemory.interruptedSensitive = pending;
+                  this.pendingSensitive = null;
+                } else {
+                  this.privacyMemory.interruptedSensitive = { key, initial, ownerGeneration, hashed: false, strictMimes: [],
+                    interrupted: true, token: this.clipboardToken(ownerGeneration) };
+                }
+              }
+              if (readyAfterRead()) await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
             }
             return;
           }
