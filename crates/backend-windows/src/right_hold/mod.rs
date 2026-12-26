@@ -159,6 +159,22 @@ impl Core {
         self.accepting
     }
 
+    /// Handle physical input using the same desktop dispatch as the hook.
+    pub fn mouse_on(&mut self, desktop: &impl Desktop, input: Input, at: Point) -> bool {
+        let press = if input == Input::Down(Button::Right) && self.accepting() {
+            look(desktop, at)
+        } else {
+            Press::default()
+        };
+        // Windows does not record a swallowed press in its async button state.
+        self.mouse(input, at, press)
+    }
+
+    /// Stop through the hook's desktop entry point without querying its swallowed press.
+    pub fn stop_on(&mut self, _desktop: &impl Desktop) {
+        self.stop();
+    }
+
     /// Returns whether to swallow the event. `press` matters for a right press only.
     pub fn mouse(&mut self, input: Input, at: Point, press: Press) -> bool {
         if let Input::Down(button) | Input::Up(button) = input {
@@ -586,12 +602,12 @@ mod tests {
     #[test]
     fn fix3_swallowed_press_moves_one_pixel_then_releases_as_a_click() {
         let mut core = ready();
-        assert!(core.mouse(DOWN, AT, look(&OTHER, AT)));
+        assert!(core.mouse_on(&OTHER, DOWN, AT));
         assert_eq!(actions(&mut core), [Action::StartDelay(1)]);
         let moved = Point { x: AT.x + 1, ..AT };
-        assert!(!core.mouse(Input::Move, moved, Press::default()));
+        assert!(!core.mouse_on(&OTHER, Input::Move, moved));
         assert_eq!(actions(&mut core), []);
-        assert!(core.mouse(UP, moved, Press::default()));
+        assert!(core.mouse_on(&OTHER, UP, moved));
         assert_eq!(
             actions(&mut core),
             [
@@ -612,10 +628,10 @@ mod tests {
     #[test]
     fn fix3_swallowed_press_far_move_replays_press_before_move() {
         let mut core = ready();
-        assert!(core.mouse(DOWN, AT, look(&OTHER, AT)));
+        assert!(core.mouse_on(&OTHER, DOWN, AT));
         actions(&mut core);
         let moved = Point { x: 500, y: 600 };
-        assert!(core.mouse(Input::Move, moved, Press::default()));
+        assert!(core.mouse_on(&OTHER, Input::Move, moved));
         assert_eq!(
             actions(&mut core),
             [
@@ -635,9 +651,9 @@ mod tests {
     #[test]
     fn fix3_swallowed_press_stop_replays_then_physical_release_passes() {
         let mut core = ready();
-        assert!(core.mouse(DOWN, AT, look(&OTHER, AT)));
+        assert!(core.mouse_on(&OTHER, DOWN, AT));
         actions(&mut core);
-        core.stop();
+        core.stop_on(&OTHER);
         let steps = vec![Step::MoveTo(AT), Step::Down(Button::Right)];
         assert_eq!(
             actions(&mut core),
@@ -648,16 +664,16 @@ mod tests {
         );
         core.expect_replay(steps.len());
         core.replay_result(ReplayKind::Press, &steps, steps.len());
-        assert!(!core.mouse(UP, AT, Press::default()));
+        assert!(!core.mouse_on(&OTHER, UP, AT));
         assert_eq!(actions(&mut core), []);
     }
 
     #[test]
     fn fix3_swallowed_press_small_move_still_opens_after_delay() {
         let mut core = ready();
-        assert!(core.mouse(DOWN, AT, look(&OTHER, AT)));
+        assert!(core.mouse_on(&OTHER, DOWN, AT));
         actions(&mut core);
-        core.mouse(Input::Move, Point { x: AT.x + 1, ..AT }, Press::default());
+        core.mouse_on(&OTHER, Input::Move, Point { x: AT.x + 1, ..AT });
         core.delay_elapsed(1);
         assert_eq!(actions(&mut core), [Action::Open(AT)]);
     }

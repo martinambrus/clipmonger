@@ -33,7 +33,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::machine::{absolute, physical, place, Action, Button, Input, Point, ReplayKind, Step};
 use super::shutdown::{Message, Read};
-use super::{look, Core, Desktop, Event, Fronted, Held, Press};
+use super::{Core, Desktop, Event, Fronted, Held};
 use crate::window_rect::SHELL_CLASSES;
 
 /// Marks the events the hook thread injects ("RHLD").
@@ -198,7 +198,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
             }
             Message::Stop => {
                 stopping.get_or_insert_with(Instant::now);
-                with_core(Core::stop);
+                with_core(|core| core.stop_on(&Screen));
             }
             Message::Run => {}
         }
@@ -472,16 +472,9 @@ fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
         x: event.pt.x,
         y: event.pt.y,
     };
-    let press = if input == Input::Down(Button::Right)
-        && with_core(|core| core.accepting()) == Some(true)
-    {
-        look(&Screen, at)
-    } else {
-        Press::default()
-    };
     with_core(|core| {
         let queued = core.has_pending();
-        let swallow = core.mouse(input, at, press);
+        let swallow = core.mouse_on(&Screen, input, at);
         if !queued && core.has_pending() {
             // SAFETY: posting plain integers to our own thread.
             unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_RUN, 0, 0) };

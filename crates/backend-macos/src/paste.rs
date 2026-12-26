@@ -465,7 +465,7 @@ impl MacPaste {
             Ok(())
         });
 
-        // These refusals direct the user to paste the selected clip by hand.
+        // The selected clip must remain available for manual paste after either refusal.
         if matches!(&pasted, Err(Error::Denied(reason))
             if reason == SECURE_INPUT_DENIED || reason == NEEDS_ACCESSIBILITY)
         {
