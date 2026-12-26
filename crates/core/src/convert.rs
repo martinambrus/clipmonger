@@ -114,9 +114,27 @@ pub enum ConvertError {
     KeyFile(KeyFileError),
     #[error("the copy does not match the history: {0}")]
     Mismatch(String),
+    /// Picture files that do not hold what was stored, or cannot be read.
+    #[error("{total} clips have a damaged picture file")]
+    DamagedPictures {
+        /// The first [`DAMAGED_LISTED`] of the clips, oldest first.
+        clips: Vec<DamagedClip>,
+        /// How many there are.
+        total: usize,
+    },
     #[error(transparent)]
     Core(#[from] CoreError),
 }
+
+/// A clip whose picture file is damaged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DamagedClip {
+    pub id: String,
+    pub created_ms: i64,
+}
+
+/// How many damaged clips an error names.
+pub const DAMAGED_LISTED: usize = 10;
 
 impl From<std::io::Error> for ConvertError {
     fn from(error: std::io::Error) -> Self {
@@ -818,17 +836,21 @@ fn inline_blobs(copy: &Connection, blobs: &Path) -> Result<HashSet<String>, Conv
     // The content does not change, so nothing derived from it must.
     copy.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)?;
     copy.execute_batch("PRAGMA foreign_keys=OFF")?;
-    let external: Vec<(i64, String, Option<String>)> = copy
+    let external: Vec<(i64, String, Option<String>, String, i64)> = copy
         .prepare(
-            "SELECT p.rowid, p.blob_key, b.sha256 FROM clip_payloads p \
+            "SELECT p.rowid, p.blob_key, b.sha256, c.id, c.created_ms FROM clip_payloads p \
+             JOIN clips c ON c.id=p.clip_id \
              LEFT JOIN clip_blobs b ON b.blob_key=p.blob_key \
-             WHERE p.external=1 AND p.blob_key IS NOT NULL",
+             WHERE p.external=1 AND p.blob_key IS NOT NULL ORDER BY c.created_ms, c.id",
         )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
         .collect::<Result<_, _>>()?;
     let mut inlined = HashSet::new();
+    let mut damaged: Vec<DamagedClip> = Vec::new();
     let tx = super::write_tx(copy)?;
-    for (row, key, sha) in external {
+    for (row, key, sha, id, created_ms) in external {
         let Some(sha) = sha else {
             // Nothing says what the file must hold, and the cleanup would
             // remove it.
@@ -837,14 +859,33 @@ fn inline_blobs(copy: &Connection, blobs: &Path) -> Result<HashSet<String>, Conv
             }
             continue;
         };
-        let Some(bytes) = blob_bytes(blobs, &key, &sha)? else {
-            continue;
+        let bytes = match blob_bytes(blobs, &key, &sha) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            // All of them are looked at, so that the user learns of each.
+            Err(ConvertError::Core(CoreError::Corrupt { .. } | CoreError::Io(_))) => {
+                let clip = DamagedClip { id, created_ms };
+                // A clip's rows follow each other.
+                if damaged.last() != Some(&clip) {
+                    damaged.push(clip);
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
         };
         tx.execute(
             "UPDATE clip_payloads SET external=0, data=?1, blob_key=NULL WHERE rowid=?2",
             params![bytes, row],
         )?;
         inlined.insert(key);
+    }
+    if !damaged.is_empty() {
+        let total = damaged.len();
+        damaged.truncate(DAMAGED_LISTED);
+        return Err(ConvertError::DamagedPictures {
+            clips: damaged,
+            total,
+        });
     }
     for key in &inlined {
         tx.execute(

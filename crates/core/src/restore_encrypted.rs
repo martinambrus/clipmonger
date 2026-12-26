@@ -68,6 +68,9 @@ fn core_error(error: ConvertError) -> CoreError {
         ConvertError::Mismatch(what) => CoreError::Corrupt {
             message: format!("the restored copy does not match the archive: {what}"),
         },
+        ConvertError::DamagedPictures { .. } => CoreError::Corrupt {
+            message: "external blob failed verification".to_string(),
+        },
         other => unsupported(&other.to_string()),
     }
 }

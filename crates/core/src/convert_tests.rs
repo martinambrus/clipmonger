@@ -827,6 +827,36 @@ fn a_cleanup_that_is_still_owed_keeps_the_history_open_and_is_retried() {
 }
 
 #[test]
+fn every_clip_with_a_damaged_picture_is_named_up_to_ten() {
+    let dir = TempFolder::new("cm-conv-").unwrap();
+    let profile = dir.path().join("profile");
+    let marker = marker();
+    let store = Store::open(&profile).unwrap();
+    let ids: Vec<String> = (0..12)
+        .map(|n| {
+            let bytes = picture(&marker, 300 * 1024 + n);
+            add(&store, &marker, "image/png", bytes).to_string()
+        })
+        .collect();
+    let blobs = entries(&profile.join("blobs")).unwrap();
+    assert_eq!(blobs.len(), 12);
+    for (at, (_, path)) in blobs.iter().enumerate() {
+        // Both wrong content and a wrong size.
+        let len = fs::read(path).unwrap().len();
+        fs::write(path, vec![0; len - at % 2]).unwrap();
+    }
+
+    let failed = turn_on(store, &[]).unwrap_err();
+    let ConvertError::DamagedPictures { clips, total } = &failed.error else {
+        panic!("{:?}", failed.error);
+    };
+    assert_eq!((clips.len(), *total), (DAMAGED_LISTED, 12));
+    assert!(clips.iter().all(|clip| ids.contains(&clip.id)));
+    assert_settled(&profile, false);
+    assert_eq!(entries(&profile.join("blobs")).unwrap().len(), 12);
+}
+
+#[test]
 fn a_missing_blob_stays_a_reference_and_a_damaged_one_stops_the_conversion() {
     let dir = TempFolder::new("cm-conv-").unwrap();
     let profile = dir.path().join("profile");
