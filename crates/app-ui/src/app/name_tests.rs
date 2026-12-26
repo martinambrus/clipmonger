@@ -419,3 +419,38 @@ fn sibling_display_writes_out_marks_in_editor_load_and_save_errors() {
     app.editor_saved(tag, Err(IpcError::new("failed", EXTERNAL.into())));
     assert_external(&texts(&mut app, &ctx));
 }
+
+#[test]
+fn sibling_display_writes_out_marks_in_capability_reasons_and_notes() {
+    for caps in [
+        json!({"monitor": {"level": "unavailable", "reason": EXTERNAL}}),
+        json!({"monitor": {"level": EXTERNAL}}),
+        json!({"notes": [EXTERNAL]}),
+    ] {
+        let window = window("about");
+        window.state.lock().unwrap().caps = Some(caps);
+        assert_external(&window.texts());
+    }
+}
+
+#[test]
+fn sibling_display_writes_out_marks_in_unknown_shortcut_errors() {
+    let window = window("Popup");
+    window.state.lock().unwrap().doc = Some(ConfigDoc::from_snapshot(&json!({
+        "config": {"popup": {"keys": {(EXTERNAL): "ctrl+k"}}}
+    })));
+    assert_external(&window.texts());
+}
+
+#[test]
+fn sibling_display_writes_out_marks_in_import_refusal_reasons() {
+    let window = window("databases");
+    window.state.lock().unwrap().transfer.checked = Some(crate::transfer_panel::Checked {
+        request: Request::Plan {
+            path: "/f.zip".into(),
+            settings: false,
+        },
+        reply: json!({"history": {"new": 0, "refused": {(EXTERNAL): 1}}}),
+    });
+    assert_external(&window.texts());
+}

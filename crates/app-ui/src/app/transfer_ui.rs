@@ -266,7 +266,7 @@ fn export_status(ui: &mut egui::Ui, panel: &mut Panel, settings: bool, send: &mu
             .to_string();
         warn(
             ui,
-            strings::text("transfer.overwrite").replace("{path}", &path),
+            strings::text("transfer.overwrite").replace("{path}", &visible(&path)),
         );
         ui.horizontal_wrapped(|ui| {
             if ui.button(strings::text("transfer.replace")).clicked() {
@@ -421,7 +421,7 @@ fn refusals(ui: &mut egui::Ui, title: &str, reasons: &Value) {
     ui.indent(title, |ui| {
         for (reason, count) in reasons {
             let count = count.as_u64().unwrap_or(0);
-            ui.label(format!("{}: {count}", refusal_text(reason)));
+            ui.label(format!("{}: {count}", visible(&refusal_text(reason))));
             if reason == "history_limit" && count > 0 {
                 ui.label(strings::text("transfer.history_limit_hint"));
             }
@@ -877,7 +877,7 @@ fn show_outcome(ui: &mut egui::Ui, outcome: &Outcome) {
             let color = ui.visuals().error_fg_color;
             ui.colored_label(
                 color,
-                strings::text("transfer.failed").replace("{message}", message),
+                strings::text("transfer.failed").replace("{message}", &visible(message)),
             );
         }
         Outcome::Cancelled(message) => {
@@ -888,14 +888,16 @@ fn show_outcome(ui: &mut egui::Ui, outcome: &Outcome) {
             } else {
                 warn(
                     ui,
-                    strings::text("transfer.cancelled").replace("{message}", message),
+                    strings::text("transfer.cancelled").replace("{message}", &visible(message)),
                 );
             }
         }
         Outcome::Done(request, result) => match request {
             Request::Export { .. } => export_result(ui, request, result),
             Request::ExportSettings { path, .. } => {
-                ui.label(strings::text("transfer.settings_exported").replace("{path}", path));
+                ui.label(
+                    strings::text("transfer.settings_exported").replace("{path}", &visible(path)),
+                );
             }
             Request::ApplySettings { .. } => {
                 ui.label(strings::text("transfer.settings_imported"));
@@ -917,7 +919,7 @@ fn export_result(ui: &mut egui::Ui, request: &Request, result: &Value) {
         .as_str()
         .unwrap_or_default()
         .to_string();
-    ui.label(strings::text("transfer.exported").replace("{path}", &path));
+    ui.label(strings::text("transfer.exported").replace("{path}", &visible(&path)));
     let number = |value: &Value| value.as_u64().unwrap_or(0).to_string();
     ui.label(
         strings::text("transfer.exported_counts")

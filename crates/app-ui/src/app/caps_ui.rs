@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use crate::macro_text::visible;
 use crate::strings;
 
 /// The features that have a level, in the order shown.
@@ -69,7 +70,7 @@ fn lines(caps: &Value) -> Vec<String> {
 /// The lines, and a button that copies everything for a bug report.
 pub(super) fn show(ui: &mut egui::Ui, caps: &Value) {
     for line in lines(caps) {
-        ui.label(line);
+        ui.label(visible(&line));
     }
     if ui.button(strings::text("config.caps_copy")).clicked() {
         ui.ctx().copy_text(format!("{caps:#}"));

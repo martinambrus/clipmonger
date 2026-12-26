@@ -10,6 +10,7 @@ use crate::bar::{Bar, Settings, Window};
 use crate::bar_layout::{Layout, Spot};
 use crate::config_model::ConfigDoc;
 use crate::ipc_bridge::{UiCmd, UiEvent};
+use crate::macro_text::visible;
 use crate::popup::CompactRow;
 use crate::runner::App as _;
 use crate::shell::Event;
@@ -222,7 +223,7 @@ impl PopupApp {
                     let color = ui.visuals().error_fg_color;
                     ui.put(
                         rect,
-                        egui::Label::new(egui::RichText::new(message).color(color))
+                        egui::Label::new(egui::RichText::new(visible(message)).color(color))
                             .truncate()
                             .show_tooltip_when_elided(false),
                     );

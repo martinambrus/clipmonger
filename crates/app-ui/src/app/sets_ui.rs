@@ -4,7 +4,7 @@
 use uuid::Uuid;
 
 use crate::clip_sets::{Activation, Item};
-use crate::macro_text::visible_name;
+use crate::macro_text::{visible, visible_name};
 use crate::{ipc_bridge, keymap, popup, strings};
 
 use super::menu_ui::{Choice, Line, MenuClip};
@@ -650,7 +650,7 @@ impl PopupApp {
             }
         });
         if let Some(error) = &form.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.colored_label(ui.visuals().error_fg_color, visible(error));
         }
         if cancel {
             self.make_permanent = None;
