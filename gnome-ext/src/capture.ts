@@ -496,7 +496,7 @@ function structuredTextMime(mime: string): boolean {
 
 interface PendingSensitive {
   key: string; initial: boolean; ownerGeneration: number; hashed: boolean; strictMimes: string[];
-  token?: string; interrupted?: boolean; reportKey?: string; identityHash?: string;
+  token?: string; interrupted?: boolean; reportKey?: string;
 }
 
 export interface CapturePrivacyMemory {
@@ -519,11 +519,9 @@ export interface CapturePrivacyMemory {
   uncertainRefusedKey: string | null;
   pendingSensitive: PendingSensitive | null;
   interruptedSensitive: PendingSensitive | null;
-  /** The interrupted copy whose first identity may still need to be learned. */
-  interruptedIdentity: PendingSensitive | null;
 }
 export function createCapturePrivacyMemory(): CapturePrivacyMemory {
-  return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null, pendingSensitive: null, interruptedSensitive: null, interruptedIdentity: null };
+  return { ownerGeneration: 0, copySource: null, handled: null, refusedSource: null, sensitiveTexts: [], uncertainTextExpiresAt: 0, uncertainTextStartedAt: 0, uncertainText: false, uncertainSource: null, uncertainRefusedKey: null, pendingSensitive: null, interruptedSensitive: null };
 }
 
 let epochCounter = 0;
@@ -582,6 +580,8 @@ export class CaptureRelay {
    * not per poll): set until the owner changes; the offered formats key it
    * when the owner-changed signal is missing. */
   private sensitiveReported: string | null = null;
+  /** A delivered interrupted skip whose first successful identity is still due. */
+  private reportedInterruptedIdentity: { key: string; generation: number } | null = null;
   /** The owner generation whose denylist refusal needs no report any more. */
   private refusalReported: number | null = null;
   private get pendingSensitive(): PendingSensitive | null { return this.privacyMemory.pendingSensitive; }
@@ -608,7 +608,7 @@ export class CaptureRelay {
   private mayCarryPassword(mime: string): boolean {
     return couldCarryPassword(mime) || (structuredTextMime(mime) && this.diff.configuredWants(mime));
   }
-  private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number; uncertain: boolean; reported?: boolean; identityHash?: string } | null = null;
+  private sensitiveRead: { key: string; generation: number; hashed: boolean; failures: number; uncertain: boolean; reported?: boolean } | null = null;
   private selectionHandler: number | null = null;
   private focusDisplay: any = null;
   private focusHandler: number | null = null;
@@ -667,7 +667,7 @@ export class CaptureRelay {
   private resetSensitiveObservation(): void {
     this.sensitiveReported = null;
     this.sensitiveRead = null;
-    this.privacyMemory.interruptedIdentity = null;
+    this.reportedInterruptedIdentity = null;
   }
 
   private matchesOwnWrite(offers: OfferInput[]): boolean {
@@ -946,10 +946,12 @@ export class CaptureRelay {
       offers: pending.strictMimes.map(mime => ({ mime, bytes_hint: null })), initial: report.initial,
     }, {}, pending.reportKey, pending.token)));
     if (delivered) {
-      const currentIdentity = !pending.interrupted || (pending.identityHash !== undefined
-        && pending.identityHash === this.sensitiveRead?.identityHash);
-      if (pending.ownerGeneration === this.ownerGeneration && currentIdentity) this.sensitiveReported = pending.key;
-      if (this.sensitiveRead?.generation === pending.ownerGeneration && this.sensitiveRead.key === pending.key && currentIdentity)
+      if (pending.ownerGeneration === this.ownerGeneration) {
+        this.sensitiveReported = pending.key;
+        if (pending.interrupted && this.selectionHandler === null)
+          this.reportedInterruptedIdentity = { key: pending.key, generation: pending.ownerGeneration };
+      }
+      if (this.sensitiveRead?.generation === pending.ownerGeneration && this.sensitiveRead.key === pending.key)
         this.sensitiveRead.reported = true;
       if (this.privacyMemory.interruptedSensitive === pending) this.privacyMemory.interruptedSensitive = null;
       if (this.pendingSensitive === pending) this.pendingSensitive = null;
@@ -1197,11 +1199,6 @@ export class CaptureRelay {
         this.unlistedLogged = false;
       }
       const boundedMimes = mimes.slice(0, 256);
-      const interruptedIdentity = this.privacyMemory.interruptedIdentity;
-      // Even refused ordinary text can replace an interrupted password. Its
-      // first later identity must not be assigned to that earlier observation.
-      if (interruptedIdentity && (interruptedIdentity.ownerGeneration !== ownerGeneration
-        || interruptedIdentity.key !== boundedMimes.join('\n'))) this.privacyMemory.interruptedIdentity = null;
       const negotiatedMimes = boundedMimes.map(mime => negotiableText(mime) ? 'text/plain' : mime);
       // Strict classification must see the text that negotiation can produce.
       // Keep every original name too, so no password hint is hidden by the cap.
@@ -1288,7 +1285,6 @@ export class CaptureRelay {
                   this.privacyMemory.interruptedSensitive = { key, initial, ownerGeneration, hashed: false, strictMimes: [],
                     interrupted: true, token: this.clipboardToken(ownerGeneration) };
                 }
-                this.privacyMemory.interruptedIdentity = this.privacyMemory.interruptedSensitive;
               }
               if (readyAfterRead()) await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
             }
@@ -1309,17 +1305,14 @@ export class CaptureRelay {
               && uncertainSource.key === key) this.liftUncertainText();
             const hash = secret.identityHash ?? secret.hash;
             if (hash) {
-              observation.identityHash = hash;
               this.rememberSensitiveText(hash, bound);
-              const interrupted = this.privacyMemory.interruptedIdentity;
-              if (interrupted?.ownerGeneration === ownerGeneration && interrupted.key === key) {
-                // The first successful identity belongs to this observation,
-                // whether its skip is still queued or has already arrived.
-                interrupted.identityHash ??= hash;
-                identifiedInterrupted = interrupted.identityHash === hash;
-              }
-              if (identifiedInterrupted) {
+              const reported = this.reportedInterruptedIdentity;
+              if (reported?.generation === ownerGeneration && reported.key === key) {
+                // The skip preceded the digest because a lock cancelled its read.
+                // Learning that identity completes the same observation.
                 this.sensitiveReported = key;
+                this.reportedInterruptedIdentity = null;
+                identifiedInterrupted = true;
               }
             }
           }
@@ -1337,7 +1330,6 @@ export class CaptureRelay {
         if (this.pendingSensitive?.key !== key || this.pendingSensitive.ownerGeneration !== ownerGeneration)
           this.pendingSensitive = { key, initial: initial && ownerGeneration === this.ownerGeneration, ownerGeneration, hashed: observation.hashed,
             strictMimes: privacy.reason === 'strict' ? this.diff.strictRefusalMimes(mimes) : [], token: this.clipboardToken(ownerGeneration) };
-        this.pendingSensitive.identityHash = observation.identityHash;
         this.pendingSensitive.hashed = observation.hashed;
         this.pendingSensitive.initial &&= ownerGeneration === this.ownerGeneration;
         if (!readyAfterRead()) return;
