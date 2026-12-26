@@ -8512,3 +8512,54 @@ for (const delivery of ['success', 'failure'] as const) {
     } finally { release(null); next.stop(); f.relay.stop(); }
   });
 }
+
+for (const restart of ['same-relay', 'replacement-relay'] as const) {
+  test(`t65 fix2 item2 lock then outage identity queues one skip, ${restart}`, async () => {
+    const f = fixture(true); let next = f.relay;
+    const ipc = (f.relay as any).ipc;
+    let release: (value: string | null) => void = () => {};
+    try {
+      mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+      textRead = done => { release = done; };
+      const pending = f.poll(); await Promise.resolve();
+      f.relay.stop(); release(null); await pending;
+      if (restart === 'replacement-relay') next = new CaptureRelay(ipc, new PollDiff(), 500, (f.relay as any).privacyMemory);
+      ipc.captureReady = false;
+      textRead = done => done(text);
+      next.start();
+      await (next as any).pollOnce();
+      assert.equal((next as any).privacyMemory.sensitiveTexts.length, 1, 'the outage read identifies the password');
+      assert.equal((next as any).pendingSensitive, null, 'the interrupted observation owns this digest');
+      ipc.captureReady = true;
+      for (let poll = 0; poll < 3; poll++) await (next as any).pollOnce();
+      mimeRead = () => ['image/png'];
+      for (let poll = 0; poll < 3; poll++) await (next as any).pollOnce();
+      assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 1, 'a later copy must not flush a duplicate skip');
+    } finally { release(null); next.stop(); f.relay.stop(); }
+  });
+}
+
+test('t65 fix2 item2 different password after refused plain text gets its own skip', async () => {
+  const f = fixture(true); let next = f.relay;
+  let release: (value: string | null) => void = () => {};
+  try {
+    const mimes = ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+    mimeRead = () => mimes;
+    textRead = done => { release = done; };
+    const pending = f.poll(); await Promise.resolve();
+    f.relay.stop(); release(null); await pending;
+    next = new CaptureRelay((f.relay as any).ipc, new PollDiff(), 500, (f.relay as any).privacyMemory);
+    mimeRead = () => ['text/plain;charset=utf-8'];
+    text = 'synthetic ordinary replacement'; textRead = done => done(text);
+    next.start();
+    await (next as any).pollOnce(); await (next as any).pollOnce();
+    assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 1);
+    mimeRead = () => mimes; text = 'synthetic second password';
+    await (next as any).pollOnce(); await (next as any).pollOnce();
+    assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 2, 'matching formats cannot merge different passwords');
+    for (const frame of f.frames) {
+      const { event, payloads } = frame.params as any;
+      assert.deepEqual(event.offers, []); assert.deepEqual(payloads, {});
+    }
+  } finally { release(null); next.stop(); f.relay.stop(); }
+});
