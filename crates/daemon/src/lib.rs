@@ -4707,7 +4707,7 @@ impl DaemonState {
         allow(dead_code)
     )]
     fn paste_budget(&self) -> (u64, u64, clipmonger_core::PasteDelivery, bool) {
-        self.paste_limits.lock().map_or(
+        let mut settings = self.paste_limits.lock().map_or(
             (
                 65536,
                 1000,
@@ -4715,7 +4715,9 @@ impl DaemonState {
                 false,
             ),
             |settings| *settings,
-        )
+        );
+        settings.1 = clipmonger_core::config::effective_delivery_dwell_ms(settings.1);
+        settings
     }
 
     /// Mark a portal shortcut bind as outstanding or settled (W-F4).
@@ -10409,6 +10411,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let store = clipmonger_core::Store::open(&dir).expect("store");
         (TestDir(dir), DaemonState::new(store))
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "linux"))]
+    fn delivery_dwell_has_a_runtime_floor_without_changing_the_setting() {
+        let (_dir, state) = fresh_state("dwell-floor");
+        let mut config = clipmonger_core::Config::default();
+        config.popup.delivery_dwell_ms = 0;
+        state.set_config(config);
+        assert_eq!(state.paste_budget().1, 100);
+        assert_eq!(state.config.lock().unwrap().popup.delivery_dwell_ms, 0);
+        state.set_paste_limits(42, 99);
+        assert_eq!(state.paste_budget().1, 100);
+        state.set_paste_limits(42, 150);
+        assert_eq!(state.paste_budget().1, 150);
     }
 
     #[test]

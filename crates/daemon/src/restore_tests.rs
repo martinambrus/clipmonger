@@ -328,7 +328,12 @@ fn config_restore_publishes_same_daemon_settings_caps_and_preserves_unknown() {
     );
     assert_eq!(
         fixture.state.paste_budget(),
-        (23, 45, clipmonger_core::PasteDelivery::UnicodeInject, false)
+        (
+            23,
+            clipmonger_core::config::effective_delivery_dwell_ms(45),
+            clipmonger_core::PasteDelivery::UnicodeInject,
+            false
+        )
     );
     assert_eq!(
         fixture.state.caps.snapshot()["backends"]["windows"]["paste"]["strategy"],
@@ -401,7 +406,12 @@ fn paste_snapshot_is_wholly_old_or_new_during_actual_restore_publication() {
     archive_config(&fixture);
     fixture.state.set_paste_limits(71, 83);
     let old = fixture.state.paste_budget();
-    let new = (23, 45, clipmonger_core::PasteDelivery::UnicodeInject, false);
+    let new = (
+        23,
+        clipmonger_core::config::effective_delivery_dwell_ms(45),
+        clipmonger_core::PasteDelivery::UnicodeInject,
+        false,
+    );
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     *fixture.state.publication_hook.lock().unwrap() = Some(Box::new(move || {

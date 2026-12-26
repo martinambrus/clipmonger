@@ -153,6 +153,27 @@ fn default_unicode_limit() -> u64 {
     65536
 }
 
+/// Minimum clipboard read time on desktops whose macro targets have no read
+/// acknowledgement. macOS already waits 1,200 ms in its pasteboard backend.
+pub const MIN_DELIVERY_DWELL_MS: u64 = if cfg!(any(windows, target_os = "linux")) {
+    100
+} else {
+    0
+};
+
+/// Clipboard read time used at delivery, without rewriting the setting.
+#[must_use]
+pub fn effective_delivery_dwell_ms(configured: u64) -> u64 {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        configured.max(MIN_DELIVERY_DWELL_MS)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        configured
+    }
+}
+
 fn default_delivery_dwell_ms() -> u64 {
     1000
 }
