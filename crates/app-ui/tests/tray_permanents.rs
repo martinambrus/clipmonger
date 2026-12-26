@@ -264,3 +264,28 @@ fn the_tray_hears_the_count_while_the_popup_is_hidden_and_can_cancel() {
     frame();
     assert_eq!(seen.lock().unwrap().last(), Some(&0));
 }
+
+#[test]
+fn menu_labels_write_out_direction_marks_and_keep_emoji_shapes() {
+    let menu = permanents_menu(
+        &[group("Wo\u{202E}rk", false)],
+        &[
+            clip(1, "Wo\u{202E}rk", "a\u{200B}b\nc"),
+            clip(2, "Wo\u{202E}rk", "\u{2714}\u{FE0F} Done"),
+            clip(3, "Wo\u{202E}rk", &format!("{}\u{202E}", "x".repeat(46))),
+        ],
+        &HashSet::<Uuid>::new(),
+    );
+    assert_eq!(menu.groups[0].label, "Wo<U+202E>rk");
+    let names: Vec<_> = menu.groups[0]
+        .clips
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    // The cut is made on what is shown.
+    let cut = format!("{}<\u{2026}", "x".repeat(46));
+    assert_eq!(
+        names,
+        ["a<U+200B>b c", "\u{2714}\u{FE0F} Done", cut.as_str()]
+    );
+}

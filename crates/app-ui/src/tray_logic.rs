@@ -9,6 +9,7 @@ use clipmonger_platform::types::{TrayEvent, TrayState};
 use uuid::Uuid;
 
 use crate::config_model::ExtensionUpdate;
+use crate::macro_text::visible_name;
 use crate::permanents::needs_clip;
 use crate::strings;
 
@@ -333,7 +334,7 @@ pub fn permanents_menu<S: std::hash::BuildHasher>(
 
 /// `name` on one line, cut to [`MENU_LABEL_CHARS`].
 fn menu_label(name: &str) -> String {
-    let line: String = name
+    let folded: String = name
         .replace("\r\n", " ")
         .chars()
         .map(|c| {
@@ -344,6 +345,8 @@ fn menu_label(name: &str) -> String {
             }
         })
         .collect();
+    // Written out before the cut, which is then made on what is shown.
+    let line = visible_name(&folded);
     if line.chars().count() <= MENU_LABEL_CHARS {
         return line;
     }
