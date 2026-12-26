@@ -1180,13 +1180,14 @@ impl Run {
             let refused = begun.as_ref().err().copied();
             let result = begun
                 .unwrap_or(Err(Stop::Cancelled))
-                .and_then(|()| {
-                    if let Some(exe) = self.target.as_ref().and_then(|target| target.program()) {
-                        self.state.remember_group_paste(clip, exe);
-                    }
-                    macrolib::run(program, &mut self, &Limits::default())
-                })
+                .and_then(|()| macrolib::run(program, &mut self, &Limits::default()))
                 .and_then(|()| self.run_script(program));
+            // A later alert can still stop a run that already delivered text.
+            if !matches!(result, Err(Stop::Cancelled)) {
+                if let Some(exe) = self.target.as_ref().and_then(|target| target.program()) {
+                    self.state.remember_group_paste(clip, exe);
+                }
+            }
             let restored = self.finish();
             (refused, result, restored)
         });
