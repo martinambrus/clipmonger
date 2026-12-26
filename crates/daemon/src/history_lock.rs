@@ -380,6 +380,10 @@ impl DaemonState {
         if method.starts_with("encryption.") {
             return self.encryption_method(method, params);
         }
+        // A locked history is refused by `handle`, like every method on it.
+        if method == "backup.restore" && !self.history_locked() {
+            return self.restore_backup(params);
+        }
         self.handle(method, &params)
     }
 

@@ -7981,7 +7981,11 @@ impl DaemonState {
     /// Dispatch `backup.restore`: transactionally restore a ZIP over the
     /// profile, then reopen the store so the same process serves the
     /// restored clips. A bad `src` leaves the old DB in place.
-    fn handle_backup_restore(&self, params: &Value) -> Result<Value, IpcError> {
+    fn handle_backup_restore(
+        &self,
+        params: &Value,
+        passphrase: Option<&clipmonger_core::key_file::SecretString>,
+    ) -> Result<Value, IpcError> {
         let src = params
             .get("src")
             .and_then(Value::as_str)
@@ -8009,8 +8013,16 @@ impl DaemonState {
         }
         let _restoring = self.begin_restore()?;
         // Prepare before closing Store
-        let prepared = Store::prepare_restore(Path::new(src), &profile)
+        let current = self.served_key();
+        let secrets = clipmonger_core::store::RestoreSecrets {
+            passphrase,
+            current: current.as_ref(),
+        };
+        let prepared = Store::prepare_restore_with(Path::new(src), &profile, secrets)
             .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        if current.is_none() {
+            self.ready_keychain_for_restore()?;
+        }
         let config_warning = prepared.config_warning();
         let candidate = if prepared.incoming().join("config.toml").exists() {
             Some(
@@ -8086,6 +8098,7 @@ impl DaemonState {
         let old = write
             .take()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+        let was_encrypted = old.data_key().is_some();
         if let Err((old, error)) = old.close() {
             *write = Some(old);
             return Err(IpcError::new(error.code(), error.to_string()));
@@ -8097,21 +8110,31 @@ impl DaemonState {
                 hook(&prepared);
             }
         }
-        match prepared.install_and_open() {
-            Ok(store) => {
-                *write = Some(store);
-                Ok(serde_json::json!({"ok": true}))
-            }
+        let (result, store) = match prepared.install_and_open() {
+            Ok(store) => (Ok(serde_json::json!({"ok": true})), Some(store)),
             Err(failure) => {
-                *write = failure.store;
                 let code = if failure.recovery_dir.is_some() {
                     "unavailable"
                 } else {
                     failure.error.code()
                 };
-                Err(IpcError::new(code, failure.error.to_string()))
+                let error = IpcError::new(code, failure.error.to_string());
+                (Err(error), failure.store)
             }
+        };
+        // A plain history that turned encrypted is the restored one, even when
+        // its settings could not be installed.
+        let replaced = !was_encrypted && store.as_ref().is_some_and(|s| s.data_key().is_some());
+        *write = store;
+        self.take_over_restored(write.as_ref());
+        drop(write);
+        if result.is_err() && replaced {
+            self.load_auto_switch();
+            self.end_paste_queue();
+            self.notify_history_changed();
+            self.notify_permanents_changed();
         }
+        result
     }
 
     /// Dispatch `logs.tail`: the last `lines` of `<profile>/audit.log`,
@@ -9987,13 +10010,7 @@ impl DaemonState {
             method if method.starts_with("transfer.") => self.handle_transfer(method, params),
             method if method.starts_with("plugin.") => self.handle_plugin(method, params),
             "backup.create" => self.handle_backup_create(params),
-            "backup.restore" => {
-                let result = self.handle_backup_restore(params);
-                if result.is_ok() {
-                    self.notify_permanents_changed();
-                }
-                result
-            }
+            "backup.restore" => self.restore_backup(params.clone()),
             "logs.tail" => self.handle_logs_tail(params),
             other => Err(IpcError::new(
                 "unknown_method",

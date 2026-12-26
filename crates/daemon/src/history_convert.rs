@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 use std::time::SystemTime;
 
 use clipmonger_core::convert::{self, ConvertError, Converted, Direction, Phase, Recovery};
-use clipmonger_core::key_file::{self, ExposeSecret as _, KeyFileError, SecretString};
+use clipmonger_core::key_file::{self, DataKey, ExposeSecret as _, KeyFileError, SecretString};
 use clipmonger_core::store_files::{self, CONVERT_JOURNAL, ENCRYPTED_DB, KEY_FILE};
 use clipmonger_core::{CoreError, Store};
 use clipmonger_ipc::proto::IpcError;
@@ -234,14 +234,84 @@ impl DaemonState {
 
     /// Refuses a restore of a history that is locked or being converted.
     pub(crate) fn begin_restore(&self) -> Result<Restoring<'_>, IpcError> {
-        // The caller holds `profile_op`, which a conversion takes after it
-        // sets the flag.
-        if self.history_locked() {
+        // A conversion claims its turn under the same lock, so that the two
+        // cannot both go on.
+        let status = lock(&self.history_lock.conversions.status);
+        if status.running.is_some() || self.history_locked() {
             return Err(locked_error());
         }
         let restoring = &self.history_lock.conversions.restoring;
         restoring.store(true, Ordering::SeqCst);
         Ok(Restoring(restoring))
+    }
+
+    /// `backup.restore`: the passphrase of an encrypted backup is moved out of
+    /// the request.
+    pub(crate) fn restore_backup(&self, mut params: Value) -> Result<Value, IpcError> {
+        let passphrase = match params.get_mut("passphrase").map(Value::take) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => (!text.is_empty()).then(|| SecretString::from(text)),
+            Some(_) => {
+                return Err(IpcError::new(
+                    "bad_params",
+                    "passphrase must be a string".into(),
+                ))
+            }
+        };
+        let result = self.handle_backup_restore(&params, passphrase.as_ref());
+        if result.is_ok() {
+            self.notify_permanents_changed();
+        }
+        result
+    }
+
+    /// The key of the history being served, `None` for a plain one.
+    pub(crate) fn served_key(&self) -> Option<DataKey> {
+        self.store_read().ok()?.as_ref()?.data_key()
+    }
+
+    /// Before a restore into a plain profile, which may give it a key: a
+    /// keychain marker left from before must not apply to that one.
+    pub(crate) fn ready_keychain_for_restore(&self) -> Result<(), IpcError> {
+        if self.drop_stale_keychain_use() {
+            return Ok(());
+        }
+        Err(IpcError::new(
+            "io",
+            "the keychain marker could not be removed".into(),
+        ))
+    }
+
+    /// Match what the daemon knows to what a restore left behind. The caller
+    /// holds `profile_op` and the store lock, so this takes neither
+    /// `attempt` nor `capture_ingest`.
+    pub(crate) fn take_over_restored(&self, store: Option<&Store>) {
+        let was_encrypted = lock(&self.history_lock.info).encrypted;
+        let Some(store) = store else {
+            if let Some(profile) = self.config_profile() {
+                self.read_history_state(&profile);
+            }
+            // An encrypted history that did not open waits for its passphrase.
+            if lock(&self.history_lock.info).encrypted {
+                self.forget_clip_data();
+                self.history_lock.locked.store(true, Ordering::SeqCst);
+                self.notify_lock_changed();
+            }
+            return;
+        };
+        let key = store.data_key();
+        let encrypted = key.is_some();
+        self.read_converted_state(encrypted);
+        lock(&self.history_lock.info).key = key;
+        if encrypted {
+            self.write_side_list(store);
+        } else {
+            self.remove_side_list();
+        }
+        if encrypted && !was_encrypted {
+            crate::temp_sweep::sweep_every_leftover_copy(&self.temp_folder());
+            self.notify_lock_changed();
+        }
     }
 
     #[cfg_attr(not(test), allow(clippy::unused_self))]
@@ -266,6 +336,18 @@ impl DaemonState {
             .conversions
             .work_factor
             .store(factor, Ordering::SeqCst);
+    }
+
+    /// The state between a conversion saying it runs and the history being
+    /// marked locked.
+    #[cfg(test)]
+    pub(crate) fn announce_conversion(&self) {
+        lock(&self.history_lock.conversions.status).running = Some(Running {
+            direction: Direction::Encrypt,
+            phase: "starting",
+            done: 0,
+            total: 0,
+        });
     }
 
     #[cfg(test)]
@@ -405,9 +487,6 @@ impl DaemonState {
             return Err(crate::transfer_jobs::busy());
         }
         let conversions = &self.history_lock.conversions;
-        if conversions.restoring.load(Ordering::SeqCst) {
-            return Err(restoring_error());
-        }
         let state = conversions
             .owner
             .get()
@@ -419,12 +498,18 @@ impl DaemonState {
                 lock(&self.history_lock.info).side = rows;
             }
         }
-        lock(&conversions.status).running = Some(Running {
-            direction: job.direction,
-            phase: "starting",
-            done: 0,
-            total: 0,
-        });
+        {
+            let mut status = lock(&conversions.status);
+            if conversions.restoring.load(Ordering::SeqCst) {
+                return Err(restoring_error());
+            }
+            status.running = Some(Running {
+                direction: job.direction,
+                phase: "starting",
+                done: 0,
+                total: 0,
+            });
+        }
         {
             let _ingest = self.lock_capture_ingest();
             self.history_lock.locked.store(true, Ordering::SeqCst);

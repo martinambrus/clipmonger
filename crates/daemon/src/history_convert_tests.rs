@@ -625,3 +625,6 @@ fn what_recovery_did_at_start_is_reported() {
     state.note_recovery(&Ok(Recovery::Nothing));
     assert_eq!(status(state)["last"], last);
 }
+
+#[path = "history_restore_tests.rs"]
+mod restore;

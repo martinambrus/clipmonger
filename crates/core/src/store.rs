@@ -5181,12 +5181,13 @@ impl Store {
     #[allow(clippy::too_many_lines)]
     pub fn backup_zip(&self, dest: &Path) -> Result<(), CoreError> {
         let encrypted = self.key.is_some();
+        let profile = self.db_path.parent().unwrap_or_else(|| Path::new("."));
+        check_backup_dest(profile, dest)?;
         if let Some(parent) = dest.parent() {
             if !parent.as_os_str().is_empty() {
                 mkdir(parent)?;
             }
         }
-        let profile = self.db_path.parent().unwrap_or_else(|| Path::new("."));
         let config_data = config_bytes_for_backup(profile)?;
         let key_file = encrypted
             .then(|| fs::read(profile.join(store_files::KEY_FILE)))
@@ -5535,6 +5536,46 @@ impl Store {
             .map_err(|e| db_err(&e))?;
         Ok(())
     }
+}
+
+/// A backup written over one of the profile's own files would destroy it, so
+/// only a `.zip` may be written below the profile folder.
+fn check_backup_dest(profile: &Path, dest: &Path) -> Result<(), CoreError> {
+    if dest
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+    {
+        return Ok(());
+    }
+    let folder = dest
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if resolved(folder)?.starts_with(resolved(profile)?) {
+        return Err(CoreError::Unsupported {
+            message: "a backup in the profile folder must have a name ending in .zip".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// `path` with its links followed as far as it exists.
+fn resolved(path: &Path) -> Result<PathBuf, CoreError> {
+    let mut real = PathBuf::new();
+    for part in std::path::absolute(path)
+        .map_err(CoreError::Io)?
+        .components()
+    {
+        if part == std::path::Component::ParentDir {
+            real.pop();
+            continue;
+        }
+        real.push(part);
+        if let Ok(found) = real.canonicalize() {
+            real = found;
+        }
+    }
+    Ok(real)
 }
 
 /// What a restore needs when the backup or the profile is encrypted.
