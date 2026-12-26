@@ -25,6 +25,10 @@ use crate::DaemonState;
 #[path = "capture_tests.rs"]
 mod capture_tests;
 
+#[cfg(test)]
+#[path = "lock_tests.rs"]
+mod lock_tests;
+
 pub(super) const POLL: Duration = Duration::from_millis(20);
 const CRASHES: usize = 3;
 const READ_QUEUE: usize = 8;
