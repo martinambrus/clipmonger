@@ -217,6 +217,8 @@ pub(crate) mod session {
         pub left_presses: usize,
         pub paste_presses: usize,
         pub activations: usize,
+        pub front_polls: usize,
+        pub activate_after_polls: usize,
         pub front: bool,
         pub refuse_activation: bool,
         pub refuse_input: bool,
@@ -249,7 +251,15 @@ pub(crate) mod session {
         }
     }
     pub fn focused_pid() -> Option<i32> {
-        with(|s| s.front.then_some(7))
+        with(|s| {
+            if s.activations > 0 && s.activate_after_polls > 0 {
+                s.front_polls += 1;
+                if s.front_polls >= s.activate_after_polls {
+                    s.front = true;
+                }
+            }
+            s.front.then_some(7)
+        })
     }
     pub fn frontmost() -> Option<RunningApp> {
         focused_pid().map(|_| app())
@@ -257,7 +267,7 @@ pub(crate) mod session {
     pub fn activate() -> bool {
         with(|s| {
             s.activations += 1;
-            if !s.refuse_activation {
+            if !s.refuse_activation && s.activate_after_polls == 0 {
                 s.front = true;
             }
             !s.refuse_activation

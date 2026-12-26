@@ -438,12 +438,9 @@ impl MacPaste {
             written = Some(self.transfer.write_counted(payloads)?);
             Ok(())
         });
-        let written = match written {
-            Some(count) => count,
-            None => {
-                write_result?;
-                return Ok(None);
-            }
+        let Some(written) = written else {
+            write_result?;
+            return Ok(None);
         };
         let primary = primary_payload(payloads);
         let written_hash = primary.map(|(_, bytes)| content_hash(bytes));
@@ -808,6 +805,24 @@ mod ordinary_tests {
         session::with(|s| s.window = Some(2));
         paste(&engine).unwrap();
         session::with(|s| assert_eq!(s.paste_presses, 2));
+    }
+
+    #[test]
+    fn fix2_bring_to_front_polls_until_delayed_activation() {
+        let _guard = session::start(State {
+            activate_after_polls: 3,
+            ..State::default()
+        });
+        let paste = MacPaste::new().unwrap();
+        paste.bring_to_front(7).unwrap();
+        session::with(|s| {
+            assert!(s.front);
+            assert_eq!(s.front_polls, 3);
+            assert_eq!(s.window_reads, 1);
+            assert_eq!(s.unicode_chunks, 0);
+        });
+        paste.type_unicode("x").unwrap();
+        session::with(|s| assert_eq!(s.unicode_chunks, 1));
     }
 
     #[test]

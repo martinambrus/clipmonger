@@ -125,27 +125,32 @@ fn metric(index: SYSTEM_METRICS_INDEX) -> i32 {
 
 /// Keep dispatching hook callbacks without blocking the shutdown deadline.
 fn read_message(msg: &mut MSG, stopping: bool, events: &impl Fn(Event)) {
-    if stopping {
-        // SAFETY: `msg` is writable. Peek also dispatches hook callbacks,
-        // even when there is no posted message to retrieve.
-        if unsafe { PeekMessageW(msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
-            msg.message = WM_RUN;
-            thread::sleep(Duration::from_millis(1));
-        }
-    } else {
-        // SAFETY: `msg` is writable. The hook callback runs inside this call.
-        let got = unsafe { GetMessageW(msg, null_mut(), 0, 0) };
-        if got <= 0 {
-            if got < 0 {
-                events(Event::Failed {
-                    operation: "message_loop",
-                    class: "failed",
-                });
+    super::shutdown::message(
+        stopping,
+        msg,
+        |msg| {
+            // SAFETY: `msg` is writable. The hook callback runs inside this call.
+            let got = unsafe { GetMessageW(msg, null_mut(), 0, 0) };
+            if got <= 0 {
+                if got < 0 {
+                    events(Event::Failed {
+                        operation: "message_loop",
+                        class: "failed",
+                    });
+                }
+                // Quit must hand back pending input through the same pump.
+                msg.message = WM_STOP;
             }
-            // Quit must hand back pending input through the same pump.
-            msg.message = WM_STOP;
-        }
-    }
+        },
+        |msg| {
+            // SAFETY: `msg` is writable. Peek also dispatches hook callbacks,
+            // even when there is no posted message to retrieve.
+            if unsafe { PeekMessageW(msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
+                msg.message = WM_RUN;
+                thread::sleep(Duration::from_millis(1));
+            }
+        },
+    );
 }
 
 fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static str>>) {
@@ -284,10 +289,13 @@ fn send(kind: ReplayKind, steps: &[Step]) -> bool {
         .copied()
         .map(|step| input(step, swapped))
         .collect();
-    with_core(|core| core.expect_replay(inputs.len()));
-    let sent = inject(&inputs);
-    with_core(|core| core.replay_result(kind, &placed, sent));
-    sent == inputs.len()
+    super::replay(
+        inputs.len(),
+        |progress| {
+            with_core(|core| core.replay_progress(kind, &placed, progress));
+        },
+        || inject(&inputs),
+    )
 }
 
 fn inject(inputs: &[INPUT]) -> usize {
@@ -448,12 +456,11 @@ impl Desktop for Screen {
 /// Returns whether to swallow.
 fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
     // Our own replays and other programs' input pass, before anything is borrowed.
-    if event.dwExtraInfo == REPLAY_TAG {
-        with_core(Core::replay_seen);
-        return false;
-    }
-    if event.dwExtraInfo == TAG || event.flags & LLMHF_INJECTED != 0 {
-        return false;
+    if event.dwExtraInfo == REPLAY_TAG
+        || event.dwExtraInfo == TAG
+        || event.flags & LLMHF_INJECTED != 0
+    {
+        return with_core(|core| core.injected(event.dwExtraInfo == REPLAY_TAG)).unwrap_or(false);
     }
     let Some(input) = decode(message, event.mouseData) else {
         return false;
