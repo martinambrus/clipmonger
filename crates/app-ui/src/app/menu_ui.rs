@@ -558,9 +558,10 @@ impl PopupApp {
         });
     }
 
-    /// Drop the text that follows the menu key in its pass. The menu opens
-    /// after the search field is drawn, so the field would take that text and
-    /// the changed list would lose the menu its line.
+    /// Drop the text and the key presses that follow the menu key in its
+    /// pass. The menu opens after the search field is drawn, so the field would
+    /// take them and the changed list would lose the menu its line. Releases
+    /// stay, or a key would seem to be held.
     pub(super) fn keep_text_from_menu_key(&mut self, ctx: &egui::Context) {
         let chord = ctx.input(|input| {
             input.events.iter().position(|event| {
@@ -588,10 +589,15 @@ impl PopupApp {
             let mut at = 0;
             input.events.retain(|event| {
                 at += 1;
-                at <= chord
+                at <= chord + 1
                     || !matches!(
                         event,
-                        egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_)
+                        egui::Event::Key { pressed: true, .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Copy
+                            | egui::Event::Cut
+                            | egui::Event::Ime(_)
                     )
             });
         });
