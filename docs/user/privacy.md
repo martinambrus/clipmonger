@@ -24,8 +24,9 @@ The profile folder is:
 | Linux | `~/.local/share/clipmonger` |
 | macOS | `~/Library/Application Support/clipmonger` |
 
-Anyone who can read this folder can read your history. Backups you create
-contain your history too. See [Backup and data](backup-and-data.md).
+Anyone who can read this folder can read your history, unless you turn on
+[encrypted history](encrypted-history.md). Backups you create contain your
+history too. See [Backup and data](backup-and-data.md).
 
 **Update check.** Once a day the Clipmonger UI asks GitHub for the latest
 release (`api.github.com/repos/martinambrus/clipmonger/releases/latest`), using

@@ -88,12 +88,15 @@ affiliated with ArsClip or its author.
 - Denylist of applications whose clips are never stored, and rules per program
   for what to leave out.
 - Strict privacy mode with reduced retention.
+- Optional encrypted history: a passphrase (and, if you like, the system
+  keychain) protects clips, pictures and backups. See
+  [Encrypted history](docs/user/encrypted-history.md).
 
 ### Settings and tooling
 
 - A Settings window with every option on tabs (History, Popup, Tray,
-  Startup, Privacy, Advanced, Permanent Clips, General, Databases, About and
-  Help), a search filter across all tabs and inline validation.
+  Startup, Privacy, Encryption, Advanced, Permanent Clips, General, Databases,
+  About and Help), a search filter across all tabs and inline validation.
 - Tray icon on Windows and Linux, menu bar icon on macOS.
 - Optional start on login.
 - Portable mode on Windows: the profile is stored next to the program.

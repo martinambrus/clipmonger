@@ -132,6 +132,9 @@ bytes** on the History tab of Settings.
   folder (with a number after the timestamp if that name is taken), logs `startup.store_open_failed` in `logs/daemon.log` and does not
   start the background service. The popup then reports that the connection
   is lost.
+- An [encrypted history](encrypted-history.md) that fails the check is not
+  copied aside, because every start would add a copy. The files stay as they
+  are; restore a backup.
 - Backups carry a SHA-256 checksum of the database and of every blob, and a
   restore checks them before anything is replaced.
 - The database is opened in SQLite's write-ahead-log mode, so a crash or
@@ -163,8 +166,10 @@ checksums. It does not contain logs, the connection token or locks.
 3. Click **Create backup**. Settings shows "Backup saved:" and the path. An
    older backup at that path is replaced only once the new one is complete.
 
-A backup is not encrypted. On Linux and macOS it is readable by your user only,
-until you copy it elsewhere.
+A backup of an unencrypted history is not encrypted. On Linux and macOS it is
+readable by your user only, until you copy it elsewhere. A backup of an
+[encrypted history](encrypted-history.md) is encrypted, and restoring it
+needs the passphrase it was made with.
 
 The backup is taken from the running database, so you do not need to quit
 Clipmonger. A backup in the profile folder is lost if you delete the
@@ -315,6 +320,11 @@ one clip per line as JSON (`.jsonl`) for scripts. See
 
 Quit Clipmonger first (tray, **Quit**), so nothing writes to the folder
 while you delete it.
+
+If you used [encrypted history](encrypted-history.md) with the system
+keychain, also delete the **Clipmonger** entry from the keychain (Credential
+Manager on Windows, Keychain Access on macOS, your desktop's password manager
+on Linux). Deleting the profile does not remove it.
 
 - **Windows (installer):** uninstall Clipmonger in Settings, Apps, and tick
   **Delete my default Clipmonger profile and everything inside it**. Or

@@ -7,6 +7,12 @@ reserved for the release that passes all seg-11 §5 gates.
 
 ### Added
 
+- Encrypted history, off by default: a passphrase protects clips, permanent
+  clips, pictures, search data and backups. The system keychain can unlock it
+  at login. **Lock now** is in the tray and in Settings; `clipmonger-cli` has
+  `unlock`, `lock` and `encryption status`. Older versions refuse to open an
+  encrypted profile.
+
 - An optional clipboard bar shows your last clips at a screen edge. A click
   pastes into the window you are working in. Windows, macOS and X11; off by
   default.
@@ -297,6 +303,10 @@ reserved for the release that passes all seg-11 §5 gates.
   clips in the history.
 
 ### Fixed
+
+- Recording a copy no longer slows down as the history grows.
+
+- Backing up a large history needs much less memory.
 
 - While a menu is open in the popup, a click outside it only closes the menu.
   Before, it could paste the clip under the pointer.
