@@ -117,7 +117,7 @@ impl Machine {
                     State::Held { .. } => actions.push(Action::CancelDelay),
                     State::Passing => self.replay(
                         ReplayKind::LostRelease,
-                        vec![Step::Up(Button::Right)],
+                        vec![Step::MoveTo(at), Step::Up(Button::Right)],
                         &mut actions,
                     ),
                     State::Idle | State::Opened => {}
@@ -132,12 +132,12 @@ impl Machine {
                     true
                 } else {
                     self.state = State::Passing;
-                    self.forward(input, &mut actions)
+                    self.forward(input, at, &mut actions)
                 }
             }
             (State::Held { origin, .. }, Input::Up(Button::Right)) => {
-                let mut steps = press_steps(origin, at);
-                steps.push(Step::Up(Button::Right));
+                let mut steps = press_steps(origin);
+                steps.extend([Step::MoveTo(at), Step::Up(Button::Right)]);
                 self.state = State::Idle;
                 actions.push(Action::CancelDelay);
                 self.replay(ReplayKind::Click, steps, &mut actions);
@@ -148,19 +148,21 @@ impl Machine {
                     || at.y.abs_diff(origin.y) > self.drag.y.unsigned_abs();
                 if far {
                     // Passed on, this move would reach programs before the press does.
-                    self.end_hold(press_steps(origin, at), &mut actions);
+                    let mut steps = press_steps(origin);
+                    steps.push(Step::MoveTo(at));
+                    self.end_hold(steps, &mut actions);
                 }
                 far
             }
             (State::Held { origin, .. }, Input::Down(_) | Input::Wheel { .. }) => {
-                let mut steps = press_steps(origin, at);
-                steps.extend(step(input));
+                let mut steps = press_steps(origin);
+                steps.extend(step(input).into_iter().flat_map(|s| [Step::MoveTo(at), s]));
                 self.end_hold(steps, &mut actions);
                 true
             }
             (State::Passing, Input::Up(Button::Right)) => {
                 self.state = State::Idle;
-                self.forward(input, &mut actions)
+                self.forward(input, at, &mut actions)
             }
             (State::Opened, Input::Up(Button::Right)) => {
                 self.state = State::Idle;
@@ -168,7 +170,7 @@ impl Machine {
                 true
             }
             // Includes a right release nobody here saw the press of: programs may well have it.
-            _ => self.forward(input, &mut actions),
+            _ => self.forward(input, at, &mut actions),
         };
         Decision { swallow, actions }
     }
@@ -212,7 +214,7 @@ impl Machine {
     pub fn stop(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
         if let State::Held { origin, .. } = self.state {
-            self.end_hold(press_steps(origin, origin), &mut actions);
+            self.end_hold(press_steps(origin), &mut actions);
         }
         actions
     }
@@ -229,10 +231,11 @@ impl Machine {
     }
 
     /// Lets an event through, behind any outstanding replay. Returns whether to swallow it.
-    fn forward(&mut self, input: Input, actions: &mut Vec<Action>) -> bool {
+    fn forward(&mut self, input: Input, at: Point, actions: &mut Vec<Action>) -> bool {
         match step(input) {
             Some(step) if self.outstanding > 0 => {
-                self.replay(ReplayKind::Queued, vec![step], actions);
+                let steps = vec![Step::MoveTo(at), step];
+                self.replay(ReplayKind::Queued, steps, actions);
                 true
             }
             _ => false,
@@ -249,17 +252,35 @@ fn step(input: Input) -> Option<Step> {
     }
 }
 
-/// The right press where it really happened, leaving the pointer where it is now.
-fn press_steps(origin: Point, now: Point) -> Vec<Step> {
-    if origin == now {
-        vec![Step::Down(Button::Right)]
-    } else {
-        vec![
-            Step::MoveTo(origin),
-            Step::Down(Button::Right),
-            Step::MoveTo(now),
-        ]
+/// The right press where it really happened.
+fn press_steps(origin: Point) -> Vec<Step> {
+    vec![Step::MoveTo(origin), Step::Down(Button::Right)]
+}
+
+/// What to inject for the steps of a replay, with `pointer` where the pointer is just
+/// before. In a replay every button and wheel step follows a move to the point where it
+/// happened, and a move at the very end is one that was swallowed. Moves to where the
+/// pointer already is are left out. Unless a swallowed move ends the batch, the pointer
+/// goes back. An unknown pointer keeps every move.
+pub fn place(steps: &[Step], pointer: Option<Point>) -> Vec<Step> {
+    let mut placed = Vec::with_capacity(steps.len() + 1);
+    let mut here = pointer;
+    for &step in steps {
+        if let Step::MoveTo(to) = step {
+            if here == Some(to) {
+                continue;
+            }
+            // Stays unknown, so that no later move is left out.
+            here = here.map(|_| to);
+        }
+        placed.push(step);
     }
+    if let (Some(back), false) = (pointer, matches!(steps.last(), Some(Step::MoveTo(_)))) {
+        if here != Some(back) {
+            placed.push(Step::MoveTo(back));
+        }
+    }
+    placed
 }
 
 /// Injected buttons are physical ones, which the system swaps again on the way to programs.
@@ -386,7 +407,10 @@ mod tests {
             d,
             swallow(vec![
                 Action::CancelDelay,
-                replay(ReplayKind::Click, &[Step::Down(R), Step::Up(R)]),
+                replay(
+                    ReplayKind::Click,
+                    &[Step::MoveTo(O), Step::Down(R), Step::MoveTo(O), Step::Up(R)]
+                ),
             ])
         );
         assert_eq!(m.state(), State::Idle);
@@ -468,7 +492,10 @@ mod tests {
                 d,
                 swallow(vec![
                     Action::CancelDelay,
-                    replay(ReplayKind::Press, &[Step::Down(R), then]),
+                    replay(
+                        ReplayKind::Press,
+                        &[Step::MoveTo(O), Step::Down(R), Step::MoveTo(O), then]
+                    ),
                 ]),
                 "{input:?}"
             );
@@ -535,7 +562,7 @@ mod tests {
         assert_eq!(
             d,
             swallow(vec![
-                replay(ReplayKind::LostRelease, &[Step::Up(R)]),
+                replay(ReplayKind::LostRelease, &[Step::MoveTo(O), Step::Up(R)]),
                 Action::StartDelay(1),
             ])
         );
@@ -548,8 +575,8 @@ mod tests {
         assert_eq!(
             d,
             swallow(vec![
-                replay(ReplayKind::LostRelease, &[Step::Up(R)]),
-                replay(ReplayKind::Queued, &[Step::Down(R)]),
+                replay(ReplayKind::LostRelease, &[Step::MoveTo(O), Step::Up(R)]),
+                replay(ReplayKind::Queued, &[Step::MoveTo(O), Step::Down(R)]),
             ])
         );
         assert_eq!(m.state(), State::Passing);
@@ -584,7 +611,10 @@ mod tests {
         assert_eq!(m.mouse(Input::Move, at(11, 0), false), pass());
         assert_eq!(
             m.mouse(Input::Up(R), at(11, 0), false),
-            swallow(vec![replay(ReplayKind::Queued, &[Step::Up(R)])])
+            swallow(vec![replay(
+                ReplayKind::Queued,
+                &[Step::MoveTo(at(11, 0)), Step::Up(R)]
+            )])
         );
         m.sent();
         // The queued release is itself still outstanding.
@@ -630,7 +660,7 @@ mod tests {
             m.stop(),
             vec![
                 Action::CancelDelay,
-                replay(ReplayKind::Press, &[Step::Down(R)])
+                replay(ReplayKind::Press, &[Step::MoveTo(O), Step::Down(R)])
             ]
         );
         assert_eq!(machine().stop(), vec![]);
@@ -656,6 +686,111 @@ mod tests {
         }
     }
 
+    /// The steps of the only replay among the actions.
+    fn replayed(actions: &[Action]) -> &[Step] {
+        let mut all = actions.iter().filter_map(|action| match action {
+            Action::Replay(_, steps) => Some(steps.as_slice()),
+            _ => None,
+        });
+        let steps = all.next().expect("a replay");
+        assert_eq!(all.next(), None, "one replay");
+        steps
+    }
+
+    const WHEEL: Step = Step::Wheel {
+        horizontal: false,
+        delta: -120,
+    };
+
+    fn click() -> Vec<Step> {
+        let d = held().mouse(Input::Up(R), O, false);
+        replayed(&d.actions).to_vec()
+    }
+
+    #[test]
+    fn a_click_with_the_pointer_still_there_adds_no_moves() {
+        assert_eq!(place(&click(), Some(O)), [Step::Down(R), Step::Up(R)]);
+    }
+
+    #[test]
+    fn a_click_is_delivered_where_it_happened_after_the_pointer_moved_on() {
+        assert_eq!(
+            place(&click(), Some(at(30, 40))),
+            [
+                Step::MoveTo(O),
+                Step::Down(R),
+                Step::Up(R),
+                Step::MoveTo(at(30, 40)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_queued_click_lands_at_its_own_point() {
+        let mut m = held();
+        m.mouse(Input::Up(R), O, false);
+        let down = m.mouse(Input::Down(L), at(50, 0), false);
+        let up = m.mouse(Input::Up(L), at(50, 0), false);
+        // The pointer is further on by the time each is injected.
+        for (actions, button) in [(down.actions, Step::Down(L)), (up.actions, Step::Up(L))] {
+            assert_eq!(
+                place(replayed(&actions), Some(at(90, 0))),
+                [Step::MoveTo(at(50, 0)), button, Step::MoveTo(at(90, 0))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_queued_wheel_turns_where_it_was_turned() {
+        let mut m = held();
+        m.mouse(Input::Up(R), O, false);
+        let wheel = Input::Wheel {
+            horizontal: false,
+            delta: -120,
+        };
+        let d = m.mouse(wheel, at(50, 0), false);
+        let steps = replayed(&d.actions);
+        assert_eq!(place(steps, Some(at(50, 0))), [WHEEL]);
+        assert_eq!(
+            place(steps, Some(O)),
+            [Step::MoveTo(at(50, 0)), WHEEL, Step::MoveTo(O)]
+        );
+    }
+
+    #[test]
+    fn several_events_in_one_batch_move_only_between_their_points() {
+        let mut m = held();
+        let d = m.mouse(Input::Down(L), at(2, 1), false);
+        assert_eq!(
+            place(replayed(&d.actions), Some(at(2, 1))),
+            [
+                Step::MoveTo(O),
+                Step::Down(R),
+                Step::MoveTo(at(2, 1)),
+                Step::Down(L),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_drag_ends_at_the_move_that_was_held_back() {
+        let mut m = held();
+        let d = m.mouse(Input::Move, at(10, 0), false);
+        // Swallowing the move left the pointer where it was.
+        assert_eq!(
+            place(replayed(&d.actions), Some(O)),
+            [Step::Down(R), Step::MoveTo(at(10, 0))]
+        );
+    }
+
+    #[test]
+    fn an_unknown_pointer_gets_every_move_to_the_points() {
+        assert_eq!(
+            place(&click(), None),
+            [Step::MoveTo(O), Step::Down(R), Step::MoveTo(O), Step::Up(R),]
+        );
+    }
+
     struct Random(u64);
 
     impl Random {
@@ -670,7 +805,12 @@ mod tests {
     /// What programs behind the hook receive, and the replays still on their way to them.
     #[derive(Default)]
     struct World {
-        seen: Vec<Step>,
+        seen: Vec<(Step, Point)>,
+        /// The same events, each with the point where it really happened.
+        expected: Vec<(Step, Point)>,
+        pointer: Point,
+        /// Where the latest right press went down.
+        pressed_at: Point,
         queue: VecDeque<Vec<Step>>,
         delays: Vec<u64>,
         opened: u32,
@@ -692,8 +832,17 @@ mod tests {
 
         fn deliver(&mut self, m: &mut Machine) {
             if let Some(steps) = self.queue.pop_front() {
-                self.seen
-                    .extend(steps.iter().filter(|s| !matches!(s, Step::MoveTo(_))));
+                let before = self.pointer;
+                for step in place(&steps, Some(before)) {
+                    match step {
+                        Step::MoveTo(to) => self.pointer = to,
+                        other => self.seen.push((other, self.pointer)),
+                    }
+                }
+                match steps.last() {
+                    Some(&Step::MoveTo(to)) => assert_eq!(self.pointer, to),
+                    _ => assert_eq!(self.pointer, before),
+                }
                 m.sent();
             }
         }
@@ -702,9 +851,33 @@ mod tests {
             if !matches!(input, Input::Down(R) | Input::Up(R)) {
                 self.others_sent.extend(step(input));
             }
+            if input == Input::Down(R) {
+                self.pressed_at = p;
+            }
+            // A button or the wheel acts where the pointer is.
+            if input != Input::Move {
+                self.pointer = p;
+            }
             let d = m.mouse(input, p, may_hold);
             if !d.swallow {
-                self.seen.extend(step(input));
+                self.pointer = p;
+                if let Some(step) = step(input) {
+                    self.seen.push((step, p));
+                    self.expected.push((step, p));
+                }
+            }
+            for action in &d.actions {
+                let Action::Replay(_, steps) = action else {
+                    continue;
+                };
+                for &step in steps {
+                    let point = match step {
+                        Step::MoveTo(_) => continue,
+                        Step::Down(R) => self.pressed_at,
+                        _ => p,
+                    };
+                    self.expected.push((step, point));
+                }
             }
             self.take(d.actions);
         }
@@ -762,7 +935,8 @@ mod tests {
 
             let mut down = false;
             let mut others = Vec::new();
-            for seen in &w.seen {
+            assert_eq!(w.seen, w.expected, "run {run}: {trace:?}");
+            for (seen, _) in &w.seen {
                 match seen {
                     Step::Down(R) => {
                         assert!(!down, "two presses, run {run}: {trace:?}");

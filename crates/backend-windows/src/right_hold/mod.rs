@@ -326,7 +326,10 @@ mod tests {
             actions(&mut core),
             [
                 Action::CancelDelay,
-                Action::Replay(ReplayKind::Press, vec![Step::Down(Button::Right)]),
+                Action::Replay(
+                    ReplayKind::Press,
+                    vec![Step::MoveTo(AT), Step::Down(Button::Right)]
+                ),
             ]
         );
         assert!(!core.owes_release());
