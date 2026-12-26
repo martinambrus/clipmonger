@@ -42,7 +42,7 @@ impl Rig {
             run: Arc::new(Mutex::new(Run::starting())),
             adds: Mutex::new(Vec::new()),
         };
-        let (writer, _) = mpsc::sync_channel(WRITE_QUEUE);
+        let (writer, _) = Writer::channel(WRITE_QUEUE);
         let talk = Talk {
             writer,
             hello: true,
