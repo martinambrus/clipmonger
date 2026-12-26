@@ -75,8 +75,11 @@ fn sweep_after_creation_grace(
             return true;
         }
         // A clock correction must not extend an empty folder's grace forever.
-        let seen = *first_seen.entry(path.to_path_buf()).or_insert(now);
-        let since = written.min(seen);
+        let seen = first_seen.entry(path.to_path_buf()).or_insert(now);
+        if now < *seen {
+            *seen = now;
+        }
+        let since = written.min(*seen);
         let old = now
             .duration_since(since)
             .is_ok_and(|age| age >= CREATION_GRACE);
@@ -96,13 +99,15 @@ fn sweep(temp: &Path, mut is_left: impl FnMut(&Path, SystemTime) -> bool) {
         if !PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
             continue;
         }
-        // Of the entry itself: a link is not a directory here.
+        // Of the entry itself: a link is not a directory here. The lock is
+        // asked last: an owner locks before it writes, so content seen first
+        // and no lock held after it means the owner is gone.
         let left = entry.metadata().is_ok_and(|metadata| {
             metadata.is_dir()
-                && !clipmonger_core::temp_folder::in_use(&entry.path())
                 && metadata
                     .modified()
                     .is_ok_and(|written| is_left(&entry.path(), written))
+                && !clipmonger_core::temp_folder::in_use(&entry.path())
         });
         if left {
             let _ = std::fs::remove_dir_all(entry.path());
@@ -159,6 +164,58 @@ mod tests {
             .collect();
         assert_eq!(names(), after);
         assert!(kept.join("file").exists());
+    }
+
+    #[test]
+    fn a_clock_set_back_during_the_grace_does_not_extend_it() {
+        let root = TestDir(
+            std::env::temp_dir().join(format!("cm-sweep-clock-back-{}", std::process::id())),
+        );
+        let left = root.0.join("cm-transfer-leftover");
+        std::fs::create_dir_all(&left).unwrap();
+        let written = std::fs::metadata(&left).unwrap().modified().unwrap();
+        let mut first_seen = HashMap::new();
+        // First seen while the folder is new, then the clock goes back an hour.
+        assert!(sweep_after_creation_grace(
+            &root.0,
+            written,
+            &mut first_seen
+        ));
+        let back = written - 60 * CREATION_GRACE;
+        assert!(sweep_after_creation_grace(&root.0, back, &mut first_seen));
+        assert!(left.exists());
+        assert!(!sweep_after_creation_grace(
+            &root.0,
+            back + CREATION_GRACE,
+            &mut first_seen
+        ));
+        assert!(!left.exists(), "one grace from when the clock went back");
+    }
+
+    #[test]
+    fn a_folder_its_owner_locks_while_the_sweep_looks_at_it_is_kept() {
+        let root =
+            TestDir(std::env::temp_dir().join(format!("cm-sweep-racing-{}", std::process::id())));
+        let folder = root.0.join("cm-transfer-racing");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::File::create(folder.join("lock")).unwrap();
+        let mut held = None;
+        // The owner takes its lock and writes while the sweep reads the folder.
+        sweep(&root.0, |path, _| {
+            let lock = std::fs::File::options()
+                .write(true)
+                .open(path.join("lock"))
+                .unwrap();
+            lock.lock().unwrap();
+            held = Some(lock);
+            std::fs::write(path.join("copy"), "text").unwrap();
+            true
+        });
+        assert!(
+            folder.join("copy").exists(),
+            "a held folder is never removed"
+        );
+        drop(held);
     }
 
     #[test]
