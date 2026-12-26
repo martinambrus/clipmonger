@@ -441,7 +441,7 @@ pub(super) struct Talk {
     denials: u32,
     sent: u64,
     pub(super) permissions: Vec<Permission>,
-    pub(super) events: Option<Receiver<uuid::Uuid>>,
+    pub(super) events: Option<gate::CaptureEvents>,
     pending_capture: Option<uuid::Uuid>,
 }
 

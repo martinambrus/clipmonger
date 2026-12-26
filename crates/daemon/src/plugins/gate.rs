@@ -1,10 +1,10 @@
 //! What a plugin may ask for. A method missing from the table, or whose
 //! permission the plugin lacks, is denied.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use clipmonger_core::plugin::Permission;
@@ -15,6 +15,10 @@ use super::supervisor::{Supervisor, Talk, POLL};
 use super::{grant, views};
 use crate::macro_run::lock;
 use crate::DaemonState;
+
+#[cfg(test)]
+#[path = "replay_tests.rs"]
+mod replay_tests;
 
 /// Each method and the permission it needs.
 const METHODS: [(&str, Option<Permission>); 9] = [
@@ -30,6 +34,7 @@ const METHODS: [(&str, Option<Permission>); 9] = [
 ];
 const TOPIC: &str = "clip.captured";
 const EVENT_QUEUE: usize = 64;
+const CAPTURE_QUEUE: usize = crate::history_lock::HELD_COPIES + EVENT_QUEUE;
 const MAX_ADD: usize = 256 << 10;
 const MAX_CONFIG: usize = 64 << 10;
 const ADD_WINDOW: Duration = Duration::from_secs(60);
@@ -49,14 +54,72 @@ fn allows(method: &str, has: &[Permission]) -> bool {
         .is_some_and(|(_, needs)| needs.is_none_or(|needs| has.contains(&needs)))
 }
 
-/// Who is told of captures. Locked only to look at the list: captures hold
-/// their own locks while they do.
+type CaptureQueue = Mutex<VecDeque<uuid::Uuid>>;
+
+/// Who is told of captures. Each run owns its queue; an ended run leaves
+/// only a weak reference until the next capture or explicit removal.
 #[derive(Default)]
-pub(super) struct Listeners(Mutex<HashMap<String, SyncSender<uuid::Uuid>>>);
+pub(super) struct Listeners(Mutex<HashMap<String, Weak<CaptureQueue>>>);
+
+/// Only ids wait here. Held and live captures share the same bounded queue
+/// so later live copies cannot pass a replay.
+pub(crate) struct CaptureEvents(Arc<CaptureQueue>);
+
+impl CaptureEvents {
+    pub(crate) fn try_recv(&self) -> Result<uuid::Uuid, mpsc::TryRecvError> {
+        lock(&self.0).pop_front().ok_or(mpsc::TryRecvError::Empty)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_iter(&self) -> impl Iterator<Item = uuid::Uuid> + '_ {
+        std::iter::from_fn(|| self.try_recv().ok())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recv_timeout(&self, timeout: Duration) -> Result<uuid::Uuid, RecvTimeoutError> {
+        let started = Instant::now();
+        loop {
+            if let Ok(id) = self.try_recv() {
+                return Ok(id);
+            }
+            if started.elapsed() >= timeout {
+                return Err(RecvTimeoutError::Timeout);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
 
 impl Listeners {
     pub(super) fn remove(&self, plugin: &str) {
         lock(&self.0).remove(plugin);
+    }
+
+    fn subscribe(&self, plugin: &str) -> CaptureEvents {
+        let events = CaptureEvents(Arc::new(Mutex::new(VecDeque::new())));
+        lock(&self.0).insert(plugin.into(), Arc::downgrade(&events.0));
+        events
+    }
+
+    fn captured(&self, captured: &[uuid::Uuid]) {
+        lock(&self.0).retain(|plugin, listener| {
+            let Some(queue) = listener.upgrade() else {
+                return false;
+            };
+            let mut queue = lock(&queue);
+            let mut dropped = 0;
+            for id in captured {
+                if queue.len() == CAPTURE_QUEUE {
+                    queue.pop_front();
+                    dropped += 1;
+                }
+                queue.push_back(*id);
+            }
+            if dropped != 0 {
+                eprintln!("daemon: plugin {plugin} capture queue dropped {dropped} pending ids");
+            }
+            true
+        });
     }
 }
 
@@ -69,54 +132,19 @@ impl Listeners {
 
 impl DaemonState {
     #[cfg(test)]
-    pub(crate) fn plugin_captures_for_test(&self) -> mpsc::Receiver<uuid::Uuid> {
-        let (sender, events) = mpsc::sync_channel(EVENT_QUEUE);
-        lock(&self.plugins.listeners.0).insert("capture-test".into(), sender);
-        events
+    pub(crate) fn plugin_captures_for_test(&self) -> CaptureEvents {
+        self.plugins.listeners.subscribe("capture-test")
     }
 
-    /// A copy was stored. Never waits: a plugin that is behind misses it.
+    /// A copy was stored. Never waits for a plugin to read.
     pub(crate) fn plugin_captured(&self, id: uuid::Uuid) {
-        lock(&self.plugins.listeners.0).retain(|_, listener| {
-            !matches!(
-                listener.try_send(id),
-                Err(mpsc::TrySendError::Disconnected(_))
-            )
-        });
+        self.plugins.listeners.captured(&[id]);
     }
 
-    /// Unlock can save more copies than fit in a listener's queue. Only ids
-    /// wait on the feeder thread; neither the daemon nor its locks wait for a
-    /// plugin to read. Dropping the receiver ends the feeder too.
+    /// Queue the whole held batch before later live copies. The capture
+    /// ingest lock serializes storing and announcing both kinds of copy.
     pub(crate) fn plugin_held_captured(&self, captured: &[uuid::Uuid]) {
-        if captured.is_empty() {
-            return;
-        }
-        let listeners: Vec<_> = lock(&self.plugins.listeners.0).values().cloned().collect();
-        for listener in listeners {
-            for (at, id) in captured.iter().enumerate() {
-                match listener.try_send(*id) {
-                    Ok(()) => {}
-                    Err(mpsc::TrySendError::Disconnected(_)) => break,
-                    Err(mpsc::TrySendError::Full(_)) => {
-                        let remaining = captured[at..].to_vec();
-                        if let Err(error) = std::thread::Builder::new()
-                            .name("plugin-held-captures".into())
-                            .spawn(move || {
-                                for id in remaining {
-                                    if listener.send(id).is_err() {
-                                        break;
-                                    }
-                                }
-                            })
-                        {
-                            eprintln!("daemon: plugin capture feeder not started: {error}");
-                        }
-                        break;
-                    }
-                }
-            }
-        }
+        self.plugins.listeners.captured(captured);
     }
 }
 
@@ -342,9 +370,7 @@ fn subscribe(
         return Err(denied());
     }
     if talk.events.is_none() {
-        let (sender, events) = mpsc::sync_channel(EVENT_QUEUE);
-        lock(&daemon.plugins.listeners.0).insert(plugin.to_string(), sender);
-        talk.events = Some(events);
+        talk.events = Some(daemon.plugins.listeners.subscribe(plugin));
     }
     Ok(json!({"ok": true}))
 }
