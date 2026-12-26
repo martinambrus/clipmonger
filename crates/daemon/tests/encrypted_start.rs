@@ -1,5 +1,5 @@
 //! The real daemon on an encrypted history: it starts locked, is unlocked and
-//! locked over IPC, and writes the passphrase nowhere.
+//! locked over IPC, turns encryption off, and writes the passphrase nowhere.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -139,6 +139,29 @@ fn an_encrypted_profile_starts_locked_and_is_unlocked_over_ipc() {
     assert_eq!(listed["clips"][0]["preview"], "kept clip", "{listed}");
     assert_eq!(call("encryption.lock", json!({})), json!({"locked": true}));
     assert!(client.call("history.list", json!({})).is_err());
+
+    assert_eq!(
+        call("encryption.unlock", json!({"passphrase": PASSPHRASE})),
+        json!({"unlocked": true})
+    );
+    assert_eq!(
+        call("encryption.disable", json!({"passphrase": PASSPHRASE})),
+        json!({"started": true})
+    );
+    let limit = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        let status = call("encryption.status", json!({}));
+        if status["converting"].is_null() {
+            break status;
+        }
+        assert!(Instant::now() < limit, "still converting: {status}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status["last"]["ok"], true, "{status}");
+    assert_eq!(status["encryption"], "off", "{status}");
+    let listed = call("history.list", json!({"limit": 10}));
+    assert_eq!(listed["clips"][0]["preview"], "kept clip", "{listed}");
+    assert!(!profile.join(KEY_FILE).exists());
 
     drop(daemon);
     // The profile, the runtime folder and what the daemon printed.

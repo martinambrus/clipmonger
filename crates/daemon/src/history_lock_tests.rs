@@ -147,6 +147,7 @@ fn a_locked_start_changes_no_file() {
         json!({
             "encryption": "on", "locked": true, "reason": "encrypted", "held": 0,
             "retry_after_ms": 0, "keychain": false, "warnings": [],
+            "converting": null, "last": null,
         })
     );
     let reply = call(&state, "status", &json!({}));
@@ -1104,3 +1105,6 @@ fn settings_that_lower_a_limit_need_the_history() {
         config.history.max_items
     );
 }
+
+#[path = "history_convert_tests.rs"]
+mod conversion;

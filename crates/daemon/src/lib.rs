@@ -46,6 +46,7 @@ mod transfer_jobs;
 #[cfg(test)]
 #[path = "transfer_jobs_tests.rs"]
 mod transfer_jobs_tests;
+pub use history_lock::conversion::EncryptionJobs;
 pub use temp_sweep::sweep_leftover_copies;
 pub use transfer_jobs::TransferJobs;
 #[cfg(test)]
@@ -458,6 +459,11 @@ pub fn append_audit(profile_dir: &Path, event: Value) {
         return;
     }
     let mut stamped = event;
+    if history_lock::conversion::audit_without_hashes(profile_dir) {
+        if let Some(fields) = stamped.as_object_mut() {
+            fields.remove("op_hash");
+        }
+    }
     if stamped.get("ts").is_none() {
         stamped["ts"] = Value::from(now_ms());
     }
@@ -8001,6 +8007,7 @@ impl DaemonState {
         if self.transfer.running() {
             return Err(transfer_jobs::busy());
         }
+        let _restoring = self.begin_restore()?;
         // Prepare before closing Store
         let prepared = Store::prepare_restore(Path::new(src), &profile)
             .map_err(|e| IpcError::new(e.code(), e.to_string()))?;

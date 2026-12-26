@@ -1052,6 +1052,14 @@ fn runtime_dir() -> PathBuf {
 }
 
 fn run_batch(profile: &Path, script: &Path) -> i32 {
+    // It writes captures, and nothing else may while a daemon runs.
+    let _lock = match DaemonLock::acquire(profile) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("headless: {e}");
+            return 1;
+        }
+    };
     // Asked before the store is opened, which makes the profile a used one.
     let new_profile = clipmonger_daemon::new_profile::is_new(profile);
     let store = match clipmonger_core::Store::open(profile) {
@@ -1299,6 +1307,8 @@ async fn async_main(args: Vec<String>) {
     }
 
     let new_profile = clipmonger_daemon::new_profile::is_new(&profile);
+    // Opening runs this too, but says nothing of what it did.
+    let recovery = clipmonger_core::convert::recover(&profile);
     let store = match clipmonger_core::Store::open(&profile) {
         Ok(store) => Some(store),
         // Run without a history: it waits for the passphrase, or for the user
@@ -1377,9 +1387,11 @@ async fn async_main(args: Vec<String>) {
     let state = Arc::new(store.map_or_else(DaemonState::new_locked, DaemonState::new));
     let _compact_maintenance = clipmonger_daemon::CompactMaintenance::start(&state);
     let _transfer_jobs = clipmonger_daemon::TransferJobs::start(&state);
+    let _encryption_jobs = clipmonger_daemon::EncryptionJobs::start(&state);
     let _macro_runner = clipmonger_daemon::MacroRunner::start(&state);
     state.set_profile_dir(&profile);
     state.read_history_state(&profile);
+    state.note_recovery(&recovery);
     match clipmonger_daemon::keychain::SystemKeychain::new(&profile) {
         Ok(keychain) => state.set_keychain(Arc::new(keychain)),
         Err(e) => eprintln!("daemon: keychain unavailable: {}", e.kind()),
@@ -1746,5 +1758,23 @@ mod guard_tests {
         }
         assert!(guard(MACRO_STATE_TOPIC, None, &params));
         assert!(guard(PLUGINS_CHANGED_TOPIC, None, &params));
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    #[test]
+    fn a_script_is_refused_while_the_daemon_runs() {
+        let profile = std::env::temp_dir().join(format!("cm-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        std::fs::create_dir_all(&profile).unwrap();
+        let script = profile.join("script");
+        std::fs::write(&script, "").unwrap();
+        let lock = clipmonger_daemon::DaemonLock::acquire(&profile).unwrap();
+        assert_eq!(super::run_batch(&profile, &script), 1);
+        assert!(!profile.join("clipstore.sqlite3").exists());
+        drop(lock);
+        assert_eq!(super::run_batch(&profile, &script), 0);
+        let _ = std::fs::remove_dir_all(&profile);
     }
 }
