@@ -384,6 +384,7 @@ pub struct PopupApp {
     edit_tag: u64,
     /// A click waiting to see whether it is half of a double click.
     pending_click: Option<popup_ui::PendingClick>,
+    last_row_click: Option<popup_ui::RowClick>,
     qr: qr_ui::QrState,
     lock: lock_ui::LockState,
     /// The question, the running macro and what the popup started.
@@ -506,6 +507,7 @@ impl PopupApp {
             edit: None,
             edit_tag: 0,
             pending_click: None,
+            last_row_click: None,
             qr: qr_ui::QrState::default(),
             lock: lock_ui::LockState::default(),
             macros: macro_ui::MacroState::default(),
@@ -626,6 +628,7 @@ impl PopupApp {
         let is_open = self.shell.desired().popup_open;
         if was_open != is_open {
             self.pending_click = None;
+            self.last_row_click = None;
             self.kept = None;
         }
         if is_open {
