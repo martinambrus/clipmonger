@@ -841,3 +841,29 @@ fn the_marked_menu_from_an_unmarked_row_knows_the_queue_key() {
         assert!(!pass.painted(t("popup.paste_queue_unset")), "{context}");
     }
 }
+
+#[test]
+fn text_in_the_pass_of_the_menu_key_stays_out_of_the_search_field() {
+    for show in both(2) {
+        for typed in [
+            egui::Event::Text("x".into()),
+            egui::Event::Paste("x".into()),
+        ] {
+            let context = format!("sets {} {typed:?}", show.sets);
+            let mut rig = menu_rig(show);
+            rig.input(key_event(Key::F10, true, SHIFT));
+            rig.input(typed);
+            rig.show();
+            settle(&mut rig);
+            assert_eq!(rig.app.vm().query, "", "{context}");
+            assert!(menu_is_open(&mut rig), "{context}");
+        }
+    }
+    // A line without a menu takes the text as ever.
+    let mut rig = menu_rig(both(1)[1]);
+    press(&mut rig, Key::Home);
+    rig.input(key_event(Key::F10, true, SHIFT));
+    rig.input(egui::Event::Text("x".into()));
+    rig.show();
+    assert_eq!(rig.app.vm().query, "x");
+}

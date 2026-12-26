@@ -12,7 +12,7 @@ use clipmonger_core::text_transform::TextTransform;
 use uuid::Uuid;
 
 use super::PopupApp;
-use crate::{clip_sets::Item, ipc_bridge::UiCmd, plugin_menu, shell::Event, strings};
+use crate::{clip_sets::Item, ipc_bridge::UiCmd, keymap, plugin_menu, shell::Event, strings};
 
 /// What a menu needs besides its entries: its frame and the gap to the edges.
 const MENU_MARGIN: f32 = 24.0;
@@ -544,6 +544,45 @@ impl PopupApp {
             } else if let Some(entry) = memory.focused() {
                 memory.surrender_focus(entry);
             }
+        });
+    }
+
+    /// Drop the text that follows the menu key in its pass. The menu opens
+    /// after the search field is drawn, so the field would take that text and
+    /// the changed list would lose the menu its line.
+    pub(super) fn keep_text_from_menu_key(&mut self, ctx: &egui::Context) {
+        let chord = ctx.input(|input| {
+            input.events.iter().position(|event| {
+                let egui::Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                } = event
+                else {
+                    return false;
+                };
+                super::popup_ui::key_event(*key, *physical_key, *modifiers)
+                    .is_some_and(|key| self.vm.action_for(&key) == Some(keymap::Action::Menu))
+            })
+        });
+        let Some(chord) = chord else {
+            return;
+        };
+        if self.selected_menu().is_none() {
+            return;
+        }
+        ctx.input_mut(|input| {
+            let mut at = 0;
+            input.events.retain(|event| {
+                at += 1;
+                at <= chord
+                    || !matches!(
+                        event,
+                        egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_)
+                    )
+            });
         });
     }
 
