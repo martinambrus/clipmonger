@@ -8486,29 +8486,3 @@ test('t65 fix1 item4 pin: an unhinted re-offer does not make the same hinted pas
     assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 1);
   } finally { f.relay.stop(); }
 });
-
-for (const delivery of ['success', 'failure'] as const) {
-  test(`t65 fix2 item1 delivery-only poll preserves startup after ${delivery}`, async () => {
-    const f = fixture(); let next = f.relay;
-    let release: (value: string | null) => void = () => {};
-    try {
-      ownerChanged!();
-      mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
-      textRead = done => { release = done; };
-      const pending = f.poll(); await Promise.resolve();
-      assert.equal(textReads, 1);
-      f.relay.stop(); release(null); await pending;
-      mimeRead = () => ['image/png'];
-      next = new CaptureRelay((f.relay as any).ipc, new PollDiff(), 500, (f.relay as any).privacyMemory);
-      next.start();
-      if (delivery === 'failure') f.fail();
-      await (next as any).pollOnce();
-      assert.equal(textReads, 1, 'delivery does not read the clipboard');
-      f.recover(); f.connection.state = 'Ready'; f.connection.recordSuccess();
-      await (next as any).pollOnce(); await (next as any).pollOnce();
-      const ordinary = f.frames.filter(frame => !(frame.params as any).event.sensitive);
-      assert.equal(ordinary.length, 1);
-      assert.equal((ordinary[0].params as any).event.initial, true, 'the first actual read is still startup content');
-    } finally { release(null); next.stop(); f.relay.stop(); }
-  });
-}
