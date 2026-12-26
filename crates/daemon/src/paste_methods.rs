@@ -237,12 +237,30 @@ pub(super) fn helper_method_unsupported(selection: PasteSelection) -> bool {
 }
 
 #[cfg(any(macos_backend, test))]
-pub(super) fn type_macos_after_wait<E>(
-    wait: impl FnOnce() -> Result<(), E>,
-    type_text: impl FnOnce() -> Result<(), E>,
-) -> Result<(), E> {
-    wait()?;
-    type_text()
+pub(super) trait MacTypingTarget {
+    fn bring_to_front(&self, pid: i32) -> clipmonger_platform::types::Result<()>;
+    fn type_unicode(&self, text: &str) -> clipmonger_platform::types::Result<()>;
+}
+
+#[cfg(macos_backend)]
+impl MacTypingTarget for clipmonger_backend_macos::MacPaste {
+    fn bring_to_front(&self, pid: i32) -> clipmonger_platform::types::Result<()> {
+        Self::bring_to_front(self, pid)
+    }
+
+    fn type_unicode(&self, text: &str) -> clipmonger_platform::types::Result<()> {
+        Self::type_unicode(self, text)
+    }
+}
+
+#[cfg(any(macos_backend, test))]
+pub(super) fn type_macos_after_wait(
+    paste: &impl MacTypingTarget,
+    pid: i32,
+    text: &str,
+) -> clipmonger_platform::types::Result<()> {
+    paste.bring_to_front(pid)?;
+    paste.type_unicode(text)
 }
 
 #[cfg(test)]
@@ -256,32 +274,52 @@ mod tests {
     };
 
     #[test]
-    fn fix2_macos_popup_typing_waits_before_sending_and_propagates_timeout() {
+    fn fix3_macos_typing_calls_the_wait_even_when_it_is_a_noop() {
         use std::cell::Cell;
-        let front = Cell::new(false);
-        type_macos_after_wait(
-            || {
-                front.set(true);
-                Ok::<_, &str>(())
-            },
-            || {
-                assert!(front.get(), "typing must wait for activation");
+        struct Target {
+            waited: Cell<bool>,
+        }
+        impl MacTypingTarget for Target {
+            fn bring_to_front(&self, pid: i32) -> clipmonger_platform::types::Result<()> {
+                assert_eq!(pid, 7);
+                self.waited.set(true);
                 Ok(())
+            }
+            fn type_unicode(&self, text: &str) -> clipmonger_platform::types::Result<()> {
+                assert!(
+                    self.waited.get(),
+                    "typing must call the target activation wait"
+                );
+                assert_eq!(text, "text");
+                Ok(())
+            }
+        }
+        type_macos_after_wait(
+            &Target {
+                waited: Cell::new(false),
             },
+            7,
+            "text",
         )
         .unwrap();
-        let typed = Cell::new(false);
-        assert_eq!(
-            type_macos_after_wait(
-                || Err("timeout"),
-                || {
-                    typed.set(true);
-                    Ok(())
-                }
-            ),
-            Err("timeout")
-        );
-        assert!(!typed.get());
+    }
+
+    #[test]
+    fn fix3_macos_typing_failed_wait_sends_nothing() {
+        struct Target;
+        impl MacTypingTarget for Target {
+            fn bring_to_front(&self, pid: i32) -> clipmonger_platform::types::Result<()> {
+                assert_eq!(pid, 7);
+                Err(clipmonger_platform::types::Error::Denied(
+                    "activation timed out".into(),
+                ))
+            }
+            fn type_unicode(&self, _: &str) -> clipmonger_platform::types::Result<()> {
+                panic!("a failed activation wait must send no text")
+            }
+        }
+        assert!(matches!(type_macos_after_wait(&Target, 7, "text"),
+            Err(clipmonger_platform::types::Error::Denied(reason)) if reason == "activation timed out"));
     }
 
     #[test]
