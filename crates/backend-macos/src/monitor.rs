@@ -24,9 +24,10 @@ use crate::transfer::sequence_of;
 pub const DEFAULT_POLL_MS: u64 = 500;
 /// How often the privacy state is re-read.
 const ACCESS_REFRESH: Duration = Duration::from_secs(5);
-/// How long an empty pasteboard after a change is re-read for its data, before
-/// it counts as emptied.
+/// How long an empty pasteboard after a change takes to count as emptied.
 const EMPTY_SETTLE: Duration = Duration::from_secs(2);
+/// Minimum interval between type reads while waiting for a delayed writer.
+const EMPTY_RETRY: Duration = Duration::from_millis(DEFAULT_POLL_MS);
 
 /// Monitor options.
 #[derive(Debug, Clone)]
@@ -114,14 +115,29 @@ fn observe(
 
 /// A change that left the pasteboard without types. A writer clears it
 /// (changeCount + 1) and then sets its data, which does not move the count
-/// again, so the types are read again until data appears or [`EMPTY_SETTLE`]
-/// passes.
+/// again, so types must still be checked after it counts as emptied.
 #[derive(Debug, Default)]
 struct EmptyWatch {
     since: Option<Instant>,
+    read_at: Option<Instant>,
+    reported: bool,
 }
 
 impl EmptyWatch {
+    fn should_read(&mut self, changed: bool, now: Instant) -> bool {
+        if changed {
+            *self = Self::default();
+        } else if self.since.is_none()
+            || self
+                .read_at
+                .is_some_and(|at| now.duration_since(at) < EMPTY_RETRY)
+        {
+            return false;
+        }
+        self.read_at = Some(now);
+        true
+    }
+
     /// Note a look that reported no copy; `types` is `None` when they could
     /// not be read. `true`, once: the pasteboard has stayed empty.
     fn settled(
@@ -131,15 +147,15 @@ impl EmptyWatch {
         now: Instant,
     ) -> bool {
         if access == PasteboardAccess::Denied || types.is_some_and(|types| !types.is_empty()) {
-            self.since = None;
+            *self = Self::default();
             return false;
         }
         let since = *self.since.get_or_insert(now);
-        if now.duration_since(since) < EMPTY_SETTLE {
+        if now.duration_since(since) < EMPTY_SETTLE || self.reported || types.is_none() {
             return false;
         }
-        self.since = None;
-        types.is_some()
+        self.reported = true;
+        true
     }
 }
 
@@ -204,10 +220,9 @@ fn run_worker(
             // Pasteboard gone (session ending): stop; poll reports it.
             return;
         };
-        if count != last {
-            last = count;
-            empty = EmptyWatch::default();
-        } else if empty.since.is_none() {
+        let changed = count != last;
+        last = count;
+        if !empty.should_read(changed, Instant::now()) {
             continue;
         }
         if access_at.elapsed() >= ACCESS_REFRESH {
@@ -442,7 +457,46 @@ mod tests {
         assert!(!watch.settled(Some(&[]), access, start + EMPTY_SETTLE / 2));
         assert!(watch.since.is_some());
         assert!(watch.settled(Some(&[]), access, start + EMPTY_SETTLE));
-        assert!(watch.since.is_none(), "not looked at again");
+        assert!(
+            watch.since.is_some(),
+            "a late write may keep the same count"
+        );
+        assert!(!watch.settled(Some(&[]), access, start + EMPTY_SETTLE * 2));
+    }
+
+    #[test]
+    fn an_empty_change_remains_watched_for_a_delayed_write() {
+        let mut watch = EmptyWatch::default();
+        let start = Instant::now();
+        let access = PasteboardAccess::Unrestricted;
+        assert!(!watch.settled(Some(&[]), access, start));
+        assert!(watch.settled(Some(&[]), access, start + EMPTY_SETTLE));
+        assert!(watch.since.is_some(), "late data must still be looked for");
+        assert!(!watch.settled(Some(&[]), access, start + EMPTY_SETTLE * 3));
+        let text = types(&["public.utf8-plain-text"]);
+        assert!(observe(42, access, &text, None, &[], &test_names()).is_some());
+        assert!(!watch.settled(Some(&text), access, start + EMPTY_SETTLE * 4));
+        assert!(watch.since.is_none(), "data ends the empty watch");
+    }
+
+    #[test]
+    fn empty_retries_are_bounded_and_a_new_count_replaces_the_watch() {
+        let mut watch = EmptyWatch::default();
+        let start = Instant::now();
+        let access = PasteboardAccess::Unrestricted;
+        assert!(!watch.should_read(false, start));
+        assert!(watch.should_read(true, start));
+        assert!(!watch.settled(Some(&[]), access, start));
+        for ms in 1..DEFAULT_POLL_MS {
+            assert!(!watch.should_read(false, start + Duration::from_millis(ms)));
+        }
+        assert!(watch.should_read(false, start + EMPTY_RETRY));
+        assert!(watch.settled(Some(&[]), access, start + EMPTY_SETTLE));
+        assert!(watch.should_read(true, start + EMPTY_SETTLE));
+        assert!(watch.since.is_none());
+        assert!(!watch.should_read(false, start + EMPTY_SETTLE * 2));
+        assert!(!watch.settled(Some(&[]), access, start + EMPTY_SETTLE * 2));
+        assert!(watch.settled(Some(&[]), access, start + EMPTY_SETTLE * 3));
     }
 
     #[test]
@@ -457,7 +511,7 @@ mod tests {
             let mut watch = EmptyWatch::default();
             assert!(!watch.settled(Some(&[]), PasteboardAccess::Ask, start));
             assert!(!watch.settled(last, access, start + EMPTY_SETTLE));
-            assert!(watch.since.is_none());
+            assert_eq!(watch.since.is_none(), last.is_some());
         }
     }
 
