@@ -698,6 +698,7 @@ impl PopupApp {
         let id = egui::Id::unique(("line_menu", self.menu.serial));
         let mut popup = egui::Popup::menu(response)
             .id(id)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .open_memory(Some(egui::SetOpenCommand::Bool(true)));
         if let Some(at) = at {
             popup = popup.at_position(at);
