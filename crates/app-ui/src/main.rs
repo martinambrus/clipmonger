@@ -683,7 +683,7 @@ fn build_app(
     let wake = startup.handle.waker();
     let (cmds, push_events, events) =
         ipc_bridge::Bridge::spawn_shared_with_wake(transport, wake.clone());
-    let extra = serde_json::json!({ "popup_hwnd": startup.popup_hwnd, "popup_x11_window": startup.popup_x11_window, "macro_questions": true });
+    let extra = serde_json::json!({ "popup_hwnd": startup.popup_hwnd, "popup_x11_window": startup.popup_x11_window });
     start_push_listener(profile.clone(), extra, push_events, wake.clone());
     let worker =
         clipmonger_app_ui::thumbnail_worker::Worker::start(profile.clone(), wake.clone()).ok();
