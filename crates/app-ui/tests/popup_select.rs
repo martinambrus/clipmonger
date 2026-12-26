@@ -954,7 +954,11 @@ fn a_paging_button_with_a_menu_open_only_closes_the_menu() {
 #[test]
 fn the_click_that_closed_a_menu_is_not_half_of_a_double_click() {
     for sets in BOTH {
-        for popup in [json!({"double_click": "remove"}), json!({})] {
+        for popup in [
+            json!({"double_click": "remove"}),
+            json!({"double_click": "pin"}),
+            json!({}),
+        ] {
             let context = format!("sets={sets} {popup}");
             let mut rig = configured(sets, &popup);
             rig.open_menu_of("clip 3", DELETE);

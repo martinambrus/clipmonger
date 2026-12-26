@@ -507,6 +507,7 @@ impl PopupApp {
             } else if click != Click::Middle {
                 // Headers open and close on a single click.
                 self.pending_click = None;
+                self.last_row_click = None;
                 let activation = self.sets.activate(&items, index);
                 let effect = self.activation_effect(activation);
                 self.apply_effect(effect);

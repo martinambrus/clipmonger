@@ -180,6 +180,13 @@ pub(super) struct PendingClick {
     due: f64,
 }
 
+/// A row click that could act, excluding clicks that only close a menu.
+pub(super) struct RowClick {
+    time: f64,
+    pos: egui::Pos2,
+    count: u8,
+}
+
 /// The action a `popup.middle_click` or `popup.double_click` value names.
 fn click_action(name: &str) -> Option<keymap::Action> {
     match name {
@@ -668,6 +675,7 @@ impl PopupApp {
         click: Click,
         select: impl FnOnce(&mut Self),
     ) {
+        let click = self.count_row_click(ctx, click);
         let setting = |key: &str, default: &str| {
             self.config
                 .lock()
@@ -736,6 +744,37 @@ impl PopupApp {
                 paste,
                 due: now + delay,
             });
+        }
+    }
+
+    /// egui also counts clicks that only close a menu; the list counts its own.
+    fn count_row_click(&mut self, ctx: &egui::Context, click: Click) -> Click {
+        if !matches!(click, Click::Primary { .. } | Click::Triple) {
+            self.last_row_click = None;
+            return click;
+        }
+        let (now, pos) = ctx.input(|input| (input.time, input.pointer.interact_pos()));
+        let Some(pos) = pos else {
+            return click;
+        };
+        let (delay, distance) = ctx.options(|options| {
+            let input = &options.input_options;
+            (input.max_double_click_delay, input.max_click_dist)
+        });
+        let count = self
+            .last_row_click
+            .as_ref()
+            .filter(|last| now - last.time < delay && pos.distance(last.pos) < distance)
+            .map_or(1, |last| (last.count + 1).min(3));
+        self.last_row_click = Some(RowClick {
+            time: now,
+            pos,
+            count,
+        });
+        if count == 3 {
+            Click::Triple
+        } else {
+            Click::Primary { double: count == 2 }
         }
     }
 
@@ -960,6 +999,9 @@ impl PopupApp {
         // The keys of a pass with a menu are the menu's, and so is the Enter
         // that it makes up for a submenu button.
         let had_menu = self.menu.is_open();
+        if had_menu {
+            self.last_row_click = None;
+        }
         self.menu_input(ui.ctx());
         if self.macros.asking() {
             self.menu.close();
@@ -1641,6 +1683,13 @@ impl PopupApp {
         // A context menu takes over from a click still waiting.
         if ui.input(|input| input.pointer.secondary_clicked()) {
             self.pending_click = None;
+        }
+        if ui.input(|input| input.pointer.any_click())
+            && clicked_perm_row.is_none()
+            && clicked_row.is_none()
+            && sets_clicks.activate.is_none()
+        {
+            self.last_row_click = None;
         }
         if let Some((row, click)) = clicked_perm_row {
             self.click_row(ui.ctx(), click, |app| {
