@@ -666,6 +666,14 @@ fn int_bounds(key: &str) -> (i64, i64) {
     }
 }
 
+/// The shown value and range of a bounded integer editor.
+#[must_use]
+pub fn integer_field(key: &str, current: &str) -> (i64, std::ops::RangeInclusive<i64>) {
+    let (min, max) = int_bounds(key);
+    let stored = current.trim().parse::<i64>().unwrap_or(min);
+    (stored.clamp(min, max), min..=max)
+}
+
 /// A pattern list: strings, each a usable regular expression, at most
 /// [`clipmonger_core::ignore_patterns::MAX_PATTERNS`] of them.
 fn validate_patterns(value: &Value) -> Result<(), String> {
@@ -1342,5 +1350,36 @@ mod dwell_floor_tests {
         assert_eq!(int_bounds("popup.delivery_dwell_ms").0, 100);
         assert!(validate_inner("popup.delivery_dwell_ms", &Value::from(99)).is_err());
         assert!(validate_inner("popup.delivery_dwell_ms", &Value::from(100)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod dwell_field_tests {
+    use super::*;
+
+    #[test]
+    fn delivery_dwell_field_shows_the_runtime_floor_without_staging_it() {
+        let floor = clipmonger_core::config::MIN_DELIVERY_DWELL_MS;
+        for stored in [0_u64, 45, 99, 100, 245] {
+            let mut doc = ConfigDoc::from_snapshot(
+                &serde_json::json!({"popup":{"delivery_dwell_ms":stored},"history":{"max_items":10}}),
+            );
+            let saved = doc.get("popup.delivery_dwell_ms").unwrap();
+            let text = value_text(Kind::Int, saved);
+            let (shown, range) = integer_field("popup.delivery_dwell_ms", &text);
+            assert_eq!(
+                u64::try_from(shown).unwrap(),
+                clipmonger_core::config::effective_delivery_dwell_ms(stored)
+            );
+            assert_eq!(u64::try_from(*range.start()).unwrap(), floor);
+            assert!(range.contains(&shown));
+            assert_eq!(*saved, Value::from(stored));
+            assert_eq!(doc.apply_plan(), []);
+            doc.stage("history.max_items", Value::from(20)).unwrap();
+            assert_eq!(
+                doc.apply_plan(),
+                vec![("history.max_items".into(), Value::from(20))]
+            );
+        }
     }
 }

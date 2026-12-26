@@ -153,8 +153,8 @@ fn default_unicode_limit() -> u64 {
     65536
 }
 
-/// Minimum clipboard read time on desktops whose macro targets have no read
-/// acknowledgement. macOS already waits 1,200 ms in its pasteboard backend.
+/// Minimum clipboard read time on Windows and Linux. X11 macros can finish
+/// sooner once a read is acknowledged; macOS macro targets wait 1,200 ms.
 pub const MIN_DELIVERY_DWELL_MS: u64 = if cfg!(any(windows, target_os = "linux")) {
     100
 } else {
