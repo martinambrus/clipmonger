@@ -10,6 +10,7 @@ use crate::chord::{
 };
 use crate::config_model::ConfigDoc;
 use crate::keymap::{yielding_chords, Action, KeyEvent, Keymap, CONFIG_ACTIONS};
+use crate::macro_text::visible;
 use crate::strings;
 
 type Keys = BTreeMap<String, String>;
@@ -242,7 +243,7 @@ pub(super) fn broken_notice(ui: &mut egui::Ui, keys: &Keys) {
     if let Err(reason) = Keymap::from_config_keys(keys) {
         ui.colored_label(
             ui.visuals().error_fg_color,
-            strings::text("keys.broken").replace("{reason}", &reason),
+            strings::text("keys.broken").replace("{reason}", &visible(&reason)),
         );
     }
 }
@@ -431,7 +432,7 @@ impl KeyEditor {
                     }
                 });
                 if let Some((_, sentence)) = self.error.as_ref().filter(|(of, _)| *of == name) {
-                    ui.colored_label(ui.visuals().error_fg_color, sentence);
+                    ui.colored_label(ui.visuals().error_fg_color, visible(sentence));
                 }
             });
         }

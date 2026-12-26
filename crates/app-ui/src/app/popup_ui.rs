@@ -1,6 +1,6 @@
 //! The popup window contents: rendering and key handling.
 
-use crate::macro_text::visible_name;
+use crate::macro_text::{visible, visible_name};
 use crate::runner::shortcut_key;
 use crate::shell::Event;
 use crate::{ipc_bridge, keymap, popup, strings};
@@ -871,7 +871,7 @@ impl PopupApp {
                         footer_button(ui, strings::text("update.notice_off")).clicked();
                 });
                 if let Some((_, message)) = &self.update_notice_error {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
+                    ui.colored_label(ui.visuals().error_fg_color, visible(message));
                 }
             }
         }
@@ -888,9 +888,9 @@ impl PopupApp {
         }
         let banner = self.vm.banner();
         if self.vm.banner_alert() {
-            ui.colored_label(ui.visuals().error_fg_color, &*banner);
+            ui.colored_label(ui.visuals().error_fg_color, visible(&banner));
         } else if !banner.is_empty() {
-            ui.label(&*banner);
+            ui.label(visible(&banner));
         }
         let restart = self
             .config
@@ -916,7 +916,7 @@ impl PopupApp {
             .search_status()
             .filter(|_| !self.compact.query_is_empty(&self.vm.query))
         {
-            ui.label(message);
+            ui.label(visible(&message));
         }
         if !self.marks.is_empty() {
             ui.label(strings::counted("popup.selected", self.marks.len()));

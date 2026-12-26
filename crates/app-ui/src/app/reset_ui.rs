@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::PopupApp;
 use crate::config_model::Tab;
 use crate::ipc_bridge::UiCmd;
+use crate::macro_text::visible;
 use crate::reset_panel::{page_keys, Panel, Request, Scope};
 use crate::strings;
 
@@ -54,7 +55,7 @@ pub(super) fn show(
             let color = ui.visuals().error_fg_color;
             ui.colored_label(
                 color,
-                strings::text("reset.failed").replace("{message}", message),
+                strings::text("reset.failed").replace("{message}", &visible(message)),
             );
         }
         None => {}

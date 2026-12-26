@@ -8,6 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{HotkeyCycle, PopupApp};
+use crate::macro_text::visible;
 use crate::shell::Event;
 use crate::{ipc_bridge::UiCmd, strings};
 
@@ -154,7 +155,7 @@ impl Form {
             title.request_focus();
         }
         if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+            ui.colored_label(ui.visuals().error_fg_color, visible(error));
         }
         let draft = match &mut self.text {
             Ok(draft) => draft,
@@ -281,7 +282,7 @@ impl PopupApp {
                         None
                     }
                     State::Failed(message) => {
-                        ui.label(message.as_str());
+                        ui.label(visible(message));
                         None
                     }
                     State::Ready(form) => {

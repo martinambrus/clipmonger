@@ -7,6 +7,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use clipmonger_core::i18n;
 use serde_json::Value;
 
+use crate::macro_text::visible;
 use crate::theme::ThemeMode;
 use crate::{config_model, ipc_bridge, macro_editor, permanents, strings};
 
@@ -384,11 +385,11 @@ pub fn render_config_viewport(
             ui.separator();
         }
         if let Some(notice) = &config.load_notice {
-            ui.label(notice);
+            ui.label(visible(notice));
             ui.separator();
         }
         if !config.error.is_empty() {
-            ui.label(&config.error);
+            ui.label(visible(&config.error));
             ui.separator();
         }
         // Nothing typed stays on a tab that was left.
@@ -411,7 +412,7 @@ pub fn render_config_viewport(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.label(strings::text("config.profile_path"));
-                    ui.label(config.profile.display().to_string());
+                    ui.label(visible(&config.profile.display().to_string()));
                     ui.separator();
                     ui.strong(strings::text("config.db_title"));
                     if let Some(cmd) = database_info(ui, &mut config) {
@@ -530,14 +531,16 @@ pub fn render_config_viewport(
                 if let Some(error) = clipmonger_core::runtime_log::global_status(
                     clipmonger_core::runtime_log::Role::Ui,
                 ) {
-                    ui.label(strings::text("config.logs_ui_sink").replace("{error}", &error));
+                    ui.label(
+                        strings::text("config.logs_ui_sink").replace("{error}", &visible(&error)),
+                    );
                 }
             }
             if !config.log_error.is_empty() {
                 ui.label(
                     strings::text("config.logs_error")
                         .replace("{source}", &config.log_source)
-                        .replace("{error}", &config.log_error),
+                        .replace("{error}", &visible(&config.log_error)),
                 );
             } else if !config.log_lines.is_empty() {
                 ui.label(
@@ -546,7 +549,7 @@ pub fn render_config_viewport(
                 );
             }
             for line in &config.log_lines {
-                ui.label(line);
+                ui.label(visible(line));
             }
         } else {
             // Keep config actions in view even when the permanent editor is long.
@@ -875,7 +878,7 @@ pub fn render_config_viewport(
                             ui.label(strings::text("config.monitor_format_limits_help"));
                         }
                         if let Some(error) = config.field_errors.get(key) {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
+                            ui.colored_label(ui.visuals().error_fg_color, visible(error));
                         }
                         if key == "popup.hotkey"
                             && config.hotkey_apply == config_model::HotkeyApply::DesktopConfirms
@@ -1102,7 +1105,8 @@ fn database_info(ui: &mut egui::Ui, config: &mut ConfigWindowState) -> Option<ip
                         .unwrap_or_default();
                     ui.colored_label(
                         ui.visuals().error_fg_color,
-                        strings::text("config.db_health_corrupt").replace("{detail}", detail),
+                        strings::text("config.db_health_corrupt")
+                            .replace("{detail}", &visible(detail)),
                     );
                 }
                 None => {

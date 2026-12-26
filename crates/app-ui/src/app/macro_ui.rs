@@ -124,7 +124,7 @@ impl PopupApp {
         self.cycle = HotkeyCycle::Off;
         self.macros.question = Some(Question {
             id: text("id").to_string(),
-            name: visible(text("name")),
+            name: visible_name(text("name")),
             command: visible(text("command")),
             alert,
             effects,
@@ -303,7 +303,8 @@ impl PopupApp {
     }
 
     /// A refused `permanent.exec`: a macro's reason comes from the catalog.
-    pub(super) fn exec_failed(&mut self, id: Uuid, error: IpcError) {
+    pub(super) fn exec_failed(&mut self, id: Uuid, mut error: IpcError) {
+        error.message = visible(&error.message);
         let name = self.config.lock().ok().and_then(|config| {
             config
                 .perm_vm

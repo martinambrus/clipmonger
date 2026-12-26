@@ -519,15 +519,19 @@ impl PopupApp {
             current_pending: None,
             current_wanted: false,
         };
-        app.apply_effects(Shell::start());
+        app.start_shell(open);
+        app
+    }
+
+    fn start_shell(&mut self, open: bool) {
+        self.apply_effects(Shell::start());
         if open {
-            app.record(&TraceEvent::Open {
+            self.record(&TraceEvent::Open {
                 source: "start",
                 target: false,
                 gesture: false,
             });
         }
-        app
     }
 
     /// Attach the owned thumbnail worker to this popup.
@@ -1405,7 +1409,7 @@ impl PopupApp {
                 }
             }
             UiEvent::ConfigError(message) => {
-                let message = self.restore_error_message(&message);
+                let message = crate::macro_text::visible(&self.restore_error_message(&message));
                 if self.shell.desired().settings_open {
                     if let Ok(mut config) = self.config.lock() {
                         config.error = message;
@@ -1458,7 +1462,7 @@ impl PopupApp {
                 }
             }
             UiEvent::ConfigSetFailed { key, message } => {
-                let message = self.restore_error_message(&message);
+                let message = crate::macro_text::visible(&self.restore_error_message(&message));
                 if self.finish_update_notice_save(&key, Some(&message)) {
                     return;
                 }
@@ -1573,7 +1577,7 @@ impl PopupApp {
                 }
             }
             UiEvent::Error(message) => {
-                let message = self.restore_error_message(&message);
+                let message = crate::macro_text::visible(&self.restore_error_message(&message));
                 let settings_open = self.shell.desired().settings_open;
                 let routed = self.config.lock().is_ok_and(|mut config| {
                     let routed = settings_open;
@@ -1615,6 +1619,7 @@ impl PopupApp {
                 self.feed(Event::Bridge(UiEvent::ShowPopup(push)));
             }
             UiEvent::PasteNotice(message) => {
+                let message = crate::macro_text::visible(&message);
                 self.balloon(&message);
                 self.feed(Event::Bridge(UiEvent::PasteNotice(message)));
             }
@@ -1625,8 +1630,10 @@ impl PopupApp {
                 self.macros.running = None;
                 self.feed(Event::Bridge(UiEvent::Offline(message)));
             }
+            UiEvent::PasteFailed(message) => self.feed(Event::Bridge(UiEvent::PasteFailed(
+                crate::macro_text::visible(&message),
+            ))),
             event @ (UiEvent::ShowPopup(_)
-            | UiEvent::PasteFailed(_)
             | UiEvent::StopFailed(_)
             | UiEvent::Stopped
             | UiEvent::AnotherInstance) => self.feed(Event::Bridge(event)),
