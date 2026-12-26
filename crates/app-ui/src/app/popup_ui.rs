@@ -972,6 +972,11 @@ impl PopupApp {
             egui::CentralPanel::default().show(ui, |ui| self.render_qr(ui));
             return;
         }
+        // A form that is open keeps the text and the keys.
+        if !had_menu && self.edit.is_none() && self.make_permanent.is_none() && !self.marks.asking()
+        {
+            self.keep_text_from_menu_key(ui.ctx());
+        }
         let events = ui.input(|input| input.events.clone());
         // A key or a button press is the user moving, whatever it does next.
         if events.iter().any(|event| match event {
