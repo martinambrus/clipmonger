@@ -35,6 +35,9 @@ mod extension_update;
 mod failure_notice;
 #[cfg(test)]
 mod failure_notice_tests;
+mod history_lock;
+#[cfg(test)]
+mod history_lock_tests;
 pub mod keychain;
 pub mod new_profile;
 mod temp_sweep;
@@ -2823,7 +2826,15 @@ enum StoreDecision {
 /// Keep a refusal with its observation rather than reading shared status later.
 enum IngestOutcome {
     Stored(uuid::Uuid),
+    /// Kept in memory until the history is unlocked.
+    Held,
     Skipped(&'static str),
+}
+
+impl IngestOutcome {
+    fn kept(&self) -> bool {
+        matches!(self, Self::Stored(_) | Self::Held)
+    }
 }
 
 struct StoreFailure {
@@ -3521,6 +3532,8 @@ struct CaptureReportReply {
 pub struct DaemonState {
     self_writes: std::sync::Arc<Mutex<clipmonger_platform::paste_policy::SuppressionRegistry>>,
     self_write_clock: std::time::Instant,
+    /// Whether an encrypted history is locked, and what is kept meanwhile.
+    history_lock: history_lock::HistoryLock,
     /// Clip store for history methods. Interior mutability so
     /// `backup.restore` can reopen the store on the restored profile
     /// while other arms hold only read guards.
@@ -4002,13 +4015,22 @@ impl DaemonState {
     #[must_use]
     pub fn with_config(store: Store, config: clipmonger_core::Config) -> Self {
         // Read once: a popup press must not wait for the database.
-        let autoswitch = autoswitch::AutoSwitch::new(store.auto_switch());
+        let autoswitch = store.auto_switch();
+        Self::assemble(Some(store), autoswitch, config)
+    }
+
+    fn assemble(
+        store: Option<Store>,
+        autoswitch: Vec<(String, String)>,
+        config: clipmonger_core::Config,
+    ) -> Self {
         Self {
+            history_lock: history_lock::HistoryLock::default(),
             self_writes: std::sync::Arc::new(Mutex::new(
                 clipmonger_platform::paste_policy::SuppressionRegistry::new(),
             )),
             self_write_clock: std::time::Instant::now(),
-            store: RwLock::new(Some(store)),
+            store: RwLock::new(store),
             caps: CapsAggregator::new(),
             #[cfg(linux_x11)]
             capture_routes_started: std::sync::atomic::AtomicBool::new(false),
@@ -4022,7 +4044,7 @@ impl DaemonState {
             paste_queue: Mutex::default(),
             last_skip: Mutex::new(None),
             note_push: live_clipboard::NotePush::default(),
-            autoswitch: Mutex::new(autoswitch),
+            autoswitch: Mutex::new(autoswitch::AutoSwitch::new(autoswitch)),
             autoswitch_write: Mutex::default(),
             paste_limits: Mutex::new((
                 config.popup.unicode_limit,
@@ -4902,7 +4924,7 @@ impl DaemonState {
         payloads: &[(String, Vec<u8>)],
     ) -> Result<bool, IpcError> {
         self.ingest_capture_with(origin, sensitive, payloads, true, CaptureExtras::default())
-            .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+            .map(|outcome| outcome.kept())
     }
 
     #[cfg(test)]
@@ -5074,8 +5096,54 @@ impl DaemonState {
         if !office_split::identities_requested(origin, &identities, &cfg.monitor) {
             extras.picture = OfficePicture::default();
         }
+        if self.history_locked() {
+            if sensitive {
+                return Ok(IngestOutcome::Skipped("private"));
+            }
+            // It could never be stored, and would block what follows it.
+            if payloads.is_empty() {
+                return Ok(IngestOutcome::Skipped("blank"));
+            }
+            // An added clip is answered with its id: only a copy is held.
+            if !capture {
+                return Err(history_lock::locked_error());
+            }
+            self.hold_capture(origin, payloads, extras, &cfg);
+            return Ok(IngestOutcome::Held);
+        }
         self.store_capture_pair(origin, sensitive, payloads, capture, extras, &cfg)
             .inspect_err(|_| self.forget_merged(payloads))
+    }
+
+    /// Keep a copy that passed every gate until the history is unlocked.
+    fn hold_capture(
+        &self,
+        origin: &str,
+        payloads: &[(String, Vec<u8>)],
+        extras: CaptureExtras<'_>,
+        cfg: &clipmonger_core::Config,
+    ) {
+        let primary = extras.primary;
+        self.hold(history_lock::Held {
+            identity: clipmonger_core::hash::content_hash(payloads),
+            origin: origin.to_string(),
+            at_ms: recency_ms(),
+            program: extras
+                .program
+                .filter(|_| !cfg.privacy.strict)
+                .map(str::to_string),
+            primary,
+            initial: extras.initial,
+            body: history_lock::HeldBody::Copy {
+                payloads: payloads.to_vec(),
+                picture: extras.picture.payloads,
+                source_app: extras.source_app.map(str::to_string),
+            },
+        });
+        self.clear_capture_skip(primary);
+        if !primary {
+            self.clipboard_seen(payloads);
+        }
     }
 
     fn known_initial_payloads(
@@ -5086,14 +5154,21 @@ impl DaemonState {
         if !initial || payloads.is_empty() {
             return Ok(false);
         }
-        let store = self.store_read()?;
+        let hash = clipmonger_core::hash::content_hash(payloads);
+        let store = match self.store_read() {
+            // The history is asked when the held copy is stored.
+            Err(error) if error.code == "locked" => {
+                return Ok(self.known_capture_skip(&hash) || self.holds(&hash))
+            }
+            store => store?,
+        };
         let store = store
             .as_ref()
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
         let known = store
             .contains_payloads(payloads)
             .map_err(|_| IpcError::new("unavailable", "startup history query failed".into()))?;
-        Ok(known || self.known_capture_skip(&clipmonger_core::hash::content_hash(payloads)))
+        Ok(known || self.known_capture_skip(&hash))
     }
 
     fn known_capture_skip(&self, hash: &str) -> bool {
@@ -5133,6 +5208,9 @@ impl DaemonState {
     }
 
     fn owner_exit_capture(&self, payloads: &[(String, Vec<u8>)]) -> bool {
+        if self.history_locked() {
+            return self.newest_held_contains(payloads);
+        }
         let contains = (|| {
             let guard = self.store_read()?;
             let store = guard
@@ -5250,8 +5328,14 @@ impl DaemonState {
             .ok_or_else(|| IpcError::new("unavailable", "store unavailable".into()))?;
         drop(gate);
         let primary = extras.primary;
-        let picture =
-            Self::store_office_picture(store, origin, extras.picture, extras.source_app, cfg);
+        let picture = Self::store_office_picture(
+            store,
+            origin,
+            extras.picture,
+            extras.source_app,
+            cfg,
+            recency_ms(),
+        );
         let program = extras.program.filter(|_| !cfg.privacy.strict);
         let outcome = self.store_capture_payloads(
             store, origin, sensitive, payloads, capture, primary, program,
@@ -5445,6 +5529,10 @@ impl DaemonState {
     /// # Errors
     /// Returns an error when the store is unavailable or the purge fails.
     pub fn enforce_retention_now(&self) -> Result<u64, IpcError> {
+        if self.history_locked() {
+            return Ok(0);
+        }
+        self.store_held_now();
         let _gate = self
             .profile_op
             .lock()
@@ -5456,7 +5544,7 @@ impl DaemonState {
     /// use one coherent profile without recursively locking it.
     fn enforce_retention_locked(&self, operation: &str) -> Result<u64, IpcError> {
         // The user's limits are unknown; the defaults could delete history.
-        if self.file_fallback() == Some(FileFallback::Nothing) {
+        if self.file_fallback() == Some(FileFallback::Nothing) || self.history_locked() {
             return Ok(0);
         }
         let mut store_failure = None;
@@ -5562,11 +5650,14 @@ impl DaemonState {
         if capture {
             self.note_skip_of(reason, primary);
         }
-        self.with_store(|store| {
+        match self.with_store(|store| {
             store
                 .record_privacy_skip()
                 .map_err(|error| IpcError::new(error.code(), error.to_string()))
-        })?;
+        }) {
+            Err(error) if error.code == "locked" => self.count_held_skip(),
+            counted => counted?,
+        }
         Ok(false)
     }
 
@@ -5902,7 +5993,7 @@ impl DaemonState {
                 self.note_refused(origin, event);
             }
         }
-        Ok(matches!(outcome, IngestOutcome::Stored(_)))
+        Ok(outcome.kept())
     }
 
     fn store_read_capture(
@@ -6287,7 +6378,7 @@ impl DaemonState {
             true,
             observation,
         )
-        .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+        .map(|outcome| outcome.kept())
         // The copy is lost, so a Klipper refill of it must be read.
         .inspect_err(|_| self.note_capture_unread(primary))
     }
@@ -6300,7 +6391,7 @@ impl DaemonState {
         random: impl FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
     ) -> Result<bool, IpcError> {
         self.ingest_oversize_id(origin, entries, now, random, true)
-            .map(|outcome| matches!(outcome, IngestOutcome::Stored(_)))
+            .map(|outcome| outcome.kept())
     }
 
     fn remember_stub(&self, seen: StubSeen) {
@@ -6394,18 +6485,27 @@ impl DaemonState {
         if bounded.is_empty() {
             return Ok(IngestOutcome::Skipped("format disabled"));
         }
-        let store_opt = self.store_read()?;
+        // Stable: `capture_ingest` is held.
+        let store_opt = (!self.history_locked())
+            .then(|| self.store_read())
+            .transpose()?;
         let store = store_opt
             .as_ref()
-            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?;
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))
+            })
+            .transpose()?;
         let identity = clipmonger_core::hash::content_hash(&[(
             "application/x-clipmonger-oversize".into(),
             oversize_identity(&bounded).into_bytes(),
         )]);
-        if initial
-            && (matches_startup_stub(store, &bounded, cfg.monitor.max_bytes)?
-                || self.known_capture_skip(&identity))
-        {
+        let in_history = match store {
+            Some(store) if initial => matches_startup_stub(store, &bounded, cfg.monitor.max_bytes)?,
+            _ => false,
+        };
+        if initial && (in_history || self.known_capture_skip(&identity)) {
             return Ok(IngestOutcome::Skipped("initial observation"));
         }
         let seen = StubSeen::new(origin, &bounded, copy, now);
@@ -6423,7 +6523,7 @@ impl DaemonState {
             self.clipboard_withheld();
             return Ok(IngestOutcome::Skipped("duplicate monitor observation"));
         }
-        if capture && self.skip_capture_identity(identity, primary) {
+        if capture && self.skip_capture_identity(identity.clone(), primary) {
             // The other path may still report the skipped copy.
             if !primary {
                 self.remember_stub(seen);
@@ -6431,6 +6531,24 @@ impl DaemonState {
             return Ok(IngestOutcome::Skipped("skip_next"));
         }
         drop(gate);
+        let Some(store) = store else {
+            self.hold(history_lock::Held {
+                identity,
+                origin: origin.to_string(),
+                at_ms: now,
+                program: program.filter(|_| !cfg.privacy.strict),
+                primary,
+                initial,
+                body: history_lock::HeldBody::Stub(bounded),
+            });
+            if capture {
+                if !primary {
+                    self.remember_stub(seen);
+                }
+                self.clear_skip_of(primary);
+            }
+            return Ok(IngestOutcome::Held);
+        };
         let id = store_stub(
             store,
             origin,
@@ -6528,6 +6646,10 @@ impl DaemonState {
 
     /// Read guard on the clip store for `&self` arms.
     fn store_read(&self) -> Result<std::sync::RwLockReadGuard<'_, Option<Store>>, IpcError> {
+        // Before the lock: a waiting writer holds new readers back.
+        if self.history_locked() {
+            return Err(history_lock::locked_error());
+        }
         let guard = self
             .store
             .read()
@@ -7436,7 +7558,7 @@ impl DaemonState {
         if matches!(outcome, IngestOutcome::Skipped("rule" | "private")) && !observation.initial {
             self.note_refused_report(params);
         }
-        Ok(serde_json::json!({"accepted": matches!(outcome, IngestOutcome::Stored(_))}))
+        Ok(serde_json::json!({"accepted": outcome.kept()}))
     }
 
     /// Whether GNOME extension capture reports add nothing: on an X11
@@ -7550,20 +7672,24 @@ impl DaemonState {
     fn handle_blob_put(&self, params: &Value) -> Result<Value, IpcError> {
         // Refuse while the store is down or read-only, like every capture
         // write: a blob accepted now could never be stored with its report.
-        match self.store_read()?.as_ref() {
-            None => {
-                return Err(IpcError::new(
-                    "unavailable",
-                    "store unavailable".to_string(),
-                ))
-            }
-            Some(store) if store.is_read_only() => {
-                return Err(IpcError::new(
-                    "unsupported",
-                    "store is open read-only for recovery".to_string(),
-                ));
-            }
-            Some(_) => {}
+        // A locked history holds the copy, so its blobs are taken.
+        match self.store_read() {
+            Err(error) if error.code == "locked" => {}
+            guard => match guard?.as_ref() {
+                None => {
+                    return Err(IpcError::new(
+                        "unavailable",
+                        "store unavailable".to_string(),
+                    ))
+                }
+                Some(store) if store.is_read_only() => {
+                    return Err(IpcError::new(
+                        "unsupported",
+                        "store is open read-only for recovery".to_string(),
+                    ));
+                }
+                Some(_) => {}
+            },
         }
         let clip = params
             .get("clip")
@@ -7741,6 +7867,15 @@ impl DaemonState {
                         ),
                     )
                 })?;
+        }
+        // Lowering a limit without the history would delete unseen at unlock.
+        // Strict mode, which halves them, stays settable.
+        let mut limited = candidate.clone();
+        limited.privacy.strict = current.privacy.strict;
+        if self.history_locked()
+            && retention_limits(&limited) != retention_limits(&current.without_env())
+        {
+            return Err(history_lock::locked_error());
         }
         self.save_config_candidate(&candidate, &profile.join("config.toml"), key, old_enabled)?;
         settle_load_problems(&mut candidate, key);
@@ -8075,6 +8210,9 @@ impl DaemonState {
     /// every hotkey. A clip too large for any page is left out and counted,
     /// or with `omit_large_bodies` listed with `body_omitted` and no body.
     fn handle_permanent_list(&self, params: &Value) -> Result<Value, IpcError> {
+        if self.history_locked() {
+            return Ok(self.locked_permanent_list(params));
+        }
         let group = params.get("group").and_then(Value::as_str);
         let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0);
         let offset = usize::try_from(offset).unwrap_or(usize::MAX);
@@ -8401,6 +8539,9 @@ impl DaemonState {
                 ))
             };
         }
+        if self.ask_to_unlock(id) {
+            return Ok(serde_json::json!({"ok": true, "locked": true}));
+        }
         // The Shell reports presses whether or not anything is queued.
         if id == PASTE_QUEUE_ID && !self.paste_queue_ready() {
             return Ok(serde_json::json!({"ok": true}));
@@ -8481,12 +8622,15 @@ impl DaemonState {
 
     /// Every permanent clip chord, then the reserved chords that are set.
     fn permanent_hotkeys(&self) -> Result<Vec<(uuid::Uuid, String)>, IpcError> {
-        let mut rows = self
-            .store_read()?
-            .as_ref()
-            .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
-            .permanent_hotkeys()
-            .map_err(|e| IpcError::new(e.code(), e.to_string()))?;
+        // Never an error while locked: the hotkey owner would drop every chord.
+        let mut rows = match self.store_read() {
+            Err(error) if error.code == "locked" => self.side_hotkeys(),
+            guard => guard?
+                .as_ref()
+                .ok_or_else(|| IpcError::new("unavailable", "store unavailable".to_string()))?
+                .permanent_hotkeys()
+                .map_err(|e| IpcError::new(e.code(), e.to_string()))?,
+        };
         rows.extend(self.reserved_hotkeys());
         Ok(rows)
     }
@@ -8498,12 +8642,11 @@ impl DaemonState {
         let Ok(rows) = self.permanent_hotkeys() else {
             return Vec::new();
         };
-        let Ok(guard) = self.store_read() else {
+        let guard = self.store_read().ok();
+        let store = guard.as_ref().and_then(|guard| guard.as_ref());
+        if store.is_none() && !self.history_locked() {
             return Vec::new();
-        };
-        let Some(store) = guard.as_ref() else {
-            return Vec::new();
-        };
+        }
         rows.into_iter()
             .map(|(id, chord)| {
                 if id == PLAIN_PASTE_ID {
@@ -8515,6 +8658,9 @@ impl DaemonState {
                 if id == PASTE_QUEUE_ID {
                     return (id, chord, "next queued clip".to_string(), false);
                 }
+                let Some(store) = store else {
+                    return (id, chord, String::new(), self.side_is_macro(id));
+                };
                 let perm = store.get_permanent(id).ok().flatten();
                 let is_macro = perm
                     .as_ref()
@@ -8533,6 +8679,9 @@ impl DaemonState {
     /// fixed pause stands in.
     #[cfg(linux_wayland)]
     pub(crate) fn press_permanent_portal(&self, id: uuid::Uuid, chord: &str) {
+        if self.ask_to_unlock(id) {
+            return;
+        }
         if id == IGNORE_NEXT_ID {
             self.arm_ignore_next(Some(chord));
             return;
@@ -8586,6 +8735,7 @@ impl DaemonState {
     }
 
     /// Deliver a permanent from a trusted native hotkey owner.
+    #[allow(clippy::too_many_lines)] // one branch per platform
     pub fn press_permanent(
         &self,
         id: uuid::Uuid,
@@ -8593,6 +8743,9 @@ impl DaemonState {
         backend: &str,
         pause: &mut dyn FnMut() -> bool,
     ) {
+        if self.ask_to_unlock(id) {
+            return;
+        }
         if id == IGNORE_NEXT_ID {
             self.arm_ignore_next(Some(chord));
             return;
@@ -9664,6 +9817,8 @@ impl DaemonState {
             "running": true,
             "version": DAEMON_VERSION,
             "monitoring_paused": self.paused(),
+            "locked": self.history_locked(),
+            "held": self.held_count(),
             "settings_file": self.settings_file_status(),
             "restart_needed": self.restart_needed(),
             "extension_update": self.extension_update_status(),
@@ -9735,7 +9890,11 @@ impl DaemonState {
     /// Returns the store's error for failing history methods, or the
     /// skeleton `unavailable` error for `paste.execute` without a backend.
     pub fn handle(&self, method: &str, params: &Value) -> Result<Value, IpcError> {
+        if self.history_locked() && history_lock::needs_history(method) {
+            return Err(history_lock::locked_error());
+        }
         match method {
+            method if method.starts_with("encryption.") => self.handle_encryption(method, params),
             "status" => Ok(self.status_reply()),
             "caps.get" | "caps.refresh" => Ok(self.caps_snapshot()),
             "ping" => Ok(serde_json::json!({"pong": true})),

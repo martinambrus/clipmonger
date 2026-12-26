@@ -296,6 +296,19 @@ fn configure_dwell(state: &DaemonState, restore: bool, dwell: u64) {
     state.set_config(config);
 }
 
+/// The pretend desktop for a daemon another test made; the closure reads
+/// what the macros did.
+pub(super) fn pretend_desktop(state: &Arc<DaemonState>) -> (MacroRunner, impl Fn() -> Vec<String>) {
+    let shared = Shared::default();
+    let target = Arc::clone(&shared);
+    *state.macros.factory.lock().unwrap() = Some(Arc::new(move |_, _| {
+        Ok(Box::new(Fake(Arc::clone(&target))) as Box<dyn MacroTarget>)
+    }));
+    (MacroRunner::start(state), move || {
+        world(&shared).log.clone()
+    })
+}
+
 impl Desk {
     /// A history with `clips` copied in order; the last one is the clipboard.
     fn new(tag: &str, clips: &[&str]) -> Self {

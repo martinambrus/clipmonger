@@ -150,6 +150,19 @@ enum RestoredAs {
     Writer(String),
 }
 
+impl Live {
+    /// Forget everything kept about clips and copies, when the history locks.
+    pub(super) fn forget_clips(&self) {
+        lock(&self.known).clear();
+        lock(&self.removed_texts).clear();
+        lock(&self.removed_hashes).clear();
+        *lock(&self.note) = Note::default();
+        *lock(&self.refused) = None;
+        *lock(&self.restored_as) = RestoredAs::default();
+        lock(&self.record).forget_content();
+    }
+}
+
 /// Whether the extension can be handed `payloads` in one message.
 fn extension_takes(payloads: &[(String, Vec<u8>)]) -> bool {
     #[cfg(linux_wayland)]

@@ -673,3 +673,6 @@ pub struct HistoryThumbnailResult {
     #[serde(default)]
     pub thumbnail: Option<HistoryThumbnail>,
 }
+
+/// Pushed when the history was locked or unlocked: ask `encryption.status`.
+pub const ENCRYPTION_CHANGED_TOPIC: &str = "encryption.changed";

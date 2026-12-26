@@ -23,6 +23,10 @@ pub const ENCRYPTED_DB: &str = "clipstore.enc.sqlite3";
 pub const KEY_FILE: &str = "clipstore.key";
 /// The journal of a conversion that is running or was cut off.
 pub const CONVERT_JOURNAL: &str = "clipstore.convert";
+/// The permanent hotkeys of an encrypted history, without names.
+pub const HOTKEY_FILE: &str = "clipstore.hotkeys";
+/// There when the data key is also in the system keychain.
+pub const KEYCHAIN_MARKER: &str = "clipstore.keychain";
 
 const STUB_NEW: &str = "clipstore.stub.new";
 /// `CLMK`.

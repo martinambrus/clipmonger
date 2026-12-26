@@ -65,6 +65,13 @@ impl Record {
             .is_some_and(|writes| writes != self.writes)
     }
 
+    /// What was written, not the count of writes.
+    pub(super) fn forget_content(&mut self) {
+        self.left = None;
+        self.ours.clear();
+        self.staged = None;
+    }
+
     fn withhold(&mut self) {
         self.left = Some(Left::Withheld);
         self.ours.clear();

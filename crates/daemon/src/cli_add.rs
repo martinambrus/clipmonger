@@ -127,6 +127,7 @@ impl DaemonState {
         match outcome {
             IngestOutcome::Stored(id) => Ok(id),
             IngestOutcome::Skipped(reason) => Err(refused(reason)),
+            IngestOutcome::Held => Err(crate::history_lock::locked_error()),
         }
     }
 }

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use super::*;
 use crate::key_file::{self, SecretString};
 use crate::store_files::{
-    inspect, write_stub, RefusedReason, CONVERT_JOURNAL, ENCRYPTED_DB, KEY_FILE, PLAIN_DB,
+    inspect, write_stub, ProfileState, RefusedReason, CONVERT_JOURNAL, ENCRYPTED_DB, KEY_FILE,
+    PLAIN_DB,
 };
 use crate::transfer::import::{apply, plan, Policy};
 use crate::transfer::source::FileSource;
@@ -477,6 +478,27 @@ fn a_lost_stub_is_written_again() {
     );
     drop(Store::open_encrypted(&profile, key).unwrap());
     assert_eq!(fs::read(profile.join(PLAIN_DB)).unwrap(), damaged);
+}
+
+#[test]
+fn a_write_ahead_log_without_its_plain_file_stops_the_stub() {
+    let dir = TestDir::new();
+    let profile = dir.profile("p");
+    drop(encrypted(&profile));
+    let plain = profile.join(PLAIN_DB);
+    fs::write(profile.join(format!("{PLAIN_DB}-wal")), b"left over").unwrap();
+    for empty_file in [false, true] {
+        fs::remove_file(&plain).ok();
+        if empty_file {
+            fs::write(&plain, b"").unwrap();
+        }
+        let before = files(&profile);
+        assert!(matches!(
+            inspect(&profile).unwrap(),
+            ProfileState::Encrypted { .. }
+        ));
+        assert_eq!(files(&profile), before, "empty file: {empty_file}");
+    }
 }
 
 /// The releases without encryption have only the schema version to go by.

@@ -1300,7 +1300,12 @@ async fn async_main(args: Vec<String>) {
 
     let new_profile = clipmonger_daemon::new_profile::is_new(&profile);
     let store = match clipmonger_core::Store::open(&profile) {
-        Ok(store) => store,
+        Ok(store) => Some(store),
+        // Run without a history: it waits for the passphrase, or for the user
+        // to set the files right.
+        Err(clipmonger_core::CoreError::Locked | clipmonger_core::CoreError::Refused { .. }) => {
+            None
+        }
         Err(e) => {
             let _ = clipmonger_core::runtime_log::global_emit(
                 clipmonger_core::runtime_log::Role::Daemon,
@@ -1369,11 +1374,16 @@ async fn async_main(args: Vec<String>) {
         );
     });
 
-    let state = Arc::new(DaemonState::new(store));
+    let state = Arc::new(store.map_or_else(DaemonState::new_locked, DaemonState::new));
     let _compact_maintenance = clipmonger_daemon::CompactMaintenance::start(&state);
     let _transfer_jobs = clipmonger_daemon::TransferJobs::start(&state);
     let _macro_runner = clipmonger_daemon::MacroRunner::start(&state);
     state.set_profile_dir(&profile);
+    state.read_history_state(&profile);
+    match clipmonger_daemon::keychain::SystemKeychain::new(&profile) {
+        Ok(keychain) => state.set_keychain(Arc::new(keychain)),
+        Err(e) => eprintln!("daemon: keychain unavailable: {}", e.kind()),
+    }
     // Before the config is published, which selects the language.
     clipmonger_core::i18n::init(Some(&profile), clipmonger_core::i18n::system_locales());
     state.set_config(config.clone());
@@ -1411,6 +1421,10 @@ async fn async_main(args: Vec<String>) {
         },
         clipmonger_ipc::server::TopicRule {
             topic: clipmonger_ipc::proto::methods::MACRO_STATE_TOPIC.to_string(),
+            exclusive: false,
+        },
+        clipmonger_ipc::server::TopicRule {
+            topic: clipmonger_ipc::proto::methods::ENCRYPTION_CHANGED_TOPIC.to_string(),
             exclusive: false,
         },
         clipmonger_ipc::server::TopicRule {
@@ -1503,7 +1517,7 @@ async fn async_main(args: Vec<String>) {
             stop_handler.notify_one();
             return Ok(serde_json::json!({"ok": true}));
         }
-        handler_state.handle(&method, &params)
+        handler_state.handle_owned(&method, params)
     });
 
     let ext_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1526,6 +1540,8 @@ async fn async_main(args: Vec<String>) {
         }
     });
 
+    // Its thread alone waits for the keychain's prompt.
+    state.start_keychain_unlock();
     let options = clipmonger_ipc::server::ServeOptions {
         lifecycle: Some(lifecycle),
         hub: Some(hub),

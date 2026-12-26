@@ -93,6 +93,15 @@ pub(crate) struct PopupTrigger {
 }
 
 impl DaemonState {
+    /// Drop the bytes of extension pastes.
+    #[cfg(linux_wayland)]
+    pub(crate) fn forget_assists(&self) {
+        if let Ok(mut trigger) = self.popup.lock() {
+            trigger.assist_data.clear();
+            trigger.last_assist = None;
+        }
+    }
+
     /// Route popup events through `hub` (call once at startup).
     pub fn attach_event_hub(&self, hub: EventHub) {
         if let Ok(mut trigger) = self.popup.lock() {
@@ -137,6 +146,7 @@ impl DaemonState {
     /// Tell `permanents.changed` subscribers (the GNOME extension) to
     /// re-read the permanent clips and their hotkeys.
     pub(crate) fn notify_permanents_changed(&self) {
+        self.save_side_list();
         self.publish_event(PERMANENTS_CHANGED_TOPIC);
     }
 
@@ -1780,6 +1790,20 @@ mod tests {
 
         fn fullscreen(&mut self) -> bool {
             false
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_permanent_press_on_a_locked_history_opens_and_never_hides_the_popup() {
+        let (state, sock, _) = served("locked-press").await;
+        state.pretend_locked();
+        let mut shows = subscribe(&sock);
+        for _ in 0..2 {
+            state.press_permanent(uuid::Uuid::from_u128(1), "ctrl+alt+k", "x11", &mut || true);
+            let (next, show) = next_show(shows, Duration::from_secs(10)).expect("a popup");
+            assert!(!show.toggle, "{show:?}");
+            shows = next;
+            std::thread::sleep(PRESS_DEBOUNCE);
         }
     }
 

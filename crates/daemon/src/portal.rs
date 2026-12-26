@@ -59,7 +59,9 @@ impl PartialEq for Binding {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             && self.chord == other.chord
-            && self.name == other.name
+            // A locked history has no names, and binding again could show
+            // the desktop's permission dialog.
+            && (self.name == other.name || self.name.is_empty() || other.name.is_empty())
             && self.action == other.action
     }
 }
