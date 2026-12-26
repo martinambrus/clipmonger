@@ -703,6 +703,43 @@ impl DaemonState {
         )
     }
 
+    /// Show the popup for a held right button at `at`. `refused` is the window
+    /// under the pointer when it could not be brought to the front.
+    #[cfg(windows)]
+    pub(crate) fn trigger_hold_popup(&self, at: (i32, i32), refused: Option<i64>) -> bool {
+        self.trigger_hold_popup_with(
+            at,
+            refused,
+            press_target,
+            &mut clipmonger_core::entropy::random_u64,
+        )
+    }
+
+    // Only Windows has a hold; the rest runs under the tests everywhere.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn trigger_hold_popup_with<F, C: Into<Press>>(
+        &self,
+        (x, y): (i32, i32),
+        refused: Option<i64>,
+        capture: impl FnOnce(Option<&SubscriberInfo>) -> C,
+        draw: &mut F,
+    ) -> bool
+    where
+        F: FnMut() -> Result<u64, clipmonger_core::entropy::Error>,
+    {
+        self.trigger_popup_with(
+            PopupSource::Hold(x, y),
+            Instant::now(),
+            |ui| match refused {
+                // The window in front is another one, and nothing may be
+                // pasted there. The paste tries the held one again.
+                Some(window) => Press::from((Some(window.cast_unsigned()), false)),
+                None => capture(ui).into(),
+            },
+            draw,
+        )
+    }
+
     /// The GNOME extension's press report. `focused_popup_pid` is the
     /// process of the focused Shell window titled like the popup; when it is
     /// the subscribed UI, the popup is in front and the press hides it
@@ -1813,6 +1850,9 @@ mod tests {
     }
 
     #[cfg(feature = "backend-windows")]
+    use clipmonger_backend_windows::right_hold::Fronted;
+
+    #[cfg(feature = "backend-windows")]
     type HoldEvents = Box<dyn Fn(clipmonger_backend_windows::right_hold::Event) + Send>;
 
     #[cfg(feature = "backend-windows")]
@@ -1840,6 +1880,11 @@ mod tests {
         }
 
         fn start(self: &Arc<Self>, state: &Arc<DaemonState>) {
+            self.start_fronting(state, Fronted::InFront);
+        }
+
+        /// Every window the trigger brings forward ends up as `fronted`.
+        fn start_fronting(self: &Arc<Self>, state: &Arc<DaemonState>, fronted: Fronted) {
             struct Installed(Arc<HoldFake>);
             impl Drop for Installed {
                 fn drop(&mut self) {
@@ -1858,13 +1903,13 @@ mod tests {
                 }),
                 Box::new(move |window| {
                     front.note(format!("front {window}"));
-                    true
+                    fronted
                 }),
-                move |state, (x, y)| {
+                move |state, (x, y), refused| {
                     fired.note(format!("open {x},{y}"));
-                    state.trigger_popup_with(
-                        PopupSource::Hold(x, y),
-                        Instant::now(),
+                    state.trigger_hold_popup_with(
+                        (x, y),
+                        refused,
                         |_| (Some(0x77), false),
                         &mut || Ok(5),
                     );
@@ -1968,6 +2013,41 @@ mod tests {
         );
         state.stop_right_hold();
         assert_eq!(fake.log().last().map(String::as_str), Some("drop"));
+    }
+
+    /// Hold over window 0x88 while the capture would answer 0x77, and give
+    /// the paste target the popup was shown with.
+    #[cfg(feature = "backend-windows")]
+    async fn target_of_a_hold(name: &str, fronted: Fronted) -> Option<u64> {
+        let (state, sock, _) = served(name).await;
+        let stream = subscribe(&sock);
+        let fake = Arc::new(HoldFake::default());
+        fake.start_fronting(&state, fronted);
+        state.set_config(right_hold_config(true, 400));
+        fake.wait(1);
+        fake.report(held(Some(0x88)));
+        let (_stream, show) = next_show(stream, Duration::from_secs(5)).expect("show");
+        assert_eq!(show.at, Some((-40, 300)));
+        state.stop_right_hold();
+        show.target
+    }
+
+    #[cfg(feature = "backend-windows")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_window_that_stays_behind_is_still_the_paste_target() {
+        assert_eq!(
+            target_of_a_hold("right-hold-behind", Fronted::Refused).await,
+            Some(0x88)
+        );
+    }
+
+    #[cfg(feature = "backend-windows")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hold_over_the_desktop_pastes_into_the_window_in_front() {
+        assert_eq!(
+            target_of_a_hold("right-hold-shell", Fronted::Shell).await,
+            Some(0x77)
+        );
     }
 
     #[cfg(feature = "backend-windows")]
