@@ -14,6 +14,19 @@ const LEFT_AFTER: Duration = Duration::from_secs(60 * 60);
 /// before `now` and that no running transfer holds. Links are never followed. Errors are ignored: another user's
 /// folders, for one, cannot be removed.
 pub fn sweep_leftover_copies(temp: &Path, now: SystemTime) {
+    sweep(temp, |written| {
+        now.duration_since(written)
+            .is_ok_and(|age| age > LEFT_AFTER)
+    });
+}
+
+/// Like [`sweep_leftover_copies`] but of any age, for when no plain copy may
+/// stay: the history was just encrypted.
+pub(crate) fn sweep_every_leftover_copy(temp: &Path) {
+    sweep(temp, |_| true);
+}
+
+fn sweep(temp: &Path, is_left: impl Fn(SystemTime) -> bool) {
     let Ok(entries) = std::fs::read_dir(temp) else {
         return;
     };
@@ -24,15 +37,10 @@ pub fn sweep_leftover_copies(temp: &Path, now: SystemTime) {
             continue;
         }
         // Of the entry itself: a link is not a directory here.
-        let old = entry.metadata().is_ok_and(|metadata| {
-            metadata.is_dir()
-                && metadata
-                    .modified()
-                    .ok()
-                    .and_then(|at| now.duration_since(at).ok())
-                    .is_some_and(|age| age > LEFT_AFTER)
-        });
-        if old && !clipmonger_core::temp_folder::in_use(&entry.path()) {
+        let left = entry
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_dir() && metadata.modified().is_ok_and(&is_left));
+        if left && !clipmonger_core::temp_folder::in_use(&entry.path()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }

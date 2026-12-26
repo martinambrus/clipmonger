@@ -34,6 +34,9 @@ const MAX_PAUSE_SECS: u64 = 30;
 type Payloads = Vec<(String, Vec<u8>)>;
 type SharedKeychain = Arc<dyn Keychain + Send + Sync>;
 
+#[path = "history_convert.rs"]
+pub(crate) mod conversion;
+
 /// A copy taken while locked, stored at the next unlock.
 pub(crate) struct Held {
     /// Payloads: the content hash. A stub: its identity.
@@ -165,6 +168,7 @@ pub(crate) struct HistoryLock {
     keychain_change: Arc<Mutex<()>>,
     held: Mutex<Queue>,
     keychain: Mutex<Option<SharedKeychain>>,
+    conversions: conversion::Conversions,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -192,9 +196,9 @@ pub(crate) fn needs_history(method: &str) -> bool {
     }
 }
 
-/// Take the passphrase out of the request, so that no copy stays in it.
-fn take_passphrase(params: &mut Value) -> Result<SecretString, IpcError> {
-    match params.get_mut("passphrase").map(Value::take) {
+/// Take a passphrase out of the request, so that no copy stays in it.
+fn take_passphrase(params: &mut Value, name: &str) -> Result<SecretString, IpcError> {
+    match params.get_mut(name).map(Value::take) {
         Some(Value::String(text)) if !text.is_empty() => Ok(SecretString::from(text)),
         _ => Err(IpcError::new("bad_params", "passphrase required".into())),
     }
@@ -319,7 +323,10 @@ impl DaemonState {
         let state = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("keychain-unlock".into())
-            .spawn(move || state.unlock_from_keychain());
+            .spawn(move || {
+                state.forget_stale_keychain();
+                state.unlock_from_keychain();
+            });
         if let Err(error) = spawned {
             eprintln!("daemon: keychain unlock not started: {error}");
         }
@@ -342,14 +349,14 @@ impl DaemonState {
             return;
         };
         let _attempt = lock(&self.history_lock.attempt);
-        if !self.history_locked() {
+        if self.converting() || !self.history_locked() {
             return;
         }
         let Some(spare) = copy_key(&key) else {
             return;
         };
         match Store::open_encrypted(&profile, key) {
-            Ok(store) => self.install_history(store, spare, None),
+            Ok(store) => self.install_history(store, Some(spare), None, None),
             Err(error) => eprintln!("daemon: keychain key not usable: {}", error.code()),
         }
     }
@@ -369,9 +376,9 @@ impl DaemonState {
     ///
     /// # Errors
     /// As [`Self::handle`].
-    pub fn handle_owned(&self, method: &str, mut params: Value) -> Result<Value, IpcError> {
-        if method == "encryption.unlock" {
-            return self.unlock_history(&take_passphrase(&mut params)?);
+    pub fn handle_owned(&self, method: &str, params: Value) -> Result<Value, IpcError> {
+        if method.starts_with("encryption.") {
+            return self.encryption_method(method, params);
         }
         self.handle(method, &params)
     }
@@ -381,11 +388,21 @@ impl DaemonState {
         method: &str,
         params: &Value,
     ) -> Result<Value, IpcError> {
+        self.encryption_method(method, params.clone())
+    }
+
+    fn encryption_method(&self, method: &str, mut params: Value) -> Result<Value, IpcError> {
         match method {
             "encryption.status" => Ok(self.encryption_status()),
-            "encryption.unlock" => self.unlock_history(&take_passphrase(&mut params.clone())?),
+            "encryption.unlock" => {
+                self.unlock_history(&take_passphrase(&mut params, "passphrase")?)
+            }
             "encryption.lock" => self.lock_history(),
-            "encryption.keychain" => self.set_keychain_use(params),
+            "encryption.keychain" => self.set_keychain_use(&params),
+            "encryption.plan" => self.plan_encryption(),
+            "encryption.enable" => self.enable_encryption(params),
+            "encryption.disable" => self.disable_encryption(params),
+            "encryption.passphrase" => self.change_passphrase(params),
             other => Err(IpcError::new(
                 "unknown_method",
                 format!("unknown method: {other}"),
@@ -399,8 +416,15 @@ impl DaemonState {
             .is_some_and(|profile| keychain_marked(&profile));
         let locked = self.history_locked();
         let held = self.held_count();
+        let (converting, last) = self.conversion_status();
         let info = lock(&self.history_lock.info);
-        let reason = locked.then(|| info.refused.map_or("encrypted", reason_code));
+        let reason = locked.then(|| match info.refused {
+            _ if !converting.is_null() => "converting",
+            Some(reason) => reason_code(reason),
+            None if info.encrypted => "encrypted",
+            // A conversion left a plain history that could not be opened.
+            None => "unavailable",
+        });
         json!({
             "encryption": if info.encrypted { "on" } else { "off" },
             "locked": locked,
@@ -409,28 +433,31 @@ impl DaemonState {
             "retry_after_ms": pause_left_ms(info.retry_at),
             "keychain": marked,
             "warnings": info.warnings,
+            "converting": converting,
+            "last": last,
         })
     }
 
     fn unlock_history(&self, passphrase: &SecretString) -> Result<Value, IpcError> {
+        if self.converting() {
+            return Err(conversion::converting_error());
+        }
         if !self.history_locked() {
             return Ok(json!({"unlocked": true}));
         }
         let attempt = lock(&self.history_lock.attempt);
+        if self.converting() {
+            return Err(conversion::converting_error());
+        }
         if !self.history_locked() {
             return Ok(json!({"unlocked": true}));
         }
-        let (refused, retry_at) = {
-            let info = lock(&self.history_lock.info);
-            (info.refused, info.retry_at)
-        };
-        if let Some(reason) = refused {
+        if let Some(reason) = lock(&self.history_lock.info).refused {
             return Err(IpcError::new("history_refused", reason.to_string()));
         }
-        let wait = pause_left_ms(retry_at);
+        let wait = self.pause_left();
         if wait > 0 {
-            let message = format!("try again in {} s", wait.div_ceil(1000));
-            return Ok(refusal("try_later", &message, wait));
+            return Ok(refusal("try_later", &try_later(wait), wait));
         }
         let profile = self
             .config_profile()
@@ -438,11 +465,8 @@ impl DaemonState {
         let key = match key_file::open(&profile.join(store_files::KEY_FILE), passphrase) {
             Ok(key) => key,
             Err(error @ KeyFileError::WrongPassphrase) => {
-                let mut info = lock(&self.history_lock.info);
-                info.failures = info.failures.saturating_add(1);
-                let secs = (1_u64 << (info.failures - 1).min(5)).min(MAX_PAUSE_SECS);
-                info.retry_at = Some(Instant::now() + Duration::from_secs(secs));
-                return Ok(refusal("wrong_passphrase", &error.to_string(), secs * 1000));
+                let pause = self.note_wrong_passphrase();
+                return Ok(refusal("wrong_passphrase", &error.to_string(), pause));
             }
             // These texts are fixed; an I/O cause is left out.
             Err(error) => return Err(IpcError::new("key_file", error.to_string())),
@@ -450,12 +474,33 @@ impl DaemonState {
         let spare =
             copy_key(&key).ok_or_else(|| IpcError::new("internal", "key copy failed".into()))?;
         let store = Store::open_encrypted(&profile, key).map_err(|error| open_error(&error))?;
-        self.install_history(store, spare, Some(passphrase));
+        self.install_history(store, Some(spare), Some(passphrase), None);
         drop(attempt);
         if keychain_marked(&profile) {
             self.restore_keychain_key(&profile);
         }
         Ok(json!({"unlocked": true}))
+    }
+
+    /// How long no passphrase is tried, in milliseconds.
+    fn pause_left(&self) -> u64 {
+        pause_left_ms(lock(&self.history_lock.info).retry_at)
+    }
+
+    /// Each wrong passphrase doubles the pause before the next try. Returns
+    /// the pause in milliseconds.
+    fn note_wrong_passphrase(&self) -> u64 {
+        let mut info = lock(&self.history_lock.info);
+        info.failures = info.failures.saturating_add(1);
+        let secs = (1_u64 << (info.failures - 1).min(5)).min(MAX_PAUSE_SECS);
+        info.retry_at = Some(Instant::now() + Duration::from_secs(secs));
+        secs * 1000
+    }
+
+    fn passphrase_accepted(&self) {
+        let mut info = lock(&self.history_lock.info);
+        info.failures = 0;
+        info.retry_at = None;
     }
 
     /// The keychain lost the key or never had it. Stored on a thread of its
@@ -489,21 +534,37 @@ impl DaemonState {
     }
 
     /// Put the opened history in place and store what was held. The caller
-    /// holds `attempt`.
-    fn install_history(&self, store: Store, key: DataKey, passphrase: Option<&SecretString>) {
+    /// holds `attempt`. `converted` is the report of the conversion that ends
+    /// here.
+    fn install_history(
+        &self,
+        store: Store,
+        key: Option<DataKey>,
+        passphrase: Option<&SecretString>,
+        converted: Option<Value>,
+    ) {
         {
             let _ingest = self.lock_capture_ingest();
             let _op = lock(&self.profile_op);
             let mut slot = self.store.write().unwrap_or_else(PoisonError::into_inner);
             let store = slot.insert(store);
             *lock(&self.autoswitch) = crate::autoswitch::AutoSwitch::new(store.auto_switch());
-            self.write_side_list(store);
+            if lock(&self.history_lock.info).encrypted {
+                self.write_side_list(store);
+            } else {
+                self.remove_side_list();
+            }
             self.store_held(store, passphrase);
             let mut info = lock(&self.history_lock.info);
-            info.key = Some(key);
+            info.key = key;
             info.failures = 0;
             info.retry_at = None;
             drop(info);
+            self.retention_failed.store(false, Ordering::SeqCst);
+            // Before the flag: a client must not see it unlocked and converting.
+            if let Some(report) = converted {
+                self.conversion_ended(report);
+            }
             self.history_lock.locked.store(false, Ordering::SeqCst);
         }
         if !self.auto_switch_on() {
@@ -524,6 +585,9 @@ impl DaemonState {
 
     fn lock_history(&self) -> Result<Value, IpcError> {
         let _attempt = lock(&self.history_lock.attempt);
+        if self.converting() {
+            return Err(conversion::converting_error());
+        }
         if !lock(&self.history_lock.info).encrypted {
             return Err(IpcError::new(
                 "unsupported",
@@ -593,6 +657,9 @@ impl DaemonState {
             .get("enable")
             .and_then(Value::as_bool)
             .ok_or_else(|| IpcError::new("bad_params", "enable required".into()))?;
+        if self.converting() {
+            return Err(conversion::converting_error());
+        }
         if self.history_locked() {
             return Err(locked_error());
         }
@@ -816,6 +883,19 @@ impl DaemonState {
         }
     }
 
+    fn remove_side_list(&self) {
+        lock(&self.history_lock.info).side.clear();
+        let Some(profile) = self.config_profile() else {
+            return;
+        };
+        match std::fs::remove_file(profile.join(store_files::HOTKEY_FILE)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("daemon: hotkey list not removed: {}", error.kind());
+            }
+            _ => {}
+        }
+    }
+
     /// The chords of a locked history: the permanent ones from the side list.
     pub(crate) fn side_hotkeys(&self) -> Vec<(uuid::Uuid, String)> {
         lock(&self.history_lock.info)
@@ -896,6 +976,10 @@ fn pause_left_ms(retry_at: Option<Instant>) -> u64 {
         let left = at.saturating_duration_since(Instant::now());
         u64::try_from(left.as_millis()).unwrap_or(u64::MAX)
     })
+}
+
+fn try_later(wait_ms: u64) -> String {
+    format!("try again in {} s", wait_ms.div_ceil(1000))
 }
 
 fn refusal(error: &str, message: &str, retry_after_ms: u64) -> Value {
