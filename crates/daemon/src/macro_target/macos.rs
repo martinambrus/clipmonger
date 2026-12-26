@@ -16,7 +16,7 @@ use clipmonger_platform::traits::ClipboardTransfer as _;
 use clipmonger_platform::types::{ClipRef, PasteTarget, PlatformHandle};
 
 use super::native::{Blocker, Desktop};
-use super::{window_kept, Payloads};
+use super::{window_answer, window_kept, Payloads};
 use crate::DaemonState;
 
 /// Largest clipboard saved, and value compared, as for a paste.
@@ -44,6 +44,7 @@ pub(crate) struct Mac {
     saved: Option<Vec<Item>>,
     written: Option<Written>,
     window: Option<FocusedWindow>,
+    window_failed: bool,
 }
 
 impl Mac {
@@ -74,15 +75,16 @@ impl Desktop for Mac {
     }
 
     fn note_window(&mut self, target: &PasteTarget) {
-        self.window = pid_of(target)
-            .and_then(|pid| MacForeground::focused_window(pid).ok())
-            .flatten();
+        let answer = window_answer(pid_of(target).map_or(Ok(None), MacForeground::focused_window));
+        self.window_failed = answer.is_err();
+        self.window = answer.ok().flatten();
     }
 
     fn same_window(&self, target: &PasteTarget) -> bool {
-        pid_of(target).is_none_or(|pid| {
-            window_kept(self.window.as_ref(), || MacForeground::focused_window(pid))
-        })
+        !self.window_failed
+            && pid_of(target).is_none_or(|pid| {
+                window_kept(self.window.as_ref(), || MacForeground::focused_window(pid))
+            })
     }
 
     fn target(&self, window: u64) -> Option<PasteTarget> {
