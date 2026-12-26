@@ -1228,7 +1228,14 @@ export class CaptureRelay {
             // The hint was seen before the read was interrupted. Report that private
             // observation even if a lock replaced the relay or the owner is gone.
             if (this.privacyMemory.interruptedSensitive && readyAfterRead()) {
-                await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
+                try {
+                    await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
+                }
+                finally {
+                    // Delivery alone has not observed the clipboard found at startup.
+                    if (ownerGeneration === this.ownerGeneration)
+                        this.initialCapture = initial;
+                }
                 this.ipc.relay.recordSuccess();
                 return;
             }
