@@ -193,7 +193,8 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
             }
             _ => {}
         }
-        // The state is not borrowed while an action runs: injecting calls the hook again.
+        // Injected input reaches the hook later through this thread's message
+        // loop, after SendInput returns (LowLevelMouseProc delivery).
         while let Some((action, window)) =
             with_core(|core| core.next_action().map(|a| (a, core.window()))).flatten()
         {
@@ -244,6 +245,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                         class: "timeout",
                     });
                 }
+                with_core(Core::stop_finished);
                 break;
             }
         }
