@@ -207,6 +207,13 @@ has focus or a terminal has Secure Keyboard Entry turned on: macOS blocks
 synthetic key presses, so Clipmonger leaves the clip on the clipboard and asks
 you to press Cmd+V.
 
+This applies to clips pasted through the clipboard. With **Type the text**,
+Clipmonger types nothing and does not copy the clip either; pictures, files
+and text longer than the **Popup unicode limit** still go through the
+clipboard, as above. When a paste is refused for another reason, Clipmonger
+puts your previous clipboard back if **Restore clipboard after paste** is on
+and nothing else was copied meanwhile.
+
 The app is signed ad hoc, so macOS treats each new version as a new app. After
 updating, turn Clipmonger off and on again in Accessibility. See
 [Getting started on macOS](getting-started-macos.md) and

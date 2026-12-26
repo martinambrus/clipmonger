@@ -156,6 +156,11 @@ program counts. **Move up** and **Move down** change the order. Rules only
 leave things out: they never allow a copy that the denylist, a private mark,
 strict mode or a never-store pattern refuses.
 
+On macOS a program can put its data on the clipboard a moment after emptying
+it. Clipmonger then cannot tell which program it was, so it leaves out
+whatever any denylist entry or rule that could apply would leave out, and
+names no program for the copy.
+
 **Store copies only from listed programs** turns this around: only programs
 with a rule of their own are stored, and a `*` rule does not count. A copy
 whose program is unknown is not stored either. On Wayland desktops other than

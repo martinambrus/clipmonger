@@ -37,7 +37,8 @@ A bracket that does not start a command is pasted as it is, so `[1]` or
 
 To stop a running macro, press **Esc** in the popup or choose **Stop macro** in
 the tray menu. A macro also stops when another window comes to the front, so it
-never types into the wrong one. Only one macro runs at a time.
+never types into the wrong one, and on macOS when Clipmonger can no longer see
+which window is in front. Only one macro runs at a time.
 
 ## Commands
 
