@@ -35,6 +35,14 @@ at a screen edge or corner**. It is off at first. Nothing opens while a mouse
 button is held or a full-screen window is in front. An edge shared by two
 screens does not count. This does not work in a Wayland session.
 
+On Windows the popup can also open when you hold the right mouse button:
+Settings, Popup tab, **Open the popup when the right mouse button is held**. It
+is off at first. The popup opens where you pressed the button, and the clip you
+choose is pasted into the window there. A short right-click still opens the
+normal menu, and dragging with the right button works as before. Holding does
+nothing over a window that runs as administrator or while a full-screen window
+is in front.
+
 ## Where it appears
 
 The **Popup placement** setting (Settings, Popup tab) has four values:
@@ -217,6 +225,7 @@ in an earlier version, that action keeps it.
   Clipmonger knows where the clip came from, and opens the rule for that
   program in Settings (see [Privacy](privacy.md#rules-per-program)).
   Permanent clips have no right-click menu.
+- While a menu is open, a click outside it only closes the menu.
 - In the tabs layout, click a tab to switch between **History** and a
   permanent group.
 - Click **Open settings window** to open Settings.

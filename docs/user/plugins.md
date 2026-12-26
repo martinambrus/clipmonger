@@ -35,7 +35,8 @@ you deleted, or the titles of your windows.
 
 A plugin that may paste can do so once, right after you choose its entry for a
 clip, and only into the window the popup was opened from. On some Linux desktops
-the clip is copied instead and you press Ctrl+V yourself.
+the clip is copied instead and you press Ctrl+V yourself. On Windows a plugin
+cannot paste into a program that runs as administrator.
 
 ## Turning it off and removing it
 
