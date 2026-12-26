@@ -985,3 +985,80 @@ fn a_right_click_on_another_row_opens_its_menu() {
         assert_eq!(sent[0].1["clip"], id(1).to_string(), "sets={sets}");
     }
 }
+
+#[test]
+fn disabled_paste_as_keeps_the_clip_menu_open() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.open_menu_of("clip 3", DELETE);
+        rig.click("Paste as", NONE, PRIMARY);
+        assert!(rig.menu_open(DELETE), "sets={sets}");
+        assert!(rig.requests().is_empty(), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_double_click_after_menu_dismissal_runs_its_configured_action() {
+    for sets in BOTH {
+        for action in ["remove", "pin"] {
+            let context = format!("sets={sets} action={action}");
+            let mut rig = configured(sets, &json!({"double_click": action}));
+            rig.open_menu_of("clip 3", DELETE);
+            let pos = rig.painted("clip 1").unwrap().center();
+            rig.time += 1.0;
+            rig.input.push(egui::Event::PointerMoved(pos));
+            rig.show();
+            rig.click_at_once(pos);
+            assert!(rig.requests().is_empty(), "closing: {context}");
+            rig.click_at_once(pos);
+            rig.click_at_once(pos);
+            rig.time += 1.0;
+            let sent = rig.requests();
+            let method = if action == "remove" {
+                "history.delete"
+            } else {
+                "history.pin"
+            };
+            assert_eq!(sent.len(), 1, "{context}: {sent:?}");
+            assert_eq!(sent[0].0, method, "{context}: {sent:?}");
+            assert_eq!(sent[0].1["clip"], id(1).to_string(), "{context}");
+            assert!(rig.open_popup(), "{context}");
+        }
+    }
+}
+
+#[test]
+fn a_release_after_the_menu_row_disappears_does_nothing() {
+    for sets in BOTH {
+        for button in [PRIMARY, MIDDLE] {
+            let mut rig = configured(sets, &json!({"middle_click": "paste"}));
+            rig.open_menu_of("clip 3", DELETE);
+            let pos = rig.painted("clip 1").unwrap().center();
+            rig.time += 1.0;
+            rig.input.push(egui::Event::PointerMoved(pos));
+            rig.show();
+            rig.input.push(egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: true,
+                modifiers: NONE,
+            });
+            rig.show();
+            rig.push(UiEvent::Deleted(id(3)));
+            rig.show();
+            rig.show();
+            assert!(!rig.menu_open(DELETE));
+            rig.input.push(egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: false,
+                modifiers: NONE,
+            });
+            rig.show();
+            assert!(rig.requests().is_empty(), "sets={sets} {button:?}");
+            assert!(rig.open_popup());
+            rig.click("clip 1", NONE, button);
+            assert_one(&mut rig, 1, "the next click still works");
+        }
+    }
+}

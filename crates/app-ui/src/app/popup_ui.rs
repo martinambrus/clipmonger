@@ -883,10 +883,7 @@ impl PopupApp {
             ui.label(strings::counted("popup.selected", self.marks.len()));
         }
         if let Some(name) = &self.macros.running {
-            ui.label(
-                strings::text("popup.macro_running")
-                    .replace("{name}", &crate::macro_text::visible(name)),
-            );
+            ui.label(strings::text("popup.macro_running").replace("{name}", &visible_name(name)));
         }
         ui.horizontal_wrapped(|ui| {
             ui.label(self.vm.status_line());
