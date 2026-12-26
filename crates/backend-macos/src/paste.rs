@@ -3,8 +3,8 @@
 //! `CGEventPost`, then restore only while the pasteboard is still ours
 //! (`changeCount` AND content hash, user copies win).
 //!
-//! Refusals after the write (target lost, Secure Input, no Accessibility)
-//! leave the clip on the clipboard so the user can press Cmd+V (B-29).
+//! Secure Input and Accessibility refusals after the write leave the clip
+//! on the clipboard for Cmd+V (B-29). Other refusals use the guarded restore.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -81,13 +81,13 @@ pub fn secure_input_enabled() -> bool {
     os::secure_input_enabled()
 }
 
+const SECURE_INPUT_DENIED: &str =
+    "secure input is on (a password field or Secure Keyboard Entry): press Cmd+V";
+
 /// Refuse synthetic input that macOS would drop.
 fn input_allowed() -> Result<()> {
     if secure_input_enabled() {
-        return Err(Error::Denied(
-            "secure input is on (a password field or Secure Keyboard Entry): press Cmd+V"
-                .to_string(),
-        ));
+        return Err(Error::Denied(SECURE_INPUT_DENIED.to_string()));
     }
     if !accessibility_trusted(false) {
         return Err(Error::Denied(NEEDS_ACCESSIBILITY.to_string()));
@@ -391,7 +391,8 @@ impl MacPaste {
     ///
     /// [`Error::Unavailable`] for a dead target, [`Error::Denied`] when the
     /// target cannot be brought back, Secure Input is on or Accessibility
-    /// is missing (the clip stays on the clipboard), and write/hook errors.
+    /// is missing, and write/hook errors. Secure Input and Accessibility refusals
+    /// keep the clip for manual paste; other refusals use the guarded restore.
     /// A no from [`Self::with_still`] before the write leaves the clipboard
     /// alone.
     pub fn paste_payloads_restoring(
@@ -456,6 +457,12 @@ impl MacPaste {
             Ok(())
         });
 
+        // These refusals direct the user to paste the selected clip by hand.
+        if matches!(&pasted, Err(Error::Denied(reason))
+            if reason == SECURE_INPUT_DENIED || reason == NEEDS_ACCESSIBILITY)
+        {
+            return pasted.map(|()| None);
+        }
         let Some(saved) = saved else {
             return pasted.map(|()| None);
         };
@@ -700,30 +707,118 @@ mod ordinary_tests {
     }
 
     #[test]
-    fn fix2_denied_paste_after_write_restores_the_saved_clipboard() {
-        let saved = vec![vec![(
-            crate::mime::test_names().string,
-            b"previous".to_vec(),
-        )]];
-        let _guard = session::start(State {
-            front: true,
-            deny_after_write: true,
-            clipboard: saved.clone(),
-            ..State::default()
-        });
-        let result = MacPaste::new().unwrap().paste_payloads_restoring(
-            &target(),
-            &ClipRef(uuid::Uuid::nil()),
-            &[(mime::TEXT.into(), b"test".to_vec())],
-            true,
-            &mut |_, write| write(),
-        );
-        assert!(matches!(result, Err(Error::Denied(_))));
-        session::with(|s| {
-            assert_eq!(s.restores, 1);
-            assert_eq!(s.clipboard, saved);
-            assert_eq!(s.paste_presses, 0);
-        });
+    fn fix3_manual_paste_refusals_keep_the_selected_clipboard() {
+        for secure in [false, true] {
+            let saved = vec![vec![(
+                crate::mime::test_names().string,
+                b"previous".to_vec(),
+            )]];
+            let _guard = session::start(State {
+                front: true,
+                clipboard: saved,
+                ..State::default()
+            });
+            let result = MacPaste::new().unwrap().paste_payloads_restoring(
+                &target(),
+                &ClipRef(uuid::Uuid::nil()),
+                &[(mime::TEXT.into(), b"test".to_vec())],
+                true,
+                &mut |_, write| {
+                    write()?;
+                    session::with(|s| {
+                        s.secure_input = secure;
+                        s.refuse_input = !secure;
+                    });
+                    Ok(())
+                },
+            );
+            assert!(matches!(result, Err(Error::Denied(_))));
+            session::with(|s| {
+                assert_eq!(s.restores, 0);
+                assert_eq!(s.clipboard[0][0].1, b"test");
+                assert_eq!(s.paste_presses, 0);
+            });
+        }
+    }
+
+    #[test]
+    fn fix3_target_refusals_restore_the_previous_clipboard() {
+        for reason in ["window", "program", "activation"] {
+            let saved = vec![vec![(
+                crate::mime::test_names().string,
+                b"previous".to_vec(),
+            )]];
+            let _guard = session::start(State {
+                front: reason != "activation",
+                refuse_activation: reason == "activation",
+                window: Some(1),
+                change_on_window_check: reason == "window",
+                clipboard: saved.clone(),
+                ..State::default()
+            });
+            let engine = MacPaste::new().unwrap().with_still(Box::new(move || {
+                reason != "program" || session::with(|s| s.clipboard_count == 0)
+            }));
+            let result = engine.paste_payloads_restoring(
+                &target(),
+                &ClipRef(uuid::Uuid::nil()),
+                &[(mime::TEXT.into(), b"test".to_vec())],
+                true,
+                &mut |_, write| write(),
+            );
+            assert!(matches!(result, Err(Error::Denied(_))), "{reason}");
+            session::with(|s| {
+                assert_eq!(s.restores, 1, "{reason}");
+                assert_eq!(s.clipboard, saved);
+                assert_eq!(s.paste_presses, 0);
+            });
+        }
+    }
+
+    #[test]
+    fn fix3_refused_paste_never_overwrites_a_newer_user_copy() {
+        for manual in [false, true] {
+            for change_count in [false, true] {
+                let saved = vec![vec![(
+                    crate::mime::test_names().string,
+                    b"previous".to_vec(),
+                )]];
+                let newer = vec![vec![(crate::mime::test_names().string, b"newer".to_vec())]];
+                let _guard = session::start(State {
+                    front: true,
+                    clipboard: saved,
+                    ..State::default()
+                });
+                let result = MacPaste::new().unwrap().paste_payloads_restoring(
+                    &target(),
+                    &ClipRef(uuid::Uuid::nil()),
+                    &[(mime::TEXT.into(), b"test".to_vec())],
+                    true,
+                    &mut |_, write| {
+                        write()?;
+                        session::with(|s| {
+                            s.clipboard.clone_from(&newer);
+                            if change_count {
+                                s.clipboard_count += 1;
+                            }
+                        });
+                        Err(Error::Denied(
+                            if manual {
+                                NEEDS_ACCESSIBILITY
+                            } else {
+                                "target changed"
+                            }
+                            .into(),
+                        ))
+                    },
+                );
+                assert!(matches!(result, Err(Error::Denied(_))));
+                session::with(|s| {
+                    assert_eq!(s.restores, 0);
+                    assert_eq!(s.clipboard, newer);
+                });
+            }
+        }
     }
 
     #[test]
