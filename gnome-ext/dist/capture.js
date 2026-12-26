@@ -700,6 +700,8 @@ export class CaptureRelay {
      * capture: a JS hash of a large image would block the Shell and outlive
      * the self-write window. */
     markSelfWrite(offers) {
+        if (this.selectionHandler === null)
+            this.resetSensitiveObservation();
         const hashed = offers.map((offer) => (offer.hash || !offer.bytes ? offer : { ...offer, hash: nativeSha256(offer.bytes) }));
         this.refusedSource = null;
         // Shell's write has already changed the owner. A paste into a denylisted
@@ -710,6 +712,13 @@ export class CaptureRelay {
             identities: hashed.map(offer => ({ mime: offer.mime, hash: offer.hash, sizeHint: offer.bytes?.length ?? offer.sizeHint })),
             keepUntilChanged: this.denylistBlocked };
         this.diff.markSelfWrite(hashed, Date.now());
+    }
+    /** A known replacement ends one fallback copy's reporting and read allowance,
+     * while its private digest remains available to refuse later re-offers. */
+    resetSensitiveObservation() {
+        this.sensitiveReported = null;
+        this.sensitiveRead = null;
+        this.reportedInterruptedIdentity = null;
     }
     matchesOwnWrite(offers) {
         const own = this.ownWrite;
@@ -1467,6 +1476,8 @@ export class CaptureRelay {
                 this.ipc.relay.recordSuccess();
                 return;
             }
+            if (this.selectionHandler === null && !boundedMimes.some(mime => this.mayCarryPassword(mime)))
+                this.resetSensitiveObservation();
             // Without an identity, changed text names or markup cannot distinguish
             // an ordinary copy from a manager's re-offer of the password.
             if (this.privacyMemory.uncertainText && boundedMimes.some(mime => this.mayCarryPassword(mime))) {
@@ -1767,6 +1778,11 @@ export class CaptureRelay {
             // Only a copy read in full, from the owner it was read from, can be handled.
             const complete = ownerGeneration === this.ownerGeneration && !textMissing
                 && !offers.some((offer) => offer.sizeHint === 0 && !officeDocumentOffer(offer.mime));
+            // Password identities and uncertain re-offers returned before this point.
+            // A fully read ordinary copy replaces the preceding privacy observation,
+            // even when it matches the last history entry and needs no report.
+            if (this.selectionHandler === null && complete && offers.length > 0)
+                this.resetSensitiveObservation();
             const markFinished = (handledMimes) => {
                 if (complete)
                     markHandled(Object.fromEntries(offers.flatMap((offer) => offer.hash ? [[contentFamily(offer.mime), offer.hash]] : [])), handledMimes);
