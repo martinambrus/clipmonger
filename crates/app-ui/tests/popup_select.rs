@@ -1066,3 +1066,99 @@ fn a_release_after_the_menu_row_disappears_does_nothing() {
         }
     }
 }
+
+impl Rig {
+    fn pointer_pass(&mut self, pos: egui::Pos2, events: &[(egui::PointerButton, bool)]) {
+        self.input.extend(
+            events
+                .iter()
+                .map(|&(button, pressed)| egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: NONE,
+                }),
+        );
+        self.show();
+    }
+
+    fn vanished_menu_with_button_down(&mut self, button: egui::PointerButton) -> egui::Pos2 {
+        self.open_menu_of("clip 3", DELETE);
+        let pos = self.painted("clip 1").unwrap().center();
+        self.time += 1.0;
+        self.input.push(egui::Event::PointerMoved(pos));
+        self.show();
+        self.pointer_pass(pos, &[(button, true)]);
+        self.push(UiEvent::Deleted(id(3)));
+        self.show();
+        self.show();
+        assert!(!self.menu_open(DELETE));
+        let sent = self.requests();
+        assert!(sent.is_empty(), "{sent:?}");
+        pos
+    }
+}
+
+#[test]
+fn menu_ownership_delivers_a_whole_click_after_a_lost_release() {
+    for sets in BOTH {
+        for button in [PRIMARY, MIDDLE] {
+            let mut rig = configured(sets, &json!({"middle_click": "paste"}));
+            let pos = rig.vanished_menu_with_button_down(button);
+            rig.pointer_pass(pos, &[(button, true), (button, false)]);
+            assert_one(&mut rig, 1, &format!("sets={sets}, {button:?}"));
+        }
+    }
+}
+
+#[test]
+fn menu_ownership_delivers_other_button_clicks_while_the_owned_button_stays_down() {
+    for sets in BOTH {
+        for (button, other) in [(PRIMARY, MIDDLE), (MIDDLE, PRIMARY)] {
+            for together in BOTH {
+                let mut rig = configured(sets, &json!({"middle_click": "pin"}));
+                let pos = rig.vanished_menu_with_button_down(button);
+                for _ in 0..2 {
+                    if together {
+                        rig.pointer_pass(pos, &[(other, true), (other, false)]);
+                    } else {
+                        rig.pointer_pass(pos, &[(other, true)]);
+                        rig.pointer_pass(pos, &[(other, false)]);
+                    }
+                    let requests = rig.requests();
+                    assert_eq!(
+                        requests.len(),
+                        1,
+                        "sets={sets}, owned={button:?}, together={together}"
+                    );
+                    assert_eq!(
+                        requests[0].0,
+                        if other == MIDDLE {
+                            "history.pin"
+                        } else {
+                            "paste.execute"
+                        }
+                    );
+                    if other == PRIMARY {
+                        // Pasting closes the popup; pinning permits another click
+                        // while the first button is still held.
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn menu_ownership_discards_only_the_owned_button_when_both_release_together() {
+    for sets in BOTH {
+        for (button, other) in [(PRIMARY, MIDDLE), (MIDDLE, PRIMARY)] {
+            let mut rig = configured(sets, &json!({"middle_click": "paste"}));
+            let pos = rig.vanished_menu_with_button_down(button);
+            rig.pointer_pass(pos, &[(other, true)]);
+            rig.pointer_pass(pos, &[(button, false), (other, false)]);
+            assert_one(&mut rig, 1, &format!("sets={sets}, owned={button:?}"));
+        }
+    }
+}
