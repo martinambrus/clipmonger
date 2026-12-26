@@ -847,11 +847,13 @@ impl DaemonState {
             target_rect,
         };
         let params = serde_json::to_value(&event).unwrap_or_default();
-        if hub.publish_or_hold(SHOW_POPUP_TOPIC, params) > 0 {
-            return true;
+        let delivered = hub.publish_or_hold(SHOW_POPUP_TOPIC, params) > 0;
+        if !delivered {
+            self.spawn_ui();
         }
-        self.spawn_ui();
-        false
+        // After the popup is on its way: the program may be slow to answer.
+        self.note_popup_window(target.filter(|_| !toggle));
+        delivered
     }
 
     /// The target's rectangle, for a popup placed over that window.
@@ -3128,6 +3130,26 @@ mod tests {
             "the popup in front is raised, not toggled, and is no target"
         );
         assert!(state.gesture_tokens.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_popup_notes_the_window_it_was_opened_over() {
+        let (state, sock, _) = served("window-noted").await;
+        let _stream = subscribe(&sock);
+        let mut config = clipmonger_core::Config::default();
+        config.plugins.enabled = true;
+        state.set_config(config);
+        let desk = state.fake_windows();
+        desk.lock().expect("desk").insert(7, 1);
+        let mut draw = || Ok(1);
+        assert!(state.trigger_popup_with(
+            PopupSource::CliRequest,
+            Instant::now(),
+            |_| (Some(7), false),
+            &mut draw
+        ));
+        desk.lock().expect("desk").insert(7, 2);
+        assert!(!state.popup_window_kept(7), "the window of the popup");
     }
 
     fn window_of(target: u64) -> Option<WindowRect> {

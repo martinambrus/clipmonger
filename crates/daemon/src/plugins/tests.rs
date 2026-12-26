@@ -176,6 +176,7 @@ fn grant_until(until: Instant) -> Grant {
         clip: uuid::Uuid::nil(),
         target: None,
         focus: None,
+        window: grant::Window::default(),
         until,
     }
 }
@@ -651,5 +652,135 @@ fn a_failed_replacement_starts_a_running_plugin_again() {
     wait_for("the restart", || state_of(&state) == "running");
     let launches = std::fs::read_to_string(profile.join("launches")).expect("launches");
     assert_eq!(launches.lines().count(), 2);
+    drop(host);
+}
+
+/// A daemon with plugins enabled, whose programs' windows are the desk's.
+fn desk(profile: &TestDir) -> (Arc<DaemonState>, grant::Desk) {
+    let state = daemon(profile);
+    let mut config = clipmonger_core::Config::default();
+    config.plugins.enabled = true;
+    state.set_config(config);
+    let desk = state.fake_windows();
+    (state, desk)
+}
+
+fn show(desk: &grant::Desk, pid: u64, window: u32) {
+    desk.lock().expect("desk").insert(pid, window);
+}
+
+fn bound_to(state: &DaemonState, pid: u64) -> Grant {
+    Grant {
+        target: Some(pid),
+        window: state.grant_window(pid),
+        ..grant_until(Instant::now())
+    }
+}
+
+#[test]
+fn another_window_of_the_program_is_refused_before_anything_is_written() {
+    let profile = profile("window-early");
+    let (state, desk) = desk(&profile);
+    show(&desk, 7, 1);
+    let held = bound_to(&state, 7);
+    assert!(grant::still_there(&state, &held), "the same window");
+    show(&desk, 7, 2);
+    assert!(!grant::still_there(&state, &held), "another window");
+    show(&desk, 7, 1);
+    assert!(grant::still_there(&state, &held), "back again");
+}
+
+#[test]
+fn another_window_of_the_program_is_refused_right_before_the_keys() {
+    let profile = profile("window-late");
+    let (state, desk) = desk(&profile);
+    show(&desk, 7, 1);
+    let held = bound_to(&state, 7);
+    grant::while_bound(&held.window, || {
+        assert!(grant::paste_window_kept(), "the same window");
+        show(&desk, 7, 2);
+        assert!(!grant::paste_window_kept(), "another window");
+    });
+    assert!(grant::paste_window_kept(), "an ordinary paste names none");
+}
+
+#[test]
+fn a_program_that_does_not_tell_its_window_is_bound_by_program() {
+    let profile = profile("window-untold");
+    let (state, desk) = desk(&profile);
+    let held = bound_to(&state, 7);
+    show(&desk, 7, 2);
+    assert!(grant::still_there(&state, &held), "none told at the start");
+    let held = bound_to(&state, 7);
+    desk.lock().expect("desk").clear();
+    assert!(grant::still_there(&state, &held), "none told now");
+}
+
+#[test]
+fn a_grant_takes_the_window_noted_when_the_popup_opened() {
+    let profile = profile("window-noted");
+    let (state, desk) = desk(&profile);
+    show(&desk, 7, 1);
+    show(&desk, 8, 5);
+    state.note_popup_window(Some(7));
+    show(&desk, 7, 2);
+    let other = bound_to(&state, 8);
+    assert!(grant::still_there(&state, &other), "another program anew");
+    let held = bound_to(&state, 7);
+    assert!(
+        !grant::still_there(&state, &held),
+        "the window of the popup"
+    );
+    show(&desk, 7, 1);
+    assert!(grant::still_there(&state, &held));
+}
+
+#[test]
+fn an_open_without_a_target_forgets_the_window_of_the_one_before() {
+    let profile = profile("window-stale");
+    let (state, desk) = desk(&profile);
+    show(&desk, 7, 1);
+    state.note_popup_window(Some(7));
+    state.note_popup_window(None);
+    show(&desk, 7, 2);
+    assert!(grant::still_there(&state, &bound_to(&state, 7)));
+}
+
+#[test]
+fn an_invocation_for_a_clip_is_bound_to_the_window_of_the_popup() {
+    let profile = profile("window-invoke");
+    let script = frame("hello", r#"{"min":1,"max":1}"#)
+        + &frame(
+            "ui.contribute",
+            r#"{"items":[{"id":"a","place":"clip","label":"A"}]}"#,
+        )
+        + "exec 3>&1 cat >/dev/null\n";
+    add_script(
+        &profile,
+        "menu",
+        "\"ui.contribute\", \"paste.execute\"",
+        &script,
+    );
+    approve_plugin_folder(&profile, "menu").expect("approve");
+    let (state, desk) = desk(&profile);
+    let host = PluginHost::start_with(&state, PluginLimits::default());
+    wait_for("the item", || {
+        let list = state.handle("plugin.list", &json!({})).expect("list");
+        list["plugins"][0]["items"][0]["id"] == "a"
+    });
+    capture(&state);
+    let list = state.handle("history.list", &json!({})).expect("list");
+    let clip = list["clips"][0]["id"].clone();
+    show(&desk, 7, 1);
+    state.note_popup_window(Some(7));
+    show(&desk, 7, 2);
+    let params = json!({"plugin": "menu", "item": "a", "clip": clip, "target": 7});
+    state.handle("plugin.invoke", &params).expect("invoke");
+    let held = state
+        .plugins
+        .grants
+        .take("menu", Instant::now())
+        .expect("grant");
+    assert!(!grant::still_there(&state, &held));
     drop(host);
 }

@@ -140,6 +140,16 @@ const NO_TARGET: Fail = Fail::new("no_target", "There is no window to type into.
 ))]
 const BAD_KEY: Fail = Fail::new("bad_key", "This keyboard cannot send one of the keys.");
 
+/// Whether the window noted of a program still has its focus. Of a program
+/// that did not say, or does not now, only the program is known.
+#[cfg(any(macos_backend, test))]
+pub(crate) fn window_kept<W: PartialEq, E>(
+    noted: Option<&W>,
+    focused: impl FnOnce() -> Result<Option<W>, E>,
+) -> bool {
+    noted.is_none_or(|noted| focused().ok().is_none_or(|now| now.as_ref() == Some(noted)))
+}
+
 #[cfg(macos_backend)]
 mod macos;
 #[cfg(any(macos_backend, all(windows, feature = "backend-windows"), test))]

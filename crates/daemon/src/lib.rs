@@ -9279,7 +9279,8 @@ impl DaemonState {
         let paste = MacPaste::new()
             .map_err(unavailable)?
             .with_method(method)
-            .with_select_back(select);
+            .with_select_back(select)
+            .with_still(Box::new(plugins::paste_window_kept));
         if let Some(text) = paste_methods::macos_typing_text(selection, payloads, unicode_limit) {
             foreground
                 .activate(clipmonger_backend_macos::pid_of(&target).unwrap_or_default())

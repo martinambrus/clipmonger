@@ -190,9 +190,24 @@ pub struct MacPaste {
     transfer: MacTransfer,
     foreground: MacForeground,
     select_back: Option<usize>,
+    still: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 impl MacPaste {
+    /// Ask `still` right before pasting or typing, and do neither on a no.
+    #[must_use]
+    pub fn with_still(mut self, still: Box<dyn Fn() -> bool + Send>) -> Self {
+        self.still = Some(still);
+        self
+    }
+
+    fn check_still(&self) -> Result<()> {
+        if self.still.as_ref().is_some_and(|still| !still()) {
+            return Err(Error::Denied("target changed".to_string()));
+        }
+        Ok(())
+    }
+
     /// Press Shift+Left this many times after the paste, to select it.
     #[must_use]
     pub fn with_select_back(mut self, count: Option<usize>) -> Self {
@@ -253,6 +268,7 @@ impl MacPaste {
         Ok(Self {
             method: PasteMethod::CtrlV,
             select_back: None,
+            still: None,
             transfer: MacTransfer::new()?,
             foreground: MacForeground::new()?,
         })
@@ -374,6 +390,7 @@ impl MacPaste {
         self.bring_to_front(pid)?;
         input_allowed()?;
         if let Some(chord) = method_chord(self.method) {
+            self.check_still()?;
             post_chord(&chord)?;
             self.select_pasted(pid);
         }
@@ -406,9 +423,11 @@ impl MacPaste {
     ///
     /// # Errors
     ///
-    /// [`Error::Denied`] for Secure Input or missing Accessibility.
+    /// [`Error::Denied`] for Secure Input, missing Accessibility, or a no
+    /// from [`Self::with_still`].
     pub fn type_unicode(&self, text: &str) -> Result<()> {
         input_allowed()?;
+        self.check_still()?;
         for (i, chunk) in crate::text::utf16_chunks(text, UNICODE_CHUNK)
             .iter()
             .enumerate()
