@@ -422,6 +422,10 @@ impl Supervisor {
             else {
                 break;
             };
+            if !talk.writer.capture_room() {
+                talk.pending_capture = Some(id);
+                break;
+            }
             let params = match views::captured(&daemon, id, reader) {
                 Ok(Some(params)) => params,
                 Ok(None) => continue,
@@ -559,6 +563,7 @@ fn read_lines(from: ChildStdout, most: usize) -> std::io::Result<Reading> {
 struct Writer {
     sender: SyncSender<QueuedLine>,
     queued: Arc<AtomicUsize>,
+    capacity: usize,
 }
 
 struct QueuedLine {
@@ -579,9 +584,14 @@ impl Writer {
             Self {
                 sender,
                 queued: Arc::new(AtomicUsize::new(0)),
+                capacity,
             },
             receiver,
         )
+    }
+
+    fn capture_room(&self) -> bool {
+        self.queued.load(Ordering::SeqCst) < self.capacity.min(WRITE_QUEUE / 2)
     }
 
     fn send(&self, bytes: Vec<u8>, capture: bool) -> bool {
@@ -590,7 +600,7 @@ impl Writer {
             bytes,
             queued: Arc::clone(&self.queued),
         };
-        if capture && count >= WRITE_QUEUE / 2 {
+        if capture && count >= self.capacity.min(WRITE_QUEUE / 2) {
             return false;
         }
         self.sender.try_send(line).is_ok()

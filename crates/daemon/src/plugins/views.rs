@@ -76,6 +76,11 @@ pub(super) fn captured(
         ));
     }
     let Some((clip, _)) = state.with_store(|store| {
+        #[cfg(test)]
+        state
+            .plugins
+            .capture_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         store
             .get_clip_text(id)
             .map_err(|e| clipmonger_ipc::proto::IpcError::new(e.code(), e.to_string()))

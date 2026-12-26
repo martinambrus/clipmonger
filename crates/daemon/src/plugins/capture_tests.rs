@@ -243,3 +243,38 @@ fn a_missing_blob_does_not_block_later_plugin_captures() {
     assert!(rig.talk.pending_capture.is_none());
     assert!(rig.written.try_recv().is_err());
 }
+
+#[test]
+fn a_stalled_plugin_does_not_reread_pending_capture_text() {
+    let mut rig = CaptureRig::new("read-count");
+    for number in 0..WRITE_QUEUE / 2 {
+        rig.capture(format!("read-count fixture {number}").into_bytes());
+    }
+    let pending = rig.capture(vec![b'x'; 300 << 10]);
+    for _ in 0..WRITE_QUEUE {
+        rig.supervisor.tell_captures(&mut rig.talk);
+    }
+    let reads = rig.state.plugins.capture_reads.load(Ordering::SeqCst);
+    for _ in 0..100 {
+        rig.supervisor.tell_captures(&mut rig.talk);
+    }
+    assert_eq!(
+        rig.state.plugins.capture_reads.load(Ordering::SeqCst),
+        reads,
+        "a full writer must prevent further store reads"
+    );
+    assert_eq!(reads, WRITE_QUEUE / 2, "only admitted captures need a read");
+    drop(rig.written.try_recv().unwrap());
+    rig.supervisor.tell_captures(&mut rig.talk);
+    assert_eq!(
+        rig.state.plugins.capture_reads.load(Ordering::SeqCst),
+        reads + 1
+    );
+    let mut received = Vec::new();
+    while let Ok(bytes) = rig.written.try_recv() {
+        let frame: Envelope = serde_json::from_slice(&bytes.bytes).unwrap();
+        received.push(frame.params.unwrap()["id"].clone());
+    }
+    assert_eq!(received.last(), Some(&json!(pending)));
+    assert!(rig.written.try_recv().is_err());
+}

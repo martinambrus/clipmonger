@@ -76,6 +76,8 @@ pub(crate) struct Plugins {
     #[cfg(test)]
     windows: Mutex<Option<grant::Windows>>,
     listeners: gate::Listeners,
+    #[cfg(test)]
+    capture_reads: std::sync::atomic::AtomicUsize,
 }
 
 /// Held for a look or a change only, never across file or process work.
