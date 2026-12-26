@@ -195,6 +195,7 @@ fn refusal(keys: &Keys, name: &str, event: &KeyEvent, hotkeys: &Hotkeys, os: Os)
                     | "End"
                     | "PageUp"
                     | "PageDown"
+                    | "Menu"
             );
         if !allowed {
             return Some(say("keys.typing"));

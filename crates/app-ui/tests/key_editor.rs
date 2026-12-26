@@ -595,3 +595,23 @@ fn the_menu_key_shows_its_other_default_when_shift_f10_is_taken() {
     let mut editor = Editor::new(&json!({"pin": "shift+f10"}));
     assert!(editor.shows("Open the entry menu", "Menu"));
 }
+
+// The menu key types nothing, so it needs no modifier.
+#[test]
+fn the_menu_key_can_be_bound_again() {
+    let mut editor = Editor::new(&json!({"menu": "ctrl+m"}));
+    editor.capture(
+        "Open the entry menu",
+        egui::Key::Menu,
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(editor.staged(), Some(json!({"menu": "Menu"})));
+    assert!(editor.shows("Open the entry menu", "Menu"));
+
+    let mut editor = Editor::new(&json!({"menu": "ctrl+m"}));
+    editor.capture("Pin or unpin", egui::Key::Menu, egui::Modifiers::NONE);
+    assert_eq!(
+        editor.staged(),
+        Some(json!({"menu": "ctrl+m", "pin": "Menu"}))
+    );
+}
