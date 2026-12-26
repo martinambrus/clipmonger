@@ -5141,6 +5141,10 @@ impl DaemonState {
         cfg: &clipmonger_core::Config,
     ) {
         let primary = extras.primary;
+        if !extras.picture.payloads.is_empty() {
+            // Reserve the companion's time before the text and the next copy.
+            recency_ms();
+        }
         self.hold(history_lock::Held {
             identity: clipmonger_core::hash::content_hash(payloads),
             origin: origin.to_string(),
