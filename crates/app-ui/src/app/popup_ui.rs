@@ -1508,6 +1508,41 @@ impl PopupApp {
         if let Some(thumbs) = &mut self.thumbnails {
             thumbs.update(ui.ctx(), thumbnail_demand);
         }
+        // A click outside an open menu only closes it. egui also hands it to
+        // the widget beneath, and the menu's own entries are none of these.
+        // Keyboard and accessibility activation has no pointer click.
+        if had_menu
+            && ui.input(|input| {
+                input.pointer.primary_clicked()
+                    || input.pointer.button_clicked(egui::PointerButton::Middle)
+            })
+        {
+            let footer = Footer {
+                drag: footer_actions.drag,
+                notice_shown: footer_actions.notice_shown,
+                ..Footer::default()
+            };
+            let footer = std::mem::replace(&mut footer_actions, footer);
+            let landed = [
+                clicked_row.take().is_some(),
+                clicked_perm_row.take().is_some(),
+                perm_tab_click.take().is_some(),
+                sets_clicks.activate.take().is_some(),
+                std::mem::take(&mut first_page),
+                std::mem::take(&mut previous_page),
+                std::mem::take(&mut next_page),
+                footer.settings,
+                footer.notice_ok,
+                footer.notice_off,
+                footer.download.is_some(),
+                footer.cancel_queue,
+                footer.clear_refused,
+            ];
+            // egui leaves a menu with an open submenu up.
+            if landed.contains(&true) {
+                self.dismiss_menu(ui.ctx());
+            }
+        }
         // Search results and a list still loading say nothing about the size
         // the clips need.
         if let (Some(overflow), true, false) = (

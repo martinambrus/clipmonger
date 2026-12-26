@@ -778,3 +778,210 @@ fn every_open_asks_for_the_status() {
     rig.show();
     assert!(rig.cmds().contains(&UiCmd::Status));
 }
+
+const MIDDLE: egui::PointerButton = egui::PointerButton::Middle;
+
+impl Rig {
+    /// A click right after the one before it: no time for a double click to
+    /// run out.
+    fn click_at_once(&mut self, pos: egui::Pos2) {
+        for pressed in [true, false] {
+            self.input.push(egui::Event::PointerButton {
+                pos,
+                button: PRIMARY,
+                pressed,
+                modifiers: NONE,
+            });
+            self.show();
+        }
+    }
+
+    fn menu_open(&mut self, entry: &str) -> bool {
+        self.show();
+        self.painted(entry).is_some()
+    }
+
+    /// Open the menu of the line `label`, known by its `entry`.
+    fn open_menu_of(&mut self, label: &str, entry: &str) {
+        self.click(label, NONE, SECONDARY);
+        self.show();
+        assert!(self.menu_open(entry), "the menu of {label} is open");
+    }
+}
+
+const DELETE: &str = "Delete entry";
+const EXPORT: &str = "Export this group…";
+
+fn configured(sets: bool, popup: &Value) -> Rig {
+    let mut rig = Rig::new(sets);
+    rig.push(UiEvent::Config(json!({"config": {"popup": popup}})));
+    rig.show();
+    rig.rows(&(1..=3).map(row).collect::<Vec<_>>());
+    rig
+}
+
+#[test]
+fn a_click_on_another_row_with_a_menu_open_only_closes_the_menu() {
+    for sets in BOTH {
+        for (popup, button) in [
+            (json!({}), PRIMARY),
+            (json!({"middle_click": "paste"}), MIDDLE),
+        ] {
+            let context = format!("sets={sets} {button:?}");
+            let mut rig = configured(sets, &popup);
+            rig.open_menu_of("clip 3", DELETE);
+            rig.click("clip 1", NONE, button);
+            assert!(rig.requests().is_empty(), "{context}");
+            assert!(!rig.menu_open(DELETE), "{context}");
+            assert!(rig.open_popup(), "{context}");
+            rig.click("clip 1", NONE, button);
+            assert_one(&mut rig, 1, &context);
+        }
+    }
+}
+
+#[test]
+fn a_click_outside_a_menu_with_an_open_submenu_only_closes_the_menu() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        let _ = rig.cmds();
+        rig.open_menu_of("clip 3", DELETE);
+        // "Paste as" needs the clip's text.
+        for cmd in rig.cmds() {
+            if let UiCmd::QrText(clip, tag) = cmd {
+                rig.push(UiEvent::QrText(
+                    clip,
+                    tag,
+                    Ok(json!({"plain_text": "text"})),
+                ));
+            }
+        }
+        rig.show();
+        rig.click("Paste as", NONE, PRIMARY);
+        rig.show();
+        assert!(rig.menu_open("UPPERCASE"), "the submenu, sets={sets}");
+        rig.click("clip 1", NONE, PRIMARY);
+        assert!(rig.requests().is_empty(), "sets={sets}");
+        assert!(!rig.menu_open(DELETE), "sets={sets}");
+    }
+}
+
+#[test]
+fn a_tab_click_with_a_menu_open_only_closes_the_menu() {
+    let mut rig = Rig::with_rows(false, 3);
+    rig.permanents(2);
+    rig.open_menu_of("clip 3", DELETE);
+    rig.click("Work", NONE, PRIMARY);
+    assert!(!rig.menu_open(DELETE));
+    assert!(rig.painted("Permanent 1").is_none());
+    rig.click("Work", NONE, PRIMARY);
+    assert!(rig.painted("Permanent 1").is_some());
+
+    // Permanent rows, with the menu of a tab open.
+    rig.open_menu_of("Work", EXPORT);
+    rig.click("Permanent 2", NONE, PRIMARY);
+    assert!(rig.requests().is_empty(), "the permanent clip did not run");
+    assert!(!rig.menu_open(EXPORT));
+    rig.click("Permanent 2", NONE, PRIMARY);
+    let sent = rig.requests();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].0, "permanent.exec");
+}
+
+#[test]
+fn a_group_header_click_with_a_menu_open_only_closes_the_menu() {
+    let mut rig = Rig::with_rows(true, 3);
+    rig.permanents(2);
+    rig.open_menu_of("Work (2)", EXPORT);
+    // The header's own menu opens at its middle: its start stays uncovered.
+    let header = rig.painted("Work (2)").expect("the header");
+    let start = egui::pos2(header.left() + 2.0, header.center().y);
+    rig.time += 1.0;
+    rig.input.push(egui::Event::PointerMoved(start));
+    rig.show();
+    rig.click_at_once(start);
+    assert!(!rig.menu_open(EXPORT));
+    assert!(rig.painted("Permanent 1").is_none());
+    rig.time += 1.0;
+    rig.click_at_once(start);
+    assert!(rig.painted("Permanent 1").is_some());
+}
+
+#[test]
+fn a_footer_button_with_a_menu_open_only_closes_the_menu() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.open_menu_of("clip 3", DELETE);
+        rig.click("Open settings window", NONE, PRIMARY);
+        assert!(!rig.app.shell().desired().settings_open, "sets={sets}");
+        assert!(!rig.menu_open(DELETE), "sets={sets}");
+        rig.click("Open settings window", NONE, PRIMARY);
+        assert!(rig.app.shell().desired().settings_open, "sets={sets}");
+    }
+}
+
+#[test]
+fn a_paging_button_with_a_menu_open_only_closes_the_menu() {
+    let mut rig = Rig::new(false);
+    let tag = rig.history.clone().expect("a history.compact request");
+    rig.push(UiEvent::CompactHistory(
+        tag.clone(),
+        Ok(json!({
+            "owner": tag.params.owner, "generation": tag.params.generation,
+            "rows": [row(1), row(2), row(3)],
+            "cursor": "next",
+            "done": false, "bytes_read": 0, "candidates": 3, "unpinned_total": 9
+        })),
+    ));
+    rig.show();
+    rig.show();
+    let pages = |rig: &mut Rig| {
+        rig.show();
+        rig.cmds()
+            .iter()
+            .filter(|cmd| matches!(cmd, UiCmd::CompactHistory(_)))
+            .count()
+    };
+    let _ = rig.cmds();
+    rig.open_menu_of("clip 3", DELETE);
+    rig.click("Next page", NONE, PRIMARY);
+    assert_eq!(pages(&mut rig), 0);
+    assert!(!rig.menu_open(DELETE));
+    rig.click("Next page", NONE, PRIMARY);
+    assert_eq!(pages(&mut rig), 1);
+}
+
+#[test]
+fn the_click_that_closed_a_menu_is_not_half_of_a_double_click() {
+    for sets in BOTH {
+        for popup in [json!({"double_click": "remove"}), json!({})] {
+            let context = format!("sets={sets} {popup}");
+            let mut rig = configured(sets, &popup);
+            rig.open_menu_of("clip 3", DELETE);
+            let pos = rig.painted("clip 1").expect("clip 1").center();
+            rig.time += 1.0;
+            rig.input.push(egui::Event::PointerMoved(pos));
+            rig.show();
+            rig.click_at_once(pos);
+            rig.click_at_once(pos);
+            // Past the double-click delay of a held single click.
+            rig.time += 1.0;
+            assert_one(&mut rig, 1, &context);
+        }
+    }
+}
+
+/// Pins behaviour that the change keeps.
+#[test]
+fn a_right_click_on_another_row_opens_its_menu() {
+    for sets in BOTH {
+        let mut rig = Rig::with_rows(sets, 3);
+        rig.open_menu_of("clip 3", DELETE);
+        rig.open_menu_of("clip 1", DELETE);
+        rig.click(DELETE, NONE, PRIMARY);
+        let sent = rig.requests();
+        assert_eq!(sent.len(), 1, "sets={sets}: {sent:?}");
+        assert_eq!(sent[0].0, "history.delete", "sets={sets}");
+        assert_eq!(sent[0].1["clip"], id(1).to_string(), "sets={sets}");
+    }
+}

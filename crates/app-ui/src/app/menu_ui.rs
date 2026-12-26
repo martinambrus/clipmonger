@@ -547,7 +547,7 @@ impl PopupApp {
     }
 
     /// Close the menu and give the focus back.
-    fn dismiss_menu(&mut self, ctx: &egui::Context) {
+    pub(super) fn dismiss_menu(&mut self, ctx: &egui::Context) {
         let Some(open) = self.menu.open.take() else {
             return;
         };
