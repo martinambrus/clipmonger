@@ -473,3 +473,39 @@ fn an_encrypted_backup_is_no_import_source() {
     };
     assert_eq!(refusal(&source.archive), refusal(&plain.archive));
 }
+
+#[test]
+fn a_backup_does_not_overwrite_a_file_of_its_own_profile() {
+    for encrypted in [false, true] {
+        let dir = TempFolder::new("cm-rest-").unwrap();
+        let (profile, _, _) = target(dir.path(), encrypted);
+        let store = open_any(&profile);
+        fs::create_dir(profile.join("sub")).unwrap();
+        let detour = profile.join("sub").join("..");
+        let before = data_files(&profile);
+        for refused in [
+            profile.join(KEY_FILE),
+            profile.join(PLAIN_DB),
+            profile.join(ENCRYPTED_DB),
+            profile.join("config.toml"),
+            profile.join("new-folder").join("copy.bak"),
+            detour.join(PLAIN_DB),
+        ] {
+            let result = store.backup_zip(&refused);
+            assert!(
+                matches!(result, Err(CoreError::Unsupported { .. })),
+                "{refused:?}: {result:?}"
+            );
+        }
+        assert_eq!(data_files(&profile), before);
+        assert!(!profile.join("new-folder").exists());
+        for taken in [
+            profile.join("backup.zip"),
+            profile.join("sub").join("OLD.ZIP"),
+            dir.path().join("elsewhere.bak"),
+        ] {
+            store.backup_zip(&taken).unwrap();
+            assert!(taken.is_file(), "{taken:?}");
+        }
+    }
+}
