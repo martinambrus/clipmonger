@@ -2,14 +2,17 @@
 //! for an item of a clip allows one paste, soon, into the window it was made
 //! for.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::macro_run::lock;
+#[cfg(any(macos_backend, test))]
+use crate::macro_target::window_kept;
 use crate::DaemonState;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Grant {
     pub(super) clip: uuid::Uuid,
     /// The window to paste into, where windows are named by number.
@@ -17,7 +20,121 @@ pub(super) struct Grant {
     /// Where they are not: the activation count that the window in front must
     /// still have.
     pub(super) focus: Option<u64>,
+    /// The window of the target program.
+    pub(super) window: Window,
     pub(super) until: Instant,
+}
+
+/// The window a program had the focus in, to be looked at again. Nothing is
+/// refused where none is known.
+#[derive(Clone, Default)]
+pub(super) struct Window(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+impl std::fmt::Debug for Window {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Window")
+    }
+}
+
+impl Window {
+    /// The window `focused` names now; it is asked again by [`Self::kept`].
+    #[cfg(any(macos_backend, test))]
+    pub(super) fn of<W: PartialEq + Send + 'static, E: 'static>(
+        focused: impl Fn() -> Result<Option<W>, E> + Send + Sync + 'static,
+    ) -> Self {
+        let noted = Mutex::new(focused().ok().flatten());
+        Self(Some(Arc::new(move || {
+            window_kept(lock(&noted).as_ref(), &focused)
+        })))
+    }
+
+    pub(super) fn kept(&self) -> bool {
+        self.0.as_ref().is_none_or(|kept| kept())
+    }
+}
+
+/// Stands in for the platform's look at a program's window.
+#[cfg(test)]
+pub(super) type Windows = Arc<dyn Fn(u64) -> Window + Send + Sync>;
+
+/// The window each program has the focus in; a program not listed does not
+/// tell.
+#[cfg(test)]
+pub(crate) type Desk = Arc<Mutex<HashMap<u64, u32>>>;
+
+#[cfg(test)]
+impl DaemonState {
+    pub(crate) fn fake_windows(&self) -> Desk {
+        let desk = Desk::default();
+        let seen = Arc::clone(&desk);
+        *lock(&self.plugins.windows) = Some(Arc::new(move |pid| {
+            let seen = Arc::clone(&seen);
+            Window::of(move || lock(&seen).get(&pid).copied().map(Some).ok_or(()))
+        }));
+        desk
+    }
+
+    /// Whether a grant for `pid` made now would still find its window.
+    pub(crate) fn popup_window_kept(&self, pid: u64) -> bool {
+        self.grant_window(pid).kept()
+    }
+}
+
+/// The window the program `pid` has the focus in now. Only macOS needs it:
+/// elsewhere the target or the focus count names the window.
+#[cfg_attr(not(any(macos_backend, test)), allow(unused_variables))]
+pub(super) fn window_of(state: &DaemonState, pid: u64) -> Window {
+    #[cfg(test)]
+    if let Some(windows) = lock(&state.plugins.windows).clone() {
+        return windows(pid);
+    }
+    #[cfg(macos_backend)]
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .filter(|_| state.caps.has_backend("macos"))
+    {
+        use clipmonger_backend_macos::MacForeground;
+        return Window::of(move || MacForeground::focused_window(pid));
+    }
+    Window::default()
+}
+
+thread_local! {
+    /// The window of the paste running here, if a grant bound one.
+    static PASTING: RefCell<Window> = RefCell::default();
+}
+
+/// Run `paste`, which [`paste_window_kept`] then answers for. The request of
+/// a paste carries nothing of this, so no client can set or lift it.
+pub(super) fn while_bound<T>(window: &Window, paste: impl FnOnce() -> T) -> T {
+    PASTING.set(window.clone());
+    let done = paste();
+    PASTING.set(Window::default());
+    done
+}
+
+/// Whether the paste running on this thread may still press its keys.
+#[cfg(any(macos_backend, test))]
+pub(crate) fn paste_window_kept() -> bool {
+    PASTING.with_borrow(Window::kept)
+}
+
+impl DaemonState {
+    /// A popup opened over the program `target`, if any.
+    /// The user may go on to another window of it before choosing anything.
+    pub(crate) fn note_popup_window(&self, target: Option<u64>) {
+        let noted = target
+            .filter(|_| self.plugins_enabled())
+            .map(|pid| (pid, window_of(self, pid)));
+        *lock(&self.plugins.opened) = noted;
+    }
+
+    /// The window a grant for the program `pid` is bound to: the one the
+    /// popup was opened over, else the one it has the focus in now.
+    pub(super) fn grant_window(&self, pid: u64) -> Window {
+        let noted = lock(&self.plugins.opened).take_if(|(noted, _)| *noted == pid);
+        noted.map_or_else(|| window_of(self, pid), |(_, window)| window)
+    }
 }
 
 /// At most one per plugin.
@@ -100,6 +217,9 @@ pub(super) fn bind(
 /// Whether the window the grant was made for is still in front, as far as the
 /// daemon and not the paste has to look.
 pub(super) fn still_there(state: &DaemonState, grant: &Grant) -> bool {
+    if !grant.window.kept() {
+        return false;
+    }
     #[cfg(linux_wayland)]
     return state.focus_kept(&serde_json::json!({"focus": grant.focus}));
     // No other desktop makes a grant that needs it.

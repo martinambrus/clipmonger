@@ -231,9 +231,10 @@ impl Supervisor {
             // Looked at again right before the keys are pressed.
             paste["focus"] = focus.into();
         }
+        let window = grant.window;
         self.aside(Arc::clone(daemon), move |daemon| {
-            daemon
-                .handle_paste_execute(&paste)
+            // Not an argument of the request, which any client can write.
+            grant::while_bound(&window, || daemon.handle_paste_execute(&paste))
                 .map(|_| json!({}))
                 .map_err(|_| failed())
         })

@@ -16,7 +16,7 @@ use clipmonger_platform::traits::ClipboardTransfer as _;
 use clipmonger_platform::types::{ClipRef, PasteTarget, PlatformHandle};
 
 use super::native::{Blocker, Desktop};
-use super::Payloads;
+use super::{window_kept, Payloads};
 use crate::DaemonState;
 
 /// Largest clipboard saved, and value compared, as for a paste.
@@ -79,14 +79,10 @@ impl Desktop for Mac {
             .flatten();
     }
 
-    // Only the program is known of an application that does not say.
     fn same_window(&self, target: &PasteTarget) -> bool {
-        let Some(noted) = &self.window else {
-            return true;
-        };
-        pid_of(target)
-            .and_then(|pid| MacForeground::focused_window(pid).ok())
-            .is_none_or(|now| now.as_ref() == Some(noted))
+        pid_of(target).is_none_or(|pid| {
+            window_kept(self.window.as_ref(), || MacForeground::focused_window(pid))
+        })
     }
 
     fn target(&self, window: u64) -> Option<PasteTarget> {

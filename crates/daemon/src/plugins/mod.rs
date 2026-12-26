@@ -9,6 +9,9 @@ mod supervisor;
 mod tests;
 mod views;
 
+#[cfg(macos_backend)]
+pub(crate) use grant::paste_window_kept;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -68,6 +71,10 @@ pub(crate) struct Plugins {
     change: Mutex<()>,
     live: Mutex<Live>,
     grants: grant::Grants,
+    /// The program the popup was opened over, and its window.
+    opened: Mutex<Option<(u64, grant::Window)>>,
+    #[cfg(test)]
+    windows: Mutex<Option<grant::Windows>>,
     listeners: gate::Listeners,
 }
 
@@ -529,7 +536,8 @@ impl DaemonState {
         let bound = clip.and_then(|clip| {
             let desktop = grant::desktop(self);
             let (target, focus) = grant::bind(desktop, target, || grant::front(self))?;
-            Some((clip, target, focus))
+            let window = target.map(|pid| self.grant_window(pid)).unwrap_or_default();
+            Some((clip, target, focus, window))
         });
         let mut invoke = json!({"item": item});
         if let Some(clip) = clip {
@@ -537,11 +545,13 @@ impl DaemonState {
         }
         let sent = lock(&run).invoke(invoke, answer, |sent| {
             let grant = bound
+                .clone()
                 .filter(|_| sent)
-                .map(|(clip, target, focus)| grant::Grant {
+                .map(|(clip, target, focus, window)| grant::Grant {
                     clip,
                     target,
                     focus,
+                    window,
                     until: Instant::now() + grant_for,
                 });
             self.plugins.grants.set(id, grant);
