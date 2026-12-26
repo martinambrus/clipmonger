@@ -271,7 +271,7 @@ fn interrupted_replay(name: &str, encrypted: bool) {
         let bytes = written
             .recv_timeout(Duration::from_millis(100))
             .expect("an interrupted replay must retain every remaining id");
-        let frame: Envelope = serde_json::from_slice(&bytes.bytes).unwrap();
+        let frame: Envelope = serde_json::from_slice(&bytes.take_bytes().unwrap()).unwrap();
         assert_eq!(frame.params.unwrap()["id"], json!(expected));
     }
     rig.supervisor.tell_captures(&mut rig.talk);
@@ -289,4 +289,164 @@ fn replay_retains_pending_ids_across_a_history_lock() {
 #[test]
 fn replay_retains_pending_ids_across_a_capture_pause() {
     interrupted_replay("replay-pause", false);
+}
+
+#[test]
+fn a_history_lock_redacts_queued_plugin_replies_and_defers_captures() {
+    let mut rig = Rig::new("queued-content");
+    rig.enable();
+    drop(rig.jobs.take());
+    let (writer, written) = Writer::channel(WRITE_QUEUE);
+    rig.talk.writer = writer;
+    rig.talk.events = Some(rig.state.plugin_captures_for_test());
+    for (id, method) in [
+        ("queued-get", "history.get"),
+        ("queued-list", "history.list"),
+        ("queued-status", "status"),
+    ] {
+        let mut request = envelope(id.into(), FrameKind::Req);
+        request.method = Some(method.into());
+        request.params = Some(json!({"id": rig.clip}));
+        rig.supervisor
+            .frame(&mut rig.talk, &line(&request).unwrap())
+            .unwrap();
+    }
+    rig.state.plugin_held_captured(&[rig.clip]);
+    rig.supervisor.tell_captures(&mut rig.talk);
+    assert_eq!(rig.talk.writer.queued.load(Ordering::SeqCst), 4);
+    rig.state.handle("encryption.lock", &json!({})).unwrap();
+    rig.supervisor.tell_captures(&mut rig.talk);
+    let mut replies = Vec::new();
+    while let Ok(bytes) = written.try_recv() {
+        let Some(bytes) = queued_bytes(&bytes) else {
+            continue;
+        };
+        let frame: Envelope = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(frame.kind, FrameKind::Res, "a capture must wait for unlock");
+        if frame.id == "queued-status" {
+            assert!(frame.result.is_some(), "unrelated replies must survive");
+        } else {
+            assert!(
+                frame.result.is_none(),
+                "queued history content must be forgotten"
+            );
+            assert_eq!(frame.error.unwrap().code, "locked");
+        }
+        replies.push(frame.id);
+    }
+    assert_eq!(replies, ["queued-get", "queued-list", "queued-status"]);
+    assert_eq!(rig.talk.writer.queued.load(Ordering::SeqCst), 0);
+    rig.supervisor.tell_captures(&mut rig.talk);
+    assert!(written.try_recv().is_err());
+    rig.state
+        .handle_owned("encryption.unlock", json!({"passphrase": PASSPHRASE}))
+        .unwrap();
+    rig.supervisor.tell_captures(&mut rig.talk);
+    let bytes = written
+        .try_recv()
+        .expect("the queued capture must resume after unlock");
+    let frame: Envelope = serde_json::from_slice(&queued_bytes(&bytes).unwrap()).unwrap();
+    assert_eq!(frame.method.as_deref(), Some("clip.captured"));
+    assert_eq!(frame.params.unwrap()["id"], json!(rig.clip));
+    drop(bytes);
+    rig.supervisor.tell_captures(&mut rig.talk);
+    assert!(written.try_recv().is_err(), "the capture must arrive once");
+}
+
+#[test]
+fn a_history_reply_built_before_lock_stays_redacted_after_unlock() {
+    let mut rig = Rig::new("reply-race");
+    rig.enable();
+    drop(rig.jobs.take());
+    let (writer, written) = Writer::channel(WRITE_QUEUE);
+    rig.talk.writer = writer;
+    let (reached, waiting) = mpsc::channel();
+    let (go, released) = mpsc::channel();
+    *lock(&rig.state.plugins.reply_hook) = Some(Box::new(move || {
+        reached.send(()).unwrap();
+        released.recv_timeout(Duration::from_secs(30)).unwrap();
+    }));
+    let mut request = envelope("racing-get".into(), FrameKind::Req);
+    request.method = Some("history.get".into());
+    request.params = Some(json!({"id": rig.clip}));
+    std::thread::scope(|scope| {
+        let supervisor = &rig.supervisor;
+        let talk = &mut rig.talk;
+        let worker = scope.spawn(move || supervisor.frame(talk, &line(&request).unwrap()));
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        rig.state.handle("encryption.lock", &json!({})).unwrap();
+        rig.state
+            .handle_owned("encryption.unlock", json!({"passphrase": PASSPHRASE}))
+            .unwrap();
+        go.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+    });
+    let bytes = written.try_recv().unwrap();
+    let frame: Envelope = serde_json::from_slice(&queued_bytes(&bytes).unwrap()).unwrap();
+    assert_eq!(frame.id, "racing-get");
+    assert!(
+        frame.result.is_none(),
+        "a reply from an earlier lock generation must be redacted"
+    );
+    assert_eq!(frame.error.unwrap().code, "locked");
+}
+
+fn queued_bytes(line: &QueuedLine) -> Option<Vec<u8>> {
+    line.take_bytes()
+}
+
+#[test]
+fn repeated_locks_keep_queued_captures_before_pending_and_live_ids() {
+    let mut rig = Rig::new("queued-order");
+    rig.enable();
+    drop(rig.jobs.take());
+    let mut captured = vec![rig.clip];
+    for number in 0..3 {
+        assert!(rig.state.ingest_capture(
+            "x11",
+            false,
+            &[(
+                "text/plain".into(),
+                format!("queued-order fixture {number}").into_bytes()
+            )]
+        ));
+        captured.push(
+            rig.state
+                .with_store(|store| Ok(store.list_history(1, 0, false).unwrap()[0].id))
+                .unwrap(),
+        );
+    }
+    let (writer, written) = Writer::channel(2);
+    rig.talk.writer = writer;
+    rig.talk.events = Some(rig.state.plugin_captures_for_test());
+    rig.state.plugin_held_captured(&captured);
+    for _ in 0..2 {
+        rig.supervisor.tell_captures(&mut rig.talk);
+        assert_eq!(rig.talk.pending_capture, Some(captured[2]));
+        rig.state.handle("encryption.lock", &json!({})).unwrap();
+        while let Ok(bytes) = written.try_recv() {
+            assert!(
+                queued_bytes(&bytes).is_none(),
+                "queued captures must become ids"
+            );
+        }
+        rig.state
+            .handle_owned("encryption.unlock", json!({"passphrase": PASSPHRASE}))
+            .unwrap();
+    }
+    let mut received = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while received.len() < captured.len() {
+        rig.supervisor.tell_captures(&mut rig.talk);
+        while let Ok(bytes) = written.try_recv() {
+            let frame: Envelope = serde_json::from_slice(&queued_bytes(&bytes).unwrap()).unwrap();
+            received.push(
+                serde_json::from_value::<uuid::Uuid>(frame.params.unwrap()["id"].clone()).unwrap(),
+            );
+        }
+        assert!(Instant::now() < deadline, "capture replay stalled");
+    }
+    assert_eq!(received, captured);
+    rig.supervisor.tell_captures(&mut rig.talk);
+    assert!(written.try_recv().is_err());
 }

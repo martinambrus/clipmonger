@@ -608,6 +608,7 @@ impl DaemonState {
             // No capture is half way through the store after this.
             let _ingest = self.lock_capture_ingest();
             self.history_lock.locked.store(true, Ordering::SeqCst);
+            self.forget_plugin_history();
         }
         // Without `profile_op`: a macro and a job may be waiting for it.
         self.macros.cancel_and_wait();
@@ -645,6 +646,7 @@ impl DaemonState {
     /// refused and ignored copies stay: they keep those out when a clipboard
     /// keeper offers them again.
     fn forget_clip_data(&self) {
+        self.forget_plugin_history();
         lock(&self.history_lock.info).key = None;
         *lock(&self.autoswitch) = crate::autoswitch::AutoSwitch::default();
         self.live.forget_clips();
