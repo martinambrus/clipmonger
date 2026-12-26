@@ -592,3 +592,60 @@ fn a_script_does_not_let_the_text_press_one_of_our_hotkeys() {
         .unwrap();
     assert_eq!(reply["refused"]["code"], "own_hotkey", "{reply}");
 }
+
+#[test]
+fn a_cancelled_script_alert_does_not_record_an_auto_switch() {
+    for (n, body, accepted, script, expected, recorded) in [
+        (
+            0,
+            "",
+            false,
+            "alert('hello'); paste('text')",
+            vec!["running", "stopped cancelled"],
+            false,
+        ),
+        (
+            1,
+            "",
+            true,
+            "alert('hello'); paste('text')",
+            vec!["running", "done"],
+            true,
+        ),
+        (
+            2,
+            "",
+            true,
+            "alert('hello'); nope()",
+            vec!["running", "failed script_reference"],
+            true,
+        ),
+        (
+            3,
+            "text",
+            false,
+            "alert('hello'); paste('later')",
+            vec!["running", "stopped cancelled"],
+            false,
+        ),
+    ] {
+        let rig = Rig::new(&format!("js-alert-switch-{n}"));
+        let mut config = rig.desk.state.config.lock().unwrap().clone();
+        config.popup.auto_switch = true;
+        rig.desk.state.set_config(config);
+        world(&rig.desk.world).program = Some("editor".into());
+        let id = rig.make(body, script, true);
+        rig.say(&[accepted]);
+        assert_eq!(rig.exec(&id), expected);
+        assert_eq!(rig.asked().len(), 1);
+        if body.is_empty() && !accepted {
+            rig.desk.assert_untouched();
+        }
+        assert_eq!(
+            rig.desk.state.auto_switch_group(Some("editor")),
+            recorded.then(|| "Work".into())
+        );
+        let stored = rig.desk.state.store_read().unwrap();
+        assert_eq!(stored.as_ref().unwrap().auto_switch().is_empty(), !recorded);
+    }
+}
