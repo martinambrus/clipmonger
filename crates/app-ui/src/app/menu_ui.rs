@@ -366,6 +366,7 @@ impl Menu {
     /// Close whatever is open, for good.
     pub(super) fn close(&mut self) {
         self.open = None;
+        self.pointer_down = false;
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -374,7 +375,12 @@ impl Menu {
 
     /// A press made with a menu open keeps its release, even if its row goes.
     pub(super) fn owns_pointer(&mut self, ctx: &egui::Context) -> bool {
-        let owned = self.pointer_down;
+        // A fresh press ends ownership whose release never reached us.
+        let pressed = ctx.input(|input| {
+            input.pointer.button_pressed(egui::PointerButton::Primary)
+                || input.pointer.button_pressed(egui::PointerButton::Middle)
+        });
+        let owned = self.pointer_down && !pressed;
         self.pointer_down = ctx.input(|input| {
             (input.pointer.primary_down() || input.pointer.button_down(egui::PointerButton::Middle))
                 && (owned || self.is_open())
@@ -844,6 +850,60 @@ impl PopupApp {
             Choice::Queue => self.queue_marked(),
             Choice::DeleteMarked => self.ask_delete_marked(),
             Choice::ExportGroup(name) => self.open_group_export(&name),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Menu, Open, Target};
+
+    fn press(menu: &mut Menu, ctx: &egui::Context, button: egui::PointerButton) -> bool {
+        let mut owned = false;
+        let raw = egui::RawInput {
+            events: vec![egui::Event::PointerButton {
+                pos: egui::pos2(10.0, 10.0),
+                button,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| owned = menu.owns_pointer(ui.ctx()));
+        output.textures_delta.clear();
+        owned
+    }
+
+    #[test]
+    fn pointer_ownership_ends_when_the_popup_closes() {
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+            let (mut app, _sent) = super::super::transfer_tests::popup();
+            let ctx = egui::Context::default();
+            app.menu.open = Some(Open::new(Target::Clip(uuid::Uuid::nil()), None, None));
+            assert!(press(&mut app.menu, &ctx, button));
+            app.feed(crate::shell::Event::Dismiss);
+            assert!(!app.shell.desired().popup_open);
+            assert!(!app.menu.pointer_down);
+            app.feed(crate::shell::Event::TrayToggle);
+            assert!(app.shell.desired().popup_open);
+            assert!(!press(&mut app.menu, &ctx, button));
+        }
+    }
+
+    #[test]
+    fn pointer_ownership_recovers_from_a_lost_release_on_a_new_press() {
+        for button in [egui::PointerButton::Primary, egui::PointerButton::Middle] {
+            let ctx = egui::Context::default();
+            let mut menu = Menu {
+                open: Some(Open::new(Target::Clip(uuid::Uuid::nil()), None, None)),
+                ..Default::default()
+            };
+            assert!(press(&mut menu, &ctx, button));
+            // The menu disappeared while the system lost the release.
+            menu.open = None;
+            assert!(!press(&mut menu, &ctx, button));
+            menu.open = Some(Open::new(Target::Clip(uuid::Uuid::nil()), None, None));
+            assert!(press(&mut menu, &ctx, button));
         }
     }
 }
