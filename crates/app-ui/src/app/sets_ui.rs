@@ -467,7 +467,6 @@ impl PopupApp {
         );
         if row.group.is_none() {
             let together = number.is_some() && self.marks.len() > 1;
-            let queue_key = together && self.queue_key_set();
             let line = Line::Clip {
                 id: row.id,
                 marked: together,
@@ -475,6 +474,8 @@ impl PopupApp {
             clicks.choice = self
                 .line_menu(&response, line, |app, ui, marked| {
                     if marked {
+                        // The menu key opens this menu at an unmarked row too.
+                        let queue_key = app.queue_key_set();
                         return super::marks_ui::marked_menu(ui, &mut app.menu, queue_key);
                     }
                     let clip = MenuClip {

@@ -819,3 +819,25 @@ fn escape_closes_the_menu_with_the_pointer_resting_on_a_submenu_button() {
         }
     }
 }
+
+#[test]
+fn the_marked_menu_from_an_unmarked_row_knows_the_queue_key() {
+    for show in both(3) {
+        let context = format!("sets {}", show.sets);
+        let mut rig = menu_rig(show);
+        rig.push(config_reply(&json!({
+            "paste": {"queue_hotkey": "ctrl+alt+v"},
+            "popup": {"queue_hotkey": "ctrl+alt+v"},
+        })));
+        rig.tick();
+        rig.show();
+        press_with(&mut rig, Key::Space, CTRL);
+        press(&mut rig, Key::ArrowDown);
+        press_with(&mut rig, Key::Space, CTRL);
+        press(&mut rig, Key::ArrowDown);
+        open_by_key(&mut rig);
+        let pass = rig.show();
+        assert!(pass.painted(t("popup.paste_queue")), "{context}");
+        assert!(!pass.painted(t("popup.paste_queue_unset")), "{context}");
+    }
+}
