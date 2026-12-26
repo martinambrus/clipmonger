@@ -109,6 +109,7 @@ fn t211_proto_roundtrips() {
         activation_token: None,
         group: None,
         target_rect: None,
+        at: None,
     };
     let wire = serde_json::to_value(&event).expect("serialize");
     assert_eq!(

@@ -6,7 +6,7 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
 
 /// Windows class name of the popup window (winit's default is "Window Class").
-pub const POPUP_CLASS: &str = "ClipmongerPopup";
+pub const POPUP_CLASS: &str = clipmonger_core::POPUP_WINDOW_CLASS;
 /// Windows class name of the settings window.
 pub const SETTINGS_CLASS: &str = "ClipmongerSettings";
 

@@ -56,6 +56,8 @@ pub const SETTINGS: &[&str] = &[
     "popup.auto_switch",
     "popup.edge_trigger",
     "popup.edge_delay_ms",
+    "popup.right_hold",
+    "popup.right_hold_delay_ms",
     "privacy.strict",
     "privacy.denylist",
     "privacy.ignore_patterns",

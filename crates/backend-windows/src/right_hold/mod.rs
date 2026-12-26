@@ -1,0 +1,423 @@
+//! Hold the right mouse button to open the popup (Windows only). [`machine`]
+//! decides what happens to each event, `Core` adds when a press may be held,
+//! and `hook` talks to Windows.
+
+#![cfg_attr(not(windows), allow(dead_code))]
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod hook;
+mod machine;
+
+use std::collections::VecDeque;
+
+use machine::{physical, Action, Button, Input, Machine, Point, State};
+
+#[cfg(windows)]
+pub use hook::{bring_to_front, install, Hook};
+
+/// A right press held long enough.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// Where the press went down, in physical screen pixels.
+    pub x: i32,
+    pub y: i32,
+    /// The top-level `HWND` then under the pointer.
+    pub window: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Held(Held),
+    Failed {
+        operation: &'static str,
+        class: &'static str,
+    },
+}
+
+/// What a press is judged by. Asked inside the hook callback, so no answer may
+/// wait on another process.
+pub(crate) trait Desktop {
+    fn popup_open(&self) -> bool;
+    fn full_screen_in_front(&self) -> bool;
+    /// The top-level window, and whether it is one of Clipmonger's.
+    fn window_at(&self, at: Point) -> Option<(i64, bool)>;
+    fn we_are_elevated(&self) -> Option<bool>;
+    /// Whether the process of the window runs elevated.
+    fn elevated(&self, window: i64) -> Option<bool>;
+    /// Left and right are swapped.
+    fn swapped(&self) -> bool;
+    /// Whether the physical button is down.
+    fn button_down(&self, button: Button) -> bool;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Press {
+    pub hold: bool,
+    /// The event is none of our business: the state machine must not handle it.
+    pub bypass: bool,
+    pub window: Option<i64>,
+}
+
+/// Windows drops input injected into a more privileged process without an
+/// error, so a click held back over one could never be handed back.
+fn out_of_reach(desktop: &impl Desktop, window: i64) -> bool {
+    desktop.we_are_elevated() != Some(true) && desktop.elevated(window) != Some(false)
+}
+
+/// Whether a button other than the one this right press came from is down.
+/// Leaving that one out makes the answer the same before and after Windows
+/// records the press.
+fn another_button_down(desktop: &impl Desktop) -> bool {
+    use Button::{Left, Middle, Right, X1, X2};
+    let own = physical(Right, desktop.swapped());
+    [Left, Right, Middle, X1, X2]
+        .into_iter()
+        .any(|button| button != own && desktop.button_down(button))
+}
+
+pub(crate) fn look(desktop: &impl Desktop, at: Point) -> Press {
+    let window = desktop.window_at(at);
+    if window.is_some_and(|(window, _)| out_of_reach(desktop, window)) {
+        return Press {
+            bypass: true,
+            ..Press::default()
+        };
+    }
+    // A right press with another button down cancels a drag; held back, it
+    // would drop what is dragged instead.
+    if desktop.popup_open() || desktop.full_screen_in_front() || another_button_down(desktop) {
+        return Press::default();
+    }
+    match window {
+        Some((_, true)) => Press::default(),
+        other => Press {
+            hold: true,
+            bypass: false,
+            window: other.map(|(window, _)| window),
+        },
+    }
+}
+
+/// The hook's state, without the operating system.
+pub(crate) struct Core {
+    machine: Machine,
+    pending: VecDeque<Action>,
+    accepting: bool,
+    window: Option<i64>,
+}
+
+impl Core {
+    pub fn new(drag: Point) -> Self {
+        Core {
+            machine: Machine::new(drag),
+            pending: VecDeque::new(),
+            accepting: false,
+            window: None,
+        }
+    }
+
+    /// The message loop runs, so a held press can be timed and handed back.
+    pub fn ready(&mut self) {
+        self.accepting = true;
+    }
+
+    pub fn accepting(&self) -> bool {
+        self.accepting
+    }
+
+    /// Returns whether to swallow the event. `press` matters for a right press only.
+    pub fn mouse(&mut self, input: Input, at: Point, press: Press) -> bool {
+        if input == Input::Down(Button::Right) {
+            if press.bypass {
+                // An earlier hold may still wait for a release that was lost,
+                // and would take this press's release for its own.
+                self.pending.extend(self.machine.abandon());
+                return false;
+            }
+            self.window = press.window;
+        }
+        let decision = self.machine.mouse(input, at, self.accepting && press.hold);
+        self.pending.extend(decision.actions);
+        decision.swallow
+    }
+
+    pub fn delay_elapsed(&mut self, press: u64) {
+        let actions = self.machine.delay_elapsed(press);
+        self.pending.extend(actions);
+    }
+
+    pub fn sent(&mut self) {
+        self.machine.sent();
+    }
+
+    /// No new holds; a held press goes back to programs.
+    pub fn stop(&mut self) {
+        self.accepting = false;
+        let actions = self.machine.stop();
+        self.pending.extend(actions);
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn next_action(&mut self) -> Option<Action> {
+        self.pending.pop_front()
+    }
+
+    /// A hold that opened still has a release to swallow.
+    pub fn owes_release(&self) -> bool {
+        self.machine.state() == State::Opened
+    }
+
+    /// The window under the right press.
+    pub fn window(&self) -> Option<i64> {
+        self.window
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::machine::{ReplayKind, Step};
+    use super::*;
+
+    const AT: Point = Point { x: 100, y: 200 };
+    const DOWN: Input = Input::Down(Button::Right);
+
+    #[derive(Clone, Copy)]
+    struct Fake {
+        popup: bool,
+        full_screen: bool,
+        window: Option<(i64, bool)>,
+        we_elevated: Option<bool>,
+        elevated: Option<bool>,
+        swapped: bool,
+        down: &'static [Button],
+    }
+
+    impl Desktop for Fake {
+        fn popup_open(&self) -> bool {
+            self.popup
+        }
+        fn full_screen_in_front(&self) -> bool {
+            self.full_screen
+        }
+        fn window_at(&self, _: Point) -> Option<(i64, bool)> {
+            self.window
+        }
+        fn we_are_elevated(&self) -> Option<bool> {
+            self.we_elevated
+        }
+        fn elevated(&self, _: i64) -> Option<bool> {
+            self.elevated
+        }
+        fn swapped(&self) -> bool {
+            self.swapped
+        }
+        fn button_down(&self, button: Button) -> bool {
+            self.down.contains(&button)
+        }
+    }
+
+    const OTHER: Fake = Fake {
+        popup: false,
+        full_screen: false,
+        window: Some((7, false)),
+        we_elevated: Some(false),
+        elevated: Some(false),
+        swapped: false,
+        down: &[],
+    };
+
+    fn core() -> Core {
+        Core::new(Point { x: 4, y: 4 })
+    }
+
+    fn ready() -> Core {
+        let mut core = core();
+        core.ready();
+        core
+    }
+
+    fn press(core: &mut Core, desktop: Fake) -> bool {
+        core.mouse(DOWN, AT, look(&desktop, AT))
+    }
+
+    fn actions(core: &mut Core) -> Vec<Action> {
+        std::iter::from_fn(|| core.next_action()).collect()
+    }
+
+    fn assert_passes(mut core: Core, desktop: Fake) {
+        assert!(!press(&mut core, desktop));
+        assert!(!core.has_pending());
+    }
+
+    #[test]
+    fn a_press_over_our_own_window_passes() {
+        assert_passes(
+            ready(),
+            Fake {
+                window: Some((7, true)),
+                ..OTHER
+            },
+        );
+    }
+
+    #[test]
+    fn a_press_with_a_full_screen_window_in_front_passes() {
+        assert_passes(
+            ready(),
+            Fake {
+                full_screen: true,
+                ..OTHER
+            },
+        );
+    }
+
+    #[test]
+    fn a_press_with_the_popup_open_passes() {
+        assert_passes(
+            ready(),
+            Fake {
+                popup: true,
+                ..OTHER
+            },
+        );
+    }
+
+    #[test]
+    fn a_press_before_ready_or_after_stop_passes() {
+        assert_passes(core(), OTHER);
+        let mut stopped = ready();
+        stopped.stop();
+        assert!(!stopped.accepting());
+        assert_passes(stopped, OTHER);
+    }
+
+    #[test]
+    fn a_press_over_another_window_is_held_and_reports_it() {
+        let mut core = ready();
+        assert!(press(&mut core, OTHER));
+        assert_eq!(actions(&mut core), [Action::StartDelay(1)]);
+        core.delay_elapsed(1);
+        assert_eq!(actions(&mut core), [Action::Open(AT)]);
+        assert_eq!(core.window(), Some(7));
+        assert!(core.owes_release());
+    }
+
+    #[test]
+    fn stop_hands_back_a_held_press() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        core.stop();
+        assert_eq!(
+            actions(&mut core),
+            [
+                Action::CancelDelay,
+                Action::Replay(ReplayKind::Press, vec![Step::Down(Button::Right)]),
+            ]
+        );
+        assert!(!core.owes_release());
+    }
+
+    const UP: Input = Input::Up(Button::Right);
+    const ELEVATED: Fake = Fake {
+        window: Some((9, false)),
+        elevated: Some(true),
+        ..OTHER
+    };
+
+    #[test]
+    fn a_press_over_a_window_out_of_reach_never_reaches_the_machine() {
+        for elevated in [Some(true), None] {
+            for we_elevated in [Some(false), None] {
+                let mut core = ready();
+                let desktop = Fake {
+                    we_elevated,
+                    elevated,
+                    ..ELEVATED
+                };
+                assert!(!press(&mut core, desktop), "{elevated:?} {we_elevated:?}");
+                assert!(!core.has_pending());
+                assert_eq!(core.machine.state(), State::Idle);
+                assert!(!core.mouse(UP, AT, Press::default()));
+                assert!(!core.has_pending());
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_over_a_window_out_of_reach_ends_a_held_press() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        assert!(!press(&mut core, ELEVATED));
+        assert_eq!(actions(&mut core), [Action::CancelDelay]);
+        assert_eq!(core.machine.state(), State::Idle);
+        assert!(!core.owes_release());
+        core.delay_elapsed(1);
+        assert!(!core.has_pending());
+        assert!(!core.mouse(UP, AT, Press::default()));
+        assert!(!core.has_pending());
+    }
+
+    #[test]
+    fn a_press_over_a_window_out_of_reach_ends_an_opened_hold() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        core.delay_elapsed(1);
+        actions(&mut core);
+        assert!(!press(&mut core, ELEVATED));
+        assert!(!core.has_pending());
+        assert_eq!(core.machine.state(), State::Idle);
+        assert!(!core.owes_release());
+        core.delay_elapsed(1);
+        assert!(!core.mouse(UP, AT, Press::default()));
+        assert!(!core.has_pending());
+    }
+
+    #[test]
+    fn an_elevated_process_holds_over_an_elevated_window() {
+        let desktop = Fake {
+            we_elevated: Some(true),
+            ..ELEVATED
+        };
+        assert!(press(&mut ready(), desktop));
+    }
+
+    #[test]
+    fn a_press_with_another_button_down_passes() {
+        use Button::{Left, Middle, Right, X1, X2};
+        for (swapped, down) in [
+            (false, &[Left] as &[Button]),
+            (false, &[Middle]),
+            (false, &[X1]),
+            (false, &[X2]),
+            (true, &[Right]),
+        ] {
+            let desktop = Fake {
+                swapped,
+                down,
+                ..OTHER
+            };
+            assert_passes(ready(), desktop);
+        }
+    }
+
+    #[test]
+    fn the_button_of_the_press_itself_does_not_count() {
+        for (swapped, down) in [
+            (false, &[Button::Right] as &[Button]),
+            (true, &[Button::Left]),
+        ] {
+            let desktop = Fake {
+                swapped,
+                down,
+                ..OTHER
+            };
+            assert!(press(&mut ready(), desktop), "swapped {swapped}");
+        }
+    }
+}

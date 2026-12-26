@@ -142,11 +142,14 @@ pub struct AppParts {
     pub allow_foreground: Box<dyn Fn()>,
 }
 
-/// The window a show push asks the popup to open over.
+/// Where a show push asks the popup to open: at a point, or over a window.
 fn anchor_of(event: &Event) -> Option<placement::Anchor> {
     let Event::Bridge(UiEvent::ShowPopup(show)) = event else {
         return None;
     };
+    if let Some(at) = show.at {
+        return Some(placement::Anchor::Spot(at, None));
+    }
     show.target_rect.map(|rect| {
         let window = placement::Rect {
             x: rect.x,
@@ -2631,6 +2634,10 @@ impl runner::App for PopupApp {
         let spot = |spot| placement::Anchor::Spot(spot, None);
         if let Some(moved) = self.drag.moved {
             return Some(spot(moved));
+        }
+        // The point a right button was held at counts in every mode.
+        if let Some(placement::Anchor::Spot(..)) = self.anchor {
+            return self.anchor;
         }
         match self.placement {
             placement::Placement::Program => self.anchor,

@@ -37,6 +37,9 @@ pub enum PopupSource {
     /// show-popup`): captures the target like a press, never toggles and
     /// never mints a gesture.
     CliRequest,
+    /// The right button held at this point: captures the target and mints a
+    /// gesture like a press, never toggles, and the popup opens there.
+    Hold(i32, i32),
 }
 
 /// Presses closer together than this are one press (key repeat, or the
@@ -792,7 +795,7 @@ impl DaemonState {
             PopupSource::Press => capture(ui.as_ref()).into(),
             PopupSource::Request => Press::default(),
             // The popup in front is no target; the request only raises it.
-            PopupSource::CliRequest => Press {
+            PopupSource::CliRequest | PopupSource::Hold(..) => Press {
                 toggle: false,
                 ..capture(ui.as_ref()).into()
             },
@@ -809,7 +812,9 @@ impl DaemonState {
             let program = self.program_of_press(target, program, extension_program);
             self.auto_switch_group(program.as_deref())
         };
-        let gesture = if source == PopupSource::Press && !toggle {
+        // A hotkey or a held button is the user's own input, a request is not.
+        let pressed = matches!(source, PopupSource::Press | PopupSource::Hold(..));
+        let gesture = if pressed && !toggle {
             let at_ms = crate::now_ms();
             if let Ok(token) = self.mint_gesture_token_with(target, at_ms, draw) {
                 Some(token)
@@ -827,17 +832,13 @@ impl DaemonState {
         };
         if !toggle {
             let ui = hub.subscribers(SHOW_POPUP_TOPIC).into_iter().next();
-            activate_popup(ui.as_ref(), source == PopupSource::Press);
+            activate_popup(ui.as_ref(), pressed);
         }
         let target_rect = target
             .filter(|_| !toggle)
             .and_then(|target| self.rect_to_open_over(target));
         let event = ShowPopupEvent {
-            source: match source {
-                PopupSource::Press => "hotkey",
-                PopupSource::Request | PopupSource::CliRequest => "request",
-            }
-            .to_string(),
+            source: if pressed { "hotkey" } else { "request" }.to_string(),
             toggle,
             target,
             gesture,
@@ -845,6 +846,10 @@ impl DaemonState {
             activation_token: activation.activation_token,
             group,
             target_rect,
+            at: match source {
+                PopupSource::Hold(x, y) => Some((x, y)),
+                _ => None,
+            },
         };
         let params = serde_json::to_value(&event).unwrap_or_default();
         let delivered = hub.publish_or_hold(SHOW_POPUP_TOPIC, params) > 0;
@@ -1796,6 +1801,189 @@ mod tests {
         drop(stream);
         assert_eq!(fired.load(Ordering::SeqCst), 2);
         assert_eq!(opened.load(Ordering::SeqCst), 2);
+    }
+
+    /// What the right-hold trigger did with its hook and windows.
+    #[cfg(feature = "backend-windows")]
+    #[derive(Default)]
+    struct HoldFake {
+        log: std::sync::Mutex<Vec<String>>,
+        hook: std::sync::Mutex<Option<HoldEvents>>,
+        refuse: std::sync::atomic::AtomicBool,
+    }
+
+    #[cfg(feature = "backend-windows")]
+    type HoldEvents = Box<dyn Fn(clipmonger_backend_windows::right_hold::Event) + Send>;
+
+    #[cfg(feature = "backend-windows")]
+    impl HoldFake {
+        fn note(&self, line: String) {
+            self.log.lock().expect("log").push(line);
+        }
+
+        fn log(&self) -> Vec<String> {
+            self.log.lock().expect("log").clone()
+        }
+
+        /// Wait for `lines` entries.
+        fn wait(&self, lines: usize) -> Vec<String> {
+            let until = Instant::now() + Duration::from_secs(5);
+            while self.log().len() < lines && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            self.log()
+        }
+
+        /// What the hook thread reports.
+        fn report(&self, event: clipmonger_backend_windows::right_hold::Event) {
+            (self.hook.lock().expect("hook").as_ref().expect("installed"))(event);
+        }
+
+        fn start(self: &Arc<Self>, state: &Arc<DaemonState>) {
+            struct Installed(Arc<HoldFake>);
+            impl Drop for Installed {
+                fn drop(&mut self) {
+                    self.0.note("drop".into());
+                }
+            }
+            let (hook, front, fired) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
+            state.start_right_hold_with(
+                Box::new(move |delay, events| {
+                    hook.note(format!("install {}", delay.as_millis()));
+                    if hook.refuse.load(Ordering::SeqCst) {
+                        return Err("refused");
+                    }
+                    *hook.hook.lock().expect("hook") = Some(events);
+                    Ok(Box::new(Installed(Arc::clone(&hook))))
+                }),
+                Box::new(move |window| {
+                    front.note(format!("front {window}"));
+                    true
+                }),
+                move |state, (x, y)| {
+                    fired.note(format!("open {x},{y}"));
+                    state.trigger_popup_with(
+                        PopupSource::Hold(x, y),
+                        Instant::now(),
+                        |_| (Some(0x77), false),
+                        &mut || Ok(5),
+                    );
+                },
+            );
+        }
+    }
+
+    #[cfg(feature = "backend-windows")]
+    fn right_hold_config(enabled: bool, delay_ms: u32) -> clipmonger_core::Config {
+        let mut config = clipmonger_core::Config::default();
+        config.popup.right_hold = enabled;
+        config.popup.right_hold_delay_ms = delay_ms;
+        config
+    }
+
+    #[cfg(feature = "backend-windows")]
+    fn held(window: Option<i64>) -> clipmonger_backend_windows::right_hold::Event {
+        use clipmonger_backend_windows::right_hold::{Event, Held};
+        Event::Held(Held {
+            x: -40,
+            y: 300,
+            window,
+        })
+    }
+
+    #[cfg(feature = "backend-windows")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_hook_is_installed_only_while_the_setting_is_on() {
+        let (state, _sock, _) = served("right-hold-hook").await;
+        let fake = Arc::new(HoldFake::default());
+        fake.start(&state);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(fake.log(), Vec::<String>::new(), "off: no hook");
+        state.set_config(right_hold_config(true, 400));
+        // The same settings again, then another delay.
+        state.set_config(right_hold_config(true, 400));
+        state.set_config(right_hold_config(true, 50));
+        state.set_config(right_hold_config(true, 9000));
+        state.set_config(right_hold_config(false, 9000));
+        state.set_config(right_hold_config(true, 400));
+        fake.wait(9);
+        state.stop_right_hold();
+        state.set_config(right_hold_config(true, 700));
+        assert_eq!(
+            fake.log(),
+            [
+                "install 400",
+                "drop",
+                "install 200",
+                "drop",
+                "install 2000",
+                "drop",
+                "install 400",
+                "drop",
+            ]
+        );
+    }
+
+    #[cfg(feature = "backend-windows")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_hook_is_not_tried_again_until_the_setting_changes() {
+        let (state, _sock, _) = served("right-hold-refused").await;
+        let fake = Arc::new(HoldFake::default());
+        fake.refuse.store(true, Ordering::SeqCst);
+        // On before the trigger starts, as at a daemon start.
+        state.set_config(right_hold_config(true, 400));
+        fake.start(&state);
+        state.set_config(right_hold_config(true, 400));
+        state.set_config(right_hold_config(true, 500));
+        fake.wait(2);
+        state.stop_right_hold();
+        assert_eq!(fake.log(), ["install 400", "install 500"]);
+    }
+
+    #[cfg(feature = "backend-windows")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_button_opens_the_popup_there_for_the_window_under_it() {
+        let (state, sock, _) = served("right-hold-open").await;
+        let stream = subscribe(&sock);
+        let fake = Arc::new(HoldFake::default());
+        fake.start(&state);
+        state.set_config(right_hold_config(true, 400));
+        fake.wait(1);
+        fake.report(held(Some(0x77)));
+        let (stream, show) = next_show(stream, Duration::from_secs(5)).expect("show");
+        assert_eq!(
+            (show.source.as_str(), show.at, show.target, show.toggle),
+            ("hotkey", Some((-40, 300)), Some(0x77), false)
+        );
+        assert_eq!(show.gesture, Some(5));
+        // No window known: nothing to bring forward, and a second hold
+        // right after opens again.
+        fake.report(held(None));
+        let (stream, show) = next_show(stream, Duration::from_secs(5)).expect("show");
+        assert_eq!(show.at, Some((-40, 300)));
+        drop(stream);
+        assert_eq!(
+            fake.log(),
+            ["install 400", "front 119", "open -40,300", "open -40,300"]
+        );
+        state.stop_right_hold();
+        assert_eq!(fake.log().last().map(String::as_str), Some("drop"));
+    }
+
+    #[cfg(feature = "backend-windows")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hold_never_hides_the_popup_in_front() {
+        let (state, sock, _) = served("right-hold-toggle").await;
+        let stream = subscribe(&sock);
+        state.trigger_popup_with(
+            PopupSource::Hold(1, 2),
+            Instant::now(),
+            |_| (None, true),
+            &mut || Ok(6),
+        );
+        let (_stream, show) = next_show(stream, Duration::from_secs(5)).expect("show");
+        assert!(!show.toggle);
+        assert_eq!(show.at, Some((1, 2)));
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -826,6 +826,9 @@ pub fn render_config_viewport(
                                 ui.label(strings::text("config.popup_placement_help"));
                             }
                         }
+                        if key == "popup.right_hold_delay_ms" {
+                            ui.label(strings::text("config.popup_right_hold_help"));
+                        }
                         if key == "monitor.office_picture_split" {
                             ui.label(strings::text("config.monitor_office_picture_split_help"));
                         }

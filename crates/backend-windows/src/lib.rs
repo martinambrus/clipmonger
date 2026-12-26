@@ -35,6 +35,7 @@ pub mod paste;
 pub mod pointer;
 #[cfg(any(windows, test))]
 mod pump_startup;
+pub mod right_hold;
 pub mod sys;
 #[cfg(any(windows, test))]
 mod text_encoding;
