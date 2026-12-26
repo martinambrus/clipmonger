@@ -41,6 +41,8 @@ pub use crate::sql_text_stream::TextStreamError;
 pub use compact_scan::{ClipFacts, CompactHit, CompactKind, ScanChunk, ScanError};
 #[path = "compact_registry.rs"]
 mod compact_registry;
+#[path = "convert.rs"]
+pub mod convert;
 pub use compact_registry::{SnapshotError, SnapshotToken};
 
 /// Schema version this code reads and writes (D-F1).
@@ -2196,6 +2198,7 @@ impl Store {
     /// [`CoreError::Unsupported`] when the history is not encrypted, or an
     /// error of [`Self::open`].
     pub fn open_encrypted(profile: &Path, key: DataKey) -> Result<Self, CoreError> {
+        Self::settle_conversion(profile)?;
         match store_files::inspect(profile)? {
             ProfileState::Encrypted { .. } => {}
             ProfileState::Refused(reason) => return Err(CoreError::Refused { reason }),
@@ -2236,7 +2239,21 @@ impl Store {
         Ok(store)
     }
 
+    /// Finish or undo a conversion that was cut off, before the files are
+    /// judged. While one runs, nothing is opened.
+    fn settle_conversion(profile: &Path) -> Result<(), CoreError> {
+        match convert::recover(profile)? {
+            convert::Recovery::Busy => Err(CoreError::Refused {
+                reason: store_files::RefusedReason::UnfinishedConversion,
+            }),
+            _ => Ok(()),
+        }
+    }
+
     fn open_inner(profile: &Path, read_only: bool) -> Result<Self, CoreError> {
+        if !read_only {
+            Self::settle_conversion(profile)?;
+        }
         match store_files::inspect(profile)? {
             ProfileState::Fresh | ProfileState::Plain { .. } => {}
             ProfileState::Encrypted { .. } => return Err(CoreError::Locked),
