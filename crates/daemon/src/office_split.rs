@@ -1,8 +1,8 @@
 //! Optional companion pictures share the text capture's whole-copy gates.
 use super::{
     capture_store_error, daemon_runtime_emit, has_visible_text, limit_capture_offers,
-    log_capture_read_skipped, nothing_plausible, recency_ms, store_payloads_from, DaemonState,
-    FormatDrops, IpcError, OversizeEntry, StoreDecision,
+    log_capture_read_skipped, nothing_plausible, store_payloads_from, DaemonState, FormatDrops,
+    IpcError, OversizeEntry, StoreDecision,
 };
 use clipmonger_platform::traits::ClipboardTransfer;
 use clipmonger_platform::types::{CaptureEvent, Error};
@@ -222,6 +222,7 @@ impl DaemonState {
         mut picture: OfficePicture,
         source: Option<&str>,
         cfg: &clipmonger_core::Config,
+        now: i64,
     ) -> Option<StoredPicture> {
         if cfg.privacy.strict {
             return None;
@@ -240,7 +241,7 @@ impl DaemonState {
         if picture.payloads.is_empty() {
             return None;
         }
-        match Self::try_store_office_picture(store, origin, &picture.payloads, source) {
+        match Self::try_store_office_picture(store, origin, &picture.payloads, source, now) {
             Ok(stored) => Some(stored),
             Err(error) => {
                 // A companion failure must not discard the original text capture.
@@ -259,12 +260,12 @@ impl DaemonState {
         origin: &str,
         payloads: &[(String, Vec<u8>)],
         source: Option<&str>,
+        now: i64,
     ) -> Result<StoredPicture, IpcError> {
         let previous = store
             .capture_checkpoint(payloads)
             .map_err(|error| IpcError::new(error.code(), error.to_string()))?;
-        let (decision, reason) =
-            store_payloads_from(store, origin, false, payloads, recency_ms(), source);
+        let (decision, reason) = store_payloads_from(store, origin, false, payloads, now, source);
         match decision {
             StoreDecision::Stored(id) | StoreDecision::MovedToTop(id) => Ok(StoredPicture {
                 id,

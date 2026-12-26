@@ -81,6 +81,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Jobs {
+    /// Cancel the running job, wait for it, and drop every result: they quote
+    /// the history. The caller holds no lock a job takes.
+    pub(super) fn cancel_and_forget(&self) {
+        let worker = lock(&self.slot).job.as_mut().and_then(|job| {
+            job.control.cancel.store(true, Ordering::Relaxed);
+            job.worker.take()
+        });
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
+        let mut slot = lock(&self.slot);
+        if slot.job.as_ref().is_some_and(|job| job.worker.is_none()) {
+            slot.job = None;
+        }
+        slot.unread.clear();
+    }
+
     pub(super) fn running(&self) -> bool {
         lock(&self.slot)
             .job
@@ -503,6 +520,9 @@ impl DaemonState {
             .get()
             .and_then(Weak::upgrade)
             .ok_or_else(unavailable)?;
+        if self.history_locked() {
+            return Err(crate::history_lock::locked_error());
+        }
         if self.transfer.running() {
             return Err(busy());
         }

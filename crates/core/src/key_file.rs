@@ -7,9 +7,9 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use age::secrecy::zeroize::{Zeroize as _, Zeroizing};
-use age::secrecy::{ExposeSecret as _, SecretBox};
+use age::secrecy::SecretBox;
 
-pub use age::secrecy::SecretString;
+pub use age::secrecy::{ExposeSecret, SecretString};
 
 /// scrypt cost (log2 of N) of a new key file: 256 MiB per try.
 pub const WORK_FACTOR: u8 = 18;

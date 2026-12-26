@@ -90,8 +90,12 @@ fn office_split_rollback_without_checkpoint_preserves_dedupe_hit() {
     let guard = state.store.read().unwrap();
     let store = guard.as_ref().unwrap();
     let payloads = [("image/png".into(), b"\x89PNG\r\n\x1a\nrendering".to_vec())];
-    let first = DaemonState::try_store_office_picture(store, "x11", &payloads, None).unwrap();
-    let mut moved = DaemonState::try_store_office_picture(store, "x11", &payloads, None).unwrap();
+    let first =
+        DaemonState::try_store_office_picture(store, "x11", &payloads, None, crate::recency_ms())
+            .unwrap();
+    let mut moved =
+        DaemonState::try_store_office_picture(store, "x11", &payloads, None, crate::recency_ms())
+            .unwrap();
     assert_eq!(first.id, moved.id);
     // Model another writer inserting after the checkpoint but before our insert.
     moved.previous = None;

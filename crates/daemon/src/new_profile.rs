@@ -6,10 +6,17 @@ use clipmonger_core::{
     config_stage::ConfigStage,
     runtime_log::{global_emit, Role, Severity},
     settings_transfer::NEW_PROFILE_CONFIG,
+    store_files::{ENCRYPTED_DB, KEY_FILE},
 };
 
 /// What a used profile has at least one of.
-const TRACES: [&str; 3] = ["clipstore.sqlite3", "config.toml", "config.toml.last-good"];
+const TRACES: [&str; 5] = [
+    "clipstore.sqlite3",
+    "config.toml",
+    "config.toml.last-good",
+    KEY_FILE,
+    ENCRYPTED_DB,
+];
 
 /// Whether `profile` was never used. Ask before the store is opened.
 #[must_use]
