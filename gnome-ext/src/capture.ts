@@ -1514,6 +1514,10 @@ export class CaptureRelay {
       };
       if (this.selectionHandler === null && this.ownWrite?.keepUntilChanged) {
         if (offers.length === this.ownWrite.identities.length && this.matchesOwnWrite(offers)) {
+          // The clipboard now holds our write, so the copy before it can come
+          // back as new, and a later emptying is a change again.
+          this.diff.forget();
+          this.nothingReported = null;
           markFinished();
           this.ipc.relay.recordSuccess();
           return;
