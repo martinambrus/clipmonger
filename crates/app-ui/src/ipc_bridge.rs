@@ -192,6 +192,18 @@ pub enum UiCmd {
     EncryptionUnlock(Secret),
     /// "Lock now".
     EncryptionLock,
+    /// What turning encryption on would work with.
+    EncryptionPlan,
+    /// Turn encryption on with this passphrase, deleting these damaged copies.
+    EncryptionEnable(Secret, Vec<String>),
+    /// Turn encryption off.
+    EncryptionDisable(Secret),
+    /// Change the passphrase: the old one, the new one.
+    EncryptionPassphrase(Secret, Secret),
+    /// Whether the system keychain unlocks the history.
+    EncryptionKeychain(bool),
+    /// Restore an encrypted backup with its passphrase.
+    BackupRestoreEncrypted(String, Secret),
 }
 
 /// Event delivered from the bridge thread to the shell.
@@ -362,6 +374,23 @@ pub enum UiEvent {
     /// Daemon push: the history was locked or unlocked, or a conversion
     /// started or ended.
     EncryptionChanged,
+    /// A request of the Encryption settings was answered.
+    EncryptionReply(EncryptionStep, Result<Value, IpcError>),
+    /// The backup to restore is encrypted and was given no passphrase, or a
+    /// wrong one; nothing was changed.
+    RestorePassphrase {
+        wrong: bool,
+    },
+}
+
+/// Which request of the Encryption settings a reply answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncryptionStep {
+    Plan,
+    Enable,
+    Disable,
+    Passphrase,
+    Keychain,
 }
 
 /// Bridge handle spawner; the thread owns the transport alone.
@@ -640,7 +669,7 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::DbInfo(_) => "db.info",
         UiCmd::DbCompact => "db.compact",
         UiCmd::BackupCreate(_) => "backup.create",
-        UiCmd::BackupRestore(_) => "backup.restore",
+        UiCmd::BackupRestore(_) | UiCmd::BackupRestoreEncrypted(..) => "backup.restore",
         UiCmd::LogsTail(_) | UiCmd::LogsTailSource { .. } => "logs.tail",
         UiCmd::Transfer(request) => request.method(),
         UiCmd::ConfigReset(_) => "config.reset",
@@ -649,6 +678,11 @@ pub fn method_for(cmd: &UiCmd) -> &'static str {
         UiCmd::EncryptionStatus => "encryption.status",
         UiCmd::EncryptionUnlock(_) => "encryption.unlock",
         UiCmd::EncryptionLock => "encryption.lock",
+        UiCmd::EncryptionPlan => "encryption.plan",
+        UiCmd::EncryptionEnable(..) => "encryption.enable",
+        UiCmd::EncryptionDisable(_) => "encryption.disable",
+        UiCmd::EncryptionPassphrase(..) => "encryption.passphrase",
+        UiCmd::EncryptionKeychain(_) => "encryption.keychain",
     }
 }
 
@@ -689,8 +723,19 @@ pub fn params_for(cmd: &UiCmd) -> Value {
         | UiCmd::ClearRefused
         | UiCmd::MacroStop
         | UiCmd::EncryptionStatus
-        | UiCmd::EncryptionLock => serde_json::json!({}),
-        UiCmd::EncryptionUnlock(passphrase) => {
+        | UiCmd::EncryptionLock
+        | UiCmd::EncryptionPlan => serde_json::json!({}),
+        UiCmd::EncryptionEnable(passphrase, remove) => {
+            serde_json::json!({ "passphrase": passphrase.expose(), "remove_corrupt": remove })
+        }
+        UiCmd::EncryptionPassphrase(old, new) => {
+            serde_json::json!({ "old": old.expose(), "new": new.expose() })
+        }
+        UiCmd::EncryptionKeychain(enable) => serde_json::json!({ "enable": enable }),
+        UiCmd::BackupRestoreEncrypted(src, passphrase) => {
+            serde_json::json!({ "src": src, "passphrase": passphrase.expose() })
+        }
+        UiCmd::EncryptionUnlock(passphrase) | UiCmd::EncryptionDisable(passphrase) => {
             serde_json::json!({ "passphrase": passphrase.expose() })
         }
         UiCmd::RunPermanent(id) => serde_json::json!({ "id": id.to_string() }),
@@ -854,6 +899,29 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::EncryptionUnlock(_), outcome) => UiEvent::Unlocked(outcome),
         (UiCmd::EncryptionLock, Ok(_)) => UiEvent::Locked,
         (UiCmd::EncryptionLock, Err(error)) => UiEvent::Error(error.message),
+        (UiCmd::EncryptionPlan, outcome) => UiEvent::EncryptionReply(EncryptionStep::Plan, outcome),
+        (UiCmd::EncryptionEnable(..), outcome) => {
+            UiEvent::EncryptionReply(EncryptionStep::Enable, outcome)
+        }
+        (UiCmd::EncryptionDisable(_), outcome) => {
+            UiEvent::EncryptionReply(EncryptionStep::Disable, outcome)
+        }
+        (UiCmd::EncryptionPassphrase(..), outcome) => {
+            UiEvent::EncryptionReply(EncryptionStep::Passphrase, outcome)
+        }
+        (UiCmd::EncryptionKeychain(_), outcome) => {
+            UiEvent::EncryptionReply(EncryptionStep::Keychain, outcome)
+        }
+        (UiCmd::BackupRestore(_) | UiCmd::BackupRestoreEncrypted(..), Err(error))
+            if matches!(
+                error.code.as_str(),
+                "passphrase_required" | "wrong_passphrase"
+            ) =>
+        {
+            UiEvent::RestorePassphrase {
+                wrong: error.code == "wrong_passphrase",
+            }
+        }
         // Not an error to show: the popup asks for the passphrase instead.
         (UiCmd::ListHistory | UiCmd::PermGroups, Err(error)) if error.code == "locked" => {
             UiEvent::Locked
@@ -1024,7 +1092,7 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
                 UiEvent::ConfigError(crate::strings::text("app.backup_create_unconfirmed").into())
             }
         }
-        (UiCmd::BackupRestore(_), Ok(body)) => {
+        (UiCmd::BackupRestore(_) | UiCmd::BackupRestoreEncrypted(..), Ok(body)) => {
             if body.get("ok").and_then(Value::as_bool) == Some(true) {
                 let warning = if body.get("config_warning").is_some() {
                     Some(RestoreWarning::ConfigUnreadable)
@@ -1048,7 +1116,9 @@ fn handle(cmd: UiCmd, outcome: Result<Value, IpcError>) -> UiEvent {
         (UiCmd::LogsTail(_), Ok(body)) => log_reply("audit".to_string(), &body),
         (UiCmd::LogsTailSource { source, .. }, Ok(body)) => log_reply(source, &body),
         (UiCmd::BackupCreate(_), Err(error)) => UiEvent::ConfigError(error.message),
-        (UiCmd::BackupRestore(_), Err(error)) => UiEvent::RestoreFailed(error.message),
+        (UiCmd::BackupRestore(_) | UiCmd::BackupRestoreEncrypted(..), Err(error)) => {
+            UiEvent::RestoreFailed(error.message)
+        }
         (UiCmd::LogsTail(lines), Err(error)) => {
             let _ = lines;
             UiEvent::LogsTailError {

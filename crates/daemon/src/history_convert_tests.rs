@@ -431,6 +431,47 @@ fn a_conversion_that_fails_leaves_the_old_history() {
     }
 }
 
+#[test]
+fn a_damaged_picture_is_named_until_its_clip_is_deleted() {
+    let dir = plain("damaged", |state| {
+        assert!(copy(state, "one"));
+        picture(state);
+    });
+    let blob = files(&dir.join("blobs")).into_keys().next().unwrap();
+    std::fs::write(&blob, b"damaged").unwrap();
+    let daemon = open_plain(&dir);
+    let state = &daemon.state;
+    let listed = request(state, "history.list", json!({})).unwrap();
+    let damaged = listed["clips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|clip| clip["preview"] != "one")
+        .unwrap()
+        .clone();
+
+    let last = convert(
+        state,
+        "encryption.enable",
+        json!({"passphrase": PASSPHRASE}),
+    );
+    assert_eq!(last["error"], "damaged_picture", "{last}");
+    assert_eq!(last["count"], 1);
+    assert_eq!(last["clips"].as_array().unwrap().len(), 1, "{last}");
+    assert_eq!(last["clips"][0]["id"], damaged["id"]);
+    assert!(last["clips"][0]["created_ms"].as_i64().unwrap() > 0);
+    assert!(blob.exists(), "nothing is deleted by itself");
+    assert_eq!(status(state)["encryption"], "off");
+
+    request(state, "history.delete", json!({"clip": damaged["id"]})).unwrap();
+    let last = convert(
+        state,
+        "encryption.enable",
+        json!({"passphrase": PASSPHRASE}),
+    );
+    assert_eq!(last["ok"], true, "{last}");
+}
+
 /// There, but it does not let go of anything.
 struct StuckKeychain;
 

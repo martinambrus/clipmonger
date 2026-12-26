@@ -169,9 +169,10 @@ pub(super) fn show(
     panel: &mut Panel,
     groups: &[String],
     hidden: &[String],
+    encrypted: bool,
     send: &mut Vec<UiCmd>,
 ) {
-    export_part(ui, panel, groups, hidden, send);
+    export_part(ui, panel, groups, hidden, encrypted, send);
     ui.separator();
     import_part(ui, panel, send);
 }
@@ -181,6 +182,7 @@ fn export_part(
     panel: &mut Panel,
     groups: &[String],
     hidden: &[String],
+    encrypted: bool,
     send: &mut Vec<UiCmd>,
 ) {
     let heading = ui.strong(strings::text("transfer.export_title"));
@@ -217,7 +219,14 @@ fn export_part(
         egui::Checkbox::new(&mut panel.sources, strings::text("transfer.sources")),
     );
     path_field(ui, "transfer.export_path", &mut panel.path);
-    warn(ui, strings::text("transfer.readable_warning"));
+    warn(
+        ui,
+        strings::text(if encrypted {
+            "transfer.not_encrypted"
+        } else {
+            "transfer.readable_warning"
+        }),
+    );
     let idle = panel.busy.is_none();
     let export = panel.export_request(groups);
     if ui

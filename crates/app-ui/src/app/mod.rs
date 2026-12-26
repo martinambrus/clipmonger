@@ -16,6 +16,9 @@ mod drag;
 #[cfg(test)]
 mod drag_tests;
 mod edit_ui;
+mod encryption_ui;
+#[cfg(test)]
+mod encryption_ui_tests;
 #[cfg(test)]
 mod extension_update_tests;
 mod keep_ui;
@@ -1146,6 +1149,8 @@ impl PopupApp {
             | UiEvent::Unlocked(_)
             | UiEvent::Locked
             | UiEvent::EncryptionChanged
+            | UiEvent::EncryptionReply(..)
+            | UiEvent::RestorePassphrase { .. }
             | UiEvent::CompactCancelled
             | UiEvent::PasteDone(_)
             | UiEvent::MacroReplied
@@ -1310,8 +1315,12 @@ impl PopupApp {
             UiEvent::BackupDone(path) => {
                 if self.shell.desired().settings_open {
                     if let Ok(mut config) = self.config.lock() {
-                        config.error =
-                            strings::text("config.backup_saved").replace("{path}", &path);
+                        let saved = if config.encryption.encrypted() {
+                            "config.backup_saved_encrypted"
+                        } else {
+                            "config.backup_saved"
+                        };
+                        config.error = strings::text(saved).replace("{path}", &path);
                     }
                 }
             }
@@ -2413,6 +2422,7 @@ impl runner::App for PopupApp {
     ///
     /// Settings: `apply_theme`; when the ROOT viewport events contain Close,
     /// `feed(Event::SettingsClose)`.
+    #[allow(clippy::too_many_lines)]
     fn logic(&mut self, ctx: &egui::Context, kind: WindowKind) {
         let close_requested = ctx.input(|input| {
             input
@@ -2510,6 +2520,7 @@ impl runner::App for PopupApp {
                         config.error.clear();
                         config.pending_apply.clear();
                         config.key_editor = popup_keys_ui::KeyEditor::default();
+                        config.encryption.forget_typed();
                         config.rule_focus = None;
                     }
                 }

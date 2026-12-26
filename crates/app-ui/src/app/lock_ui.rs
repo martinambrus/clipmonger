@@ -9,7 +9,7 @@ use clipmonger_ipc::proto::IpcError;
 use serde_json::Value;
 
 use super::PopupApp;
-use crate::ipc_bridge::{UiCmd, UiEvent};
+use crate::ipc_bridge::{EncryptionStep, UiCmd, UiEvent};
 use crate::secret::{Secret, PASSPHRASE_CHARS};
 use crate::shell::Event;
 use crate::strings;
@@ -99,11 +99,22 @@ impl PopupApp {
                 false
             }
             UiEvent::Offline(_) => {
+                if let Ok(mut config) = self.config.lock() {
+                    config.encryption.offline();
+                }
                 self.lock.reported = None;
                 self.lock.unlocking = false;
                 false
             }
             UiEvent::Encryption(outcome) => {
+                let next = self
+                    .config
+                    .lock()
+                    .ok()
+                    .and_then(|mut config| config.encryption.take_status(outcome));
+                if let Some(cmd) = next {
+                    self.send(cmd);
+                }
                 // A service without encryption does not know the method.
                 if let Ok(body) = outcome {
                     self.apply_encryption(body);
@@ -111,12 +122,35 @@ impl PopupApp {
                 true
             }
             UiEvent::Unlocked(outcome) => {
+                if let Ok(mut config) = self.config.lock() {
+                    config.encryption.unlocked(outcome);
+                }
                 self.unlock_answered(outcome);
+                if outcome.is_ok() {
+                    self.ask_encryption();
+                }
                 true
             }
             UiEvent::Locked => {
                 self.enter_lock();
                 self.ask_encryption();
+                true
+            }
+            UiEvent::EncryptionReply(step, outcome) => {
+                if let Ok(mut config) = self.config.lock() {
+                    config.encryption.reply(*step, outcome);
+                }
+                if *step != EncryptionStep::Plan {
+                    self.ask_encryption();
+                }
+                true
+            }
+            UiEvent::RestorePassphrase { wrong } => {
+                if let Ok(mut config) = self.config.lock() {
+                    config.encryption.restore_ask = Some(*wrong);
+                }
+                // The form that the restore put aside comes back.
+                self.send(UiCmd::ConfigGetAfterRestore);
                 true
             }
             UiEvent::EncryptionChanged => {
@@ -210,6 +244,9 @@ impl PopupApp {
         self.lock.converting = None;
         self.lock.forget_typed();
         self.drop_clip_data();
+        if let Ok(mut config) = self.config.lock() {
+            config.encryption.forget_typed();
+        }
     }
 
     fn leave_lock(&mut self) {
@@ -282,9 +319,11 @@ impl PopupApp {
         }
     }
 
-    /// When the open popup asks about the locked history next.
+    /// When the open popup or Settings asks about the locked history next.
     pub(super) fn lock_deadline(&self) -> Option<Instant> {
-        if !self.lock.locked || !self.shell.desired().popup_open || self.shell.offline() {
+        let want = self.shell.desired();
+        let shown = want.popup_open || want.settings_open;
+        if !self.lock.locked || !shown || self.shell.offline() {
             return None;
         }
         let every = if self.lock.converting.is_some() {
@@ -386,55 +425,62 @@ impl PopupApp {
     }
 
     fn render_converting(&self, ui: &mut egui::Ui) {
-        let converting = self.lock.converting.clone().unwrap_or_default();
-        ui.heading(strings::text(if converting["direction"] == "decrypt" {
-            "lock.decrypting"
-        } else {
-            "lock.encrypting"
-        }));
-        ui.label(strings::text(match converting["phase"].as_str() {
-            Some("copying") => "lock.phase_copying",
-            Some("verifying") => "lock.phase_verifying",
-            Some("cleaning_up") => "lock.phase_cleaning_up",
-            _ => "lock.phase_starting",
-        }));
-        let done = converting["done"].as_u64().unwrap_or(0);
-        let total = converting["total"].as_u64().unwrap_or(0);
-        if total > 0 {
-            #[allow(clippy::cast_precision_loss)]
-            let part = done as f32 / total as f32;
-            ui.add(egui::ProgressBar::new(part));
-            ui.label(
-                strings::text("lock.progress")
-                    .replace("{done}", &done.to_string())
-                    .replace("{total}", &total.to_string()),
-            );
-        }
+        converting_view(ui, &self.lock.converting.clone().unwrap_or_default());
         self.render_held(ui);
     }
 
     /// What is wrong, that nothing was deleted, and how to go on.
     fn render_refused(&self, ui: &mut egui::Ui, reason: &str) {
-        let id = match reason {
-            "history_file_missing" => "lock.history_file_missing",
-            "key_file_missing" => "lock.key_file_missing",
-            "key_and_history_missing" => "lock.key_and_history_missing",
-            "two_histories" => "lock.two_histories",
-            "unfinished_conversion" => "lock.unfinished_conversion",
-            _ => "lock.unavailable",
-        };
         ui.heading(strings::text("lock.refused_title"));
         ui.strong(strings::text("lock.nothing_deleted"));
-        ui.label(
-            strings::text(id)
-                .replace("{plain}", PLAIN_DB)
-                .replace("{encrypted}", ENCRYPTED_DB)
-                .replace("{key}", KEY_FILE),
-        );
+        ui.label(refused_text(reason));
         if let Ok(config) = self.config.lock() {
             let folder = config.profile.display().to_string();
             ui.add_space(8.0);
             ui.label(strings::text("lock.folder").replace("{path}", &folder));
         }
     }
+}
+
+/// How far turning encryption on or off is.
+pub(super) fn converting_view(ui: &mut egui::Ui, converting: &Value) {
+    ui.heading(strings::text(if converting["direction"] == "decrypt" {
+        "lock.decrypting"
+    } else {
+        "lock.encrypting"
+    }));
+    ui.label(strings::text(match converting["phase"].as_str() {
+        Some("copying") => "lock.phase_copying",
+        Some("verifying") => "lock.phase_verifying",
+        Some("cleaning_up") => "lock.phase_cleaning_up",
+        _ => "lock.phase_starting",
+    }));
+    let done = converting["done"].as_u64().unwrap_or(0);
+    let total = converting["total"].as_u64().unwrap_or(0);
+    if total > 0 {
+        #[allow(clippy::cast_precision_loss)]
+        let part = done as f32 / total as f32;
+        ui.add(egui::ProgressBar::new(part));
+        ui.label(
+            strings::text("lock.progress")
+                .replace("{done}", &done.to_string())
+                .replace("{total}", &total.to_string()),
+        );
+    }
+}
+
+/// Why a history cannot be opened and how to go on.
+pub(super) fn refused_text(reason: &str) -> String {
+    let id = match reason {
+        "history_file_missing" => "lock.history_file_missing",
+        "key_file_missing" => "lock.key_file_missing",
+        "key_and_history_missing" => "lock.key_and_history_missing",
+        "two_histories" => "lock.two_histories",
+        "unfinished_conversion" => "lock.unfinished_conversion",
+        _ => "lock.unavailable",
+    };
+    strings::text(id)
+        .replace("{plain}", PLAIN_DB)
+        .replace("{encrypted}", ENCRYPTED_DB)
+        .replace("{key}", KEY_FILE)
 }

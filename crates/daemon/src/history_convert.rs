@@ -171,6 +171,14 @@ fn failed(error: &ConvertError) -> Value {
         ConvertError::Mismatch(_) => json!({
             "error": "mismatch", "message": "the copy does not match the history",
         }),
+        ConvertError::DamagedPictures { clips, total } => json!({
+            "error": "damaged_picture", "message": "picture files are damaged",
+            "count": total,
+            "clips": clips
+                .iter()
+                .map(|clip| json!({"id": clip.id, "created_ms": clip.created_ms}))
+                .collect::<Vec<_>>(),
+        }),
         ConvertError::Core(error) => json!({
             "error": error.code(), "message": "the conversion failed",
         }),

@@ -86,6 +86,8 @@ pub struct ConfigWindowState {
     pub reset: crate::reset_panel::Panel,
     /// The Plugins tab; the menus read the same list.
     pub plugins: crate::plugin_panel::Panel,
+    /// The Encryption tab, and the unlock field while the history is locked.
+    pub(super) encryption: super::encryption_ui::Panel,
 }
 
 impl ConfigWindowState {
@@ -148,6 +150,7 @@ impl ConfigWindowState {
             transfer: crate::transfer_panel::Panel::default(),
             reset: crate::reset_panel::Panel::default(),
             plugins: crate::plugin_panel::Panel::default(),
+            encryption: super::encryption_ui::Panel::default(),
         }
     }
 }
@@ -306,6 +309,7 @@ pub fn render_config_viewport(
     let mut do_backup = false;
     let mut db_cmd: Option<ipc_bridge::UiCmd> = None;
     let mut do_restore = false;
+    let mut restore_with: Option<crate::secret::Secret> = None;
     let mut do_logs = false;
     let mut stage_edits: Vec<(String, Value)> = Vec::new();
     let mut invalid_edits: Vec<String> = Vec::new();
@@ -349,6 +353,7 @@ pub fn render_config_viewport(
             ("Tray", "config.tab_tray"),
             ("Startup", "config.tab_startup"),
             ("Privacy", "config.tab_privacy"),
+            ("encryption", "config.tab_encryption"),
             ("Advanced", "config.tab_advanced"),
             ("PermanentClips", "config.tab_permanent_clips"),
             ("General", "config.tab_general"),
@@ -386,7 +391,21 @@ pub fn render_config_viewport(
             ui.label(&config.error);
             ui.separator();
         }
-        if config.tab == "databases" && !filtering {
+        // Nothing typed stays on a tab that was left.
+        let ConfigWindowState {
+            encryption, tab, ..
+        } = &mut *config;
+        encryption.left_behind(tab);
+        super::encryption_ui::banner(ui, &mut config, &mut panel_cmds);
+        if config.tab == "encryption" && !filtering {
+            egui::ScrollArea::vertical()
+                .id_salt("encryption_body")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let now = super::now_ms();
+                    super::encryption_ui::tab(ui, &mut config.encryption, now, &mut panel_cmds);
+                });
+        } else if config.tab == "databases" && !filtering {
             egui::ScrollArea::vertical()
                 .id_salt("databases_body")
                 .auto_shrink([false, false])
@@ -427,6 +446,9 @@ pub fn render_config_viewport(
                         egui::TextEdit::singleline(&mut config.backup_path)
                             .desired_width(f32::INFINITY),
                     );
+                    if config.encryption.encrypted() {
+                        ui.label(strings::text("encryption.backup_note"));
+                    }
                     if ui.button(strings::text("config.backup_create")).clicked() {
                         do_backup = true;
                     }
@@ -438,6 +460,15 @@ pub fn render_config_viewport(
                         .clicked()
                     {
                         do_restore = true;
+                        config.encryption.forget_restore();
+                        let path = config.backup_path.clone();
+                        config.encryption.restore_path = path;
+                    }
+                    if let Some(typed) =
+                        super::encryption_ui::restore_prompt(ui, &mut config.encryption)
+                    {
+                        do_restore = true;
+                        restore_with = Some(typed);
                     }
                     ui.separator();
                     let infos = config.perm_vm.group_infos();
@@ -447,11 +478,13 @@ pub fn render_config_viewport(
                         .filter(|g| g.system)
                         .map(|g| g.name.clone())
                         .collect();
+                    let encrypted = config.encryption.encrypted();
                     super::transfer_ui::show(
                         ui,
                         &mut config.transfer,
                         &groups,
                         &hidden,
+                        encrypted,
                         &mut panel_cmds,
                     );
                 });
@@ -946,7 +979,11 @@ pub fn render_config_viewport(
         config.field_errors.clear();
         config.rules = super::rules_ui::RulesEditor::default();
         config.doc = None;
-        send(ipc_bridge::UiCmd::BackupRestore(config.backup_path.clone()));
+        let path = config.encryption.restore_path.clone();
+        send(match restore_with.take() {
+            Some(typed) => ipc_bridge::UiCmd::BackupRestoreEncrypted(path, typed),
+            None => ipc_bridge::UiCmd::BackupRestore(path),
+        });
     }
     if do_logs {
         let src = config.log_source.clone();
