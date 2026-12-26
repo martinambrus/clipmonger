@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 use clipmonger_platform::chord::Chord;
 use clipmonger_platform::keys::KeyInjector;
+use clipmonger_platform::macos_refusals::{
+    ACCESSIBILITY_CLIPBOARD_SUFFIX, SECURE_INPUT_CLIPBOARD, SECURE_INPUT_DENIED,
+};
 use clipmonger_platform::paste_policy::{guarded_restore_decision, PasteMethod};
 use clipmonger_platform::select_back::select_back;
 use clipmonger_platform::traits::{ClipboardTransfer as _, PasteEngine};
@@ -80,10 +83,6 @@ pub fn accessibility_trusted(prompt: bool) -> bool {
 pub fn secure_input_enabled() -> bool {
     os::secure_input_enabled()
 }
-
-const SECURE_INPUT_DENIED: &str = "secure input is on (a password field or Secure Keyboard Entry)";
-const SECURE_INPUT_CLIPBOARD: &str =
-    "secure input is on (a password field or Secure Keyboard Entry): press Cmd+V";
 
 /// Refuse synthetic input that macOS would drop.
 fn input_allowed() -> Result<()> {
@@ -474,7 +473,7 @@ impl MacPaste {
                     Error::Denied(SECURE_INPUT_CLIPBOARD.to_string())
                 }
                 Error::Denied(reason) if reason == NEEDS_ACCESSIBILITY => Error::Denied(format!(
-                    "{NEEDS_ACCESSIBILITY}; press Cmd+V to paste the selected clip"
+                    "{NEEDS_ACCESSIBILITY}{ACCESSIBILITY_CLIPBOARD_SUFFIX}"
                 )),
                 other => other,
             });
