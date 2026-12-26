@@ -423,6 +423,7 @@ impl PopupApp {
     /// focus at the first render and the trace records
     /// `Open { source: "start", target: false, gesture: false }`.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn new(parts: AppParts) -> Self {
         let AppParts {
             profile,
