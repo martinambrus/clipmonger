@@ -79,14 +79,35 @@ pub fn visible_name(text: &str) -> String {
     let mut flag_tags = 0..0;
     for (at, &c) in chars.iter().enumerate() {
         if c == '\u{1f3f4}' {
-            let start = at + 1;
-            let end = start
-                + chars[start..]
-                    .iter()
-                    .take_while(|&&tag| matches!(tag, '\u{e0030}'..='\u{e0039}' | '\u{e0061}'..='\u{e007a}'))
-                    .count();
-            if end > start && chars.get(end) == Some(&'\u{e007f}') {
-                flag_tags = start..end + 1;
+            // Only the three recommended subdivision flags may hide tags.
+            if matches!(
+                chars.get(at + 1..at + 7),
+                Some(
+                    [
+                        '\u{e0067}',
+                        '\u{e0062}',
+                        '\u{e0065}',
+                        '\u{e006e}',
+                        '\u{e0067}',
+                        '\u{e007f}'
+                    ] | [
+                        '\u{e0067}',
+                        '\u{e0062}',
+                        '\u{e0073}',
+                        '\u{e0063}',
+                        '\u{e0074}',
+                        '\u{e007f}'
+                    ] | [
+                        '\u{e0067}',
+                        '\u{e0062}',
+                        '\u{e0077}',
+                        '\u{e006c}',
+                        '\u{e0073}',
+                        '\u{e007f}'
+                    ]
+                )
+            ) {
+                flag_tags = at + 1..at + 7;
             }
         }
         if flag_tags.contains(&at) || shapes_emoji(&chars, at) {
@@ -213,6 +234,32 @@ mod tests {
         ] {
             assert_eq!(visible_name(name), shown);
         }
+    }
+
+    #[test]
+    fn subdivision_flags_keep_only_recommended_regions() {
+        let flag = |region: &str| {
+            let tags: String = region
+                .chars()
+                .map(|c| char::from_u32(u32::from(c) + 0xe0000).unwrap())
+                .collect();
+            format!("\u{1f3f4}{tags}\u{e007f}")
+        };
+        for region in ["gbeng", "gbsct", "gbwls"] {
+            let name = flag(region);
+            assert_eq!(visible_name(&name), name);
+        }
+        for region in ["hiddenwordsbehindaflag", "g", "usca"] {
+            let name = flag(region);
+            assert_eq!(visible_name(&name), super::visible(&name), "{region}");
+        }
+        let pair = format!("{}{}", flag("gbeng"), flag("gbsct"));
+        assert_eq!(visible_name(&pair), pair);
+        let mixed = format!("{}{}", flag("gbwls"), flag("usca"));
+        assert_eq!(
+            visible_name(&mixed),
+            format!("{}{}", flag("gbwls"), super::visible(&flag("usca")))
+        );
     }
 
     #[test]
