@@ -52,7 +52,7 @@ pub fn caps_for(trusted: bool, access: PasteboardAccess) -> BackendCaps {
             reason: NEEDS_ACCESSIBILITY.to_string(),
         };
         caps.notes.push(format!(
-            "paste Degraded: {NEEDS_ACCESSIBILITY}; clips are left on the clipboard for Cmd+V"
+            "paste Degraded: {NEEDS_ACCESSIBILITY}; clipboard delivery leaves clips on the clipboard for Cmd+V; Type text leaves the clipboard unchanged"
         ));
     }
     match access {
