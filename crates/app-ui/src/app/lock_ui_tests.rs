@@ -235,6 +235,31 @@ fn the_passphrase_is_in_no_debug_or_trace_output() {
 }
 
 #[test]
+fn a_dismissed_passphrase_leaves_no_copy_to_undo_to() {
+    let field = egui::Id::unique("lock_passphrase");
+    let mut rig = Rig::locked(&json!({}));
+    // The wipe that locking asks for is done before anything is typed.
+    rig.app.logic(&rig.ctx, WindowKind::Popup);
+    rig.frame(Vec::new());
+    rig.frame(vec![egui::Event::Text(PASSPHRASE.into())]);
+    assert!(rig.text().contains('•'), "the passphrase was typed");
+    rig.app.logic(&rig.ctx, WindowKind::Popup);
+    assert!(egui::text_edit::TextEditState::load(&rig.ctx, field).is_some());
+    rig.app.feed(crate::shell::Event::Dismiss);
+    // The runner's pass of logic, as after every frame.
+    rig.app.logic(&rig.ctx, WindowKind::Popup);
+    // The field keeps copies of the text to undo to.
+    assert!(
+        egui::text_edit::TextEditState::load(&rig.ctx, field).is_none(),
+        "the dismissed passphrase is still in the field's undo history"
+    );
+    rig.app.feed(crate::shell::Event::TrayToggle);
+    let text = rig.text();
+    assert!(!text.contains('•'), "{text}");
+    assert_eq!(rig.unlocks(), []);
+}
+
+#[test]
 fn unlocking_shows_the_list_again() {
     let mut rig = Rig::locked(&json!({}));
     rig.type_and_enter(PASSPHRASE);
