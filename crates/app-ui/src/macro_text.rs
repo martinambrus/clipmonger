@@ -76,8 +76,20 @@ pub fn visible(text: &str) -> String {
 pub fn visible_name(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut shown = String::with_capacity(text.len());
+    let mut flag_tags = 0..0;
     for (at, &c) in chars.iter().enumerate() {
-        if shapes_emoji(&chars, at) {
+        if c == '\u{1f3f4}' {
+            let start = at + 1;
+            let end = start
+                + chars[start..]
+                    .iter()
+                    .take_while(|&&tag| matches!(tag, '\u{e0030}'..='\u{e0039}' | '\u{e0061}'..='\u{e007a}'))
+                    .count();
+            if end > start && chars.get(end) == Some(&'\u{e007f}') {
+                flag_tags = start..end + 1;
+            }
+        }
+        if flag_tags.contains(&at) || shapes_emoji(&chars, at) {
             shown.push(c);
         } else {
             push_visible(&mut shown, c);
