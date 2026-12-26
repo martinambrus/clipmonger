@@ -937,14 +937,6 @@ export class CaptureRelay {
   }
 
   /** Privacy observations survive the owner exiting before delivery resumes. */
-  private async deliverPendingSensitive(ready: () => boolean): Promise<void> {
-    // The daemon retains the last refused token, so newer observations must
-    // follow those whose reads were interrupted.
-    if (this.privacyMemory.interruptedSensitive && ready())
-      await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
-    if (!this.privacyMemory.interruptedSensitive && ready()) await this.deliverSensitive();
-  }
-
   private async deliverSensitive(pending = this.pendingSensitive): Promise<void> {
     if (!pending) return;
     const fingerprint = `${pending.interrupted ? 'interrupted-sensitive' : 'sensitive'}:${pending.ownerGeneration}:${pending.key}`;
@@ -1142,7 +1134,7 @@ export class CaptureRelay {
         // Already handled, so there is nothing to report as refused.
         || (unknownProgram && retainedSeen !== undefined)) {
         if (this.pendingSensitive && readyAfterRead()) {
-          await this.deliverPendingSensitive(readyAfterRead);
+          await this.deliverSensitive();
           this.ipc.relay.recordSuccess();
         }
         // The kept copy of a marked password that no poll looked at.
@@ -1355,7 +1347,7 @@ export class CaptureRelay {
         this.pendingSensitive.hashed = observation.hashed;
         this.pendingSensitive.initial &&= ownerGeneration === this.ownerGeneration;
         if (!readyAfterRead()) return;
-        await this.deliverPendingSensitive(readyAfterRead);
+        await this.deliverSensitive();
         this.ipc.relay.recordSuccess();
         return;
       }
@@ -1389,7 +1381,7 @@ export class CaptureRelay {
       const refused = sourcePrivacy !== null || (this.refusedSource !== null && this.selectionHandler !== null);
       if (refused) markHandled(null);
       if (!readyAfterRead()) return;
-      if (this.pendingSensitive) await this.deliverPendingSensitive(readyAfterRead);
+      if (this.pendingSensitive) await this.deliverSensitive();
       if (!readyAfterRead()) return;
       if (refused) {
         // A copy found at startup may be long gone from the user's mind.

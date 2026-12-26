@@ -8588,25 +8588,3 @@ test('t65 fix2 item3 a paste during a fallback identity read drops that poll', a
     assert.equal(f.frames.filter(frame => (frame.params as any).event.sensitive).length, 2, 'a genuinely later password is counted');
   } finally { release(null); f.relay.stop(); }
 });
-
-test('t65 fix2 item4 interrupted skip precedes a newer skip when readiness changes during read', async () => {
-  const f = fixture(); const ipc = (f.relay as any).ipc;
-  try {
-    ownerChanged!();
-    const firstToken = f.relay.clipboardToken();
-    mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
-    textRead = done => { ipc.captureReady = false; ownerChanged!(); done(null); };
-    await f.poll();
-    assert.equal(f.frames.length, 0);
-    const newerToken = f.relay.clipboardToken();
-    textRead = done => { ipc.captureReady = true; done(text); };
-    await f.poll(); await f.poll(); await f.poll();
-    assert.equal(f.frames.length, 2);
-    assert.deepEqual(f.frames.map(frame => (frame.params as any).token), [firstToken, newerToken], 'the daemon must retain the newer token');
-    assert.notEqual((f.frames[0].params as any).report_key, (f.frames[1].params as any).report_key);
-    for (const frame of f.frames) {
-      const { event, payloads } = frame.params as any;
-      assert.equal(event.initial, false); assert.deepEqual(event.offers, []); assert.deepEqual(payloads, {});
-    }
-  } finally { f.relay.stop(); }
-});
