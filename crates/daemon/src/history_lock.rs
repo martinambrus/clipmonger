@@ -844,7 +844,7 @@ impl DaemonState {
                     },
                     source_app.as_deref(),
                     cfg,
-                    held.at_ms,
+                    held.at_ms.saturating_sub(1),
                 );
                 let (decision, _) = crate::store_payloads_from(
                     store,

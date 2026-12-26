@@ -392,6 +392,56 @@ fn held_copies_notify_plugins_only_after_the_history_opens() {
 }
 
 #[test]
+fn a_held_office_picture_precedes_matching_text_with_an_older_uuid() {
+    let (dir, _key) = encrypted("held-office-order", |state| {
+        let store = state.store.read().unwrap();
+        let store = store.as_ref().unwrap();
+        let payloads = [
+            ("text/plain".into(), b"slide".to_vec()),
+            ("text/html".into(), b"<b>slide</b>".to_vec()),
+        ];
+        let (decision, _) = crate::store_payloads(store, "gnome", false, &payloads, 123);
+        let crate::StoreDecision::Stored(id) = decision else {
+            panic!("text was not stored");
+        };
+        let (mut clip, _) = store.get_clip(id).unwrap().unwrap();
+        store.soft_delete(id).unwrap();
+        clip.id = uuid::Uuid::nil();
+        store.insert_clip(&clip, &payloads).unwrap();
+    });
+    let state = started(&dir);
+    crate::office_split_tests::configure(&state, &["powerpnt"]);
+    assert_eq!(
+        state
+            .handle_capture(&crate::office_split_tests::report(
+                Some("powerpnt"),
+                b"slide"
+            ))
+            .unwrap()["accepted"],
+        true
+    );
+    assert_eq!(state.held_count(), 1);
+    assert!(copy(&state, "later copy"));
+    unlock(&state);
+
+    let clips = crate::office_split_tests::rows(&state);
+    assert_eq!(clips.len(), 3);
+    assert_eq!(clips[0].search_text, "later copy");
+    assert_eq!(
+        clips[1].id,
+        uuid::Uuid::nil(),
+        "matching text keeps its older UUID and stays above its picture"
+    );
+    assert_eq!(clips[2].formats, ["image/png"]);
+    assert!(clips[0].last_used_ms > clips[1].last_used_ms);
+    assert!(clips[1].last_used_ms > clips[2].last_used_ms);
+    assert_eq!(
+        clips[1].created_ms, 123,
+        "deduplication keeps the original copy time"
+    );
+}
+
+#[test]
 fn held_copies_are_stored_once_in_order_with_their_times() {
     let (dir, _key) = encrypted("held", |state| {
         assert!(copy(state, "stored before"));
