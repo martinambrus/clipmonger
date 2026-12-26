@@ -31,6 +31,7 @@ pub mod reset_panel;
 #[cfg(feature = "gui")]
 pub mod runner;
 pub mod search;
+pub mod secret;
 pub mod shell;
 pub mod strings;
 pub mod system_theme;

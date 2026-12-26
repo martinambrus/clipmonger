@@ -232,6 +232,13 @@ impl Bar {
         }
     }
 
+    /// The history was locked: no row of it stays, nor an error about one.
+    pub fn forget_all(&mut self) {
+        self.message = None;
+        self.deleted.clear();
+        self.clear();
+    }
+
     fn clear(&mut self) {
         self.rows.clear();
         self.loaded = false;

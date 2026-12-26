@@ -279,6 +279,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "gext.prefs_denylist",
         "Denylist app ids (comma-separated)",
     ),
+    ("cli.passphrase_prompt", "Passphrase: "),
+    ("cli.no_passphrase", "no passphrase on stdin"),
+    ("cli.wrong_passphrase", "wrong passphrase; try again in {seconds} s"),
+    ("cli.try_later", "too soon after a wrong passphrase; try again in {seconds} s"),
+    ("cli.locked", "the history is locked; unlock it with the unlock command"),
+    ("cli.add_locked", "the history is locked; nothing was added (unlock it with the unlock command)"),
 ];
 
 #[must_use]

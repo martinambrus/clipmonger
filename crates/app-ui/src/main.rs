@@ -380,6 +380,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         queued: 0,
         extension_update: None,
         macro_running: false,
+        lockable: false,
     };
     let (tx, rx) = mpsc::channel::<TrayAction>();
     let (menu, pause_item) = native_menu(inputs, &tray_logic::PermanentsMenu::default());
@@ -615,6 +616,7 @@ fn windows_tray_poll(
         if *permanents != listed
             || now.queued != shown.queued
             || now.macro_running != shown.macro_running
+            || now.lockable != shown.lockable
             || update
             || relabel
         {
@@ -646,6 +648,7 @@ fn create_tray(wake: push::Wake, online: bool) -> TrayParts {
         queued: 0,
         extension_update: None,
         macro_running: false,
+        lockable: false,
     };
     let mut tray = linux_tray::LinuxTray::spawn(&inputs, wake);
     TrayParts {
@@ -839,6 +842,7 @@ mod quit_request_tests {
         attached: true,
         extension_update: None,
         macro_running: false,
+        lockable: false,
     };
 
     #[test]

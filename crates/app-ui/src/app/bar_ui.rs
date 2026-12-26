@@ -50,6 +50,15 @@ pub(super) enum Click {
     Open,
 }
 
+impl BarUi {
+    /// Drop the pictures of clips the bar holds.
+    pub(super) fn reset_thumbs(&mut self) {
+        if let Some(thumbs) = &mut self.thumbs {
+            thumbs.reset();
+        }
+    }
+}
+
 impl PopupApp {
     /// Pictures in the bar come from a cache of its own: the popup's one
     /// belongs to the popup's window.

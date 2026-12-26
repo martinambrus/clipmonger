@@ -450,6 +450,17 @@ impl PopupVm {
         self.current = current;
     }
 
+    /// Drop every clip and the search text: the history was locked.
+    pub fn forget_clips(&mut self) {
+        self.query.clear();
+        self.selected = 0;
+        self.clips.clear();
+        self.compact_rows = None;
+        self.result_total = None;
+        self.history_total = None;
+        self.current = None;
+    }
+
     /// Read the current-clipboard slot.
     #[must_use]
     pub fn current(&self) -> Option<&Clip> {

@@ -1563,7 +1563,7 @@ where
             return if line.is_empty() {
                 None
             } else {
-                Some(decode_line(&line))
+                Some(decode_and_wipe(&mut line))
             };
         }
         let take = available
@@ -1580,9 +1580,17 @@ where
         line.extend_from_slice(&available[..take]);
         reader.consume(take);
         if complete {
-            return Some(decode_line(&line));
+            return Some(decode_and_wipe(&mut line));
         }
     }
+}
+
+/// Parse a request line and overwrite it: it may have held a passphrase.
+#[cfg(any(unix, windows))]
+fn decode_and_wipe(line: &mut [u8]) -> Result<Envelope, IpcError> {
+    let frame = decode_line(line);
+    crate::secret::wipe(line);
+    frame
 }
 
 #[cfg(all(test, unix))]
