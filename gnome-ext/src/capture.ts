@@ -541,7 +541,7 @@ export class CaptureRelay {
   private emptying = false;
   private emptied: number | null = null;
   /** The owner generation of a paste's write, and what it wrote. */
-  private ownWrite: { generation: number; families: string[]; until: number } | null = null;
+  private ownWrite: { generation: number; families: string[]; until: number; identities: OfferInput[] } | null = null;
   /** The owner generation already reported as holding nothing to take. */
   private nothingReported: number | null = null;
   private get ownerGeneration(): number { return this.privacyMemory.ownerGeneration; }
@@ -645,7 +645,8 @@ export class CaptureRelay {
     // program must not be reported as a copy it made.
     this.refusalReported = this.ownerGeneration;
     this.ownWrite = { generation: this.ownerGeneration, families: offers.map(offer => contentFamily(offer.mime)),
-      until: Date.now() + this.diff.selfWriteTtlMs };
+      until: Date.now() + this.diff.selfWriteTtlMs,
+      identities: hashed.map(offer => ({ mime: offer.mime, hash: offer.hash, sizeHint: offer.bytes?.length ?? offer.sizeHint })) };
     this.diff.markSelfWrite(hashed, Date.now());
   }
 
@@ -939,19 +940,22 @@ export class CaptureRelay {
    * earlier write of ours no longer counts as its content. `unread`: a format
    * that is there could not be read, as only another program's can. */
   private async reportNothing(nothing: 'emptied' | 'unsupported', generation: number, initial: boolean,
-    mimes: string[], ready: () => boolean, unread = false): Promise<void> {
+    mimes: string[], ready: () => boolean, unread = false, checked?: OfferInput[]): Promise<void> {
     if (generation !== this.ownerGeneration || this.nothingReported === generation) return;
     // What was there at the start is no change, and GNOME's kept copy stands
     // for the one it was made from.
     const source = this.privacyMemory.copySource;
     const kept = source?.generation === generation && !source.unseen
       && (source.focus?.afterQuit === true || source.kept !== undefined || source.retainedSeen !== undefined);
-    // Without owner signals the generation stands still. What is listed like a
-    // write of ours is taken for it only shortly after, and never when it
-    // cannot be read: losing track of ours is better than giving it for another.
+    // Refused text already has a native digest when it can be identified.
+    // Matching format names alone cannot identify it as a write of ours.
     const own = this.ownWrite?.generation === generation ? this.ownWrite : null;
+    const matchesOwn = checked === undefined ? mimes.some(mime => own?.families.includes(contentFamily(mime)))
+      : checked.length > 0 && checked.every(offer => offer.hash && !offer.sizeUnknown && own?.identities.some(old =>
+        contentFamily(old.mime) === contentFamily(offer.mime) && old.hash === offer.hash
+        && old.sizeHint === (offer.bytes?.length ?? offer.sizeHint)));
     const ours = own !== null && (this.selectionHandler !== null || (!unread && Date.now() <= own.until
-      && mimes.some(mime => own.families.includes(contentFamily(mime)))));
+      && matchesOwn));
     if (initial) this.nothingReported = generation;
     if (initial || kept || ours || !ready()) return;
     const fingerprint = `nothing:${generation}`;
@@ -1167,9 +1171,9 @@ export class CaptureRelay {
       };
       // A copy kept out or unreadable still replaces what we wrote. The daemon
       // learns only that, never what was copied or why.
-      const reportKeptOut = async (unread = false): Promise<void> => {
+      const reportKeptOut = async (unread = false, checked: OfferInput[] = []): Promise<void> => {
         if (!readyAfterRead()) return;
-        await this.reportNothing('unsupported', ownerGeneration, initial, mimes, readyAfterRead, unread);
+        await this.reportNothing('unsupported', ownerGeneration, initial, mimes, readyAfterRead, unread, checked);
         this.ipc.relay.recordSuccess();
       };
       if (privacy?.kind === 'Sensitive') {
@@ -1403,7 +1407,7 @@ export class CaptureRelay {
           if (textOffer && (textOffer.sizeHint || textOffer.bytes?.length)) {
             // Cached identities use each secret's original bound, so unchanged
             // clipboard polls do no native byte work.
-            if (this.matchesSensitiveText(textOffer)) { markHandled(null); await reportKeptOut(); return; }
+            if (this.matchesSensitiveText(textOffer)) { markHandled(null); await reportKeptOut(false, [textOffer]); return; }
             offers.push(textOffer);
           } else textMissing = true;
         } else {
@@ -1445,7 +1449,7 @@ export class CaptureRelay {
               continue;
             }
             this.identityOffers.set(mime, { key, offer: identity });
-            if (this.matchesSensitiveText(identity)) { markHandled(null); await reportKeptOut(); return; }
+            if (this.matchesSensitiveText(identity)) { markHandled(null); await reportKeptOut(false, [identity]); return; }
           }
           const read = await readOffer(reads, this.boundedState, clipboard, mime, mime, limit, maxBytes);
           if (!readyAfterRead()) return;

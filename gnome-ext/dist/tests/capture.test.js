@@ -10224,6 +10224,36 @@ function unsignalledTest(name, run) {
         }
     });
 }
+for (const same of [false, true]) {
+    test(`t65 item1 private re-offer after our write, same content=${same}`, async () => {
+        const f = fixture(true);
+        try {
+            mimeRead = () => ['text/plain;charset=utf-8', PASSWORD_HINT_MIME];
+            text = 'synthetic private value';
+            await f.poll();
+            const privateText = text;
+            if (!same)
+                text = 'synthetic history value';
+            f.relay.markSelfWrite([{ mime: 'text/plain', bytes: new TextEncoder().encode(text) }]);
+            mimeRead = () => ['text/plain;charset=utf-8'];
+            text = privateText;
+            const reads = textReads;
+            await f.poll();
+            await f.poll();
+            assert.equal(textReads - reads, 2, 'one identity read per fallback poll');
+            assert.equal(f.frames.length, same ? 1 : 2, 'only a verified own write may hide the refusal');
+            if (!same) {
+                const { event, payloads } = f.frames[1].params;
+                assert.equal(event.nothing, 'unsupported');
+                assert.deepEqual(event.offers, []);
+                assert.deepEqual(payloads, {});
+            }
+        }
+        finally {
+            f.relay.stop();
+        }
+    });
+}
 unsignalledTest('a later copy that cannot be read is reported once', async (f) => {
     textRead = done => done(null);
     for (let poll = 0; poll < 6; poll++)
