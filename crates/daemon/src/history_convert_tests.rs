@@ -506,6 +506,28 @@ fn a_leftover_marker_and_a_stuck_keychain_do_not_stop_turning_on() {
     assert!(!dir.join(KEYCHAIN_MARKER).exists());
 }
 
+/// The entry is still to be removed, but it unlocks nothing.
+#[test]
+fn a_plain_history_does_not_say_that_the_keychain_unlocks_it() {
+    let (dir, _key) = encrypted("plainmarker", |state| {
+        assert!(copy(state, "secret"));
+    });
+    std::fs::write(dir.join(KEYCHAIN_MARKER), b"").unwrap();
+    let daemon = open_encrypted(&dir);
+    let state = &daemon.state;
+    state.set_keychain(Arc::new(StuckKeychain));
+    let last = convert(
+        state,
+        "encryption.disable",
+        json!({"passphrase": PASSPHRASE}),
+    );
+    assert_eq!(last["ok"], true, "{last}");
+    // Kept, so that the entry is removed once the keychain answers.
+    assert!(dir.join(KEYCHAIN_MARKER).exists());
+    assert_eq!(status(state)["encryption"], "off");
+    assert_eq!(status(state)["keychain"], false);
+}
+
 #[test]
 fn wrong_passphrases_pause_turning_off_and_changing_too() {
     let (dir, _key) = encrypted("pause", |state| {
