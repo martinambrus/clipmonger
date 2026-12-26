@@ -458,7 +458,7 @@ impl Desktop for Screen {
 
 /// Returns whether to swallow.
 fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
-    // Our own replays and other programs' input pass, before anything is borrowed.
+    // Our own replays are counted, and all injected input passes.
     if event.dwExtraInfo == REPLAY_TAG
         || event.dwExtraInfo == TAG
         || event.flags & LLMHF_INJECTED != 0
