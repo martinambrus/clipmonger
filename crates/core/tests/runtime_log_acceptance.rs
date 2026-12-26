@@ -355,3 +355,16 @@ fn a_skipped_popup_key_names_its_action_and_reason_and_no_other_event_does() {
     assert!(written[1].get("action").is_none());
     assert!(written[1].get("reason").is_none());
 }
+#[test]
+fn a_failed_plugin_capture_names_its_plugin_and_code() {
+    let dir = Temp::new();
+    let sink = RuntimeSink::new_with_config(&dir.0, Role::Daemon, config()).unwrap();
+    let fields = [("plugin", "wordcount"), ("code", "corrupt")];
+    sink.emit(Severity::Warn, "plugin.capture_failed", &fields)
+        .unwrap();
+    sink.emit(Severity::Warn, "other.event", &fields).unwrap();
+    let written = records(sink.active_path());
+    assert_eq!(written[0]["plugin"], "wordcount");
+    assert_eq!(written[0]["code"], "corrupt");
+    assert!(written[1].get("plugin").is_none());
+}
