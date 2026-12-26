@@ -580,8 +580,6 @@ export class CaptureRelay {
    * not per poll): set until the owner changes; the offered formats key it
    * when the owner-changed signal is missing. */
   private sensitiveReported: string | null = null;
-  /** A delivered interrupted skip whose first successful identity is still due. */
-  private reportedInterruptedIdentity: { key: string; generation: number } | null = null;
   /** The owner generation whose denylist refusal needs no report any more. */
   private refusalReported: number | null = null;
   private get pendingSensitive(): PendingSensitive | null { return this.privacyMemory.pendingSensitive; }
@@ -937,11 +935,7 @@ export class CaptureRelay {
       offers: pending.strictMimes.map(mime => ({ mime, bytes_hint: null })), initial: report.initial,
     }, {}, pending.reportKey, pending.token)));
     if (delivered) {
-      if (pending.ownerGeneration === this.ownerGeneration) {
-        this.sensitiveReported = pending.key;
-        if (pending.interrupted && this.selectionHandler === null)
-          this.reportedInterruptedIdentity = { key: pending.key, generation: pending.ownerGeneration };
-      }
+      if (pending.ownerGeneration === this.ownerGeneration) this.sensitiveReported = pending.key;
       if (this.sensitiveRead?.generation === pending.ownerGeneration && this.sensitiveRead.key === pending.key)
         this.sensitiveRead.reported = true;
       if (this.privacyMemory.interruptedSensitive === pending) this.privacyMemory.interruptedSensitive = null;
@@ -1111,8 +1105,7 @@ export class CaptureRelay {
       // observation even if a lock replaced the relay or the owner is gone.
       if (this.privacyMemory.interruptedSensitive && readyAfterRead()) {
         await this.deliverSensitive(this.privacyMemory.interruptedSensitive);
-        this.ipc.relay.recordSuccess();
-        return;
+        if (!readyAfterRead()) return;
       }
       // The original was refused, or we emptied the clipboard ourselves: there
       // is nothing to look at or report.
@@ -1224,7 +1217,6 @@ export class CaptureRelay {
           this.sensitiveRead = { key, generation: ownerGeneration, hashed: false, failures: 0, uncertain: false };
         const observation = this.sensitiveRead;
         const previousHash = this.sensitiveTextHash;
-        let identifiedInterrupted = false;
         // Delivery and text observation have separate lifetimes: a delivered
         // marker must not discard the remaining failed-read allowance.
         const target = privacy.reason === 'strict' ? null : textTransferTarget(boundedMimes)
@@ -1291,17 +1283,7 @@ export class CaptureRelay {
             if (this.selectionHandler !== null && uncertainSource?.generation === ownerGeneration
               && uncertainSource.key === key) this.liftUncertainText();
             const hash = secret.identityHash ?? secret.hash;
-            if (hash) {
-              this.rememberSensitiveText(hash, bound);
-              const reported = this.reportedInterruptedIdentity;
-              if (reported?.generation === ownerGeneration && reported.key === key) {
-                // The skip preceded the digest because a lock cancelled its read.
-                // Learning that identity completes the same observation.
-                this.sensitiveReported = key;
-                this.reportedInterruptedIdentity = null;
-                identifiedInterrupted = true;
-              }
-            }
+            if (hash) this.rememberSensitiveText(hash, bound);
           }
         }
         // No signal or format list can tell a second unreadable password from
@@ -1309,7 +1291,7 @@ export class CaptureRelay {
         if (this.selectionHandler === null && observation.uncertain) this.armUncertainText(ownerGeneration, key);
         // Without signals, the native identity distinguishes hinted copies
         // even while disconnected and even when their MIME names match.
-        if (this.selectionHandler === null && previousHash !== this.sensitiveTextHash && !identifiedInterrupted) this.sensitiveReported = null;
+        if (this.selectionHandler === null && previousHash !== this.sensitiveTextHash) this.sensitiveReported = null;
         if (this.sensitiveReported === key) {
           if (readyAfterRead()) this.ipc.relay.recordSuccess();
           return;
