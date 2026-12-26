@@ -39,7 +39,6 @@ use crate::window_rect::SHELL_CLASSES;
 const TAG: usize = 0x5248_4C44;
 const WM_RUN: u32 = WM_APP + 1;
 const WM_STOP: u32 = WM_APP + 2;
-const STOP_GRACE_MS: u32 = 5000;
 
 thread_local! {
     /// Owned by the hook thread; the callback runs on that thread too.
@@ -149,8 +148,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
 
     // The running delay: timer id and press number.
     let mut timer: Option<(usize, u64)> = None;
-    // Set once told to stop: the longest wait for the release of a hold that opened.
-    let mut grace: Option<usize> = None;
+    let mut stopping = false;
     let mut replay_reported = false;
     loop {
         // SAFETY: `msg` is writable. The hook callback runs inside this call.
@@ -165,7 +163,6 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
             break;
         }
         match msg.message {
-            WM_TIMER if Some(msg.wParam) == grace => break,
             WM_TIMER => {
                 if let Some((id, press)) = timer {
                     if msg.wParam == id {
@@ -175,8 +172,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 }
             }
             WM_STOP => {
-                // SAFETY: a thread timer without a callback.
-                grace = Some(unsafe { SetTimer(null_mut(), 0, STOP_GRACE_MS, None) });
+                stopping = true;
                 with_core(Core::stop);
             }
             _ => {}
@@ -222,16 +218,12 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 Action::ReleaseSwallowed => {}
             }
         }
-        // A failed grace timer would leave the loop waiting for ever.
-        if grace.is_some_and(|id| id == 0 || with_core(|core| core.owes_release()) != Some(true)) {
+        // Stop replays the press first, so even a late release has its press.
+        if stopping && with_core(|core| core.owes_release()) != Some(true) {
             break;
         }
     }
     kill(&mut timer);
-    if let Some(id) = grace {
-        // SAFETY: a timer of this thread.
-        unsafe { KillTimer(null_mut(), id) };
-    }
     // SAFETY: the hook installed above, removed once.
     if unsafe { UnhookWindowsHookEx(hook) } == 0 {
         // Windows had already removed it.

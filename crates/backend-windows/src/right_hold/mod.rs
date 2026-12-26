@@ -178,7 +178,7 @@ impl Core {
 
     /// A hold that opened still has a release to swallow.
     pub fn owes_release(&self) -> bool {
-        self.machine.state() == State::Opened
+        matches!(self.machine.state(), State::Opened { .. })
     }
 
     /// The window under the right press.
@@ -333,6 +333,32 @@ mod tests {
             ]
         );
         assert!(!core.owes_release());
+    }
+
+    #[test]
+    fn stop_hands_back_an_opened_hold_before_removing_the_hook() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        core.delay_elapsed(1);
+        actions(&mut core);
+        core.stop();
+        assert!(!core.accepting());
+        assert!(
+            !core.owes_release(),
+            "removal must not rely on a grace timer"
+        );
+        assert_eq!(
+            actions(&mut core),
+            [
+                Action::CancelDelay,
+                Action::Replay(
+                    ReplayKind::Press,
+                    vec![Step::MoveTo(AT), Step::Down(Button::Right)]
+                ),
+            ]
+        );
+        core.sent();
+        assert!(!core.mouse(UP, AT, Press::default()));
     }
 
     const UP: Input = Input::Up(Button::Right);
