@@ -4,6 +4,7 @@
 use uuid::Uuid;
 
 use crate::clip_sets::{Activation, Item};
+use crate::macro_text::visible_name;
 use crate::{ipc_bridge, keymap, popup, strings};
 
 use super::menu_ui::{Choice, Line, MenuClip};
@@ -368,7 +369,7 @@ impl PopupApp {
                         let Some(entry) = self.sets.groups().get(group) else {
                             continue;
                         };
-                        let text = format!("{} ({})", entry.name, entry.clips.len());
+                        let text = format!("{} ({})", visible_name(&entry.name), entry.clips.len());
                         let response = list_row(ui, is_selected, |ui, color| {
                             arrow(ui, open, color);
                             ui.add(
@@ -393,7 +394,7 @@ impl PopupApp {
                         let hint = strings::macro_hint(macros.contains(&id), hint);
                         hinted_row(ui, is_selected, hint.as_deref(), |ui, color| {
                             ui.add_space(ARROW_SLOT);
-                            row_text(ui, &name, color);
+                            row_text(ui, &visible_name(&name), color);
                         })
                     }
                 };
@@ -620,7 +621,8 @@ impl PopupApp {
         if !groups.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 for name in &groups {
-                    if ui.selectable_label(form.group == *name, name).clicked() {
+                    let chip = ui.selectable_label(form.group == *name, visible_name(name));
+                    if chip.clicked() {
                         form.group.clone_from(name);
                     }
                 }

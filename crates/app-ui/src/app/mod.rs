@@ -22,6 +22,8 @@ mod keep_ui;
 mod macro_ui;
 mod marks_ui;
 mod menu_ui;
+#[cfg(test)]
+mod name_tests;
 mod paste_as_ui;
 mod paste_methods_ui;
 #[cfg(test)]

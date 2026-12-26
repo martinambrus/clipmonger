@@ -13,11 +13,11 @@ use crate::strings;
 use crate::theme::ThemeMode;
 use crate::transfer_panel::{Permanents, Request};
 
-fn groups() -> Value {
+pub(super) fn groups() -> Value {
     json!({"groups": [{"name": "Work", "system": false, "count": 1}]})
 }
 
-fn popup() -> (PopupApp, mpsc::Receiver<UiCmd>) {
+pub(super) fn popup() -> (PopupApp, mpsc::Receiver<UiCmd>) {
     let (cmds, sent) = mpsc::channel();
     let (_events_tx, events) = mpsc::channel();
     let app = PopupApp::new(AppParts {
@@ -34,7 +34,7 @@ fn popup() -> (PopupApp, mpsc::Receiver<UiCmd>) {
     (app, sent)
 }
 
-fn frame(
+pub(super) fn frame(
     app: &mut PopupApp,
     ctx: &egui::Context,
     events: Vec<egui::Event>,
@@ -67,7 +67,12 @@ fn frame(
     texts
 }
 
-fn click(app: &mut PopupApp, ctx: &egui::Context, label: &str, button: egui::PointerButton) {
+pub(super) fn click(
+    app: &mut PopupApp,
+    ctx: &egui::Context,
+    label: &str,
+    button: egui::PointerButton,
+) {
     frame(app, ctx, Vec::new());
     let texts = frame(app, ctx, Vec::new());
     let at = texts
