@@ -8,6 +8,7 @@
 #[allow(unsafe_code)]
 mod hook;
 mod machine;
+mod shutdown;
 
 use std::collections::VecDeque;
 
@@ -115,6 +116,7 @@ pub(crate) struct Core {
     pending: VecDeque<Action>,
     accepting: bool,
     window: Option<i64>,
+    unseen_replay: usize,
 }
 
 impl Core {
@@ -124,6 +126,7 @@ impl Core {
             pending: VecDeque::new(),
             accepting: false,
             window: None,
+            unseen_replay: 0,
         }
     }
 
@@ -157,6 +160,18 @@ impl Core {
         self.pending.extend(actions);
     }
 
+    pub fn expect_replay(&mut self, count: usize) {
+        self.unseen_replay += count;
+    }
+
+    pub fn replay_seen(&mut self) {
+        self.unseen_replay = self.unseen_replay.saturating_sub(1);
+    }
+
+    pub fn unseen_replay(&self) -> usize {
+        self.unseen_replay
+    }
+
     pub fn sent(&mut self) {
         self.machine.sent();
     }
@@ -176,7 +191,7 @@ impl Core {
         self.pending.pop_front()
     }
 
-    /// A hold that opened still has a release to swallow.
+    /// A consumed hold keeps the hook swallowing until release or the stop grace expires.
     pub fn owes_release(&self) -> bool {
         matches!(self.machine.state(), State::Opened { .. })
     }
@@ -336,29 +351,21 @@ mod tests {
     }
 
     #[test]
-    fn stop_hands_back_an_opened_hold_before_removing_the_hook() {
+    fn stop_keeps_an_opened_hold_consumed_until_release() {
         let mut core = ready();
         press(&mut core, OTHER);
         core.delay_elapsed(1);
         actions(&mut core);
         core.stop();
         assert!(!core.accepting());
+        assert!(core.owes_release());
         assert!(
-            !core.owes_release(),
-            "removal must not rely on a grace timer"
+            actions(&mut core).is_empty(),
+            "the popup must receive no replayed press"
         );
-        assert_eq!(
-            actions(&mut core),
-            [
-                Action::CancelDelay,
-                Action::Replay(
-                    ReplayKind::Press,
-                    vec![Step::MoveTo(AT), Step::Down(Button::Right)]
-                ),
-            ]
-        );
-        core.sent();
-        assert!(!core.mouse(UP, AT, Press::default()));
+        assert!(core.mouse(UP, AT, Press::default()));
+        assert_eq!(actions(&mut core), [Action::ReleaseSwallowed]);
+        assert!(!core.owes_release());
     }
 
     const UP: Input = Input::Up(Button::Right);

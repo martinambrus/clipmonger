@@ -7,7 +7,7 @@ use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{channel, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipmonger_platform::types::PlatformHandle;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -24,8 +24,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, FindWindowExW, GetAncestor, GetCursorPos, GetMessageW, GetSystemMetrics,
     IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
     UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HC_ACTION, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SYSTEM_METRICS_INDEX, WH_MOUSE_LL, WM_APP,
+    PM_NOREMOVE, PM_REMOVE, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN,
+    SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SYSTEM_METRICS_INDEX, WH_MOUSE_LL, WM_APP,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
     XBUTTON2,
@@ -37,6 +37,7 @@ use crate::window_rect::SHELL_CLASSES;
 
 /// Marks the events the hook thread injects ("RHLD").
 const TAG: usize = 0x5248_4C44;
+const REPLAY_TAG: usize = TAG + 1;
 const WM_RUN: u32 = WM_APP + 1;
 const WM_STOP: u32 = WM_APP + 2;
 
@@ -52,8 +53,8 @@ fn with_core<T>(f: impl FnOnce(&mut Core) -> T) -> Option<T> {
         .flatten()
 }
 
-/// The installed hook. Dropping it hands back a held press, removes the hook
-/// and ends its thread.
+/// Dropping the hook hands back a pending press and waits for replay delivery
+/// or a consumed hold's release, within the shutdown limits.
 pub struct Hook {
     id: u32,
     thread: Option<JoinHandle<()>>,
@@ -148,19 +149,29 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
 
     // The running delay: timer id and press number.
     let mut timer: Option<(usize, u64)> = None;
-    let mut stopping = false;
+    let mut stopping: Option<Instant> = None;
     let mut replay_reported = false;
     loop {
-        // SAFETY: `msg` is writable. The hook callback runs inside this call.
-        let got = unsafe { GetMessageW(&raw mut msg, null_mut(), 0, 0) };
-        if got <= 0 {
-            if got < 0 {
-                events(Event::Failed {
-                    operation: "message_loop",
-                    class: "failed",
-                });
+        if stopping.is_some() {
+            // SAFETY: `msg` is writable. Peek also dispatches hook callbacks,
+            // even when there is no posted message to retrieve.
+            if unsafe { PeekMessageW(&raw mut msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
+                msg.message = WM_RUN;
+                thread::sleep(Duration::from_millis(1));
             }
-            break;
+        } else {
+            // SAFETY: `msg` is writable. The hook callback runs inside this call.
+            let got = unsafe { GetMessageW(&raw mut msg, null_mut(), 0, 0) };
+            if got <= 0 {
+                if got < 0 {
+                    events(Event::Failed {
+                        operation: "message_loop",
+                        class: "failed",
+                    });
+                }
+                // Quit must hand back pending input through the same pump.
+                msg.message = WM_STOP;
+            }
         }
         match msg.message {
             WM_TIMER => {
@@ -172,7 +183,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 }
             }
             WM_STOP => {
-                stopping = true;
+                stopping.get_or_insert_with(Instant::now);
                 with_core(Core::stop);
             }
             _ => {}
@@ -208,7 +219,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 Action::Open(at) => {
                     // This process then has the last input, so it may set the
                     // foreground window. A blocked one shows up there.
-                    inject(&[mouse_input(0, 0, 0, MOUSEEVENTF_MOVE)]);
+                    inject(&[mouse_input(0, 0, 0, MOUSEEVENTF_MOVE, TAG)]);
                     events(Event::Held(Held {
                         x: at.x,
                         y: at.y,
@@ -218,9 +229,18 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 Action::ReleaseSwallowed => {}
             }
         }
-        // Stop replays the press first, so even a late release has its press.
-        if stopping && with_core(|core| core.owes_release()) != Some(true) {
-            break;
+        if let Some(started) = stopping {
+            let (owes_release, unseen) =
+                with_core(|core| (core.owes_release(), core.unseen_replay())).unwrap_or_default();
+            if super::shutdown::ready(started.elapsed(), owes_release, unseen) {
+                if unseen > 0 && !replay_reported {
+                    events(Event::Failed {
+                        operation: "replay",
+                        class: "timeout",
+                    });
+                }
+                break;
+            }
         }
     }
     kill(&mut timer);
@@ -255,6 +275,7 @@ fn send(steps: &[Step]) -> bool {
         .into_iter()
         .map(|step| input(step, swapped))
         .collect();
+    with_core(|core| core.expect_replay(inputs.len()));
     inject(&inputs)
 }
 
@@ -269,7 +290,7 @@ fn inject(inputs: &[INPUT]) -> bool {
     unsafe { SendInput(count, inputs.as_ptr(), size) == count }
 }
 
-fn mouse_input(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
+fn mouse_input(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS, tag: usize) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -279,7 +300,7 @@ fn mouse_input(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
                 mouseData: data,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: TAG,
+                dwExtraInfo: tag,
             },
         },
     }
@@ -323,7 +344,7 @@ fn input(step: Step, swapped: bool) -> INPUT {
             }
         }
     };
-    mouse_input(dx, dy, data, flags)
+    mouse_input(dx, dy, data, flags, REPLAY_TAG)
 }
 
 fn decode(message: u32, data: u32) -> Option<Input> {
@@ -415,6 +436,10 @@ impl Desktop for Screen {
 /// Returns whether to swallow.
 fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
     // Our own replays and other programs' input pass, before anything is borrowed.
+    if event.dwExtraInfo == REPLAY_TAG {
+        with_core(Core::replay_seen);
+        return false;
+    }
     if event.dwExtraInfo == TAG || event.flags & LLMHF_INJECTED != 0 {
         return false;
     }

@@ -80,7 +80,7 @@ pub enum State {
     },
     /// Programs have the press.
     Passing,
-    /// No program has the press; keep its origin so stopping can hand it back.
+    /// The hold was consumed; no program should receive its press or release.
     Opened {
         origin: Point,
     },
@@ -212,11 +212,11 @@ impl Machine {
         self.outstanding = self.outstanding.saturating_sub(1);
     }
 
-    /// The hook is about to be removed: hand every withheld press back.
-    /// A release can arrive arbitrarily late, after any grace timer expires.
+    /// Hand back a press still waiting for its delay. An opened hold remains
+    /// consumed, so the hook must keep swallowing its release during shutdown.
     pub fn stop(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
-        if let State::Held { origin, .. } | State::Opened { origin } = self.state {
+        if let State::Held { origin, .. } = self.state {
             self.end_hold(press_steps(origin), &mut actions);
         }
         actions
@@ -658,7 +658,7 @@ mod tests {
 
     #[test]
     fn stopping_a_withheld_press_replays_before_an_early_release() {
-        for mut m in [held(), opened()] {
+        for mut m in [held()] {
             assert_eq!(
                 m.stop(),
                 vec![
@@ -683,7 +683,7 @@ mod tests {
 
     #[test]
     fn stopping_a_withheld_press_returns_it_before_hook_removal() {
-        for mut m in [held(), opened()] {
+        for mut m in [held()] {
             let actions = m.stop();
             assert_eq!(replayed(&actions), [Step::MoveTo(O), Step::Down(R)]);
             m.sent();
@@ -693,6 +693,15 @@ mod tests {
             assert_eq!(m.mouse(Input::Up(R), at(1, 1), false), pass());
             assert_eq!(m.state(), State::Idle);
         }
+    }
+
+    #[test]
+    fn stopping_an_opened_hold_with_a_lost_release_never_injects_a_press() {
+        let mut m = opened();
+        assert_eq!(m.stop(), Vec::<Action>::new());
+        assert!(matches!(m.state(), State::Opened { .. }));
+        assert_eq!(m.stop(), Vec::<Action>::new());
+        assert_eq!(m.outstanding, 0);
     }
 
     #[test]
