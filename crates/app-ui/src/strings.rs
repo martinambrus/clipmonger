@@ -2400,19 +2400,19 @@ pub fn counted<N: std::fmt::Display>(id: &str, count: N) -> String {
     i18n::plural(id, &count, one.unwrap_or_else(|| english(id))).replace("{count}", &count)
 }
 
-/// Translate known backend refusal details while preserving unknown diagnostics.
+/// Translate recognised backend refusal details; callers choose the fallback.
 #[must_use]
-pub fn paste_refusal(message: &str) -> String {
+pub fn paste_refusal(message: &str) -> Option<String> {
     for id in [
         "paste.macos_secure_input",
         "paste.macos_secure_clipboard",
         "paste.macos_accessibility_clipboard",
     ] {
         if message == english(id) || message.ends_with(&format!(": {}", english(id))) {
-            return text(id).to_string();
+            return Some(text(id).to_string());
         }
     }
-    message.to_string()
+    None
 }
 
 #[cfg(test)]
@@ -2498,7 +2498,7 @@ mod paste_refusal_tests {
     use super::*;
 
     #[test]
-    fn known_paste_refusals_use_the_catalog_and_unknown_details_survive() {
+    fn known_paste_refusals_use_the_catalog_and_unknown_details_are_unrecognised() {
         for id in [
             "paste.macos_secure_input",
             "paste.macos_secure_clipboard",
@@ -2506,10 +2506,10 @@ mod paste_refusal_tests {
         ] {
             assert_eq!(
                 paste_refusal(&format!("paste.execute: denied: {}", english(id))),
-                text(id)
+                Some(text(id).to_string())
             );
-            assert_eq!(paste_refusal(english(id)), text(id));
+            assert_eq!(paste_refusal(english(id)), Some(text(id).to_string()));
         }
-        assert_eq!(paste_refusal("unknown refusal"), "unknown refusal");
+        assert_eq!(paste_refusal("unknown refusal"), None);
     }
 }

@@ -78,7 +78,10 @@ name = "Skúška"
         ("paste.macos_secure_clipboard", "Vložte klip pomocou Cmd+V"),
     ] {
         let backend_message = format!("paste.execute: denied: {}", strings::english(id));
-        assert_eq!(strings::paste_refusal(&backend_message), translated);
+        assert_eq!(
+            strings::paste_refusal(&backend_message).as_deref(),
+            Some(translated)
+        );
     }
     assert_eq!(strings::text("no.such.id"), "no.such.id");
     assert_eq!(strings::counted("popup.results", 1), "1 výsledok");

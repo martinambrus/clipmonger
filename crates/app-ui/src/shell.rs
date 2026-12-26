@@ -366,7 +366,9 @@ impl Shell {
     fn on_bridge(&mut self, event: UiEvent) -> Vec<Effect> {
         match event {
             UiEvent::ShowPopup(push) => self.on_push(&push),
-            UiEvent::PasteFailed(message) => self.on_paste_failed(strings::paste_refusal(&message)),
+            UiEvent::PasteFailed(message) => {
+                self.on_paste_failed(strings::paste_refusal(&message).unwrap_or(message))
+            }
             UiEvent::PasteNotice(message) => {
                 if self.want.popup_open {
                     self.error = Some(message);
@@ -374,11 +376,13 @@ impl Shell {
                 Vec::new()
             }
             UiEvent::ExecFailed(_, error) => {
-                let message = if error.code == "unavailable" {
-                    strings::text("popup.paste_blocked").to_string()
-                } else {
-                    strings::paste_refusal(&error.message)
-                };
+                let message = strings::paste_refusal(&error.message).unwrap_or_else(|| {
+                    if matches!(error.code.as_str(), "unavailable" | "denied") {
+                        strings::text("popup.paste_blocked").to_string()
+                    } else {
+                        error.message
+                    }
+                });
                 self.on_paste_failed(message)
             }
             UiEvent::Error(message) => {
@@ -584,8 +588,9 @@ impl Shell {
     ///   open sequence, then the error line is `msg`; open: the error line is
     ///   `msg`, nothing else.
     /// - `Bridge(ExecFailed(_, error))`: the same as `PasteFailed`, with the
-    ///   text `popup.paste_blocked` for unavailable failures and
-    ///   the translated daemon detail for known paste refusals; other errors keep their message.
+    ///   translated daemon detail for known paste refusals, otherwise
+    ///   `popup.paste_blocked` for unavailable or denied failures; other
+    ///   errors keep their message.
     /// - `Bridge(Error(msg))`: the error line is `msg`.
     /// - `Bridge(Status(_))`: not offline. `Bridge(Offline(_))`: offline, error
     ///   line unchanged.
