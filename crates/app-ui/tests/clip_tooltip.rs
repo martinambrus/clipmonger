@@ -272,3 +272,26 @@ fn source_program_hidden_marks_are_written_out_in_the_tooltip() {
         assert!(!shown.contains(['\u{202e}', '\u{fe0f}']), "{shown:?}");
     }
 }
+
+#[test]
+fn unknown_format_hidden_marks_are_written_out_in_the_tooltip() {
+    for sets in [false, true] {
+        let facts = json!({"formats": [
+            "text/plain;charset=utf-8", "UTF8_STRING",
+            "application/x-custom\u{202e}name\n✔\u{fe0f}\u{200d}",
+            "application/x-custom\u{202e}name\n✔\u{fe0f}\u{200d}",
+            "application/x-ordinary"
+        ]});
+        let mut rig = Rig::new(sets, vec![row(1, "text", "format clip", &facts)]);
+        let shown = rig.hover("format clip");
+        assert!(
+            shown.contains(
+                "Formats: Text, application/x-custom<U+202E>name<U+000A>✔<U+FE0F><U+200D>, \
+                 application/x-ordinary"
+            ),
+            "sets={sets}: {shown:?}"
+        );
+        assert!(!shown.contains(['\u{202e}', '\u{fe0f}', '\u{200d}']));
+        assert_eq!(shown.matches("application/x-custom").count(), 1);
+    }
+}
