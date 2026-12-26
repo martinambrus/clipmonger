@@ -21,14 +21,26 @@ pub(crate) fn type_names() -> Result<TypeNames> {
 pub(crate) fn change_count() -> Result<isize> {
     #[cfg(test)]
     if session::active() {
-        return Ok(1);
+        return Ok(session::with(|s| s.clipboard_count));
     }
     unavailable()
 }
 pub(crate) fn types() -> Result<Vec<String>> {
     unavailable()
 }
-pub(crate) fn data(_uti: &str, _max: u64) -> Result<Option<Vec<u8>>> {
+pub(crate) fn data(uti: &str, _max: u64) -> Result<Option<Vec<u8>>> {
+    #[cfg(not(test))]
+    let _ = uti;
+    #[cfg(test)]
+    if session::active() {
+        return Ok(session::with(|s| {
+            s.clipboard.first().and_then(|item| {
+                item.iter()
+                    .find(|(uti_name, _)| uti_name == uti)
+                    .map(|(_, bytes)| bytes.clone())
+            })
+        }));
+    }
     unavailable()
 }
 pub(crate) fn string_utf8(_max: u64) -> Result<Option<Vec<u8>>> {
@@ -38,19 +50,43 @@ pub(crate) fn file_urls(_file_url_type: &str) -> Result<Vec<String>> {
     unavailable()
 }
 pub(crate) fn snapshot(_max_total: u64) -> Result<Vec<Item>> {
+    #[cfg(test)]
+    if session::active() {
+        return Ok(session::with(|s| s.clipboard.clone()));
+    }
     unavailable()
 }
 pub(crate) fn clear() -> Result<()> {
     unavailable()
 }
-pub(crate) fn write(_plan: &WritePlan) -> Result<isize> {
+pub(crate) fn write(plan: &WritePlan) -> Result<isize> {
+    #[cfg(not(test))]
+    let _ = plan;
     #[cfg(test)]
     if session::active() {
-        return Ok(1);
+        return Ok(session::with(|s| {
+            s.clipboard_count += 1;
+            s.clipboard = vec![plan.data.clone()];
+            if s.deny_after_write {
+                s.refuse_input = true;
+            }
+            s.clipboard_count
+        }));
     }
     unavailable()
 }
-pub(crate) fn restore(_items: &[Item]) -> Result<isize> {
+pub(crate) fn restore(items: &[Item]) -> Result<isize> {
+    #[cfg(not(test))]
+    let _ = items;
+    #[cfg(test)]
+    if session::active() {
+        return Ok(session::with(|s| {
+            s.restores += 1;
+            s.clipboard = items.to_vec();
+            s.clipboard_count += 1;
+            s.clipboard_count
+        }));
+    }
     unavailable()
 }
 pub(crate) fn access() -> PasteboardAccess {
@@ -140,6 +176,9 @@ pub(crate) fn ax_focused_window(_pid: i32) -> Result<Option<FocusedWindow>> {
         if session::with(|s| s.refuse_input) {
             return Err(Error::Internal("focused window unavailable".into()));
         }
+        if session::with(|s| s.query_fails) {
+            return Err(Error::Internal("no answer about the focused window".into()));
+        }
         return Ok(session::window());
     }
     unavailable()
@@ -154,6 +193,11 @@ pub(crate) mod session {
     #[allow(clippy::struct_excessive_bools)] // Independent session and input conditions.
     pub struct State {
         pub window: Option<u32>,
+        pub query_fails: bool,
+        pub clipboard_count: isize,
+        pub clipboard: Vec<Item>,
+        pub restores: usize,
+        pub deny_after_write: bool,
         pub change_on_window_check: bool,
         pub change_after_input: bool,
         pub change_after_left: usize,
