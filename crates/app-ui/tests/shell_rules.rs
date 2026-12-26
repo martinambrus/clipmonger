@@ -1490,11 +1490,11 @@ fn r10_exec_failed_reopens_the_popup_with_an_error() {
             open_seq(),
             &[open(true), no_ctx(), err(blocked)],
         ),
-        Case::new("closed: denied uses the blocked text", false).ev(
+        Case::new("closed: denied uses the daemon detail", false).ev(
             100,
             exec_failed("denied", "access refused"),
             open_seq(),
-            &[open(true), no_ctx(), err(blocked)],
+            &[open(true), no_ctx(), err("access refused")],
         ),
         Case::new("closed: backend uses the daemon message", false).ev(
             100,
@@ -2796,4 +2796,34 @@ fn transformed_pick_waits_for_confirmed_hide_and_keeps_transform() {
     );
     assert_eq!(shell.tick(10_000), Vec::<Effect>::new());
     assert!(!shell.desired().popup_open);
+}
+
+#[test]
+fn refusal_permanent_denied_keeps_the_daemon_detail() {
+    run(vec![Case::new("denied explains the refused paste", false)
+        .ev(
+            100,
+            exec_failed("denied", "manual paste detail"),
+            open_seq(),
+            &[open(true), no_ctx(), err("manual paste detail")],
+        )]);
+}
+
+#[test]
+fn refusal_permanent_denied_uses_the_catalog() {
+    let id = "paste.macos_accessibility_clipboard";
+    let detail = format!(
+        "paste.execute: denied: {}",
+        clipmonger_app_ui::strings::english(id)
+    );
+    run(vec![Case::new(
+        "denied uses the known catalog entry",
+        false,
+    )
+    .ev(
+        100,
+        exec_failed("denied", &detail),
+        open_seq(),
+        &[open(true), no_ctx(), err(text(id))],
+    )]);
 }
