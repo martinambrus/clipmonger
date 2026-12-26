@@ -24,7 +24,6 @@ export class PollDiff {
     visibleText = new WeakMap();
     lastObservation = null;
     selfWriteExpiry = 0;
-    selfWriteFingerprint = '';
     reading = false;
     denylist;
     maxBytes;
@@ -85,10 +84,8 @@ export class PollDiff {
         const include = visibleText && !textDropped && this.officePictures(focusedAppId);
         return { include, discard: office && (textDropped || (visibleText && !include)) };
     }
-    /** Register a paste-assist write; polling echoes end at different content or the TTL. */
+    /** Register a paste-assist self-write so the next poll of the same content is ignored (one-shot, 5 s TTL). */
     markSelfWrite(offers, nowMs) {
-        // Our write replaces the last captured copy even when its echo is never polled.
-        this.forget();
         const wanted = this.selectedOffers(offers).filter((offer) => !officeDocumentOffer(offer.mime));
         // Keep only identities and exact sizes, never another copy of paste bytes.
         this.selfWriteOffers = wanted.map((offer) => ({ mime: offer.mime,
@@ -168,17 +165,11 @@ export class PollDiff {
     decide(input) {
         const { offers, focusedAppId = null, nowMs } = input;
         const preflight = this.preflight(offers.map((offer) => offer.mime), focusedAppId);
-        if (preflight) {
-            if (input.ownerGeneration === undefined)
-                this.forget();
+        if (preflight)
             return preflight;
-        }
         if (offers.length === 0 || offers.some((offer) => offer.sizeHint !== undefined &&
-            (!Number.isSafeInteger(offer.sizeHint) || offer.sizeHint < 0))) {
-            if (input.ownerGeneration === undefined)
-                this.forget();
+            (!Number.isSafeInteger(offer.sizeHint) || offer.sizeHint < 0)))
             return { kind: 'Ignore', reason: 'empty' };
-        }
         const selected = this.selectedOffers(offers);
         const wanted = selected.filter((offer) => !officeDocumentOffer(offer.mime));
         const officeMarkers = selected.filter((offer) => officeDocumentOffer(offer.mime));
@@ -210,22 +201,12 @@ export class PollDiff {
                 !withinCap(offer.bytes?.length ?? offer.sizeHint ?? 0, this.maxBytes)));
         const fp = genuineDrop && input.ownerGeneration !== undefined
             ? `${contentFp}|owner:${input.ownerGeneration}` : contentFp;
-        if (this.selfWriteFingerprint) {
-            if (input.ownerGeneration === undefined && nowMs <= this.selfWriteExpiry && fp === this.selfWriteFingerprint)
-                return { kind: 'Ignore', reason: 'no-change' };
-            this.selfWriteFingerprint = '';
-        }
         if (this.selfWriteOffers.length > 0) {
             const selfWrite = nowMs <= this.selfWriteExpiry && this.sameCopyMetadata(wanted, this.selfWriteOffers);
-            if (selfWrite || nowMs > this.selfWriteExpiry || input.ownerGeneration === undefined)
+            if (selfWrite || nowMs > this.selfWriteExpiry)
                 this.selfWriteOffers = [];
-            if (selfWrite) {
-                // Without notifications repeated polls are echoes, until other content
-                // or the TTL makes the same bytes eligible as a new copy again.
-                if (input.ownerGeneration === undefined)
-                    this.selfWriteFingerprint = fp;
+            if (selfWrite)
                 return { kind: 'Ignore', reason: 'self-write' };
-            }
         }
         const previous = this.lastObservation;
         // Moving the cap below stored content changes the probe, not the copy.
@@ -293,9 +274,9 @@ export class PollDiff {
         this.lastFingerprint = decision.fingerprint;
         this.lastObservation = this.observations.get(decision) ?? null;
     }
-    /** The observed copy is gone: the same content copied again is new. */
-    forget() { this.lastFingerprint = ''; this.lastObservation = null; this.selfWriteOffers = []; this.selfWriteFingerprint = ''; }
-    reset() { this.forget(); this.reading = false; }
+    /** The last copy's owner is gone: the same content copied again is new. */
+    forget() { this.lastFingerprint = ''; this.lastObservation = null; }
+    reset() { this.lastFingerprint = ''; this.selfWriteOffers = []; this.lastObservation = null; this.reading = false; }
 }
 /** Document markers distinguish an Office selection picture from copied content. */
 export function officeDocumentOffer(mime) {
