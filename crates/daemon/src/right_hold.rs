@@ -9,7 +9,7 @@ use std::any::Any;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clipmonger_backend_windows::right_hold::{Event, Fronted};
 use clipmonger_core::config::PopupConfig;
@@ -134,6 +134,28 @@ impl DaemonState {
     }
 }
 
+/// Keep missing-input diagnostics bounded even when another hook eats every replay.
+#[derive(Default)]
+struct ReplayWarnings {
+    last: Option<Instant>,
+    pending: usize,
+}
+
+impl ReplayWarnings {
+    fn record(&mut self, count: usize, now: Instant) -> Option<usize> {
+        self.pending = self.pending.saturating_add(count);
+        if self.pending == 0
+            || self
+                .last
+                .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(60))
+        {
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.pending))
+    }
+}
+
 /// Until told to stop. The thread only waits for messages: no timer, no
 /// wake-ups.
 fn run(
@@ -145,6 +167,7 @@ fn run(
     fire: impl Fn(&DaemonState, (i32, i32), Option<i64>),
 ) {
     let mut settings = Settings::default();
+    let mut replay_warnings = ReplayWarnings::default();
     let mut hook: Option<Guard> = None;
     while let Ok(message) = inbox.recv() {
         match message {
@@ -183,7 +206,9 @@ fn run(
             }
             Message::Hook(Event::Held(_)) => {}
             Message::Hook(Event::ReplayUnseen { count }) => {
-                warn_count("right_hold.replay_unseen", count);
+                if let Some(count) = replay_warnings.record(count, Instant::now()) {
+                    warn_count("right_hold.replay_unseen", count);
+                }
             }
             Message::Hook(Event::ReplayBlocked { count }) => {
                 warn_count("right_hold.replay_blocked", count);
@@ -231,12 +256,26 @@ mod tests {
         runtime_log::init_global(&dir, Role::Daemon).unwrap();
         let (events, inbox) = std::sync::mpsc::channel();
         events.send(Message::Hook(event)).unwrap();
+        if name == "right_hold.replay_unseen" {
+            // Reconfiguring the hook must not reset the warning latch.
+            for enabled in [true, false, true] {
+                events
+                    .send(Message::Settings(Settings {
+                        enabled,
+                        delay: Duration::from_millis(400),
+                    }))
+                    .unwrap();
+                events
+                    .send(Message::Hook(Event::ReplayUnseen { count: 11 }))
+                    .unwrap();
+            }
+        }
         events.send(Message::Stop).unwrap();
         run(
             &inbox,
             &events,
             &Weak::new(),
-            Box::new(|_, _| panic!("no hook requested")),
+            Box::new(|_, _| Ok(Box::new(()))),
             Box::new(|_| panic!("no window requested")),
             |_, _, _| panic!("no popup requested"),
         );
@@ -296,6 +335,37 @@ mod tests {
             Event::IntegrityUnknown { count: 1 },
             "right_hold.integrity_unknown",
             1,
+        );
+    }
+    #[test]
+    fn replay_unseen_warnings_are_latched_for_a_minute_and_count_suppressed_input() {
+        let now = Instant::now();
+        let mut warnings = ReplayWarnings::default();
+        assert_eq!(warnings.record(0, now), None);
+        assert_eq!(warnings.record(2, now), Some(2));
+        for (seconds, count) in [(0, 3), (10, 5), (59, 7)] {
+            assert_eq!(
+                warnings.record(count, now + Duration::from_secs(seconds)),
+                None
+            );
+        }
+        assert_eq!(warnings.record(1, now + Duration::from_secs(60)), Some(16));
+        assert_eq!(warnings.record(4, now + Duration::from_secs(119)), None);
+        assert_eq!(warnings.record(0, now + Duration::from_secs(120)), Some(4));
+        assert_eq!(warnings.record(0, now + Duration::from_secs(180)), None);
+        assert_eq!(warnings.record(1, now + Duration::from_secs(180)), Some(1));
+    }
+
+    #[test]
+    fn suppressed_replay_warning_counts_saturate_without_overflow() {
+        let now = Instant::now();
+        let mut warnings = ReplayWarnings::default();
+        assert_eq!(warnings.record(1, now), Some(1));
+        assert_eq!(warnings.record(usize::MAX, now), None);
+        assert_eq!(warnings.record(2, now), None);
+        assert_eq!(
+            warnings.record(1, now + Duration::from_secs(60)),
+            Some(usize::MAX)
         );
     }
 }
