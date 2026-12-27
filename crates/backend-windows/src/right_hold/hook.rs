@@ -5,12 +5,15 @@
 use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use clipmonger_platform::types::PlatformHandle;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GetLastError, SetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -23,22 +26,23 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, FindWindowExW, GetAncestor, GetCursorPos, GetMessageW, GetSystemMetrics,
     IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-    UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HC_ACTION, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, PM_REMOVE, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN,
-    SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SYSTEM_METRICS_INDEX, WH_MOUSE_LL, WM_APP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
-    XBUTTON2,
+    UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HC_ACTION, LLMHF_INJECTED,
+    LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_REMOVE, SM_CXDRAG,
+    SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN, SM_SWAPBUTTON, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SYSTEM_METRICS_INDEX, WH_MOUSE_LL, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
 };
 
 use super::machine::{absolute, physical, place, Action, Button, Input, Point, ReplayKind, Step};
 use super::shutdown::{Message, Read};
-use super::{Core, Desktop, Event, Fronted, Held};
+use super::{trace, trace_windows, Core, Desktop, Event, Fronted, Held};
 use crate::window_rect::SHELL_CLASSES;
 
 /// Marks the events the hook thread injects ("RHLD").
 const TAG: usize = 0x5248_4C44;
 const REPLAY_TAG: usize = TAG + 1;
+static BATCH: AtomicU64 = AtomicU64::new(1);
 const WM_RUN: u32 = WM_APP + 1;
 const WM_STOP: u32 = WM_APP + 2;
 
@@ -158,6 +162,8 @@ fn read_message(msg: &mut MSG, stopping: bool, events: &impl Fn(Event)) -> Messa
     )
 }
 
+// Keep the diagnostic points beside the original shutdown control flow.
+#[allow(clippy::too_many_lines)]
 fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static str>>) {
     crate::pointer::init_thread();
     // SAFETY: MSG is plain data, valid when zeroed.
@@ -175,6 +181,12 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
     let module = unsafe { GetModuleHandleW(null()) };
     // SAFETY: `callback` has the hook signature and lives as long as the program.
     let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(callback), module, 0) };
+    trace::record(format_args!(
+        "event=hook_install hwnd={:#x} error={}",
+        hook as usize,
+        // SAFETY: reads thread-local error immediately after the install call.
+        unsafe { GetLastError() }
+    ));
     if hook.is_null() {
         let _ = ready.send(Err("refused"));
         return;
@@ -186,8 +198,19 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
     let mut timer: Option<(usize, u64)> = None;
     let mut stopping: Option<Instant> = None;
     let mut replay_reported = false;
+    let mut wait_started = false;
     loop {
-        match read_message(&mut msg, stopping.is_some(), events) {
+        let was_stopping = stopping.is_some();
+        let message = read_message(&mut msg, was_stopping, events);
+        if was_stopping {
+            with_core(|core| {
+                core.trace_state(format_args!(
+                    "event=wait_wake message={message:?} elapsed_us={}",
+                    stopping.map_or(0, |started| started.elapsed().as_micros())
+                ));
+            });
+        }
+        match message {
             Message::Timer(elapsed_id) => {
                 if let Some((id, press)) = timer {
                     if elapsed_id == id {
@@ -197,6 +220,8 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 }
             }
             Message::Stop => {
+                with_core(|core| core.trace_state(format_args!("event=hook_stop_notice")));
+                trace_windows::snapshot("hook.stop_notice", None);
                 stopping.get_or_insert_with(Instant::now);
                 with_core(|core| core.stop_on(&Screen));
             }
@@ -234,7 +259,11 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 Action::Open(at) => {
                     // This process then has the last input, so it may set the
                     // foreground window. A blocked one shows up there.
-                    inject(&[mouse_input(0, 0, 0, MOUSEEVENTF_MOVE, TAG)]);
+                    inject(
+                        &[mouse_input(0, 0, 0, MOUSEEVENTF_MOVE, TAG)],
+                        BATCH.fetch_add(1, Ordering::Relaxed),
+                        "open",
+                    );
                     events(Event::Held(Held {
                         x: at.x,
                         y: at.y,
@@ -245,9 +274,34 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
             }
         }
         if let Some(started) = stopping {
+            if !wait_started {
+                wait_started = true;
+                with_core(|core| {
+                    core.trace_state(format_args!(
+                        "event=wait_start replay_wait_us={} release_grace_us={} elapsed_us={}",
+                        super::shutdown::REPLAY_WAIT.as_micros(),
+                        super::shutdown::RELEASE_GRACE.as_micros(),
+                        started.elapsed().as_micros()
+                    ));
+                });
+            }
             let (owes_release, unseen) =
                 with_core(|core| (core.owes_release(), core.unseen_replay())).unwrap_or_default();
             if super::shutdown::ready(started.elapsed(), owes_release, unseen) {
+                let result = if owes_release {
+                    "release_grace_timeout"
+                } else if unseen > 0 {
+                    "replay_timeout"
+                } else {
+                    "complete"
+                };
+                with_core(|core| {
+                    core.trace_state(format_args!(
+                        "event=wait_end result={result} elapsed_us={}",
+                        started.elapsed().as_micros()
+                    ));
+                });
+                trace_windows::snapshot("wait.end", None);
                 if unseen > 0 && !replay_reported {
                     events(Event::Failed {
                         operation: "replay",
@@ -260,7 +314,15 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
     }
     kill(&mut timer);
     // SAFETY: the hook installed above, removed once.
-    if unsafe { UnhookWindowsHookEx(hook) } == 0 {
+    let removed = unsafe { UnhookWindowsHookEx(hook) };
+    // SAFETY: reads the error immediately after the unhook call.
+    let error = unsafe { GetLastError() };
+    with_core(|core| {
+        core.trace_state(format_args!(
+            "event=hook_uninstall result={removed} error={error}"
+        ));
+    });
+    if removed == 0 {
         // Windows had already removed it.
         events(Event::Failed {
             operation: "remove",
@@ -286,7 +348,11 @@ fn pointer() -> Option<Point> {
 /// point where it happened.
 fn send(kind: ReplayKind, steps: &[Step]) -> bool {
     let swapped = metric(SM_SWAPBUTTON) != 0;
-    let placed = place(steps, pointer());
+    let cursor = pointer();
+    let batch = BATCH.fetch_add(1, Ordering::Relaxed);
+    trace_steps(batch, "requested", kind, steps, cursor);
+    let placed = place(steps, cursor);
+    trace_steps(batch, "placed", kind, &placed, cursor);
     let inputs: Vec<INPUT> = placed
         .iter()
         .copied()
@@ -295,21 +361,78 @@ fn send(kind: ReplayKind, steps: &[Step]) -> bool {
     super::replay(
         inputs.len(),
         |progress| {
-            with_core(|core| core.replay_progress(kind, &placed, progress));
+            with_core(|core| {
+                core.replay_progress(kind, &placed, progress);
+                core.trace_state(format_args!(
+                    "event=replay_progress batch={batch} kind={kind:?} progress={progress:?}"
+                ));
+            });
         },
-        || inject(&inputs),
+        || inject(&inputs, batch, "replay"),
     )
 }
 
-fn inject(inputs: &[INPUT]) -> usize {
+fn trace_steps(
+    batch: u64,
+    stage: &'static str,
+    kind: ReplayKind,
+    steps: &[Step],
+    cursor: Option<Point>,
+) {
+    if !trace::active() {
+        return;
+    }
+    trace::record(format_args!(
+        "event=replay_build batch={batch} stage={stage} kind={kind:?} count={} cursor={cursor:?}",
+        steps.len()
+    ));
+    let mut at = cursor;
+    for (index, step) in steps.iter().enumerate() {
+        if let Step::MoveTo(to) = step {
+            at = Some(*to);
+        }
+        trace::record(format_args!("event=replay_step batch={batch} stage={stage} kind={kind:?} index={index} step={step:?} point={at:?}"));
+        if stage == "placed" && matches!(step, Step::Down(_)) {
+            trace_windows::snapshot("replay.press_target", at);
+        }
+    }
+}
+
+fn inject(inputs: &[INPUT], batch: u64, reason: &'static str) -> usize {
     let (Ok(count), Ok(size)) = (
         u32::try_from(inputs.len()),
         i32::try_from(size_of::<INPUT>()),
     ) else {
         return 0;
     };
+    let tracing = trace::active();
+    if tracing {
+        for (index, input) in inputs.iter().enumerate() {
+            // SAFETY: this module only builds INPUT_MOUSE values.
+            let mouse = unsafe { input.Anonymous.mi };
+            trace::record(format_args!("event=send_input_item batch={batch} index={index} dx={} dy={} data={} flags={:#x} extra={:#x} replay_marker={}",
+                mouse.dx, mouse.dy, mouse.mouseData, mouse.dwFlags, mouse.dwExtraInfo, mouse.dwExtraInfo == REPLAY_TAG));
+        }
+        trace_windows::snapshot("send_input.before", None);
+        with_core(|core| {
+            core.trace_state(format_args!(
+                "event=send_input_begin batch={batch} reason={reason} count={count} cursor={:?}",
+                pointer()
+            ));
+        });
+        // SAFETY: reset this thread's diagnostic error before SendInput.
+        unsafe { SetLastError(0) };
+    }
     // SAFETY: `inputs` holds `count` initialised elements of the size given.
     let sent = unsafe { SendInput(count, inputs.as_ptr(), size) };
+    // SAFETY: read before any subsequent Win32 query can overwrite it.
+    let error = unsafe { GetLastError() };
+    if tracing {
+        with_core(|core| {
+            core.trace_state(format_args!("event=send_input_end batch={batch} reason={reason} requested={count} returned={sent} error={error} cursor={:?}", pointer()));
+        });
+        trace_windows::snapshot("send_input.after", None);
+    }
     usize::try_from(sent).unwrap_or_default()
 }
 
@@ -457,7 +580,7 @@ impl Desktop for Screen {
 }
 
 /// Returns whether to swallow.
-fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
+fn handle_inner(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
     // Our own replays are counted, and all injected input passes.
     if event.dwExtraInfo == REPLAY_TAG
         || event.dwExtraInfo == TAG
@@ -482,6 +605,29 @@ fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
         swallow
     })
     .unwrap_or(false)
+}
+
+fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
+    let swallow = handle_inner(message, event);
+    if trace::active() {
+        let input = decode(message, event.mouseData);
+        let state = with_core(|core| core.snapshot());
+        trace::record(format_args!("event=ll_mouse message={message:#x} input={input:?} point=({}, {}) flags={:#x} injected={} lower_il_injected={} extra={:#x} replay_marker={} open_marker={} disposition={} core={state:?}",
+            event.pt.x, event.pt.y, event.flags, event.flags & LLMHF_INJECTED != 0,
+            event.flags & LLMHF_LOWER_IL_INJECTED != 0, event.dwExtraInfo,
+            event.dwExtraInfo == REPLAY_TAG, event.dwExtraInfo == TAG,
+            if swallow { "swallow" } else { "pass" }));
+        if matches!(input, Some(Input::Down(_))) {
+            trace_windows::snapshot(
+                "ll.press",
+                Some(Point {
+                    x: event.pt.x,
+                    y: event.pt.y,
+                }),
+            );
+        }
+    }
+    swallow
 }
 
 unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

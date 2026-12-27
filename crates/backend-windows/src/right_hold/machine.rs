@@ -110,6 +110,16 @@ impl Machine {
         self.state
     }
 
+    fn transition(&mut self, to: State, reason: &'static str) {
+        if self.state != to {
+            super::trace::record(format_args!(
+                "event=transition from={:?} to={to:?} reason={reason}",
+                self.state
+            ));
+        }
+        self.state = to;
+    }
+
     /// `may_hold` is read for a right press only: the feature is on and nothing is full screen.
     pub fn mouse(&mut self, input: Input, at: Point, may_hold: bool) -> Decision {
         let mut actions = Vec::new();
@@ -129,21 +139,24 @@ impl Machine {
                 self.origin = at;
                 if may_hold {
                     self.presses += 1;
-                    self.state = State::Held {
-                        press: self.presses,
-                        origin: at,
-                    };
+                    self.transition(
+                        State::Held {
+                            press: self.presses,
+                            origin: at,
+                        },
+                        "mouse.right_down.hold",
+                    );
                     actions.push(Action::StartDelay(self.presses));
                     true
                 } else {
-                    self.state = State::Passing;
+                    self.transition(State::Passing, "mouse.right_down.pass");
                     self.forward(input, at, &mut actions)
                 }
             }
             (State::Held { origin, .. }, Input::Up(Button::Right)) => {
                 let mut steps = press_steps(origin);
                 steps.extend([Step::MoveTo(at), Step::Up(Button::Right)]);
-                self.state = State::Idle;
+                self.transition(State::Idle, "mouse.right_up");
                 actions.push(Action::CancelDelay);
                 self.replay(ReplayKind::Click, steps, &mut actions);
                 true
@@ -155,22 +168,22 @@ impl Machine {
                     // Passed on, this move would reach programs before the press does.
                     let mut steps = press_steps(origin);
                     steps.push(Step::MoveTo(at));
-                    self.end_hold(steps, &mut actions);
+                    self.end_hold(steps, &mut actions, "mouse.move.drag");
                 }
                 far
             }
             (State::Held { origin, .. }, Input::Down(_) | Input::Wheel { .. }) => {
                 let mut steps = press_steps(origin);
                 steps.extend(step(input).into_iter().flat_map(|s| [Step::MoveTo(at), s]));
-                self.end_hold(steps, &mut actions);
+                self.end_hold(steps, &mut actions, "mouse.other_down_or_wheel");
                 true
             }
             (State::Passing, Input::Up(Button::Right)) => {
-                self.state = State::Idle;
+                self.transition(State::Idle, "mouse.right_up");
                 self.forward(input, at, &mut actions)
             }
             (State::Opened { .. }, Input::Up(Button::Right)) => {
-                self.state = State::Idle;
+                self.transition(State::Idle, "mouse.right_up");
                 actions.push(Action::ReleaseSwallowed);
                 true
             }
@@ -187,7 +200,7 @@ impl Machine {
                 press: held,
                 origin,
             } if held == press => {
-                self.state = State::Opened { origin };
+                self.transition(State::Opened { origin }, "delay_elapsed");
                 vec![Action::Open(origin)]
             }
             _ => Vec::new(),
@@ -199,11 +212,11 @@ impl Machine {
     pub fn abandon(&mut self) -> Vec<Action> {
         match self.state {
             State::Held { .. } => {
-                self.state = State::Idle;
+                self.transition(State::Idle, "abandon");
                 vec![Action::CancelDelay]
             }
             State::Opened { .. } => {
-                self.state = State::Idle;
+                self.transition(State::Idle, "abandon");
                 Vec::new()
             }
             State::Idle | State::Passing => Vec::new(),
@@ -223,7 +236,7 @@ impl Machine {
     /// A replayed press was refused and its physical release is still due.
     pub fn consume_press(&mut self, origin: Point) {
         if self.state == State::Passing {
-            self.state = State::Opened { origin };
+            self.transition(State::Opened { origin }, "consume_refused_press");
         }
     }
 
@@ -238,13 +251,13 @@ impl Machine {
     pub fn stop(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
         if let State::Held { origin, .. } = self.state {
-            self.end_hold(press_steps(origin), &mut actions);
+            self.end_hold(press_steps(origin), &mut actions, "stop");
         }
         actions
     }
 
-    fn end_hold(&mut self, steps: Vec<Step>, actions: &mut Vec<Action>) {
-        self.state = State::Passing;
+    fn end_hold(&mut self, steps: Vec<Step>, actions: &mut Vec<Action>, reason: &'static str) {
+        self.transition(State::Passing, reason);
         actions.push(Action::CancelDelay);
         self.replay(ReplayKind::Press, steps, actions);
     }

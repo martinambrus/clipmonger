@@ -91,6 +91,12 @@ impl DaemonState {
         #[cfg(windows)]
         {
             use clipmonger_backend_windows::right_hold::{bring_to_front, install};
+            let profile = self.profile_dir.lock().ok().map(|dir| dir.clone());
+            if let Some(profile) = profile.filter(|dir| !dir.as_os_str().is_empty()) {
+                if clipmonger_backend_windows::right_hold::trace::init(&profile).is_err() {
+                    warn("right_hold.failed", "trace", "unavailable");
+                }
+            }
             self.start_right_hold_with(
                 Box::new(|delay, events| {
                     install(delay, events).map(|hook| Box::new(hook) as Guard)
@@ -105,7 +111,10 @@ impl DaemonState {
 
     /// Remove the hook for good, handing back a held press first.
     pub fn stop_right_hold(&self) {
+        #[cfg(windows)]
+        clipmonger_backend_windows::right_hold::stop_notice("daemon.stop");
         self.right_hold.stop();
+        clipmonger_backend_windows::right_hold::trace::flush();
     }
 
     pub(crate) fn start_right_hold_with(
@@ -154,9 +163,14 @@ fn run(
                 if next == settings {
                     continue;
                 }
+                #[cfg(windows)]
+                if settings.enabled && !next.enabled {
+                    clipmonger_backend_windows::right_hold::stop_notice("settings.right_hold.off");
+                }
                 settings = next;
                 // The old hook goes first: there are never two.
                 hook = None;
+                clipmonger_backend_windows::right_hold::trace::flush();
                 if !settings.enabled {
                     continue;
                 }

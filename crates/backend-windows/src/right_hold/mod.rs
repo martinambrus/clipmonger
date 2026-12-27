@@ -9,6 +9,10 @@
 mod hook;
 mod machine;
 mod shutdown;
+pub mod trace;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod trace_windows;
 
 use std::collections::VecDeque;
 
@@ -16,6 +20,8 @@ use machine::{physical, Action, Button, Input, Machine, Point, ReplayKind, State
 
 #[cfg(windows)]
 pub use hook::{bring_to_front, install, Hook};
+#[cfg(windows)]
+pub use trace_windows::stop_notice;
 
 /// A right press held long enough.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +116,7 @@ pub(crate) fn look(desktop: &impl Desktop, at: Point) -> Press {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum ReplayProgress {
     Expected(usize),
     Finished(usize),
@@ -136,6 +142,26 @@ pub(crate) struct Core {
     window: Option<i64>,
     unseen_replay: usize,
     consumed: Vec<Button>,
+}
+
+#[cfg(windows)]
+pub(super) struct Snapshot {
+    owes_release: bool,
+    unseen_replay: usize,
+    accepting: bool,
+    machine: State,
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Core")
+            .field("owes_release", &self.owes_release)
+            .field("unseen_replay", &self.unseen_replay)
+            .field("accepting", &self.accepting)
+            .field("machine", &self.machine)
+            .finish()
+    }
 }
 
 impl Core {
@@ -320,6 +346,21 @@ impl Core {
     /// A consumed hold keeps the hook swallowing until release or the stop grace expires.
     pub fn owes_release(&self) -> bool {
         matches!(self.machine.state(), State::Opened { .. }) || !self.consumed.is_empty()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            owes_release: self.owes_release(),
+            unseen_replay: self.unseen_replay(),
+            accepting: self.accepting,
+            machine: self.machine.state(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn trace_state(&self, event: std::fmt::Arguments<'_>) {
+        trace::record(format_args!("{event} core={:?}", self.snapshot()));
     }
 
     /// The window under the right press.
