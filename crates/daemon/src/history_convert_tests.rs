@@ -650,6 +650,13 @@ fn turning_off_encryption_while_a_keychain_read_is_pending_keeps_plain_history()
         json!({"passphrase": PASSPHRASE}),
     );
     assert_eq!(last["ok"], true);
+    // The keychain entry and its marker go on a thread of their own after the
+    // conversion has ended.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while dir.join(KEYCHAIN_MARKER).exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!dir.join(KEYCHAIN_MARKER).exists());
     let before = files(&dir);
 
     go.send(()).unwrap();
