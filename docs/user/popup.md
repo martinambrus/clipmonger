@@ -42,6 +42,7 @@ choose is pasted into the window there. A short right-click still opens the
 normal menu, and dragging with the right button works as before. Holding does
 nothing over a window that runs as administrator or while a full-screen window
 is in front.
+Holding is not used while an administrator window has focus.
 
 ## Where it appears
 
