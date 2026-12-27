@@ -169,7 +169,6 @@ pub(super) trait Runtime {
     fn now(&self) -> Instant;
     fn start_delay(&self, delay: u32) -> usize;
     fn cancel_delay(&self, id: usize);
-    fn elapsed(&self, press: u64);
     fn send(&self, kind: ReplayKind, steps: &[Step]) -> bool;
     fn grant_foreground(&self);
 }
@@ -185,7 +184,7 @@ pub(super) fn drive(delay: u32, runtime: &impl Runtime, events: &impl Fn(Event))
                 if let Some((id, press)) = timer {
                     if elapsed_id == id {
                         cancel_delay(runtime, &mut timer);
-                        runtime.elapsed(press);
+                        runtime.core(|core| core.delay_elapsed_on(runtime.desktop(), press));
                     }
                 }
             }
@@ -476,6 +475,12 @@ mod tests {
         }
     }
 
+    enum Script {
+        Message(Message),
+        Focus(bool),
+        Release,
+    }
+
     struct Harness {
         core: RefCell<Core>,
         screen: Screen,
@@ -484,6 +489,10 @@ mod tests {
         advance: Duration,
         send_after: Duration,
         release_on_poll: bool,
+        script: RefCell<std::collections::VecDeque<Script>>,
+        observe_injected: bool,
+        delivered: RefCell<Vec<Step>>,
+        opened: Cell<usize>,
         reads: RefCell<Vec<(bool, bool)>>,
         sends: Cell<usize>,
         cancelled: RefCell<Vec<usize>>,
@@ -501,6 +510,10 @@ mod tests {
                 advance,
                 send_after: Duration::ZERO,
                 release_on_poll: false,
+                script: RefCell::new(std::collections::VecDeque::new()),
+                observe_injected: false,
+                delivered: RefCell::new(Vec::new()),
+                opened: Cell::new(0),
                 reads: RefCell::new(Vec::new()),
                 sends: Cell::new(0),
                 cancelled: RefCell::new(Vec::new()),
@@ -528,9 +541,28 @@ mod tests {
         fn read(&self, polling: (bool, bool), events: &impl Fn(Event)) -> Message {
             self.reads.borrow_mut().push(polling);
             assert!(
-                self.reads.borrow().len() <= 4,
+                self.reads.borrow().len() <= 12,
                 "receipt lifecycle must make progress without posted messages"
             );
+            if let Some(step) = self.script.borrow_mut().pop_front() {
+                return match step {
+                    Script::Message(message) => message,
+                    Script::Focus(blocked) => {
+                        self.screen.0.set(blocked);
+                        Message::Run
+                    }
+                    Script::Release => {
+                        if !self.core.borrow_mut().mouse_on(
+                            &self.screen,
+                            super::super::Input::Up(Button::Right),
+                            Point::default(),
+                        ) {
+                            self.delivered.borrow_mut().push(Step::Up(Button::Right));
+                        }
+                        Message::Run
+                    }
+                };
+            }
             pump(
                 polling,
                 &mut (),
@@ -558,19 +590,23 @@ mod tests {
         fn cancel_delay(&self, id: usize) {
             self.cancelled.borrow_mut().push(id);
         }
-        fn elapsed(&self, press: u64) {
-            self.core.borrow_mut().delay_elapsed(press);
-        }
         fn send(&self, kind: ReplayKind, steps: &[Step]) -> bool {
             self.sends.set(self.sends.get() + 1);
             self.now.set(self.base + self.send_after);
             let mut core = self.core.borrow_mut();
             core.replays.expect(steps.len(), self.now.get());
+            if self.observe_injected && !self.screen.foreground_out_of_reach() {
+                self.delivered.borrow_mut().extend_from_slice(steps);
+                for _ in steps {
+                    let tag = core.replay_tag();
+                    core.injected_tag(tag);
+                }
+            }
             core.replay_result(kind, steps, steps.len());
             true
         }
         fn grant_foreground(&self) {
-            panic!("these presses must never open the popup");
+            self.opened.set(self.opened.get() + 1);
         }
     }
 
@@ -813,5 +849,48 @@ mod tests {
         ));
         assert!(!runtime.core.borrow().replay_waiting());
         assert!(events.borrow().is_empty());
+    }
+
+    #[test]
+    fn driver_checks_foreground_when_the_hold_delay_expires() {
+        for reachable_again in [false, true] {
+            let mut runtime = Harness::new(Instant::now(), Duration::from_millis(500));
+            runtime.observe_injected = true;
+            runtime.hold();
+            runtime.script.borrow_mut().extend([
+                Script::Message(Message::Run),
+                Script::Focus(true),
+                Script::Message(Message::Timer(1)),
+                Script::Focus(!reachable_again),
+                Script::Message(Message::Timer(1)), // cancelled timer must stay stale
+                Script::Release,
+                Script::Message(Message::Stop),
+            ]);
+            let events = RefCell::new(Vec::new());
+            drive(400, &runtime, &|event| events.borrow_mut().push(event));
+            assert_eq!(
+                runtime.opened.get(),
+                0,
+                "foreground must be checked by drive itself"
+            );
+            assert!(
+                events.borrow().is_empty(),
+                "no popup or unseen warning: {:?}",
+                events.borrow()
+            );
+            assert_eq!(runtime.sends.get(), usize::from(reachable_again));
+            assert!(runtime
+                .delivered
+                .borrow()
+                .contains(&Step::Up(Button::Right)));
+            assert_eq!(
+                runtime
+                    .delivered
+                    .borrow()
+                    .contains(&Step::Down(Button::Right)),
+                reachable_again
+            );
+            assert_eq!(*runtime.cancelled.borrow(), [1]);
+        }
     }
 }
