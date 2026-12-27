@@ -194,3 +194,41 @@ fn late_callbacks_from_a_lost_replay_cannot_complete_a_new_replay() {
     assert_eq!(watch.unseen(), 0);
 }
 
+#[test]
+fn unseen_click_replays_expire_once_without_stopping_or_further_input() {
+    let mut watch = ReplayWatch::default();
+    let now = Instant::now();
+    let old = watch.expect(4, now);
+    watch.seen(old);
+    watch.refused(1);
+    let new = watch.expect(2, now + Duration::from_millis(100));
+    watch.seen(new);
+    watch.seen(new);
+    assert_eq!(watch.unseen(), 0);
+    assert_eq!(
+        watch.expire(
+            (now + shutdown::REPLAY_WAIT)
+                .checked_sub(Duration::from_millis(1))
+                .unwrap()
+        ),
+        0
+    );
+    assert_eq!(watch.expire(now + shutdown::REPLAY_WAIT), 2);
+    assert_eq!(watch.expire(now + shutdown::REPLAY_WAIT), 0);
+    assert_eq!(watch.expire(now + Duration::from_secs(10)), 0);
+}
+
+#[test]
+fn refused_and_fully_seen_replays_never_warn_or_hold_shutdown() {
+    let now = Instant::now();
+    let mut watch = ReplayWatch::default();
+    let id = watch.expect(3, now);
+    watch.seen(id);
+    watch.refused(2);
+    assert_eq!(watch.unseen(), 0);
+    assert_eq!(watch.expire(now + shutdown::REPLAY_WAIT), 0);
+    let id = watch.expect(2, now);
+    watch.seen(id);
+    watch.seen(id);
+    assert_eq!(watch.expire(now + shutdown::REPLAY_WAIT), 0);
+}

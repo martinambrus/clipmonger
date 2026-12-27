@@ -15,7 +15,10 @@ pub(super) struct Reach {
 
 impl Reach {
     pub const fn new(own: Option<u32>) -> Self {
-        Self { own, foreground: None }
+        Self {
+            own,
+            foreground: None,
+        }
     }
 
     fn higher(&self, level: Option<u32>) -> bool {

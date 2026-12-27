@@ -32,8 +32,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::machine::{absolute, physical, place, Action, Button, Input, Point, ReplayKind, Step};
-use super::shutdown::{Message, Read};
 use super::reach::{IntegritySource, Reach};
+use super::shutdown::{Message, Read};
 use super::{Core, Desktop, Event, Fronted, Held};
 use crate::window_rect::SHELL_CLASSES;
 
@@ -133,9 +133,9 @@ fn message(msg: &MSG) -> Read {
     })
 }
 
-fn read_message(msg: &mut MSG, stopping: bool, events: &impl Fn(Event)) -> Message {
+fn read_message(msg: &mut MSG, polling: bool, events: &impl Fn(Event)) -> Message {
     super::shutdown::pump(
-        stopping,
+        polling,
         msg,
         |msg| {
             // SAFETY: `msg` is writable. The hook callback runs inside this call.
@@ -171,7 +171,9 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
         x: metric(SM_CXDRAG),
         y: metric(SM_CYDRAG),
     };
-    REACH.with(|cell| *cell.borrow_mut() = Reach::new(crate::sys::current_process_integrity_level()));
+    REACH.with(|cell| {
+        *cell.borrow_mut() = Reach::new(crate::sys::current_process_integrity_level());
+    });
     CORE.with(|cell| *cell.borrow_mut() = Some(Core::new(drag)));
     // SAFETY: a null name asks for this program's own module.
     let module = unsafe { GetModuleHandleW(null()) };
@@ -187,9 +189,13 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
     // The running delay: timer id and press number.
     let mut timer: Option<(usize, u64)> = None;
     let mut stopping: Option<Instant> = None;
-    let mut replay_reported = false;
+    let mut replay_reports = ReplayReports::default();
     loop {
-        match read_message(&mut msg, stopping.is_some(), events) {
+        // Await receipts through the same bounded, nonblocking pump used for
+        // shutdown. A dropped replay produces no message to wake GetMessage.
+        let polling =
+            stopping.is_some() || with_core(|core| core.replay_waiting()).unwrap_or(false);
+        match read_message(&mut msg, polling, events) {
             Message::Timer(elapsed_id) => {
                 if let Some((id, press)) = timer {
                     if elapsed_id == id {
@@ -224,24 +230,13 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 }
                 Action::CancelDelay => kill(&mut timer),
                 Action::Replay(kind, steps) => {
-                    let blocked = stopping.is_some() && with_core(|core| {
-                        core.reject_unreachable_replay(&Screen, kind, &steps)
-                    }).unwrap_or(true);
-                    if blocked {
-                        if !replay_reported {
-                            replay_reported = true;
-                            events(Event::ReplayBlocked { count: steps.len() });
-                        }
-                        continue;
-                    }
-                    let sent = send(kind, &steps);
-                    if !sent && !replay_reported {
-                        replay_reported = true;
-                        events(Event::Failed {
-                            operation: "replay",
-                            class: "blocked",
-                        });
-                    }
+                    run_replay(
+                        kind,
+                        &steps,
+                        stopping.is_some(),
+                        &mut replay_reports,
+                        events,
+                    );
                 }
                 Action::Open(at) => {
                     // This process then has the last input, so it may set the
@@ -256,19 +251,21 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 Action::ReleaseSwallowed => {}
             }
         }
+        let unseen = with_core(|core| core.expire_replays(Instant::now())).unwrap_or_default();
+        if unseen > 0 {
+            events(Event::ReplayUnseen { count: unseen });
+        }
         if let Some(started) = stopping {
             let (owes_release, unseen) =
                 with_core(|core| (core.owes_release(), core.unseen_replay())).unwrap_or_default();
             if super::shutdown::ready(started.elapsed(), owes_release, unseen) {
-                if unseen > 0 && !replay_reported {
-                    events(Event::Failed {
-                        operation: "replay",
-                        class: "timeout",
-                    });
-                }
                 break;
             }
         }
+    }
+    let unseen = with_core(Core::finish_replays).unwrap_or_default();
+    if unseen > 0 {
+        events(Event::ReplayUnseen { count: unseen });
     }
     kill(&mut timer);
     // SAFETY: the hook installed above, removed once.
@@ -277,6 +274,35 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
         events(Event::Failed {
             operation: "remove",
             class: "not_installed",
+        });
+    }
+}
+
+#[derive(Default)]
+struct ReplayReports {
+    stopped: bool,
+    refused: bool,
+}
+
+fn run_replay(
+    kind: ReplayKind,
+    steps: &[Step],
+    stopping: bool,
+    reported: &mut ReplayReports,
+    events: &impl Fn(Event),
+) {
+    if stopping
+        && with_core(|core| core.reject_unreachable_replay(&Screen, kind, steps)).unwrap_or(true)
+    {
+        if !reported.stopped {
+            reported.stopped = true;
+            events(Event::ReplayBlocked { count: steps.len() });
+        }
+    } else if !send(kind, steps) && !reported.refused {
+        reported.refused = true;
+        events(Event::Failed {
+            operation: "replay",
+            class: "blocked",
         });
     }
 }
@@ -305,9 +331,14 @@ fn send(kind: ReplayKind, steps: &[Step]) -> bool {
             with_core(|core| core.replay_progress(kind, &placed, progress));
         },
         || {
-            let Some(tag) = with_core(|core| core.replay_tag()) else { return 0 };
-            let inputs: Vec<INPUT> = placed.iter().copied()
-                .map(|step| input(step, swapped, tag)).collect();
+            let Some(tag) = with_core(|core| core.replay_tag()) else {
+                return 0;
+            };
+            let inputs: Vec<INPUT> = placed
+                .iter()
+                .copied()
+                .map(|step| input(step, swapped, tag))
+                .collect();
             inject(&inputs)
         },
     )
@@ -459,7 +490,10 @@ impl Desktop for Screen {
     }
 
     fn window_out_of_reach(&self, window: i64) -> bool {
-        REACH.with(|cell| cell.borrow().pointer_out_of_reach(&WindowsIntegrity, window))
+        REACH.with(|cell| {
+            cell.borrow()
+                .pointer_out_of_reach(&WindowsIntegrity, window)
+        })
     }
 
     fn foreground_out_of_reach(&self) -> bool {

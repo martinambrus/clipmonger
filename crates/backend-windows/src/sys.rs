@@ -956,7 +956,13 @@ fn token_integrity_level(process: HANDLE) -> Option<u32> {
         let mut size = 0;
         // Safety: the first call only asks how much space the token label needs.
         unsafe {
-            GetTokenInformation(token, TokenIntegrityLevel, std::ptr::null_mut(), 0, &raw mut size);
+            GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                std::ptr::null_mut(),
+                0,
+                &raw mut size,
+            );
         }
         if (size as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
             return None;
@@ -964,8 +970,15 @@ fn token_integrity_level(process: HANDLE) -> Option<u32> {
         let mut buffer = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
         // Safety: aligned storage has at least `size` writable bytes.
         if unsafe {
-            GetTokenInformation(token, TokenIntegrityLevel, buffer.as_mut_ptr().cast(), size, &raw mut size)
-        } == 0 {
+            GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &raw mut size,
+            )
+        } == 0
+        {
             return None;
         }
         // Safety: a successful query initialized the label and its in-buffer SID.

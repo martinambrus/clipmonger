@@ -45,6 +45,9 @@ pub enum Fronted {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Held(Held),
+    ReplayUnseen {
+        count: usize,
+    },
     ReplayBlocked {
         count: usize,
     },
@@ -179,7 +182,7 @@ impl Core {
     }
 
     /// Focus can change after the press, including between stop and injection.
-    /// Refuse the batch as if SendInput had rejected it, preserving release repair.
+    /// Refuse the batch as if `SendInput` had rejected it, preserving release repair.
     pub fn reject_unreachable_replay(
         &mut self,
         desktop: &impl Desktop,
@@ -242,6 +245,18 @@ impl Core {
         false
     }
 
+    pub fn replay_waiting(&self) -> bool {
+        self.replays.waiting()
+    }
+
+    pub fn expire_replays(&mut self, now: std::time::Instant) -> usize {
+        self.replays.expire(now)
+    }
+
+    pub fn finish_replays(&mut self) -> usize {
+        self.replays.finish()
+    }
+
     pub fn replay_tag(&self) -> usize {
         self.replays.tag()
     }
@@ -251,6 +266,7 @@ impl Core {
         false
     }
 
+    #[cfg(test)]
     pub fn replay_seen(&mut self) {
         self.replays.seen(self.replays.tag());
     }
@@ -443,7 +459,11 @@ mod tests {
         core.replay_seen();
         core.replay_seen();
         assert_eq!(core.unseen_replay(), 0);
-        assert!(shutdown::ready(std::time::Duration::ZERO, false, core.unseen_replay()));
+        assert!(shutdown::ready(
+            std::time::Duration::ZERO,
+            false,
+            core.unseen_replay()
+        ));
     }
 
     #[test]

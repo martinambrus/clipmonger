@@ -26,7 +26,7 @@ pub(super) enum Read {
     Empty,
 }
 
-/// Dispatch callbacks through a nonblocking poll during shutdown. An empty
+/// Dispatch callbacks through a nonblocking poll while awaiting replay or shutdown. An empty
 /// queue still needs another iteration to drain input or reach the deadline.
 pub(super) fn pump<T>(
     stopping: bool,

@@ -182,6 +182,9 @@ fn run(
                 fire(&state, (held.x, held.y), refused);
             }
             Message::Hook(Event::Held(_)) => {}
+            Message::Hook(Event::ReplayUnseen { count }) => {
+                warn_count("right_hold.replay_unseen", count);
+            }
             Message::Hook(Event::ReplayBlocked { count }) => {
                 warn_count("right_hold.replay_blocked", count);
             }
